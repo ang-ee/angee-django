@@ -10,6 +10,125 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- The UX guard accepts manifest `vocabulary` field tones by structure while rejecting local tone maps and switches.
+
+- Integrate compares synchronized JSON as JSON values (`json_equal` in
+  `angee.base.serialization`), never with Python's `==`. A move from `[False]`
+  to `[0]` was classified unchanged, because `False == 0` in Python and
+  `DeepDiff` matched array items by that equality, so the remote's change never
+  applied; a bool and a number now always differ. A number is the value its
+  spelling denotes: `1` and `1.0` are one number at any depth (`DeepDiff` called
+  `{"a": 1}` to `{"a": 1.0}` a change but `[1]` to `[1.0]` none), and a base
+  whose numbers PostgreSQL's `jsonb` respells (`1e+16` reads back as
+  `10000000000000000`) still equals the projection that wrote it. The stream
+  fence and the sweep's cursor-progress checks compare cursors the same way.
+  `angee-integrate` no longer requires `deepdiff`.
+
+- Authored row actions declare `toast.successTitle` and `toast.failureTitle`
+  separately; `toast.description` remains the fallback failure reason. Callers
+  migrate from the former shared `toast.title` so successful and refused verbs
+  report the right outcome.
+- Message delivery recovery controls consume `delivery_actions`, projected from
+  the same retained-state admission check as Retry and Mark as sent. Task Wake
+  joins `task_actions`. Project permissions expose `transfer`; files expose the
+  sealed `inherit_visibility = drive->share` for the existing widening rule.
+- Record verbs, Delete, Archive and Trash are supplied by the shared views
+  instead of each page.
+  - **Passwords and credentials.** Change password uses the login throttle and
+    retains the requesting session. Administrators Set password through a
+    revision-checked account verb sealed to platform-admin membership and both write gates:
+    another person's protected account (including staff and superusers) is admitted;
+    self and service accounts remain refused, as do protected targets of Issue
+    password and Reset password. Non-user subjects are refused; successful sets log
+    only the verb and actor/target public ids after commit. **Contract change:**
+    raw `users` updates no longer accept `password`; use `set_user_password`.
+    Creation keeps its password input. Typed creation, set and change share
+    Django validation. Non-OAuth credentials expose name editing and an
+    administrator-only Replace secret verb that requires nonempty material,
+    removes stale keys and preserves attachments; expiry stays read-only.
+    Shared forms preserve multiline keys, declare autocomplete and use transient
+    mutation handling. The user menu preserves dialog lifetime and focus and
+    hides Change password when the session has no usable password or is in view-as;
+    preview identity reads return null for password usability.
+  - **Toolbar.** Explicit placement wins; `primary` implies the toolbar. On a
+    saved record, the form's own band then fills to two buttons with its visible,
+    unplaced, non-danger verbs in declaration order, counting verbs already on
+    that toolbar. Filled buttons stay secondary; the rest go to `⋮`, after the
+    verb buttons. `RecordActionBar` replaces `menuPlacement` with
+    `menuTrigger="icon" | "label"` (default `"label"`); both triggers follow the
+    buttons. An overflow menu is the last control of its group and never sits
+    between two buttons, in any toolbar: `ActionMenu` owns the rule, and a menu
+    behind the `more-vertical` or `more-horizontal` glyph orders its own trigger
+    after every sibling of its row, whatever contributed them; menus behind
+    other glyphs are unaffected. Contributed band buttons also render before
+    it (`RecordActionBar` `contributedVerbs`), and the message reader writes its
+    record chrome before its menu.
+    A verb contributed through `#sections` stays in the menu unless it declares
+    a placement. Create forms show Save / Create without record verbs.
+  - **Delete.** `hasura_model_resource(delete=True)` generates
+    `<res>_delete(id, confirm): DeletePreview`, served by the write backend's
+    `delete_preview`, which `delete` composes; a `delete=True` resource whose
+    backend lacks it fails at composition. Delete is gated by the resource's
+    delete-preview root, including preview-only resources, without requiring a
+    projected row permission. **Upgrade:** authored previews are removed and
+    their roots renamed (`delete_calendar` → `calendars_delete`,
+    `delete_calendar_event` → `calendar_events_delete`, `delete_agent` →
+    `agents_delete`, `delete_user` → `users_delete`, `delete_vault` →
+    `vaults_delete`, `delete_page` → `pages_delete`, `delete_folder` →
+    `folders_delete`, `delete_channel` → `channels_delete`, `delete_note` →
+    `notes_delete`, `delete_external_account` → `external_accounts_delete`,
+    `delete_credential` → `credentials_delete`); a consumer's authored preview on
+    a `delete=True` resource collides with the generated one and is deleted; a
+    custom delete moves into its write backend's `delete_preview`. Preview and
+    confirmation report live record links holding the target or a cascaded row
+    through the same edge-owned rule as deletion; confirmation deletes nothing
+    while a blocking link remains. Hold checks batch cascaded rows per edge and
+    target type; a deletion-time refusal with no retaining rows still reports a
+    readable blocker after rollback.
+  - **Not delete surfaces.** The `integrations` inventory and the storage
+    `files` resource are `delete=False`: deleting a channel's inventory row
+    skipped its purge, and a file's delete was already the move to trash.
+    `delete_integrations_by_pk`, `delete_files_by_pk` and `delete_file` are gone;
+    a file is removed through `trash_record`.
+  - **Archive.** A resource whose update root accepts its `archivable` flag gets
+    Archive / Unarchive on the record and the selection bar, and an Archived
+    header chip. Archived rows leave default lists, dashboards and relation
+    pickers unless a filter names the flag; every such list offers an
+    "Archived" filter. Pages drop their `is_archived` checkbox, grouping and
+    picker filter.
+  - **Flags and Trash.** Every resource whose model composes `TrashMixin` or
+    `ArchiveMixin` exposes its flag, including multi-table children. Trash verbs
+    act on the model storing the flag. A trashable resource gets Move to trash / Restore,
+    and its Delete is offered only for a row already in the trash.
+    Record Trash / Restore retain `allowsRecordPermission` gating.
+    `useTrashActions` is no longer exported: the form supplies it.
+  - **Bulk.** A page's `bulkActions` are added to the generic actions and no
+    longer replace Delete. Every bulk action is gated by the resource's roots
+    and flag contract, without projected row permissions; the server authorizes
+    each write. Bulk is a client fan-out over the single verb, bounded at 25 rows
+    a click (`BULK_ACTION_FANOUT_LIMIT`, distinct from the server selection limit).
+    Outside embedded presentation, selection defaults on only for lifecycle
+    actions, page `bulkActions` or a grantable model. A `source` list counts only
+    page `bulkActions`; explicit `selectable` wins.
+  - **Shared owners and API changes.** Metadata exports `resourceLifecycle` and
+    `canDeleteRecord` beside `archiveFlagField` and `unarchivedFilter` in
+    `packages/metadata/src/fields.ts`. Archive scope and the Archived filter
+    (stable id `archived`) share filterability independently of update support;
+    collection reads use one internal `useArchiveScopeFilter` hook.
+    `allowsRecordPermission(record, permission, metadata)` derives the permission
+    contract from resource or model metadata. Authored form Delete actions keep
+    their own admission while sharing the generic trash-state rule. `RemovedList` refuses its default Restore
+    without a resource; a domain may supply `canRestore`.
+    The relation picker option `catalogue` becomes `includeArchived`.
+    `useBulkAction` and `BulkActionRunner` are internal, and the unused
+    `useTrashRowActions` is removed. `RecordActionBar` adds `fillBand` and
+    `genericActions`; `useBulkDelete` takes the shared runner and optional row
+    snapshots, and `useTrashPrompt` accepts a count.
+  - Deferred: permanent delete in `RemovedRecords`, a transactional bulk verb,
+    `permissions` on master-data nodes, and a delete of their own for
+    `parties.Directory`, `posts.Feed` and `calendar.CalendarSource`, which were
+    deletable only through the inventory root.
+
 - Addons require django-compose 0.1.0.dev13, whose snapshot digest covers each
   addon's resolved path. A host that changes its sync from `--no-editable` to
   editable, or moves a source checkout, now recomposes on `compose --if-stale`;
@@ -67,6 +186,39 @@ live in code docstrings.
   latest pnpm, and pnpm 12 refused the framework's patched dependencies
   (`ERR_PNPM_INVALID_PATCH` on `nuqs-2.10.1.patch`). An existing stack adds the
   line to its root `package.json`, or re-renders with `stack update --template`.
+
+- Permission statements are compiled for the stored grants their actor can hold
+  (django-zed-rebac 0.35.2, actor grant profiles). Inside an evaluator scope one small
+  statement reads which stored relations name the actor, directly, by wildcard or
+  through stored subject sets, and arms the actor holds no row for are left out, in
+  granting positions only. On PostgreSQL an "administrator holds this on every row" arm
+  that is left out keeps `(SELECT FALSE)` in its place, so each id set is still planned
+  at its table's size and broad reads keep their hash joins. On the composed framework
+  host a member's selected-message read went from 1,618 KB of SQL and 1,217 MiB of
+  planner memory to 523 KB and 694 MiB with the same rows. Hosts set nothing:
+  `REBAC_ACTOR_PROFILES` is on by default, and `False` restores the earlier statements.
+  What a host can observe:
+  - Statement totals move inside a scope. A read whose actor holds a fixed role (an
+    administrator) issues one more statement, the profile's; a read whose actor does not
+    issues one fewer on the console documents, because the constant arms it cannot hold
+    need no witness. A denied point check issues the profile's statement again before
+    it answers.
+  - After a grant is written, the next read in that scope reads the profile again.
+    While a transaction holds uncommitted grant writes the profile is read at each
+    compile until that transaction ends, and a queryset read compiles twice.
+  - A grant of a kind the actor did not hold, written by another process, may be missing
+    from reads until the scope ends or a check in it refreshes the profile. It is never
+    the other way round: a revoked grant is evaluated live.
+  - A workflow step body now reads inside one evaluator scope
+    (`WorkflowRunner._run_body`), as a request and a GraphQL operation already do, so
+    workflow steps get the same statements. Work that runs outside any scope (a
+    management command, a task that opens none) is compiled as before.
+  - Every changeset writes one stored grant naming its actor, so an active user holds
+    one grant row per write boundary. 0.35.2 is the floor because its profile read does
+    not grow with those rows: a member with 100,000 of them reads the projects list in
+    79 ms where a member with none takes 71 ms, and 0.35.1 took 315 ms. Such a user's
+    scope issues two profile statements instead of one, and a relation it holds is
+    kept on every type that declares that relation name.
 
 - A theme or branding fragment owns the sign-in presentation through
   `auth.login#hero`, a framework container with one child per host. Installing

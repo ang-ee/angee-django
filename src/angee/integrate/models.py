@@ -30,7 +30,6 @@ from itertools import batched
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 from urllib.parse import urlsplit, urlunsplit
 
-from deepdiff import DeepDiff
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
@@ -54,6 +53,7 @@ from django.db.models import (
 from django.db.models.functions import Cast, Concat, JSONObject, NullIf
 from django.utils import timezone
 from django.utils.text import capfirst
+from django.views.decorators.debug import sensitive_variables
 from django_compose.models import Composable
 from rebac import (
     PermissionDenied,
@@ -84,7 +84,7 @@ from angee.base.models.transitions import StateTransitions, save_state, transiti
 from angee.base.permissions import actor_user_id, instance_actor
 from angee.base.querysets import row_lock_queryset
 from angee.base.refs import generic_pointer_model, generic_pointer_target
-from angee.base.serialization import canonical_json, canonical_json_sha256
+from angee.base.serialization import canonical_json, canonical_json_sha256, json_equal
 from angee.graphql.capabilities import held_permissions
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.integrate.constants import DISCOVERY_ATTEMPT_LIMIT, DISCOVERY_TASK, DISCOVERY_TASK_EXPIRES
@@ -1100,7 +1100,7 @@ class CredentialManager[CredentialT: Credential](_CredentialManagerBase[Credenti
         the delete (an actor's ``with_action("delete")``). A credential an
         integration still attaches directly keeps its ``PROTECT``: detach it first,
         or use :meth:`retire_unattached`. Two other paths delete a credential
-        without it: the admin delete preview (``delete_credential``), which runs
+        without it: the admin delete preview (``credentials_delete``), which runs
         :meth:`prepare_disconnect` itself, and :meth:`delete_unattached_derived`,
         which drops discovery-created material without a remote revocation.
         """
@@ -1593,6 +1593,41 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
 
         return CredentialKind(self.kind).handler
 
+    @property
+    def editable_fields(self) -> list[str]:
+        """The manual label; expiry is reported health, never a manual validity limit."""
+
+        return [] if self.kind == CredentialKind.OAUTH else ["name"]
+
+    @property
+    def replacement_fields(self) -> list[str]:
+        """Write-only inputs for manual secret replacement; OAuth uses its connection flow."""
+
+        return [] if self.kind == CredentialKind.OAUTH else list(self.handler.input_material_fields())
+
+    def validate_details(self, changes: Mapping[str, Any]) -> None:
+        """Refuse manual edits of exchange-owned metadata before the native resource update."""
+
+        if refused := (changes.keys() & {"name"}) - set(self.editable_fields):
+            raise ValidationError({field: "OAuth manages this field; reconnect the account instead."
+                                   for field in sorted(refused)})
+
+    @sensitive_variables("material")
+    def replace_secret(self, material: Mapping[str, Any], *, confirmed: bool) -> None:
+        """Confirm a non-OAuth manual replacement, preserving write gates and kind validation.
+
+        The Zed permission composes the administrator and write gates. Other
+        capability owners continue to compose ``replace_material`` after their
+        own admission, such as the IMAP connection's credential edit.
+        """
+
+        self.require_access("replace_secret")
+        if confirmed is not True:
+            raise ValidationError({"confirmed": "Confirm replacing this credential's secret."})
+        if not self.replacement_fields:
+            raise ValidationError("OAuth secrets are managed by the connection flow; reconnect the account instead.")
+        self.replace_material(material)
+
     def reveal(self) -> dict[str, Any]:
         """Decode this row's decrypted JSON material."""
 
@@ -1638,21 +1673,31 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
                 row.save(update_fields=updated)
             self.refresh_from_db(fields=updated)
 
+    @sensitive_variables("material", "replacement")
     def replace_material(self, material: Mapping[str, Any]) -> None:
         """Re-enter this credential's secret(s) under the kind handler's validation.
 
         The operator's "the password changed" path: ``material`` carries the
         kind's own input fields (the handler names them), is cleaned exactly
-        as at creation, then merges under the row lock with the fields the handler
+        as at creation, then replaces under the row lock with the fields the handler
         derives from it (:meth:`CredentialKindHandler.upsert_fields`) in the same
         save — the row, its kind, and its owner stay as they are, so every
-        integration attached to it keeps working without re-attachment. Tokens
-        minted from the replaced material are dropped with it.
+        integration attached to it keeps working without re-attachment. Only
+        material the handler explicitly carries forward survives replacement.
         """
 
         handler = self.handler
+        handler.validate_replacement(material)
         replacement = handler.clean(material)
-        self._merge_material({**replacement, _SCOPED_TOKENS: None}, fields=handler.upsert_fields(replacement))
+        assigned = handler.upsert_fields(replacement)
+        updated = ["material", *assigned, "updated_at"]
+        with system_context(reason="integrate.credential.replace"), transaction.atomic():
+            row = type(self).objects.lock_if_supported().get(pk=self.pk)
+            row.material = self.encode_material(handler.carry_forward(replacement, row.reveal()))
+            for name, value in assigned.items():
+                setattr(row, name, value)
+            row.save(update_fields=updated)
+            self.refresh_from_db(fields=updated)
 
     def auth_headers(self, *, scopes: Collection[str] = ()) -> dict[str, str]:
         """Return authorization headers through the kind handler.
@@ -4860,7 +4905,7 @@ class SyncStreamManager[SyncStreamT: SyncStream](_SyncStreamManagerBase[SyncStre
                 generation__gt=locked.generation,
             ).exists():
                 raise RuntimeError("The extracted page belongs to a superseded stream generation.")
-            if fenced_to is not None and locked.operation_fence != fenced_to.operation_fence:
+            if fenced_to is not None and not json_equal(locked.operation_fence, fenced_to.operation_fence):
                 raise RuntimeError("Stream state changed during external work; retry the operation.")
             return locked
 
@@ -5192,7 +5237,7 @@ class SyncStream(ImmutableFieldsMixin, SyncStateMixin, AuditMixin, AngeeDataMode
 
     @property
     def operation_fence(self) -> tuple[Any, ...]:
-        """Return all mutable stream facts that external work must fence."""
+        """Return all mutable stream facts that external work must fence, compared as JSON (``json_equal``)."""
 
         return self.state, self.phase, self.cursor, self.reconcile_state, self.resync_required, self.mapping_version
 
@@ -6279,15 +6324,10 @@ class RecordLink(
                 adapter.close()
 
     def local_changed(self, projection: Any) -> bool:
-        """Compare a JSON-native projection with this link's protected applied base."""
+        """Compare a JSON-native projection with this link's protected applied base as JSON values (``json_equal``)."""
         if self.applied_base is None:
             return projection is not None
-        return bool(
-            DeepDiff(
-                json.loads(canonical_json(self.applied_base.mapped_payload)),
-                json.loads(canonical_json(projection)),
-            )
-        )
+        return not json_equal(self.applied_base.mapped_payload, projection)
 
     def pin(self) -> None:
         """Withhold automatic inbound application and write-back."""
