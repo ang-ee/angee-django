@@ -175,6 +175,10 @@ jobs:
     if: ${{ inputs.uv-enabled }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      # A push to main measures the tests each group runs and keeps the measurements
+      # for the timing map refresh in docs/checks.md; CI never writes the map itself.
+      RECORD_DURATIONS: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     strategy:
       fail-fast: false
       matrix:
@@ -300,7 +304,6 @@ jobs:
             tests/test_knowledge_graph_pgvector_index.py tests/test_knowledge_graph_pgvector_jobs.py \
             tests/test_knowledge_graph_pgvector_evaluation.py \
             tests/test_knowledge_graph_pgvector_postgres.py tests/test_knowledge_graph_pgvector_resolution.py \
-            tests/test_knowledge_access_campaign.py::test_record_note_and_binding_keep_locks_replay_and_rollback \
             tests/test_messaging.py tests/test_messaging_concurrency_campaign.py \
             tests/test_messaging_channel_concurrency.py tests/test_messaging_reaction_concurrency.py \
             tests/test_messaging_inbox_read.py tests/test_inbox_explorer.py tests/test_inbox_part_reads.py \
@@ -312,8 +315,6 @@ jobs:
             tests/test_sequence.py \
             tests/test_spaces_concurrency_campaign.py tests/test_stage_fractional_transition.py \
             tests/test_storage.py tests/test_storage_upload_campaign.py \
-            tests/test_storage_access_campaign.py::test_download_urls_are_window_aligned_and_expire_from_the_window_start \
-            tests/test_storage_access_campaign.py::test_download_url_changes_for_new_content_inside_one_window \
             tests/test_system_queryset.py::test_system_queryset_emits_for_update_on_postgresql \
             tests/test_tags_categories_concurrency.py \
             tests/test_task_locks.py \
@@ -321,15 +322,48 @@ jobs:
             tests/test_task_rank_allocation.py tests/test_projects_record_tasks.py \
             tests/test_webforms_concurrency.py tests/test_webforms_messaging_concurrency.py \
             tests/test_webforms_messaging_upgrade.py \
-            tests/test_projects_access_projections.py tests/test_parties_roles.py \
+            tests/test_projects_access_projections.py \
             tests/test_timeline_concurrency.py \
             tests/test_work_intake_lock_campaign.py tests/test_work_stage_lock_campaign.py \
             tests/test_workflows_integrate_cycle.py tests/test_workflows_integrate_steps.py
+            # Authorization that rebac compiles per backend is proven on the backend that
+            # decides it (docs/checks.md): the decision table of each addon, and every other
+            # module that is, whole, an authorization contract holding on every backend.
+            set -- "$@" \
+            tests/test_calendar_access.py tests/test_iam_people_directory.py \
+            tests/test_knowledge_access_campaign.py tests/test_messaging_permissions_campaign.py \
+            tests/test_parties_roles.py tests/test_project_access.py tests/test_proposals_access.py \
+            tests/test_spaces_permissions_campaign.py tests/test_storage_access_campaign.py \
+            tests/test_work_project_team_campaign.py \
+            tests/test_decisions_read_granted.py tests/test_grouping_relation_permissions.py \
+            tests/test_held_permissions_contract.py tests/test_iam_composite_access.py \
+            tests/test_messaging_access.py tests/test_people_access.py \
+            tests/test_record_changeset_visibility.py tests/test_record_thread_role_access.py \
+            tests/test_task_create_access.py
+          fi
+          # Recording, the group splits by its own copy of the map, which pytest-split
+          # then overwrites with the durations of exactly the tests the group ran.
+          durations=.test_durations_postgres
+          record=()
+          if [ "$RECORD_DURATIONS" = true ]; then
+            durations=postgres-durations-${{ matrix.group }}.json
+            cp .test_durations_postgres "$durations"
+            record=(--store-durations --clean-durations)
           fi
           uv run --locked python -m pytest -q -n 4 --dist loadfile --nomigrations --durations=25 --junitxml=postgresql-contracts.xml \
             --splits ${{ strategy.job-total }} --group ${{ matrix.group }} --splitting-algorithm least_duration \
-            --durations-path .test_durations_postgres "$@"
+            --durations-path "$durations" "${record[@]}" "$@"
           uv run --locked python -c 'import xml.etree.ElementTree as ET; root = ET.parse("postgresql-contracts.xml").getroot(); cases = list(root.iter("testcase")); skipped = sum(any(child.tag.rsplit("}", 1)[-1] == "skipped" for child in case) for case in cases); assert cases and skipped == 0, f"expected executed PostgreSQL tests, got tests={len(cases)}, skipped={skipped}"; print(f"PostgreSQL tests={len(cases)}, skipped={skipped}")'
+      - name: Keep the group's measured durations
+        # A green group's measurements and its JUnit report, for two weeks.
+        if: env.RECORD_DURATIONS == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: postgres-durations-${{ matrix.group }}
+          path: |
+            postgres-durations-${{ matrix.group }}.json
+            postgresql-contracts.xml
+          retention-days: 14
 
   # One verdict under the check name pull requests and callers already know:
   # a failed, cancelled or timed-out shard fails it.
