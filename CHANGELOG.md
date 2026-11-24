@@ -10,6 +10,248 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- Addons require django-zed-rebac 0.38.0, a security release (advisory
+  GHSA-r4c4-cvfj-jgcf); versions before it are excluded. A queryset evaluated
+  under two decisions, evaluated again after its scope raised, or embedded in a
+  statement built under one actor and read under another, could read with a
+  permission scope other than the one in force, or with none; a prefetched
+  related manager streamed with `iterator()` read every row of the relation; and
+  a queryset could hold rows before their redaction and guards had run. Each
+  statement now carries the scope decided for that evaluation. A queryset built
+  and read under one decision sends the statements it sent before.
+  **Upgrade:** a consumer may meet three changes. Embedding a queryset that pins
+  no actor, with no actor and no `sudo()` block in force, raises
+  `MissingActorError` in strict mode, as reading it does. A queryset embedded
+  inside a `sudo()` block no longer carries the bypass outside it: make it eager
+  with `scoped()` inside the block, or give it its own `sudo(reason=...)`. A
+  prefetched related manager's `iterator()`, `aiterator()` and `aggregate()`
+  need an actor. The library's changelog lists all seven under 0.38.0.
+- `@angee/ui`: **Changed behaviour.** A form dialog opens with focus on its first
+  field. Before, every dialog built on `DialogForm`, every `MutationDialog` and
+  `ActionFormDialog` among them, opened with focus on its Close button: `DialogForm`
+  set no initial focus, so Base UI focused the first tabbable element in the popup,
+  the header's Close, and a person who opened a dialog and typed at once wrote
+  nothing. `DialogForm` now gives Base UI's `initialFocus` the first field in the
+  dialog's body that a person can change: a control that holds a value (a native
+  `input` other than a button, image or hidden one, a `textarea` or a `select`, an
+  element with one of ARIA's input roles, or an editing host, the element that
+  carries `contenteditable`), in the tab order and shown, and neither disabled
+  (natively or with a reason), read-only, hidden nor inert; of a named radio group,
+  the checked radio, else the first, as Base UI's own tabbable query picks. Whether
+  a field shows is Base UI's own test: its `visibility`, then `checkVisibility`
+  where the platform has it, else its `display`. A control that only performs an
+  action, a button, a link or a menu trigger, is never a field, so a dialog whose
+  body holds only text and buttons (a list of verbs, an error banner with Retry, a
+  person's Remove access) keeps focus on Close, as does a dialog with no field: with
+  none, `DialogForm` returns `null` and Base UI's own choice stands. A field whose
+  control is a plain button with no input role is passed over too: the `date` and
+  `datetime` widgets' pickers, the `statusbar` widget's stage buttons and an empty
+  `list` widget, whose only control adds an item. Opened by touch through its
+  trigger, the dialog focuses itself, as Base UI does for touch, so no on-screen
+  keyboard rises over it. Base UI learns how a dialog was opened only from its
+  trigger, so a dialog opened through its `open` prop cannot tell a touch, and the
+  platform answers instead: where the primary pointer is coarse
+  (`(pointer: coarse)`, read through `useMediaQuery`), every opening focuses the
+  dialog itself, one from the keyboard through its trigger included. A tablet with a
+  hardware keyboard therefore never gets the field at the opening, while on a touch
+  laptop, whose primary pointer is fine, a dialog gets its field unless a touch on
+  its trigger opened it. The choice is made once, as the dialog opens: a field whose
+  widget's code is still loading then is passed over, and focus stays where it went
+  once the field shows. With focus in a text field, Enter submits the form when its
+  submit is enabled, as it always did once a person had clicked into the field;
+  before, Enter at the opening pressed Close; it shows in a dialog whose submit is
+  enabled as it opens, such as one that asks only for an optional reference before
+  marking something done. A key that is already down when the dialog opens does
+  nothing in its form: until a fresh keydown (one that is not a repeat) reaches the
+  form, `DialogForm` stops each repeated keydown and each keyup in the form's
+  capture phase, before any control sees it, so the held Enter or the released Space
+  that opened the dialog neither submits it nor flips, checks or picks its first
+  field; from the first fresh keydown on, keys act as before, and each opening
+  starts over. Where focus is on the dialog itself (opened by touch, or with a
+  coarse pointer), keys do not pass through its form: a held Enter or Space does
+  nothing there, but a held Escape closes the dialog. Focusing a field shows no
+  message, since the dialogs that check their own rules check at a change, and opens
+  no picker. Where focus goes when the dialog closes (`finalFocus`,
+  `DialogReturnFocusContext`) is unchanged, and no caller passes anything new.
+- `@angee/ui`: **Changed behaviour.** A record form and a dialog decide which
+  rules a field fails through one owner, `fieldRuleErrors` beside
+  `structuredFieldErrors` in `field-values.ts`, and whether a plain field's value
+  is empty through one predicate there, `isEmptyFieldValue`; the record form's
+  private emptiness test and the dialog's `emptyDialogValue` are deleted, with the
+  per-field decision each surface wrote. Each surface keeps only its own facts:
+  which fields it asks (a record form the fields its save writes for the record,
+  `formFieldsFor`, whose descriptor is neither hidden, nor read-only as resolved
+  for its values, nor excluded by its condition, so a field whose section the
+  form does not display is still asked; a dialog the fields shown, neither
+  `readOnly` nor `readOnlyWhen`), how it reads a value (a dotted path or one flat
+  key; both read a top-level key holding `undefined` as absent), which fields
+  count as required (a record form adds the model's required-on-create names on
+  a create), and whether constraints are checked (a dialog with a schema
+  resolver leaves them to it). Inside a structured field `required` means
+  presence, at every depth: a required field with a presence flag, a template or
+  a bound, and a required member, are now refused with "This field is required."
+  when left out (absent, or a `null` they do not allow) where only a
+  presence-required one was; a list item is always present, so no item's verdict
+  changes. A blank text, a text of blanks, an empty list and an empty object stay
+  values that the field's own bounds judge (an empty text under a minimum length
+  of one in a field neither omittable nor nullable still reads as required). The
+  backend's FormSpec projections mark every required property presence-required,
+  so forms built from them refuse nothing new; a hand-written FormSpec object
+  whose `required` names a member no longer lets a `MutationDialog` submit
+  without it. At the opening a `MutationDialog` keeps Save enabled while a
+  required member of an object field that is not itself required is left out,
+  and shows the message when Save is pressed; it disables Save silently while
+  such a member of a required object field, or a required `omittable` field, is
+  left out. An `ActionFormDialog` without a resolver disables its submit silently:
+  a missing member's message shows once another member of its object field is
+  edited, and a submission that reaches the form anyway shows each message; a
+  record form shows the message at the save. A plain field outside the
+  structured walk still fails `required` when empty, `null` included. The client
+  no longer checks values a person cannot see or change, and the server answers
+  for them with its own message: a record form skips a field whose descriptor is
+  hidden, a field read-only as resolved (its flag, its `resolve`, `createOnly` on
+  an edit, `editOnly` on a create), and a field outside the fields its save
+  writes (a section the record's implementation does not admit); where one held a
+  value the check refused, the save used to stop, with nothing on screen for a
+  hidden field or one outside those fields, though a structured field required
+  without a presence flag was not refused when left out or blank. Below the top
+  level, on every surface, a member or list item that is hidden or read-only is
+  not checked, nor anything under it, as the object and list widgets show no
+  control for a hidden member and a read-only control for a read-only one. A
+  dialog reads a top-level key holding `undefined` as absent; a member holding
+  one still fails `required` (a recorded defect). Where the record form still
+  checks, or no longer checks, a field against that rule: a required field left
+  empty in a contributed section whose permission the record lacks, or in a
+  saved-only group on a create, still blocks the save with nothing on screen,
+  since the form does not display the section while its fields stay among those
+  the save writes; a redacted required field left empty still blocks it, with
+  "This field is required." under its lock and no control; a required field the
+  record cannot write keeps an editable control, blocks the save while empty,
+  and the save drops what is typed there; a field declared hidden whose control
+  the page renders itself (`BoundDescriptorField`) is no longer checked on the
+  client, and a server refusal of it shows under that control and in the banner;
+  and a control a page renders for a field outside the fields the save writes is
+  no longer checked, what is typed there being dropped by the save, as before.
+  The permission, saved-only, redacted and not-writable cases are recorded as
+  expected failures, with a saved-only group's field still sent on a create. A
+  server refusal of a record-form field whose descriptor is hidden, that lies
+  outside the fields the save writes, or that its condition hides now shows in
+  the banner with its own text, as `name: message` under the field's raw name,
+  as an undeclared field's does: "Please fix the highlighted fields" now names
+  only the fields the save writes whose descriptor is neither hidden nor excluded
+  by its condition, while every refused field's error is still set at its path,
+  so a control the page renders itself shows it;
+  a field in a section the form does not display is still named among the
+  highlighted. What a form saves or sends, the messages' texts,
+  `markMemberErrors` and how each submit gate is built are unchanged.
+  `structuredFieldErrors` returns `required` for a required field or member left
+  out that is not presence-required, returns nothing at or under a hidden or
+  read-only member or list item, and takes the field's own required verdict as a
+  new last parameter, `required`, which defaults to the field's flag.
+- `angee.webforms`, `angee.webforms_messaging`, `angee.messaging`, `angee.resources`,
+  `@angee/webforms`: **Changed behaviour.** **An addon declares a web form as
+  one resource row**, published or left for a person to publish, and a form
+  that names a channel no response could be posted on is refused when it is
+  validated. `webforms.Form` composes
+  `ResourceLoadMixin` with the adapter `FormResource`
+  (`angee.webforms.resources`), as `Workflow` does with its definitions. A row of
+  a `<NNN>_webforms.form.yaml` file names the form's fields, `version` (the
+  content of the version it serves: `definition`, `languages`,
+  `default_language`, `personal_questions`, `contact_question`), optionally
+  `publish: false`, and `aliases` (the slugs it answers at, each a slug or
+  `{slug, language}`). What a load does:
+  - The row's ledger xref is the form's identity, never an alias, so staff may
+    rename or delete an alias and the next load neither fails nor makes a second
+    form.
+  - Every row states its `version`; a row without one is refused, whether it
+    would make the form or change it.
+  - The first load makes the form, publishes its version through
+    `FormVersion.publish` (unless the row declares `publish: false`) and adds
+    its aliases. An unchanged row is skipped, so a form staff closed, a version
+    they published and an alias they renamed stand.
+  - A changed row that publishes applies the form fields it names and serves
+    its content with the new `Form.serve`: the version served now when it holds
+    exactly that content, otherwise the newest version when it is an unpublished
+    one holding it, otherwise a new version, held to the version's fields and
+    rules; either is published in the load's transaction. Content the form
+    served before is published again as a new version. Missing aliases are
+    added with the new `Form.ensure_aliases`, which takes each alias as a slug
+    or a mapping of `FormAlias.ADDRESS_FIELDS` (`slug`, `language`), never
+    removes or changes an alias the form has, reports every alias it refuses
+    under `aliases` naming it (a slug given twice among them), and refuses a
+    slug another form holds, also one it takes at the same moment. A closed
+    form stays closed.
+  - Any change of a row that publishes serves the declared content again: a row
+    that changes only `name` or `theme_id`, reorders `aliases`, or whose entry
+    gains a `create_only` field other than `version` replaces a version staff
+    published since. An entry that leaves the questions to staff once the form exists
+    lists `version` under `create_only`: the form is made serving it, and no
+    later load serves it again.
+  - A row that declares `publish: false` leaves the publication to a person:
+    `Form.serve(content, publish=False)` prepares the declared content as an
+    unpublished version, so the first load makes a draft form that answers no
+    one, and publishes and opens nothing. A changed row makes a new unpublished
+    version only when neither the version served nor the newest version holds
+    the declared content, so a version staff published, a form they closed and
+    a draft they prepared since stand. The publication judges the version when
+    a person publishes it. A row that turns `publish` back on publishes the
+    version it prepared, or serves its content as any published row does. A
+    file that declares the form's `status`, or an entry that lists `publish`
+    under `create_only`, is refused: the form's state follows its verbs, and
+    under `create_only` a changed row would drop `publish: false`.
+  - A version the publication refuses or its fields cannot hold, an alias
+    another form holds, or a `target_config` the target refuses fails the load
+    and leaves nothing; the ledger keeps the declaration that last applied.
+  - `retention_days` is the deployment's once the form exists, since a changed
+    retention removes responses: a file that declares it lists it under the
+    entry's `create_only`, and the load refuses one that does not.
+  - `target_config` names records by xref where the target's `config_model`
+    declares a relation, and the load stores each one's public id. The `message`
+    target already declares `channel` a relation to `messaging.Channel`, so a
+    consumer names the webform channel its resources declare
+    (`channel: acme.intake`); web forms reads only the target's schema.
+    `Resource.objects.resolve`, `resolve_config_references` and
+    `resolve_config_reference` take an optional `addon_aliases`, which the
+    adapter passes so a reference resolves among the load's own addons, as the
+    row's relation columns do. `AngeeResource.is_unchanged(row)` is the public
+    form of the loader's hash skip.
+  - `FormTarget.clean()` is new: a target refuses a configuration its owner will
+    never take. `Form.clean` asks it, under `target_config`, when the target or
+    its configuration changes and the form is validated (`full_clean`), as the
+    console and the resource loader do, for an acting user and for system work
+    alike; a plain `save()` does not ask it. The `message` target refuses a
+    channel that is gone or has another backend. Until now only `permits`
+    refused one, for an acting user, while system work saved such a form and
+    every response was then refused `channel_missing`. Staff who choose such a
+    channel in the console now get that `target_config` error instead of a
+    `permits` denial. For an acting user the channel is read through their own
+    access, so a channel they cannot read is refused exactly as a missing one;
+    system work reads it elevated. `Channel.objects.require_backend_target`
+    takes an optional `actor` for that read.
+  - The writes are the load's: one transaction and its seed changeset. A load
+    runs as system work; `Resource.objects.load_xref(…, actor=…)` saves the row as
+    its named actor, so choosing the target asks the target's `permits`.
+  `@angee/webforms` exports `publicAddress(slug)`, where a form answers, so a
+  consumer links to its form without spelling `/forms/<slug>`.
+  Upgrade: no migration (`ResourceLoadMixin` adds no column). A consumer that
+  installs a form through code of its own declares the row instead, with the
+  channel's file in `depends_on`, and deletes that code. A form that already
+  posts on the declared channel and slug, made by that code or by the
+  `webforms_messaging` migration template, refuses the declared one (one channel
+  and slug take one form) and is not adopted by itself: bind it to the row's
+  xref once, after it exists and before any load that carries the row, with
+  `Resource.objects.bind_instance(addon=<the addon's app config>, xref=<the row's
+  xref>, instance=<the form>, source="resources/<the entry's manifest path>")`
+  under `system_context`, in `manage.py shell`. `provision` runs
+  `resources load` right after `migrate`, so the bind needs a release boundary:
+  when the move template makes the earlier form, ship the template in one
+  release, bind once it has applied, and ship the row in a later release; a form
+  the addon's code made is bound before deploying the release that ships the
+  row. That load then applies the declared fields (not a create-only
+  `retention_days`), serves the declared content (unless the entry lists
+  `version` under `create_only`) and keeps the form's aliases. A form a staff
+  member made on another channel or slug needs nothing, unless it holds a
+  declared alias, which refuses the load until staff rename or delete it.
 - `@angee/ui`: a member of an object field (a FormSpec `object` widget) named
   `type` shows its message. Before, a value that broke such a member's rule showed
   nothing on screen: a `MutationDialog` disabled Save, and a record form and an
@@ -575,6 +817,11 @@ live in code docstrings.
       copy. A copy of the template taken before that mark existed lacks it and
       must be copied again: it fails safe, since `migrate` refuses it as a
       removal that is not the move.
+    - A copy taken before the template carried a date field (a `string` field
+      shown as `widget: date`) refuses every channel whose form holds one, at
+      `check_webform_channels` and at `migrate`, and applies nothing: copy the
+      template again. A copy that applied held no such channel and needs
+      nothing.
     - A host whose channels hold no form anywhere needs no template:
       `makemigrations messaging` removes the empty columns and nothing refuses
       that. `check_webform_channels` says which case a database is in: the
@@ -585,7 +832,8 @@ live in code docstrings.
       channel's slug as its address and as the slug of its `message` target, so
       its conversation continues. The FormSpec becomes the form's first version
       in the project's `LANGUAGE_CODE`; the email field becomes the contact
-      question; a field without a label shows its name. A published channel
+      question; a field shown as a date becomes a date question
+      (`inputType: date`); a field without a label shows its name. A published channel
       becomes a published form whose version states every question personal, to
       be narrowed in a new version, and is judged by the rule publishing applies
       (`validate_publishable`); an unpublished one becomes a draft that states
