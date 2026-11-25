@@ -10,6 +10,78 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `@angee/ui`: A record form mounts a pane the same way whether it has one
+  pane or several (`FormView`: every pane is a panel of the form's one `Tabs`
+  root, keyed by its id; a lone pane's panel renders the plain region through
+  the panel's `render`), so a pane that stays selected, or is kept mounted
+  (`keepMounted`), is no longer rebuilt when another pane comes or goes: a
+  field being typed in keeps its node and focus, and a component in the pane
+  keeps its state. Before, a lone pane was a plain `div` and several were tab
+  panels, so crossing between one and several (a value giving a pane its first
+  field or taking its last, a record tab's `visibleWhen` after a save or a
+  fresh read) mounted the remaining pane again. A lone pane keeps its markup
+  and has no tab role; several panes stay tab panels labelled by their tabs.
+  Which pane is active is unchanged: a pane that appears ahead of a lone pane
+  the person had not chosen takes the selection; a chosen pane that is dropped
+  gives way to the first pane and is selected again when it returns; a pane
+  that loses the selection and is not kept mounted is unmounted, as any
+  inactive pane is. A create that is saved still mounts its form again, as
+  before.
+- `angee.messaging`, `angee.webforms_messaging`: the move of forms out of
+  messaging channels is removed: the bridge's migration template
+  (`compose_migrations/messaging/webform_channels_to_forms.py`), its
+  `check_webform_channels` command, and messaging's guard that refused a
+  removal of the channel's form columns ahead of the move
+  (`angee.messaging.webform_columns`, its `pre_migrate` receiver and its database
+  check). This changes the earlier statement in this file that "the template
+  ships through the 3.x releases and is removed in 4.0": it is removed now. The
+  move landed on main after `v0.2.0` and was in no release. The guard's planned
+  replacement by django-compose's `IntendedRemoveField` is retired with it; a
+  host's `makemigrations` still refuses an autodetected removal of a table or
+  column that holds data. `angee.messaging.webforms` keeps `default_webform_schema` alone,
+  because every initial messaging migration authored while the channel's form
+  columns existed imports it at each `migrate`; `FORM_COLUMNS`, `holds_form`,
+  `channels_holding_forms`, `channel_public_id` and `is_move` are gone.
+  Check ids: `angee.E054` is retired and is never reused.
+  Upgrade:
+  - A host on `v0.2.0` or earlier, or on a commit from before the move, whose
+    messaging channels still hold forms upgrades first through the marker tag
+    `forms-on-channels-move-last`, commit
+    `fc5a0fce49a54d545f5a621ef7244bed61514b9c` (a marker, not a release; it
+    publishes nothing), and moves its forms there as that commit's notes say.
+  - A host that applied its own copy of the template edits that copy once: its
+    imports of `FORM_COLUMNS`, `channel_public_id`, `channels_holding_forms` and
+    `holds_form` no longer resolve (`default_webform_schema` and the
+    `validate_publishable` and `validate_version` it imports from
+    `angee.webforms.validators` still do). Keep the file's name and its
+    `dependencies` exactly as they are, and make the rest:
+
+    ```python
+    from django.db import migrations
+
+
+    class Migration(migrations.Migration):
+        # The move of webform channels to forms, applied: its data step is retired, its schema steps stay.
+        dependencies = [...]  # unchanged
+        operations = [
+            migrations.RemoveConstraint("channel", "uq_messaging_channel_webform_slug"),
+            migrations.RemoveField("channel", "slug"),
+            migrations.RemoveField("channel", "is_published"),
+            migrations.RemoveField("channel", "form_schema_version"),
+            migrations.RemoveField("channel", "form_schema"),
+            migrations.RemoveField("channel", "max_body_bytes"),
+            migrations.RemoveField("channel", "max_field_bytes"),
+        ]
+    ```
+
+    This is the one case where an applied migration is edited, and it is safe:
+    the file keeps the same schema operations, so the migration state is the
+    same and no database operation changes. A database that applied it runs
+    nothing again, `makemigrations messaging` reports no changes, and a fresh
+    database replays it as the removal of the columns its initial migration
+    created. Emptying the file instead would leave those columns in the state,
+    and `makemigrations` would author their removal again.
+  - Every other host needs nothing.
 - `angee.messaging`, `angee.nexus`: **Changed behaviour.** A message's sender is
   read from `Message.sender` alone. Ingest no longer writes a `from` participant
   row beside it, so a message's participant rows are its recipients (`to`, `cc`,
@@ -187,19 +259,16 @@ live in code docstrings.
   the form's rows render; a structured field still goes whole once one of its
   members changed, so where the record redacts it and a preset writes one
   member, the untouched members go as the placeholders the form loaded, as
-  before; and where a value leaves a pane with no field, or gives it one,
-  while the form is open, and the number of panes thereby changes between one
-  and several, the remaining pane's content is rebuilt, so a control being
-  typed in there loses focus, and a pane the person had chosen is selected
-  again when it returns (a form draws one pane as a plain region and several
-  as tabs). **Upgrade:** a registered widget that writes by itself on a saved
-  record must declare `writesOwnValue: true`, or its control turns read-only
-  on an edit where the save cannot write its field; a component a form renders
-  directly is outside the rule. A control a page renders for a path no form
-  field declares is read-only unless the form's own submit owner saves it:
-  declare the field, hidden if need be. A create no longer displays the empty
-  read-only rows of fields outside the model's create input, nor a pane that
-  holds only such rows; a `defaultValue` or a create seed keeps one displayed.
+  before. A pane the person had chosen that is dropped gives way to the first
+  pane, and is selected again when it returns. **Upgrade:** a registered
+  widget that writes by itself on a saved record must declare `writesOwnValue:
+  true`, or its control turns read-only on an edit where the save cannot write
+  its field; a component a form renders directly is outside the rule. A
+  control a page renders for a path no form field declares is read-only unless
+  the form's own submit owner saves it: declare the field, hidden if need be.
+  A create no longer displays the empty read-only rows of fields outside the
+  model's create input, nor a pane that holds only such rows; a `defaultValue`
+  or a create seed keeps one displayed.
 - `@angee/ui`: **Changed behaviour.** A record form decides in one place which of
   its declared groups it displays for a record, and its fields are its own and
   those groups' fields. `formDisplaysGroup` (`form-view-model.ts`) holds the three
