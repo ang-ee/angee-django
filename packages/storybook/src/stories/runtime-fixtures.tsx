@@ -37,7 +37,7 @@ import {
 import type { IResourceItem } from "@refinedev/core";
 import { graphqlWireFetch, type GraphQLWireOperation, type GraphQLWireRequest } from "@angee/refine/testing/wire";
 import { composeAddons } from "@angee/app";
-import { createApp, parseFlatSearch, stringifyFlatSearch, type CreateAppInput } from "@angee/app/create-app";
+import { createApp, parseFlatSearch, retryAppQuery, stringifyFlatSearch, type CreateAppInput } from "@angee/app/create-app";
 import { NuqsTestingAdapter } from "nuqs/adapters/testing";
 import { NuqsAdapter } from "nuqs/adapters/tanstack-router";
 import { previewThemes, previewThemeId } from "../theme-global";
@@ -50,17 +50,31 @@ import {
   createRouter,
 } from "@tanstack/react-router";
 
+/**
+ * A story's reads fail as the app's do: a refused request (a public GraphQL answer) is not
+ * retried, where the data library's own default retries every failure three times and a story
+ * about a refusal showed its error seconds late. Used when a story brings no client of its own.
+ * Only the retry rule is the app's: the client's other defaults (how long a read stays fresh and
+ * how long it is kept) are still the data library's, not the app's.
+ */
+const FIXTURE_QUERY_CLIENT_CONFIG = { defaultOptions: { queries: { retry: retryAppQuery } } };
+
 export { testDataResource, testQueryAxis, testQueryField, testResourceQuery } from "@angee/metadata/testing";
 export { GraphQLError, type GraphQLWireOperation, type GraphQLWireRequest } from "@angee/refine/testing/wire";
 export { resourceSnapshotOperations } from "../resource-snapshots";
 
 /** Full product pages use the production composition root and native memory history.
  * The caller owns stable fixture input, including every schema's isolated transport.
+ * The workshop's toolbar is the host's appearance, so the composed addons' run-time
+ * `hostAppearance` source is left out, and its reads need no handler, unless the story
+ * is about that source (`hostAppearanceSource`).
  * Set angeeOwnRuntime so the global decorator does not mount a second provider stack.
  */
-export function ComposedRuntimeFixture({ input, initialEntry }: {
+export function ComposedRuntimeFixture({ input, initialEntry, hostAppearanceSource = false }: {
   input: CreateAppInput;
   initialEntry: string;
+  /** Install the composed addons' run-time host appearance source; the story's transports then answer its reads. */
+  hostAppearanceSource?: boolean;
 }) {
   const app = useMemo(() => {
     for (const [name, schema] of Object.entries(input.schemas)) {
@@ -68,8 +82,9 @@ export function ComposedRuntimeFixture({ input, initialEntry }: {
         throw new Error(`Story schema ${name} needs a fixture fetch and live subscriptions disabled.`);
       }
     }
-    return createApp({ ...input, history: createMemoryHistory({ initialEntries: [initialEntry] }) });
-  }, [input, initialEntry]);
+    const addons = hostAppearanceSource ? input.addons : input.addons.map(({ hostAppearance: _source, ...addon }) => addon);
+    return createApp({ ...input, addons, history: createMemoryHistory({ initialEntries: [initialEntry] }) });
+  }, [input, initialEntry, hostAppearanceSource]);
   return <RouterProvider router={app.router} />;
 }
 
@@ -198,7 +213,7 @@ export function RuntimeFixture({
           liveProvider={liveProvider}
           resources={resources ?? [...refineResourcesFromAngeeSchemaMetadata(normalized[activeSchema]?.metadata)]}
           routerProvider={routed ? tanStackRouterProvider : undefined}
-          options={{ syncWithLocation, disableTelemetry: true, ...(queryClient ? { reactQuery: { clientConfig: queryClient } } : {}) }}
+          options={{ syncWithLocation, disableTelemetry: true, reactQuery: { clientConfig: queryClient ?? FIXTURE_QUERY_CLIENT_CONFIG } }}
         >
           <OperationDocumentsProvider documents={operationDocuments}>
             {/* As the app's layout route does: hooks outside a resource surface resolve the active schema. */}
