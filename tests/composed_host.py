@@ -516,8 +516,11 @@ def run(args: argparse.Namespace) -> None:
         from django.conf import settings
         from django.core.management import call_command
         from django.db import connection
+        from django.db.models.signals import post_migrate
         from django.test import TransactionTestCase
         from django.test.runner import DiscoverRunner
+
+        from angee.base.testing.fixtures import disable_autovacuum
 
         class ComposedTestRunner(DiscoverRunner):
             """Prepare the generated host's schema before Django checks its models; report every outcome."""
@@ -530,6 +533,7 @@ def run(args: argparse.Namespace) -> None:
                 return super().suite_result(suite, result, **kwargs)
 
             def setup_databases(self, **kwargs: Any) -> Any:
+                post_migrate.connect(disable_autovacuum)
                 databases = super().setup_databases(**kwargs)
                 if "default" in kwargs.get("aliases", ()):
                     call_command("rebac", "sync", verbosity=0)
