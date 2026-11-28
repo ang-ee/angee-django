@@ -634,7 +634,9 @@ room within the organization's 20 concurrent GitHub-hosted jobs.
   SQLite, PostgreSQL and isolated addon job to succeed.
 - **Addon hosts:** one job runs the selected [standalone suites](#isolated-addon-test-hosts)
   once, including a new consumer addon outside the legacy project's activation
-  roots. Framework hosts reuse generated artifacts only when the compiler's
+  roots. Consumers with a declared `consumer-path` use the PostgreSQL 17 test
+  service with `vector` and `pg_trgm` in `template1`. Framework and bridge hosts
+  use SQLite. Framework hosts reuse generated artifacts only when the compiler's
   native `compose --if-stale` verification accepts them.
 - **Packages:** CI skips the framework package workspace when the plan finds no
   affected package. Reached packages and their pnpm dependents run typecheck and
