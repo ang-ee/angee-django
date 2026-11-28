@@ -87,8 +87,8 @@ from angee.messaging_templates.engine import (
     brand_values,
     clean_link,
     filter_names,
+    item_sources,
     refusal_item,
-    refusal_sources,
     url,
 )
 from angee.messaging_templates.html_checks import (
@@ -185,9 +185,10 @@ class refusals_only:  # a context manager named as a phrase at each entry, as co
 
     Every public entry of a walk runs inside it, so ``MessageTemplate.render``,
     ``MessageTemplate.preview`` and a sender rendering a walk itself are covered
-    whole. This addon's own refusals pass as they are: a ``ValidationError`` whose
-    items carry their source (:func:`~angee.messaging_templates.engine.refusal_sources`),
-    as every one :func:`~angee.messaging_templates.engine.refusal_item` builds does.
+    whole. This addon's own refusals pass as they are: a ``ValidationError`` each of
+    whose items carries its source (:func:`~angee.messaging_templates.engine.item_sources`),
+    as every one :func:`~angee.messaging_templates.engine.refusal_item` builds does; one
+    with a single item that does not, mixed in, is converted whole.
     ``MemoryError`` and ``RecursionError`` pass unconverted: they say the process ran
     out of room, not that the row cannot render, and no admitted row and values reach
     either. Any other exception, a ``ValidationError`` a filter, a tag or a loader
@@ -219,7 +220,7 @@ class refusals_only:  # a context manager named as a phrase at each entry, as co
     ) -> bool:
         if not isinstance(error, Exception) or isinstance(error, (MemoryError, RecursionError)):
             return False
-        if isinstance(error, ValidationError) and refusal_sources(error):
+        if isinstance(error, ValidationError) and None not in (sources := item_sources(error)) and sources:
             return False
         self.failure = type(error).__name__
         logger.error(

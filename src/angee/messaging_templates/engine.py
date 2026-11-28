@@ -128,15 +128,26 @@ REFUSAL_SOURCE = "source"
 """The ``params`` key of a send's refusal item that holds its :class:`RefusalSource`."""
 
 
-def refusal_sources(error: ValidationError) -> frozenset[RefusalSource]:
-    """The sources of a send's refusal items: empty for a refusal that is not this addon's, such as messaging's keyed
-    ones (a recipient's, the system channel's), whose items carry none. Safe on a keyed or a listed error alike. Every
-    ``ValidationError`` a render raises carries one (:class:`~angee.messaging_templates.walker.refusals_only`)."""
+_SOURCES = frozenset(RefusalSource)
+
+
+def item_sources(error: ValidationError) -> list[RefusalSource | None]:
+    """Each item's source in ``error``, keyed or listed, in order: ``None`` for an item that carries none, or carries a
+    ``params["source"]`` that is no :class:`RefusalSource` value, which is skipped, never raised."""
 
     keyed = getattr(error, "error_dict", None)
     items = error.error_list if keyed is None else [item for listed in keyed.values() for item in listed]
-    return frozenset(RefusalSource(item.params[REFUSAL_SOURCE]) for item in items
-                     if isinstance(item.params, Mapping) and REFUSAL_SOURCE in item.params)
+    sources = [item.params.get(REFUSAL_SOURCE) if isinstance(item.params, Mapping) else None for item in items]
+    return [RefusalSource(source) if isinstance(source, str) and source in _SOURCES else None for source in sources]
+
+
+def refusal_sources(error: ValidationError) -> frozenset[RefusalSource]:
+    """The sources of a send's refusal items (:func:`item_sources`): empty for a refusal that is not this addon's, such
+    as messaging's keyed ones (a recipient's, the system channel's), whose items carry none. Safe on a keyed or a listed
+    error alike. Every ``ValidationError`` a render raises has a source on each of its items
+    (:class:`~angee.messaging_templates.walker.refusals_only`)."""
+
+    return frozenset(source for source in item_sources(error) if source is not None)
 
 
 def refusal_item(

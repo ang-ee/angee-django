@@ -367,15 +367,20 @@ exception's own message, so no refusal's words quote a value
 
 ### A send's refusals
 
-Every refusal item a send returns from this addon carries its source in
+Every refusal item `send_as_system` returns from this addon carries its source in
 `params["source"]` (`REFUSAL_SOURCE`), one of `RefusalSource`, set where it is
-raised. A `RefusalSource` is a string enum: it compares equal to its string
+raised, and so does each of the test send's from its row and its render. The test
+send's own refusals before any render, `no_test_address` and a claim's
+`unavailable` ([A test send](#a-test-send)), carry none: read them by their codes.
+A `RefusalSource` is a string enum: it compares equal to its string
 (`"values"`) and serializes as it. A sender reads a refusal's sources with
 `refusal_sources(error)`, exported beside `SEND_CODES`: the set of its items'
 sources, keyed or not, and empty for a refusal that is not this addon's, whose
-items carry none. Every `ValidationError` a render raises carries a source: one
-that a filter, a tag or a loader raises without one is refused as `render_failed`
-(`unknown`), logged by its type alone. The sources are named for what a sender does:
+items carry none. Every item of every `ValidationError` a render raises carries a
+source: one that a filter, a tag or a loader raises with any item that does not,
+or whose `source` is no `RefusalSource`, is refused whole as `render_failed`
+(`unknown`), logged by its type alone. `item_sources(error)` gives each item's
+source in order, `None` where it has none, and never raises. The sources are named for what a sender does:
 
 | source | what a sender does |
 |---|---|

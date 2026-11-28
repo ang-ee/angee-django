@@ -57,6 +57,7 @@ from angee.messaging_templates.engine import (
     VALUE_NOT_PRINTED,
     VALUES_TOO_LARGE,
     RefusalSource,
+    item_sources,
     refusal_item,
     refusal_sources,
 )
@@ -885,20 +886,34 @@ def test_an_engine_failure_quoting_a_value_logs_the_templates_identity_and_type_
     )]
 
 
-@pytest.mark.parametrize("raised", ["listed", "keyed"])
+@pytest.mark.parametrize("raised", [
+    "listed", "keyed", "mixed listed", "mixed keyed", "a source that is no RefusalSource", "an unhashable source",
+])
 def test_a_validation_error_a_filter_raises_is_refused_as_render_failed_and_leaves_no_trace_of_its_words(
     system_channel: Any, caplog: pytest.LogCaptureFixture, raised: str,
 ) -> None:
-    """A ``ValidationError`` raised inside the render with no source, its words and ``params`` holding a value (as
-    Django's validators do), listed or keyed: through ``send_as_system``, the test send and both previews it is
-    ``render_failed``, source ``unknown``, with no chain to it, its words in no refusal, warning or log record."""
+    """A ``ValidationError`` raised inside the render whose items do not all carry a source, its words and
+    ``params`` holding a value (as Django's validators do): with none, listed or keyed; mixed with one item of this
+    addon's, listed or keyed; and with a ``source`` param that is no ``RefusalSource`` or cannot be hashed. Through
+    ``send_as_system``, the test send and both previews it is ``render_failed``, source ``unknown``, with no chain to
+    it, its words in no refusal, warning or log record."""
 
     del system_channel
     tester = create_platform_admin("messaging-templates-validating")
     row = _mail("Hi {{ name|upper }}.", {"name": "A name."}, key="tests.validating")
     row.sample = {"name": MARK}
     inner = ValidationError("upper refused %(value)s.", code="invalid", params={"value": MARK})
-    error = inner if raised == "listed" else ValidationError({"name": [inner]})
+    ours = refusal_item("The values are not JSON (TypeError).", INVALID_VALUES, RefusalSource.VALUES)
+    error = {
+        "listed": inner,
+        "keyed": ValidationError({"name": [inner]}),
+        "mixed listed": ValidationError([ours, inner]),
+        "mixed keyed": ValidationError({"values": [ours], "name": [inner]}),
+        "a source that is no RefusalSource": ValidationError(
+            "upper refused %(value)s.", code="invalid", params={"value": MARK, REFUSAL_SOURCE: "nobody's"}),
+        "an unhashable source": ValidationError(
+            "upper refused %(value)s.", code="invalid", params={"value": MARK, REFUSAL_SOURCE: [MARK]}),
+    }[raised]
     said = "The message template did not render: it raised ValidationError."
     with failing_filter("upper", error), caplog.at_level(logging.DEBUG):
         for caller in ("send_as_system", "test send", "preview", "preview of unsaved edits"):
@@ -1037,6 +1052,13 @@ def test_the_reader_of_a_refusals_sources_reads_listed_and_keyed_items_and_none_
     assert refusal_sources(values) == {RefusalSource.VALUES}
     assert refusal_sources(ValidationError({"to": ValidationError("Not one address.", code="invalid")})) == set()
     assert refusal_sources(ValidationError("A refusal of someone else's.")) == frozenset()
+    foreign = ValidationError("Not ours.", code="invalid")
+    nobodys = ValidationError("Not ours.", code="invalid", params={REFUSAL_SOURCE: "nobody's"})
+    unhashable = ValidationError("Not ours.", code="invalid", params={REFUSAL_SOURCE: ["values"]})
+    assert refusal_sources(ValidationError([values, foreign])) == {RefusalSource.VALUES}  # the sourced items alone
+    assert refusal_sources(ValidationError([nobodys, unhashable])) == frozenset()  # skipped, never raised
+    assert item_sources(ValidationError({"a": [values], "b": [foreign, nobodys, unhashable]})) == [
+        RefusalSource.VALUES, None, None, None]
 
 
 MARK = "SECRET-marker"
