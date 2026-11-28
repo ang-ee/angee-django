@@ -53,6 +53,7 @@ runs:
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.sources-token }}
+        GIT_CONFIG_GLOBAL: ${{ runner.temp }}/angee-consumer.gitconfig
         CONSUMER_SOURCES: ${{ inputs.sources }}
         CALLER_REPOSITORY: ${{ github.repository }}
         CALLER_SHA: ${{ github.sha }}
