@@ -472,38 +472,6 @@ export function formErrorsFromForm(errors: object): readonly string[] {
 }
 
 /**
- * Project `<field>.<row index>.<child field>` errors into the row-indexed
- * validation contract consumed by editable line cells.
- * @kind null
- * @reason Runtime infrastructure: composition, state, validation or lifecycle support without rendered anatomy.
- */
-export function lineRowErrorsFromDottedPaths(
-  errors: DottedPathFieldErrorMap,
-  field: string,
-): readonly (ValidationErrors | undefined)[] | undefined {
-  const prefix = `${field}.`;
-  const byRow = new Map<number, ValidationErrors>();
-  for (const [path, messages] of Object.entries(errors)) {
-    if (!path.startsWith(prefix)) continue;
-    const match = /^(\d+)\.(.+)$/.exec(path.slice(prefix.length));
-    if (!match) continue;
-    const index = Number(match[1]);
-    const childField = match[2] as string;
-    const entry = byRow.get(index) ?? { fieldErrors: {}, formErrors: [] };
-    entry.fieldErrors[childField] = [
-      ...(entry.fieldErrors[childField] ?? []),
-      ...messages,
-    ];
-    byRow.set(index, entry);
-  }
-  if (byRow.size === 0) return undefined;
-  const rows: (ValidationErrors | undefined)[] = [];
-  const maxIndex = Math.max(...byRow.keys());
-  for (let index = 0; index <= maxIndex; index += 1) rows.push(byRow.get(index));
-  return rows;
-}
-
-/**
  * Extract per-field and form-level validation messages from a mutation error.
  * The GraphQL runtime surfaces Django model-validation failures as structured
  * extensions; the base form binds field messages and shows the rest at form
@@ -690,6 +658,29 @@ function validationErrorMessage(error: unknown, fallback: string): string {
 }
 
 const EMPTY_FIELD_NAMES: readonly string[] = [];
+
+/**
+ * The dotted path of every field error the form holds (any type: a server refusal, a rule, a
+ * conflict), never the form-level `root` ones, sorted. A re-read reads it to clear exactly the
+ * errors whose value it replaced.
+ * @kind null
+ * @reason Runtime infrastructure: composition, state, validation or lifecycle support without rendered anatomy.
+ */
+export function fieldErrorPaths(errors: object): readonly string[] {
+  const paths: string[] = [];
+  const visit = (value: unknown, path: string): void => {
+    if (!value || typeof value !== "object") return;
+    if ("type" in value && typeof value.type === "string" && "message" in value) {
+      paths.push(path);
+      return;
+    }
+    for (const [name, child] of Object.entries(value)) {
+      if (name !== "ref" && name !== "types" && !(path === "" && name === "root")) visit(child, path ? `${path}.${name}` : name);
+    }
+  };
+  visit(errors, "");
+  return paths.sort();
+}
 
 /** Project RHF server errors into the backend dotted-path display contract. */
 export function serverErrorsFromForm(errors: object): Record<string, readonly string[]> {

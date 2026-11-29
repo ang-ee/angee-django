@@ -553,7 +553,9 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   explorer: trees, collection lists in split placement, session rails, smart
   views and the record pager; it changes which record is in the middle and
   never says anything about the record. The middle is the subject: the form,
-  its body sections, the statusbar and the primary toolbar. The right pane is
+  its body sections, the statusbar and the primary toolbar. `ConsoleLayout` hosts
+  `ControlBand` above that middle pane; shell notices remain above all panes.
+  The right pane is
   the context aside: what is around the record (its Timeline, Discussion,
   Tasks, Related), a page's selection inspector, and drill-ins; it may act on
   the record's process (answer, stop, revert, comment) or lead to a related
@@ -1020,13 +1022,18 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   predicates and required selections. Hand-building a resource view's Hasura
   `where` instead of using `ResourceQuery.toWhere` is a bug: the query owner
   validates canonical intent and translates it to the transport. This rule does
-  not prohibit variables for separate, authored GraphQL operations. A display
-  label never identifies a relation bucket. Invalid URL or favorite query state
-  must block dependent reads and offer recovery; dropping invalid constraints
-  silently broadens the user's query. Regression tests must exercise native
-  providers and table accessors, including grouping fields absent from visible
-  columns. Public API cutover guidance lives in the
-  [`@angee/ui` migration note](../../packages/ui/README.md#resource-query-migration).
+  not prohibit variables for separate, authored GraphQL operations. A list's
+  order goes on the wire as the list `ResourceQuery.toOrderBy` returns, one
+  single-key object per key in priority order, passed on as it is: a GraphQL
+  server reads one object's keys in its input type's own field order, so an
+  object carries no priority, and a read's `sorters` go the same way through
+  the patched Hasura provider ([stack](../stack.md)). A display label never
+  identifies a relation bucket. Invalid URL or favorite query state must block
+  dependent reads and offer recovery; dropping invalid constraints silently
+  broadens the user's query. Regression tests must exercise native providers
+  and table accessors, including grouping fields absent from visible columns.
+  Public API cutover guidance lives in the [`@angee/ui` migration
+  note](../../packages/ui/README.md#resource-query-migration).
 - A recipe's icon-button size keys are `iconSm`/`iconMd`/`iconLg` (one spelling
   across recipes). A default `size` is a visual contract — do not flip it without a
   requester (differing defaults like `Switch`/`ToggleGroup` `sm` vs `Toggle` `md`
@@ -2565,6 +2572,44 @@ owners so permitted actions remain visible but disabled, including keyboard,
 submit and upload paths. The app resets actor-bound queries on enter and exit;
 change subscriptions stay closed during preview because WebSockets retain their
 handshake actor. See [the provider](../../packages/app/src/providers/view-as.ts).
+
+A record form's draft is made against one record, its edit basis: the save
+sends its revision and the mode lock reads it. While the form holds no edits it
+is the record shown, in the same render; an accepted save moves it to the
+record written. A re-read keeps the draft and what was said about it: a server
+refusal stays under its field until the person changes that field or discards,
+an error about a value the re-read replaced goes, and a re-read that leaves no
+draft (another writer stored the person's own values) takes the draft's errors
+with it. A form holding no draft is reset whole. See
+[the save owner](../../packages/ui/src/views/form/use-form-view-save.ts).
+
+A resource field's metadata states three independent facts; read none of them
+from another:
+- `creatable`: a create through this resource offers the field;
+- `updatable`: this resource's update input accepts the field;
+- `createOnly`: the model refuses a change once a registered value is stored (a
+  create-only implementation selector), published only where this resource
+  writes the field. It implies no create path, which is `creatable` alone.
+
+A record form locks a `createOnly` field on an edit except while the record its
+draft was made against stores a key that is not registered, when the field can
+be chosen once more (a repair, `repairChoosable`). The repair asks the
+resource's repair read through the operation-documents seam
+(`useRepairChoicesOperation`: the `repairChoices` document the host's codegen
+generates for the root `roots.repairChoices` names, sent to the resource's own
+schema), so a resource without that root, or a host that generated no document
+for it, offers none; a person the server does not admit sees the field
+read-only with its words. It offers the field on a
+create only where it is `creatable`. While the repair's answer or a save is
+pending the selector is `loading`; a refused answer keeps it read-only with the
+server's words; a save that would send the repair's config without its selector
+is refused on the client. A page cannot unlock what
+the model's metadata locks: its own `createOnly: false` over a create-only
+selector changes nothing, and its own `createOnly: true` on a field the model
+does not make create-only locks it on an edit with no repair. The repair is
+the record form's: a rail row or a list never offers it, and a list, a board
+or any other surface that changes a stored record asks `fieldChangeable`
+(updatable and not create-only), never `fieldUpdatable` alone.
 
 `FormView` treats an existing record as read-only when its resource has no update
 root and the caller supplies no custom submit handler. A create-only resource can

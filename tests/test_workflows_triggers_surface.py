@@ -20,9 +20,9 @@ from rebac import (
 )
 
 from angee.graphql.data.resource_fields import _field_enum_values
+from angee.graphql.impl import ConsoleImplChoicesQuery
 from angee.graphql.impl import impl_choices as graphql_impl_choices
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.integrate.schema import ConsoleImplChoicesQuery
 from angee.integrate.testing.integration import Integration
 from angee.resources.testing.models import Resource
 from angee.workflows import schema as workflow_schema
@@ -327,9 +327,13 @@ def test_message_source_defaults_and_record_model_use_the_same_canonical_identit
     assert str(trigger) == "Message ingested: message"
 
 
-def test_source_choices_follow_workflow_authority_without_widening_other_registries(trigger_surface):
-    """A non-admin author can configure a source; ordinary readers cannot inspect its defaults."""
+def test_source_choices_follow_workflow_authority_without_widening_other_registries(trigger_surface, settings):
+    """A non-admin author can configure a source; ordinary readers cannot inspect its defaults.
+
+    The model's own policy admits without the choices admission hook: a host with none set still answers.
+    """
     _schema, _workflow, editor, viewer, starter = trigger_surface
+    settings.ANGEE_IMPL_CHOICES_ADMISSION = ""
     schema = addon_schema({"console": {"query": [ConsoleImplChoicesQuery]}}, "console")
     query = """query($model: String!, $field: String!) {
       impl_choices(model: $model, field: $field) { key defaults }
