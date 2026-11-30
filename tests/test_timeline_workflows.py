@@ -22,13 +22,13 @@ from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.states import RunStatus, WaitingKind
 from angee.workflows.testing.drivers import decide, deliver_decision_wakes, load_workflow, run_until
 from angee.workflows.testing.models import StepRun, WorkflowRun
+from angee.workflows.testing.review import review as review  # noqa: F401 -- shared real review driver
+from angee.workflows.testing.review import start_review
+from angee.workflows.testing.steps import document
 from angee.workflows.timeline import RunKind, TimelineSelection
 from tests.conftest import create_user
 from tests.mtidemo.models import MtiChild, MtiParent
 from tests.test_timeline import read_timeline, timeline_entries
-from tests.test_workflows_review import review as review  # noqa: F401 -- shared real review driver
-from tests.test_workflows_review import start_review
-from tests.workflow_steps import document
 
 pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("workflow_step_classes")]
 

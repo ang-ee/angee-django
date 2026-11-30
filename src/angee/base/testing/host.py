@@ -39,6 +39,8 @@ SCRUBBED_NAMES = frozenset({
     "DJANGO_SETTINGS_MODULE", "DJANGO_COMPOSE_MODE", "DATABASE_URL",
     "CACHE_URL", "REDIS_URL", "CELERY_BROKER_URL", "SENTRY_DSN",
 })
+# Intentional opt-ins for pytest, never inputs to composition or the host checks.
+PYTEST_ENV_OPTIONS = ("ANGEE_RECORD_FIXTURES", "ANGEE_TEST_CHANNEL_REDIS_URL", "ANGEE_TIMED_TESTS")
 # Every test host owns its in-process transport and reference currency.
 TEST_HOST_SETTINGS: Mapping[str, Any] = {
     "ANGEE_MONEY_REFERENCE_CURRENCY": "USD",
@@ -217,6 +219,7 @@ def run(
     ], cwd=host_root, env=environ, check=False, timeout=timeout)
     if checks.returncode:
         return checks.returncode
+    environ.update({name: os.environ[name] for name in PYTEST_ENV_OPTIONS if name in os.environ})
     return subprocess.run([
         # The host owns the import path: pytest-django must not add an enclosing project's.
         sys.executable, "-m", "pytest", "--ds", SETTINGS_MODULE, "-o", "django_find_project=false",

@@ -45,16 +45,12 @@ INSTALLED_APPS = [
     "angee.iam_integrate_oidc",
     "angee.agents",
     "angee.agents_integrate_anthropic",
-    "angee.agents_integrate_openai",
-    "angee.agents_integrate_ollama",
-    "angee.agents_runtime_pydantic",
     "angee.workflows",
     "angee.decisions",
     "angee.extraction",
     "angee.workflows_extraction",
     "angee.workflows_integrate",
     "angee.knowledge",
-    "angee.knowledge_graph_pgvector",
     "angee.knowledge_integrate_notion",
     "angee.mcp",
     "angee.storage",
@@ -86,25 +82,16 @@ INSTALLED_APPS = [
     "angee.posts",
     "angee.platform",
     "angee.platform_integrate_vcs",
-    # Every remaining source addon that declares models. Django resolves an
-    # abstract model's app_label from the registry when the class is created, so
-    # an addon whose models a test imports while its app is absent gets
-    # app_label=None — permanently, for the process, whichever test imported it
-    # first. `test_resource_fixtures` composes every addon's sources and needs
-    # them all labelled; installing them here is what makes that independent of
-    # test order. They contribute abstract sources only (bare test settings run
-    # no composer), which is why this is a registry fact, not a model change.
     "angee.integrate_github",
     "angee.messaging_integrate_imap",
     "angee.operator",
     "angee.parties_integrate_carddav",
     "angee.calendar_integrate_google",
     "angee.calendar_integrate_ics",
-    "angee.platform_integrate_operator",
     "angee.resources.testing",
     "angee.provenance.testing",
     "angee.integrate.testing",
-    "angee.workflows.testing",
+    "angee.workflows.testing.apps.SharedWorkflowsTestingConfig",
     "angee.calendar.testing",
     "tests.linesdemo",
     "tests.chatterdemo",
