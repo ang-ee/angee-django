@@ -556,7 +556,12 @@ This addon ships the `base` layout, the `header`, `footer`, `button`, `quote`,
 English and, for the parts, Spanish. The `table` block is a data table, not a
 presentation one: an optional `caption` above it, `columns.*` as `th scope="col"`
 headings (no heading row when there are none) and `rows.*.*` as its cells, as wide as
-the mail, its cells padded and ruled, long words broken; its plain-text form is the
+the mail, its cells padded and ruled. A word stays whole, so a column is at least its
+longest word wide (`overflow-wrap:break-word`; `word-break:break-word` would let auto
+table layout squeeze short columns until their words split); each cell grows to at
+most 160px (`max-width`), so a longer token, a link or a code, breaks rather than
+widening the mail. A table whose columns' longest words, plus padding, pass the mail's
+534px content column overflows its card instead of splitting words. Its plain-text form is the
 caption, then the headings and each row on a line, cells joined by ` | `. Its two loops
 count toward the walk's `LOOP_DEPTH_LIMIT` of four through includes, so a row may
 list tables, and a list may hold such rows, but no deeper. The layout is one 600px column with the

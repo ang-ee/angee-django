@@ -294,7 +294,10 @@ def test_the_table_block_is_a_data_table_as_wide_as_the_mail(library: Any) -> No
     assert "role" not in table and table["aria-label"] == "Order lines"
     style = table["style"] or ""
     assert table["width"] == "100%" and "width:100%" in style and "border-collapse:collapse" in style
-    assert library["kit"].font_body in style and "word-break:break-word" in style, "the cells inherit both"
+    assert library["kit"].font_body in style and "overflow-wrap:break-word;word-wrap:break-word" in style
+    # word-break:break-word lets a column's minimum width break anywhere, so the table squeezed short words mid-word;
+    # overflow-wrap keeps every word whole, and each cell's max-width breaks only a token wider than a cell may grow.
+    assert "word-break" not in rendered.html
     heads = [attrs for name, attrs, _ in document.elements if name == "th"]
     cells = [attrs for name, attrs, _ in document.elements if name == "td"]
     assert len(heads) == 2 and all(attrs["scope"] == "col" for attrs in heads)
@@ -302,6 +305,7 @@ def test_the_table_block_is_a_data_table_as_wide_as_the_mail(library: Any) -> No
     for attrs in (*heads, *cells):
         style = attrs["style"] or ""
         assert "padding:6px 8px" in style and "font-size:14px;line-height:20px" in style
+        assert style.endswith("max-width:160px"), style
         assert re.search(r"border-bottom:1px solid #[0-9a-f]{6}", style), style
         assert {"brand-border"} <= set((attrs["class"] or "").split())
     assert all("brand-muted" in (attrs["class"] or "") for attrs in heads)

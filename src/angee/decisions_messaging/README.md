@@ -108,7 +108,7 @@ half of the mail (fifteen plain facts' worth, 24,990 characters), the longest cu
 first and none longer than a plain value; short cells stay whole. The fullest such
 mail spends at most 390 of a render's 500 loop and include renders and 376 of its
 500 value items, and its HTML, the default kit's markup summed with the longest
-text every limit admits, is about 84 KB, under Gmail's clipping size (about
+text every limit admits, is about 88 KB, under Gmail's clipping size (about
 102 KB); a kit's font stack of the most 255 characters adds about 6 KB.
 `_text_limit` in the models module states the arithmetic. The question's reason is
 cut the same way, to `REASON_TEXT_LIMIT` or `DIGEST_REASON_TEXT_LIMIT`. The app

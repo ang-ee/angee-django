@@ -27,7 +27,8 @@ live in code docstrings.
   - **New in message templates.** The shipped `table` block: an optional
     `caption`, `columns.*` headings as `th scope="col"` (no heading row without
     them) and `rows.*.*` cells, a data table as wide as the mail in the brand's
-    colours and fonts, and a plain-text form of the caption, then the headings and
+    colours and fonts, its words kept whole and a token longer than a 160px cell
+    broken, and a plain-text form of the caption, then the headings and
     each row on a line, cells joined by ` | `. **Changed:** the walk's
     `LOOP_DEPTH_LIMIT` is four loops, counted through includes, where it was two, so
     a row may list tables inside a list; the pass's `RenderBudget` still charges every
