@@ -687,11 +687,13 @@ selection. The two aggregate checks wait for their workers.
   `max_locks_per_transaction` to 256 for one-transaction schema creation.
   The framework `uv` verdict requires selection, quality and every reached
   SQLite, PostgreSQL and isolated addon job to succeed.
-- **Addon hosts:** SQLite workers divide the selected
+- **Addon hosts:** the bounded workers divide the selected
   [standalone suites](#isolated-addon-test-hosts) across their shards. Each
   suite runs once, including a new consumer addon outside the legacy project's
-  activation roots. Framework hosts reuse generated artifacts when the
-  compiler's native `compose --if-stale` verification accepts them.
+  activation roots. Consumers with a declared `consumer-path` use PostgreSQL 17
+  with `vector` and `pg_trgm` in `template1`; framework and bridge hosts use
+  SQLite. Framework hosts reuse generated artifacts when the compiler's native
+  `compose --if-stale` verification accepts them.
 - **Packages:** CI skips the framework package workspace when the plan finds no
   affected package. Reached packages and their pnpm dependents run typecheck and
   tests. The owning distribution checks use the required built package cohort.
