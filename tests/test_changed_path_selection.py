@@ -391,6 +391,33 @@ def test_framework_requires_native_or_shared_suite_enrollment(tmp_path, monkeypa
         changed_path_selection.validate_framework_suites(tmp_path, isolated_suites(tmp_path, {library: "angee.leaf"}))
 
 
+def test_framework_preserves_native_suite_fallback_when_discovery_fails(tmp_path, monkeypatch) -> None:
+    addon = tmp_path / "src/angee/leaf"
+    (addon / "tests").mkdir(parents=True)
+    (addon / "tests/test_contract.py").touch()
+    (addon / "pytest.ini").write_text("[pytest]\ntestpaths = tests\n")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests/test_shared.py").touch()
+    (tmp_path / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github/postgres-selection.txt").touch()
+    (tmp_path / ".test_durations_postgres").write_text("{}")
+    git(tmp_path, "init")
+    base = commit(tmp_path)
+    (addon / "models.py").touch()
+    head = commit(tmp_path)
+    reason = "native app graph unavailable: discovery failed"
+    monkeypatch.setattr(
+        changed_path_selection, "installed_graph", lambda root, apps: (AppGraph({}, {}, {}), reason),
+    )
+
+    plan, dispatch = selection_plan(tmp_path, base, head, framework=True, apps=(), extra=(), donor=None, pytest_args=())
+
+    assert plan["shared"] == Selection("full", reason, ("tests",))
+    assert plan["hosts"] == Selection("full", reason, ("angee.leaf",))
+    assert dispatch["sqlite"]["matrix"][0]["addons"] == {"angee.leaf": []}
+
+
 @pytest.mark.parametrize("path", ["pytest.ini", "tests/settings.py", "settings.yaml"])
 def test_shared_runner_settings_keep_global_coverage(addon_repo, path) -> None:
     root, graph, paths = addon_repo
