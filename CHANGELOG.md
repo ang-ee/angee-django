@@ -10,6 +10,29 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.messaging_templates`: **A shipped template declares what every mail of its key must print.**
+  `MessageTemplate.must_print`, a list of declared paths, is stated by a shipped
+  template's resource row and held for every row of the key, an override or a
+  deployment's own row in any language (`key_must_print`, the union of the key's
+  baselines', shown read-only in the console under Variables). **Removed:** the
+  `must_print` argument of `send_as_system` and `MessageTemplate.render` (and its
+  bare-string `TypeError`): a sender's constant moves into its template's resource row
+  (`must_print: [link]`), as `iam_messaging`'s sign-in mail and `decisions_messaging`'s
+  three mails now do; their `must_print=` arguments and `QUESTION_LINK` and
+  `DIGEST_LINKS` are gone. **New behaviour:** the test send and both previews are held
+  to the key's requirement as the real send is, a refusal shown as any render refusal;
+  a save refuses a template whose text does not declare or print a required path
+  (`value_not_printed`), so a shipped row that does not print its own fails its load;
+  a requirement a reload adds logs each override that cannot print it, marks it
+  "default updated" and refuses "Keep override" for it. A later resource row that omits
+  `must_print` leaves the stored value: removing a requirement states `[]`. The content
+  hash fingerprints the column only when it states a requirement, so no existing row's
+  hash changes. **A host:** run `makemigrations` (the column, and the baseline
+  constraint `message_template_baseline_hash` replaced by
+  `message_template_baseline_columns`), reload the install tiers of `iam_messaging` and
+  `decisions_messaging`, and regenerate the SDL and `@angee/gql` (one read-only field,
+  `MessageTemplate.key_must_print`). No permission schema changes.
+
 - `angee.decisions`: **Disclosure fix: GraphQL's `context` is the question's
   context as the reader is shown it.** It returned the stored context whole to every
   reader of the question, so a reader whose read on a referenced record, or on a

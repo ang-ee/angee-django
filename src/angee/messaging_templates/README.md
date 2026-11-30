@@ -210,8 +210,8 @@ float holds where `floatformat` or `pluralize` reads it, a moment the local zone
 cannot hold, a bare date printed with a time), `values_too_large` (the values
 over 50,000 characters of JSON), `message_template_refused` (the
 walk), `value_not_linkable` (a value printed through `url` that gives no link),
-`value_not_printed` (a value passed in `must_print` that a body does not
-print; see [Sending as system work](#sending-as-system-work)), `render_budget` (a pass's `RenderBudget`; the subject and preheader get a
+`value_not_printed` (a value the row's key requires, its shipped template's
+`must_print`, that a body does not print; see [Sending as system work](#sending-as-system-work)), `render_budget` (a pass's `RenderBudget`; the subject and preheader get a
 tenth of a body's), `subject_too_long`, `no_brand_kit`, and `render_failed` for
 any other failure, which is logged first as one error record naming the row (its
 kind, key and language) and the exception's type, never its message or its traceback,
@@ -268,7 +268,7 @@ permission), in the kit it names or the default one.
 
 ## Sending as system work
 
-`MessageTemplate.objects.send_as_system(row, *, reason, to, values, kit=None, must_print=())`
+`MessageTemplate.objects.send_as_system(row, *, reason, to, values, kit=None)`
 sends one effective template to one address with the caller's values, as named
 system work: system mail, which a person's button may cause when the caller's
 own permission decided the send, the causing actor recorded in the caller's
@@ -292,10 +292,29 @@ The verb takes a row: a key with no row raises `DoesNotExist` from the caller's
 own lookup, and a caller that offers the send to a person turns it into its own
 coded refusal.
 
-A caller that mails a credential or a call to action passes the paths of the
-values the mail is useless without as `must_print`, an iterable of paths
-(`["link"]`, `["person.first_name"]`; a bare string is a `TypeError`). Each is
-refused `value_not_printed`, one item per path and body, as follows. For every
+What a mail is useless without, a credential or a call to action's target, is
+its key's to declare, not the caller's: the shipped template's resource row
+states `must_print`, a list of the declared paths every mail of the key must
+print:
+
+```yaml
+- xref: template.sign_in_link.en
+  kind: template
+  key: iam_messaging.sign_in_link
+  variables:
+    link: The single-use sign-in link the server builds; whoever opens it can sign in once.
+  must_print: [link]
+```
+
+Only a shipped template states it (one constraint keeps it empty on every other
+row); an override neither copies nor edits it. Whichever row renders, an override
+or a deployment's own row in any language, is held to the union of the key's
+shipped rows' declarations in every language (`MessageTemplate.key_must_print`,
+which the console shows read-only under Variables). A later resource row that
+omits `must_print` leaves the stored value: removing a requirement states `[]`.
+Every render of a row of the key is held to it: the send, the test send and both
+previews. Each required path is refused `value_not_printed`, one item per path
+and body, as follows. For every
 path, before anything renders: a path the row no longer declares, once (an
 override may edit `variables` as well as the text), and a body with no output of
 it, through any include, a condition around it or not (a value only tested, or
@@ -314,8 +333,19 @@ must-print value distinct (a link or a long code is; a two-digit number is not).
 Before a run that mails one link to many recipients, a caller asks
 `MessageTemplate.objects.clean_link(value, path="link")`: for a value as a
 render prepares it, the link a mail prints, `""` for a blank one, or exactly the
-render's `value_not_linkable` refusal. The preview's "Nothing reads …" warning stays
-a warning: it knows no caller's requirement. The row renders as the instance holds it: edits not yet saved are
+render's `value_not_linkable` refusal.
+
+A save refuses the part a save can see: a template whose text does not declare a
+required path, or a body that does not print it, is refused `value_not_printed`
+(a shipped row against its own `must_print`, so a shipped row that does not
+print its declared path fails its resource load; any other row against its
+key's). What only a render can tell, a value blank or left out by a condition
+for some values, or a block or layout edited after, the previews and the send
+refuse. A requirement a reload adds is checked against the key's existing
+rows: an override that cannot print it is logged at the load, marked "default
+updated", and refused by "Keep override" until its text prints it.
+
+The row renders as the instance holds it: edits not yet saved are
 sent, and a row never saved is refused `not_effective`. `to` is one entry as
 messaging's `clean_recipient` reads it; pass a bare address, since a typed name
 fills the display name of a handle that has none. Nothing is idempotent: a caller
@@ -437,8 +467,7 @@ gives it no source:
   cannot carry (`cannot_carry`), no system channel
   (`SystemChannelMissing.code`), and a system channel not connected
   (`OutboundEmailChannelMissing.code`).
-- a caller's own mistakes: `ValueError` for a blank `reason`, `TypeError` for a
-  `must_print` that is one string rather than an iterable of paths.
+- a caller's own mistake: `ValueError` for a blank `reason`.
 - `MemoryError` and `RecursionError` from the render, which pass through as
   they are.
 
@@ -452,7 +481,8 @@ row's `preview` alone, as a preview is, and the mail is named system work on
 `send_as_system`'s one path, under the reason
 `messaging_templates.message_template.send_test`, with `actor` recorded as who
 caused it (the message's `created_by`, and the actor of the changeset its rows
-join). In order:
+join). It is held to what every mail of the row's key must print, as the real
+send is, so a sample that leaves a required link out refuses here first. In order:
 
 1. `MessageTemplate.send_test_refusal()`, under `actor`: without `preview`,
    `PermissionDenied` before the verb reads anything else, whatever the host's
