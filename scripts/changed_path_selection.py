@@ -34,6 +34,8 @@ GRAPH_INPUTS = {
     "pyproject.toml", "uv.lock", "pytest.ini", "setup.cfg", "tox.ini",
     ".python-version", "settings.py", "settings.yaml",
     ".test_durations", ".test_durations_postgres", "tests/settings.py", "tests/settings.yaml",
+    # host.py loads the same base fixture plugin for every native addon suite.
+    "src/angee/base/testing/host.py", "src/angee/base/testing/fixtures.py",
 }
 PERMISSION_INPUTS = {Path("permissions.zed"), Path("permissions.extends.zed")}
 WORKSPACE_INPUTS = {Path("pyproject.toml"), Path("uv.lock")}
@@ -221,7 +223,7 @@ def web_reader_paths(
                     change.name == "package.json"
                     and (
                         "*/web/package.json" in source
-                        or test.is_relative_to(directory) and re.search(
+                        or (test.is_relative_to(directory) or addon in source) and re.search(
                             r"""['"]web(?:['"]\s*/\s*['"]|/)package\.json['"]""", source,
                         )
                     )
@@ -415,9 +417,12 @@ def conftest_imports(path: Path, reference: re.Pattern[str]) -> set[str]:
 
 def ini_plugins(path: Path) -> set[str]:
     """Read explicit pytest plugin modules from the suite's native addopts."""
-    from iniconfig import IniConfig
+    from iniconfig import IniConfig, ParseError
 
-    args = shlex.split(IniConfig(str(path)).get("pytest", "addopts", "") or "")
+    try:
+        args = shlex.split(IniConfig(str(path)).get("pytest", "addopts", "") or "")
+    except (OSError, ParseError, ValueError):
+        return set()
     return {
         name for index, arg in enumerate(args)
         if arg.startswith("-p") and (name := arg[2:] or (args[index + 1] if index + 1 < len(args) else ""))
@@ -468,9 +473,12 @@ def import_reach(
         reach.update(graph.find_descendants(module))
 
     for directory, addon in isolated.items():
-        conftest = root / directory / "conftest.py"
-        if (conftest.is_file() and exact_reach.intersection(conftest_imports(conftest, reference))) or (
-            exact_reach.intersection(ini_plugins(root / directory / "pytest.ini"))
+        conftests = [root / directory / "conftest.py"]
+        if tests_dir := conventional_test_dir(root, directory):
+            conftests.extend((root / tests_dir).rglob("conftest.py"))
+        if exact_reach.intersection(ini_plugins(root / directory / "pytest.ini")) or any(
+            conftest.is_file() and exact_reach.intersection(conftest_imports(conftest, reference))
+            for conftest in conftests
         ):
             reach.add(f"{addon}.conftest")
     root_conftest = root / "conftest.py"
