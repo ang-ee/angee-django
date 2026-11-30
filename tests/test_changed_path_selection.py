@@ -707,7 +707,7 @@ def test_web_input_selects_its_python_reader_and_native_frontend_jobs(addon_repo
     assert dispatch["postgres"]["matrix"] == []
 
 
-@pytest.mark.parametrize("population_edit", ["provision", "requires_apps", "ready", "signal"])
+@pytest.mark.parametrize("population_edit", ["provision", "provision_import", "requires_apps", "ready", "signal"])
 def test_parties_provision_diff_keeps_app_population_unchanged(addon_repo, monkeypatch, population_edit) -> None:
     root, graph, paths = addon_repo
     addon = Path("fixture_addons/leaf")
@@ -728,22 +728,14 @@ def test_parties_provision_diff_keeps_app_population_unchanged(addon_repo, monke
     git(root, "init")
     base = commit(root)
     old = config.read_text()
-    if population_edit == "provision":
-        management = root / addon / "management"
-        management.mkdir()
-        (management / "__init__.py").write_text(
-            "from django.core.management.base import CommandError\n"
-            "class KeyRepairIncomplete(CommandError):\n"
-            "    \"\"\"A repair saved some rows.\"\"\"\n",
-        )
-        new = "from fixture_addons.leaf.management import KeyRepairIncomplete\n" + old.replace(
+    if population_edit in {"provision", "provision_import"}:
+        new = old.replace(
             "        context.call('renormalize_handles')",
             "        for repair in ('renormalize_handles', 'renormalize_organization_domains'):\n"
-            "            try:\n"
-            "                context.call(repair)\n"
-            "            except KeyRepairIncomplete as incomplete:\n"
-            "                context.stderr.write(str(incomplete))",
+            "            context.call(repair)",
         )
+        if population_edit == "provision_import":
+            new = "from fixture_addons.leaf.management import KeyRepairIncomplete\n" + new
     elif population_edit == "requires_apps":
         new = old.replace("    def ready", "    requires_apps = ('fixture_addons.base',)\n    def ready")
     elif population_edit == "ready":

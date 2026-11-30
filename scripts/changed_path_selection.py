@@ -953,54 +953,14 @@ def unchanged_manifest(root: Path, base: str | None, path: Path) -> bool:
         return False
 
 
-def provisioning_exception(module: ast.Module, name: str) -> bool:
-    """A pure management error declaration may be imported by the provisioning hook."""
-    imports = {
-        "__future__": {"annotations"},
-        "django.core.management.base": {"CommandError"},
-    }
-    for node in module.body:
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
-            continue
-        if isinstance(node, ast.ImportFrom) and not node.level and node.module in imports and all(
-            alias.name in imports[node.module] and alias.asname is None for alias in node.names
-        ):
-            continue
-        if (
-            isinstance(node, ast.ClassDef) and node.name == name and not node.decorator_list and not node.keywords
-            and len(node.bases) == 1 and isinstance(node.bases[0], ast.Name) and node.bases[0].id == "CommandError"
-            and len(node.body) == 1 and isinstance(node.body[0], ast.Expr)
-            and isinstance(node.body[0].value, ast.Constant) and isinstance(node.body[0].value.value, str)
-        ):
-            continue
-        return False
-    return any(isinstance(node, ast.ClassDef) and node.name == name for node in module.body)
-
-
-def population_signature(root: Path, path: Path, addon: str, source: bytes, ref: str | None = None) -> str:
+def population_signature(source: bytes) -> str:
     """Compare executable app population declarations independent of post-provision work."""
     tree = ast.parse(source)
-    provision_names: set[str] = set()
     for node in tree.body:
         if isinstance(node, ast.ClassDef):
             for member in node.body:
                 if isinstance(member, ast.FunctionDef) and member.name == "compose_provision":
-                    provision_names.update(
-                        candidate.id for child in member.body for candidate in ast.walk(child)
-                        if isinstance(candidate, ast.Name)
-                    )
                     member.body = []
-    population_names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
-    for node in tuple(tree.body):
-        if (
-            isinstance(node, ast.ImportFrom) and not node.level and node.module == f"{addon}.management"
-            and len(node.names) == 1 and (name := node.names[0].name) in provision_names - population_names
-            and node.names[0].asname is None
-        ):
-            module = path.parent / "management/__init__.py"
-            data = git(root, "show", f"{ref}:{module.as_posix()}").stdout if ref else (root / module).read_bytes()
-            if provisioning_exception(ast.parse(data), name):
-                tree.body.remove(node)
     return ast.dump(tree)
 
 
@@ -1014,13 +974,11 @@ def population_reason(root: Path, base: str | None, changes: Sequence[Path], gra
             previous = git(root, "show", f"{base}:{path.as_posix()}")
             if previous.returncode == 0:
                 try:
-                    if population_signature(root, path, owner[1], previous.stdout, base) == population_signature(
-                        root, path, owner[1], (root / path).read_bytes(),
-                    ):
+                    if population_signature(previous.stdout) == population_signature((root / path).read_bytes()):
                         continue
                 except (OSError, SyntaxError, ValueError):
                     pass
-        return f"app population may change (registration, dependencies, ready or signals): {path}"
+        return f"app population may change (registration, dependencies, ready, signals or imports): {path}"
     return ""
 
 
