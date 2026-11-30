@@ -69,7 +69,7 @@ from angee.graphql.data.hasura import AngeeHasuraWriteBackend, CreationClaim, ha
 from angee.graphql.ids import PublicID, require_instance_for_id
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
 from angee.messaging_templates.models import MessageTemplate as MessageTemplateModel
-from angee.messaging_templates.models import MessageTemplateQuerySet, key_requirements
+from angee.messaging_templates.models import MessageTemplateQuerySet
 from angee.messaging_templates.walker import (
     RenderedMessage,
     TemplatePreview,
@@ -88,8 +88,8 @@ RenderedMessageType = strawberry.type(RenderedMessage, name="RenderedMessageType
 MessageTemplatePreviewType = strawberry.type(TemplatePreview, name="MessageTemplatePreviewType")
 
 
-_KEY_REQUIREMENTS = key_requirements(MessageTemplate._base_manager.all())
-"""What a read of many rows annotates for each row's key's requirement, under the model's own name for it."""
+_KEY_MUST_PRINT = MessageTemplateQuerySet.key_must_print_annotation(MessageTemplate._base_manager.all())
+"""What a list annotates for each row's ``key_must_print``, built by the model's queryset under its own name."""
 
 
 def _row_fact(name: str) -> BaseExpression:
@@ -140,7 +140,7 @@ class MessageTemplateType(AngeeNode):
 
     @strawberry_django.field(
         only=["kind", "key"],
-        annotate=_KEY_REQUIREMENTS,
+        annotate=_KEY_MUST_PRINT,
     )
     def key_must_print(parent: strawberry.Parent[MessageTemplateModel]) -> list[str]:
         """What every mail of this row's kind and key must print, whichever row it is: the union of its shipped
@@ -204,7 +204,7 @@ class MessageTemplateType(AngeeNode):
         only=["kind", "key", "language", "is_baseline"],
         annotate={
             "_overrides_default": lambda info: _row_fact("overrides_default"),
-            **_KEY_REQUIREMENTS,
+            **_KEY_MUST_PRINT,
         },
         extensions=[PermissionsExtension(("write",))],
     )
@@ -343,7 +343,7 @@ class MessageTemplatePreviewQuery:
         row = authorized_permission_target(
             info, MessageTemplate, template, "read",
             # What every mail of the row's key must print, which the preview applies, read with the row.
-            shape=lambda rows: rows.annotate(**_KEY_REQUIREMENTS),
+            shape=lambda rows: cast("MessageTemplateQuerySet[Any]", rows).with_key_must_print(),
         )
         return row.preview(
             kit=_named_brand_kit(info, brand_kit),

@@ -63,6 +63,7 @@ from django.core.validators import RegexValidator
 from django.db import IntegrityError, models, transaction
 from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Cast, Length
+from django.utils.functional import cached_property
 from django.views.decorators.debug import sensitive_variables
 from rebac import PermissionDenied, actor_context, current_actor, system_context, to_object_ref, to_subject_ref
 
@@ -434,24 +435,13 @@ _KIND_HANDLERS: Mapping[MessageTemplateKind, MessageTemplateKindHandler] = {
 _MESSAGE_KINDS = [str(kind) for kind in MessageTemplateKind if kind.handler.carries_message_fields]
 
 
-_KEY_REQUIREMENTS = "_key_requirements"
-"""The annotation :attr:`MessageTemplate.key_must_print` reads, which :func:`key_requirements` alone spells for a
-read of many rows."""
+_KEY_MUST_PRINT = "_key_must_print"
+"""The annotation of each row's key's baselines' ``must_print`` lists, whose union
+:attr:`MessageTemplate.key_must_print` takes; :meth:`MessageTemplateQuerySet.key_must_print_annotation` alone spells it
+for a read."""
 
 
-def key_requirements(rows: models.QuerySet[Any]) -> dict[str, JSONArraySubquery]:
-    """The annotation a read of many rows carries so each row's :attr:`MessageTemplate.key_must_print` costs no
-    statement: each outer row's key's baselines' ``must_print``, every language, as one JSON array of theirs, read
-    unscoped, under the one name that property reads. ``rows`` names the model."""
-
-    return {_KEY_REQUIREMENTS: JSONArraySubquery(
-        rows.model._base_manager.filter(
-            is_baseline=True, kind=models.OuterRef("kind"), key=models.OuterRef("key"),
-        ).order_by("language").values(_item=models.F("must_print")),
-    )}
-
-
-def _key_must_print(declared: Iterable[list[str]]) -> tuple[str, ...]:
+def _paths_union(declared: Iterable[list[str] | None]) -> tuple[str, ...]:
     """The union of baselines' ``must_print``, sorted: what every mail of their key must print."""
 
     return tuple(sorted({path for paths in declared for path in paths or ()}))
@@ -564,10 +554,11 @@ class MessageTemplateQuerySet[TemplateT: MessageTemplate](
         absent. ``kinds`` and ``keys`` are iterables of names (a bare string is
         refused, not iterated); ``keys`` ``None`` reads every key of ``kinds``.
         Rows are read through this queryset's scope, so a caller with no actor
-        reads through ``MessageTemplate.system_queryset()``. Every baseline of a
-        key it reads, in any language, is among the rows it loads, so it sets
-        each chosen row's :attr:`MessageTemplate.key_must_print` from them at no
-        further statement.
+        reads through ``MessageTemplate.system_queryset()``. While its scope admits
+        every baseline of a key, as every reader's does (every signed-in reader
+        reads every template), each of them, in any language, is among the rows it
+        loads, so it sets each chosen row's :attr:`MessageTemplate.key_must_print`
+        from them at no further statement.
         """
 
         if isinstance(kinds, str) or isinstance(keys, str):
@@ -592,7 +583,7 @@ class MessageTemplateQuerySet[TemplateT: MessageTemplate](
             )
             pair = languages[chosen]
             row = effective[identity] = pair[False] if False in pair else pair[True]
-            row.__dict__["_key_must_print"] = _key_must_print(
+            row.key_must_print = _paths_union(
                 rows_in[True].must_print for rows_in in languages.values() if True in rows_in
             )
         return effective
@@ -618,19 +609,43 @@ class MessageTemplateQuerySet[TemplateT: MessageTemplate](
             models.Q(is_baseline=True) | models.Q(language=self.default_language()), kind=kind, key=key,
         ).exists()
 
+    @staticmethod
+    def _key_baselines(model: type[models.Model], kind: Any, key: Any) -> models.QuerySet[Any]:
+        """The baselines of ``kind`` and ``key`` (values, or outer references), every language, read unscoped through
+        the base manager, which writes no permission audit row: what a key must print is the senders' contract, the
+        same for every reader. The one predicate of :meth:`key_must_print` and :meth:`key_must_print_annotation`."""
+
+        return model._base_manager.filter(is_baseline=True, kind=kind, key=key)
+
+    @classmethod
+    def key_must_print_annotation(cls, rows: models.QuerySet[Any]) -> dict[str, JSONArraySubquery]:
+        """The annotation a read of many rows carries so each row's :attr:`MessageTemplate.key_must_print` costs no
+        statement: each outer row's key's baselines' ``must_print`` lists, every language, as one JSON array
+        (base's :class:`~angee.base.expressions.JSONArraySubquery`), under the one name that property reads.
+        ``rows`` names the model, as a row fact's builder's does."""
+
+        shipped = cls._key_baselines(rows.model, models.OuterRef("kind"), models.OuterRef("key"))
+        return {_KEY_MUST_PRINT: JSONArraySubquery(shipped.order_by("language").values(_item=models.F("must_print")))}
+
+    def with_key_must_print(self) -> MessageTemplateQuerySet[TemplateT]:
+        """These rows, each with what its key must print read in the same statement
+        (:meth:`key_must_print_annotation`), as :meth:`with_row_facts` reads the row facts."""
+
+        return self.annotate(**self.key_must_print_annotation(self))
+
     def key_must_print(self, kind: str, key: str) -> tuple[str, ...]:
         """The paths every mail of ``kind`` and ``key`` must print: the union of its baselines' ``must_print`` in
-        every language, sorted; empty for a key no baseline declares, a deployment's own key among them.
+        every language, sorted; empty for a key no baseline declares, a deployment's own key among them, and for a
+        layout, block or part, which states none (and is read for none).
 
-        One structural statement through the base manager, which writes no permission audit row: the requirement is
-        the senders' contract, the same for every reader. :meth:`effective_rows` sets it on the row it chooses at no
-        statement, and :attr:`MessageTemplate.key_must_print` reads it here once for a row loaded another way.
+        One structural statement over :meth:`_key_baselines`. :meth:`effective_rows` sets it on the row it chooses
+        at no statement, a read of many rows annotates it (:meth:`with_key_must_print`), and
+        :attr:`MessageTemplate.key_must_print` asks it here for a row read neither way, one not yet saved among them.
         """
 
-        declared = self.model._base_manager.filter(is_baseline=True, kind=kind, key=key).values_list(
-            "must_print", flat=True,
-        )
-        return _key_must_print(declared)
+        if str(kind) not in _MESSAGE_KINDS:
+            return ()
+        return _paths_union(self._key_baselines(self.model, kind, key).values_list("must_print", flat=True))
 
     def named_rows(self, names: Iterable[str], *, language: str) -> dict[str, TemplateT]:
         """Return the row a recipient in ``language`` reads for each template name (``blocks/button``) that has one.
@@ -1261,20 +1276,19 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
 
         return MessageTemplateKind(self.kind).handler
 
-    @property
+    @cached_property
     def key_must_print(self) -> tuple[str, ...]:
         """The paths every mail of this row's kind and key must print, whichever row it is: the union of the key's
-        baselines' :attr:`must_print` (:meth:`MessageTemplateQuerySet.key_must_print`). Set by
-        :meth:`MessageTemplateQuerySet.effective_rows` on the row it chooses, or from a list's
-        annotation (:func:`key_requirements`), else read once and kept on the row."""
+        baselines' :attr:`must_print`; none for a layout, block or part, read for none. Assigned by
+        :meth:`MessageTemplateQuerySet.effective_rows` on the row it chooses, taken from a read's annotation
+        (:meth:`MessageTemplateQuerySet.with_key_must_print`), else read once
+        (:meth:`MessageTemplateQuerySet.key_must_print`) by kind and key, which a row not yet saved has, and kept."""
 
-        if (known := self.__dict__.get("_key_must_print")) is None:
-            listed = self.__dict__.get(_KEY_REQUIREMENTS)
-            known = self.__dict__["_key_must_print"] = (
-                _key_must_print(listed) if listed is not None
-                else type(self).objects.key_must_print(self.kind, self.key)
-            )
-        return known
+        if not self.handler.carries_message_fields:
+            return ()
+        if (declared := self.__dict__.get(_KEY_MUST_PRINT)) is not None:
+            return _paths_union(declared)
+        return type(self).objects.key_must_print(self.kind, self.key)
 
     @property
     def is_effective(self) -> bool:
@@ -1687,10 +1701,15 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         loaded = tuple(instances)
         walker = TemplateWalker(saving=True)
         rows = cls.objects
-        required = {(row.kind, row.key): rows.key_must_print(row.kind, row.key) for row in loaded}
+        base = cls._base_manager.all()
+        declared = dict(  # what each loaded template's key must print, every language, in one statement
+            base.filter(pk__in=[row.pk for row in loaded if row.handler.carries_message_fields])
+            .annotate(**MessageTemplateQuerySet.key_must_print_annotation(base)).values_list("pk", _KEY_MUST_PRINT)
+        )
+        must_print = {(row.kind, row.key): _paths_union(declared.get(row.pk) or ()) for row in loaded}
         for instance in loaded:
             if (refusal := walker.walk(instance, rows.filter(is_baseline=True)).print_refusal(
-                    required[instance.kind, instance.key])) is not None:
+                    must_print[instance.kind, instance.key])) is not None:
                 raise refusal
             try:
                 walk = walker.judge(instance, rows)
@@ -1707,7 +1726,7 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
                     instance.handler.template_name(instance.key), instance.language, deployment,
                     "; ".join(dict.fromkeys(refusals)),
                 )
-        for (kind, key), paths in sorted(required.items()):
+        for (kind, key), paths in sorted(must_print.items()):
             for row in rows.filter(kind=kind, key=key, is_baseline=False).order_by("language") if paths else ():
                 if (refusal := walker.judge(row, rows).print_refusal(paths)) is not None:
                     logger.warning(
