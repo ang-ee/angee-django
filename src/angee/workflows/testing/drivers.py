@@ -14,6 +14,7 @@ from django.conf import settings
 from rebac import system_context
 
 from angee.base.testing.signals import observe as observe
+from angee.jobs.testing import capture_task_sends as capture_tasks  # noqa: F401 -- historical context manager
 from angee.workflows import tasks
 from angee.workflows.runner import runner
 from angee.workflows.states import StepRunStatus
