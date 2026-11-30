@@ -127,6 +127,54 @@ def test_permissions_cost_the_same_at_one_and_at_twenty_five_rows(db: None) -> N
     many.assert_ceiling(statements=one.statements, repeated=one.repeated)
 
 
+_REQUIRED = """{ message_templates(where: {kind: {_eq: "TEMPLATE"}}) {
+  key language is_baseline key_must_print can_keep_override
+} }"""
+LINKED = {"link": "Where the reader signs in."}
+
+
+def test_every_row_of_a_key_reads_its_requirement_and_an_override_that_cannot_print_it_is_never_kept(
+    db: None,
+) -> None:
+    """The type's ``key_must_print`` is the key's requirement on every row of it, an override's own column empty
+    though it is; ``can_keep_override`` is false for an override whose text cannot print it, true for one that can."""
+
+    del db
+    admin = create_platform_admin("messaging-templates-console-requiring")
+    _row("layout", "base", baseline=True)
+    _row("template", "tests.console_must", baseline=True, source="[Sign in]({{ link }})", variables=LINKED,
+         must_print=["link"])
+    _row("template", "tests.console_must", baseline=True, language="es", source="[Entrar]({{ link }})",
+         variables=LINKED)
+    _row("template", "tests.console_must", source="Hello, and welcome.", variables=LINKED)
+    _row("template", "tests.console_must", language="es", source="[Entrar]({{ link }}) otra vez.", variables=LINKED)
+    rows = result_data(execute_schema(_schema(), _REQUIRED, {}, user=admin))["message_templates"]
+    assert sorted((row["language"], row["is_baseline"], row["key_must_print"], row["can_keep_override"])
+                  for row in rows) == [
+        ("en", False, ["link"], False), ("en", True, ["link"], False),
+        ("es", False, ["link"], True), ("es", True, ["link"], False),
+    ]
+
+
+def test_the_keep_gate_reads_a_lists_requirements_in_its_one_statement(db: None) -> None:
+    """Overrides of keys that require nothing: the requirement each needs is the list's annotation, so one row and
+    three cost the same statements."""
+
+    del db
+    admin = create_platform_admin("messaging-templates-console-keep-lister")
+    schema = _schema()
+    _row("layout", "base", baseline=True)
+    _row("template", "tests.keep_0", baseline=True)
+    _row("template", "tests.keep_0")
+    one = _measured(schema, _REQUIRED, {}, admin)
+    for index in (1, 2):
+        _row("template", f"tests.keep_{index}", baseline=True)
+        _row("template", f"tests.keep_{index}")
+    many = _measured(schema, _REQUIRED, {}, admin)
+    assert (len(one.data["message_templates"]), len(many.data["message_templates"])) == (2, 6)
+    many.assert_ceiling(statements=one.statements, repeated=one.repeated)
+
+
 def test_presence_asks_preview_because_create_is_not_decidable_for_the_type(db: None) -> None:
     """The tripwire for the console page's presence ref, ``#preview``.
 
