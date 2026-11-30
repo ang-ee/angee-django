@@ -212,7 +212,7 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
         )
 
     def concern_labels(self, reader: Any) -> list[str]:
-        """The labels of the records this question concerns that ``reader`` reads (a bill number, a supplier).
+        """The labels of the records this question concerns that ``reader`` reads (an order number, a supplier).
 
         In link order. A record ``reader`` may not read, or whose read was revoked, is
         left out, and so is every record of a question ``reader`` may not read. A list
@@ -313,7 +313,7 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
         """The facts of this question's context ``reader`` is shown (:meth:`context_for`) that have a value.
 
         In stored order. A fact with an empty value (``None`` or ``""``) is left out, as
-        the card's grid leaves it out. As :meth:`concern_labels` returns labels, the
+        the card leaves it out. As :meth:`concern_labels` returns labels, the
         caller slices and counts.
         """
         return [fact for fact in self.context_for(reader).facts if fact.value not in (None, "")]

@@ -74,10 +74,12 @@ for (const [ring, shadow] of RINGS) {
 }
 
 // The other shapes the packages spell: a ring while a control's popup is open, the card frame's ring
-// while its body has keyboard focus, and the danger ring of an invalid control that has focus.
+// while its body has keyboard focus, the scroll area's ring while its own viewport has it, and the
+// danger ring of an invalid control that has focus.
 for (const [candidate, selector, shadow] of [
   ["data-[popup-open]:focus-ring", ".data-\\[popup-open\\]\\:focus-ring", "var(--ring)"],
   ["has-[[data-slot=card-body]:focus-visible]:focus-ring", ".has-\\[\\[data-slot\\=card-body\\]\\:focus-visible\\]\\:focus-ring", "var(--ring)"],
+  ["has-[>:focus-visible]:focus-ring", ".has-\\[\\>\\:focus-visible\\]\\:focus-ring", "var(--ring)"],
   ["data-[invalid]:focus:focus-ring-danger", ".data-\\[invalid\\]\\:focus\\:focus-ring-danger", "var(--ring-danger)"],
 ]) {
   test(`${candidate} compiles to a rule that draws the ring`, async () => {
