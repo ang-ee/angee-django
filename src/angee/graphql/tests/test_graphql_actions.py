@@ -10,7 +10,6 @@ import strawberry
 from django.contrib.auth.models import AnonymousUser, Group, Permission
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
-from graphql import GraphQLError
 from rebac import (
     PermissionDenied,
     RelationshipTuple,
@@ -39,6 +38,7 @@ from angee.graphql.schema import AngeeSchema
 from angee.graphql.testing.documents import graphql_request
 from angee.iam.testing import create_user
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
+from graphql import GraphQLError
 
 
 @pytest.mark.parametrize("camel_case_keys", [True, False])

@@ -84,13 +84,18 @@ def test_addon_frontend_edit_reaches_its_python_reader() -> None:
     graph = addon_graph(ROOT, ())
     suites = isolated_suites(ROOT, graph.owners)
     action = Path("src/angee/messaging_integrate_imap/web/src/ImportImapSampleAction.tsx")
-    unrelated = Path("tests/test_composed_examples.py")
-    shared, hosts = select(ROOT, [action], [unrelated], graph, isolated=suites, legacy=True)
-    assert hosts.mode == "selected"
-    assert "angee.messaging_integrate_imap" in hosts.paths
-    assert "angee.uom" not in hosts.paths
-    assert shared.mode != "full"
-    assert unrelated.as_posix() not in shared.paths
+    reader = Path("tests/test_messaging_imap.py")
+    shared_tests = [Path("tests/test_composed_examples.py")]
+    if (ROOT / reader).is_file():
+        shared_tests.append(reader)
+    shared, hosts = changed_path_selection.web_reader_paths(ROOT, [action], shared_tests, suites, graph.owners)
+
+    if reader in shared_tests:
+        assert shared == {reader}
+        assert hosts == {}
+    else:
+        assert shared == set()
+        assert hosts == {"angee.messaging_integrate_imap": [reader.as_posix()]}
 
 
 def test_calendar_change_reaches_global_composition_readers(framework) -> None:
@@ -117,7 +122,7 @@ def test_postgres_examples_profile_runs_for_its_inputs(framework, change: str, m
 
 
 @pytest.mark.parametrize("path", [
-    "uv.lock", ".python-version", "tests/conftest.py", "src/angee/calendar/apps.py",
+    "uv.lock", ".python-version", "tests/conftest.py",
     "src/angee/storage/permissions.zed", "src/angee/projects/removed_module.py",
     "src/angee/checklists/testing/models.py", ".agents/tools/owner-map-guard.py",
 ])
@@ -183,6 +188,42 @@ def test_test_helper_reaches_mixed_importer_without_a_runtime_edge(addon_repo) -
     shared, _ = select(root, [Path("fixture_addons/leaf/testing.py")], paths, graph)
     assert "fixture_addons/mixed/tests/test_contract.py" in shared.paths
     assert "fixture_addons/base/tests/test_contract.py" not in shared.paths
+
+
+def test_active_addon_python_does_not_reach_unrelated_root_fixtures(addon_repo) -> None:
+    root, graph, paths = addon_repo
+    (root / "conftest.py").write_text("from fixture_addons.leaf import testing\n")
+    addon = Path("fixture_addons/leaf")
+    (root / addon / "apps.py").touch()
+    for change in (addon / "apps.py", addon / "models.py"):
+        shared, hosts = select(
+            root, [change], paths, graph, isolated=graph.owners, legacy=True,
+            shared_apps=frozenset({"fixture_addons.leaf"}),
+        )
+        assert shared.mode == "selected"
+        assert "tests/test_registry.py" in shared.paths
+        assert "tests/test_profile.py" not in shared.paths
+        assert "fixture_addons.base" not in hosts.paths
+        assert {"fixture_addons.leaf", "fixture_addons.consumer"} <= set(hosts.paths)
+
+
+def test_changed_support_reaches_only_native_fixture_consumers(addon_repo) -> None:
+    root, graph, paths = addon_repo
+    leaf = Path("fixture_addons/leaf")
+    consumer = Path("fixture_addons/consumer")
+    support = leaf / "testing.py"
+    (root / consumer / "pytest.ini").write_text(
+        "[pytest]\ntestpaths = tests\naddopts = -p fixture_addons.leaf.testing\n",
+    )
+    shared_paths = [path for path in paths if path.parts[0] == "tests"]
+    shared, hosts = select(root, [support], shared_paths, graph, isolated=graph.owners, legacy=True)
+
+    assert shared.mode == "empty"
+    assert hosts.paths == ("fixture_addons.consumer", "fixture_addons.leaf", "fixture_addons.mixed")
+
+    (root / "conftest.py").write_text("from fixture_addons.leaf import testing\n")
+    shared, _ = select(root, [support], shared_paths, graph, isolated=graph.owners, legacy=True)
+    assert shared.mode == "full"
 
 
 def test_owned_resource_and_inactive_permissions_select_actual_readers(addon_repo) -> None:
@@ -326,20 +367,28 @@ def test_standalone_assertion_edits_keep_lint_without_production_typing() -> Non
     assert checks([assertion], "unavailable base", suites, framework=True).paths == ("lint", "python", "source")
 
 
-def test_framework_rejects_an_addon_suite_stranded_by_its_removed_config(tmp_path) -> None:
-    suite = tmp_path / "src/angee/leaf/tests"
+def test_framework_requires_native_or_shared_suite_enrollment(tmp_path, monkeypatch) -> None:
+    library = Path("src/angee/leaf")
+    suite = tmp_path / library / "tests"
     suite.mkdir(parents=True)
     (suite / "test_contract.py").write_text("def test_contract(): pass\n")
     config = tmp_path / "pyproject.toml"
     config.write_text('[tool.pytest.ini_options]\ntestpaths = ["tests", "src/angee/leaf/tests"]\n')
-    changed_path_selection.validate_framework_suites(tmp_path)
+    changed_path_selection.validate_framework_suites(tmp_path, {})
 
     config.write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
-    with pytest.raises(ValueError, match="addon suite requires a native pytest.ini: src/angee/leaf/tests"):
+    (suite.parent / "pytest.ini").write_text("[pytest]\ntestpaths = tests\n")
+    monkeypatch.setattr(
+        changed_path_selection, "installed_graph", lambda root, apps: (AppGraph({}, {}, {}), ""),
+    )
+    with pytest.raises(ValueError, match="native addon ownership or shared pytest testpaths: src/angee/leaf/tests"):
         selection_plan(tmp_path, None, None, framework=True, apps=(), extra=(), donor=None, pytest_args=())
 
-    (suite.parent / "pytest.ini").write_text("[pytest]\ntestpaths = tests\n")
-    changed_path_selection.validate_framework_suites(tmp_path)
+    native = isolated_suites(tmp_path, {library: "angee.leaf"})
+    changed_path_selection.validate_framework_suites(tmp_path, native)
+    (suite.parent / "pytest.ini").unlink()
+    with pytest.raises(ValueError, match="src/angee/leaf/tests"):
+        changed_path_selection.validate_framework_suites(tmp_path, isolated_suites(tmp_path, {library: "angee.leaf"}))
 
 
 @pytest.mark.parametrize("path", ["pytest.ini", "tests/settings.py", "settings.yaml"])
@@ -511,18 +560,44 @@ def test_custom_native_layout_broadens_host_selection(addon_repo) -> None:
     assert hosts.reason == "custom isolated test layout"
 
 
-@pytest.mark.parametrize("change", ["fixture_addons/leaf/host_fixtures.py", "fixture_addons/leaf/web/widget.tsx"])
-def test_declared_isolated_plugin_reaches_its_host_without_a_runtime_edge(addon_repo, change: str) -> None:
+@pytest.mark.parametrize("conftest", ["conftest.py", "tests/conftest.py", "tests/nested/conftest.py"])
+def test_declared_isolated_plugin_reaches_its_host_without_a_runtime_edge(addon_repo, conftest: str) -> None:
     root, graph, paths = addon_repo
     fixtures = Path("fixture_addons/leaf/host_fixtures.py")
     (root / fixtures).write_text("import pytest\n")
     (root / "fixture_addons/mixed/tests/test_contract.py").write_text("def test_contract(): pass\n")
-    (root / "fixture_addons/mixed/conftest.py").write_text(
-        "pytest_plugins = ('fixture_addons.leaf.host_fixtures',)\n",
-    )
-    _, hosts = select(root, [Path(change)], paths, graph, isolated=graph.owners)
+    plugin = root / "fixture_addons/mixed" / conftest
+    plugin.parent.mkdir(parents=True, exist_ok=True)
+    plugin.write_text("pytest_plugins = ('fixture_addons.leaf.host_fixtures',)\n")
+    _, hosts = select(root, [fixtures], paths, graph, isolated=graph.owners)
     assert "fixture_addons.mixed" in hosts.paths
     assert "fixture_addons.base" not in hosts.paths
+
+    source = Path("fixture_addons/leaf/models.py")
+    _, hosts = select(root, [source], paths, graph, isolated=graph.owners)
+    assert "fixture_addons.mixed" not in hosts.paths
+
+
+@pytest.mark.parametrize("path", ["src/angee/base/testing/host.py", "src/angee/base/testing/fixtures.py"])
+def test_universal_native_runner_inputs_reach_every_suite(addon_repo, path: str) -> None:
+    root, graph, paths = addon_repo
+    shared, hosts = select(root, [Path(path)], paths, graph, isolated=graph.owners)
+    assert shared.mode == hosts.mode == "full"
+    assert set(hosts.paths) == set(graph.owners.values())
+
+
+def test_helper_imported_by_the_native_runner_reaches_every_suite(addon_repo, monkeypatch) -> None:
+    root, graph, paths = addon_repo
+    leaf = Path("fixture_addons/leaf")
+    plugin = Path("fixture_addons/base/testing.py")
+    (root / plugin).write_text("from fixture_addons.leaf.testing import VALUE\n")
+    monkeypatch.setattr(changed_path_selection, "NATIVE_RUNNER_INPUTS", {plugin})
+
+    _, hosts = select(root, [leaf / "testing.py"], paths, graph, isolated=graph.owners)
+
+    assert hosts.mode == "full"
+    assert hosts.reason == "a changed input reaches the native test runner"
+    assert set(hosts.paths) == set(graph.owners.values())
 
 
 @pytest.mark.parametrize("name", ["permissions.extends.zed", "sample.edi.xml", "invoice.pdf", "documents.console.ts"])
@@ -617,6 +692,167 @@ def test_codegen_change_checks_generated_types_without_fragment_ui_tests(tmp_pat
     assert plan["stack"].paths == ("angee.consumer",)
 
 
+@pytest.mark.parametrize("web_file", ["package.json", "src/fixtures.recorded.json"])
+def test_web_input_selects_its_python_reader_and_native_frontend_jobs(addon_repo, monkeypatch, web_file) -> None:
+    root, graph, _ = addon_repo
+    addon = Path("fixture_addons/leaf")
+    asset = addon / "web" / web_file
+    (root / asset.parent).mkdir(parents=True)
+    (root / asset).write_text("{}")
+    (root / "pnpm-workspace.yaml").touch()
+    (root / ".github/ci").mkdir(parents=True)
+    (root / ".github/postgres-selection.txt").touch()
+    (root / ".test_durations").write_text("{}")
+    (root / ".test_durations_postgres").write_text("{}")
+    reader = addon / "tests/test_reader.py"
+    (root / reader).write_text(f"ASSET = '{asset.as_posix()}'\n")
+    shared_reader, unrelated = Path("tests/test_manifest.py"), Path("tests/test_profile.py")
+    (root / shared_reader).write_text(
+        "from fixture_addons.leaf import models\n"
+        "MANIFEST = Path(models.__file__).parent / 'web' / 'package.json'\n",
+    )
+    git(root, "init")
+    base = commit(root)
+    (root / asset).write_text('{"changed": true}')
+    if web_file == "package.json":
+        # The two existing-tool lockfiles in PR 625 still own full frontend checks.
+        (root / "pnpm-lock.yaml").touch()
+        (root / ".github/ci/pnpm-lock.yaml").touch()
+    head = commit(root)
+
+    monkeypatch.setattr(changed_path_selection, "installed_graph", lambda root, apps: (graph, ""))
+    monkeypatch.setattr(
+        changed_path_selection, "collected",
+        lambda root, args: ({shared_reader: "", unrelated: ""}, [], None, False),
+    )
+    monkeypatch.setattr(changed_path_selection, "pnpm_projects", lambda root, projects=(): {addon / "web"})
+
+    plan, dispatch = selection_plan(root, base, head, framework=True, apps=(), extra=(), donor=None, pytest_args=())
+
+    manifest = web_file == "package.json"
+    assert plan["quality"].paths == ("source",)
+    assert plan["shared"].paths == ((shared_reader.as_posix(),) if manifest else ())
+    assert plan["hosts"].paths == ("fixture_addons.leaf",)
+    assert plan["stack"].mode == ("full" if manifest else "selected")
+    assert plan["packages"].mode == ("full" if manifest else "empty")
+    assert dispatch["sqlite"]["matrix"][0]["addons"] == {"fixture_addons.leaf": ["tests/test_reader.py"]}
+    assert dispatch["postgres"]["matrix"] == []
+
+
+@pytest.mark.parametrize("population_edit", ["provision", "provision_import", "requires_apps", "ready", "signal"])
+def test_parties_provision_diff_keeps_app_population_unchanged(addon_repo, monkeypatch, population_edit) -> None:
+    root, graph, paths = addon_repo
+    addon = Path("fixture_addons/leaf")
+    config = root / addon / "apps.py"
+    config.write_text(
+        "class PartiesConfig(AppConfig):\n"
+        "    name = 'fixture_addons.leaf'\n"
+        "    def compose_provision(self, context):\n"
+        "        context.call('renormalize_handles')\n"
+        "    def ready(self):\n"
+        "        signals.connect()\n",
+    )
+    (root / ".github").mkdir()
+    (root / ".github/postgres-selection.txt").touch()
+    (root / ".test_durations").write_text("{}")
+    (root / ".test_durations_postgres").write_text("{}")
+    (root / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
+    git(root, "init")
+    base = commit(root)
+    old = config.read_text()
+    if population_edit in {"provision", "provision_import"}:
+        new = old.replace(
+            "        context.call('renormalize_handles')",
+            "        for repair in ('renormalize_handles', 'renormalize_organization_domains'):\n"
+            "            context.call(repair)",
+        )
+        if population_edit == "provision_import":
+            new = "from fixture_addons.leaf.management import KeyRepairIncomplete\n" + new
+    elif population_edit == "requires_apps":
+        new = old.replace("    def ready", "    requires_apps = ('fixture_addons.base',)\n    def ready")
+    elif population_edit == "ready":
+        new = old.replace("signals.connect()", "signals.connect(weak=False)")
+    else:
+        new = "signals.connect()\n" + old
+    config.write_text(new)
+    head = commit(root)
+    monkeypatch.setattr(changed_path_selection, "installed_graph", lambda root, apps: (graph, ""))
+    monkeypatch.setattr(
+        changed_path_selection, "collected", lambda root, args: ({path: "" for path in paths}, [], None, False),
+    )
+
+    plan, _ = selection_plan(root, base, head, framework=True, apps=(), extra=(), donor=None, pytest_args=())
+
+    if population_edit == "provision":
+        assert plan["shared"].mode == "selected"
+        assert "tests/test_registry.py" in plan["shared"].paths
+        assert "tests/test_profile.py" not in plan["shared"].paths
+    else:
+        assert plan["shared"].mode == plan["hosts"].mode == "full"
+        assert "app population may change" in plan["shared"].reason
+
+
+def test_runner_change_in_stacked_history_keeps_first_parent_plan_full(addon_repo, monkeypatch) -> None:
+    root, graph, paths = addon_repo
+    (root / ".github/workflows").mkdir(parents=True)
+    runner = root / ".github/workflows/reusable-checks.yml"
+    runner.touch()
+    (root / ".github/postgres-selection.txt").touch()
+    (root / ".test_durations").write_text("{}")
+    (root / ".test_durations_postgres").write_text("{}")
+    (root / "pyproject.toml").write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
+    git(root, "init")
+    base = commit(root)
+    runner.write_text("name: Checks\n")
+    lower = commit(root)
+    (root / "fixture_addons/leaf/models.py").write_text("RECURRENCE = 1\n")
+    head = commit(root)
+    monkeypatch.setattr(changed_path_selection, "installed_graph", lambda root, apps: (graph, ""))
+    monkeypatch.setattr(
+        changed_path_selection, "collected", lambda root, args: ({path: "" for path in paths}, [], None, False),
+    )
+
+    stacked, _ = selection_plan(root, base, head, framework=True, apps=(), extra=(), donor=None, pytest_args=())
+    rebased, _ = selection_plan(root, lower, head, framework=True, apps=(), extra=(), donor=None, pytest_args=())
+
+    assert stacked["shared"].mode == stacked["stack"].mode == "full"
+    assert "reusable-checks.yml" in stacked["shared"].reason
+    assert rebased["shared"].mode == "selected"
+
+
+def test_consumer_deferred_selection_can_use_all_five_shards(addon_repo, monkeypatch) -> None:
+    root, graph, _ = addon_repo
+    git(root, "init")
+    base = commit(root)
+    (root / "fixture_addons/leaf/models.py").write_text("VARIABLE = 1\n")
+    head = commit(root)
+    monkeypatch.setattr(changed_path_selection, "installed_graph", lambda root, apps: (graph, ""))
+
+    plan, dispatch = selection_plan(root, base, head, framework=False, apps=(), extra=(), donor=None, pytest_args=())
+
+    assert plan["shared"].mode == "selected"
+    assert plan["shared"].paths == ()
+    assert dispatch["consumer_splits"] == 5
+
+
+def test_consumer_native_hosts_keep_five_workers(addon_repo, monkeypatch) -> None:
+    root, graph, _ = addon_repo
+    suites = {Path(f"addons/addon{index}"): f"addon{index}" for index in range(8)}
+    for path in suites:
+        (root / path).mkdir(parents=True)
+        (root / path / "pytest.ini").touch()
+    monkeypatch.setattr(
+        changed_path_selection, "installed_graph",
+        lambda root, apps: (AppGraph(graph.owners | suites, {}, {}), ""),
+    )
+    _, dispatch = selection_plan(root, None, None, framework=False, apps=(), extra=(), donor=None, pytest_args=())
+
+    shards = dispatch["sqlite"]["matrix"]
+    assert len(shards) == 5
+    assigned = [addon for shard in shards for addon in shard["addons"]]
+    assert sorted(assigned) == sorted(set(graph.owners.values()) | set(suites.values()))
+
+
 def test_postgres_dispatch_preserves_backend_nodes_and_excludes_unreached_hosts(tmp_path) -> None:
     (tmp_path / ".github").mkdir()
     (tmp_path / ".github/postgres-selection.txt").write_text(
@@ -699,6 +935,20 @@ def test_unknown_input_keeps_native_no_tests_collected_for_required_full_run(tmp
     assert json.loads(run.stdout.splitlines()[0]) == {
         "mode": "full", "reason": "shared or unowned input: mystery.xml", "paths": [],
     }
+
+
+def test_consumer_full_fallback_runs_pytest_once(tmp_path, monkeypatch) -> None:
+    def native_pytest(args, plugins):
+        assert len(plugins) == 1
+        return pytest.ExitCode.TESTS_FAILED, False
+
+    def duplicate_collection(*args, **kwargs):
+        pytest.fail("full fallback must use the original pytest result")
+
+    monkeypatch.setattr(changed_path_selection, "run_pytest", native_pytest)
+    monkeypatch.setattr(changed_path_selection, "collected", duplicate_collection)
+
+    assert changed_path_selection.run_selected([], root=tmp_path, base=None, head=None) == pytest.ExitCode.TESTS_FAILED
 
 
 def test_consumer_collects_with_callers_prepopulated_registry_and_import_paths(tmp_path: Path) -> None:

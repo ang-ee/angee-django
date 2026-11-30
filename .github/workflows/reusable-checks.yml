@@ -357,7 +357,7 @@ jobs:
             (if .stack.mode != "empty" or ($slot == "angee-messaging-bridges" and $shared != "empty")
              then [{kind: "integration", group: 1, splits: 1}] else [] end)
             + (if $slot != "angee" and $slot != "angee-messaging-bridges" then
-                (if $shared == "full" then 5 elif $shared == "selected" then 1 else 0 end) as $splits |
+                .consumer_splits as $splits |
                 [range(1; $splits + 1) | {kind: "consumer", group: ., splits: $splits}]
                else [] end)
           ' <<< "$plan")
@@ -503,7 +503,8 @@ jobs:
           status=0
           for addon in "${addons[@]}"; do
             echo "::group::$addon"
-            "${python[@]}" -m angee.base.testing.host "$addon" "${args[@]}" || status=1
+            mapfile -t targets < <(jq -r --arg addon "$addon" '.[$addon][]' <<< "$ADDONS")
+            "${python[@]}" -m angee.base.testing.host "$addon" "${args[@]}" "${targets[@]}" || status=1
             echo "::endgroup::"
           done
           exit "$status"

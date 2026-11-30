@@ -97,8 +97,8 @@ def make_addon(
     Resource convenience inputs use canonical ledger paths; authored TOML carries
     resources-relative paths. Dependencies on known addon apps become native
     Requires-Dist edges; foreign app declarations remain ``requires_apps``.
-    Tests outside this directory import ``addon_fixture_resources`` to scope the
-    temporary packages and metadata alongside their module monkeypatches.
+    The base pytest plugin scopes the temporary packages and metadata alongside
+    their callers' module monkeypatches.
     """
 
     name = name or f"tests._addon_{next(_TEST_ADDON_SEQ)}"

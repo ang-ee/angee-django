@@ -1,33 +1,25 @@
-"""Shared pytest infrastructure for framework-core and source-addon tests."""
+"""Fixtures for the shared foundation, compiler and cross-addon contracts."""
 
 from __future__ import annotations
 
 import os
 from collections.abc import Iterator
-from typing import Any
 
 import pytest
-from django.db import models
 from rebac import ObjectRef, to_object_ref
 
 from angee.agents.testing import models as agents_models  # noqa: F401 -- register shared FK targets
-from angee.agents.testing.providers import StubInferenceBackend as StubInferenceBackend
 from angee.base.testing.fixtures import installed_app_registry as installed_app_registry
-from angee.base.testing.packages import addon_fixture_resources as addon_fixture_resources
 from angee.base.testing.packages import make_addon as make_addon
 from angee.base.testing.packages import write_addon_package as write_addon_package
-from angee.checklists.testing import models as checklists_models  # noqa: F401 -- register checklist results
 from angee.decisions.testing import models as decisions_models  # noqa: F401 -- register shared FK targets
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import assert_private_hasura_insert_access as assert_private_hasura_insert_access
 from angee.graphql.testing.schemas import addon_schema as addon_schema
 from angee.iam.testing import create_platform_admin as create_platform_admin
 from angee.iam.testing import create_user as create_user
-from angee.iam.testing.roster.models import Role
 from angee.iam_integrate_oidc.models import CredentialOidc as AbstractCredentialOidc
 from angee.iam_integrate_oidc.models import OAuthClientOidc as AbstractOAuthClientOidc
-from angee.iam_messaging.testing import models as iam_messaging_models  # noqa: F401 -- register sign-in links
-from angee.intake.models import Need as AbstractNeed
 from angee.integrate.models import Credential as AbstractCredential
 from angee.integrate.models import ExternalAccount as AbstractExternalAccount
 from angee.integrate.models import OAuthClient as AbstractOAuthClient
@@ -40,7 +32,6 @@ from angee.integrate_vcs.models import Repository as AbstractRepository
 from angee.integrate_vcs.models import Source as AbstractSource
 from angee.integrate_vcs.models import Template as AbstractTemplate
 from angee.integrate_vcs.models import VcsBridge as AbstractVcsBridge
-from angee.integrate_vcs.testing import StubVCSBackend as StubVCSBackend
 from angee.knowledge.models import Link as AbstractLink
 from angee.knowledge.models import MarkdownPage as AbstractMarkdownPage
 from angee.knowledge.models import Page as AbstractPage
@@ -50,10 +41,6 @@ from angee.knowledge.testing import vault_for as vault_for
 from angee.knowledge_integrate_notion.models import NotionConnection as AbstractNotionConnection
 from angee.messaging.testing import models as messaging_models  # noqa: F401 -- register messaging test models
 from angee.messaging.testing.models import Channel
-from angee.platform.models import Addon as AbstractAddon
-from angee.platform.models import PlatformExplorer as AbstractPlatformExplorer
-from angee.platform_integrate_vcs.models import AddonCatalog as AbstractAddonCatalog
-from angee.platform_integrate_vcs.models import CatalogProvenance as AbstractCatalogProvenance
 from angee.posts.models import Feed as AbstractFeed
 from angee.posts.models import FeedFollow as AbstractFeedFollow
 from angee.posts.models import PostMetrics as AbstractPostMetrics
@@ -69,11 +56,9 @@ from angee.storage.models import FileAttachment as AbstractFileAttachment
 from angee.storage.models import Folder as AbstractFolder
 from angee.storage.models import MimeType as AbstractMimeType
 from angee.storage.models import StorageRole as AbstractStorageRole
-from angee.storage_integrate.models import Mount as AbstractMount
 from angee.workflows.triggers import RecordChangedOptIn, TriggerGrantTarget
 from tests import (
     extraction_models,  # noqa: F401 -- register shared FK targets before database setup
-    integrate_fixtures,  # noqa: F401 -- register discovery targets before database setup
 )
 from tests.workflow_steps import child_graph as child_graph
 from tests.workflow_steps import workflow_step_classes as workflow_step_classes
@@ -81,14 +66,6 @@ from tests.workflow_steps import workflow_step_classes as workflow_step_classes
 # Settings reloads in the suite compose through ProjectContract, which starts
 # Sentry for a configured DSN; a developer's exported DSN never receives test errors.
 os.environ.pop("SENTRY_DSN", None)
-
-
-def standalone_relation(source: type[models.Model], name: str) -> models.Field:
-    """Keep a test model's copied FK without claiming its source's reverse accessor."""
-
-    field = source._meta.get_field(name)
-    _, _, args, kwargs = field.deconstruct()
-    return type(field)(*args, **(kwargs | {"related_name": "+"}))
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -262,24 +239,6 @@ class VcsBridge(AbstractVcsBridge, Integration):
         rebac_resource_type = "integrate_vcs/vcs_bridge"
 
 
-class Mount(AbstractMount, Integration):
-    """Concrete storage Mount used by source-addon tests.
-
-    Like :class:`VcsBridge`, the concrete child must be registered before the
-    addon's schema module binds ``apps.get_model`` at import time.  Its REBAC
-    type follows the emitted runtime model so the ``integration_ptr`` relation
-    in ``storage_integrate/permissions.zed`` resolves through the parent row.
-    """
-
-    class Meta(AbstractMount.Meta):
-        """Django model options for the canonical test Mount."""
-
-        abstract = False
-        app_label = "storage_integrate"
-        db_table = "test_storage_integrate_mount"
-        rebac_resource_type = "storage_integrate/mount"
-
-
 class Repository(AbstractRepository):
     """Concrete repository used by source-addon tests."""
 
@@ -436,91 +395,17 @@ class StorageRole(AbstractStorageRole):
         rebac_resource_type = "storage/role"
 
 
-class ExtcontribRole(Role):
-    """Concrete tableless anchor for the source harness's extension example."""
-
-    class Meta(Role.Meta):
-        """Retain the example's REBAC namespace without creating a table."""
-
-        abstract = False
-        managed = False
-        app_label = "iam_roster_test"
-        rebac_resource_type = "extcontrib/role"
-
-
 # Register the projects concretes only after their storage FK targets above.
 # Proposal concretes depend on the project graph and register their role anchor.
 # Every installed backing needs its concrete model before native database setup.
 # The brand kit's logos point at the storage File registered above.
 from angee.brandkit.testing import models as brandkit_models  # noqa: E402, F401
 from angee.messaging_templates.testing import models as messaging_templates_models  # noqa: E402, F401
-from angee.nexus.testing import models as nexus_models  # noqa: E402, F401
-from angee.operator.testing import models as operator_models  # noqa: E402, F401
 from angee.portfolio.testing import models as portfolio_models  # noqa: E402, F401
 from angee.projects.testing import models as projects_models  # noqa: E402, F401
 from angee.sequence.testing import models as sequence_models  # noqa: E402, F401
 from angee.tags.testing import models as tags_models  # noqa: E402, F401
-from angee.webforms.testing import models as webforms_models  # noqa: E402, F401
 from tests import proposals_models  # noqa: E402, F401
-
-
-class Need(AbstractNeed):
-    """Canonical intake edges required by the merged party/task permission graph."""
-
-    class Meta(AbstractNeed.Meta):
-        abstract = False
-        app_label = "intake"
-        db_table = "test_intake_need"
-        rebac_resource_type = "intake/need"
-
-
-class Addon(AbstractCatalogProvenance, AbstractAddon):
-    """Concrete platform reflection row used by source-addon tests.
-
-    Folds the ``platform_integrate_vcs`` provenance extension (``vcs_source`` /
-    ``vcs_path``) onto the one table, the way the composer folds ``CatalogProvenance``
-    onto the emitted ``platform.Addon`` — so the marketplace tier reads its fields off
-    one concrete row.
-    """
-
-    class Meta(AbstractAddon.Meta):
-        """Django model options for the canonical test platform addon row."""
-
-        abstract = False
-        app_label = "platform"
-        db_table = "test_platform_addon"
-        rebac_resource_type = "platform/addon"
-
-
-class PlatformExplorer(AbstractPlatformExplorer):
-    """Concrete table-less REBAC anchor for the platform explorer surface."""
-
-    class Meta(AbstractPlatformExplorer.Meta):
-        """Django model options for the canonical test platform explorer anchor."""
-
-        abstract = False
-        managed = False
-        app_label = "platform"
-        rebac_resource_type = "platform/explorer"
-
-
-class AddonCatalog(AbstractAddonCatalog):
-    """Concrete addon-source dispatch binding for source-addon tests.
-
-    Table-less (``managed = False``): its ``source_kind`` registers the ``addon`` kind
-    with integrate's ``Source`` dispatch, and its manager reconciles discovered rows
-    into the ``platform.Addon`` table above.
-    """
-
-    source_kind = "addon"
-
-    class Meta(AbstractAddonCatalog.Meta):
-        """Django model options for the canonical test addon catalog binding."""
-
-        abstract = False
-        managed = False
-        app_label = "platform_integrate_vcs"
-        rebac_resource_type = "platform_integrate_vcs/catalog"
 
 
 class Feed(AbstractFeed, Channel):
@@ -574,18 +459,3 @@ class Quota(AbstractQuota):
         app_label = "posts"
         db_table = "test_posts_quota"
         rebac_resource_type = "posts/quota"
-
-
-def catalogue_package(name: str, *, depends_on: tuple[str, ...] = (), description: str = "") -> dict[str, Any]:
-    """One already-projected catalogue value for isolated marketplace tests."""
-
-    return {
-        "name": name,
-        "namespace": name.split(".", 1)[0],
-        "distribution": name.replace(".", "-").replace("_", "-"),
-        "description": description,
-        "keywords": (),
-        "category": "",
-        "depends_on": depends_on,
-        "requirements": tuple(dependency.replace(".", "-").replace("_", "-") for dependency in depends_on),
-    }

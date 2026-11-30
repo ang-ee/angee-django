@@ -23,8 +23,8 @@ src/angee/workflows/tests/test_workflows_review.py
 src/angee/workflows/tests/test_workflows_review_concurrency.py
 src/angee/workflows/tests/test_workflows_review_graphql.py
 src/angee/decisions/tests/test_decisions_inbox.py
-tests/test_timeline_workflows.py
-tests/test_timeline_subscriptions.py
+src/angee/timeline/tests/test_timeline_workflows.py
+src/angee/timeline/tests/test_timeline_subscriptions.py
 src/angee/decisions/tests/test_decision_display_nested.py
 src/angee/workflows/tests/test_workflows_map_definition.py
 src/angee/workflows/tests/test_workflows_map.py
@@ -56,7 +56,7 @@ src/angee/extraction/tests/test_extraction_models.py::test_retention_waits_for_a
 src/angee/decisions/tests/test_decisions_lifecycle.py
 src/angee/decisions/tests/test_decisions_concurrency.py
 src/angee/decisions_messaging/tests/test_decisions_messaging_concurrency.py
-tests/test_checklists.py
+src/angee/checklists/tests/test_checklists.py
 src/angee/calendar/tests/test_calendar_concurrency.py
 src/angee/brandkit/tests/test_brandkit_concurrency.py
 src/angee/messaging_templates/tests/test_messaging_templates_concurrency.py
@@ -67,8 +67,8 @@ src/angee/calendar_integrate_google/tests/test_calendar_google_publish.py::test_
 src/angee/calendar_integrate_google/tests/test_calendar_google_publish.py::test_a_publish_holding_its_vendor_lets_another_source_of_that_vendor_connect
 src/angee/calendar_integrate_google/tests/test_calendar_google_publish.py::test_moving_a_series_waits_on_an_override_a_push_is_binding_then_releases_its_link
 src/angee/calendar_integrate_google/tests/test_calendar_google_publish.py::test_an_edit_the_push_waits_on_to_bind_its_event_is_the_next_push
-tests/test_parties_addressbook_upgrade.py::test_the_address_book_template_upgrades_in_one_postgresql_migration
-tests/test_messaging_recipients_upgrade.py
+src/angee/parties/tests/test_parties_addressbook_upgrade.py::test_the_address_book_template_upgrades_in_one_postgresql_migration
+src/angee/messaging/tests/test_messaging_recipients_upgrade.py
 src/angee/parties/tests/test_parties_directory_backend.py::test_a_page_holds_every_handle_its_linked_people_carry_before_any_record_applies
 src/angee/parties/tests/test_parties_directory_backend.py::test_mail_landing_on_a_pages_address_waits_for_the_page
 src/angee/parties/tests/test_parties_directory_backend.py::test_a_merge_of_a_pages_person_waits_for_the_page
@@ -90,7 +90,7 @@ tests/test_base_row_lock.py
 src/angee/integrate/tests/test_connections.py::test_ensure_fresh_serializes_two_processes_on_postgresql
 tests/test_hierarchy.py
 src/angee/iam/tests/test_iam_concurrency_campaign.py
-tests/test_iam_messaging_concurrency_campaign.py
+src/angee/iam_messaging/tests/test_iam_messaging_concurrency_campaign.py
 src/angee/iam/tests/test_iam_graphql.py
 src/angee/iam_integrate_oidc/tests/test_oidc.py::test_credential_disconnect_guard_blocks_last_oidc_sign_in
 src/angee/iam_integrate_oidc/tests/test_oidc.py::test_credential_disconnect_preserves_other_sign_in_methods
@@ -137,7 +137,7 @@ src/angee/proposals/tests/test_proposals_concurrency.py
 src/angee/resources/tests/test_resource_ledger.py::test_concurrent_upserts_converge_on_one_row_and_refuse_another_model
 src/angee/sequence/tests/test_sequence.py
 src/angee/spaces/tests/test_spaces_concurrency_campaign.py
-tests/test_stage_fractional_transition.py
+src/angee/work/tests/test_stage_fractional_transition.py
 src/angee/storage/tests/test_storage.py
 src/angee/storage/tests/test_storage_upload_campaign.py
 tests/test_system_queryset.py::test_system_queryset_emits_for_update_on_postgresql
@@ -147,10 +147,10 @@ tests/test_transitions.py::test_a_guarded_transition_holds_its_row_lock_until_co
 tests/test_task_rank_allocation.py
 src/angee/projects/tests/test_task_rank_allocation.py
 src/angee/projects/tests/test_projects_record_tasks.py
-tests/test_webforms_concurrency.py
-tests/test_webforms_messaging_concurrency.py
+src/angee/webforms/tests/test_webforms_concurrency.py
+src/angee/webforms_messaging/tests/test_webforms_messaging_concurrency.py
 src/angee/projects/tests/test_projects_access_projections.py
-tests/test_timeline_concurrency.py
+src/angee/timeline/tests/test_timeline_concurrency.py
 src/angee/work/tests/test_work_intake_lock_campaign.py
 src/angee/work/tests/test_work_stage_lock_campaign.py
 src/angee/workflows_integrate/tests/test_workflows_integrate_cycle.py
@@ -175,7 +175,9 @@ src/angee/graphql/tests/test_grouping_relation_permissions.py
 tests/test_held_permissions_contract.py
 tests/test_iam_composite_access.py
 src/angee/messaging/tests/test_messaging_access.py
-tests/test_people_access.py
-tests/test_record_changeset_visibility.py
-tests/test_record_thread_role_access.py
-tests/test_task_create_access.py
+src/angee/projects/tests/test_task_visibility_label.py
+src/angee/iam/tests/test_record_readers.py
+src/angee/messaging/tests/test_follower_access.py
+src/angee/provenance/tests/test_record_changeset_visibility.py
+src/angee/messaging/tests/test_record_thread_role_access.py
+src/angee/projects/tests/test_task_create_access.py

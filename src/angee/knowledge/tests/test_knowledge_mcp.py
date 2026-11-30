@@ -3,7 +3,7 @@
 The knowledge tools are declared in :mod:`angee.knowledge.mcp_tools` and registered
 through the same compiler the notes example uses. These tests compile every spec against
 the real knowledge ``public`` schema bucket (built standalone, like
-:mod:`tests.test_knowledge_graphql`), so a drift between a tool spec and the schema —
+:mod:`angee.knowledge.tests.test_knowledge_graphql`), so a drift between a tool spec and the schema —
 an unknown field, a missing argument, a renamed operation, an over-deep projection —
 fails here at compile time rather than at the agent's first call. Composed search
 contracts also exercise the tools against actor-scoped persisted records.

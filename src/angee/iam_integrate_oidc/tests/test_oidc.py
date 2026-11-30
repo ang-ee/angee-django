@@ -2041,7 +2041,7 @@ def test_oidc_login_with_blank_secret_public_client() -> None:
 @pytest.mark.parametrize("transient", [False, True])
 def test_oidc_completion_returns_typed_integration_error(flow_name: str, transient: bool) -> None:
     preset = "UnavailableProvider" if transient else "RefusingProvider"
-    with override_settings(ANGEE_OAUTH_PROVIDER_TYPE_CLASSES={"generic_oauth2": f"tests.test_oidc.{preset}"}):
+    with override_settings(ANGEE_OAUTH_PROVIDER_TYPE_CLASSES={"generic_oauth2": f"{__name__}.{preset}"}):
         with system_context(reason="test OIDC integration refusal"):
             user = get_user_model().objects.create_user(username="integration-refusal")
             client = _oauth_client("integration-refusal")

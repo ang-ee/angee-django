@@ -47,4 +47,3 @@ class StubFeedBackend(FeedBackend):
         end = offset + page_bound
         exhausted = end >= len(posts)
         return StreamPage(records=posts[offset:end], cursor={} if exhausted else {"offset": end}, exhausted=exhausted)
-

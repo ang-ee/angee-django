@@ -30,4 +30,3 @@ def read_html(html: str, *, scripting: bool) -> tuple[list[tuple[Any, ...]], lis
             if element.tag in ("style", "script"):
                 raw.append(element.text or "")
     return markup, raw
-

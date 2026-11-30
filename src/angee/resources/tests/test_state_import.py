@@ -17,10 +17,10 @@ from django.db import connection
 from django.db.models.fields import NOT_PROVIDED
 from import_export.results import RowResult
 from rebac import system_context
-from tests.chatterdemo.models import TrackedRecordChild
 
 from angee.base.models.transitions import StateTransitions
 from angee.integrate.testing.records import make_integration
+from angee.messaging.testing.chatter.models import TrackedRecordChild
 from angee.resources.entries import ResourceEntry
 from angee.resources.exceptions import ResourceLoadError
 from angee.resources.loader import AngeeResource, build_resource

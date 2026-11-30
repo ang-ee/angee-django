@@ -58,3 +58,11 @@ def store_column(model: type[models.Model], pk: Any, field_name: str, value: Any
             f"UPDATE {quote(model._meta.db_table)} SET {column} = %s WHERE {quote(primary_key.column)} = %s",
             [value, pk],
         )
+
+
+def standalone_relation(source: type[models.Model], name: str) -> models.Field:
+    """Keep a test model's copied FK without claiming its source's reverse accessor."""
+
+    field = source._meta.get_field(name)
+    _, _, args, kwargs = field.deconstruct()
+    return type(field)(*args, **(kwargs | {"related_name": "+"}))
