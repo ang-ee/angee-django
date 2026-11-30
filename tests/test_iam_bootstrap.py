@@ -93,7 +93,7 @@ def test_bootstrap_admin_refuses_a_padded_email_as_a_command_error(db, existing)
     if existing:
         User.objects.create_user("padded-admin", is_active=False)
     with pytest.raises(CommandError, match="An email address has no space at either end."):
-        bootstrap_admin.Command().handle(username="padded-admin", email="admin@example.com　", password="secret")
+        bootstrap_admin.Command().handle(username="padded-admin", email="admin@example.com\u3000", password="secret")
     if existing:
         user = User._base_manager.get(username="padded-admin")
         assert (user.email, user.is_superuser) == ("", False)

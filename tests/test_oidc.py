@@ -864,7 +864,7 @@ def test_resolver_link_on_email_match_rejects_ambiguous_email() -> None:
             editor.add_constraint(user_model, constraint)
 
 
-@pytest.mark.parametrize("email", ["Kate@example.com", "kate@example.com　", " kate@example.com"])
+@pytest.mark.parametrize("email", ["\u212aate@example.com", "kate@example.com\u3000", "\u00a0kate@example.com"])
 def test_a_verified_address_that_only_looks_like_an_accounts_is_never_linked_to_it(db: None, email: str) -> None:
     """A Kelvin sign where an account has ``k``, or a non-ASCII space padding the account's address: another address,
     which no account holds, so email-match login finds and links nobody and, with provisioning off, the resolution ends
@@ -884,7 +884,7 @@ def test_a_verified_address_that_only_looks_like_an_accounts_is_never_linked_to_
     assert user_model._base_manager.values_list("email", flat=True).get(pk=kate.pk) == "kate@example.com"
 
 
-@pytest.mark.parametrize("email", ["new@example.com　", " new@example.com"])
+@pytest.mark.parametrize("email", ["new@example.com\u3000", "\u00a0new@example.com"])
 def test_create_on_login_refuses_an_address_a_non_ascii_space_pads_as_a_sign_in_error(db: None, email: str) -> None:
     """The account owner refuses to store such an address; the sign-in fails with the identity error, never an
     unhandled one, and no account or external account is made."""
@@ -935,10 +935,10 @@ def test_create_on_login_gives_a_kelvin_sign_identity_the_next_free_name_when_it
     user_model = get_user_model()
     user_model.objects.create_user(username="Kate@example.com", email="someone@example.com")
 
-    user = identity.resolve(_oauth_client(create_on_login=True), sub="sub-kelvin-name", email="Kate@example.com",
-                            claims={"sub": "sub-kelvin-name", "email": "Kate@example.com", "email_verified": True})
+    user = identity.resolve(_oauth_client(create_on_login=True), sub="sub-kelvin-name", email="\u212aate@example.com",
+                            claims={"sub": "sub-kelvin-name", "email": "\u212aate@example.com", "email_verified": True})
 
-    assert (user.username, user.email) == ("Kate@example.com-1", "Kate@example.com")
+    assert (user.username, user.email) == ("Kate@example.com-1", "\u212aate@example.com")
 
 
 def test_create_on_login_gives_a_kelvin_sign_address_its_own_account(db: None) -> None:
@@ -947,11 +947,11 @@ def test_create_on_login_gives_a_kelvin_sign_address_its_own_account(db: None) -
     kate = get_user_model().objects.create_user(username="kate", email="kate@example.com")
     oauth_client = _oauth_client(create_on_login=True, link_on_email_match=True)
 
-    user = identity.resolve(oauth_client, sub="sub-kelvin", email="Kate@example.com",
-                            claims={"sub": "sub-kelvin", "email": "Kate@example.com", "email_verified": True})
+    user = identity.resolve(oauth_client, sub="sub-kelvin", email="\u212aate@example.com",
+                            claims={"sub": "sub-kelvin", "email": "\u212aate@example.com", "email_verified": True})
 
     assert user.pk != kate.pk
-    assert user.email == "Kate@example.com"
+    assert user.email == "\u212aate@example.com"
 
 
 def test_resolver_create_on_login_provisions_user_and_external_account(

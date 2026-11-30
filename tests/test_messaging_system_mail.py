@@ -908,7 +908,7 @@ def test_a_django_email_to_an_address_the_transport_cannot_carry_is_refused_and_
     assert _rows() == rows
 
 
-@pytest.mark.parametrize("address", ["reader@example.test　", " reader@example.test"])
+@pytest.mark.parametrize("address", ["reader@example.test\u3000", "\u00a0reader@example.test"])
 def test_a_django_email_to_an_address_a_non_ascii_space_pads_is_refused_whole_and_nothing_is_recorded(
     system_mailer: Any, address: str,
 ) -> None:

@@ -213,7 +213,7 @@ def test_a_default_sender_the_transport_cannot_carry_is_refused_before_any_mail_
 
 @override_settings(MAILERS=TRANSPORT)
 @pytest.mark.parametrize("sender", [
-    "desk@example.test ", "Desk <desk@example.test> ", "　desk@example.test", "desk@example.test　",
+    "desk@example.test\u00a0", "Desk <desk@example.test>\u00a0", "\u3000desk@example.test", "desk@example.test\u3000",
 ])
 def test_a_sender_setting_a_non_ascii_space_pads_is_refused_not_trimmed(sender: str) -> None:
     """Only ASCII whitespace trims an address: a channel's ``from_email`` or ``DEFAULT_FROM_EMAIL`` padded with another

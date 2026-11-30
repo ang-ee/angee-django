@@ -20,7 +20,7 @@ def test_an_address_is_trimmed_of_ascii_whitespace_and_no_other() -> None:
     """The ASCII characters ``str.isspace`` holds, derived in the source and pinned here; a non-ASCII space stays."""
 
     assert ADDRESS_WHITESPACE == "\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f "
-    assert " kate@example.test　".strip(ADDRESS_WHITESPACE) == " kate@example.test　"
+    assert "\u00a0kate@example.test\u3000".strip(ADDRESS_WHITESPACE) == "\u00a0kate@example.test\u3000"
 
 
 def test_an_address_any_other_space_still_pads_once_trimmed_is_refused_under_the_owners_key() -> None:
@@ -35,7 +35,7 @@ def test_an_address_any_other_space_still_pads_once_trimmed_is_refused_under_the
                 require_unpadded_address(padded, key="value")
             assert refused.value.message_dict == {"value": ["An email address has no space at either end."]}
             assert [error.code for error in refused.value.error_dict["value"]] == ["invalid"]
-    for kept in (" \tkate@example.test\n", "kate@example.test", "kate　x@example.test", ""):
+    for kept in (" \tkate@example.test\n", "kate@example.test", "kate\u3000x@example.test", ""):
         require_unpadded_address(kept, key="email")
 
 
@@ -49,7 +49,7 @@ def test_the_local_part_keeps_exactly_the_characters_whose_lower_case_would_be_a
         character for character in _every_code_point()
         if character.lower() != character and normalize_local_part(character) == character
     }
-    assert kept == {"K", "İ"}
+    assert kept == {"\u212a", "İ"}
 
 
 def test_the_local_part_is_lower_cased_run_by_run_so_a_final_sigma_reads_its_neighbours() -> None:
@@ -61,12 +61,12 @@ def test_the_local_part_is_lower_cased_run_by_run_so_a_final_sigma_reads_its_nei
     assert normalize_local_part("οδοσ") == "οδοσ"
     assert normalize_local_part("ΣΑΣ") == "σας"
     assert normalize_local_part("ΟΔΟΣ.Χ") == "οδοσ.χ"
-    assert normalize_local_part("ΟΔΟΣKATE") == "οδοςKate"
-    assert normalize_local_part("KATE") == "Kate"
+    assert normalize_local_part("ΟΔΟΣ\u212aATE") == "οδος\u212aate"
+    assert normalize_local_part("\u212aATE") == "\u212aate"
     assert normalize_local_part("İLKER") == "İlker"
     assert normalize_local_part("JOSÉ") == "josé"
-    assert normalize_local_part("ÅNGSTRÖM") == "ångström"
-    assert normalize_local_part("ΩHM") == "ωhm"
+    assert normalize_local_part("\u212bNGSTRÖM") == "ångström"
+    assert normalize_local_part("\u2126HM") == "ωhm"
     assert normalize_local_part("STRAẞE") == "straße"
 
 
@@ -81,12 +81,12 @@ def test_every_character_str_lower_returns_is_its_own_key() -> None:
 
 @settings(deadline=None, max_examples=500)
 @given(st.text(alphabet=st.sampled_from(
-    "aAkKKİiΣσςΟΔÉéßẞ́.'-+1 "
+    "aAkK\u212aİiΣσςΟΔÉéßẞ\u0301.'-+1 "
 ) | st.characters(), max_size=16))
 def test_a_value_str_lower_returned_is_its_own_key_and_without_kept_characters_the_rule_is_str_lower(text: str) -> None:
     """Over strings: ``str.lower``'s output keys as itself, and a value with no kept character keys as ``str.lower``
     gives it, its final sigmas included."""
 
     assert normalize_local_part(text.lower()) == text.lower()
-    if "K" not in text and "İ" not in text:
+    if "\u212a" not in text and "İ" not in text:
         assert normalize_local_part(text) == text.lower()

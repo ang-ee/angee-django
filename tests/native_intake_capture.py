@@ -489,7 +489,7 @@ class NeedAccessDecisionTests(IntakeAccessCase):
         rule reads as part of the domain: either way an in-band validation answer, and no account, party or verdict."""
 
         accounts = self.User._base_manager.count()
-        for email, refusal in ((" alex@example.com", None), ("alex@example.com　", "email")):
+        for email, refusal in (("\u00a0alex@example.com", None), ("alex@example.com\u3000", "email")):
             with self.subTest(email=email):
                 need = self.need(email=email)
                 result = self.graphql(

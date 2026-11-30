@@ -109,7 +109,7 @@ def test_manual_contact_is_unconfirmed_and_dismissed_link_stays_dismissed(
     assert not repeated.handle.party_link_confirmed
 
 
-@pytest.mark.parametrize("padded", [" contact@example.test", "contact@example.test　"])
+@pytest.mark.parametrize("padded", ["\u00a0contact@example.test", "contact@example.test\u3000"])
 def test_a_typed_contact_email_a_non_ascii_space_pads_is_refused_and_an_ascii_padded_one_lands_on_the_plain_handle(
     db: None, padded: str,
 ) -> None:

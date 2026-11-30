@@ -2504,8 +2504,8 @@ def test_the_parser_emits_addresses_lower_cased_so_an_already_synced_message_has
 
 
 _KELVIN_AND_PADDED = (
-    "From: Kate <Kate@Example.test>\r\n"
-    "To: Desk <desk@example.test　>,  Other@Example.test\r\n"
+    "From: Kate <\u212aate@Example.test>\r\n"
+    "To: Desk <desk@example.test\u3000>, \u00a0Other@Example.test\r\n"
     "Message-ID: <unruled-hash@example.test>\r\nSubject: Hello\r\nDate: Wed, 25 Nov 2026 10:00:00 +0000\r\n"
     "Content-Type: text/plain; charset=utf-8\r\n\r\nbody\r\n"
 ).encode()
