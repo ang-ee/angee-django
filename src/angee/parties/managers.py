@@ -32,7 +32,7 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.prefetch import GenericPrefetch
 from django.core.exceptions import ValidationError
-from django.db import DatabaseError, IntegrityError, connection, models, transaction
+from django.db import DatabaseError, DataError, IntegrityError, connection, models, transaction
 from django.db.models import (
     Case,
     Count,
@@ -411,7 +411,8 @@ class KeyRepair(NamedTuple):
     saved: int
     """Rows whose keys were saved again (a handle's with its rule's version beside them), the folded ones included."""
     failed: int = 0
-    """Rows whose save or fold raised: logged with the error, left as they were, and still behind."""
+    """Rows whose save or fold met an error of their own data (:data:`REPAIR_ROW_ERRORS`): logged with the error, left
+    as they were, and still behind."""
     remaining: int = 0
     """Rows still behind when the run ended: the failed and refused ones, and those a capped run did not reach."""
     folded: int = 0
@@ -423,6 +424,13 @@ class KeyRepair(NamedTuple):
 
 REPAIR_BATCH: int = 500
 """The most rows a key repair (:func:`repair_keys`) locks and saves in one transaction; the next batch continues."""
+
+REPAIR_ROW_ERRORS: tuple[type[DatabaseError], ...] = (IntegrityError, DataError)
+"""The errors a key repair (:func:`repair_keys`) counts as one row's own: the row's data refused by the database.
+
+They are Django's errors that leave the connection usable, so the row's savepoint is rolled back and the batch goes on.
+Any other error stops the run.
+"""
 
 
 class KeyRepairOutcome(StrEnum):
@@ -467,8 +475,14 @@ def repair_keys(
     batch. A handler says what it did
     (:class:`KeyRepairOutcome`); a ``DEFERRED`` row is handed by key to
     ``deferred`` once its batch commits, which answers the same way. A row whose
-    handler raises is rolled back to its savepoint, logged with its traceback and
-    counted in ``failed``; the rest of the backlog is still saved. ``limit``
+    handler meets an error of its own data (:data:`REPAIR_ROW_ERRORS`) is rolled
+    back to its savepoint, logged with its traceback and counted in ``failed``;
+    the rest of the backlog is still saved. Any other error stops the run at once:
+    the batch or fold in progress is rolled back (a deferred fold runs after its
+    batch committed, so that batch stays saved and the deferred rows after it stay
+    behind) and the next run resumes, as when the batch's own lock query fails.
+    A captured write with no changeset boundary open
+    is one (``ChangesetRequired``): the entrypoint owns the boundary. ``limit``
     caps the rows saved, for a walk whose ``rows`` are exactly the rows behind,
     so a capped run's ``remaining`` is what they still count; with ``stale``
     the rows are candidates, and a cap is refused. Without it every batch is
@@ -515,7 +529,7 @@ def repair_keys(
                     try:
                         with transaction.atomic():
                             outcome = resave(row)
-                    except Exception:  # noqa: BLE001 -- one row never stops the backlog; it is logged and counted.
+                    except REPAIR_ROW_ERRORS:
                         logger.exception("The keys of %s %s could not be saved again.", name, row.pk)
                         failed += 1
                         continue
@@ -526,7 +540,7 @@ def repair_keys(
             for pk in later:
                 try:
                     outcome = deferred(pk) if deferred is not None else KeyRepairOutcome.CURRENT
-                except Exception:  # noqa: BLE001 -- as above: logged, counted, left for the next run.
+                except REPAIR_ROW_ERRORS:
                     logger.exception("The keys of %s %s could not be saved again.", name, pk)
                     failed += 1
                     continue
@@ -1129,10 +1143,11 @@ class HandleManager[HandleT: Handle](_HandleManagerBase[HandleT]):
         commit on their own, so an interrupted run keeps what it saved and the next
         one resumes; no row is selected twice in one run. A row deleted before its
         lock is not there to save, one another process saved meanwhile is read at
-        the rule's version and skipped, and a save or fold that raises otherwise
-        is rolled back, logged with its traceback and counted in ``failed``. That
-        row stays behind for the next run and the rest of the backlog is still
-        saved. With nothing behind, the selection is the one query the repair
+        the rule's version and skipped, and a save or fold that meets an error of
+        the row's own data is rolled back, logged with its traceback and counted in
+        ``failed``. That row stays behind for the next run and the rest of the
+        backlog is still saved; any other error stops the run (:func:`repair_keys`).
+        With nothing behind, the selection is the one query the repair
         issues. Named system work. Idempotent: a second run saves and folds
         nothing.
         """
@@ -5164,8 +5179,9 @@ class OrganizationManager[OrganizationT: Organization](PartyManager[Organization
         now, by a queryset update of its most derived concrete row (a company as a
         company), which records one version in that row's own history, in the run's
         changeset. A repair is no edit: ``updated_at``, which orders organization
-        lists, stays as it was. A write that raises is rolled back, logged and
-        counted in ``failed``. Named system work, entered only when a row is stale.
+        lists, stays as it was. A write that meets an error of the row's own data is
+        rolled back, logged and counted in ``failed``; any other error stops the run
+        (:func:`repair_keys`). Named system work, entered only when a row is stale.
         Idempotent: a second run reads every batch and writes nothing.
         """
 

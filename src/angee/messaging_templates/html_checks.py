@@ -108,7 +108,7 @@ MAIL_ELEMENTS = frozenset({
     "html", "head", "body", "meta", "title", "style",
     "table", "thead", "tbody", "tfoot", "tr", "th", "td",
     "div", "p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote", "pre", "hr", "center",
-    "span", "a", "b", "strong", "i", "em", "u", "s", "small", "sub", "sup", "code", "br", "font",
+    "span", "a", "b", "strong", "i", "em", "u", "s", "small", "sub", "sup", "code", "br", "wbr", "font",
     "ul", "ol", "li",
     "img",
 })
@@ -120,7 +120,7 @@ scripts, embedded and foreign content are not among them."""
 OFFICE_ELEMENTS = frozenset({"xml", "o:officedocumentsettings", "o:allowpng", "o:pixelsperinch"})
 """What Word reads inside Outlook's conditional comments, and only there: the ``xml`` island and its settings."""
 
-VOID_ELEMENTS = frozenset({"br", "hr", "img", "meta"})
+VOID_ELEMENTS = frozenset({"br", "wbr", "hr", "img", "meta"})
 """The elements of :data:`MAIL_ELEMENTS` that have no content, which alone close themselves with ``/>`` (rule 4)."""
 
 MAIL_ATTRIBUTES = frozenset({

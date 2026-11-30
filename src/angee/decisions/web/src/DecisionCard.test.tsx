@@ -247,3 +247,11 @@ test("the decision's page shows an answered question's alternatives with the cho
   expect(screen.queryByRole("radio")).toBeNull();
   expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
 });
+
+test.each([{ detail: false, is_open: true }, { detail: true, is_open: false }])(
+  "a card whose stored context is invalid says so once (%o)", ({ detail, is_open }) => {
+    const decision = decisionFixture({ is_open, context: { facts: [{ label: "Malformed", authority: "source", value: 2 }] } });
+    render(<Provider><DecisionCard decision={decision} detail={detail} /></Provider>);
+    expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual(["Context is unavailable."]);
+  },
+);

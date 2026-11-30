@@ -10,6 +10,144 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.scheduling`: **Changed behaviour. An occurrence read near year 9999 answers where its whole answer
+  lies within Python's dates.** A recurrence ends with Python's dates (years 1 to 9999) in the rule's zone.
+  Stepping a weekly rule's last week of 9999, dateutil builds that week's days in year 10000 and Python
+  refuses them, which refused the read (`out_of_range`). For a single rule without `BYSETPOS`, a read bounded
+  by an instant now answers from the occurrences before that point: `Recurrence.occurrences`,
+  `occurrences_after` and `validate(through=…)`, and `get_occurrence_after` and `get_last_occurrence` of a
+  series `UNTIL` ends. `get_occurrence_after` and `get_last_occurrence` answer too for a single rule whose
+  whole `COUNT` lies within the dates (dateutil counts only what it yields). A weekly January rule whose weeks
+  start on Tuesday, read across January 9999, gives its four occurrences. Still refused: a rule with
+  `BYSETPOS` and a rule set read to the end of the dates (dateutil builds a `BYSETPOS` period whole and reads
+  a rule set ahead, so the refusal can hide occurrences of 9999), the next occurrence of a series that runs
+  on past the dates, the last of a `COUNT` rule that does, and any read needing a date before year 1.
+  **Newly refused:** a `COUNT` rule dateutil stops at the end of 9999 with part of its count to come.
+  `FREQ=YEARLY;COUNT=20` from 9990 answered 9999 as its last occurrence and `None` as its next after
+  June 9999; both reads are refused. Its callers receive this as any `out_of_range` refusal, uncaught:
+  `DueRule.resolve_next` passes it to `Task.resolve_due` and `Task.create_repetition`, so the save that
+  completes such a task is refused; a workflow trigger's `next_occurrence` refuses its enablement, and the
+  schedule tick logs it for that trigger and leaves its cursor, as it did for a weekly rule's refusal. Known
+  gap: the next occurrence past the dates of an open-ended rule dateutil stops at them without failing still
+  reads `None`. **Upgrade:** nothing to run.
+
+- Addons require django-zed-rebac 0.39.0, which includes security fixes; versions
+  before it are excluded. The library's changelog lists its changes under 0.39.0.
+  The framework's own `REBAC_*` settings, relationship writes and permission
+  backings meet its new refusals, and its statement ceilings and planner budgets
+  measure as they did on 0.38.0.
+  **Upgrade:** relock (`uv lock`) and run the chain; its provision syncs the
+  policy. A host may meet three changes. A `REBAC_*` setting whose value is not
+  one the library accepts is named by `manage.py check` (`rebac.E028`, or the
+  setting's own check), and one with no safe reading raises
+  `ImproperlyConfigured` when it is read; `REBAC_TRACKED_MODELS` raises at
+  `django.setup()`. A value read from the environment is a string: convert it in
+  the settings module (`"False"` is not `False`). A relationship write whose
+  subject id is empty is refused, so write the subject's saved id;
+  `manage.py rebac unset-ids` lists stored rows and subjects whose id is empty.
+  A policy filter that names a database-generated column (`GeneratedField`) is
+  refused when the checks run (`rebac.E009`). A renamed or removed permission
+  backing no longer blocks `makemigrations` or `migrate` before `rebac sync`, so
+  the manual `--skip-checks` procedure for a blocking `rebac.E009` ends: across a
+  rename run `migrate`, then `rebac sync` (with `--prune-stale` to retire what no
+  app declares any more), then `check`. Between the first two the checks judge
+  what the apps declare and report `rebac.W016` for the relations the store still
+  holds, so `check --fail-level WARNING` fails until the sync has run. This covers
+  a backed relation whose managed record names that row and still holds what the
+  sync wrote; a relation an administrator edited stays `rebac.E009`, the error
+  for a backing that does not fit the models.
+
+- `angee.parties`: **A key repair that cannot save says so.** `repair_keys`, the walk `renormalize_handles` and
+  `renormalize_domains` share, counts a row as failed only for an error of its own data, an `IntegrityError` or a
+  `DataError` (`REPAIR_ROW_ERRORS`, the two errors after which Django keeps the connection usable); any other error
+  stops the run, the batch or fold in progress is rolled back and the next run resumes it. The `renormalize_handles` and
+  `renormalize_organization_domains` commands raise `KeyRepairIncomplete` (a `CommandError`, in
+  `angee.parties.management`) after their report when a row could not be saved, so a run by hand ends non-zero where
+  it printed the count and ended 0. The provision hook catches that error alone for each key repair, writes it to the
+  provision's error output and goes on to its other repairs, so a provision still completes and logs the count. A
+  fold the merge refuses is never a failure. **Upgrade:** with provenance in strict mode (`REBAC_STRICT_MODE`), a key
+  repair run with no changeset boundary open (a `manage.py` that does not call `angee.server.management.execute`, or
+  a plain `call_command`) now stops at the first row with provenance's `ChangesetRequired`, and the host fixes its
+  entrypoint (re-render `manage.py` from the project template); before, it counted every row as failed and reported
+  success. Without strict mode such a run saves the rows, as before. A deadlock, a lock timeout or a lost connection
+  inside a row's write or a deferred fold now stops the repair, where it was counted as a failed row and the run went
+  on; one in a batch's own lock query stopped the run before too. A stopped run prints no report, only the error, so
+  the next run's report says what is left. Run by hand, the command ends non-zero and the batch or fold in progress
+  (a batch is up to `REPAIR_BATCH`, 500 rows) is resumed by the next run; in a provision, the provision fails and its
+  readiness record stays in progress, so `serve --require-provisioned` and the Celery bootstep refuse to start until
+  a provision completes.
+
+- `angee.decisions`, `angee.messaging_templates`, `angee.decisions_messaging`: **A
+  decision's fact can be a table, and decision mail shows its facts as tables.**
+  - **New in decisions.** `DecisionFact.columns` names a fact's column headings,
+    one or more; such a fact is a table (`DecisionFact.is_table`) whose value is a
+    list of rows, each one string, finite number, boolean or null per heading. A
+    table names no `widget` and no widget `row`, and the model refuses any other
+    shape, saying why. A plain fact stores no `columns` key, so contexts stored
+    before this change read unchanged. `fact_runs(facts)` is the one grouping rule
+    facts are drawn by: each run of plain facts together, each table alone; the card
+    keeps its web twin. `DecisionFact.as_text()` writes a table as its rows joined by
+    `;`, their cells by ` · `, and a table with no rows as "—"; `text_rows()` gives a
+    table's cells as text; an absent value reads "—" (`EMPTY_VALUE`, the card's
+    placeholder; it read "-"). A table with no rows reads "—" under its headings in
+    the card and the mails too.
+    `DecisionFact.authority_word` is the word for a value that is not the source's,
+    one per `FactAuthority` member, a gettext string with no catalog shipped. A table
+    is one fact with one evidence list, so `facts_for` shows it whole or not at all.
+    The console card draws a run as one grid and a table under its label through
+    `@angee/ui`'s `Table`, in a `ScrollArea` that scrolls sideways and, when it
+    overflows, takes keyboard focus with a ring and the table's name; a non-source
+    value shows its word as text. A card whose context is invalid says so once, and
+    the Related group reads the context the card reads.
+  - **New in `@angee/ui`.** `ScrollArea` takes `viewportProps` and rings itself while
+    its viewport has keyboard focus; `TableHead` and `TableCell` take `wrap`
+    (top-aligned, multi-line, as tall as their text); `JsonScalarSchema` is the JSON
+    scalar `JsonValueSchema` composes.
+  - **New in message templates.** The shipped `table` block: an optional
+    `caption` (the table's name, said once), `columns.*` headings as
+    `th scope="col"` (no heading row without them) and `rows.*.*` cells, a data
+    table as wide as the mail in the brand's colours and fonts, its columns as wide as
+    their text asks, "—" under headings with no rows, and a plain-text form of the
+    caption, then the headings and each row on a line, cells joined by ` | `. **New
+    filter:** `wbr`, a markup filter beside `linebreaksbr`, escapes a value and writes
+    `<wbr>` into each run of more than `WBR_RUN_LENGTH` (16) non-space characters,
+    never before a combining mark or beside a zero-width joiner (`breakable`, which a
+    caller cutting a value's text may use too), and leaves a literal as it is; the
+    block's headings and cells use it, so a word of up to 16 characters stays whole
+    and a longer word, link or code wraps instead of widening the mail.
+    `DJANGO_FILTERS` names the Django filters a template may use. **Changed:** the
+    walk's `LOOP_DEPTH_LIMIT` is four loops, counted through includes, where it was
+    two; the deepest admitted row adds 259 frames (under 300). **Fixed:**
+    `RenderBudget` charged a loop's output again in every loop around it, so nested
+    output spent its budget several times over; each character is now charged once.
+    `html_size` is the walker's one measure of a mail's size against Gmail's clip.
+  - **Changed in decision mail.** Asked and reminder mails show a question's facts
+    as tables, in `fact_runs` order: each run of plain facts is one two-column table,
+    each table fact its own, captioned by its label, its first `TABLE_ROW_LIMIT` (20)
+    rows within the question's `QUESTION_CELL_LIMIT` (200 headings, rows and cells),
+    with "And N more rows in the app." for the rest and "And N more facts in the
+    app." for a table whose headings and first row no longer fit. Every text is cut
+    (`cut`) to what it prints in the HTML, escapes and combining marks counted, never
+    parting a letter from its marks: plain values keep `FACT_TEXT_LIMIT`, and headings
+    and cells share what the plain facts leave of the facts' half, the longest cut
+    first. The digest keeps one line per fact, a table
+    fact as its text form. A value that is not the source's is marked "(correction)"
+    or "(unverified)" (it said "(corrected)"), now from `DecisionFact.authority_word`:
+    English until a deployment ships a catalog, and an override of the question part
+    can no longer reword it. A mail whose texts quoted-printable writes as themselves
+    (printable ASCII but `=`) stays under Gmail's clip at every limit; long text heavy
+    in `=` or outside ASCII (CJK above all) can pass it. The question part takes
+    `question.facts.*` (`label`, `value`) and `question.tables.*`;
+    `question.facts.*.authority` is gone.
+  - **Deployments:** the install tier's reload adds the `table` block and changes the
+    four decision mail rows, whose `must_print` now names the facts too
+    (`question.tables.*.rows.*.*`, `questions.*.facts.*.value`). An override of a
+    decision mail template that does not print them is refused at save, preview and
+    send; an override of the question part is refused at the next send, each run
+    failing once saying to edit the template row. An override written before this
+    change meets one of these refusals, never a mail without its facts, until it is
+    reset or rewritten from the new default.
+
 - `angee.base`, `angee.parties`, `angee.iam`, `angee.messaging`, `angee.intake`: **One rule for how an email
   address is trimmed and how its local part compares.**
   - **New in base.** `angee.base.email_addresses` owns `ADDRESS_WHITESPACE` (an address is trimmed of the ASCII
