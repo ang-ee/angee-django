@@ -1,12 +1,16 @@
 """Shared fixtures for work contracts on the isolated, emitted model graph."""
 
+from copy import deepcopy
 from types import SimpleNamespace
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.test import TransactionTestCase, override_settings
 from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
+from rebac.backends import backend
 from rebac.roles import grant
+from rebac.schema.parser import parse_zed
+from rebac.testing import install_schema
 
 from angee.graphql.testing.documents import graphql_request
 
@@ -121,3 +125,21 @@ class WorkCase(TransactionTestCase):
             )
         self.assertIsNone(result.errors, result.errors)
         return result.data
+
+
+def withhold_assignees(case: TransactionTestCase) -> None:
+    """Contribute a test-only queue exclusion through the native fragment seam."""
+    original = backend().schema()
+    schema = deepcopy(original)
+    fragment = parse_zed("""definition work/queue {
+        relation excluded: auth/user // rebac:field=tasks__assignee
+        permission withheld = excluded
+    }""").definitions[0]
+    schema.definitions = [
+        definition.extend(relations=fragment.relations, permission_arms=fragment.permissions)
+        if definition.resource_type == "work/queue"
+        else definition
+        for definition in schema.definitions
+    ]
+    install_schema(schema)
+    case.addCleanup(install_schema, original)

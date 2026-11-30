@@ -20,6 +20,7 @@ from django.test import RequestFactory
 from django.utils import timezone
 from rebac import system_context
 
+from angee.base.testing.implementations import assert_selector_repair
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin
@@ -981,3 +982,10 @@ def test_mount_sync_closes_its_backend_after_success_and_failure(
     with pytest.raises(PermissionError):
         _run_sync(mount)
     assert len(closed) == 2
+
+
+def test_mount_repairs_retired_backend_once(mount_env: SimpleNamespace, tmp_path: Path) -> None:
+    root = tmp_path / "repair-mount"
+    root.mkdir()
+    mount = make_mount("repair-mount", drive=mount_env.default_drive, root=root)
+    assert_selector_repair(mount, "backend_class")

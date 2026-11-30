@@ -31,6 +31,7 @@ from rebac import (
     write_relationships,
 )
 
+from angee.base.testing.tables import store_column
 from angee.iam.testing import create_platform_admin, create_user
 from angee.integrate import scheduler
 from angee.integrate.testing.records import make_integration
@@ -701,3 +702,29 @@ def test_post_metrics_snapshot_keeps_its_creator(posts_tables: None) -> None:
 
     assert feed.owner_id is not None
     assert (row.view_count, row.created_by_id) == (5, feed.owner_id)
+
+
+@pytest.mark.django_db
+def test_a_feed_s_own_selector_is_repaired_leaving_the_channel_s_selector_and_its_repair_alone() -> None:
+    """The feed's selector owns the config: its repair reshapes it and leaves the channel's key, repaired after."""
+
+    feed = make_integration("feed-two-selectors", model=Feed, feed_backend_class="manual")
+    store_column(Feed, feed.pk, "feed_backend_class", "retired")
+    # The channel's selector lives on the parent row (``inherits="messaging.Channel"``).
+    store_column(Feed._meta.get_field("backend_class").model, feed.pk, "backend_class", "retired_channel")
+    with system_context(reason="test.impl.repair.feed"):
+        row = Feed._base_manager.get(pk=feed.pk)
+        stored_config = row.config
+        row.feed_backend_class = "stub"
+        row.save()
+        assert Feed._base_manager.values_list("feed_backend_class", "backend_class").get(pk=feed.pk) == (
+            "stub", "retired_channel",
+        )
+        row = Feed._base_manager.get(pk=feed.pk)
+        reshaped = row.config
+        row.backend_class = "feed"
+        row.save()
+        stored = Feed._base_manager.values_list("feed_backend_class", "backend_class", "config").get(pk=feed.pk)
+    assert stored == ("stub", "feed", reshaped)
+    stub = Feed._meta.get_field("feed_backend_class").resolve_class("stub")
+    assert reshaped == stub.carried_config(stored_config)
