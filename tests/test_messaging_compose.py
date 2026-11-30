@@ -1707,7 +1707,9 @@ def test_a_lone_reply_to_a_non_ascii_space_pads_into_no_address_is_answered_at_n
 
     relayed = _received_by_imap(desk, f"padded-{len(reply_to)}-{ord(reply_to[0])}-{ord(reply_to[-1])}", reply_to)
     assert relayed.reply_addresses(actor=desk.owner) == {}
-    assert relayed.carries_reply_to(actor=desk.owner)
+    with pytest.raises(ValidationError) as named_none:
+        relayed.reply_addressees(actor=desk.owner)
+    assert [error.code for error in named_none.value.error_dict["reply_to"]] == ["reply_to_invalid"]
     with _refused(key="reply_to", code="reply_to_invalid"):
         Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner)
 

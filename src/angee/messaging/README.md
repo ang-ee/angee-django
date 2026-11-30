@@ -134,8 +134,9 @@ address. A `Reply-To` entry is trimmed the same way after the mail parser
 removes folding white space and comments: a lone entry a non-ASCII space pads
 is no address, so the answer is refused (`reply_to_invalid`), unless the domain
 rule reads the space as a letter, when the answer goes to that address of its
-own and its delivery fails; whether a message carries a `Reply-To` at all,
-naming an address or not, is `Message.carries_reply_to`. A message takes at most
+own and its delivery fails. Whom an answer is addressed to is stated once,
+`Message.reply_addressees`: the Reply-To's addresses, else the sender only when no
+Reply-To is carried, which every caller composes. A message takes at most
 [`MessageManager.recipient_limit()`](managers.py) addresses across `to`, `cc`
 and `bcc` (`ANGEE_MESSAGING_MAX_RECIPIENTS`, 50) and
 `ANGEE_MESSAGING_MAX_ATTACHMENTS` attachments (20), both settings

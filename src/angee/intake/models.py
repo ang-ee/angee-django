@@ -789,24 +789,26 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
 
     def requester_address(self) -> str:
         """Return the requester's address as its source gives it: the claimed email, else an emailed request's
-        Reply-To as the header first spells it, else its sender as the handle stores it; none for a request whose
-        Reply-To names no address, whose sender may be a relay (``Message.carries_reply_to``), as messaging answers
-        such a request at no one."""
+        Reply-To as the header first spells it, else its sender as the handle stores it, whom messaging answers it
+        at (``Message.reply_addressees``); none for a request whose Reply-To names no address, whose sender may be
+        a relay, and none for one with neither."""
 
         if self.claimed_email:
             return self.claimed_email
-        reply_to = self.reply_to_addresses()
-        if reply_to:
-            return reply_to[0]
         source = self.source_message
-        sender = source.sender if source is not None else None
-        if source is None or sender is None or source.platform != "email":
+        if source is None or source.platform != "email":
             return ""
         with system_context(reason="intake.need.reply_to"):
-            if source.carries_reply_to():
+            try:
+                addressees = source.reply_addressees()
+            except ValidationError as refused:
+                if "reply_to" not in refused.error_dict:
+                    raise
                 return ""
+        if addressees.addresses:
+            return addressees.addresses[0][0]
         # As the handle stores it: a value a non-ASCII space pads is an address of its own, never the plain one's.
-        return str(sender.canonical().value or "")
+        return "" if addressees.sender is None else str(addressees.sender.canonical().value or "")
 
     def provide_requester_account(self, *, reason: str) -> Any:
         """Return the requester's account, giving a requester without one a passwordless person.

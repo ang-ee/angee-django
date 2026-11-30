@@ -23,7 +23,7 @@ The write path lives on the managers.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import getaddresses
@@ -955,6 +955,33 @@ class ReplyEnvelope:
 
 
 @dataclass(frozen=True)
+class ReplyAddressees:
+    """Whom an answer to a message is addressed to (``Message.reply_addressees``), at the handle level.
+
+    ``addresses`` are the ones its ``Reply-To`` names, each ``(address, display name)`` as the header first spells it;
+    with none, ``sender`` is its sender's handle, given only when it carries no ``Reply-To`` at all, and may be
+    ``None``. Each caller judges what it needs of them: whether the sender can be answered, its handle or its value.
+    """
+
+    addresses: tuple[tuple[str, str], ...] = ()
+    sender: Any = None
+
+
+def _reply_to_addresses(values: Iterable[str]) -> dict[str, str]:
+    """The addresses ``Reply-To`` values name, each with its display name: ``Message.reply_addresses``'s rule."""
+
+    addresses: dict[str, str] = {}
+    named: set[str] = set()
+    for name, address in getaddresses(list(values)):
+        address = address.strip(ADDRESS_WHITESPACE)
+        key = Handle.spelling_key_of(Handle.Platform.EMAIL, address)
+        if Handle.is_email_address(address) and key not in named:
+            named.add(key)
+            addresses[address] = name.strip()
+    return addresses
+
+
+@dataclass(frozen=True)
 class WebformSubmission:
     """A public form's answers and claimed email; the email proves no identity."""
 
@@ -1406,29 +1433,31 @@ class Message(
         (``Handle.is_email_address``) takes it as an address, a handle of its own
         whose delivery the transport refuses, and is otherwise no address, as any
         entry that predicate rejects. Without a ``Reply-To`` the mapping is empty;
-        one that names no address is :meth:`carries_reply_to`.
+        whom an answer goes to without one is :meth:`reply_addressees`'s.
         """
 
-        addresses: dict[str, str] = {}
-        named: set[str] = set()
-        for name, address in getaddresses(self.source_header_values("reply-to", actor=actor)):
-            address = address.strip(ADDRESS_WHITESPACE)
-            key = Handle.spelling_key_of(Handle.Platform.EMAIL, address)
-            if Handle.is_email_address(address) and key not in named:
-                named.add(key)
-                addresses[address] = name.strip()
-        return addresses
+        return _reply_to_addresses(self.source_header_values("reply-to", actor=actor))
 
-    def carries_reply_to(self, *, actor: Any = None) -> bool:
-        """Whether this message carries a ``Reply-To`` at all, read as :meth:`reply_addresses` reads it, whether or
-        not it names an address: a value with anything but ASCII whitespace, a non-ASCII space included, is one.
+    def reply_addressees(self, *, actor: Any = None) -> ReplyAddressees:
+        """Return whom an answer to this message is addressed to, or refuse a ``Reply-To`` that names no address.
 
-        A message whose ``Reply-To`` names none is answered at no one (:meth:`reply_envelope`'s ``reply_to_invalid``)
-        rather than at its sender, which may be a relay; a caller that would otherwise fall back to the sender asks
-        this first.
+        The one statement of the order: the addresses its ``Reply-To`` names (:meth:`reply_addresses`), else its
+        sender, only when it carries no ``Reply-To``. A ``Reply-To`` with anything but ASCII whitespace in it, a
+        non-ASCII space included, is carried; one that names no address is refused (``reply_to``,
+        ``reply_to_invalid``) rather than answered at the sender, which may be a relay. The header is read once,
+        with ``actor``'s access. Whether the sender can be answered is each caller's (:meth:`reply_envelope` asks the
+        handle owner's predicate).
         """
 
-        return any(value.strip(ADDRESS_WHITESPACE) for value in self.source_header_values("reply-to", actor=actor))
+        values = self.source_header_values("reply-to", actor=actor)
+        addresses = _reply_to_addresses(values)
+        if addresses:
+            return ReplyAddressees(addresses=tuple(addresses.items()))
+        if any(value.strip(ADDRESS_WHITESPACE) for value in values):
+            raise ValidationError({"reply_to": ValidationError(
+                "The message's Reply-To names no address to answer.", code="reply_to_invalid",
+            )})
+        return ReplyAddressees(sender=self.sender)
 
     def require_reply(self, actor: Any) -> Channel:
         """Return the channel ``actor`` answers this message on, once they may read it and reply there.
@@ -1453,12 +1482,11 @@ class Message(
         An answer needs a saved message with a thread and a channel (``parent``,
         code ``reply_incomplete``). An email is answered from its channel's default
         sender (``Channel.outbound_sender``, whose refusal is raised as it is) under
-        ``Re: <thread title>``, to its ``Reply-To`` (:meth:`reply_addresses`, read
-        with ``actor``'s access). A ``Reply-To`` that names no address is refused
-        (``reply_to``, ``reply_to_invalid``) rather than answered at its sender,
-        which may be a relay; only a message with no ``Reply-To`` is answered at
-        its sender (``parent``, ``reply_unaddressed`` when it has none, or one the
-        handle owner's predicate does not take as an address). A
+        ``Re: <thread title>``, to whom :meth:`reply_addressees` names, read with
+        ``actor``'s access: its ``Reply-To``'s addresses, refusing one that names
+        none (``reply_to``, ``reply_to_invalid``), else its sender, refused
+        (``parent``, ``reply_unaddressed``) when it has none or one the handle
+        owner's predicate does not take as an address. A
         ``Reply-To`` naming more than :meth:`MessageManager.recipient_limit` addresses
         is refused (``reply_to``, ``too_many``), as a typed list of as many is. Any other
         kind is answered by its transport's own sender: the envelope is empty.
@@ -1476,21 +1504,19 @@ class Message(
         if channel is None:
             channel = cast(Channel, self.transport_channel(reason="messaging.reply_envelope"))
         sender = channel.outbound_sender()
-        addresses = self.reply_addresses(actor=actor)
-        _require_at_most(MessageManager.recipient_limit(), "recipients", (("reply_to", tuple(addresses)),))
-        if not addresses and self.carries_reply_to(actor=actor):
-            raise ValidationError({"reply_to": ValidationError(
-                "The message's Reply-To names no address to answer.", code="reply_to_invalid",
-            )})
-        if not addresses and (self.sender is None or not Handle.is_email_address(self.sender.value)):
+        addressees = self.reply_addressees(actor=actor)
+        addresses = addressees.addresses
+        _require_at_most(MessageManager.recipient_limit(), "recipients",
+                         (("reply_to", tuple(address for address, _name in addresses)),))
+        if not addresses and (addressees.sender is None or not Handle.is_email_address(addressees.sender.value)):
             # The sender an answer falls back to is checked as a Reply-To address is.
             raise ValidationError({"parent": ValidationError(
                 "An email answer needs a Reply-To or a sender to address.", code="reply_unaddressed",
             )})
         title = normalize_subject(cast(Thread, self.thread).display_title)
         return ReplyEnvelope(
-            addresses=tuple(addresses.items()),
-            handle_id=None if addresses else self.sender_id,
+            addresses=addresses,
+            handle_id=None if addresses else addressees.sender.pk,
             subject=header_text(f"Re: {title}") if title else "",
             sender=sender,
         )

@@ -53,14 +53,16 @@ live in code docstrings.
     no address, so the answer is refused (`reply_to_invalid`), or, when the domain rule reads the space as a letter,
     goes to that address of its own and fails delivery; a Reply-To that is only a non-ASCII space is carried and
     names no address, so it is refused too. Folding white space and comments are still removed by the mail parser.
-    New: `Message.carries_reply_to`, whether a message carries a Reply-To at all. The IMAP parser's
+    New: `Message.reply_addressees` (`ReplyAddressees`), whom an answer is addressed to, the one statement of
+    "its Reply-To's addresses, else its sender only when it carries no Reply-To" that `reply_envelope` and intake
+    compose; it reads the header once. The IMAP parser's
     hashed form is unchanged. **Upgrade:** check `DEFAULT_FROM_EMAIL` and each email channel's `from_email` for a
     non-ASCII space at either end; and find the recipients of held or queued messages whose handle's value has one,
     which a contact administrator can re-address (`HandleManager.reidentify`) before upgrading:
     `[row.pk for row in Recipient._base_manager.filter(message__status__in=("draft", "queued")).select_related("handle")
     if row.handle.value != row.handle.value.strip()]`.
   - **intake: changed behaviour.** `Need.requester_address` gives no address for an emailed request whose Reply-To
-    names none (`Message.carries_reply_to`), and such a request has no requester to ask, where both fell back to its
+    names none (`Message.reply_addressees`), and such a request has no requester to ask, where both fell back to its
     sender, which may be a relay: the relay's From is neither asked nor given an account. A sender's address is the
     value its handle stores, no longer trimmed of Unicode whitespace, so a request from a handle a non-ASCII space pads
     is never given the plain address's account.
