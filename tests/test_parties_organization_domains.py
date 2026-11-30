@@ -18,7 +18,7 @@ import pytest
 from django.apps import apps
 from django.core.management import call_command
 from django.core.management.base import OutputWrapper
-from django.db import connection
+from django.db import IntegrityError, connection
 from django.test.utils import CaptureQueriesContext
 from django_compose.provision import ProvisionContext
 from rebac import actor_context, system_context
@@ -272,7 +272,7 @@ def test_an_organization_whose_key_write_raises_is_counted_and_every_other_one_i
 
     def refuse(row: Any) -> Any:
         if row.pk == stored[1].pk:
-            raise RuntimeError("This row cannot be saved.")
+            raise IntegrityError("This row cannot be saved.")
         return derived(row)
 
     with monkeypatch.context() as patched, caplog.at_level(logging.ERROR, logger="angee.parties.managers"):

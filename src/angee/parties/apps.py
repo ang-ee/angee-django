@@ -35,7 +35,9 @@ class PartiesConfig(AppConfig):
         merge refuses is logged and left for the next provision. It saves in
         batches of ``REPAIR_BATCH`` rows (``repair_keys``), each its own
         transaction, so an interrupted provision keeps what it saved and the next
-        one resumes. With no row behind, it costs one indexed query.
+        one resumes. A row whose write meets an error of its own data is logged,
+        counted and left for the next provision; any other error stops the repair,
+        and the provision with it. With no row behind, it costs one indexed query.
         ``renormalize_organization_domains`` writes again each organization's
         domain key that is not its domain under the domain-spelling rule
         (``OrganizationManager.renormalize_domains``), through the same

@@ -431,8 +431,10 @@ load 44 to 51). A host that provisions before it has authored the migration
 adding the column fails on the missing column.
 
 Both key repairs walk through `repair_keys` (batches of `REPAIR_BATCH`, a
-savepoint per row: a row whose write raises is logged and counted, and the rest
-are written); the handle repair selects by its version's index, the organization
+savepoint per row: a row whose write meets an error of its own data, an integrity
+or data error, is logged and counted, and the rest are written; any other error,
+a missing changeset boundary or a lost connection among them, stops the run, and
+the next run resumes the batch in progress); the handle repair selects by its version's index, the organization
 repair by a full scan, since `domain` is written like any field. A repair is no
 edit: each writes its key columns alone, by a queryset update that records one
 version of the row in the run's changeset, so `updated_at` (which orders lists)
@@ -475,9 +477,10 @@ makes a second row. It saves in batches of `REPAIR_BATCH` (500) rows
 (`repair_keys`), each in its own transaction, so an interrupted provision keeps what it
 saved and the next one resumes. Every batch starts after the last key the run
 selected, so a run selects no row twice and ends: a row deleted or already
-saved by another process is passed, and a row whose write raises is rolled
-back alone, logged, counted ("The keys of N handle(s) could not be saved;
-...") and left for the next run while the rest are saved. A live email handle
+saved by another process is passed, and a row whose write meets an error of
+its own data is rolled back alone, logged, counted ("The keys of N handle(s)
+could not be saved; ...") and left for the next run while the rest are saved;
+any other error stops the run. A live email handle
 that spells the address of another live one (two rows an earlier rule kept
 apart) is deferred from its batch and, after the batch commits, folded in a
 transaction of its own: the two rows are locked in the identity order, the
