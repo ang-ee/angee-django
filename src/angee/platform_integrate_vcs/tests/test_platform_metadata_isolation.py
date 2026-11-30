@@ -8,12 +8,18 @@ import zipfile
 import zlib
 
 import pytest
+from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
 from rebac import system_context
 
+from angee.integrate.testing.records import make_integration
 from angee.platform_integrate_vcs import wheels
-from tests.conftest import Addon, Repository, Source, VcsBridge, make_integration
-from tests.wheel_fixtures import wheel_files, write_wheel
+from angee.platform_integrate_vcs.tests.wheel_fixtures import wheel_files, write_wheel
+
+Addon = apps.get_model("platform", "Addon")
+Repository = apps.get_model("integrate_vcs", "Repository")
+Source = apps.get_model("integrate_vcs", "Source")
+VcsBridge = apps.get_model("integrate_vcs", "VcsBridge")
 
 
 def archive_bytes(files, *, compression=zipfile.ZIP_DEFLATED):

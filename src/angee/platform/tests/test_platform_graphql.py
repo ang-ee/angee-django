@@ -14,13 +14,13 @@ from django.apps import apps
 from rebac import system_context
 from strawberry.schema.config import StrawberryConfig
 
-import tests.test_platform_install  # noqa: F401 -- register the fixture model graph before database setup
+from angee.base.testing.packages import make_addon
 from angee.graphql.ids import require_instance_for_id
 from angee.graphql.testing.documents import execute_schema
 from angee.graphql.testing.documents import result_data as _data
+from angee.graphql.testing.schemas import addon_schema
+from angee.iam.testing import create_platform_admin as _platform_admin
 from angee.platform import composed
-from tests.conftest import addon_schema, make_addon
-from tests.conftest import create_platform_admin as _platform_admin
 
 platform_schema = importlib.import_module("angee.platform.schema")
 

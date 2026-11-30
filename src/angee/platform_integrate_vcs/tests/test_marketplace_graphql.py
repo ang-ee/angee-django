@@ -25,13 +25,17 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from rebac import system_context
 
+from angee.base.testing.tables import store_column
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema
 from angee.graphql.testing.documents import result_data as _data
-from tests.conftest import Repository, SchemaAddon, Source, make_integration
-from tests.conftest import create_platform_admin as _platform_admin
-from tests.tables import store_column
-from tests.wheel_fixtures import write_wheel
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.testing import create_platform_admin as _platform_admin
+from angee.integrate.testing.records import make_integration
+from angee.platform_integrate_vcs.tests.wheel_fixtures import write_wheel
+
+Repository = apps.get_model("integrate_vcs", "Repository")
+Source = apps.get_model("integrate_vcs", "Source")
 
 User = get_user_model()
 platform_schema = importlib.import_module("angee.platform.schema")
