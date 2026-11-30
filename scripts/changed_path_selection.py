@@ -960,9 +960,9 @@ def installed_graph(root: Path, apps: Sequence[str]) -> tuple[AppGraph, str]:
         return AppGraph({}, {}, {}), f"native app graph unavailable: {error}"
 
 
-def quality_plan(changes: Sequence[Path], fallback: str, suites: dict[Path, str]) -> Selection:
+def quality_plan(changes: Sequence[Path], fallback: str, suites: dict[Path, str], *, framework: bool) -> Selection:
     if fallback:
-        return Selection("full", fallback, ("python", "source"))
+        return Selection("full", fallback, ("lint", "python", "source"))
     substantive = [path for path in changes if not metadata_input(path)]
     if not substantive:
         tags = {"metadata"} if changes else set()
@@ -978,7 +978,12 @@ def quality_plan(changes: Sequence[Path], fallback: str, suites: dict[Path, str]
         )
         for path in substantive
     ):
-        return Selection.reached(("python", "source"))
+        if framework and all(
+            path.match("test_*.py") and any(path.is_relative_to(directory / "tests") for directory in suites)
+            for path in substantive
+        ):
+            return Selection.reached(("lint", "source"))
+        return Selection.reached(("lint", "python", "source"))
     return Selection.reached(("source",))
 
 
@@ -1096,7 +1101,7 @@ def selection_plan(
         dispatch["postgres"] = {"tests": pg_tests, "splits": pg_splits, "matrix": pg_matrix}
     return {
         "shared": shared, "hosts": hosts, "packages": packages, "stack": stack,
-        "quality": quality_plan(plan.changes, plan.comparison_fallback, plan.suites),
+        "quality": quality_plan(plan.changes, plan.comparison_fallback, plan.suites, framework=framework),
     }, dispatch
 
 
