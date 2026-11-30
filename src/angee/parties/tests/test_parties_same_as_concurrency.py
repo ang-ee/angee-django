@@ -20,6 +20,7 @@ from angee.iam.testing import create_user
 
 Handle = apps.get_model("parties", "Handle")
 Party = apps.get_model("parties", "Party")
+Person = apps.get_model("parties", "Person")
 
 pytestmark = [
     pytest.mark.django_db(transaction=True),
@@ -105,8 +106,6 @@ def test_a_reader_who_may_not_merge_is_refused_before_any_lock() -> None:
 
     from rebac import RelationshipTuple, to_object_ref, to_subject_ref, write_relationships
 
-    from angee.messaging.testing.models import Person
-
     owner, reader = create_user("prelock-batch-owner"), create_user("prelock-batch-reader")
     with system_context(reason="tests.parties.prelock_batch"):
         people = []
@@ -156,8 +155,6 @@ def test_a_set_a_statement_timeout_stops_is_its_own_outcome_and_the_next_set_mer
     than that timeout (``pg_sleep``), so a timeout that outlived its set fails this test every time, not only under
     load.
     """
-
-    from angee.messaging.testing.models import Person
 
     owner = create_user("timeout-batch-owner")
     with system_context(reason="tests.parties.timeout_batch"):
