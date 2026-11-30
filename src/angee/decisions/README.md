@@ -166,8 +166,10 @@ names its column headings, and its value is a list of rows, each one string, fin
 number, boolean or null per heading; a table names no widget and no widget `row`, and
 the model refuses any other shape, saying why. A plain fact stores no `columns`, so
 contexts stored before tables read unchanged. A table is one fact with one evidence
-list, so a reader is shown it whole or not at all. Its author caps its rows, writes
-its headings and formats its cells in the reader's language: a number reads as given.
+list, so a reader is shown it whole or not at all. A table with no rows reads
+`EMPTY_VALUE` under its headings wherever it is shown: the card, the decision mails
+and `as_text`. Its author caps its rows, writes its headings and formats its cells in
+the reader's language: a number reads as given.
 `fact_runs(facts)` is the one rule facts are drawn by, in order: each run of
 consecutive plain facts together, each table alone. The card draws a run as one grid
 and a table under its label, scrolling sideways inside the card; its run grouping is

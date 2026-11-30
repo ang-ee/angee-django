@@ -92,8 +92,11 @@ Anything else fails to compile.
   aware `datetime`, never a bare date. `linebreaksbr` and `wbr` write markup, so
   each is the last filter of a printed value: `wbr` escapes a value and writes
   `<wbr>` into each run of more than `WBR_RUN_LENGTH` (16) non-space characters, so
-  a long link, code or IBAN may wrap where a word stays whole; copied text gains no
-  character. Neither writes into a plain-text form.
+  a word of up to 16 characters stays whole while a longer word, link, code or IBAN
+  may wrap; no break falls before a combining mark or beside a zero-width joiner
+  (`breakable`), and copied text gains no character. A value already marked safe, a
+  template literal, `wbr` leaves as it is and `linebreaksbr` does not escape again.
+  Neither writes into a plain-text form.
 - HTML is written in one strict spelling that every reader tokenises alike
   (`SpellingRule` in the [HTML checks](html_checks.py) states each rule with
   its refusal): no control character but tab and newline; a `<` only to open a
@@ -128,8 +131,8 @@ the table as a whole.
 | Dimension | The closed list | Enforced in | Test |
 |---|---|---|---|
 | Tags | `ALLOWED_TAGS`: `if`, `for`, `with`, `comment`, `block`, `include`, `extends`, `templatetag` | [engine](engine.py) `register`: anything else fails to compile | `test_the_engine_registers_exactly_the_allowlist_and_compiles_nothing_else` |
-| Filters | `ALLOWED_FILTERS`: Django's thirteen, `url` and `wbr`; at most four to an expression; literal arguments | `register`; walker `_RowRules.expression` | `test_the_walker_refuses_each_rule` |
-| Filter order and markup | `MARKUP_FILTERS` (`linebreaksbr`, `wbr`) the last filter of a printed value; `url` last, after `default` alone; `date` first; no other filter's result marked safe | `_RowRules.expression`; engine `_charged` | `test_a_cut_line_break_is_refused_since_markup_is_the_last_filter`, `test_only_a_markup_filter_returns_markup`, `test_no_chain_of_filters_lets_a_value_become_markup` |
+| Filters | `ALLOWED_FILTERS`: `DJANGO_FILTERS` (Django's thirteen), `url` and `wbr`; at most four to an expression; literal arguments | `register`; walker `_RowRules.expression` | `test_the_walker_refuses_each_rule` |
+| Filter order and markup | `MARKUP_FILTERS` (`linebreaksbr`, `wbr`) the last filter of a printed value; `url` last, after `default` alone; `date` first; no other filter's result marked safe | `_RowRules.expression`; engine `_charged` | `test_a_cut_line_break_is_refused_since_markup_is_the_last_filter`, `test_only_a_markup_filter_returns_markup`, `test_no_chain_of_filters_lets_a_value_become_markup`, `test_wbr_leaves_a_literal_as_it_is_as_linebreaksbr_does`, `test_wbr_never_breaks_inside_what_a_reader_sees_as_one_character` |
 | Literals | no `<`, `>` or `"`; at most 200 characters; never `_(…)` | walker `_literal_refusal` | `test_the_walker_refuses_each_rule` |
 | A row's characters | none of `CONTROL_CHARACTERS` and no carriage return (rule 1); every save writes a carriage return as a newline, as `clean()` does; in no column a lone surrogate, a NUL, a value nested over 64 levels, what JSON cannot write (NaN, an infinity, over 4,300 digits), nor `None` where the column is not null, refused by `clean_fields()` before anything hashes or stores it | walker `_check`, `check_html` (`SOURCE_CONTROLS`), `MessageTemplate.clean_fields`, `MessageTemplate.clean` | `test_a_row_holds_no_control_character_and_a_return_is_a_newline`, `test_the_console_stores_a_carriage_return_as_a_newline`, `test_clean_raises_only_validation_error_and_what_it_admits_saves`, `test_a_nul_is_refused_by_full_clean`, `test_the_console_refuses_what_no_column_can_store` |
 | HTML spelling | `SpellingRule` 2 to 6 and 8 | [HTML checks](html_checks.py) | `test_each_spelling_rule_refuses_with_its_message`, `test_the_strict_spelling_admits_what_every_reader_reads_alike`, `test_a_refusal_says_how_to_write_the_row` |
@@ -561,16 +564,17 @@ English and, for the parts, Spanish. The `table` block is a data table, not a
 presentation one: an optional `caption` above it, `columns.*` as `th scope="col"`
 headings (no heading row when there are none) and `rows.*.*` as its cells, as wide as
 the mail, its cells padded and ruled; the table's name is its caption, said once (the
-visible caption is hidden from assistive technology). Its columns take the widths
-their text asks. A word stays whole (`overflow-wrap:break-word`; `word-break:break-word`
+visible caption is hidden from assistive technology). Headings with no rows read "—"
+under them, in both forms. Its columns take the widths their text asks. A word of up
+to 16 characters stays whole (`overflow-wrap:break-word`; `word-break:break-word`
 would let auto table layout squeeze short columns until their words split), and its
-headings and cells go through `wbr`, so a long link or code wraps at its break points
-instead of widening the mail: in a 600px mail a six-column table holding a
+headings and cells go through `wbr`, so a longer word, link or code wraps at its break
+points instead of widening the mail: in a 600px mail a six-column table holding a
 120-character token stays within the column. A table whose columns' longest words,
 plus padding, pass the mail's 534px content column (six columns on a phone) overflows
 its card instead of splitting words. Its plain-text form is the caption, then the
-headings and each row on a line, cells joined by ` | `, without break points. Its two
-loops count toward the walk's `LOOP_DEPTH_LIMIT` of four through includes, so a row
+headings and each row on a line, cells joined by ` | `, without break points. Its loops
+nest two deep, counted toward the walk's `LOOP_DEPTH_LIMIT` of four through includes, so a row
 may list tables, and a list may hold such rows, but no deeper. The layout is one 600px column with the
 header and footer blocks around the content; it writes the light colours inline
 and sets the dark ones in `<style>` from role classes (`brand-text`,

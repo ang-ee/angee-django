@@ -7,7 +7,7 @@ import {
   RelativeTime, StatusIcon, cn, radioGroupVariants, textRoleVariants,
   actionFormSubmitResult, formSubmitError, titleCase, useAuthoredResourceMutation, useRevealedRecordField,
 } from "@angee/ui";
-import { DecisionContext, FactValue, parseDecisionContext } from "./DecisionContext";
+import { contextRecords, DecisionContext, FactValue, parseDecisionContext } from "./DecisionContext";
 import { DECISION_MODELS, DecideDocument, DecisionDocument, type Decision } from "./documents.console";
 import { useDecisionsT } from "./i18n";
 import { ProposalSchema, VerdictValuesSchema } from "./proposal";
@@ -89,7 +89,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
     },
   });
   const context = useMemo(() => parseDecisionContext(decision.context), [decision.context]);
-  const references = context.success ? [...context.output.references, ...context.output.facts.flatMap((fact) => fact.evidence)] : [];
+  const references = contextRecords(context);
   const canAnswer = open && holdsPermission(decision, "act");
   const submit = async () => {
     if (locked || !complete) return;

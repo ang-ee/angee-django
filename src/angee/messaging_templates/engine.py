@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import functools
 import re
+import unicodedata
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -59,11 +60,14 @@ from angee.brandkit.models import BrandKit, MailRole, MailScheme
 ALLOWED_TAGS = ("if", "for", "with", "comment", "block", "include", "extends", "templatetag")
 """The tags a message template may use; ``templatetag`` writes a literal ``{{``, ``{%`` or ``{#``."""
 
-ALLOWED_FILTERS = (
+DJANGO_FILTERS = (
     "default", "upper", "lower", "capfirst", "title", "truncatechars", "truncatewords", "linebreaksbr", "length",
-    "date", "floatformat", "pluralize", "yesno", "url", "wbr",
+    "date", "floatformat", "pluralize", "yesno",
 )
-"""The filters a message template may use: Django's own thirteen, :func:`url` and :func:`wbr`."""
+"""The Django filters a message template may use, registered as Django defines them."""
+
+ALLOWED_FILTERS = (*DJANGO_FILTERS, "url", "wbr")
+"""The filters a message template may use: :data:`DJANGO_FILTERS`, and the engine's own :func:`url` and :func:`wbr`."""
 
 MARKUP_FILTERS = frozenset({"linebreaksbr", "wbr"})
 """The filters whose output is markup: ``linebreaksbr`` escapes what it reads and writes ``<br>``, :func:`wbr`
@@ -72,7 +76,14 @@ no other filter's result is ever marked safe (:func:`_charged`). An output is es
 ``<``, ``>`` or ``"``), or one markup filter's whole output."""
 
 WBR_RUN_LENGTH = 16
-"""The longest run of non-space characters :func:`wbr` leaves without a break opportunity."""
+"""The longest run of non-space characters :func:`wbr` leaves without a break opportunity: a word of at most this many
+characters stays whole."""
+
+_LONG_RUN = re.compile(rf"\S{{{WBR_RUN_LENGTH + 1},}}")
+"""A run of non-space characters longer than :data:`WBR_RUN_LENGTH`."""
+
+_ZERO_WIDTH_JOINER = "\u200d"
+"""The character that joins its neighbours into one a reader sees (an emoji sequence): no break falls beside it."""
 
 URL_INPUT_LIMIT = 2_048
 """The longest value :func:`url` reads; a longer one gives no link."""
@@ -540,31 +551,53 @@ def clean_link(value: Any, *, path: str = "link") -> str:
     return link
 
 
-def wbr(value: Any, autoescape: bool = True) -> SafeString:
-    """``value`` escaped, with ``<wbr>`` after every :data:`WBR_RUN_LENGTH` characters of a longer run of non-space.
+def breakable(text: str, index: int) -> bool:
+    """Whether a line break or a cut may fall before ``text[index]``, never inside what a reader sees as one character.
 
-    A word stays whole, while a long link, code or IBAN gains places a reader may wrap it, so a table column holding
-    one need be no wider than its longest word; ``<wbr>`` adds no character to copied text. Without ``autoescape``,
-    in a plain-text form, the walker refuses it (a markup filter).
+    Not before a combining mark (a variation selector among them) or a zero-width joiner, nor after a joiner; either
+    end of ``text`` always may. :func:`wbr` places its breaks by it, and a caller that cuts a value's text may too.
     """
 
+    if index <= 0 or index >= len(text):
+        return True
+    return not (unicodedata.category(text[index]).startswith("M")
+                or _ZERO_WIDTH_JOINER in (text[index], text[index - 1]))
+
+
+def wbr(value: Any, autoescape: bool = True) -> SafeString:
+    """``value`` escaped, with ``<wbr>`` in each run of more than :data:`WBR_RUN_LENGTH` non-space characters.
+
+    A word of at most :data:`WBR_RUN_LENGTH` characters stays whole; a longer run (a link, a code, an IBAN, a long
+    compound word) gains a break opportunity after every :data:`WBR_RUN_LENGTH` characters, each moved on to where
+    :func:`breakable` allows, so a table column holding one need be no wider than that. ``<wbr>`` adds no character
+    to copied text. A value already marked safe (a template literal) passes unchanged, as ``linebreaksbr`` leaves it
+    unescaped. Without ``autoescape``, in a plain-text form, the walker refuses it (a markup filter).
+    """
+
+    if isinstance(value, SafeData):
+        return cast(SafeString, value)
     text = str(value)
     clean = escape if autoescape else str
     pieces, start = [], 0
     for run in _LONG_RUN.finditer(text):
         pieces.append(clean(text[start:run.start()]))
-        word = run.group()
-        pieces.append("<wbr>".join(clean(word[at:at + WBR_RUN_LENGTH]) for at in range(0, len(word), WBR_RUN_LENGTH)))
+        word, at, parts = run.group(), 0, []
+        while len(word) - at > WBR_RUN_LENGTH:
+            end = at + WBR_RUN_LENGTH
+            while not breakable(word, end):
+                end += 1
+            if end >= len(word):
+                break
+            parts.append(word[at:end])
+            at = end
+        parts.append(word[at:])
+        pieces.append("<wbr>".join(clean(part) for part in parts))
         start = run.end()
     pieces.append(clean(text[start:]))
     return mark_safe("".join(pieces))  # noqa: S308 - every piece is escaped and <wbr> is static markup
 
 
-_LONG_RUN = re.compile(rf"\S{{{WBR_RUN_LENGTH + 1},}}")
-"""A run of non-space characters longer than :data:`WBR_RUN_LENGTH`."""
-
-
-for _name in ALLOWED_FILTERS[:-2]:
+for _name in DJANGO_FILTERS:
     # No flags: Library.filter would set them on Django's own function, which every engine shares.
     register.filter(_name, _charged(_name, defaultfilters.register.filters[_name]))
 register.filter("url", _charged("url", url), is_safe=False)

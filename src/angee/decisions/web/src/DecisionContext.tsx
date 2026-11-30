@@ -33,7 +33,7 @@ const TableFactSchema = v.pipe(v.strictObject({
 }), v.check((fact) => fact.widget == null && !Object.keys(fact.row).length
   && fact.value.every((row) => row.length === fact.columns.length)));
 const PlainFactSchema = v.strictObject({ ...FactFields, value: JsonValueSchema });
-export const DecisionContextSchema = v.strictObject({
+const DecisionContextSchema = v.strictObject({
   reason: v.optional(v.string(), ""),
   facts: v.optional(v.array(v.union([TableFactSchema, PlainFactSchema])), []),
   references: v.optional(v.array(ReferenceSchema), []),
@@ -51,20 +51,28 @@ export function parseDecisionContext(context: unknown): ParsedDecisionContext {
   return v.safeParse(DecisionContextSchema, context);
 }
 
-/** Project the decisions-owned context contract with canonical record links and exact targets. */
+/** Every record a context cites: its references, then each fact's evidence; none for an invalid context.
+ * The twin of `DecisionContext.records()` in angee/decisions/contracts.py. */
+export function contextRecords(context: ParsedDecisionContext): Reference[] {
+  return context.success ? [...context.output.references, ...context.output.facts.flatMap((fact) => fact.evidence)] : [];
+}
+
+/** Project the decisions-owned context contract with canonical record links and exact targets.
+ *
+ * A card draws the reason (`reasonOnly`) in every placement, so that instance alone reports an invalid context: one
+ * alert per card. */
 export function DecisionContext({ context, reasonOnly = false, representedRecords = [] }: {
   context: ParsedDecisionContext; reasonOnly?: boolean; representedRecords?: readonly string[];
 }): ReactElement | null {
   const t = useDecisionsT();
-  if (!context.success) return <ErrorBanner description={t("context.invalid")} />;
+  if (!context.success) return reasonOnly ? <ErrorBanner description={t("context.invalid")} /> : null;
   if (reasonOnly) return context.output.reason ? <p className={`${textRoleVariants({ role: "caption" })} mt-1`}>{context.output.reason}</p> : null;
   const facts = context.output.facts.filter((fact) => fact.value !== null && fact.value !== "");
   const references = context.output.references.filter((reference) => !representedRecords.includes(reference.id));
   if (!facts.length && !references.length) return null;
   const notes = { correction: t("context.correction"), unverified: t("context.unverified") };
   // A value that is not the source's says so in words, as the mail does: "(correction)", "(unverified)".
-  const label = (fact: Fact) => <>{fact.label}{fact.authority === "source" ? null
-    : <span className="text-fg-muted"> {notes[fact.authority]}</span>}</>;
+  const label = (fact: Fact) => <>{fact.label}{fact.authority === "source" ? null : <span> {notes[fact.authority]}</span>}</>;
   const evidence = (fact: Fact, heading: "h3" | "h4") => {
     const shown = fact.evidence.filter((reference) => !representedRecords.includes(reference.id));
     return shown.length ? <References heading={heading} title={t("context.evidenceFor", { label: fact.label })} references={shown} /> : null;
@@ -103,10 +111,10 @@ export function DecisionContext({ context, reasonOnly = false, representedRecord
 function FactTable({ fact, label, children }: { fact: TableFact; label: ReactNode; children?: ReactNode }): ReactElement {
   const heading = useId();
   return <div className="min-w-0 space-y-1">
-    <h3 id={heading} className={definitionPairVariants({ layout: "contents" }).label()}>{label}</h3>
+    <h3 id={heading} className={definitionPairVariants().label()}>{label}</h3>
     <ScrollArea scrollbars="horizontal" viewportProps={{ role: "group", "aria-labelledby": heading }}>
       <Table aria-labelledby={heading}>
-        <TableHeader><TableRow>{fact.columns.map((column, index) => <TableHead key={index}>{column}</TableHead>)}</TableRow></TableHeader>
+        <TableHeader><TableRow>{fact.columns.map((column, index) => <TableHead key={index} wrap>{column}</TableHead>)}</TableRow></TableHeader>
         <TableBody>{fact.value.length
           ? fact.value.map((row, rowIndex) => <TableRow key={rowIndex}>{row.map((cell, index) =>
             <TableCell key={index} wrap><FactValue value={cell} /></TableCell>)}</TableRow>)

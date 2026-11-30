@@ -51,6 +51,7 @@ from angee.messaging_templates.engine import (
     VALUE_STRING_LIMIT,
     VALUES_JSON_LIMIT,
     RefusalSource,
+    breakable,
     refusal_sources,
 )
 
@@ -67,7 +68,7 @@ its render are bounded (``angee.messaging_templates.walker.VALUE_ITEMS_LIMIT``,
 QUESTION_FACT_LIMIT = 15
 """The most facts one question shows (``Decision.facts_for``); it counts the rest.
 
-A bill's checklist runs to about a dozen facts, and every fact is a list item and a
+A question's checks run to about a dozen facts, and every fact is a list item and a
 loop render of the mail (the bounds :data:`QUESTION_RECORD_LIMIT` cites).
 """
 
@@ -83,13 +84,15 @@ each cell, so it counts headings and rows as well as cells (200, two fifths of t
 
 Each heading, row and cell is one loop render (``RENDER_ITERATION_LIMIT``) and one
 value item (``VALUE_ITEMS_LIMIT``), so a table fact of ``c`` headings and ``r`` rows
-spends ``c + r × (c + 1)``. In fact order, a table fact shows its headings and as many
-of its first rows, at most :data:`TABLE_ROW_LIMIT`, as the rest of this budget holds;
+spends ``c + r × (c + 1)``, and one without rows ``c + (c + 1)`` for the empty row the
+``table`` block draws. In fact order, a table fact shows its headings and as many of
+its first rows, at most :data:`TABLE_ROW_LIMIT`, as the rest of this budget holds;
 "And N more rows in the app." counts the rows it leaves out, and a table fact whose
-headings no longer fit is counted with the facts the mail does not show. A bill of
-twelve plain facts, a six-column Lines table and a three-column Checks table of twelve
-rows shows twenty lines whole: 6 + 20 × 7 + 3 + 12 × 4 = 197. Plain facts are not
-counted here: :data:`QUESTION_FACT_LIMIT` bounds them, each one row of two cells.
+headings and first row no longer fit is counted with the facts the mail does not show.
+A question of twelve plain facts, a six-column table of twenty rows and a three-column
+table of twelve shows both tables whole: 6 + 20 × 7 + 3 + 12 × 4 = 197. Plain facts
+are not counted here: :data:`QUESTION_FACT_LIMIT` bounds them, each one row of two
+cells.
 
 The worst case of an asked or reminder mail, per render pass: 6 includes, at most
 :data:`QUESTION_RECORD_LIMIT` (5) records and :data:`QUESTION_CHOICE_LIMIT` (125)
@@ -109,9 +112,10 @@ def _text_limit(questions: int, *, texts: int, share: int) -> int:
     half of it (a label and a text each, at most :data:`QUESTION_FACT_LIMIT` per
     question), their reasons a quarter, and the rest of the mail the last quarter. An
     ellipsis ends what is cut (:func:`cut`, which measures a text as the HTML prints it:
-    escaped, every code point counted); the app shows it whole. JSON writes a quote, backslash or newline
-    in two (the debt the README names), so a mail whose texts are mostly those can still
-    pass ``VALUES_JSON_LIMIT``, and that person's mail then fails as a defect.
+    escaped, every code point counted); the app shows it whole. JSON writes a backslash or
+    newline in two and another control character in six, where the HTML prints one (the
+    debt the README names), so a mail whose texts are mostly those can still pass
+    ``VALUES_JSON_LIMIT``, and that person's mail then fails as a defect.
 
     An asked or reminder mail shows its one question's facts as tables
     (:func:`fact_tables`). Each plain fact keeps its label and value at
@@ -121,10 +125,11 @@ def _text_limit(questions: int, *, texts: int, share: int) -> int:
     longest cut first and none longer than a plain value. So the facts print at most
     24,990 characters whatever their shape and alphabet, and their authority notes at
     most fifteen short words more. Every fact sits in the render's loops (runs, rows,
-    cells), whose output ``RENDER_OUTPUT_LIMIT`` (200,000) counts once a character: at
-    most those 24,990, the ``wbr`` filter's break points (five a sixteen characters) and
-    the tables' markup, about 200 bytes a heading or cell, so under half the budget.
-    The decision mail tests send the fullest mails in ASCII, ``&``, ``'`` and CJK text.
+    cells), whose output ``RENDER_OUTPUT_LIMIT`` counts once a character: at most those
+    24,990, the ``wbr`` filter's break points (5 bytes per ``WBR_RUN_LENGTH`` characters)
+    and the ``table`` block's markup for each heading and cell, under half the budget.
+    The decision mail tests send the fullest mails in ASCII, ``&``, ``'``, ``=`` and CJK
+    text.
     A digest lists its questions' facts as one line each and no table: tables in ten
     questions would pass its render budget.
     """
@@ -390,8 +395,10 @@ def shared_values(decision: Any, *, origin: str, choice_limit: int) -> dict[str,
 def printed_length(text: str) -> int:
     """The characters ``text`` prints in a mail's HTML: escaped as the engine escapes a value, every code point counted.
 
-    It bounds what the text adds to the values' JSON and to the render's output alike:
-    a combining mark counts, and so does each character of ``&amp;`` or ``&#x27;``.
+    It bounds what the text adds to the render's output: a combining mark counts, and so
+    does each character of ``&amp;`` or ``&#x27;``. It bounds what the text adds to the
+    values' JSON too, but for a backslash, a newline and the other control characters,
+    which JSON writes longer than the HTML prints them (the README's debt).
     """
 
     return len(escape(text))
@@ -401,7 +408,9 @@ def cut(text: str, limit: int) -> str:
     """``text`` cut so it prints at most ``limit`` characters (:func:`printed_length`), an ellipsis ending what is cut.
 
     The one cut of a mail's texts, so the budgets they share hold for any text: one with
-    no character the HTML escapes keeps ``limit`` characters.
+    no character the HTML escapes keeps ``limit`` characters. The cut falls where the
+    engine's ``breakable`` allows, so it never parts a letter from its combining marks or
+    splits a joined emoji.
     """
 
     if printed_length(text) <= limit:
@@ -410,6 +419,8 @@ def cut(text: str, limit: int) -> str:
     while kept < over:  # the longest prefix that prints, with the ellipsis, within the limit
         middle = (kept + over + 1) // 2
         kept, over = (middle, over) if printed_length(text[:middle]) <= limit - 1 else (kept, middle - 1)
+    while not breakable(text, kept):
+        kept -= 1
     return text[:kept] + "…"
 
 
@@ -459,8 +470,10 @@ def fact_tables(facts: Sequence[DecisionFact], *, text_limit: int) -> tuple[list
     two columns without headings, each fact's label then its value (:func:`fact_text`);
     each table fact is its own, captioned by its label and authority note, with its
     headings and its first rows as :data:`QUESTION_CELL_LIMIT` and
-    :data:`TABLE_ROW_LIMIT` allow; ``more_rows`` counts the rows it leaves out, and a
-    table fact whose headings no longer fit is left out whole and counted. Labels, plain
+    :data:`TABLE_ROW_LIMIT` allow; ``more_rows`` counts the rows it leaves out. A table
+    fact with no rows shows its headings over the ``table`` block's empty row, "—", as
+    ``DecisionFact`` reads it, and spends a row for it; one whose headings and first row
+    no longer fit is left out whole and counted. Labels, plain
     values and captions are cut to ``text_limit``; the headings and cells share what
     those leave of ``2 × QUESTION_FACT_LIMIT × text_limit``, the longest cut first, none
     longer than ``text_limit`` (:func:`_text_limit`).
@@ -473,13 +486,12 @@ def fact_tables(facts: Sequence[DecisionFact], *, text_limit: int) -> tuple[list
             rows = [[cut(fact.label, text_limit), fact_text(fact, text_limit=text_limit)] for fact in run]
             tables.append({"caption": "", "columns": [], "rows": rows, "more_rows": 0})
             continue
-        columns = list(run.columns or ())
-        if len(columns) > left:
+        columns, rows = list(run.columns or ()), run.text_rows()
+        if 2 * len(columns) + 1 > left:  # its headings and one row: its first, or the block's empty row
             dropped += 1
             continue
-        rows = run.text_rows()
         shown = min(len(rows), TABLE_ROW_LIMIT, (left - len(columns)) // (len(columns) + 1))
-        left -= len(columns) + shown * (len(columns) + 1)
+        left -= len(columns) + max(shown, 1) * (len(columns) + 1)
         tables.append({
             "caption": cut(run.label, text_limit) + authority_note(run),
             "columns": columns, "rows": rows[:shown], "more_rows": len(rows) - shown,

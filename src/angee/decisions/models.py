@@ -212,7 +212,7 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
         )
 
     def concern_labels(self, reader: Any) -> list[str]:
-        """The labels of the records this question concerns that ``reader`` reads (a bill number, a supplier).
+        """The labels of the records this question concerns that ``reader`` reads (an order number, a supplier).
 
         In link order. A record ``reader`` may not read, or whose read was revoked, is
         left out, and so is every record of a question ``reader`` may not read. A list

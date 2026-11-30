@@ -329,6 +329,16 @@ def test_a_table_with_no_headings_has_no_heading_row_in_either_form(library: Any
     assert captioned.plain_text.splitlines() == ["Bill", "Supplier | Acme Ltd"], "no empty heading line"
 
 
+def test_a_table_with_headings_and_no_rows_reads_a_dash_under_them_in_either_form(library: Any) -> None:
+    rendered = _table(library, caption="Order lines", columns=["Item", "Price"], rows=[])
+    document = _document(rendered.html)
+    assert [name for name, _, _ in document.elements if name in {"th", "td"}] == ["th", "th", "td", "td"]
+    assert re.search(r">—</td><td\s[^>]*></td></tr></tbody>", rendered.html), "a dash under the first heading"
+    assert rendered.plain_text.splitlines() == ["Order lines", "Item | Price", "—"]
+    bare = _table(library, caption="", columns=[], rows=[])
+    assert "<td" not in bare.html and "—" not in bare.plain_text, "no headings, no empty row"
+
+
 def test_a_table_cell_is_text_never_markup(library: Any) -> None:
     rendered = _table(library, caption="<b>x</b>", columns=["<th>"], rows=[['<a href="https://evil.test/">y</a>']])
     assert "<b>" not in rendered.html and "<a href" not in rendered.html
@@ -354,7 +364,8 @@ def test_a_right_to_left_table_aligns_its_headings_to_the_right(library: Any) ->
 def test_an_override_of_the_table_block_is_judged_as_any_blocks_is(library: Any) -> None:
     shipped = library["rows"][("block", "table", "en")]
     cell = '<td\nclass="brand-text brand-border"'
-    assert shipped.source.count(cell) == 1 and shipped.source.count("{{ cell|wbr }}</td>") == 1
+    # A row's cell, then the empty row's; each edit below changes the first.
+    assert shipped.source.count(cell) == 2 and shipped.source.count("{{ cell|wbr }}</td>") == 1
     with system_context(reason="tests.messaging_templates.layout"):
         override = MessageTemplate.objects.override(shipped)
         override.source = shipped.source.replace("{{ cell|wbr }}</td>", "{{ cell|linebreaksbr }}</td>")
@@ -367,7 +378,7 @@ def test_an_override_of_the_table_block_is_judged_as_any_blocks_is(library: Any)
             (("{{ cell|wbr }}</td>", "<script>{{ cell }}</script></td>"), "elements alone"),
             (("{{ cell|wbr }}</td>", '<a href="{{ cell }}">x</a></td>'), "url"),
         ):
-            override.source = shipped.source.replace(*edit)
+            override.source = shipped.source.replace(*edit, 1)
             with pytest.raises(ValidationError) as refused:
                 override.full_clean()
             assert any(refusal in message for message in refused.value.messages), refused.value.messages

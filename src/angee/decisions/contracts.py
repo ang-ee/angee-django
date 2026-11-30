@@ -86,8 +86,10 @@ class DecisionFact(EvidenceFact):
     ``columns`` ``None``, and its stored form carries no ``columns`` key, so a context
     stored before tables existed reads unchanged. A table is one fact with one
     evidence list: a reader is shown it whole or not at all (``Decision.facts_for``).
-    Its author caps its rows, writes its headings and formats its cells in the reader's
-    language: a number reads as it is given.
+    A table with no rows reads :data:`EMPTY_VALUE` under its headings, wherever it is
+    shown: the card, the mail's ``table`` block and :meth:`as_text`. Its author caps its
+    rows, writes its headings and formats its cells in the reader's language: a number
+    reads as it is given.
     """
 
     evidence: tuple[DecisionRecordReference, ...] = ()
@@ -106,9 +108,10 @@ class DecisionFact(EvidenceFact):
     def authority_word(self) -> str:
         """The word that marks this fact's value when it is not the source's, in the active language; ``""`` else.
 
-        One word per :class:`~angee.provenance.evidence.FactAuthority` member, so a new member fails here until it
-        has its word. The card says the same words (its ``context.correction`` and ``context.unverified``). The words
-        are gettext strings, and no catalog ships, so they read in English until a deployment provides one.
+        One word per :class:`~angee.provenance.evidence.FactAuthority` member: a new member fails here, and the
+        decisions tests that read every member, until it has its word. The card says the same words (its
+        ``context.correction`` and ``context.unverified``). The words are gettext strings, and no catalog ships, so
+        they read in English until a deployment provides one.
         """
         return {
             FactAuthority.SOURCE: "",
@@ -143,11 +146,12 @@ class DecisionFact(EvidenceFact):
         in the active language, a ``None`` inside a list as :data:`EMPTY_VALUE`. A
         table, which the card draws as a table, as its own text form: its rows
         (:meth:`text_rows`) joined by ``;``, each its cells joined by `` · ``, without its
-        headings. A fact a widget reads gives its bare value: its ``row`` is the widget's
-        context, which only the widget reads, and no widget declares a text form yet.
+        headings, or :data:`EMPTY_VALUE` when it has none. A fact a widget reads gives its
+        bare value: its ``row`` is the widget's context, which only the widget reads, and no
+        widget declares a text form yet.
         """
         if self.is_table:
-            return "; ".join(" · ".join(row) for row in self.text_rows())
+            return "; ".join(" · ".join(row) for row in self.text_rows()) or EMPTY_VALUE
         return _value_text(self.value)
 
     def text_rows(self) -> list[list[str]]:

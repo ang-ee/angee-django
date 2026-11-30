@@ -39,8 +39,12 @@ export const tableVariants = tv({
         cell: "h-8 px-2 py-1.5 text-2xs",
       },
     },
+    /** Read-only text that wraps: headings and cells as tall as their lines, top-aligned, alike. */
     wrap: {
-      true: { cell: "h-auto py-1.5 align-top whitespace-normal break-words" },
+      true: {
+        head: "h-auto py-1.5 align-top whitespace-normal break-words",
+        cell: "h-auto py-1.5 align-top whitespace-normal break-words",
+      },
       false: "",
     },
   },
@@ -151,7 +155,7 @@ export const TableRow = React.forwardRef<HTMLTableRowElement, TableRowProps>(
 TableRow.displayName = "TableRow";
 
 export type TableHeadProps = React.ThHTMLAttributes<HTMLTableCellElement> &
-  Pick<TableRecipeProps, "sticky"> & {
+  Pick<TableRecipeProps, "sticky" | "wrap"> & {
     className?: string;
   };
 
@@ -161,9 +165,9 @@ export type TableHeadProps = React.ThHTMLAttributes<HTMLTableCellElement> &
 export const TableHead = React.forwardRef<
   HTMLTableCellElement,
   TableHeadProps
->(function TableHead({ className, sticky = false, scope = "col", ...props }, ref) {
+>(function TableHead({ className, sticky = false, wrap = false, scope = "col", ...props }, ref) {
   const density = React.useContext(TableDensityContext);
-  const styles = tableVariants({ sticky, density });
+  const styles = tableVariants({ sticky, density, wrap });
   return <th ref={ref} scope={scope} className={styles.head({ className })} {...props} />;
 });
 TableHead.displayName = "TableHead";

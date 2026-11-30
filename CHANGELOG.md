@@ -20,27 +20,35 @@ live in code docstrings.
     before this change read unchanged. `fact_runs(facts)` is the one grouping rule
     facts are drawn by: each run of plain facts together, each table alone; the card
     keeps its web twin. `DecisionFact.as_text()` writes a table as its rows joined by
-    `;`, their cells by ` · `; `text_rows()` gives a table's cells as text; an absent
-    value reads "—" (`EMPTY_VALUE`, the card's placeholder; it read "-").
+    `;`, their cells by ` · `, and a table with no rows as "—"; `text_rows()` gives a
+    table's cells as text; an absent value reads "—" (`EMPTY_VALUE`, the card's
+    placeholder; it read "-"). A table with no rows reads "—" under its headings in
+    the card and the mails too.
     `DecisionFact.authority_word` is the word for a value that is not the source's,
     one per `FactAuthority` member, a gettext string with no catalog shipped. A table
     is one fact with one evidence list, so `facts_for` shows it whole or not at all.
     The console card draws a run as one grid and a table under its label through
     `@angee/ui`'s `Table`, in a `ScrollArea` that scrolls sideways and, when it
     overflows, takes keyboard focus with a ring and the table's name; a non-source
-    value shows its word as text, and a table with no rows shows "—".
+    value shows its word as text. A card whose context is invalid says so once, and
+    the Related group reads the context the card reads.
   - **New in `@angee/ui`.** `ScrollArea` takes `viewportProps` and rings itself while
-    its viewport has keyboard focus; `TableCell` takes `wrap` (top-aligned,
-    multi-line); `JsonScalarSchema` is the JSON scalar `JsonValueSchema` composes.
+    its viewport has keyboard focus; `TableHead` and `TableCell` take `wrap`
+    (top-aligned, multi-line, as tall as their text); `JsonScalarSchema` is the JSON
+    scalar `JsonValueSchema` composes.
   - **New in message templates.** The shipped `table` block: an optional
     `caption` (the table's name, said once), `columns.*` headings as
     `th scope="col"` (no heading row without them) and `rows.*.*` cells, a data
     table as wide as the mail in the brand's colours and fonts, its columns as wide as
-    their text asks, its words kept whole, and a plain-text form of the caption, then
-    the headings and each row on a line, cells joined by ` | `. **New filter:** `wbr`,
-    a markup filter beside `linebreaksbr`, escapes a value and writes `<wbr>` into
-    each run of more than 16 non-space characters; the block's headings and cells use
-    it, so a long link or code wraps instead of widening the mail. **Changed:** the
+    their text asks, "—" under headings with no rows, and a plain-text form of the
+    caption, then the headings and each row on a line, cells joined by ` | `. **New
+    filter:** `wbr`, a markup filter beside `linebreaksbr`, escapes a value and writes
+    `<wbr>` into each run of more than `WBR_RUN_LENGTH` (16) non-space characters,
+    never before a combining mark or beside a zero-width joiner (`breakable`, which a
+    caller cutting a value's text may use too), and leaves a literal as it is; the
+    block's headings and cells use it, so a word of up to 16 characters stays whole
+    and a longer word, link or code wraps instead of widening the mail.
+    `DJANGO_FILTERS` names the Django filters a template may use. **Changed:** the
     walk's `LOOP_DEPTH_LIMIT` is four loops, counted through includes, where it was
     two; the deepest admitted row adds 259 frames (under 300). **Fixed:**
     `RenderBudget` charged a loop's output again in every loop around it, so nested
@@ -51,15 +59,17 @@ live in code docstrings.
     each table fact its own, captioned by its label, its first `TABLE_ROW_LIMIT` (20)
     rows within the question's `QUESTION_CELL_LIMIT` (200 headings, rows and cells),
     with "And N more rows in the app." for the rest and "And N more facts in the
-    app." for a table whose headings no longer fit. Every text is cut (`cut`) to what
-    it prints in the HTML, escapes and combining marks counted: plain values keep
-    `FACT_TEXT_LIMIT`, and headings and cells share what the plain facts leave of the
-    facts' half, the longest cut first. The digest keeps one line per fact, a table
+    app." for a table whose headings and first row no longer fit. Every text is cut
+    (`cut`) to what it prints in the HTML, escapes and combining marks counted, never
+    parting a letter from its marks: plain values keep `FACT_TEXT_LIMIT`, and headings
+    and cells share what the plain facts leave of the facts' half, the longest cut
+    first. The digest keeps one line per fact, a table
     fact as its text form. A value that is not the source's is marked "(correction)"
     or "(unverified)" (it said "(corrected)"), now from `DecisionFact.authority_word`:
     English until a deployment ships a catalog, and an override of the question part
-    can no longer reword it. ASCII mails stay under Gmail's clip at every limit;
-    long non-ASCII text (CJK above all) can pass it. The question part takes
+    can no longer reword it. A mail whose texts quoted-printable writes as themselves
+    (printable ASCII but `=`) stays under Gmail's clip at every limit; long text heavy
+    in `=` or outside ASCII (CJK above all) can pass it. The question part takes
     `question.facts.*` (`label`, `value`) and `question.tables.*`;
     `question.facts.*.authority` is gone.
   - **Deployments:** the install tier's reload adds the `table` block and changes the

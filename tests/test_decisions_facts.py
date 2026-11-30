@@ -7,6 +7,7 @@ from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 
 from angee.decisions.contracts import (
+    EMPTY_VALUE,
     DecisionContext,
     DecisionFact,
     DecisionRecordReference,
@@ -52,7 +53,7 @@ def question(db):
     decision = Decision.objects.ask(DecisionRequest(
         kind="review_facts", records=(shared,), assignees=(reviewer,), requester=issuer,
         proposal={"alternatives": [{"key": "keep", "label": "Keep", "outcome": "done"}]},
-        context=DecisionContext(reason="Check the bill", facts=facts),
+        context=DecisionContext(reason="Check the order", facts=facts),
     ), actor=issuer)
     return issuer, reviewer, outsider, statement, Decision.system_queryset().get(pk=decision.pk)
 
@@ -140,7 +141,7 @@ def test_a_fact_has_one_text_form(value, widget, text):
 # ---------- a fact may be a table ----------
 
 LINES = DecisionFact(
-    pointer="/lines", label="Lines", authority=FactAuthority.SOURCE, columns=("Description", "Quantity", "Paid"),
+    pointer="/lines", label="Order lines", authority=FactAuthority.SOURCE, columns=("Description", "Quantity", "Paid"),
     value=[["Piano tuning", 1, True], ["Travel", None, False], ["Strings", 2.5, None]],
 )
 
@@ -148,7 +149,7 @@ LINES = DecisionFact(
 def test_a_table_fact_is_written_as_its_rows_cells_by_a_dot_and_rows_by_a_semicolon():
     assert LINES.as_text() == "Piano tuning · 1 · yes; Travel · — · no; Strings · 2.5 · —"
     assert LINES.text_rows() == [["Piano tuning", "1", "yes"], ["Travel", "—", "no"], ["Strings", "2.5", "—"]]
-    assert LINES.model_copy(update={"value": []}).as_text() == ""
+    assert LINES.model_copy(update={"value": []}).as_text() == EMPTY_VALUE == "—", "an empty table reads a dash"
     with pytest.raises(ValueError, match="Only a table fact has rows"):
         _fact("Supplier", "Acme Ltd").text_rows()
 
@@ -182,23 +183,26 @@ def test_the_facts_run_in_order_plain_runs_together_and_each_table_alone():
     """The card's ordering case (DecisionContext.test.tsx): two plain facts, two tables, one plain fact."""
 
     supplier, number, total = _fact("Supplier", "Acme Ltd"), _fact("Number", "INV-7"), _fact("Total", "120.00")
-    lines = DecisionFact(pointer="/lines", label="Lines", authority="source", columns=("Description",),
+    lines = DecisionFact(pointer="/lines", label="Order lines", authority="source", columns=("Description",),
                          value=[["Tuning"]])
-    checks = DecisionFact(pointer="/checks", label="Checks", authority="source", columns=("Check", "Status"),
-                          value=[["Total", "Passed"]])
-    assert fact_runs([supplier, number, lines, checks, total]) == [[supplier, number], lines, checks, [total]]
+    deliveries = DecisionFact(pointer="/deliveries", label="Deliveries", authority="source",
+                              columns=("Delivery", "Status"), value=[["DN-1", "Received"]])
+    assert fact_runs([supplier, number, lines, deliveries, total]) == [[supplier, number], lines, deliveries, [total]]
     assert fact_runs([]) == [] and fact_runs([lines]) == [lines]
     assert [lines.is_table, supplier.is_table] == [True, False]
 
 
-@pytest.mark.parametrize(("authority", "word"), [("source", ""), ("correction", "correction"),
-                                                ("unverified", "unverified")])
-def test_every_authority_has_its_word(authority, word):
-    assert _fact("Amount", "1", authority=authority).authority_word == word
+@pytest.mark.parametrize("authority", list(FactAuthority))
+def test_every_authority_has_its_word(authority):
+    """Every member, so a new one fails here until it has its word; only the source's value goes unmarked."""
+
+    word = _fact("Amount", "1", authority=authority).authority_word
+    assert (word == "") is (authority is FactAuthority.SOURCE)
+    assert word in {"", "correction", "unverified"}, "the words the card says (context.correction, unverified)"
 
 
 def test_a_plain_fact_stores_no_columns_and_a_context_stored_before_tables_still_validates():
-    stored = {"reason": "Check the bill", "facts": [
+    stored = {"reason": "Check the order", "facts": [
         {"pointer": "/supplier", "label": "Supplier", "value": "Acme Ltd", "authority": "source",
          "evidence": [], "widget": None, "row": {}},
     ], "references": []}
@@ -211,7 +215,7 @@ def test_a_context_holding_a_table_fact_round_trips_through_storage(question):
     issuer, *_ = question
     supplier = _fact("Supplier", "Acme Ltd")
     decision = Decision.objects.ask(DecisionRequest(
-        kind="review_lines", records=(vault_for(issuer, name="Bill"),),
+        kind="review_lines", records=(vault_for(issuer, name="Order"),),
         requester=issuer, proposal={"alternatives": [{"key": "keep", "label": "Keep", "outcome": "done"}]},
         context=DecisionContext(facts=(supplier, LINES)),
     ), actor=issuer)
@@ -231,8 +235,8 @@ def test_a_reader_who_may_not_read_a_tables_evidence_is_shown_no_part_of_it(ques
             context=context.model_copy(update={"facts": (*context.facts, lines)}).model_dump(mode="json"),
         )
     row = Decision.system_queryset().get(pk=row.pk)
-    assert labels(row.facts_for(reviewer))[-1] == "Lines"
+    assert labels(row.facts_for(reviewer))[-1] == "Order lines"
     _revoke_viewer(statement, reviewer)
     row = Decision.system_queryset().get(pk=row.pk)
-    assert "Lines" not in labels(row.facts_for(reviewer))
-    assert labels(row.facts_for(issuer))[-1] == "Lines" and row.facts_for(issuer)[-1] == lines
+    assert "Order lines" not in labels(row.facts_for(reviewer))
+    assert labels(row.facts_for(issuer))[-1] == "Order lines" and row.facts_for(issuer)[-1] == lines

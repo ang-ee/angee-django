@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import email.policy
 import logging
+import quopri
 import traceback
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -186,9 +187,9 @@ def revoke(record: Any, user: Any) -> None:
 
 
 def full_facts(count: int, *evidence: Any, value: str = "passed") -> DecisionContext:
-    """A context of ``count`` checks, as a bill's checklist carries them."""
+    """A context of ``count`` checks, as an order's checklist carries them."""
 
-    return DecisionContext(reason="The bill's checks", facts=tuple(
+    return DecisionContext(reason="The order's checks", facts=tuple(
         DecisionFact(pointer=f"/checks/{index}", label=f"Check {index}", value=value, authority="source",
                      evidence=tuple(DecisionRecordReference.of(record) for record in evidence))
         for index in range(1, count + 1)
@@ -1054,17 +1055,17 @@ def test_the_default_audience_is_the_deciders_and_the_only_one_used(settings: An
 
 def test_every_kind_falls_under_the_audience_its_lookup_names(world: Any, settings: Any) -> None:
     settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {
-        "*": "administrators", "Approve posting": "deciders", "Approve bill above threshold": "administrators",
+        "*": "administrators", "Approve order": "deciders", "Approve order above threshold": "administrators",
     }
-    kinds = ("Approve posting", "Approve bill above threshold", "order_review")
+    kinds = ("Approve order", "Approve order above threshold", "order_review")
     questions = {kind: ask(world, world.reviewer, kind=kind) for kind in kinds}
     assert MailAudience.used() == [MailAudience.DECIDERS, MailAudience.ADMINISTRATORS]
     for audience in MailAudience:
         selected = set(Decision.system_queryset().filter(audience.kinds()).values_list("kind", flat=True))
         assert selected == {kind for kind in kinds if MailAudience.of(kind) is audience}, audience
     assert {kind: MailAudience.of(kind) for kind in questions} == {
-        "Approve posting": MailAudience.DECIDERS,
-        "Approve bill above threshold": MailAudience.ADMINISTRATORS,
+        "Approve order": MailAudience.DECIDERS,
+        "Approve order above threshold": MailAudience.ADMINISTRATORS,
         "order_review": MailAudience.ADMINISTRATORS,
     }
 
@@ -1072,7 +1073,7 @@ def test_every_kind_falls_under_the_audience_its_lookup_names(world: Any, settin
 def test_an_administrator_who_may_not_answer_a_question_is_mailed_about_it_on_no_occasion(
     world: Any, settings: Any,
 ) -> None:
-    settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "administrators", "Approve posting": "deciders"}
+    settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "administrators", "Approve order": "deciders"}
     managed = ask(world, world.reviewer)
     write_relationships([RelationshipTuple(to_object_ref(managed), "managed_user", to_subject_ref(world.admin))])
     assert not managed.with_actor(world.admin).has_access("act")
@@ -1083,8 +1084,8 @@ def test_an_administrator_who_may_not_answer_a_question_is_mailed_about_it_on_no
 
 
 def test_under_a_sentence_kind_mapping_an_administrator_who_may_answer_is_mailed(world: Any, settings: Any) -> None:
-    settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "administrators", "Approve posting": "deciders"}
-    setup = ask(world, world.reviewer, kind="Approve bill above threshold")
+    settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "administrators", "Approve order": "deciders"}
+    setup = ask(world, world.reviewer, kind="Approve order above threshold")
     assert setup.with_actor(world.admin).has_access("act")
     assert mail_decision(setup.pk, "asked") == 1 and mailed(setup) == [(world.admin.pk, "asked")]
     assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2)) == 1
@@ -1107,8 +1108,8 @@ def test_the_administrators_audience_mails_only_administrators_and_lists_assigne
 def test_a_kind_mapped_to_its_deciders_under_an_administrators_default_goes_to_its_deciders(
     world: Any, settings: Any,
 ) -> None:
-    settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "administrators", "Approve posting": "deciders"}
-    approval = ask(world, world.reviewer, kind="Approve posting")
+    settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "administrators", "Approve order": "deciders"}
+    approval = ask(world, world.reviewer, kind="Approve order")
     setup = ask(world, world.reviewer)
     assert mail_decision(approval.pk, "asked") == 2 and mail_decision(setup.pk, "asked") == 1
     assert mailed(approval) == [(world.reviewer.pk, "asked"), (world.admin.pk, "asked")]
@@ -1123,7 +1124,7 @@ def test_a_kind_mapped_to_its_deciders_under_an_administrators_default_goes_to_i
 @pytest.mark.parametrize(
     ("audiences", "named"),
     [
-        pytest.param({"*": "deciders", "Approve posting": "everyone"}, "'Approve posting' to 'everyone'",
+        pytest.param({"*": "deciders", "Approve order": "everyone"}, "'Approve order' to 'everyone'",
                      id="unknown-audience"),
         pytest.param(["deciders"], "is a list", id="not-a-mapping"),
         pytest.param({"": "deciders"}, "'' to 'deciders'", id="empty-kind"),
@@ -1149,7 +1150,7 @@ def test_the_audience_check_runs_with_the_systems_checks(settings: Any) -> None:
 def test_a_mail_shows_the_facts_its_reader_may_see(world: Any) -> None:
     statement = vault_for(world.requester, name="Bank statement")
     write_relationships([RelationshipTuple(to_object_ref(statement), "viewer", to_subject_ref(world.reviewer))])
-    context = DecisionContext(reason="Check the bill", facts=(
+    context = DecisionContext(reason="Check the order", facts=(
         DecisionFact(pointer="/supplier", label="Supplier", value="Acme Ltd", authority="source"),
         DecisionFact(pointer="/amount", label="Amount", value=1234.5, authority="correction",
                      widget="money", row={"currency": "EUR"}),
@@ -1175,7 +1176,7 @@ def test_one_overlong_fact_is_cut_and_its_question_still_mailed(world: Any) -> N
 
 
 def test_an_asked_mail_keeps_far_more_of_each_fact_than_a_digest_does(world: Any) -> None:
-    """A bill's checklist of eleven facts with long detail: one question has the digest's whole budget to itself."""
+    """An order's checklist of eleven facts with long detail: one question has the digest's whole budget to itself."""
 
     detail = "detail " + "x" * VALUE_STRING_LIMIT
     question = ask(world, world.reviewer, context=full_facts(11, value=detail))
@@ -1215,7 +1216,7 @@ def test_the_fullest_asked_mail_renders(world: Any) -> None:
     """The most facts one question shows, each label and value as long as a value may be, cut and mailed."""
 
     long = "y" * VALUE_STRING_LIMIT
-    context = DecisionContext(reason="The bill's checks", facts=tuple(
+    context = DecisionContext(reason="The order's checks", facts=tuple(
         DecisionFact(pointer=f"/checks/{index}", label=f"{index} {long}", value=long, authority="source")
         for index in range(1, QUESTION_FACT_LIMIT + 2)
     ))
@@ -1227,7 +1228,7 @@ def test_the_fullest_asked_mail_renders(world: Any) -> None:
     assert lines[0] == f"{f'1 {long}'[:FACT_TEXT_LIMIT - 1]}… | {long[:FACT_TEXT_LIMIT - 1]}…"
 
 
-def test_a_question_with_a_bills_checklist_renders_whole_in_the_asked_mail_and_the_digest(world: Any) -> None:
+def test_a_question_with_an_orders_checklist_renders_whole_in_the_asked_mail_and_the_digest(world: Any) -> None:
     question = ask(world, world.reviewer, context=full_facts(11))
     assert mail_decision(question.pk, "asked") == 2
     assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2)) == 2
@@ -1294,6 +1295,30 @@ def test_an_asked_mail_shows_its_facts_in_order_as_two_column_tables_and_caption
     assert "more row" not in text and "more fact" not in text
 
 
+def test_a_table_fact_with_no_rows_reads_a_dash_under_its_headings(world: Any) -> None:
+    text, html = asked_mail(world, table("Deliveries", ("Delivery", "Status"), []), plain("Total", "135.00"))
+    assert data_tables(html) == [
+        {"caption": "Deliveries", "columns": ["Delivery", "Status"], "rows": [["—", ""]]},
+        {"caption": "", "columns": [], "rows": [["Total", "135.00"]]},
+    ]
+    lines = [line for line in text.splitlines() if line]
+    start = lines.index("Deliveries")
+    assert lines[start:start + 4] == ["Deliveries", "Delivery | Status", "—", "Total | 135.00"]
+    assert "more row" not in text and "more fact" not in text
+
+
+def test_a_table_fact_whose_first_row_no_longer_fits_is_left_out_and_counted() -> None:
+    """Never its headings over "And N more rows": a table the mail draws shows a row, its first or the empty one."""
+
+    nine = tuple("ABCDEFGHI")
+    filler = table("Filler", nine, [list(nine)] * (QUESTION_CELL_LIMIT // 10 - 1))
+    left = QUESTION_CELL_LIMIT - 9 - 10 * (QUESTION_CELL_LIMIT // 10 - 1)
+    assert 0 < left < 3, "room for a one-column table's heading, not for its row"
+    for late in (table("Late", ("Note",), [["n"]]), table("Late", ("Note",), [])):
+        tables, dropped = decision_mail.fact_tables([filler, late], text_limit=FACT_TEXT_LIMIT)
+        assert [found["caption"] for found in tables] == ["Filler"] and dropped == 1
+
+
 def test_a_table_fact_shows_its_first_rows_and_counts_the_rest(world: Any) -> None:
     lines = [[f"Line {index}"] for index in range(1, TABLE_ROW_LIMIT + 2)]
     text, html = asked_mail(world, table("Lines", ("Line",), lines))
@@ -1327,30 +1352,33 @@ def test_a_questions_tables_share_one_cell_budget_and_say_what_they_leave_out(wo
         assert "And 14 more rows in the app." in form and "And 1 more fact in the app." in form
 
 
-def test_a_bills_posting_approval_shows_twenty_lines_and_every_check_whole(world: Any) -> None:
-    """Twelve plain facts, a six-column Lines table of 25 lines and a three-column Checks table of twelve."""
+def test_twelve_plain_facts_a_six_column_table_and_a_three_column_table_show_within_the_cell_limit(
+    world: Any,
+) -> None:
+    """The example ``QUESTION_CELL_LIMIT`` states: a six-column table of 25 rows shows its first twenty, and a
+    three-column table of twelve shows whole after it."""
 
     fields = [plain(f"Field {index}", f"Value {index}") for index in range(1, 13)]
     lines = table(
-        "Lines", ("Description", "Quantity", "Unit price", "Discount", "Taxes", "Subtotal"),
+        "Order lines", ("Description", "Quantity", "Unit price", "Discount", "Taxes", "Subtotal"),
         [[f"Concert grand tuning and voicing, visit {index}", index, "120.00", None, "VAT 21%", "145.20"]
          for index in range(1, 26)],
     )
-    checks = table(
-        "Checks", ("Check", "Status", "Detail"),
-        [[f"Check {index}", "Passed", f"The bill's figure {index} agrees with the purchase order within 0.5%."]
+    deliveries = table(
+        "Deliveries", ("Delivery", "Status", "Note"),
+        [[f"Delivery {index}", "Received", f"Parcel {index} arrived complete and matches the packing list."]
          for index in range(1, 13)],
     )
-    text, html = asked_mail(world, *fields, lines, checks)
+    text, html = asked_mail(world, *fields, lines, deliveries)
     drawn = data_tables(html)
-    assert [found["caption"] for found in drawn] == ["", "Lines", "Checks"]
+    assert [found["caption"] for found in drawn] == ["", "Order lines", "Deliveries"]
     assert drawn[0]["rows"] == [[f"Field {index}", f"Value {index}"] for index in range(1, 13)]
     assert drawn[1]["rows"] == [
         [f"Concert grand tuning and voicing, visit {index}", str(index), "120.00", "—", "VAT 21%", "145.20"]
         for index in range(1, TABLE_ROW_LIMIT + 1)
     ]
-    assert drawn[2]["rows"] == [[f"Check {index}", "Passed", f"The bill's figure {index} agrees with the purchase "
-                                 f"order within 0.5%."] for index in range(1, 13)]
+    assert drawn[2]["rows"] == [[f"Delivery {index}", "Received", f"Parcel {index} arrived complete and matches the "
+                                 f"packing list."] for index in range(1, 13)]
     assert "…" not in text and "And 5 more rows in the app." in text and "more fact" not in text
 
 
@@ -1385,8 +1413,9 @@ def fullest_facts(shape: str, letter: str) -> list[DecisionFact]:
 
 
 FULLEST_SHAPES = ["plain", "table", "headings", "cells", "alternating"]
-LETTERS = {"ascii": "y", "ampersand": "&", "apostrophe": "'", "cjk": "語"}
-"""Text written as one letter: plain ASCII, the two characters HTML escapes longest, and CJK, three bytes of UTF-8."""
+LETTERS = {"ascii": "y", "ampersand": "&", "apostrophe": "'", "equals": "=", "cjk": "語"}
+"""Text written as one letter: plain ASCII, the two characters HTML escapes longest, the one printable ASCII character
+quoted-printable writes in three bytes (``=3D``), and CJK, three bytes of UTF-8 and nine quoted-printable."""
 
 
 @pytest.mark.parametrize("letter", LETTERS.values(), ids=LETTERS.keys())
@@ -1394,14 +1423,16 @@ LETTERS = {"ascii": "y", "ampersand": "&", "apostrophe": "'", "cjk": "語"}
 def test_the_fullest_asked_mail_sends_whatever_its_text(world: Any, shape: str, letter: str) -> None:
     """Every text as long as a value may be, in any alphabet: the JSON, value item, render and output caps hold.
 
-    Measured as the walker measures a mail (``html_size``), ASCII text at every limit stays under Gmail's clipping
-    size, and so does text the HTML escapes, since the cuts count what it prints. CJK text at the limits does not:
-    each character takes nine bytes quoted-printable, so such a mail clips, as the README says.
+    Measured as the walker measures a mail (``html_size``), text that quoted-printable writes as itself (printable
+    ASCII but ``=``) stays under Gmail's clipping size at every limit, and so does text the HTML escapes, since the
+    cuts count what it prints. Text it writes longer does not: ``=`` takes three bytes and a CJK character nine, so
+    such a mail at the limits clips, as the README says.
     """
 
     text, html = asked_mail(world, *fullest_facts(shape, letter), reason=letter * (VALUE_STRING_LIMIT + 1))
     assert "Open the decision" in text
-    assert (html_size(html) < SIZE_WARNING_BYTES) is letter.isascii(), html_size(html)
+    as_itself = quopri.encodestring(letter.encode()) == letter.encode()
+    assert (html_size(html) < SIZE_WARNING_BYTES) is as_itself, html_size(html)
 
 
 def test_a_text_is_cut_by_what_it_prints_combining_marks_and_escapes_counted() -> None:
@@ -1412,6 +1443,9 @@ def test_a_text_is_cut_by_what_it_prints_combining_marks_and_escapes_counted() -
         assert decision_mail.printed_length(decision_mail.cut(hostile, limit)) <= limit
     assert decision_mail.cut("&" * 10, 11) == "&&…" and decision_mail.printed_length("&&…") == 11
     assert decision_mail.cut("plain words", FACT_TEXT_LIMIT) == "plain words"
+    # The cut falls where wbr's breaks may: never before a combining mark, never beside a zero-width joiner.
+    assert decision_mail.cut("abe\u0301cd", 4) == "ab…"
+    assert decision_mail.cut("a\U0001f469\u200d\U0001f467bc", 4) == "a…"
 
 
 def test_a_question_of_hostile_labels_and_cells_still_mails(world: Any) -> None:
@@ -1506,6 +1540,7 @@ def test_a_digest_lists_a_table_fact_as_one_line_of_its_text_form(world: Any) ->
         plain("Supplier", "Acme Ltd"),
         table("Lines", ("Description", "Quantity"), rows, authority="correction"),
         table("Notes", ("Note",), [["z" * 100]] * 50),
+        table("Deliveries", ("Delivery",), []),
     )))
     assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2)) == 2
     ((_subject, text),) = mails(DigestNotice, world.reviewer)
@@ -1513,6 +1548,7 @@ def test_a_digest_lists_a_table_fact_as_one_line_of_its_text_form(world: Any) ->
     assert "- Supplier: Acme Ltd" in text and "- Lines: Tuning · 1; Strings · 2 (correction)" in text
     (notes,) = [line for line in text.splitlines() if line.startswith("- Notes: ")]
     assert notes == f"- Notes: {('; '.join(['z' * 100] * 50))[:DIGEST_FACT_TEXT_LIMIT - 1]}…"
+    assert "- Deliveries: —" in text, "a table with no rows reads a dash"
     assert data_tables(html) == [] and "Description" not in text and link(question) in text
 
 

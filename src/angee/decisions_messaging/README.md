@@ -59,7 +59,7 @@ so a question's mail and a person's digest always agree (`MailAudience`):
 A deployment that has its administrators set things up while one kind still goes to
 the people who decide it maps its default to administrators and that kind to its
 deciders. A deployment whose kinds are sentences names each by the kind exactly as
-it is asked, as `{"*": "administrators", "Approve posting": "deciders"}` does. A
+it is asked, as `{"*": "administrators", "Approve order": "deciders"}` does. A
 mapping that is not one of kinds to `deciders` or `administrators` is refused at
 start-up (`decisions_messaging.E001`), naming the entry it refuses.
 
@@ -82,10 +82,10 @@ decides it. How the facts read depends on the mail:
   fact shows its first `TABLE_ROW_LIMIT` (20) rows, as many as the question's
   `QUESTION_CELL_LIMIT` still holds; that constant states what a heading, a row and a
   cell spend and the mail's worst case. "And N more rows in the app." follows a table
-  that leaves rows out, and a table fact whose headings no longer fit is left out
-  whole and counted in "And N more facts in the app.", so nothing is cut silently. A
-  bill of twelve plain facts, a six-column Lines table and a three-column Checks table
-  of twelve rows shows twenty lines and every check whole.
+  that leaves rows out, and a table fact whose headings and first row no longer fit is
+  left out whole and counted in "And N more facts in the app.", so nothing is cut
+  silently. A table fact with no rows reads "—" under its headings, as the card and
+  `DecisionFact.as_text` read it.
 - **The digest**, which lists up to `DIGEST_QUESTION_LIMIT` questions, lists each
   fact as one line of label and value, a table fact as its text form
   (`DecisionFact.as_text`, its rows on one line), so it stays compact: tables in ten
@@ -109,27 +109,27 @@ mail the headings and cells of the table facts share what those texts leave of t
 facts' half of the mail (fifteen plain facts' worth), the longest cut first and none
 longer than a plain value; short cells stay whole. `_text_limit` in the models module
 states the character arithmetic, and `QUESTION_CELL_LIMIT` the renders and value
-items.
-
-**Which mails Gmail clips.** Gmail clips a mail whose HTML passes about 102 KB, as the
-walker measures it (`html_size`: its UTF-8 or quoted-printable bytes, whichever is
-longer), and hides the rest behind "View entire message", the "Open the decision"
-button among it. A question whose texts are ASCII stays under it at every limit
-(about 96 KB at most, with the default kit; a kit's font stack of the most 255
-characters adds a few KB). Text outside ASCII is longer in bytes than in characters:
-quoted-printable writes an accented letter in six bytes and a CJK character in nine,
-so a question whose facts and reason run to their limits in such text clips (a CJK
-one measures 340 to 400 KB). The limits are not tightened for it, since that would
-cut every language's values to a fifth.
-
-The question's reason is
-cut the same way, to `REASON_TEXT_LIMIT` or `DIGEST_REASON_TEXT_LIMIT`. The app
-shows them whole. This holds whatever authority `decision_asked` was sent under, which a supersede elevates. The
-question's kind, reason, due time and choices are the same for everyone it is put to.
+items. The question's reason is cut the same way, to `REASON_TEXT_LIMIT` or
+`DIGEST_REASON_TEXT_LIMIT`. The app shows them whole. This holds whatever authority
+`decision_asked` was sent under, which a supersede elevates. The question's kind,
+reason, due time and choices are the same for everyone it is put to.
 A question names its first choices (`QUESTION_CHOICE_LIMIT` in an asked or reminder
 mail, `DIGEST_CHOICE_LIMIT` per question in a digest, each a quarter of the
 renderer's value items and loop budget for the questions the mail lists) and counts
 the rest, as it counts records past `QUESTION_RECORD_LIMIT`.
+
+**Which mails Gmail clips.** Gmail clips a mail whose HTML passes about 102 KB, as the
+walker measures it (`html_size`: its UTF-8 or quoted-printable bytes, whichever is
+longer), and hides the rest behind "View entire message", the "Open the decision"
+button among it. Quoted-printable writes printable ASCII as itself, but for `=`, which
+it writes in three bytes. A question whose texts hold only characters it writes as
+themselves stays under the clip at every limit (about 88 KB at most, with the default
+kit; a kit's font stack of the most 255 characters adds a few KB). Any other character
+is longer in bytes: `=` takes three, an accented letter six and a CJK character nine.
+So a question whose facts and reason run to their limits in text heavy in `=`, such as
+a list of links with query strings, or in text outside ASCII can clip (`=` at every
+limit measures 120 to 163 KB, CJK 325 to 387 KB). The limits are not tightened for it,
+since that would cut every language's values to a fifth.
 
 Each mail is a shipped message template sent with
 `MessageTemplate.objects.send_as_system` as named system work, one reason per
@@ -266,5 +266,6 @@ JSON (`VALUES_JSON_LIMIT`), and it offers no public measure of the size of a val
 JSON. So the cuts count what a text prints in the HTML (`cut`), while JSON writes a
 backslash or newline in two and another control character in six. A
 mail whose facts are mostly such characters can still pass `VALUES_JSON_LIMIT`, and
-that person's mail then fails as a defect. It goes when `messaging_templates`
-publishes that measure and the cuts compose it.
+that person's mail then fails as a defect. Nor does it publish what a value prints
+(its escaped length), which `printed_length` restates with Django's `escape`. Both go
+when `messaging_templates` publishes the two measures and `cut` composes them.

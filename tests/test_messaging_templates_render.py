@@ -73,8 +73,10 @@ from angee.messaging_templates.engine import (
     RefusalSource,
     RenderBudget,
     RenderBudgetExceeded,
+    breakable,
     register,
     url,
+    wbr,
 )
 from angee.messaging_templates.html_checks import (
     LINK_ATTRIBUTES,
@@ -1589,6 +1591,31 @@ def test_wbr_escapes_its_value_and_breaks_only_a_long_run(plain: Any, kit: Any) 
     head, tail = run[:WBR_RUN_LENGTH], run[WBR_RUN_LENGTH:]
     assert f"<p>short &lt;words&gt; {escape(head)}<wbr>{escape(tail)}</p>" in rendered.html
     assert f"short <words> {run}" in rendered.plain_text and "wbr" not in rendered.plain_text
+
+
+def test_wbr_leaves_a_literal_as_it_is_as_linebreaksbr_does(plain: Any, kit: Any) -> None:
+    """A template literal is already safe text: wbr neither escapes it again nor breaks it."""
+
+    del plain
+    template = _mail("<p>{{ 'R&amp;D'|wbr }}|{{ 'R&amp;D'|linebreaksbr }}</p>", format="html", text_source="x",
+                     key="tests.wbr_literal")
+    assert "<p>R&amp;D|R&amp;D</p>" in _render(template, {}, kit).html
+
+
+@pytest.mark.parametrize(
+    ("text", "broken"),
+    [
+        pytest.param("x" * 15 + "e\u0301" + "y" * 5, "x" * 15 + "e\u0301<wbr>" + "y" * 5, id="combining-mark"),
+        pytest.param("x" * 15 + "\u2764\ufe0f" + "y" * 5, "x" * 15 + "\u2764\ufe0f<wbr>" + "y" * 5,
+                     id="variation-selector"),
+        pytest.param("x" * 15 + "\U0001f469\u200d\U0001f467" + "y" * 5,
+                     "x" * 15 + "\U0001f469\u200d\U0001f467<wbr>" + "y" * 5, id="zero-width-joiner"),
+        pytest.param("x" * 16 + "y" * 5, "x" * 16 + "<wbr>" + "y" * 5, id="plain-run"),
+    ],
+)
+def test_wbr_never_breaks_inside_what_a_reader_sees_as_one_character(text: str, broken: str) -> None:
+    assert wbr(text) == broken
+    assert [breakable(text, index) for index in (0, len(text))] == [True, True]
 
 
 def test_loop_output_is_charged_once_however_many_loops_enclose_it(plain: Any, kit: Any, work: Any) -> None:
