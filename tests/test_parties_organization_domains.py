@@ -18,7 +18,7 @@ import pytest
 from django.apps import apps
 from django.core.management import call_command
 from django.core.management.base import OutputWrapper
-from django.db import connection
+from django.db import IntegrityError, connection
 from django.test.utils import CaptureQueriesContext
 from django_compose.provision import ProvisionContext
 from rebac import actor_context, system_context
@@ -29,6 +29,7 @@ from angee.integrate.testing.models import RecordLink
 from angee.messaging.testing.models import Directory, Organization, Party
 from angee.parties import managers
 from angee.parties.backends import ParsedOrganization
+from angee.parties.management import KeyRepairIncomplete
 from angee.parties.managers import KeyRepair, KeyRepairOutcome, repair_keys
 from angee.provenance.context import changeset
 from tests.conftest import create_platform_admin, create_user, current_stream, make_integration
@@ -197,6 +198,35 @@ def test_the_repair_keys_organizations_stored_before_the_key_and_a_second_run_wr
     assert _versions(stored) == versions + 5
 
 
+def test_the_command_ends_non_zero_when_an_organization_could_not_be_keyed_and_keys_the_rest(
+    owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The organization repair's command reports what it keyed, then ends non-zero naming the rows it could not."""
+
+    stored = [_organization(owner, f"row{index}.straße.example", name=f"Org {index}") for index in range(3)]
+    with system_context(reason="tests.parties.organization_domains"):
+        Organization._base_manager.filter(pk__in=[row.pk for row in stored]).update(domain_key="")
+    derived = managers.most_derived_concrete
+
+    def refuse(row: Any) -> Any:
+        if row.pk == stored[1].pk:
+            raise IntegrityError("This row cannot be saved.")
+        return derived(row)
+
+    monkeypatch.setattr(managers, "most_derived_concrete", refuse)
+    output, errors = StringIO(), StringIO()
+    with pytest.raises(KeyRepairIncomplete) as incomplete:
+        call_command("renormalize_organization_domains", stdout=output, stderr=errors)
+
+    assert output.getvalue().splitlines() == ["Saved the domain key of 2 organization(s) again."]
+    assert (str(incomplete.value), incomplete.value.returncode) == (
+        "The domain key of 1 organization(s) could not be saved; the log has each error, "
+        "and the next provision or renormalize_organization_domains run tries them again.",
+        1,
+    )
+    assert [_stored(row)[1] for row in stored] == ["row0.strasse.example", "", "row2.strasse.example"]
+
+
 def test_a_domain_that_would_read_longer_than_a_domain_name_is_kept_as_typed_by_the_save_and_the_repair(
     owner: Any,
 ) -> None:
@@ -272,7 +302,7 @@ def test_an_organization_whose_key_write_raises_is_counted_and_every_other_one_i
 
     def refuse(row: Any) -> Any:
         if row.pk == stored[1].pk:
-            raise RuntimeError("This row cannot be saved.")
+            raise IntegrityError("This row cannot be saved.")
         return derived(row)
 
     with monkeypatch.context() as patched, caplog.at_level(logging.ERROR, logger="angee.parties.managers"):
