@@ -476,13 +476,20 @@ class ClarifyTests(IntakeAccessCase):
 
     @override_settings(MAILERS=TRANSPORT)
     def test_a_request_whose_reply_to_names_no_address_is_never_asked_at_its_relay(self):
-        request = email(
-            self.channel(), "intranet@example.test", sender="relay@example.test",
-            headers=(("Reply-To", "Requester <requester@intranet>"),),
-        )
-        with self.assertRaises(ValidationError) as refused:
-            self.clarify(self.Need._base_manager.get(source_message=request))
-        self.assertIn("to", refused.exception.error_dict)
+        """No requester address and no requester: the relay's From is neither asked nor given an account. A non-ASCII
+        space padding the Reply-To's entry makes it no address, as one the handle owner refuses does."""
+
+        channel = self.channel()
+        for index, reply_to in enumerate(("Requester <requester@intranet>", "Requester < requester@example.test>")):
+            with self.subTest(reply_to=reply_to):
+                request = email(channel, f"relayed-{index}@example.test", sender="relay@example.test",
+                                subject=f"Room booking {index}", headers=(("Reply-To", reply_to),))
+                need = self.Need._base_manager.get(source_message=request)
+                self.assertEqual((need.reply_to_addresses(), need.requester_address()), ((), ""))
+                with self.assertRaises(ValidationError) as refused:
+                    self.clarify(need)
+                self.assertEqual(refused.exception.message_dict, {"to": ["This task has no requester to ask."]})
+        self.assertFalse(self.User._base_manager.filter(email="relay@example.test").exists())
         self.assertFalse(apps.get_model("messaging", "Message")._base_manager.filter(direction="outbound").exists())
 
     def reviewer_reading_the_channel(self, need, channel):
