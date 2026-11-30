@@ -2137,3 +2137,31 @@ def test_disconnect_unusable_account_preserves_the_active_alternative(db, select
     with system_context(reason="test.oidc.disconnect_unusable_result"):
         assert not Credential.objects.filter(pk=credential.pk).exists()
         assert Credential.objects.filter(pk=kept.pk).exists()
+
+
+@pytest.mark.django_db
+def test_login_through_the_google_preset_links_the_verified_email() -> None:
+    user = get_user_model().objects.create_user(username="google-login", email="person@example.com")
+    with system_context(reason="test Google login row"):
+        client = OAuthClient.objects.create(
+            slug="google", provider_type="google", display_name="Google", client_id="google-client",
+            client_secret="fake", login_enabled=True, link_on_email_match=True,
+        )
+    redirect = "https://app.example/sso/callback"
+    token, record = oauth_state.issue(client, redirect, next_path="/home")
+    provider = OidcProvider(
+        issuer="https://accounts.google.com",
+        client_id="google-client",
+        id_claims={
+            "sub": "google-subject", "email": "person@example.com", "email_verified": True, "nonce": record.nonce,
+        },
+    )
+
+    with mock_transport(provider) as requests:
+        completion = identity.complete_login(client, code="code", state_token=token, redirect_uri=redirect)
+
+    assert completion.user.pk == user.pk
+    assert completion.next_path == "/home"
+    assert {str(request.url) for request in requests} >= {
+        "https://oauth2.googleapis.com/token", "https://www.googleapis.com/oauth2/v3/certs",
+    }

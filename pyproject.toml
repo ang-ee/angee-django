@@ -345,11 +345,6 @@ name = "Web forms do not import messaging, intake or the bridge"
 type = "forbidden"
 source_modules = ["angee.webforms"]
 forbidden_modules = ["angee.messaging", "angee.intake", "angee.webforms_messaging"]
-ignore_imports = [
-  # The bare test host has one concrete model per app label, so a donor that extends webforms.Form can be
-  # folded only into that module's Form; this one edge is the fold, and nothing wider is excused.
-  "angee.webforms.testing.models -> angee.webforms_messaging.models",
-]
 
 [[tool.importlinter.contracts]]
 name = "OAuth and its vendor presets do not import the login addon"
@@ -378,6 +373,9 @@ ignore_imports = [
   "angee.base.testing.permissions -> angee.base.build",
   "angee.base.testing.permissions -> django_compose.**",
   "angee.graphql.sdl -> django_compose.model_composition",  # TYPE_CHECKING only
+  # Native test modules exercise emitted composition contracts directly.
+  "angee.*.tests.** -> angee.*.build",
+  "angee.*.tests.** -> django_compose.model_composition",
 ]
 
 [[tool.importlinter.contracts]]
@@ -398,6 +396,10 @@ ignore_imports = [
   "angee.*.tests.** -> angee.*.testing",
   "angee.*.tests.** -> angee.*.testing.**",
   "angee.*.tests.** -> tests",
+  "angee.*.conftest -> angee.*.testing",
+  "angee.*.conftest -> angee.*.testing.**",
+  "angee.decisions_messaging.tests.test_decisions_messaging -> html5lib",
+  "angee.messaging_templates.testing.html -> html5lib",
   "angee.*.testing -> angee.*.testing.**",
   "angee.*.testing.** -> angee.*.testing",
   "angee.*.testing.** -> angee.*.testing.**",

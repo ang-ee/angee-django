@@ -37,7 +37,7 @@ OUTPUT_MODULE = "composed_test_runtime"
 SCRUBBED_PREFIXES = ("ANGEE_", "YAMLCONF_")
 SCRUBBED_NAMES = frozenset({
     "DJANGO_SETTINGS_MODULE", "DJANGO_COMPOSE_MODE", "DATABASE_URL",
-    "CACHE_URL", "REDIS_URL", "CELERY_BROKER_URL", "SENTRY_DSN",
+    "CACHE_URL", "REDIS_URL", "CELERY_BROKER_URL", "SENTRY_DSN", "HYPOTHESIS_STORAGE_DIRECTORY",
 })
 # Intentional opt-ins for pytest, never inputs to composition or the host checks.
 PYTEST_ENV_OPTIONS = ("ANGEE_RECORD_FIXTURES", "ANGEE_TEST_CHANNEL_REDIS_URL", "ANGEE_TIMED_TESTS")
@@ -45,7 +45,6 @@ PYTEST_ENV_OPTIONS = ("ANGEE_RECORD_FIXTURES", "ANGEE_TEST_CHANNEL_REDIS_URL", "
 TEST_HOST_SETTINGS: Mapping[str, Any] = {
     "ANGEE_MONEY_REFERENCE_CURRENCY": "USD",
     "ANGEE_GRAPHQL_ALLOW_INMEMORY_CHANNEL_LAYER": True,
-    "CELERY_BROKER_URL": "memory://",
 }
 
 
@@ -149,6 +148,8 @@ def host_environ(host_root: Path, environ: Mapping[str, str]) -> dict[str, str]:
     """Return the environment a host's composer and test process run in."""
 
     host = scrubbed(environ)
+    host["CELERY_BROKER_URL"] = "memory://"
+    host["HYPOTHESIS_STORAGE_DIRECTORY"] = str(host_root / ".hypothesis")
     host["PYTHONPATH"] = os.pathsep.join(filter(None, (str(host_root), environ.get("PYTHONPATH"))))
     # The addon's cwd can shadow stdlib modules. Keep it off sys.path in the
     # pytest process and the Python subprocesses it launches.
