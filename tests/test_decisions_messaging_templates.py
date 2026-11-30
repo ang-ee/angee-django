@@ -51,15 +51,20 @@ def test_the_shipped_rows_load_as_baselines_and_a_reload_changes_nothing(library
 @pytest.mark.parametrize(
     ("key", "declared"),
     [
-        pytest.param(DecisionNoticeOccasion.ASKED.template_key, ("question.url",), id="asked"),
-        pytest.param(DecisionNoticeOccasion.REMINDER.template_key, ("question.url",), id="reminder"),
-        pytest.param(DIGEST_TEMPLATE_KEY, ("questions.*.url",), id="digest"),
+        pytest.param(DecisionNoticeOccasion.ASKED.template_key, ("question.tables.*.rows.*.*", "question.url"),
+                     id="asked"),
+        pytest.param(DecisionNoticeOccasion.REMINDER.template_key, ("question.tables.*.rows.*.*", "question.url"),
+                     id="reminder"),
+        pytest.param(DIGEST_TEMPLATE_KEY, ("questions.*.facts.*.value", "questions.*.url"), id="digest"),
     ],
 )
-def test_each_shipped_occasion_declares_the_question_link_every_mail_must_print(
+def test_each_shipped_occasion_declares_the_link_and_the_facts_every_mail_must_print(
     library: Any, key: str, declared: tuple[str, ...],
 ) -> None:
-    """No code states what a decision mail must print: each loaded baseline of its key does, in every language."""
+    """No code states what a decision mail must print: each loaded baseline of its key does, in every language.
+
+    The question's link, and its facts as the mail shows them (an asked or reminder mail's table cells, a digest's
+    lines), so an override that leaves the facts out is refused rather than mailing without them."""
 
     shipped = [row for (kind, row_key, _), row in library["rows"].items() if (kind, row_key) == ("template", key)]
     assert shipped and all(tuple(row.must_print) == declared for row in shipped), key
