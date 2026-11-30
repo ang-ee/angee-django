@@ -4,11 +4,16 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from django.apps import apps
 from django.core.exceptions import ValidationError
 from rebac import PermissionDenied, actor_context, system_context
 
-from angee.projects.testing.models import Project, Queue, Task
-from tests.conftest import Need, create_user
+from angee.iam.testing import create_user
+
+Need = apps.get_model("intake", "Need")
+Project = apps.get_model("projects", "Project")
+Queue = apps.get_model("work", "Queue")
+Task = apps.get_model("projects", "Task")
 
 
 def _project_need(username: str, **queue: Any) -> tuple[Any, Any, Any]:

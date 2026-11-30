@@ -137,7 +137,7 @@ src/angee/proposals/tests/test_proposals_concurrency.py
 src/angee/resources/tests/test_resource_ledger.py::test_concurrent_upserts_converge_on_one_row_and_refuse_another_model
 src/angee/sequence/tests/test_sequence.py
 src/angee/spaces/tests/test_spaces_concurrency_campaign.py
-tests/test_stage_fractional_transition.py
+src/angee/work/tests/test_stage_fractional_transition.py
 src/angee/storage/tests/test_storage.py
 src/angee/storage/tests/test_storage_upload_campaign.py
 tests/test_system_queryset.py::test_system_queryset_emits_for_update_on_postgresql
@@ -175,7 +175,9 @@ src/angee/graphql/tests/test_grouping_relation_permissions.py
 tests/test_held_permissions_contract.py
 tests/test_iam_composite_access.py
 src/angee/messaging/tests/test_messaging_access.py
-tests/test_people_access.py
+src/angee/projects/tests/test_task_visibility_label.py
+src/angee/iam/tests/test_record_readers.py
+src/angee/messaging/tests/test_follower_access.py
 tests/test_record_changeset_visibility.py
 src/angee/messaging/tests/test_record_thread_role_access.py
 src/angee/projects/tests/test_task_create_access.py
