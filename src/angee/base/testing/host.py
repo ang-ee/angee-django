@@ -39,10 +39,11 @@ SCRUBBED_NAMES = frozenset({
     "DJANGO_SETTINGS_MODULE", "DJANGO_COMPOSE_MODE", "DATABASE_URL",
     "CACHE_URL", "REDIS_URL", "CELERY_BROKER_URL", "SENTRY_DSN",
 })
-# What every test host sets: tests run with in-process channels and one reference currency.
+# Every test host owns its in-process transport and reference currency.
 TEST_HOST_SETTINGS: Mapping[str, Any] = {
     "ANGEE_MONEY_REFERENCE_CURRENCY": "USD",
     "ANGEE_GRAPHQL_ALLOW_INMEMORY_CHANNEL_LAYER": True,
+    "CELERY_BROKER_URL": "memory://",
 }
 
 
@@ -147,6 +148,9 @@ def host_environ(host_root: Path, environ: Mapping[str, str]) -> dict[str, str]:
 
     host = scrubbed(environ)
     host["PYTHONPATH"] = os.pathsep.join(filter(None, (str(host_root), environ.get("PYTHONPATH"))))
+    # The addon's cwd can shadow stdlib modules. Keep it off sys.path in the
+    # pytest process and the Python subprocesses it launches.
+    host["PYTHONSAFEPATH"] = "1"
     host["DJANGO_SETTINGS_MODULE"] = SETTINGS_MODULE
     return host
 
@@ -214,9 +218,8 @@ def run(
     if checks.returncode:
         return checks.returncode
     return subprocess.run([
-        # The host owns the import path. The addon's cwd can shadow stdlib modules,
-        # and pytest-django must not add an enclosing project's path.
-        sys.executable, "-P", "-m", "pytest", "--ds", SETTINGS_MODULE, "-o", "django_find_project=false",
+        # The host owns the import path: pytest-django must not add an enclosing project's.
+        sys.executable, "-m", "pytest", "--ds", SETTINGS_MODULE, "-o", "django_find_project=false",
         "-c", str(config), "--confcutdir", str(package), "--nomigrations",
         "-o", f"cache_dir={host_root / '.pytest_cache'}",
         "-p", "django", "-p", "angee.base.testing.fixtures", *pytest_args,
