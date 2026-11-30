@@ -433,9 +433,10 @@ adding the column fails on the missing column.
 Both key repairs walk through `repair_keys` (batches of `REPAIR_BATCH`, a
 savepoint per row: a row whose write meets an error of its own data, an integrity
 or data error, is logged and counted, and the rest are written; any other error,
-a missing changeset boundary or a lost connection among them, stops the run, and
-the next run resumes the batch in progress); the handle repair selects by its version's index, the organization
-repair by a full scan, since `domain` is written like any field. A repair is no
+a missing changeset boundary or a lost connection among them, stops the run, the
+batch or fold in progress is rolled back, and the next run resumes it); the
+handle repair selects by its version's index, the organization repair by a full
+scan, since `domain` is written like any field. A repair is no
 edit: each writes its key columns alone, by a queryset update that records one
 version of the row in the run's changeset, so `updated_at` (which orders lists)
 stays as it was. A queryset update sends no `post_save`: a repaired handle key (the

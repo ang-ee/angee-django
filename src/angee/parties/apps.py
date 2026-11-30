@@ -9,6 +9,7 @@ from django.apps import AppConfig
 from django.core import checks
 
 from angee.base.hooks import check_hooks
+from angee.parties.management import KeyRepairIncomplete
 
 if TYPE_CHECKING:
     from django_compose.provision import ProvisionContext
@@ -59,8 +60,6 @@ class PartiesConfig(AppConfig):
         (``PartyManager.backdate_from_sources``). All are idempotent, so a
         deployment never depends on someone running them.
         """
-
-        from angee.parties.management import KeyRepairIncomplete
 
         for repair in ("renormalize_handles", "renormalize_organization_domains"):
             try:

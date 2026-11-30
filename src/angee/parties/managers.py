@@ -478,8 +478,10 @@ def repair_keys(
     handler meets an error of its own data (:data:`REPAIR_ROW_ERRORS`) is rolled
     back to its savepoint, logged with its traceback and counted in ``failed``;
     the rest of the backlog is still saved. Any other error stops the run at once:
-    the batch in progress is rolled back and the next run resumes it, as when the
-    batch's own lock query fails. A captured write with no changeset boundary open
+    the batch or fold in progress is rolled back (a deferred fold runs after its
+    batch committed, so that batch stays saved and the deferred rows after it stay
+    behind) and the next run resumes, as when the batch's own lock query fails.
+    A captured write with no changeset boundary open
     is one (``ChangesetRequired``): the entrypoint owns the boundary. ``limit``
     caps the rows saved, for a walk whose ``rows`` are exactly the rows behind,
     so a capped run's ``remaining`` is what they still count; with ``stale``
