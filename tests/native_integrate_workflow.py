@@ -16,9 +16,9 @@ from rebac import actor_context, system_context
 from rebac.roles import grant as grant_role
 
 from angee.base.fields.identity import SqidField
+from angee.jobs.testing import capture_task_sends
 from angee.workflows.context import StepContext
 from angee.workflows.testing.drivers import (
-    capture_tasks,
     decide,
     deliver_decision_wakes,
     load_workflow,
@@ -89,7 +89,7 @@ class ArchiveWorkflowTests(TransactionTestCase):
     """Install both resource rows, review mappings and execute their map bodies."""
 
     def setUp(self):
-        self.sent = self.enterContext(capture_tasks())
+        self.sent = self.enterContext(capture_task_sends())
         call_command("rebac", "sync", verbosity=0)
         self.enterContext(patch.dict(settings.ANGEE_WORKFLOW_ARCHIVE_EXTRACTOR_CLASSES, {
             "test_file": f"{__name__}.TestFileExtractor",
