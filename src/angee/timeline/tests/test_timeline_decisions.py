@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 import pytest
+from django.apps import apps
 from django.db import models, transaction
 from django.utils import timezone
 from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.base.models.identity import public_id_of
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
-from angee.decisions.testing.models import Decision
 from angee.graphql.testing import capture_broadcasts
-from angee.projects.testing.models import Task
-from angee.tags.testing.models import Tag
+from angee.iam.testing import create_platform_admin, create_user
+from angee.knowledge.testing import vault_for
 from angee.timeline.reading import Timeline
-from tests.conftest import create_platform_admin, create_user, vault_for
-from tests.test_timeline import read_timeline, timeline_entries
+from angee.timeline.testing import read_timeline, timeline_entries
+
+Decision = apps.get_model('decisions', 'Decision')
+Tag = apps.get_model('tags', 'Tag')
+Task = apps.get_model('projects', 'Task')
 
 
 @pytest.fixture(autouse=True)

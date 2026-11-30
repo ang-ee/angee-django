@@ -30,16 +30,19 @@ from rebac.backends import reset_backend
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
 from simple_history.utils import get_history_manager_for_model
+from tests.core_persistence import OwnedRow
 
 from angee.base.identity import public_subject_ref
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import public_id_of
 from angee.base.pagination import MAX_PAGE_SIZE
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.schemas import addon_schema
+from angee.iam.testing import create_platform_admin, create_user
 from angee.integrate.states import StreamKind
-from angee.integrate.testing.models import RecordLink
+from angee.integrate.testing.records import current_stream, make_integration
 from angee.knowledge import schema as knowledge_schema
-from angee.messaging.testing.models import Channel
+from angee.knowledge.testing import vault_for
 from angee.parties import schema as parties_schema
 from angee.provenance import schema as provenance_schema
 from angee.provenance.context import changeset
@@ -49,16 +52,10 @@ from angee.provenance.statements import (
     SourceKind,
     StatementLinkMixin,
 )
-from tests.conftest import (
-    Page,
-    addon_schema,
-    create_platform_admin,
-    create_user,
-    current_stream,
-    make_integration,
-    vault_for,
-)
-from tests.core_persistence import OwnedRow
+
+Channel = apps.get_model('messaging', 'Channel')
+Page = apps.get_model('knowledge', 'Page')
+RecordLink = apps.get_model('integrate', 'RecordLink')
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -589,9 +586,8 @@ def test_history_projects_a_readable_statement_link_and_evidence_inline() -> Non
     assert [evidence.id for evidence in projected.evidence] == [public_id_of(party)]
 
 
-HISTORY_PAGE_STATEMENTS = 32
-"""One party history page at any size: 29 for its versions, statements, redaction and admission, and per touched
-table what the revert verb refuses: two for the party, one for its statements, which no merge originates in."""
+HISTORY_PAGE_STATEMENTS = 31
+"""Fixed statement cost for a composed party history page, including revert admission."""
 
 
 @pytest.mark.parametrize("row_count", [1, 25])

@@ -23,8 +23,11 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
+from tests.extcontrib.models import Claimed, ClaimedBilling, ClaimedSource, ClaimedStatementQuerySet, Stated
+from tests.statement_models import Ledger
 
 from angee.base.models.base import AngeeModel
+from angee.iam.testing import create_platform_admin, create_user
 from angee.provenance.context import changeset
 from angee.provenance.evidence import EvidenceReference, FactAuthority
 from angee.provenance.schema import RecordHistory
@@ -35,9 +38,6 @@ from angee.provenance.statements import (
     StatementRecords,
     StatementsMixin,
 )
-from tests.conftest import create_platform_admin, create_user
-from tests.extcontrib.models import Claimed, ClaimedBilling, ClaimedSource, ClaimedStatementQuerySet, Stated
-from tests.statement_models import Ledger
 
 
 def test_statement_link_metadata_matches_the_declared_capability() -> None:
@@ -191,7 +191,7 @@ def test_a_declaration_names_its_model_and_copies_money_without_its_currency() -
     assert not [error for error in generated.check() if error.id.startswith("angee.E01")]
 
 
-@isolate_apps("tests")
+@isolate_apps("angee.provenance")
 def test_statement_copy_dispatches_to_the_field_owner() -> None:
     class ProjectedField(models.CharField, StatementField):
         def for_statement(self, fields):
@@ -203,7 +203,7 @@ def test_statement_copy_dispatches_to_the_field_owner() -> None:
         statements = StatementRecords(aspects={"identity": Aspect(fields=("label",))})
 
         class Meta:
-            app_label = "tests"
+            app_label = "provenance"
 
     field = ProjectedSubject.statements.model._meta.get_field("label")
     assert type(field) is models.TextField
@@ -212,13 +212,13 @@ def test_statement_copy_dispatches_to_the_field_owner() -> None:
     assert isinstance(ProjectedSubject._meta.get_field("label"), ProjectedField)
 
 
-@isolate_apps("tests")
+@isolate_apps("angee.provenance")
 def test_a_mapped_member_keeps_the_reverse_name_it_declares() -> None:
     """Only a member mapped to a new foreign key that names its reverse gains an accessor."""
 
     class Target(models.Model):
         class Meta:
-            app_label = "tests"
+            app_label = "provenance"
 
     class ClaimSubject(StatementsMixin, AngeeModel):
         label = models.CharField(max_length=40)
@@ -236,7 +236,7 @@ def test_a_mapped_member_keeps_the_reverse_name_it_declares() -> None:
         )
 
         class Meta:
-            app_label = "tests"
+            app_label = "provenance"
 
     statement = ClaimSubject.statements.model
     reverse = Target._meta.get_field("claimsubjectstatement_claims")
@@ -430,7 +430,7 @@ def test_a_value_field_named_like_a_stance_column_is_held_as_stated_name() -> No
     assert not generated.check()
 
 
-@isolate_apps("tests")
+@isolate_apps("angee.provenance")
 def test_a_stated_alias_colliding_with_another_value_field_is_refused() -> None:
     class Colliding(StatementsMixin, AngeeModel):
         status = models.CharField(max_length=10)
@@ -440,7 +440,7 @@ def test_a_stated_alias_colliding_with_another_value_field_is_refused() -> None:
         )
 
         class Meta:
-            app_label = "tests"
+            app_label = "provenance"
 
     assert "provenance.E041" in {error.id for error in Colliding.statements.model.check()}
 

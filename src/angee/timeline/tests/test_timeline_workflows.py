@@ -6,29 +6,32 @@ from datetime import timedelta
 from unittest.mock import patch
 
 import pytest
+from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
+from tests.mtidemo.models import MtiChild, MtiParent
 
 from angee.base.models.identity import public_id_of
 from angee.base.signals import bulk_updated, change_published
 from angee.base.testing.queries import capture_planner_memory, statement_startswith, supports_planner_memory
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
-from angee.decisions.testing.models import Decision
+from angee.iam.testing import create_user
 from angee.provenance.context import changeset
 from angee.timeline.reading import Timeline
+from angee.timeline.testing import read_timeline, timeline_entries
 from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.states import RunStatus, WaitingKind
 from angee.workflows.testing.drivers import decide, deliver_decision_wakes, load_workflow, run_until
-from angee.workflows.testing.models import StepRun, WorkflowRun
 from angee.workflows.testing.review import review as review  # noqa: F401 -- shared real review driver
 from angee.workflows.testing.review import start_review
 from angee.workflows.testing.steps import document
 from angee.workflows.timeline import RunKind, TimelineSelection
-from tests.conftest import create_user
-from tests.mtidemo.models import MtiChild, MtiParent
-from tests.test_timeline import read_timeline, timeline_entries
+
+Decision = apps.get_model('decisions', 'Decision')
+StepRun = apps.get_model('workflows', 'StepRun')
+WorkflowRun = apps.get_model('workflows', 'WorkflowRun')
 
 pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("workflow_step_classes")]
 

@@ -11,9 +11,9 @@ from rebac import system_context
 
 from angee.base.models.audit import AuditMixin
 from angee.base.querysets import ClosedUpdateQuerySet
+from angee.iam.testing import create_user
 from angee.provenance.history import HistoryMixin
 from angee.provenance.querysets import HistoryQuerySet
-from tests.conftest import create_user
 
 
 class CapturedAuditReference(HistoryMixin, AuditMixin):

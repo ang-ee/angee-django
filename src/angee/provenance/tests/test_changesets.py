@@ -23,8 +23,10 @@ from django.test import RequestFactory
 from fastmcp.exceptions import ToolError
 from rebac import actor_context, system_context, to_subject_ref
 from rebac.middleware import ActorMiddleware
+from tests.core_persistence import OwnedRow
 
 from angee.graphql.schema import AngeeSchema
+from angee.iam.testing import create_user
 from angee.jobs.celery import app as celery_app
 from angee.mcp.graphql import _execute_sync
 from angee.provenance.context import (
@@ -38,8 +40,6 @@ from angee.provenance.contrib.angee.context import SERVER_COMMANDS
 from angee.provenance.middleware import ChangesetMiddleware, ChangesetScopeMiddleware
 from angee.provenance.tasks import Task
 from angee.server import management as manage
-from tests.conftest import create_user
-from tests.core_persistence import OwnedRow
 
 pytestmark = [pytest.mark.entrypoint_boundaries, pytest.mark.django_db(transaction=True)]
 
