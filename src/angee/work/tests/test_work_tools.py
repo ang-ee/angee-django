@@ -9,7 +9,6 @@ from asgiref.sync import async_to_sync
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.core.management import call_command
 from django.test import TransactionTestCase
 from fastmcp.exceptions import ToolError
 from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
@@ -25,7 +24,6 @@ from angee.resources.entries import ResourceEntry, ResourceGroup
 
 class WorkCampaignTests(TransactionTestCase):
     def setUp(self):
-        call_command("rebac", "sync", verbosity=0)
         self.Task = apps.get_model("projects", "Task")
         self.Queue = apps.get_model("work", "Queue")
         self.Stage = apps.get_model("work", "Stage")

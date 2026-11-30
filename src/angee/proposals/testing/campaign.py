@@ -26,6 +26,8 @@ from angee.graphql.data.hasura import AngeeHasuraWriteBackend, hasura_model_reso
 from angee.graphql.node import AngeeNode
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.proposals.models import AnswerVisibility, RoundOpeningPolicy
+from angee.spaces.models import Membership as MembershipSource
 
 Answer = apps.get_model("proposals", "Answer")
 Backend = apps.get_model("storage", "Backend")
@@ -118,7 +120,7 @@ class ProposalCampaign:
                 **{target_kind: target},
                 facilitator=self.person("facilitator"),
                 name=f"Review {self.sequence}",
-                opening_policy=policy,
+                opening_policy=RoundOpeningPolicy(policy),
                 last_call_at=self.now + timedelta(days=1),
                 submission_deadline=self.now + timedelta(days=2),
                 clarifications_shared_until=milestone,
@@ -134,7 +136,9 @@ class ProposalCampaign:
         self.sequence += 1
         with system_context(reason="tests.proposals.campaign.answer"):
             topic = Topic.objects.create(round_id=proposal.round_id, key=f"topic-{self.sequence}", name="Approach")
-            return Answer.objects.create(proposal=proposal, topic=topic, body=body, visibility=visibility)
+            return Answer.objects.create(
+                proposal=proposal, topic=topic, body=body, visibility=AnswerVisibility(visibility),
+            )
 
     def team(self, **seats: str) -> Any:
         self.sequence += 1
@@ -144,7 +148,7 @@ class ProposalCampaign:
                 Membership.objects.create(
                     group=group,
                     party=Person.objects.for_user(self.person(seat)),
-                    role=role,
+                    role=MembershipSource.MembershipRole(role),
                     is_confirmed=True,
                 )
             return group
