@@ -228,6 +228,7 @@ def test_composed_test_host_uses_its_own_service_settings(tmp_path: Path) -> Non
     assert host_environ(tmp_path, environment) == {
         "PYTHONPATH": os.pathsep.join((str(tmp_path), "/test-imports")),
         "PATH": "/tools",
+        "PYTHONSAFEPATH": "1",
         "DJANGO_SETTINGS_MODULE": SETTINGS_MODULE,
     }
 

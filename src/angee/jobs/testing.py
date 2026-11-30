@@ -7,12 +7,13 @@ from unittest.mock import patch
 
 import pytest
 
-from angee.jobs.enqueue import celery_app
-
 
 @contextmanager
 def capture_task_sends(*, error: Exception | None = None) -> Iterator[list[tuple[str, dict[str, Any]]]]:
     """Capture Celery sends after commit; optionally simulate a failed delivery."""
+
+    from angee.jobs.enqueue import celery_app
+
     sent: list[tuple[str, dict[str, Any]]] = []
 
     def send(name: str, **kwargs: Any) -> None:
