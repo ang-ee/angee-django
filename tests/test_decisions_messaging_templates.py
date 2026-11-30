@@ -54,6 +54,24 @@ def test_the_shipped_rows_load_as_baselines_and_a_reload_changes_nothing(library
     assert (result.created, result.updated) == (0, 0)
 
 
+@pytest.mark.parametrize(
+    ("key", "declared"),
+    [
+        pytest.param(DecisionNoticeOccasion.ASKED.template_key, ("question.url",), id="asked"),
+        pytest.param(DecisionNoticeOccasion.REMINDER.template_key, ("question.url",), id="reminder"),
+        pytest.param(DIGEST_TEMPLATE_KEY, ("questions.*.url",), id="digest"),
+    ],
+)
+def test_each_shipped_occasion_declares_the_question_link_every_mail_must_print(
+    library: Any, key: str, declared: tuple[str, ...],
+) -> None:
+    """No code states what a decision mail must print: each loaded baseline of its key does, in every language."""
+
+    shipped = [row for (kind, row_key, _), row in library["rows"].items() if (kind, row_key) == ("template", key)]
+    assert shipped and all(tuple(row.must_print) == declared for row in shipped), key
+    assert MessageTemplate.objects.key_must_print("template", key) == declared
+
+
 def test_every_shipped_row_renders_its_sample_with_no_warning(library: Any) -> None:
     with system_context(reason="tests.decisions_messaging.templates"):
         for row in library["rows"].values():
