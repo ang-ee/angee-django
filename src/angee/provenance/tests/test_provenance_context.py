@@ -7,10 +7,10 @@ from typing import Any
 import pytest
 from django.apps import apps
 from rebac import SubjectRef, actor_context, system_context
-from tests.core_persistence import OwnedRow
 
 from angee.provenance.context import changeset, changeset_model_label, current_changeset
 from angee.provenance.contrib.angee.context import merge_context
+from tests.core_persistence import OwnedRow
 
 pytestmark = [pytest.mark.entrypoint_boundaries, pytest.mark.django_db]
 
