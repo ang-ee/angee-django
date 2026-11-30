@@ -1,0 +1,52 @@
+"""Test storage drives through the models installed by the running host."""
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from django.apps import apps
+from django.contrib.auth import get_user_model
+from rebac import system_context
+
+
+@pytest.fixture
+def drive(tmp_path: Path, db: None) -> Any:
+    """Provide a local-backend drive owned by the ``alice`` test user."""
+
+    del db
+    backend_model = apps.get_model("storage", "Backend")
+    drive_model = apps.get_model("storage", "Drive")
+    mime_model = apps.get_model("storage", "MimeType")
+    alice = get_user_model().objects.create_user(username="storage-alice", email="alice@example.com")
+    with system_context(reason="test storage setup"):
+        backend = backend_model._base_manager.create(
+            slug="local",
+            label="Local",
+            backend_class="local",
+            backend_config={"root": str(tmp_path), "base_url": "/media/"},
+        )
+        mime_model._base_manager.create(mime_type="image/png", category="image", label="PNG image")
+        mime_model._base_manager.create(mime_type="application/octet-stream", category="other", label="Binary file")
+        row = drive_model._base_manager.create(
+            backend=backend,
+            slug="assets",
+            name="Assets",
+            prefix="assets",
+            created_by=alice,
+        )
+    row.alice = alice
+    return row
+
+
+@pytest.fixture
+def image_drive(drive: Any) -> Any:
+    """Provision storage's image drive beside the ``assets`` drive, as its first use does."""
+
+    mime_model = apps.get_model("storage", "MimeType")
+    drive_model = apps.get_model("storage", "Drive")
+    with system_context(reason="test storage image drive"):
+        mime_model._base_manager.create(mime_type="image/gif", category="image", label="GIF image")
+        row = drive_model.objects.image_drive()
+    row.alice = drive.alice
+    row.assets = drive
+    return row

@@ -12,43 +12,10 @@ from rebac import system_context
 
 import tests.test_messaging  # noqa: F401 -- register the fixture model graph before database setup
 from angee.base.signals import mute_changes
-from angee.messaging.testing.models import Fragment, Message, Part
+from angee.messaging.testing.fixtures import part_tree as part_tree
+from angee.messaging.testing.models import Message, Part
 from tests.conftest import File
 from tests.test_messaging import _storage_drive
-
-
-@pytest.fixture
-def part_tree(db: None) -> tuple[Message, dict[str, Part]]:
-    """Persist mixed, alternative, related and forwarded MIME branches."""
-
-    del db
-    with system_context(reason="messaging part tree setup"), mute_changes():
-        message = Message.objects.create(platform="email")
-        parts: dict[str, Part] = {}
-        for name, parent, position, media, text in (
-            ("mixed", None, 0, "multipart/mixed", None),
-            ("alternative", "mixed", 0, "multipart/alternative", None),
-            ("plain", "alternative", 0, "text/plain", "Plain body"),
-            ("related", "alternative", 1, "multipart/related", None),
-            ("html", "related", 0, "text/html", "<p>HTML body</p>"),
-            ("image", "related", 1, "image/png", None),
-            ("forwarded", "alternative", 2, "message/rfc822", None),
-            ("forwarded_plain", "forwarded", 0, "text/plain", "Forwarded body"),
-            ("empty_plain", "mixed", 1, "text/plain", "  "),
-            ("attachment", "mixed", 2, "application/pdf", None),
-            ("delivery", None, 1, "message/delivery-status", None),
-            ("header", "delivery", 0, "text/plain", "Delivery detail"),
-        ):
-            parts[name] = Part.objects.create(
-                message=message,
-                parent=parts[parent] if parent is not None else None,
-                position=position,
-                type=media,
-                role="header" if name == "header" else "body",
-                disposition="attachment" if name == "attachment" else "inline",
-                fragment=Fragment.objects.upsert(text=text) if text is not None else None,
-            )
-    return message, parts
 
 
 @pytest.mark.parametrize("prefetched", [False, True])
