@@ -37,11 +37,9 @@ refuses more unless the caller pages with ``limit``. Moments are compared as
 instants, so a fall-back hour's two passes stay apart. A rule dateutil refuses at
 a start is ``invalid``.
 
-**A series ends with the dates dateutil builds:** the end of year 9999 in the rule's
-zone. A read bounded by an instant (a window's end, a horizon, ``UNTIL``) answers
-from the moments before it, as does one of a rule whose whole ``COUNT`` lies within
-them. One whose answer lies past them (the next occurrence, the last of a series
-that runs on) is refused (``out_of_range``), never overflowed.
+A series ends with Python's dates (years 1 to 9999) in its zone; what a read
+answers or refuses (``out_of_range``) there, never overflowing, follows
+:func:`_within_the_dates`.
 
 Parsing and expansion are delegated to ``python-dateutil`` (``rrulestr``), the
 stack's owner of RFC-5545. The timezone/window contract is documented on
@@ -53,7 +51,6 @@ from __future__ import annotations
 import re
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from functools import lru_cache, wraps
 from itertools import islice, takewhile
@@ -141,8 +138,7 @@ def _in_range[**P, R](method: Callable[P, R]) -> Callable[P, R]:
     A moment near year 1 or 9999 can leave the range once moved into a zone. The
     refusal is that one row's: a save (a form, a sync's record) refuses it, and a
     read over many rows skips it (``CalendarEventQuerySet.moments``) rather than fail
-    whatever it was part of. dateutil's own dates are refused by :func:`_dateutil_dates`,
-    or end a walk whose answer lies within them (:func:`_within_the_dates`).
+    whatever it was part of. dateutil's own dates follow :func:`_within_the_dates`.
     """
 
     @wraps(method)
@@ -155,26 +151,8 @@ def _in_range[**P, R](method: Callable[P, R]) -> Callable[P, R]:
     return bounded
 
 
-@contextmanager
-def _dateutil_dates() -> Iterator[None]:
-    """Refuse dateutil building a date before year 1 or past 9999 (a ``ValueError``) as ``out_of_range``.
-
-    Around a period it steps, dateutil builds that period's neighbours (a
-    week-numbered year's), which can fall outside Python's dates. Only a parsed
-    rule's construction (``replace``) and iteration run under it, so no other
-    ``ValueError`` (a caller's contract, a parse :func:`_parse` refuses) is taken
-    for one. A walk whose answer lies within the dates ends there instead
-    (:func:`_within_the_dates`).
-    """
-
-    try:
-        yield
-    except ValueError as exc:
-        raise _out_of_range() from exc
-
-
-def _past_the_last_year(error: ValueError) -> bool:
-    """Whether ``error`` is Python refusing a date in the year after 9999, as it refuses the day after ``date.max``."""
+def _is_past_the_last_year(error: ValueError) -> bool:
+    """Whether ``error`` is Python refusing a date in year 10000, as it refuses the day after ``date.max``."""
 
     try:
         date.fromordinal(date.max.toordinal() + 1)
@@ -183,30 +161,53 @@ def _past_the_last_year(error: ValueError) -> bool:
     return False
 
 
-def _within_the_dates(compiled: rrule | rruleset, before: datetime | None = None) -> Iterator[datetime]:
-    """Walk a series' moments until dateutil's dates end, at the end of year 9999 in its zone.
+def _within_the_dates(compiled: rrule | rruleset, *, bounded: bool = False) -> Iterator[datetime]:
+    """Walk a series' moments, refusing (``out_of_range``) a date dateutil cannot build unless the walk may end there.
 
-    Stepping the last week of 9999, dateutil builds that week's days in year 10000
-    before it checks ``UNTIL`` or ``COUNT``, and Python refuses them; otherwise it
-    stops there. The walk ends at that refusal when nothing past it can be its
-    answer: it runs to an instant (``before``, or the ``UNTIL`` every rule ends), or
-    a single rule has yielded its whole ``COUNT`` (dateutil counts only what it
-    yields). A single ``COUNT`` rule that runs out of dates first is refused
-    (``out_of_range``); so is any other walk dateutil refuses, and any refusal of a
-    date before year 1 (a week-numbered year 1's neighbour), by :func:`_dateutil_dates`.
+    A series ends with Python's dates (years 1 to 9999) in its zone. Stepping its
+    last week of 9999, dateutil builds that week's days in year 10000 before it
+    checks ``UNTIL`` or ``COUNT``, and Python refuses them. The walk ends quietly
+    at that refusal only when it has yielded every moment within the dates that
+    can be its answer: a single rule without ``BYSETPOS`` read to an instant
+    (``bounded``: a window's end, a horizon; or the ``UNTIL`` every rule ends), or a
+    single rule that has yielded its whole ``COUNT`` (dateutil counts only what it
+    yields). Every other refusal is the read's:
+
+    - a rule with ``BYSETPOS``, or a rule set, read to the end of the dates:
+      dateutil builds a ``BYSETPOS`` period's moments before it yields any, and a
+      rule set reads one moment ahead of each rule, so their refusal can hide
+      moments within the dates;
+    - the next occurrence of a series that runs on past the dates, and the last of
+      a ``COUNT`` rule that does: one dateutil stops at the end of the dates
+      having yielded some but not all of its count is refused too;
+    - any date before year 1 (a week-numbered year 1's neighbour).
+
+    Known gap: dateutil stops every other walk at the end of the dates without
+    failing, so there an unbounded walk of an open-ended rule, or of a ``COUNT``
+    rule that yielded nothing, ends without a refusal: its next occurrence past
+    the dates (and that ``COUNT`` rule's last) reads ``None``.
     """
 
-    bounded = before is not None or _until_end(compiled) is not None
-    whole = compiled._count if isinstance(compiled, rrule) and not bounded else None
+    # dateutil's WEEKLY path, unlike its YEARLY, MONTHLY and day paths, does not stop at
+    # MAXYEAR: it builds the last week's days of year 10000 first. The quiet end and
+    # _is_past_the_last_year go once dateutil stops there.
+    lazy = isinstance(compiled, rrule) and not compiled._bysetpos
+    bounded = bounded or all(rule._until is not None for rule in _rules(compiled))
+    whole = compiled._count if isinstance(compiled, rrule) else None
+    moments = iter(compiled)
     yielded = 0
-    try:
-        for moment in compiled:
-            yielded += 1
-            yield moment
-    except ValueError as error:
-        if not _past_the_last_year(error) or not (bounded or yielded == whole):
-            raise
-    if whole is not None and yielded < whole:
+    while True:
+        try:
+            moment = next(moments)
+        except StopIteration:
+            break
+        except ValueError as error:
+            if _is_past_the_last_year(error) and ((bounded and lazy) or yielded == whole):
+                return
+            raise _out_of_range() from error
+        yielded += 1
+        yield moment
+    if not bounded and whole is not None and 0 < yielded < whole:
         raise _out_of_range()
 
 
@@ -289,27 +290,14 @@ def _reach(compiled: rrule | rruleset, anchor: datetime) -> datetime | None:
     return moment_after(anchor, span) if span is not None else None
 
 
-def _until_end(compiled: rrule | rruleset) -> datetime | None:
-    """Return the instant just past a series' ``UNTIL`` when every rule it holds ends there, else ``None``."""
-
-    untils = [rule._until for rule in _rules(compiled)]
-    if any(until is None for until in untils):
-        return None
-    return moment_after(max(cast(list[datetime], untils)), timedelta(microseconds=1))
-
-
 def _first_after(compiled: rrule | rruleset, moment: datetime, *, inc: bool) -> datetime | None:
     """Return dateutil's first occurrence after ``moment`` (``inc``: at or after it), or ``None`` when none follows.
 
-    The series is walked as far as its dates (:func:`_within_the_dates`): one that
-    ends inside them (``UNTIL``, or a whole ``COUNT``) has none past them, and one
-    that runs on past them is refused (``out_of_range``) where dateutil refuses their
-    end, though an open-ended rule dateutil stops at it answers ``None``.
+    The end of Python's dates follows :func:`_within_the_dates`.
     """
 
-    walk = _within_the_dates(compiled)
-    with _dateutil_dates():
-        return next((found for found in walk if (found >= moment if inc else found > moment)), None)
+    following = (found for found in _within_the_dates(compiled) if (found >= moment if inc else found > moment))
+    return next(following, None)
 
 
 def _walk(moments: Iterable[datetime], before: datetime | None, *, window: bool) -> tuple[list[datetime], bool]:
@@ -322,13 +310,12 @@ def _walk(moments: Iterable[datetime], before: datetime | None, *, window: bool)
     """
 
     collected: list[datetime] = []
-    with _dateutil_dates():
-        for moment in moments:
-            if before is not None and moment >= before:
-                return collected, True
-            if len(collected) >= MAX_OCCURRENCES:
-                raise _series_too_long(window=window)
-            collected.append(moment)
+    for moment in moments:
+        if before is not None and moment >= before:
+            return collected, True
+        if len(collected) >= MAX_OCCURRENCES:
+            raise _series_too_long(window=window)
+        collected.append(moment)
     return collected, False
 
 
@@ -393,8 +380,7 @@ def _reanchored(compiled: rrule | rruleset, anchor: datetime, target: datetime |
         for name in _IMPLIED_PARTS
         if compiled._original_rule.get(name) is None and (resolved := getattr(compiled, f"_{name}"))
     }
-    with _dateutil_dates():
-        return compiled.replace(dtstart=start, **implied), start
+    return compiled.replace(dtstart=start, **implied), start
 
 
 def _series(
@@ -408,18 +394,13 @@ def _series(
     otherwise from ``DTSTART``. A series whose every rule ends ``UNTIL`` is read no
     further than that end. The walk stops at the reach from where it starts
     (:func:`_reach`), and the series is refused (``series_too_long``) only when it
-    goes on past it, so a bounded series read across its own end never is. The walk
-    ends where dateutil's dates do (:func:`_within_the_dates`) when it runs to an
-    instant (``before``, or that end), or once a single rule has yielded its whole
-    ``COUNT``; otherwise it is refused there (``out_of_range``).
+    goes on past it, so a bounded series read across its own end never is. The end
+    of Python's dates follows :func:`_within_the_dates`.
     """
 
     compiled, start = _reanchored(compiled, anchor, after)
     window = start != anchor
-    end = _until_end(compiled)
-    if end is not None:
-        before = end if before is None else min(before, end)
-    walked = _within_the_dates(compiled, before)
+    walked = _within_the_dates(compiled, bounded=before is not None)
     reach = _reach(compiled, start)
     if reach is not None and (before is None or before > reach):
         moments, goes_on = _walk(walked, reach, window=window)
@@ -439,9 +420,8 @@ def _last(compiled: rrule | rruleset, anchor: datetime) -> datetime | None:
     A single rule without ``COUNT`` is read back from its ``UNTIL``: re-anchored a
     period before it, then more (:data:`_LOOKBACK`), so its length costs nothing; one
     whose last occurrence lies further back still is walked from ``DTSTART``. A
-    ``COUNT`` rule or a rule set is walked from ``DTSTART`` (:func:`_series`). Each
-    walk ends where dateutil's dates do once its answer lies within them
-    (:func:`_within_the_dates`).
+    ``COUNT`` rule or a rule set is walked from ``DTSTART`` (:func:`_series`). The end
+    of Python's dates follows :func:`_within_the_dates`.
     """
 
     if isinstance(compiled, rrule) and compiled._count is None:
@@ -452,8 +432,7 @@ def _last(compiled: rrule | rruleset, anchor: datetime) -> datetime | None:
             if target is None:
                 break
             rule, start = _reanchored(compiled, anchor, target)
-            with _dateutil_dates():
-                read = deque(_within_the_dates(rule), maxlen=1)
+            read = deque(_within_the_dates(rule), maxlen=1)
             last = read[0] if read else None
             if last is not None or start == anchor:
                 return last
@@ -550,7 +529,7 @@ class Recurrence:
     def _count_through(self, dtstart: datetime, through: datetime, *, zone: str) -> None:
         """Refuse a series with more than :data:`MAX_OCCURRENCES` occurrences from ``dtstart`` before ``through``.
 
-        The count ends at ``through`` or where the series' dates end (:func:`_series`).
+        The end of Python's dates follows :func:`_within_the_dates`.
         """
 
         anchor = dtstart.astimezone(get_zone_info(zone))
@@ -584,9 +563,8 @@ class Recurrence:
         occurrences before ``window_end``, or going on past its reach, it is refused
         (``series_too_long``), never truncated. The window holds instants: the two
         passes of a fall-back hour stay apart, and two wall times a DST change maps
-        to one instant (the spring gap) count once. The series ends at the end of
-        year 9999 in ``zone`` (the dates dateutil builds), so a window reaching it
-        answers with the occurrences before it.
+        to one instant (the spring gap) count once. The end of Python's dates
+        follows :func:`_within_the_dates`.
         """
 
         require_aware(dtstart=dtstart, window_start=window_start, window_end=window_end)
@@ -607,11 +585,8 @@ class Recurrence:
         not be an occurrence. An empty rule is the single ``dtstart``. This is
         dateutil's first occurrence after ``moment`` (:func:`_first_after`), read
         from the period just before it (a rule without ``COUNT``), so a rule with no
-        ``UNTIL`` or ``COUNT`` never ends. The series ends with the dates dateutil
-        builds (the end of year 9999 in ``zone``): one that ends inside them
-        (``UNTIL``, or its whole ``COUNT``) has none past them, and the next
-        occurrence of one that runs on past them is refused (``out_of_range``),
-        except that an open-ended rule dateutil stops at their end answers ``None``.
+        ``UNTIL`` or ``COUNT`` never ends within Python's dates; their end follows
+        :func:`_within_the_dates`.
         """
 
         require_aware(dtstart=dtstart, moment=moment)
@@ -643,8 +618,8 @@ class Recurrence:
         :class:`~django.core.exceptions.ValidationError` (code ``too_many_occurrences``)
         rather than truncating; a caller that pages passes ``limit`` (at most
         :data:`MAX_OCCURRENCES`) and resumes after the last occurrence returned. Two
-        wall times a DST change maps to one instant count once, and a window reaching
-        the end of the series' dates answers with the occurrences before it.
+        wall times a DST change maps to one instant count once. The end of Python's
+        dates follows :func:`_within_the_dates`.
         """
 
         require_aware(dtstart=dtstart, after=after, until=until)
@@ -669,7 +644,7 @@ class Recurrence:
     ) -> list[datetime]:
         """Return at most ``count`` distinct occurrences in the instants ``(first, last]``, as aware UTC.
 
-        The walk ends at ``last`` or where dateutil's dates end (:func:`_within_the_dates`).
+        The walk ends at ``last``; the end of Python's dates follows :func:`_within_the_dates`.
         """
 
         anchor = dtstart.astimezone(get_zone_info(zone))
@@ -679,9 +654,8 @@ class Recurrence:
             moments = []
         else:
             compiled, _start = _reanchored(self._compile(anchor), anchor, first)
-            following = (moment for moment in _within_the_dates(compiled, last) if moment > first)
-            with _dateutil_dates():
-                moments = list(islice(takewhile(lambda moment: moment <= last, following), count))
+            following = (moment for moment in _within_the_dates(compiled, bounded=True) if moment > first)
+            moments = list(islice(takewhile(lambda moment: moment <= last, following), count))
         return list(dict.fromkeys(moment.astimezone(UTC) for moment in moments))
 
     @_in_range
@@ -728,11 +702,8 @@ class Recurrence:
         read back from it (re-anchored), so its length costs nothing; a ``COUNT``
         rule is walked from ``dtstart`` (its count is the cap's), as is one whose
         last occurrence lies more than :data:`MAX_OCCURRENCES` of its periods before
-        its ``UNTIL``, refused past them (``series_too_long``). The series ends with
-        the dates dateutil builds (the end of year 9999 in ``zone``): one ``UNTIL``
-        ends, or a rule whose whole ``COUNT`` lies within them, answers its last
-        occurrence there, and a ``COUNT`` rule that runs on past them is refused
-        (``out_of_range``).
+        its ``UNTIL``, refused past them (``series_too_long``). The end of Python's
+        dates follows :func:`_within_the_dates`.
         """
 
         require_aware(dtstart=dtstart)

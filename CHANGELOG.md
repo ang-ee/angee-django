@@ -10,21 +10,26 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
-- `angee.scheduling`: **Changed behaviour. A windowed occurrence read near year 9999 answers instead of
-  refusing.** A recurrence ends with the dates dateutil builds, the end of year 9999 in the rule's zone.
-  Stepping its last week of 9999, dateutil builds that week's days in year 10000 and Python refuses them.
-  A read bounded by an instant now answers from the moments before that point, where it was refused
-  (`out_of_range`). Such reads are `Recurrence.occurrences`, `occurrences_after`, `validate(through=…)`,
-  and, for a series `UNTIL` ends, `get_occurrence_after` and `get_last_occurrence`. The last two
-  answer too for a single rule whose whole `COUNT` lies within the dates (dateutil counts only what it
-  yields). A weekly January rule whose weeks start on Tuesday, read across January 9999, gives its four
-  occurrences. A read whose answer lies past the dates is still refused: the next occurrence of a series
-  that runs on, and the last of a `COUNT` rule that runs on. That last read now refuses where dateutil
-  stops at the end of 9999 instead of building a day past it, too: `FREQ=YEARLY;COUNT=20` from 9990
-  answered 9999 as its last occurrence and is refused. A date dateutil cannot build before year 1 still
-  refuses the read. `never_occurs` answers `True` (and `validate` refuses `never_occurs`) for a rule
-  `UNTIL` ends that has no occurrence in the dates, where it refused `out_of_range`. **Upgrade:** nothing
-  to run.
+- `angee.scheduling`: **Changed behaviour. An occurrence read near year 9999 answers where its whole answer
+  lies within Python's dates.** A recurrence ends with Python's dates (years 1 to 9999) in the rule's zone.
+  Stepping a weekly rule's last week of 9999, dateutil builds that week's days in year 10000 and Python
+  refuses them, which refused the read (`out_of_range`). For a single rule without `BYSETPOS`, a read bounded
+  by an instant now answers from the occurrences before that point: `Recurrence.occurrences`,
+  `occurrences_after` and `validate(through=…)`, and `get_occurrence_after` and `get_last_occurrence` of a
+  series `UNTIL` ends. `get_occurrence_after` and `get_last_occurrence` answer too for a single rule whose
+  whole `COUNT` lies within the dates (dateutil counts only what it yields). A weekly January rule whose weeks
+  start on Tuesday, read across January 9999, gives its four occurrences. Still refused: a rule with
+  `BYSETPOS` and a rule set read to the end of the dates (dateutil builds a `BYSETPOS` period whole and reads
+  a rule set ahead, so the refusal can hide occurrences of 9999), the next occurrence of a series that runs
+  on past the dates, the last of a `COUNT` rule that does, and any read needing a date before year 1.
+  **Newly refused:** a `COUNT` rule dateutil stops at the end of 9999 with part of its count to come.
+  `FREQ=YEARLY;COUNT=20` from 9990 answered 9999 as its last occurrence and `None` as its next after
+  June 9999; both reads are refused. Its callers receive this as any `out_of_range` refusal, uncaught:
+  `DueRule.resolve_next` passes it to `Task.resolve_due` and `Task.create_repetition`, so the save that
+  completes such a task is refused; a workflow trigger's `next_occurrence` refuses its enablement, and the
+  schedule tick logs it for that trigger and leaves its cursor, as it did for a weekly rule's refusal. Known
+  gap: the next occurrence past the dates of an open-ended rule dateutil stops at them without failing still
+  reads `None`. **Upgrade:** nothing to run.
 
 - `angee.base`, `angee.parties`, `angee.iam`, `angee.messaging`, `angee.intake`: **One rule for how an email
   address is trimmed and how its local part compares.**

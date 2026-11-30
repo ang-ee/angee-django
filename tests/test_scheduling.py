@@ -8,8 +8,7 @@ by overriding ``TIME_ZONE`` per case.
 
 from __future__ import annotations
 
-import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, time, timedelta
 from time import perf_counter
 from zoneinfo import ZoneInfo
@@ -30,7 +29,7 @@ from pydantic import TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 
 from angee.scheduling.fields import RecurrenceField, TimeZoneField
-from angee.scheduling.recurrence import MAX_OCCURRENCES, Recurrence, utc_stamp
+from angee.scheduling.recurrence import _GREGORIAN_CYCLE_YEARS, MAX_OCCURRENCES, Recurrence, utc_stamp
 from angee.scheduling.zones import ZoneName, get_zone_info
 
 with isolate_apps("angee.scheduling"):
@@ -372,6 +371,54 @@ def test_a_read_bounded_in_9999_answers_and_one_whose_answer_lies_past_it_is_ref
         with pytest.raises(ValidationError) as refused:
             ask()
         assert refused.value.code == "out_of_range"
+    # A window of that yearly series is bounded: it answers its one moment of 9999.
+    assert Recurrence("FREQ=YEARLY;COUNT=20").occurrences(
+        _utc(9990, 1, 1, 9), _utc(9999, 1, 1), _utc(9999, 12, 31), zone="UTC"
+    ) == [_utc(9999, 1, 1, 9)]
+
+
+@pytest.mark.parametrize(
+    ("rule", "start", "moment"),
+    [
+        # Weeks start on Tuesday: Tuesday 12-28 and Monday 10000-01-03 are one week's first and last.
+        pytest.param("FREQ=WEEKLY;WKST=TU;BYDAY=TU,MO;BYSETPOS=1,-1", _utc(9999, 12, 7, 9), _utc(9999, 12, 27, 10),
+                     id="bysetpos"),
+        # Thursday 12-30 and Saturday 10000-01-01 are one week's first and second.
+        pytest.param("FREQ=WEEKLY;BYDAY=TH,SA;BYSETPOS=1,2;UNTIL=99991231T000000Z", _utc(9999, 11, 4, 9),
+                     _utc(9999, 12, 26), id="bysetpos-until"),
+        # The Saturday rule reaches 10000-01-01 while the Thursday rule holds 12-30.
+        pytest.param("FREQ=WEEKLY;BYDAY=TH\nFREQ=WEEKLY;BYDAY=SA", _utc(9999, 11, 4, 9), _utc(9999, 12, 26),
+                     id="rule-set"),
+    ],
+)
+def test_a_bysetpos_rule_or_a_rule_set_at_the_end_of_9999_is_refused_never_answered_short(
+    rule: str, start: datetime, moment: datetime
+) -> None:
+    """dateutil fails on a moment in 10000 before it yields one of 9999 it already built: the read is refused."""
+
+    recurrence = Recurrence(rule)
+    asks = [
+        lambda: recurrence.occurrences(start, _utc(9999, 12, 20), _utc(9999, 12, 31, 12), zone="UTC"),
+        lambda: recurrence.occurrences_after(start, _utc(9999, 12, 20), _utc(9999, 12, 31, 12), zone="UTC"),
+        lambda: recurrence.get_occurrence_after(start, moment, zone="UTC"),
+    ]
+    if "UNTIL=" in rule:
+        asks.append(lambda: recurrence.get_last_occurrence(start, zone="UTC"))
+    for ask in asks:
+        with pytest.raises(ValidationError) as refused:
+            ask()
+        assert refused.value.code == "out_of_range"
+
+
+def test_a_count_rule_that_never_occurs_has_no_next_or_last_occurrence() -> None:
+    """Every third month from June never reaches July: its walk ends at the end of the dates with none counted."""
+
+    never = Recurrence("FREQ=MONTHLY;INTERVAL=3;BYMONTH=7;COUNT=35")
+    start = _utc(2026, 6, 24, 9)
+
+    assert never.get_occurrence_after(start, _utc(2026, 7, 1), zone="UTC") is None
+    assert never.get_last_occurrence(start, zone="UTC") is None
+    assert never.occurrences(start, _utc(2027, 1, 1), _utc(2028, 1, 1), zone="UTC") == []
 
 
 def test_a_date_before_year_one_refuses_a_read_and_never_ends_it() -> None:
@@ -681,7 +728,7 @@ def _some(draw: st.DrawFn, values: tuple[object, ...], most: int = 2) -> str:
 def _cases(draw: st.DrawFn) -> _Case:
     """Draw ``(rule, zone, dtstart, window_start, window_end)``: hourly to yearly, every BY part, any era.
 
-    An hourly rule reads windows of hours within weeks of its start: the oracle walks
+    An hourly rule reads windows of hours within weeks of its start: the reference walks
     every occurrence from DTSTART, so its cost stays bounded.
     """
 
@@ -742,6 +789,44 @@ def _fall_back(year: int, month: int, day: int, hour: int, zone: str, rule: str)
     return rule, zone, dtstart, window_start, window_start + timedelta(days=3)
 
 
+def _expansion(recurrence: Recurrence, zone: str, dtstart: datetime) -> Iterator[datetime | None]:
+    """Yield the series from DTSTART as aware UTC, ending with None at its first moment past Python's dates.
+
+    A series that starts within a Gregorian cycle of year 9999 is walked one cycle earlier and moved back:
+    the calendar repeats every 400 years and the zones' rules past 2037 do too, so dateutil never reaches
+    the end of the dates and each moment past them (in year 10000, or past the last UTC instant) is seen.
+    """
+
+    local = dtstart.astimezone(ZoneInfo(zone))
+    years = _GREGORIAN_CYCLE_YEARS if local.year > datetime.max.year - _GREGORIAN_CYCLE_YEARS else 0
+    compiled = recurrence._compile(local)
+    until = {"until": compiled._until.replace(year=compiled._until.year - years)} if compiled._until else {}
+    for moment in compiled.replace(dtstart=local.replace(year=local.year - years), **until):
+        try:
+            yield moment.replace(year=moment.year + years).astimezone(UTC)
+        except (ValueError, OverflowError):  # year 10000, or past the last UTC instant
+            yield None
+            return
+
+
+def _fails_past_the_dates(recurrence: Recurrence, zone: str, dtstart: datetime) -> bool:
+    """Whether dateutil's own walk of a rule near year 9999 fails, building a date in year 10000.
+
+    The rule is walked without ``UNTIL`` and ``COUNT``: a read re-anchored at its window
+    can start past them, and dateutil checks them only at a moment it has built.
+    """
+
+    local = dtstart.astimezone(ZoneInfo(zone))
+    if local.year <= datetime.max.year - _GREGORIAN_CYCLE_YEARS:
+        return False
+    try:
+        for _moment in recurrence._compile(local).replace(until=None, count=None):
+            pass
+    except ValueError:
+        return True
+    return False
+
+
 def _last_week_of_9999(window_start: datetime, window_end: datetime, until: str = "") -> _Case:
     """A weekly January case whose weeks start on Tuesday: its last week of 9999 holds Monday 10000-01-03."""
 
@@ -763,6 +848,10 @@ def _last_week_of_9999(window_start: datetime, window_end: datetime, until: str 
 @example(case=_last_week_of_9999(_utc(9998, 11, 24, 5), _utc(9999, 3, 1)))
 @example(case=_last_week_of_9999(_utc(9999, 2, 1), _utc(9999, 3, 1), ";UNTIL=99991231T235959Z"))
 @example(case=_last_week_of_9999(_utc(9999, 2, 1), _utc(9999, 3, 1), ";COUNT=17"))  # its whole count ends 9999-01-25
+@example(case=(  # ended in 9990, read past its UNTIL in 9999: BYSETPOS takes 10000-01-01 first, and is refused
+    "FREQ=WEEKLY;INTERVAL=1;WKST=TU;BYMONTH=1;BYSETPOS=1;UNTIL=99900102T000000Z", "America/New_York",
+    _utc(9990, 1, 1, 5), _utc(9999, 12, 19, 23), _utc(9999, 12, 20),
+))
 @example(case=(  # ended in 9994, read in 9999: its last week of 9999 holds Saturday 10000-01-01
     "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,SA;BYMONTH=1;UNTIL=99940102T040000Z", "America/New_York",
     _utc(9993, 9, 20, 4), _utc(9999, 2, 8, 5), _utc(9999, 2, 9, 5),
@@ -770,7 +859,11 @@ def _last_week_of_9999(window_start: datetime, window_end: datetime, until: str 
 def test_a_reanchored_read_equals_the_full_expansion_in_its_window(
     case: _Case,
 ) -> None:
-    """R-R3: each read from the period before its window answers exactly as dateutil's walk from DTSTART."""
+    """R-R3: each read from the period before its window answers as the series walked from DTSTART.
+
+    Near year 9999 the reference is the series a Gregorian cycle earlier (:func:`_expansion`), so it
+    shares no end-of-dates logic with the reads; a read whose answer lies past Python's dates refuses.
+    """
 
     rule, zone, dtstart, window_start, window_end = case
     recurrence = Recurrence(rule)
@@ -778,46 +871,41 @@ def test_a_reanchored_read_equals_the_full_expansion_in_its_window(
         recurrence.validate(dtstart=dtstart, zone=zone)
     except ValidationError:
         assume(False)
-    expanded: list[datetime] = []
-    following: datetime | None = None
-    beyond = False
-    whole = int(count[1]) if (count := re.search(r"COUNT=(\d+)", rule)) else None
-    walked = 0
-    walk = iter(recurrence._compile(dtstart.astimezone(ZoneInfo(zone))))
-    while True:
-        try:
-            instant = next(walk).astimezone(UTC)
-        except StopIteration:
-            # dateutil ended: at UNTIL or its COUNT, or stopping at the end of the dates with part of a COUNT to come.
-            beyond = following is None and "UNTIL=" not in rule and whole is not None and walked < whole
+    expanded: list[datetime | None] = []  # to the first moment past the window, or past Python's dates (None)
+    for moment in _expansion(recurrence, zone, dtstart):
+        expanded.append(moment)
+        if moment is None or moment > window_end:
             break
-        except (OverflowError, ValueError) as past:
-            # dateutil's walk leaves the dates: a moment past the last UTC instant, or a day of year 10000,
-            # which it builds stepping the last week of 9999 and Python refuses, naming its year.
-            if isinstance(past, ValueError) and str(datetime.max.year + 1) not in str(past):
-                raise
-            # A series UNTIL ends, or one that yielded its whole COUNT, has no next occurrence past the dates.
-            beyond = following is None and "UNTIL=" not in rule and walked != whole
+    within = [moment for moment in expanded if moment is not None]
+    following, beyond = None, False
+    for moment in expanded:
+        if moment is None or moment > window_start:
+            following, beyond = moment, moment is None
             break
-        walked += 1
-        if following is None and instant > window_start:
-            following = instant
-        if instant > window_end:
-            break
-        expanded.append(instant)
 
-    assert recurrence.occurrences(dtstart, window_start, window_end, zone=zone) == list(
-        dict.fromkeys(moment for moment in expanded if window_start <= moment < window_end)
-    )
-    assert recurrence.occurrences_after(dtstart, window_start, window_end, zone=zone, limit=MAX_OCCURRENCES) == list(
-        dict.fromkeys(moment for moment in expanded if window_start < moment <= window_end)
-    )
+    def outcome(read: Callable[[], object]) -> object:
+        try:
+            return read()
+        except ValidationError as refused:
+            return refused.code
+
+    def refused_whole(got: object) -> bool:
+        # dateutil builds a BYSETPOS period whole: one it fails to build past 9999 is refused, never answered short.
+        return got == "out_of_range" and "BYSETPOS" in rule and _fails_past_the_dates(recurrence, zone, dtstart)
+
+    window = outcome(lambda: recurrence.occurrences(dtstart, window_start, window_end, zone=zone))
+    assert window == list(dict.fromkeys(m for m in within if window_start <= m < window_end)) or refused_whole(window)
+    paged = outcome(lambda: recurrence.occurrences_after(
+        dtstart, window_start, window_end, zone=zone, limit=MAX_OCCURRENCES,
+    ))
+    assert paged == list(dict.fromkeys(m for m in within if window_start < m <= window_end)) or refused_whole(paged)
+    after = outcome(lambda: recurrence.get_occurrence_after(dtstart, window_start, zone=zone))
     if beyond:
-        # The next occurrence lies past the dates: the read refuses it rather than overflow.
-        with pytest.raises(ValidationError):
-            recurrence.get_occurrence_after(dtstart, window_start, zone=zone)
+        # The next occurrence lies past Python's dates: a series UNTIL ends reads None, as it ends with them; one that
+        # runs on is refused, or reads None where dateutil stops at the end of the dates without failing (a known gap).
+        assert after in ((None,) if "UNTIL=" in rule else (None, "out_of_range")) or refused_whole(after)
     else:
-        assert recurrence.get_occurrence_after(dtstart, window_start, zone=zone) == following
+        assert after == following or refused_whole(after)
 
 
 @pytest.mark.parametrize(
