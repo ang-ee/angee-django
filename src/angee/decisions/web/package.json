@@ -13,7 +13,7 @@
     "@angee/refine": "workspace:*",
     "@angee/ui": "workspace:*",
     "@refinedev/core": "^5.0.12",
-    "react-hook-form": "^7.81.0",
+    "react-hook-form": "^7.92.0",
     "valibot": "^1.4.2"
   },
   "peerDependencies": {
