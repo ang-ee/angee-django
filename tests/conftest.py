@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
-from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from django.db import models
-from rebac import ObjectRef, system_context, to_object_ref
+from rebac import ObjectRef, to_object_ref
 
 from angee.agents.testing import models as agents_models  # noqa: F401 -- register shared FK targets
 from angee.agents.testing.providers import StubInferenceBackend as StubInferenceBackend
@@ -24,6 +23,7 @@ from angee.graphql.testing.documents import assert_private_hasura_insert_access 
 from angee.graphql.testing.schemas import addon_schema as addon_schema
 from angee.iam.testing import create_platform_admin as create_platform_admin
 from angee.iam.testing import create_user as create_user
+from angee.iam.testing.roster.models import Role
 from angee.iam_integrate_oidc.models import CredentialOidc as AbstractCredentialOidc
 from angee.iam_integrate_oidc.models import OAuthClientOidc as AbstractOAuthClientOidc
 from angee.iam_messaging.testing import models as iam_messaging_models  # noqa: F401 -- register sign-in links
@@ -59,6 +59,7 @@ from angee.posts.models import FeedFollow as AbstractFeedFollow
 from angee.posts.models import PostMetrics as AbstractPostMetrics
 from angee.posts.models import Quota as AbstractQuota
 from angee.projects.models import DriveProjects, FolderProjects, VaultProjects
+from angee.projects.testing.fixtures import activity_catalog as activity_catalog
 from angee.proposals.models import DriveProposalAccess, FileProposalAccess
 from angee.spaces.models import VaultSpace
 from angee.storage.models import Backend as AbstractStorageBackend
@@ -69,13 +70,11 @@ from angee.storage.models import Folder as AbstractFolder
 from angee.storage.models import MimeType as AbstractMimeType
 from angee.storage.models import StorageRole as AbstractStorageRole
 from angee.storage_integrate.models import Mount as AbstractMount
-from angee.storage_integrate.models import MountMode
 from angee.workflows.triggers import RecordChangedOptIn, TriggerGrantTarget
 from tests import (
     extraction_models,  # noqa: F401 -- register shared FK targets before database setup
     integrate_fixtures,  # noqa: F401 -- register discovery targets before database setup
 )
-from tests.extcontrib.models import Role
 from tests.workflow_steps import child_graph as child_graph
 from tests.workflow_steps import workflow_step_classes as workflow_step_classes
 
@@ -104,17 +103,6 @@ def source_change_publishers() -> Iterator[None]:
     finally:
         for model in connected:
             disconnect_publishers(model)
-
-
-@pytest.fixture
-def activity_catalog(db: None) -> None:
-    """Load projects' completion subtype and declare the activity types record tasks use."""
-
-    del db
-    with system_context(reason="tests.projects.activity_catalog"):
-        Resource.objects.load_xref("angee.projects.activity_done", model=messaging_models.MessageSubtype)
-        projects_models.ActivityType.objects.create(key="todo", name="To do", glyph="circle-check")
-        projects_models.ActivityType.objects.create(key="call", name="Call", glyph="phone")
 
 
 class OAuthClient(AbstractOAuthClientOidc, AbstractOAuthClient):
@@ -456,7 +444,7 @@ class ExtcontribRole(Role):
 
         abstract = False
         managed = False
-        app_label = "extcontrib"
+        app_label = "iam_roster_test"
         rebac_resource_type = "extcontrib/role"
 
 
@@ -470,7 +458,6 @@ from angee.nexus.testing import models as nexus_models  # noqa: E402, F401
 from angee.operator.testing import models as operator_models  # noqa: E402, F401
 from angee.portfolio.testing import models as portfolio_models  # noqa: E402, F401
 from angee.projects.testing import models as projects_models  # noqa: E402, F401
-from angee.resources.testing.models import Resource  # noqa: E402
 from angee.sequence.testing import models as sequence_models  # noqa: E402, F401
 from angee.tags.testing import models as tags_models  # noqa: E402, F401
 from angee.webforms.testing import models as webforms_models  # noqa: E402, F401
@@ -485,33 +472,6 @@ class Need(AbstractNeed):
         app_label = "intake"
         db_table = "test_intake_need"
         rebac_resource_type = "intake/need"
-
-
-def make_mount(
-    slug: str,
-    *,
-    drive: Any,
-    root: Path,
-    mode: MountMode = MountMode.REFERENCE,
-    config: dict[str, Any] | None = None,
-    **attrs: Any,
-) -> Mount:
-    """Create a connected local-folder Mount child for source-addon tests."""
-
-    mount_config = {"root": str(root), **dict(config or {})}
-    return cast(
-        Mount,
-        make_integration(
-            slug,
-            backend_class="local_folder",
-            model=Mount,
-            drive=drive,
-            mode=mode,
-            config=mount_config,
-            display_name=attrs.pop("display_name", slug.replace("-", " ").title()),
-            **attrs,
-        ),
-    )
 
 
 class Addon(AbstractCatalogProvenance, AbstractAddon):

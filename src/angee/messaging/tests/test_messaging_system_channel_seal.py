@@ -22,7 +22,7 @@ from rebac import (
 )
 from rebac.models import active_relationship_model
 from rebac.testing import assert_decisions
-from tests.extcontrib.fixtures import roster_manager as _manager
+from angee.iam.testing.roster.fixtures import roster_manager as _manager
 
 from angee.base.build import extension_source_map
 from angee.base.testing.permissions import bind_test_permissions as _apply_emitted_schema_paths
