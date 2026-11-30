@@ -167,6 +167,9 @@ also runs every remaining PostgreSQL-only contract: row locks, hierarchy, IAM,
 [OIDC disconnect admission under the user lock](../tests/test_oidc.py),
 knowledge, [pgvector and autovacuum test-database readiness](../tests/test_postgresql_extensions.py),
 the test settings' [JIT-off sessions](../tests/test_postgresql_jit.py),
+[prepared statements](../tests/test_prepared_statements.py) through the deployment settings
+(nothing prepared while off; while on, a repeated read prepared with a generic plan, the
+per-connection cap, permission checks and a foreign-key column added by the schema editor),
 messaging with its [channel owner](../tests/test_messaging_channel_concurrency.py) races,
 parties' [same-person pair](../tests/test_parties_same_as_concurrency.py) locks and
 [handle-key repair](../tests/test_parties_handle_keys_concurrency.py) and
