@@ -33,6 +33,9 @@ User = get_user_model()
         # Only ASCII whitespace trims: a non-ASCII space stays, and the save refuses such a value.
         ("\u00a0ÄBC@EXAMPLE.COM\u2003", "\u00a0äbc@example.com\u2003"),
         (" \t\r\n\u2003", "\u2003"),
+        # A value with no @ is cased as a local part: the Kelvin sign stays itself there too.
+        ("\u212aATE", "\u212aate"),
+        ("\u039f\u0394\u039f\u03a3", "\u03bf\u03b4\u03bf\u03c2"),
     ],
 )
 def test_the_account_key_trims_ascii_whitespace_and_cases_the_local_part_as_a_handle_does(raw, expected):
@@ -97,6 +100,21 @@ def test_an_email_a_non_ascii_space_pads_is_refused_when_written_and_only_then(d
             stored.save(update_fields=["email"])
     assert User._base_manager.values_list("first_name", "email").get(pk=stored.pk) == ("Kept", "stored@example.com")
     assert User.objects.person_for_email(padded.replace("ada", "stored")) is None
+
+
+@pytest.mark.parametrize("padded", ["new@example.com\u3000", "\u00a0new@example.com"])
+def test_both_person_factories_refuse_a_padded_email_with_the_one_email_error(iam_admin, padded):
+    """An address used as the username too (intake's requester) gets the email refusal alone, never a second one for
+    the username NFKC would make of it."""
+
+    accounts = User._base_manager.count()
+    with pytest.raises(ValidationError) as system:
+        User.objects.create_person_as_system(padded, padded, reason="tests.iam.padded")
+    with actor_context(iam_admin), pytest.raises(ValidationError) as person:
+        User.objects.create_person(padded, padded)
+    for refused in (system, person):
+        assert refused.value.message_dict == {"email": ["An email address has no space at either end."]}
+    assert User._base_manager.count() == accounts
 
 
 def test_a_kelvin_sign_address_is_its_own_account_and_both_greek_spellings_of_a_final_sigma_are_one(iam_admin):

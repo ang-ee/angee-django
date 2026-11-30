@@ -27,6 +27,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import connection, transaction
+from django.db.models.signals import pre_save
 from django.test import override_settings
 from django.utils import timezone
 from rebac import system_context
@@ -903,6 +904,41 @@ def test_create_on_login_refuses_an_address_a_non_ascii_space_pads_as_a_sign_in_
     assert user_model._base_manager.count() == accounts
     with system_context(reason="test oidc assertions"):
         assert not ExternalAccount.objects.filter(oauth_client=oauth_client, external_id="sub-padded").exists()
+
+
+def test_create_on_login_raises_a_refusal_that_names_no_email_as_it_is(db: None) -> None:
+    """Only the account owner's refusal of the address becomes the identity error: any other refusal of the new
+    account (here a ``pre_save`` receiver, the public seam a host has for one) reaches the caller unchanged."""
+
+    user_model = get_user_model()
+
+    def refuse(sender: Any, instance: Any, **kwargs: Any) -> None:
+        raise ValidationError({"username": ValidationError("Refused by the host.", code="invalid")})
+
+    pre_save.connect(refuse, sender=user_model, dispatch_uid="tests.oidc.refuse_username")
+    try:
+        with pytest.raises(ValidationError) as refused:
+            identity.resolve(_oauth_client(create_on_login=True), sub="sub-refused", email="new@example.com",
+                             claims={"sub": "sub-refused", "email": "new@example.com", "email_verified": True})
+    finally:
+        pre_save.disconnect(sender=user_model, dispatch_uid="tests.oidc.refuse_username")
+    assert not isinstance(refused.value, IdentityFlowError)
+    assert refused.value.message_dict == {"username": ["Refused by the host."]}
+
+
+def test_create_on_login_gives_a_kelvin_sign_identity_the_next_free_name_when_its_stored_name_is_taken(
+    db: None,
+) -> None:
+    """The free-name check reads the name as it will be stored (NFKC turns the Kelvin sign into ``K``), so a taken
+    name gets a suffix, as an ASCII one does, rather than failing the sign-in."""
+
+    user_model = get_user_model()
+    user_model.objects.create_user(username="Kate@example.com", email="someone@example.com")
+
+    user = identity.resolve(_oauth_client(create_on_login=True), sub="sub-kelvin-name", email="Kate@example.com",
+                            claims={"sub": "sub-kelvin-name", "email": "Kate@example.com", "email_verified": True})
+
+    assert (user.username, user.email) == ("Kate@example.com-1", "Kate@example.com")
 
 
 def test_create_on_login_gives_a_kelvin_sign_address_its_own_account(db: None) -> None:

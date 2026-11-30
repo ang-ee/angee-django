@@ -501,22 +501,32 @@ class ClarifyTests(IntakeAccessCase):
         self.assertFalse(self.User._base_manager.filter(email="relay@example.test").exists())
         self.assertFalse(apps.get_model("messaging", "Message")._base_manager.filter(direction="outbound").exists())
 
-    def test_a_padded_senders_address_is_its_own_and_never_another_accounts(self):
-        """A request from a handle a non-ASCII space pads (a handle of its own, never a spelling of the plain address):
-        its requester address is that value as the handle stores it, which no account holds and the account owner
-        refuses to store, so the existing account of the plain address is neither returned nor linked."""
+    def test_a_padded_requester_address_is_its_own_and_never_another_accounts(self):
+        """A request from a handle a non-ASCII space pads, or relayed with a Reply-To so padded (a space the domain
+        rule reads as part of the address): its requester address is that value as written, which no account holds
+        and the account owner refuses to store with its one ``email`` error, so the existing account of the plain
+        address is neither returned nor linked."""
 
-        with system_context(reason="tests.intake.review.padded_sender"):
+        with system_context(reason="tests.intake.review.padded_requester"):
             kate = self.User.objects.create_user(username="kate", email="kate@example.test")
         accounts = self.User._base_manager.count()
-        request = email(self.channel(), "padded-sender@example.test", sender="kate@example.test\u3000")
-        need = self.Need._base_manager.get(source_message=request)
-        self.assertEqual(need.requester_address(), "kate@example.test\u3000")
-        with self.assertRaises(ValidationError) as refused:
-            need.provide_requester_account(reason="tests.intake.review.padded_sender")
-        self.assertIn("email", refused.exception.message_dict)
-        need.refresh_from_db()
-        self.assertIsNone(need.party_id)
+        channel = self.channel()
+        requests = (
+            email(channel, "padded-sender@example.test", sender="kate@example.test\u3000", subject="Sender"),
+            # Retained as received, as an adapter keeps its envelope.
+            email(channel, "padded-reply-to@example.test", sender="relay@example.test", subject="Relayed",
+                  envelope={"Reply-To": ["Kate <kate@example.test\u3000>"]}),
+        )
+        for request in requests:
+            with self.subTest(request=request.external_id):
+                need = self.Need._base_manager.get(source_message=request)
+                self.assertEqual(need.requester_address(), "kate@example.test\u3000")
+                with self.assertRaises(ValidationError) as refused:
+                    need.provide_requester_account(reason="tests.intake.review.padded_requester")
+                self.assertEqual(refused.exception.message_dict,
+                                 {"email": ["An email address has no space at either end."]})
+                need.refresh_from_db()
+                self.assertIsNone(need.party_id)
         self.assertEqual(self.User._base_manager.count(), accounts)
         self.assertEqual(self.User._base_manager.get(pk=kate.pk).email, "kate@example.test")
 

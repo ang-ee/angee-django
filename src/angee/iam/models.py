@@ -545,8 +545,13 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
         reason: str,
         identity: Any = None,
     ) -> UserT:
-        """Own validation, uniqueness, persistence and the transactional event."""
+        """Own validation, uniqueness, persistence and the transactional event.
 
+        An email a non-ASCII space pads is refused first, as the one ``email`` error: a username derived from it
+        would otherwise add one of its own.
+        """
+
+        require_unpadded_address(self.normalize_email(email), key="email")
         with transaction.atomic():
             if self._person_email_matches(email).exists():
                 raise AccountExists
@@ -615,7 +620,8 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
         """
 
         maximum = cast(int, self.model._meta.get_field("username").max_length)
-        base = re.sub(r"[^\w.@+-]", "-", seed).strip("-")[: maximum - 10] or fallback
+        # The name as it will be stored (NFKC), so the free-name check and the save agree.
+        base = re.sub(r"[^\w.@+-]", "-", self.model.normalize_username(seed)).strip("-")[: maximum - 10] or fallback
         candidate = base
         suffix = 1
         while self.filter(username=candidate).exists():
