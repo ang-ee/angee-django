@@ -34,9 +34,9 @@ GRAPH_INPUTS = {
     "pyproject.toml", "uv.lock", "pytest.ini", "setup.cfg", "tox.ini",
     ".python-version", "settings.py", "settings.yaml",
     ".test_durations", ".test_durations_postgres", "tests/settings.py", "tests/settings.yaml",
-    # host.py loads the same base fixture plugin for every native addon suite.
-    "src/angee/base/testing/host.py", "src/angee/base/testing/fixtures.py",
 }
+# host.py loads the same base fixture plugin for every native addon suite.
+NATIVE_RUNNER_INPUTS = {Path("src/angee/base/testing") / name for name in ("host.py", "fixtures.py")}
 PERMISSION_INPUTS = {Path("permissions.zed"), Path("permissions.extends.zed")}
 WORKSPACE_INPUTS = {Path("pyproject.toml"), Path("uv.lock")}
 JS_INPUTS = {Path("package.json"), Path("pnpm-workspace.yaml"), Path("pnpm-lock.yaml")}
@@ -133,7 +133,8 @@ def python_input(path: Path) -> bool:
 
 def shared_input(path: Path) -> bool:
     return path.parts[0] != "templates" and (
-        path.as_posix() in GRAPH_INPUTS or path.name == "pyproject.toml" or path.parts[0] in {".github", "scripts"}
+        path.as_posix() in GRAPH_INPUTS or path in NATIVE_RUNNER_INPUTS
+        or path.name == "pyproject.toml" or path.parts[0] in {".github", "scripts"}
     )
 
 
@@ -625,6 +626,8 @@ def select(
                     owner_tests.add(addon)
     if imports is None and full_hosts:
         broad_hosts = "isolated test-support imports unavailable"
+    elif any(module_name(path, apps.owners) in importers for path in NATIVE_RUNNER_INPUTS):
+        broad_hosts = "a changed input reaches the native test runner"
     hosts = Selection("full", broad_hosts, full_hosts) if broad_hosts else Selection.reached(
         sorted(set(full_hosts) & (affected | owner_tests)),
     )
