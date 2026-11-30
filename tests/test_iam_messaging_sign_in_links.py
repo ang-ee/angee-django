@@ -394,6 +394,8 @@ def test_issue_requires_the_permission_and_an_actor_or_the_system(
         ({"email": "jörg@example.com"}, "no valid email address"),
         # ... and refuses a quoted local part holding an escaped space, which Django's own validator admits (invalid).
         ({"email": '"a\\ b"@example.com'}, "no valid email address"),
+        # ... and the Kelvin sign, which the account keeps as typed, never the k one's mailbox.
+        ({"email": "\u212aate@example.com"}, "no valid email address"),
     ],
 )
 def test_issue_refuses_ineligible_accounts_and_sends_nothing(deliverable, iam_admin, attrs, refusal):
