@@ -22,18 +22,23 @@ live in code docstrings.
   that names `server_side_binding` or `prepare_threshold` itself is refused
   when settings load (`ImproperlyConfigured`), also where a project-defined
   `DATABASES` takes precedence; while it is off, such a URL builds what it built
-  before. `ANGEE_DB_PREPARED_STATEMENTS_MAX` (100, psycopg's own bound) is the
-  number of statements a connection keeps prepared: `angee.server` applies it to
-  each connection the ASGI process opens that prepares statements, and the
-  process refuses to start on a value that is not a whole number of at least 1,
-  whether the switch is on or not. Celery workers and management commands keep
-  psycopg's bound. Keep the switch off behind a PgBouncer that cannot route named
+  before. `ANGEE_DB_PREPARED_STATEMENTS_MAX` (100, psycopg's own default) is a
+  connection's `prepared_max` in psycopg: the cap past which psycopg drops the
+  least recently used prepared statement, one each time the connection runs a
+  statement new to it, so a connection can hold up to twice the cap.
+  `angee.server` applies it to each connection the ASGI process opens that
+  prepares statements, and the process refuses to start on a value that is not
+  a whole number of at least 1, whether the switch is on or not. Processes that
+  do not serve HTTP (Celery workers, `migrate`, other commands) keep psycopg's
+  default. Keep the switch off behind a PgBouncer that cannot route named
   prepared statements or `DEALLOCATE ALL`.
   [Prepared statements](docs/stack.md#prepared-statements) names the PgBouncer
-  versions and says when the switch pays, what it costs in PostgreSQL memory for
-  each connection, how schema changes are applied while it is on, and that
-  server-side binding is verified on the `postgresql` engine only. **Upgrade:**
-  nothing; with the switch unset, the database options are what they were.
+  and libpq versions, lists what server-side binding refuses that Django's
+  default binding accepts, and says when the switch pays, what it costs in
+  PostgreSQL memory for each connection, how schema changes are applied while
+  it is on, and that server-side binding is verified on the `postgresql` engine
+  only. **Upgrade:** nothing; with the switch unset, the database options are
+  what they were.
 
 - `angee.scheduling`: **Changed behaviour. An occurrence read near year 9999 answers where its whole answer
   lies within Python's dates.** A recurrence ends with Python's dates (years 1 to 9999) in the rule's zone.

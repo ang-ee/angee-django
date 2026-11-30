@@ -168,37 +168,57 @@ def test_reconnecting_restores_the_test_connection_after_a_failure(transactional
 def test_the_cap_keeps_the_most_recently_used_statements(
     transactional_db: None, monkeypatch: Any, settings: Any, pool: bool,
 ) -> None:
-    """psycopg deallocates the least recently used statement past the cap when the connection next sees a new
-    statement, so the session holds at most one statement over the cap, and only until then."""
+    """psycopg enforces the cap only when the connection runs a statement new to it: it then deallocates the
+    least recently used statement past the cap, one for each new statement. A statement prepared on its second
+    execution drops none, so a session holds up to twice the cap."""
 
     del transactional_db
+    cap = 2
     environment = {"ANGEE_DB_PREPARED_STATEMENTS": "true", **({"ANGEE_DB_POOL": "true"} if pool else {})}
     deployed = _deployed(monkeypatch, **environment)
-    settings.ANGEE_DB_PREPARED_STATEMENTS_MAX = 2
+    settings.ANGEE_DB_PREPARED_STATEMENTS_MAX = cap
     # An earlier import of the ASGI application connected the receiver with the default cap.
     connection_created.disconnect(dispatch_uid=PREPARED_STATEMENTS_MAX_UID)
     connect_prepared_statements_max()
 
-    def run(alias: str) -> list[str]:
+    def execute(alias: str) -> None:
         with connection.cursor() as cursor:
             cursor.execute(f"SELECT %s::int AS {alias}", [1])
-        prepared = sorted(statement.rsplit(" AS ", 1)[1] for statement in _prepared_statements())
-        assert len(prepared) <= 2 + 1
-        return prepared
+
+    def prepared() -> list[str]:
+        """The session's prepared statements. The read is a statement too: when it is new to psycopg it drops
+        one as any new statement does, after PostgreSQL has answered it."""
+
+        statements = sorted(statement.rsplit(" AS ", 1)[1] for statement in _prepared_statements())
+        assert len(statements) <= 2 * cap
+        return statements
+
+    def run(alias: str) -> list[str]:
+        execute(alias)
+        return prepared()
 
     try:
         with _connected(deployed["DATABASES"]["default"]["OPTIONS"]):
-            assert connection.connection.prepared_max == 2
+            assert connection.connection.prepared_max == cap
+            # Each statement run twice before the next: the third is prepared with no new statement since.
             for alias in ("first", "second", "third"):
                 for _ in range(PREPARE_THRESHOLD + 1):
-                    prepared = run(alias)
-            assert prepared == ["first", "second", "third"]
+                    statements = run(alias)
+            assert statements == ["first", "second", "third"]
             assert run("fourth") == ["second", "third"]
-            # The next checkout, from the pool or a new connection, is bounded again.
+            # Two statements run once each and then again are both prepared with no new statement between:
+            # nothing is dropped, and the session holds twice the cap.
+            interleaved = ("fifth", "fifth", "sixth", "sixth", "seventh", "eighth", "seventh", "eighth")
+            for alias in interleaved:
+                execute(alias)
+            assert prepared() == sorted(set(interleaved))
+            # Each new statement then drops one: that read was the first, the ninth statement is the second.
+            assert run("ninth") == ["eighth", "seventh"]
+            # The next checkout, from the pool or a new connection, is capped again.
             connection.connection.prepared_max = 100
             connection.close()
             connection.ensure_connection()
-            assert connection.connection.prepared_max == 2
+            assert connection.connection.prepared_max == cap
     finally:
         connection_created.disconnect(dispatch_uid=PREPARED_STATEMENTS_MAX_UID)
 

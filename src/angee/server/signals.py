@@ -62,11 +62,14 @@ def connect_web_statement_timeout() -> None:
 
 
 def bound_prepared_statements(*, connection: Any, limit: int, **_signal: Any) -> None:
-    """Bound the statements psycopg keeps prepared on a web-process connection that prepares any.
+    """Cap the statements psycopg keeps prepared on a web-process connection that prepares any.
 
-    psycopg keeps at most ``prepared_max`` prepared statements, and as many
-    execution counts, per connection, least recently used first. A connection
-    whose options set no ``prepare_threshold`` prepares nothing and is left alone.
+    ``prepared_max`` is not a hard bound. psycopg drops the least recently used
+    prepared statement past it, and the oldest execution count past it, only when
+    the connection runs a statement new to it, one for each; a statement prepared
+    on a later execution is added without dropping any. A connection therefore
+    holds up to twice ``prepared_max`` prepared statements. A connection whose
+    options set no ``prepare_threshold`` prepares nothing and is left alone.
     """
 
     if connection.vendor == "postgresql" and connection.settings_dict["OPTIONS"].get("prepare_threshold") is not None:
@@ -77,7 +80,7 @@ def prepared_statements_max() -> int:
     """Read ``ANGEE_DB_PREPARED_STATEMENTS_MAX`` once, at boot: a whole number of statements, at least 1."""
 
     raw = settings.ANGEE_DB_PREPARED_STATEMENTS_MAX
-    if isinstance(raw, bool) or not isinstance(raw, (int, str)) or not str(raw).strip().isdigit() or int(raw) < 1:
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)) or not str(raw).strip().isdecimal() or int(raw) < 1:
         raise ImproperlyConfigured(
             f"ANGEE_DB_PREPARED_STATEMENTS_MAX must be a whole number of statements, at least 1, not {raw!r}."
         )
@@ -88,7 +91,8 @@ def connect_prepared_statements_max() -> None:
     """Apply ``ANGEE_DB_PREPARED_STATEMENTS_MAX`` to each connection the ASGI host opens that prepares statements.
 
     ``ANGEE_DB_PREPARED_STATEMENTS`` decides whether a connection prepares any.
-    Celery workers and management commands keep psycopg's own bound.
+    Processes that do not serve HTTP (Celery workers, ``migrate``, other
+    commands) keep psycopg's own ``prepared_max``.
     ``docs/stack.md`` (Prepared statements) says how to size it.
     """
 

@@ -90,7 +90,7 @@ It has no task or scheduler dependency.
 | django-yamlconf | Native YAML overlays, merge syntax and source provenance | `angee.base.conf` loads bounded authored/deployment settings; `django_compose.conf` composes ordered app contributions and owns strict error handling without losing structural provenance |
 | django-environ | Typed boot environment access and URL parsers | `angee.base.conf` reads Angee deployment env vars and honors the standard service URLs a deployment injects — `DATABASE_URL`→`DATABASES`, `CACHE_URL`→`CACHES` — override-safe (an explicit project setting wins), falling back to the SQLite/Django floor when unset. |
 | psycopg pool | Bounded PostgreSQL connections per process through Django's native `OPTIONS.pool` | `angee.base.conf` maps `ANGEE_DB_POOL`, `ANGEE_DB_POOL_MIN_SIZE`, `ANGEE_DB_POOL_MAX_SIZE`, and `ANGEE_DB_POOL_TIMEOUT` into the PostgreSQL database config when enabled. The stack template enables it only for production Django workers; Celery and management jobs keep Django's short-lived connection default. |
-| psycopg prepared statements | Statements a PostgreSQL connection prepares and plans once, through Django's native `server_side_binding` and `prepare_threshold` options, and psycopg's per-connection bound on them | `angee.base.conf` sets both options on a PostgreSQL `DATABASE_URL` when `ANGEE_DB_PREPARED_STATEMENTS` is on (off by default) and refuses a URL that names them; the ASGI server applies `ANGEE_DB_PREPARED_STATEMENTS_MAX` to each connection it opens. [Prepared statements](#prepared-statements) says when it pays, what it costs and where it must stay off. |
+| psycopg prepared statements | Statements a PostgreSQL connection prepares and plans once, through Django's native `server_side_binding` and `prepare_threshold` options, and psycopg's per-connection cap on them | `angee.base.conf` sets both options on a PostgreSQL `DATABASE_URL` when `ANGEE_DB_PREPARED_STATEMENTS` is on (off by default) and refuses a URL that names them; the ASGI server applies `ANGEE_DB_PREPARED_STATEMENTS_MAX` to each connection it opens. [Prepared statements](#prepared-statements) says when it pays, what it costs and where it must stay off. |
 | sentry-sdk >= 2.71 | Error and event transport; its Django, Celery and logging integrations; `SENTRY_DSN` / `SENTRY_ENVIRONMENT` / `SENTRY_RELEASE` read from the environment | [`angee.base.conf`](../src/angee/base/conf/__init__.py) starts it when `SENTRY_DSN` is set (stack input `sentry_dsn`), after addon settings compose or before a composition failure propagates. Native integrations retain PII, frame locals and request bodies in the process. GraphQL's [autoconfig](../src/angee/graphql/autoconfig.py) excludes native Strawberry HTTP error capture through `SENTRY_DISABLED_INTEGRATIONS`, and [`AngeeSchema`](../src/angee/graphql/schema.py) writes nothing to Strawberry's `strawberry.execution` logger. Unexpected resolver errors arrive once through the logging integration as the schema sanitizer's record (class, path, frames; no exception value, request text or variable) |
 | django-silk >= 5.6, < 6 | Live request recording: headers, bodies, responses, each ORM statement with its traceback and timing, optional cProfile profiling, and the inspection UI; its own middleware, models, migrations and `SILKY_*` settings | Opt-in at the [server](../src/angee/server/autoconfig.py): the `profiling` extra installs it and a project roots `silk` in `INSTALLED_APPS`. The server then prepends silk's middleware, mounts its UI at `profiling/` (assets through Django's DEBUG-only static view) for actors the `ANGEE_PROFILING_PERMISSION` hook admits (IAM contributes platform admins) and refuses it with `DEBUG` off unless `ANGEE_PROFILING_ALLOW_PRODUCTION` is true (`angee.server.E002`). Off by default: no app, middleware, route or tables |
 | django-anymail | Vendor-neutral Django email backend API across transactional ESPs, plus the deterministic test backend | `angee.messaging` renders outbound `Message` parts and envelopes into `AnymailMessage` and delivers them through the one mailer a deployment names `MAILERS["transport"]` (an Anymail ESP backend with `ANYMAIL`/`ANYMAIL_*` settings, or Django's SMTP backend); Django's default mailer is messaging's system mailer, which records each email Django sends on the system channel as system mail. An unconfigured stack declines delivery without touching Django's implicit localhost SMTP backend |
@@ -295,17 +295,20 @@ the setting is on, a `DATABASE_URL` that names `server_side_binding` or
 a project-defined `DATABASES` takes precedence. While it is off, the URL builds exactly
 what django-environ parses, with `-c jit=off` before its libpq `options`.
 
-**It pays only while each connection's working set stays under its cap.** psycopg keeps
-at most `ANGEE_DB_PREPARED_STATEMENTS_MAX` prepared statements per connection (default
-100, psycopg's own), and as many execution counts, dropping the least recently used; one
-statement over the cap survives until the connection's next new statement. A statement
-used less often than once per cap of other distinct statements loses its count before
-its second execution and is never prepared: above the cap only the statements a session
-repeats most are prepared, and the gain shrinks to theirs. The
+**It pays only while each connection's working set stays under its cap.**
+`ANGEE_DB_PREPARED_STATEMENTS_MAX` (default 100, psycopg's own) is each connection's
+`prepared_max` in psycopg, which enforces it only when the connection runs a statement
+new to it: it then drops the least recently used prepared statement past the cap, one for
+each new statement. A statement prepared on its second execution is added without
+dropping any, so the cap is not a hard bound and a connection can hold up to twice as
+many. psycopg also remembers only a cap's worth of statements it has run once; one pushed
+out of that list before its second execution starts over, so above the cap only the
+statements a session repeats most are prepared, and the gain shrinks to theirs. The
 ASGI server applies the cap to every connection it opens, pooled or not, and stops at
-boot on a value that is not a whole number of at least 1; Celery workers and management
-commands keep psycopg's 100. Statement text differs between actors with different grant
-profiles, so the working set grows with the number of such actors a connection serves.
+boot on a value that is not a whole number of at least 1; processes that do not serve
+HTTP (Celery workers, `migrate`, other commands) keep psycopg's 100. Statement text
+differs between actors with different grant profiles, so the working set grows with the
+number of such actors a connection serves.
 
 What the setting saves is PostgreSQL parsing a repeated statement again and, once it
 runs on a generic plan, planning it again. It pays where that is a large share of a
@@ -322,9 +325,10 @@ own reads with the setting on and off; if they slow down with it on, turn it off
 **It costs PostgreSQL memory.** A prepared statement holds its query tree, and its
 generic plan once chosen, in the backend process of its connection for as long as it
 stays prepared, so each connection holds the trees and plans of its working set, up to
-its cap. Both grow with the statement, and a permission-scoped read is wide. The bound is
-**`serve_workers × db_pool_max_size × ANGEE_DB_PREPARED_STATEMENTS_MAX × statement size`**:
-every pooled connection of every web worker can hold a cap's worth of statements, though
+twice its cap. Both grow with the statement, and a permission-scoped read is wide. The
+bound is
+**`serve_workers × db_pool_max_size × 2 × ANGEE_DB_PREPARED_STATEMENTS_MAX × statement size`**:
+every pooled connection of every web worker can hold twice the cap of statements, though
 a connection normally holds only what its working set needs. Raising the cap, the pool or
 the worker count raises the bound in proportion; measure the backends' memory on the host
 before raising any of them.
@@ -333,28 +337,53 @@ before raising any of them.
 type of a column a prepared statement returns (a `CharField`'s `max_length`, a
 `DecimalField`'s precision, an integer to a big integer) makes that statement fail with
 "cached plan must not change result type", on every request on each connection that
-prepared it, until that connection rolls back, the pool closes it as idle (`max_idle`,
-600 s by default) or old (`max_lifetime`, 3,600 s by default), or the service restarts. A
+prepared it, until that connection discards its prepared statements (the next
+paragraph), the pool closes it as idle (`max_idle`, 600 s by default) or old
+(`max_lifetime`, 3,600 s by default), or the service restarts. A
 statement that only filters on the changed column plans again and keeps working; adding
 a column, a default or an index, or dropping `NOT NULL`, is harmless. Apply schema
 changes through the operator's chained restart, which holds the services stopped while
 migrations run; never migrate against serving workers with the setting on.
 
-**A rollback or a DDL statement discards a connection's prepared statements.** psycopg
-deallocates every statement a connection prepared on any rollback, including a rollback
-to a savepoint and a failed `atomic` block (a permission denial or an integrity error
-inside one), and after any `ALTER` or `DROP` on that connection. Those statements pay
-their planned executions again.
+**A rollback or a DDL statement discards a connection's prepared statements.** A
+transaction rollback always does: Django's `connection.rollback()`, which a failed
+outermost `atomic` block runs (a permission denial or an integrity error inside one),
+makes psycopg deallocate every statement the connection prepared. A rollback to a
+savepoint, which a failed nested `atomic` block runs, and an `ALTER` or a `DROP` are
+statements psycopg executes like any other, and they discard only when their text is new
+to the connection: psycopg reads a statement's outcome when it first meets its text.
+Django numbers its savepoints, so a rollback to one is normally a new text; a text met
+before, when the connection had nothing prepared to discard, is itself prepared on its
+next run and discards nothing. Discarded statements pay their planned executions again.
 
-**Keep it off behind PgBouncer older than 1.22, or with `max_prepared_statements = 0`.**
-psycopg sends `DEALLOCATE ALL` on every rollback, which PgBouncer accepts from 1.22, and
-PgBouncer routes a session's named prepared statements in transaction pooling only while
-`max_prepared_statements` is above 0. psycopg's own pool (`ANGEE_DB_POOL`) is fine.
+**Keep it off behind PgBouncer older than 1.22, or with `max_prepared_statements = 0`, or
+where psycopg runs on a libpq older than 17.** psycopg sends `DEALLOCATE ALL` when it
+discards a connection's statements, which PgBouncer accepts from 1.22, and PgBouncer
+routes a session's named prepared statements in transaction pooling only while
+`max_prepared_statements` is above 0. To drop a single statement past the cap, psycopg
+sends the protocol's Close message, which PgBouncer routes, only on libpq 17 or later; on
+an older libpq it sends `DEALLOCATE _pg3_N`, which PgBouncer does not route. The
+`psycopg[binary]` wheel the framework locks bundles libpq 18, and
+`psycopg.pq.version()` reports the one in use. psycopg's own pool (`ANGEE_DB_POOL`) is
+fine.
 
-**Raw SQL must give every parameter a type.** Under server-side binding PostgreSQL
-receives each parameter apart from the statement text, so an untyped one fails: `%s IS
-NULL` raises "could not determine data type of parameter". An addon's raw SQL casts it
-(`%s::text IS NULL`).
+**Server-side binding limits.** Under server-side binding PostgreSQL receives each
+parameter apart from the statement text. Four things Django's default binding accepts
+then fail:
+
+- **An untyped parameter in raw SQL.** `%s IS NULL` raises "could not determine data type
+  of parameter"; an addon's raw SQL casts it (`%s::text IS NULL`).
+- **`GROUP BY` over a nested expression that carries a parameter.** Where a parameterised
+  annotation is grouped by and also used inside another selected expression, PostgreSQL
+  does not see the two as one expression and raises "must appear in the GROUP BY clause"
+  ([Django ticket 34255](https://code.djangoproject.com/ticket/34255)). An expression
+  Django groups by its position in the select list is unaffected.
+- **More than 65,535 parameters in one statement.** Django does not split an `__in` list
+  on PostgreSQL, so `pk__in` with more values fails with the setting on and passes with
+  it off.
+- **Several commands with parameters in one raw statement.** PostgreSQL refuses it
+  ("cannot insert multiple commands into a prepared statement"); without parameters such
+  a statement still runs.
 
 **Workers and jobs.** Where the setting reaches them, Celery workers and management jobs
 (the provision job's `migrate` among them) bind parameters on the server and prepare
@@ -362,8 +391,8 @@ repeated statements under psycopg's cap of 100. Their connections close after ea
 or command, so preparing gains them nothing and holds memory while they run. Migrations
 still pass: a statement carrying several commands, as Django's schema editor sends to add
 a foreign-key column, is never prepared, and a single-command DDL statement is prepared
-only if the same text runs twice on one connection, which is harmless. Raw SQL with an
-untyped parameter fails there too.
+only if the same text runs twice on one connection, which is harmless. The server-side
+binding limits above apply there too.
 
 ## Frontend
 

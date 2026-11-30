@@ -31,7 +31,7 @@ SETTINGS: _Settings = {
         "django.middleware.csp.ContentSecurityPolicyMiddleware",
     ],
     "ANGEE_WEB_STATEMENT_TIMEOUT": 60,
-    # psycopg's own bound on the statements a connection keeps prepared; see ``angee.server.signals``.
+    # psycopg's own default ``prepared_max``; ``angee.server.signals`` says what it caps.
     "ANGEE_DB_PREPARED_STATEMENTS_MAX": 100,
     # Enabled addons append dotted command-context factories; see ``angee.server.management``.
     "ANGEE_SERVER_COMMAND_CONTEXT": [],
