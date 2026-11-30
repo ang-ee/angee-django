@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from django.apps import apps
 from rebac import actor_context, system_context
-from tests.chatterdemo.models import ChatterDoc
+from angee.messaging.testing.chatter.models import ChatterDoc
 
 from angee.base.models.identity import public_id_of
 from angee.iam.testing import create_user
