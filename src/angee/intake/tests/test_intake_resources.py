@@ -9,11 +9,11 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from rebac import system_context
 
+from angee.base.testing.packages import make_addon
 from angee.intake.choices import NeedAccessAction
 from angee.resources.exceptions import ResourceLoadError
-from angee.resources.testing.models import Resource
-from tests.conftest import make_addon
 
+Resource = apps.get_model("resources", "Resource")
 User = get_user_model()
 USERS = f"010_{User._meta.label_lower}.yaml"
 
