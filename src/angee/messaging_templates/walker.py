@@ -304,7 +304,9 @@ class RowReader(Protocol):
 
     :meth:`named_rows` returns each row with its ``text_length``, the characters its ``source`` and ``text_source``
     hold, and its ``variables_length``, the characters of its ``variables``, those three unread; :meth:`with_text`
-    reads them in one query, a row gone since absent.
+    reads them in one query, a row gone since absent. A reader serving a batch of walks may answer absent for what it
+    has not read yet, the batch walking them again once it has, so a walk's refusal through it is provisional until
+    the walk asks nothing unread.
     """
 
     def named_rows(self, names: Iterable[str], *, language: str) -> Mapping[str, Any]: ...

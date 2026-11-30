@@ -63,7 +63,7 @@ from angee.messaging_templates.engine import (
     refusal_item,
     refusal_sources,
 )
-from angee.messaging_templates.models import CONTENT_HASH_FIELDS
+from angee.messaging_templates.models import CONTENT_HASH_FIELDS, MessageTemplateQuerySet
 from angee.messaging_templates.rendering import validate_must_print
 from angee.messaging_templates.testing.faults import failing_filter, failing_render
 from angee.messaging_templates.testing.models import MessageTemplate
@@ -304,33 +304,34 @@ def test_the_row_effective_rows_chooses_reads_its_keys_paths_whatever_rows_its_q
                 "SELECT"]
 
 
-def test_one_read_of_several_languages_answers_each_as_its_own_read_does(db: None) -> None:
-    """``named_rows_in``, a batch's read, picks for each language what ``named_rows`` picks for it alone: a language
-    another one tries is not its to choose unless the key has a baseline in it."""
+def test_the_rows_a_walk_names_are_the_ones_a_recipient_in_its_language_reads(db: None) -> None:
+    """``named_rows`` picks for a language its own row, else the default language's, else a shipped language's,
+    English first and then by code; a language it does not try is not its to choose unless the key has a baseline in
+    it."""
 
     _row("part", "only_german", "de", source="Nur.")
     _row("part", "shipped_french", "fr", source="Livré.", is_baseline=True)
     _row("part", "shipped_french", "de", source="Unser.")
     _row("part", "english", source="Ours.")
-    names = ["parts/only_german", "parts/shipped_french", "parts/english", "parts/missing"]
-    languages = ["de", "fr", "es"]
+    for language in ("it", "fr"):
+        _row("part", "two_shipped", language, source="Shipped.", is_baseline=True)
+    names = ["parts/only_german", "parts/shipped_french", "parts/english", "parts/two_shipped", "parts/missing"]
     with system_context(reason="tests.messaging_templates.send.named"):
         rows = MessageTemplate.system_queryset()
-        together = rows.named_rows_in(names, languages=languages)
-        alone = {language: rows.named_rows(names, language=language) for language in languages}
-    def languages_of(read: dict[str, Any]) -> dict[str, dict[str, str]]:
-        return {language: {name: row.language for name, row in found.items()} for language, found in read.items()}
-
-    assert languages_of(together) == languages_of(alone) == {
-        "de": {"parts/only_german": "de", "parts/shipped_french": "de", "parts/english": "en"},
-        "fr": {"parts/shipped_french": "fr", "parts/english": "en"},
-        "es": {"parts/shipped_french": "fr", "parts/english": "en"},
+        picked = {language: {name: row.language for name, row in rows.named_rows(names, language=language).items()}
+                  for language in ("de", "fr", "es")}
+    assert picked == {
+        "de": {"parts/only_german": "de", "parts/shipped_french": "de", "parts/english": "en",
+               "parts/two_shipped": "fr"},
+        "fr": {"parts/shipped_french": "fr", "parts/english": "en", "parts/two_shipped": "fr"},
+        "es": {"parts/shipped_french": "fr", "parts/english": "en", "parts/two_shipped": "fr"},
     }
 
 
 def test_reloading_a_row_whole_reads_what_its_key_must_print_again(db: None) -> None:
-    """The paths a row read are kept until the row is reloaded whole, as Django keeps a row's prefetched relations:
-    a reload that adds one is seen by a row read before it once ``refresh_from_db`` reloads it, however it was read."""
+    """The paths a row read, and its row facts, are kept until the row is reloaded whole, as Django keeps a row's
+    prefetched relations: a reload that adds a path, which moves the shipped row's hash, is seen by a row read before
+    it once ``refresh_from_db`` reloads it, however it was read, its default then updated."""
 
     key = "tests.must_print_refreshed"
     variables = {"link": "A link.", "code": "A code."}
@@ -338,15 +339,40 @@ def test_reloading_a_row_whole_reads_what_its_key_must_print_again(db: None) -> 
     override = _mail("[Ir]({{ link }}) {{ code }}", variables, key=key)
     with system_context(reason="tests.messaging_templates.send.must_print"):
         rows = [MessageTemplate._base_manager.get(pk=override.pk),
-                MessageTemplate.system_queryset().with_key_must_print().get(pk=override.pk),
+                MessageTemplate.system_queryset().with_key_must_print().with_row_facts().get(pk=override.pk),
                 MessageTemplate.objects.effective("template", key)]
-        assert [row.key_must_print for row in rows] == [("link",)] * 3
+        assert [(row.key_must_print, row.has_updated_default) for row in rows] == [(("link",), False)] * 3
         baseline.must_print = ["code", "link"]
         baseline.save(update_fields=["must_print"])
         assert [row.key_must_print for row in rows] == [("link",)] * 3
+        assert rows[1].has_updated_default is False
         for row in rows:
             row.refresh_from_db()
-    assert [row.key_must_print for row in rows] == [("code", "link")] * 3
+        assert [(row.key_must_print, row.has_updated_default) for row in rows] == [(("code", "link"), True)] * 3
+
+
+def test_a_save_of_a_stored_row_reads_what_its_key_must_print_with_the_stored_row(
+    plain: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An update reads its key's paths with the stored row its clean reads already, so it asks nothing more; an
+    insert, which has no stored row, asks once."""
+
+    del plain
+    _mail("[Go]({{ link }})", LINKED, key="tests.saved_paths", is_baseline=True, must_print=["link"])
+    _mail("[Ir]({{ link }})", LINKED, key="tests.saved_paths", language="es", is_baseline=True, must_print=["link"])
+    override = _mail("[Go]({{ link }}) now.", LINKED, key="tests.saved_paths")
+    asked: list[str] = []
+    _recording(monkeypatch, MessageTemplateQuerySet, "key_must_print", lambda rows, kind, key: asked.append(key))
+    with system_context(reason="tests.messaging_templates.send.save"):
+        edited = MessageTemplate._base_manager.get(pk=override.pk)
+        edited.source = "[Go]({{ link }}) again."
+        edited.full_clean()
+        edited.save()
+        assert asked == []
+        inserted = _unsaved(key="tests.saved_paths", language="es", source="[Ir]({{ link }}) ya.", variables=LINKED)
+        inserted.full_clean()
+        inserted.save()
+    assert asked == ["tests.saved_paths"]
 
 
 def _codes_and_words(error: ValidationError) -> list[tuple[str, str]]:
@@ -505,7 +531,7 @@ def _shipped_template(language: str, source: str, must_print: list[str]) -> tupl
             "markdown", "Hello", source, "", SHIPPED_LAYOUT["layout"], LINKED, must_print)
 
 
-def test_a_reload_fails_naming_a_shipped_row_that_cannot_print_what_another_language_requires_whichever_loads_last(
+def test_a_reload_fails_naming_a_shipped_row_that_cannot_print_a_path_its_key_must_print_whichever_loads_last(
     plain: Any,
 ) -> None:
     """What a key must print is the union of its baselines in every language, stored by this load or an earlier one:

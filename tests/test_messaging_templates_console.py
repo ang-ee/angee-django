@@ -209,6 +209,33 @@ def test_the_keep_gate_costs_a_list_the_same_at_one_override_and_at_eight_of_fou
     many.assert_ceiling(statements=one.statements, repeated=one.repeated)
 
 
+def test_walks_out_of_step_read_a_row_once_for_every_language_they_ask(plain: Any) -> None:
+    """Two overrides out of step. The English one includes ``blocks/hop``, whose English row includes
+    ``parts/shared``; the Spanish one sits in a layout that includes ``blocks/hop``, whose Spanish row includes it too.
+    The Spanish walk finds its block among the names the first round read, so it asks for the block's text in the
+    round the English walk asks for ``parts/shared``, and asks for that part a round later, in Spanish, which only an
+    English row answers. The batch reads a name for every language it has asked, so the later ask reads nothing and
+    the part's one row is read, and its text, once: the list loads no field of a row alone."""
+
+    del plain
+    admin = create_platform_admin("messaging-templates-console-out-of-step")
+    shared = '{% include "parts/shared" only %}'
+    _row("part", "shared", source="Bye.")
+    for language in ("en", "es"):
+        _row("block", "hop", language, source=f"<p>{language}</p>\n{shared}")
+    hop = '{% include "blocks/hop" only %}'
+    _row("layout", "with_hop", source=f"<div>{{% block content %}}{{% endblock %}}</div>\n{hop}",
+         text_source=f"{{% block content %}}{{% endblock %}}\n\n{hop}")
+    for language, source, layout in (("en", f"[Sign in]({{{{ link }}}})\n\n{hop}", "plain"),
+                                     ("es", "[Entrar]({{ link }})", "with_hop")):
+        for baseline in (True, False):
+            _mail(source, LINKED, key=f"tests.step_{language}", language=language, layout=layout,
+                  is_baseline=baseline, must_print=["link"] if baseline else [])
+    read = _measured(_schema(), _KEEPING, {}, admin)
+    assert sorted(row["can_keep_override"] for row in read.data["message_templates"]) == [False, False, True, True]
+    read.assert_ceiling(statements=36, repeated=26)
+
+
 def test_the_keys_paths_cost_a_list_the_same_at_one_row_and_at_many(plain: Any) -> None:
     """``key_must_print`` is its field's own annotation: a list selecting it alone reads no statement per row."""
 
@@ -230,7 +257,9 @@ def test_the_keys_paths_cost_a_list_the_same_at_one_row_and_at_many(plain: Any) 
 def test_can_keep_override_is_what_keep_override_does_on_every_row_whatever_its_key_must_print(installed: Any) -> None:
     """One list read of the gate against the verb, row by row, for an administrator and a member: an override whose
     key must print the link and whose default was updated, printing it or not, or not updated, printing it or not; one
-    that does not render; one whose key must print nothing; a row with no shipped default; and the shipped rows."""
+    that does not render; one including a part shipped in French whose Spanish row breaks, which the list reads
+    beside a Spanish override yet is not an English reader's to choose; one whose key must print nothing; a row with
+    no shipped default; and the shipped rows."""
 
     del installed
     admin = create_platform_admin("messaging-templates-console-keep-agreed")
@@ -260,13 +289,19 @@ def test_can_keep_override_is_what_keep_override_does_on_every_row_whatever_its_
     shipped("tests.agreed_broken", must_print=["link"])
     rows["not rendering"] = _mail(prints + '\n\n{% include "parts/agreed_gone" only %}', LINKED,
                                   key="tests.agreed_broken", layout="plain")
+    shipped("tests.agreed_mixed", must_print=["link"])
+    _row("part", "agreed_mixed", "fr", baseline=True, source="Bien.")
+    _row("part", "agreed_mixed", "es", source='{% include "parts/agreed_nowhere" only %}')
+    rows["including a part a Spanish row breaks"] = _mail(prints + '\n\n{% include "parts/agreed_mixed" only %}',
+                                                         LINKED, key="tests.agreed_mixed", layout="plain")
     shipped("tests.agreed_free")
     rows["printing nothing required"] = _mail(unprintable, LINKED, key="tests.agreed_free", layout="plain")
     rows["no shipped default"] = _mail(prints, LINKED, key="tests.agreed_updated", language="fr", layout="plain")
     rows["shipped"] = updated
     expected = {
         "updated, printing": True, "updated, not printing": False, "not updated, printing": True,
-        "not updated, not printing": False, "not rendering": False, "printing nothing required": True,
+        "not updated, not printing": False, "not rendering": False, "including a part a Spanish row breaks": True,
+        "printing nothing required": True,
         "no shipped default": False, "shipped": False,
     }
     with system_context(reason="tests.messaging_templates.console.read"):

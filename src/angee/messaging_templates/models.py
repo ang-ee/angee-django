@@ -685,11 +685,11 @@ class MessageTemplateQuerySet[TemplateT: MessageTemplate](
         name with no row is absent.
         """
 
-        return self.named_rows_in(names, languages=[language])[language]
+        return self._named_rows_in(names, languages=[language])[language]
 
-    def named_rows_in(self, names: Iterable[str], *, languages: Iterable[str]) -> dict[str, dict[str, TemplateT]]:
-        """:meth:`named_rows` for each of ``languages``, keyed by language, all read in its one query: what a batch of
-        walks in several languages reads at once (``_BatchedRows``)."""
+    def _named_rows_in(self, names: Iterable[str], *, languages: Iterable[str]) -> dict[str, dict[str, TemplateT]]:
+        """The read behind :meth:`named_rows`, for each of ``languages`` in its one query, keyed by language:
+        :meth:`named_rows` asks it for one language, a batch of walks (``_BatchedRows``) for all of theirs at once."""
 
         languages = [*languages]
         identities: dict[tuple[str, str], str] = {}
@@ -810,7 +810,7 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
         (``value_not_printed``) when a body cannot print it, or, for a path with
         no ``*``, when this mail's body does not show it, as
         :meth:`MessageTemplate.render` states for each kind of path. A link value
-        the mail cannot carry is refused whatever the key requires
+        the mail cannot carry is refused whatever its key must print
         (``value_not_linkable``); :attr:`clean_link` asks that rule of a value
         before a run.
 
@@ -1158,7 +1158,7 @@ class _BatchedRows:
     records and answers as absent, which ends that walk refused; :meth:`read`
     then reads everything recorded at once, one statement for each of the three
     asks whatever the walks and their languages: the names
-    (:meth:`MessageTemplateQuerySet.named_rows_in`), the text
+    (``MessageTemplateQuerySet._named_rows_in``), the text
     (:meth:`~MessageTemplateQuerySet.with_text`) and the resolving names
     (:meth:`~MessageTemplateQuerySet.resolving_names`). A name is read once, for
     every language the batch has asked, so no row is read twice and its text is
@@ -1213,7 +1213,7 @@ class _BatchedRows:
 
         if asked := self.unread_names:
             names = {name for name, _ in asked}
-            found = self.rows.named_rows_in(names, languages=self.languages)
+            found = self.rows._named_rows_in(names, languages=self.languages)
             self.named.update({(name, language): rows.get(name) for language, rows in found.items() for name in names})
         if unread := self.unread_texts:
             texted = {row.pk for row in self.rows.with_text({str(pk): row for pk, row in unread.items()}).values()}
@@ -1643,7 +1643,9 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         row's), :meth:`validate_source`, through the
         same scope, kept as :attr:`_clean_walk`: an edit of only the name, the
         description or the sample walks nothing. The stored layout and hash are a
-        structural read of the row's own columns (``_base_manager``).
+        structural read of the row's own columns (``_base_manager``), which also
+        reads what every mail of a stored template's key must print when the row
+        has not read it, so the walk asks nothing more.
         """
 
         self._clean_walk = None
@@ -1652,11 +1654,18 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         super().clean()
         self._write_newlines()
         errors: dict[str, str] = {}
-        stored_layout, stored_hash = (None, None) if self._state.adding else (
-            type(self)._base_manager.filter(pk=self.pk).values_list("layout", "content_hash").first()
-            or (None, None)
-        )
-        if self.kind in MessageTemplateKind.values and self.handler.carries_message_fields:
+        message = self.kind in MessageTemplateKind.values and self.handler.carries_message_fields
+        stored: dict[str, Any] = {}
+        if not self._state.adding:
+            row = type(self)._base_manager.filter(pk=self.pk)
+            paths = message and not {"key_must_print", _KEY_MUST_PRINT} & self.__dict__.keys()
+            if paths:  # what the walk below holds the row to, read with the stored row (kind and key never change)
+                row = row.annotate(**MessageTemplateQuerySet.key_must_print_annotation(row))
+            stored = row.values("layout", "content_hash", *([_KEY_MUST_PRINT] if paths else [])).first() or {}
+            if _KEY_MUST_PRINT in stored:
+                self.__dict__[_KEY_MUST_PRINT] = stored[_KEY_MUST_PRINT]
+        stored_layout, stored_hash = stored.get("layout"), stored.get("content_hash")
+        if message:
             if not self.layout:
                 errors["layout"] = (
                     "Name the layout this template sits in: a mail renders inside its layout, which gives it its "
@@ -1944,11 +1953,13 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         fields: Iterable[str] | None = None,
         from_queryset: models.QuerySet[Any] | None = None,
     ) -> None:
-        """Reload the row; reloading it whole also forgets what other rows decide that was read with it, what its key
-        must print and the keep gate's batched answer, as Django forgets the row's prefetched relations."""
+        """Reload the row; reloading it whole also forgets what other rows decide that was read with it, as Django
+        forgets the row's prefetched relations: what its key must print, its row facts (``with_row_facts``) and the
+        keep gate's batched answer, each read again when next asked."""
 
         if fields is None:
-            for name in ("key_must_print", _KEY_MUST_PRINT, _KEEP_PRINTS):
+            facts = [f"_{name}" for name in MessageTemplateQuerySet.row_fact_expressions]
+            for name in ("key_must_print", _KEY_MUST_PRINT, _KEEP_PRINTS, *facts):
                 self.__dict__.pop(name, None)
         super().refresh_from_db(using=using, fields=fields, from_queryset=from_queryset)
 

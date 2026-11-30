@@ -88,7 +88,7 @@ RenderedMessageType = strawberry.type(RenderedMessage, name="RenderedMessageType
 MessageTemplatePreviewType = strawberry.type(TemplatePreview, name="MessageTemplatePreviewType")
 
 
-_KEY_MUST_PRINT = MessageTemplateQuerySet.key_must_print_annotation(MessageTemplate._base_manager.all())
+_KEY_MUST_PRINT_ANNOTATION = MessageTemplateQuerySet.key_must_print_annotation(MessageTemplate._base_manager.all())
 """What a list annotates for each row's ``key_must_print``, built by the model's queryset under its own name."""
 
 
@@ -154,7 +154,7 @@ class MessageTemplateType(AngeeNode):
 
     @strawberry_django.field(
         only=["kind", "key"],
-        annotate=_KEY_MUST_PRINT,
+        annotate=_KEY_MUST_PRINT_ANNOTATION,
     )
     def key_must_print(parent: strawberry.Parent[MessageTemplateModel]) -> list[str]:
         """What every mail of this row's kind and key must print, whichever row it is: the union of its shipped
@@ -220,7 +220,7 @@ class MessageTemplateType(AngeeNode):
         only=["key", "language", "is_baseline", *CONTENT_HASH_FIELDS],
         annotate={
             "_overrides_default": lambda info: _row_fact("overrides_default"),
-            **_KEY_MUST_PRINT,
+            **_KEY_MUST_PRINT_ANNOTATION,
         },
         prefetch_related=[_keep_prints_prefetch],
         extensions=[PermissionsExtension(("write",))],
