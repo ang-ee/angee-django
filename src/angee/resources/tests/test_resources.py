@@ -11,7 +11,7 @@ import yaml
 from django.apps import AppConfig, apps
 from django.contrib.auth.models import Group, Permission
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import IntegrityError, connection, models, transaction
 from django.test.utils import CaptureQueriesContext
 from import_export.results import Result, RowResult
@@ -2116,7 +2116,6 @@ def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, monkeypatch: Any
 def test_row_dependency_on_grant_is_applied_before_validation(tmp_path: Path) -> None:
     """Dependent rows and hooks see grants; failed imports and dry runs roll them back."""
 
-    from django.core.exceptions import ValidationError
     from rebac.models import active_relationship_model
 
     def grant_exists() -> bool:
@@ -2190,6 +2189,50 @@ def test_row_dependency_on_grant_is_applied_before_validation(tmp_path: Path) ->
         assert second.created == 0
         assert second.skipped == 2
         assert hooks == [True, True]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_post_load_hook_refuses_the_load_and_the_load_names_its_file(tmp_path: Path) -> None:
+    """A hook refuses by raising ``ValidationError``: the load reports ``ResourceLoadError`` led by the file, as for a
+    refused row, a keyed error's field names kept, the hook's error as its cause, and nothing it wrote stays."""
+
+    class RefusedRow(ResourceLoadMixin, AngeeModel):
+        """A row whose post-load hook refuses every load."""
+
+        title = models.CharField(max_length=80)
+
+        class Meta:
+            app_label = "base"
+
+        @classmethod
+        def after_resource_load(cls, instances, **kwargs) -> None:
+            raise refusal
+
+    class RefusedLedger(Resource):
+        """Concrete ledger for the refused load."""
+
+        class Meta(Resource.Meta):
+            app_label = "base"
+            abstract = False
+
+    (tmp_path / "resources").mkdir()
+    rows_path = tmp_path / "resources" / "010_base.refusedrow.csv"
+    rows_path.write_text("_xref,title\nfirst,First\n", encoding="utf-8")
+    owner = addon(tmp_path, manifest={"master": (), "install": (), "demo": ({"path": rows_path.name},)})
+    with model_tables((RefusedRow, RefusedLedger)):
+        for refusal, words in (
+            (ValidationError(["The rows do not hold together.", "Nor apart."]),
+             "The rows do not hold together.; Nor apart."),
+            (ValidationError({"title": ["Name the row."], "__all__": ["The set is incomplete."]}),
+             "title: Name the row.; The set is incomplete."),
+        ):
+            with pytest.raises(ResourceLoadError) as refused:
+                RefusedLedger.objects.load_addons((owner,), tiers=[Resource.Tier.DEMO], allow_non_dev=True)
+            assert str(refused.value) == f"{owner.name}:resources/{rows_path.name}: {words}"
+            assert refused.value.__cause__ is refusal
+            with system_context(reason="resource hook refusal assertions"):
+                assert not RefusedRow.objects.exists()
+                assert not RefusedLedger.objects.exists()
 
 
 def test_unchanged_grant_batches_use_one_native_key_read(db: None, tmp_path: Path) -> None:

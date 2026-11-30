@@ -122,4 +122,10 @@ class ResourceLoadMixin(models.Model):
         tier: str,
         source: str,
     ) -> None:
-        """Finish the post-load chain after every participant has run."""
+        """Finish the post-load chain after every participant has run.
+
+        A hook refuses the load by raising ``ValidationError``: the loader reports it as ``ResourceLoadError`` led by
+        the resource file being loaded (``<addon>:<path>: <messages>``, a keyed error's field names kept, as
+        :func:`~angee.base.exceptions.exception_text` writes it), as it reports a refused row, with the hook's error as
+        its cause, and nothing the load wrote stays.
+        """
