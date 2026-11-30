@@ -14,9 +14,9 @@ from angee.graphql.testing.documents import execute_schema, graphql_request, res
 from angee.graphql.view_as import ViewAs
 from angee.iam.auth import ONE_ATTEMPT_MESSAGE
 from angee.iam.autoconfig import SETTINGS as IAM_SETTINGS
+from angee.iam_integrate_oidc.testing import account_schema as _schema
 from tests.conftest import create_platform_admin
 from tests.test_iam_account_actions import _actions, _manager
-from tests.test_iam_graphql import _schema
 
 User = get_user_model()
 CURRENT = "Old-password-unique-731!"

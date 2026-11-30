@@ -47,6 +47,8 @@ from angee.graphql.testing.documents import execute_schema, graphql_request, res
 from angee.iam import schema as iam_schema
 from angee.iam.auth import ONE_ATTEMPT_MESSAGE
 from angee.iam.autoconfig import SETTINGS as IAM_SETTINGS
+from angee.iam.testing.fixtures import LOGIN
+from angee.iam.testing.fixtures import login_refusals as _refusals
 from angee.iam_messaging import schema as iam_messaging_schema
 from angee.iam_messaging.auth import sign_in_credentials
 from angee.iam_messaging.autoconfig import SETTINGS as LINK_SETTINGS
@@ -73,7 +75,6 @@ from angee.resources.testing.models import Resource
 from tests.conftest import addon_schema, create_platform_admin
 from tests.iam_campaign import iam_admin as iam_admin
 from tests.test_iam_account_actions import _manager
-from tests.test_iam_login_throttle import LOGIN, _refusals
 from tests.test_messaging_compose import _merge_as_contact_administrator, _refused
 from tests.test_messaging_system_mail import (
     LOCMEM,

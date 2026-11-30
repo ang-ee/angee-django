@@ -24,9 +24,12 @@ from angee.base.lineage import concrete_child, concrete_child_accessor, concrete
 from angee.base.models import refs as record_refs
 from angee.base.models.refs import RecordRefMixin, delete_record_refs, record_edges_by_target, record_refs_for_delete
 from angee.base.refs import RecordRef, ancestor_object_refs, generic_pointer_model, generic_pointer_target
+from angee.integrate.models import RecordLink
 from angee.knowledge import schema as knowledge_schema
+from angee.money.models import CurrencyRate
 from angee.projects.testing.models import Link, Task
 from angee.storage import schema as storage_schema
+from angee.workflows.models import WorkflowRun
 from tests.conftest import File, FileAttachment, RecordBinding, addon_schema
 from tests.mtidemo.models import (
     MtiChild,
@@ -35,6 +38,7 @@ from tests.mtidemo.models import (
     MtiParentProxy,
 )
 from tests.recordrefdemo.models import (
+    CustomColumnEdge,
     RecordRefCustomEdge,
     RecordRefNullableEdge,
     RecordRefPlainTarget,
@@ -628,3 +632,23 @@ def test_record_targets_read_pointer_ids_in_the_target_key_type() -> None:
     user = get_user_model()
     assert record_refs._target_pks(user, {"42", "7", "not-a-key", ""}) == {42, 7}
     assert record_refs._target_pks(user, {"not-a-key"}) == set()
+
+
+@pytest.mark.parametrize(
+    "model,columns",
+    [
+        (RecordBinding, ("content_type", "object_id")),
+        (RecordRefTargetEdge, ("content_type", "object_id")),
+        (RecordRefNullableEdge, ("content_type", "object_id")),
+        (RecordRefSubjectEdge, ("subject_content_type", "subject_object_id")),
+        (WorkflowRun, ("subject_content_type", "subject_object_id")),
+        (CurrencyRate, ("context_content_type", "context_object_id")),
+        (RecordLink, ("target_content_type", "target_object_id")),
+        (CustomColumnEdge, ("target_ct", "target_id")),
+    ],
+)
+def test_record_ref_field_describes_each_adopter_shape(model, columns):
+    reference = model.record_ref_field()
+    assert (reference.ct_field, reference.fk_field) == columns
+    for name in columns:
+        assert model._meta.get_field(name).name == name
