@@ -18,9 +18,9 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.core.management.base import OutputWrapper
+from django.core.management.base import CommandError, OutputWrapper
 from django.core.validators import validate_email
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, OperationalError, connection, transaction
 from django.test.utils import CaptureQueriesContext, override_settings
 from django.utils import timezone
 from django_compose.provision import ProvisionContext
@@ -373,11 +373,12 @@ def test_without_a_cap_the_command_saves_every_batch_and_never_prints_the_cap_li
     assert _behind() == 0
 
 
-def test_a_row_the_database_refuses_is_rolled_back_alone_and_the_rest_of_its_batch_is_saved(
+def test_a_key_write_the_database_refuses_is_counted_and_the_rest_of_its_batch_is_saved(
     owner: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A real unique-key violation (``uq_handle_spelling_key``) met by the key write is the row's own error: its
-    savepoint is rolled back and the batch goes on, on SQLite and on PostgreSQL alike."""
+    """A real unique-key violation (``uq_handle_spelling_key``) met by the key write is the row's own error: it is
+    counted and the batch goes on, on SQLite and on PostgreSQL alike. The history write rolls back its own savepoint;
+    the walk's own is the next test's."""
 
     with system_context(reason="tests.parties.handle_keys.violation"):
         live = Handle.objects.upsert(platform="email", value="ada@example.test", created_by_id=owner.pk)
@@ -394,8 +395,38 @@ def test_a_row_the_database_refuses_is_rolled_back_alone_and_the_rest_of_its_bat
     assert _stored(live) == ("ada@example.test", Handle.NORMALIZATION_VERSION, None)
 
 
-def test_an_error_that_is_not_a_rows_own_stops_the_run_and_keeps_only_the_batches_before_it(
+def test_a_row_the_database_refuses_part_way_is_rolled_back_to_the_walks_savepoint(
     owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row's statements outside the history write, one written and the next refused, are rolled back together to
+    the walk's savepoint for the row, and the batch goes on with its next row, on SQLite and on PostgreSQL alike."""
+
+    with system_context(reason="tests.parties.handle_keys.violation"):
+        live = Handle.objects.upsert(platform="email", value="ada@example.test", created_by_id=owner.pk)
+    zed, ada, amy = _spelled(owner, "zed@example.test", "ADA@example.test", "amy@example.test")
+    table, key = connection.ops.quote_name(Handle._meta.db_table), connection.ops.quote_name(Handle._meta.pk.column)
+    owner_of = Handle.value_owner
+
+    def value_owner(self: Any) -> Any:
+        if self.pk == ada.pk:
+            with connection.cursor() as cursor:
+                cursor.execute(f"UPDATE {table} SET display_name = %s WHERE {key} = %s", ["part-way", self.pk])
+                cursor.execute(f"UPDATE {table} SET spelling_key = %s WHERE {key} = %s", [live.spelling_key, self.pk])
+        return owner_of(self)
+
+    monkeypatch.setattr(Handle, "value_owner", value_owner)
+
+    assert Handle.objects.renormalize_handles() == KeyRepair(saved=2, failed=1, remaining=1)
+
+    assert [_stored(row)[:2] for row in (zed, amy)] == [
+        ("zed@example.test", Handle.NORMALIZATION_VERSION), ("amy@example.test", Handle.NORMALIZATION_VERSION),
+    ]
+    assert (_stored(ada), Handle._base_manager.get(pk=ada.pk).display_name) == (("", 1, None), "")
+
+
+@pytest.mark.parametrize("error", [RuntimeError, OperationalError])
+def test_an_error_that_is_not_a_rows_own_stops_the_run_and_keeps_only_the_batches_before_it(
+    owner: Any, monkeypatch: pytest.MonkeyPatch, error: type[Exception],
 ) -> None:
     """Anything but a row's own data error stops the run at once: the batch in progress is rolled back, rows it had
     saved included, and the batches committed before it stay saved; the next run resumes."""
@@ -406,17 +437,17 @@ def test_an_error_that_is_not_a_rows_own_stops_the_run_and_keeps_only_the_batche
 
     def broken(row: Any) -> dict[str, Any]:
         if row.pk == stale[3].pk:
-            raise RuntimeError("Not the row's own error.")
+            raise error("Not the row's own error.")
         return derive(row)
 
-    with mock.patch.object(Handle, "derived_keys", broken), pytest.raises(RuntimeError, match="Not the row's own"):
+    with mock.patch.object(Handle, "derived_keys", broken), pytest.raises(error, match="Not the row's own"):
         Handle.objects.renormalize_handles()
 
     assert [_keyed(row)[1] for row in stale] == [Handle.NORMALIZATION_VERSION] * 2 + [0] * 3
     assert Handle.objects.renormalize_handles() == KeyRepair(saved=3)
 
 
-@pytest.mark.parametrize(("error", "stops"), [(RuntimeError, True), (IntegrityError, False)])
+@pytest.mark.parametrize(("error", "stops"), [(RuntimeError, True), (OperationalError, True), (IntegrityError, False)])
 def test_a_fold_that_raises_stops_the_run_unless_the_error_is_the_rows_own(
     owner: Any, monkeypatch: pytest.MonkeyPatch, error: type[Exception], stops: bool,
 ) -> None:
@@ -430,7 +461,7 @@ def test_a_fold_that_raises_stops_the_run_unless_the_error_is_the_rows_own(
 
     monkeypatch.setattr(Handle, "fold", fold)
     if stops:
-        with pytest.raises(RuntimeError, match="The fold cannot be written."):
+        with pytest.raises(error, match="The fold cannot be written."):
             Handle.objects.renormalize_handles()
     else:
         assert Handle.objects.renormalize_handles() == KeyRepair(saved=1, failed=1, remaining=1)
@@ -523,15 +554,17 @@ def test_a_provision_with_a_row_it_cannot_save_writes_the_count_and_goes_on_to_i
     assert [_keyed(handle)[1] for handle in stale] == [Handle.NORMALIZATION_VERSION, 0, Handle.NORMALIZATION_VERSION]
 
 
-def test_a_provision_stops_on_an_error_that_is_not_a_rows_own(owner: Any) -> None:
-    """Only a row's own data error is caught by the hook: any other error stops the key repair and the provision."""
+@pytest.mark.parametrize("error", [RuntimeError, CommandError])
+def test_a_provision_stops_on_an_error_that_is_not_a_rows_own(owner: Any, error: type[Exception]) -> None:
+    """The hook catches the key repair's own report alone: any other error, another command error included, stops the
+    key repair and the provision."""
 
     _stored_with(owner, "ada@xn--bcher-kva.example", "behind")
 
     def broken(row: Any) -> dict[str, Any]:
-        raise RuntimeError("Not the row's own error.")
+        raise error("Not the row's own error.")
 
-    with mock.patch.object(Handle, "derived_keys", broken), pytest.raises(RuntimeError, match="Not the row's own"):
+    with mock.patch.object(Handle, "derived_keys", broken), pytest.raises(error, match="Not the row's own"):
         apps.get_app_config("parties").compose_provision(
             ProvisionContext("default", OutputWrapper(StringIO()), OutputWrapper(StringIO())))
 
