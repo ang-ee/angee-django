@@ -1017,20 +1017,21 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
     def keep_override(self, override: TemplateT) -> TemplateT:
         """Keep ``override``'s text over its baseline as it is now, which clears "has an updated default".
 
-        Asks :meth:`MessageTemplate.keep_override_refusal` first, before anything
-        is locked, and raises what it answers: the acting reader may not write
-        ``override``, or it overrides no shipped default (named system work skips
-        the permission). Then, under its row lock and for every caller, system work
-        among them, refuses a row that overrides no baseline or cannot print a path
-        its key must print (:meth:`MessageTemplate._print_refusal`, read
-        unscoped, as every reader reads every template), and stamps its
-        ``baseline_hash`` with the baseline's ``content_hash``.
+        Asks the steps of :meth:`MessageTemplate.keep_override_refusal` that walk
+        nothing first, before anything is locked, and raises what they answer: the
+        acting reader may not write ``override``, or it overrides no shipped default
+        (named system work skips both). Then, under its row lock and for every
+        caller, system work among them, refuses the stored row when it overrides no
+        baseline or cannot print a path its key must print
+        (:meth:`MessageTemplate._print_refusal`, read unscoped, as every reader
+        reads every template), the gate's last step decided once, on what is kept;
+        and stamps its ``baseline_hash`` with the baseline's ``content_hash``.
         """
 
         actor, unscoped = override.effective_actor(strict=True)
         if not unscoped:
             with actor_context(actor):
-                refusal = override.keep_override_refusal()
+                refusal = override._keep_refusal_unwalked()
             if refusal is not None:
                 raise refusal
         with transaction.atomic():
@@ -1208,9 +1209,11 @@ class _BatchedRows:
                 resolving.add(name)
         return frozenset(resolving)
 
-    def read(self) -> None:
-        """Read everything asked since the last read, each ask in one statement."""
+    def read(self) -> list[str]:
+        """Read everything asked since the last read, each ask in one statement; return the asks the reads left
+        unanswered, which a walk would only ask again."""
 
+        asked_names, asked_texts, asked_resolving = self.unread_names, self.unread_texts, self.unread_resolving
         if asked := self.unread_names:
             names = {name for name, _ in asked}
             found = self.rows._named_rows_in(names, languages=self.languages)
@@ -1222,6 +1225,11 @@ class _BatchedRows:
             found_names = self.rows.resolving_names(resolving)
             self.resolving.update({name: name in found_names for name in resolving})
         self.unread_names, self.unread_texts, self.unread_resolving = set(), {}, set()
+        return sorted([
+            *(f"{name} ({language})" for name, language in asked_names if (name, language) not in self.named),
+            *(f"the text of row {pk}" for pk in asked_texts if pk not in self.texted),
+            *(f"whether {name} resolves" for name in asked_resolving if name not in self.resolving),
+        ])
 
 
 class _KeepPrints(InstancePrefetch):
@@ -1233,7 +1241,9 @@ class _KeepPrints(InstancePrefetch):
     answer and causing no read. They are walked in rounds through one reader
     (:class:`_BatchedRows`) and one walker: each round walks every walk not yet
     done and reads what they asked together, so the list costs the statements
-    of its walks' steps, at most three a round. Each answer is
+    of its walks' steps, at most three a round. A round whose read leaves an
+    ask unanswered raises ``RuntimeError`` naming it, rather than walk the same
+    asks again. Each answer is
     ``(pk, refusal or None)``, what the gate's last step answers for the row
     alone.
     """
@@ -1251,7 +1261,11 @@ class _KeepPrints(InstancePrefetch):
                 answers[row.pk] = row._print_refusal(rows, walker)
                 if rows.misses != misses:
                     unread.append(row)
-            rows.read()
+            if unanswered := rows.read():
+                raise RuntimeError(
+                    "The keep gate's batch read what its walks asked and got no answer for "
+                    f"{', '.join(unanswered)}: walking them again would ask the same.",
+                )
             walking = unread
         return list(answers.items()), lambda answer: answer[0], lambda row: row.pk
 
@@ -1498,9 +1512,9 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         (:attr:`key_must_print`), so an override a reload made unsendable is
         never kept as if it were sound; ``None`` when nothing does. Every such
         override is walked, whether or not its default is updated, since keeping
-        writes the row either way. The verb asks it first and asks its last step
-        again on the locked row; the console projects ``can_keep_override`` from
-        it, a list reading every row's walk in one batch
+        writes the row either way. The verb asks its first steps before its lock
+        and its last on the locked row; the console projects ``can_keep_override``
+        from it, a list reading every row's walk in one batch
         (:meth:`keep_prints_prefetch`).
         """
 

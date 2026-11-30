@@ -94,7 +94,7 @@ _KEY_MUST_PRINT_ANNOTATION = MessageTemplateQuerySet.key_must_print_annotation(M
 
 def _with_key_must_print(rows: QuerySet[Any]) -> QuerySet[Any]:
     """A verb's row read with what every mail of its key must print, which the verb then asks (a preview, a test
-    send, a keep), so asking it costs no statement of its own."""
+    send), so asking it costs no statement of its own."""
 
     return cast("MessageTemplateQuerySet[Any]", rows).with_key_must_print()
 
@@ -327,7 +327,7 @@ class MessageTemplateMutation:
     def keep_message_template_override(self, info: strawberry.Info, template: PublicID) -> ActionResult:
         """Keep an override's text over its shipped default as it is now, which clears ``has_updated_default``."""
 
-        override = authorized_permission_target(info, MessageTemplate, template, "read", shape=_with_key_must_print)
+        override = authorized_permission_target(info, MessageTemplate, template, "read")
         MessageTemplate.objects.keep_override(override)
         return ActionResult(ok=True, message="Override kept.", id=override.sqid)
 

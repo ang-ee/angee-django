@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
@@ -20,6 +21,7 @@ from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
+from django.db.models import prefetch_related_objects
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
@@ -236,6 +238,72 @@ def test_walks_out_of_step_read_a_row_once_for_every_language_they_ask(plain: An
     read.assert_ceiling(statements=36, repeated=26)
 
 
+def test_the_keep_gate_reads_nothing_for_rows_it_stops_first(plain: Any) -> None:
+    """Rows the gate refuses before any walk are not walked: an administrator's list of shipped rows, and a member's
+    list, who may write none, cost the list's own statements, whatever their keys must print and include."""
+
+    del plain
+    admin = create_platform_admin("messaging-templates-console-keep-stopped")
+    member = create_user("messaging-templates-console-keep-stopped-member")
+    schema = _schema()
+    _row("part", "keep_close", source="Bye.")
+    for index in range(3):
+        _mail(_KEEP_BODY, LINKED, key=f"tests.stopped_{index}", is_baseline=True, must_print=["link"])
+    shipped = _measured(schema, _KEEPING, {}, admin)
+    for index in range(3):
+        _mail(_KEEP_BODY, LINKED, key=f"tests.stopped_{index}")
+    unwritable = _measured(schema, _KEEPING, {}, member)
+    for read, rows in ((shipped, 3), (unwritable, 6)):
+        assert [row["can_keep_override"] for row in read.data["message_templates"]] == [False] * rows
+        read.assert_ceiling(statements=9, repeated=5)
+
+
+def test_the_keep_gates_batch_stops_when_a_read_answers_nothing(
+    plain: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A round whose read leaves an ask unanswered raises, naming it, rather than walk the same asks for ever."""
+
+    del plain
+    admin = create_platform_admin("messaging-templates-console-keep-unanswered")
+    _mail(_KEEP_BODY, LINKED, key="tests.unanswered", is_baseline=True, must_print=["link"])
+    override = _mail(_KEEP_BODY, LINKED, key="tests.unanswered")
+    monkeypatch.setattr(MessageTemplateQuerySet, "_named_rows_in", lambda rows, names, *, languages: {})
+    with actor_context(admin):
+        rows = list(MessageTemplate.objects.with_row_facts().with_key_must_print().filter(pk=override.pk))
+        with pytest.raises(RuntimeError, match=re.escape(
+            "got no answer for layouts/plain (en), parts/keep_close (en): walking them again would ask the same.")):
+            prefetch_related_objects(rows, MessageTemplate.keep_prints_prefetch(MessageTemplate.objects.all()))
+
+
+def test_keep_is_decided_on_the_stored_row_not_on_a_stale_instance(installed: Any) -> None:
+    """An override another session changed after it was loaded, so the stored row no longer prints the link: Keep,
+    given the stale instance that still does, refuses on what is stored, for an actor and for system work."""
+
+    del installed
+    admin = create_platform_admin("messaging-templates-console-keep-stale")
+    _row("layout", "plain")
+    prints = "Hello. [Sign in]({{ link }})"
+    _mail(prints, LINKED, key="tests.stale_keep", is_baseline=True, layout="plain", must_print=["link"])
+    override = _mail(prints + " Ours.", LINKED, key="tests.stale_keep", layout="plain")
+    stale = MessageTemplate.objects.with_actor(admin).get(pk=override.pk)
+    with system_context(reason="tests.messaging_templates.console.stale"):
+        unscoped = MessageTemplate._base_manager.get(pk=override.pk)
+    _stored_past_save(override, source="Hello, and welcome.")
+    not_printed = ("ValidationError", *((VALUE_NOT_PRINTED, f"The {body} body does not print link, which this mail "
+                                         "is sent for.") for body in ("HTML", "plain-text")))
+    for instance, context in ((stale, nullcontext()), (unscoped, system_context(reason="tests.keep.stale"))):
+        with transaction.atomic():
+            try:
+                with context:
+                    MessageTemplate.objects.keep_override(instance)
+            except ValidationError as error:
+                outcome = _refusal(error)
+            else:
+                outcome = _refusal(None)
+            transaction.set_rollback(True)
+        assert outcome == not_printed, instance
+
+
 def test_the_keys_paths_cost_a_list_the_same_at_one_row_and_at_many(plain: Any) -> None:
     """``key_must_print`` is its field's own annotation: a list selecting it alone reads no statement per row."""
 
@@ -316,11 +384,18 @@ def test_can_keep_override_is_what_keep_override_does_on_every_row_whatever_its_
             assert listed[public_id_of(row)] is (expected[state] and administrator), (state, user)
             assert listed[public_id_of(row)] is _admitted(user, _KEEP, row), (state, user)
     with actor_context(admin):
-        codes = {state: {str(item.code) for item in cast(ValidationError, MessageTemplate.objects.get(
-            pk=rows[state].pk).keep_override_refusal()).error_list} for state in (
-            "updated, not printing", "not updated, not printing", "not rendering")}
-    assert codes == {"updated, not printing": {VALUE_NOT_PRINTED}, "not updated, not printing": {VALUE_NOT_PRINTED},
-                     "not rendering": {MESSAGE_TEMPLATE_REFUSED}}
+        gate = {state: _refusal(MessageTemplate.objects.get(pk=row.pk).keep_override_refusal())
+                for state, row in rows.items()}
+    assert {state: {item[0] for item in refusal[1:]} for state, refusal in gate.items() if refusal[0] == (
+        "ValidationError")} == {
+        "updated, not printing": {VALUE_NOT_PRINTED}, "not updated, not printing": {VALUE_NOT_PRINTED},
+        "not rendering": {MESSAGE_TEMPLATE_REFUSED}, "no shipped default": {"no_baseline"},
+    }
+    # The verb through the manager refuses in the gate's words, for an actor and for system work, which holds no
+    # permission to lack: a shipped row it refuses as overriding no default.
+    assert {state: _kept(row, admin) for state, row in rows.items()} == gate
+    assert {state: _kept(row) for state, row in rows.items()} == {
+        **gate, "shipped": ("ValidationError", ("no_baseline", gate["no shipped default"][1][1]))}
 
 
 def test_the_verbs_read_what_a_key_must_print_with_their_row(installed: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -383,6 +458,34 @@ def _states() -> dict[str, Any]:
         released.source = "<div>Released.{% block content %}{% endblock %}</div>"
         released.save()
     return rows
+
+
+def _refusal(error: Exception | None) -> tuple[Any, ...]:
+    """A keep refusal as a test compares it: its type, then each item's code and words; ``("kept",)`` for none."""
+
+    if error is None:
+        return ("kept",)
+    if isinstance(error, ValidationError):
+        return ("ValidationError", *((str(item.code), item.messages[0]) for item in error.error_list))
+    return (type(error).__name__, str(error))
+
+
+def _kept(row: Any, actor: Any = None) -> tuple[Any, ...]:
+    """What ``keep_override`` does with ``row`` as ``actor`` loads it, or as system work with no actor, as
+    :func:`_refusal` states it; what it wrote is rolled back."""
+
+    with transaction.atomic():
+        try:
+            if actor is None:
+                with system_context(reason="tests.messaging_templates.console.keep"):
+                    MessageTemplate.objects.keep_override(MessageTemplate._base_manager.get(pk=row.pk))
+            else:
+                MessageTemplate.objects.keep_override(MessageTemplate.objects.with_actor(actor).get(pk=row.pk))
+        except (ValidationError, PermissionDenied) as error:
+            return _refusal(error)
+        finally:
+            transaction.set_rollback(True)
+    return _refusal(None)
 
 
 def _admitted(user: Any, document: str, row: Any) -> bool:

@@ -348,8 +348,8 @@ fails the load, the refusal naming its template and language. A path a reload
 adds marks every override of the key "default updated", as its baseline's hash
 moves; an override, or a deployment's own row, that cannot print it, or does not
 render, is logged at the load, and "Keep override" refuses it until its text
-prints it, by the gate and again on the locked row for every caller, system work
-among them.
+prints it: the gate, and the verb on the stored row under its lock for every
+caller, system work among them.
 
 The row renders as the instance holds it: edits not yet saved are
 sent, and a row never saved is refused `not_effective`. `to` is one entry as
@@ -677,11 +677,12 @@ unreadable or missing row, a row that is not a shipped default (`not_a_baseline`
 an override of none (`no_baseline`), and an override that does not render
 (`message_template_refused`) or cannot print a path its key must print
 (`value_not_printed`) come back in band as `ok: false`.
-Each verb first asks one predicate on the row,
+Each verb asks one predicate on the row,
 `MessageTemplate.override_refusal()` and `keep_override_refusal()`, and raises
-what it answers; a row projects the same answers for its reader as
-`can_override` and `can_keep_override`, so a page offers a verb exactly where it
-runs. `can_keep_override` rides the list's statement for a row whose key must
+what it answers (Keep asks the predicate's walk of the text on the stored row,
+under its lock, so a row changed since it was read is judged as it is kept); a
+row projects the same answers for its reader as `can_override` and
+`can_keep_override`, so a page offers a verb exactly where it runs. `can_keep_override` rides the list's statement for a row whose key must
 print nothing; a list walks the others in one batch
 (`MessageTemplate.keep_prints_prefetch`), each step of the walks read once for
 every row in every language, so it costs the same at one row as at many.
