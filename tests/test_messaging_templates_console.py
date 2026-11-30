@@ -131,6 +131,8 @@ _REQUIRED = """{ message_templates(where: {kind: {_eq: "TEMPLATE"}}) {
   key language is_baseline key_must_print can_keep_override
 } }"""
 LINKED = {"link": "Where the reader signs in."}
+_KEEPING = '{ message_templates(where: {kind: {_eq: "TEMPLATE"}}) { key can_keep_override } }'
+"""The keep gate alone, as a list that does not show the requirement reads it: from its own annotation."""
 
 
 def test_every_row_of_a_key_reads_its_requirement_and_an_override_that_cannot_print_it_is_never_kept(
@@ -157,8 +159,8 @@ def test_every_row_of_a_key_reads_its_requirement_and_an_override_that_cannot_pr
 
 
 def test_the_keep_gate_reads_a_lists_requirements_in_its_one_statement(db: None) -> None:
-    """Overrides of keys that require nothing: the requirement each needs is the list's annotation, so one row and
-    three cost the same statements."""
+    """Overrides of keys that require nothing, the keep gate read alone: the requirement each needs is the gate's
+    own annotation, so one row and three cost the same statements."""
 
     del db
     admin = create_platform_admin("messaging-templates-console-keep-lister")
@@ -166,11 +168,11 @@ def test_the_keep_gate_reads_a_lists_requirements_in_its_one_statement(db: None)
     _row("layout", "base", baseline=True)
     _row("template", "tests.keep_0", baseline=True)
     _row("template", "tests.keep_0")
-    one = _measured(schema, _REQUIRED, {}, admin)
+    one = _measured(schema, _KEEPING, {}, admin)
     for index in (1, 2):
         _row("template", f"tests.keep_{index}", baseline=True)
         _row("template", f"tests.keep_{index}")
-    many = _measured(schema, _REQUIRED, {}, admin)
+    many = _measured(schema, _KEEPING, {}, admin)
     assert (len(one.data["message_templates"]), len(many.data["message_templates"])) == (2, 6)
     many.assert_ceiling(statements=one.statements, repeated=one.repeated)
 
