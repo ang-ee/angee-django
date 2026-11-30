@@ -33,18 +33,6 @@ definition decisions/decision {
     permission read = concerned_record->read
 }
 
-// A consumer makes record types bindable: one relation per type,
-// backed by the edge's GenericForeignKey, over the type's canonical model (an
-// MTI child is reached through its typed parent). Vaults and the MTI
-// demo stand in for product records in the binding tests.
-definition knowledge/record_binding {
-    relation record_vault: knowledge/vault // rebac:field=target
-    relation mti_parent: mtidemo/parent // rebac:field=target
-
-    permission target_read = record_vault->read + mti_parent->read
-    permission target_write = record_vault->write + mti_parent->write
-}
-
 // The gated chatter demo record retains source conversations under its writers
 // and takes record tasks under its readers and writers.
 definition messaging/thread_attachment {

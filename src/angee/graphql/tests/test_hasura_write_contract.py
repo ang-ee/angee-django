@@ -10,7 +10,6 @@ import strawberry_django
 from django.core.exceptions import ImproperlyConfigured
 from django.db import models
 from django.test.utils import isolate_apps
-from graphql import GraphQLInputObjectType, get_named_type
 from rebac import (
     PermissionDenied,
     RelationshipTuple,
@@ -23,16 +22,18 @@ from rebac import (
 from strawberry import auto
 from strawberry.types import get_object_definition
 from strawberry_django.optimizer import DjangoOptimizerExtension
+from tests.linesdemo.models import Document, DocumentLine, Tag
+from tests.recordrefdemo.models import RecordRefPlainTarget
+from tests.scopedemo.models import SharedDoc
 
 from angee.base.models.base import AngeeDataModel
+from angee.base.testing.packages import make_addon
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, HasuraLines, hasura_model_resource
 from angee.graphql.node import AngeeNode
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
-from tests.conftest import create_platform_admin, create_user, make_addon
-from tests.linesdemo.models import Document, DocumentLine, Tag
-from tests.recordrefdemo.models import RecordRefPlainTarget
-from tests.scopedemo.models import SharedDoc
+from angee.iam.testing import create_platform_admin, create_user
+from graphql import GraphQLInputObjectType, get_named_type
 
 
 @strawberry_django.type(SharedDoc)

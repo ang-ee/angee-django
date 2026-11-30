@@ -7,15 +7,16 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import models
 from django.db.models.functions import Upper
 from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
+from tests.scopedemo.models import Scope
 
 from angee.base.models.base import AngeeDataModel
+from angee.base.testing.packages import make_addon
 from angee.graphql.actions import session_user
 from angee.graphql.data.hasura import _declared_aliases, _declared_filter_expressions, hasura_model_resource
 from angee.graphql.node import AngeeNode
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
-from tests.conftest import create_user, make_addon
-from tests.scopedemo.models import Scope
+from angee.iam.testing import create_user
 
 
 @pytest.fixture(autouse=True)

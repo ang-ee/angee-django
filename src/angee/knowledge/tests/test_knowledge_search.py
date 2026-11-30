@@ -5,7 +5,6 @@ from unittest.mock import patch
 from asgiref.sync import async_to_sync
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.core.management import call_command
 from django.db import connection
 from django.test import TransactionTestCase
 from django.test.utils import CaptureQueriesContext
@@ -22,7 +21,6 @@ Page = apps.get_model("knowledge", "Page")
 
 class SearchVaultTests(TransactionTestCase):
     def setUp(self):
-        call_command("rebac", "sync", verbosity=0)
         with system_context(reason="knowledge search participants"):
             self.owner = get_user_model().objects.create_user(username="search-owner")
             self.reader = get_user_model().objects.create_user(username="search-reader")

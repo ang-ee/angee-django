@@ -37,6 +37,8 @@ from angee.base.implementations import (
 )
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.schemas.forms import config_form_spec
+from angee.base.testing.implementations import BaseImplementation as _BaseImpl
+from angee.base.testing.implementations import TypedImplementation as _TypedConfigImpl
 from angee.integrate_github.backend import GitHubBackend
 from angee.integrate_vcs.backend import LocalVCSBackend
 from angee.provenance.context import changeset
@@ -48,17 +50,6 @@ from tests.tables import model_tables, store_column
 
 class _KeyedStorageBackend(StorageBackend):
     key = "declared"
-
-
-class _BaseImpl(ImplBase):
-    registry_setting = "ANGEE_TEST_IMPLS"
-    key = "base"
-    label = "Base"
-    category = "demo"
-    defaults = {
-        "authorize_endpoint": "https://base/authorize",
-        "token_endpoint": "https://base/token",
-    }
 
 
 class _RefinedImpl(_BaseImpl):
@@ -83,16 +74,6 @@ class _ConfigBase(ImplBase):
 class _ConfigRefined(_ConfigBase):
     key = "cfg_refined"
     defaults = {"authorize_params": {"port": 2, "tls": True}}
-
-
-class _ScalarConfig(BaseModel):
-    endpoint: str = Field(default="https://example.test", description="Service endpoint.")
-    retries: int
-
-
-class _TypedConfigImpl(_BaseImpl):
-    key = "typed"
-    config_model = _ScalarConfig
 
 
 class _EmptyImpl(ImplBase):

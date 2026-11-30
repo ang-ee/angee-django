@@ -1,6 +1,7 @@
 """Record-reference resource filters preserve model identity and viewer scope."""
 
 import pytest
+from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured
@@ -9,16 +10,22 @@ from django.test.utils import CaptureQueriesContext, isolate_apps
 from rebac import actor_context, system_context
 
 from angee.base.models.refs import RecordRefMixin
+from angee.base.testing.tables import model_tables
 from angee.decisions import schema as decision_schema
 from angee.decisions.testing.drivers import seed_decision
-from angee.decisions.testing.models import Decision, DecisionRecord
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.relations import actor_scoped_relation_expression, with_record_reference_access
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.schemas import addon_schema
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.testing import create_user
 from angee.knowledge import schema as knowledge_schema
-from tests.conftest import Page, SchemaAddon, addon_schema, create_user, vault_for
-from tests.tables import model_tables
+from angee.knowledge.testing import vault_for
+
+Page = apps.get_model("knowledge", "Page")
+Decision = apps.get_model("decisions", "Decision")
+DecisionRecord = apps.get_model("decisions", "DecisionRecord")
 
 pytestmark = pytest.mark.django_db
 

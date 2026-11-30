@@ -1,6 +1,7 @@
 """Knowledge reads fail closed and authored actions retain replay semantics."""
 
 import pytest
+from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
@@ -17,29 +18,28 @@ from rebac import (
 from rebac.testing import assert_decisions
 
 from angee.base.testing.permissions import grant_test_relation as _grant
+from angee.base.testing.permissions import seat_cells
 from angee.base.testing.queries import statement_startswith
 from angee.graphql.access import ChangeReadGate
 from angee.graphql.events import ChangePayload
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.schemas import addon_schema
+from angee.iam.testing import create_platform_admin, create_user
 from angee.knowledge.schema import schemas
-from angee.messaging.testing.models import ThreadAttachment
-from angee.projects.testing.models import Project, Task
+from angee.knowledge.testing import vault_for
 from angee.provenance.context import changeset, changeset_model
-from angee.tags.testing.models import Tag, TagAssignment
-from tests.conftest import (
-    Link,
-    MarkdownPage,
-    Page,
-    RecordBinding,
-    Vault,
-    addon_schema,
-    create_platform_admin,
-    create_user,
-    vault_for,
-)
-from tests.decision_table import seat_cells
-from tests.extcontrib.models import Record
-from tests.knowledge_campaign import clone_template as clone_template
+
+Link = apps.get_model("knowledge", "Link")
+MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
+Page = apps.get_model("knowledge", "Page")
+RecordBinding = apps.get_model("knowledge", "RecordBinding")
+Vault = apps.get_model("knowledge", "Vault")
+ThreadAttachment = apps.get_model("messaging", "ThreadAttachment")
+Project = apps.get_model("projects", "Project")
+Task = apps.get_model("projects", "Task")
+Tag = apps.get_model("tags", "Tag")
+TagAssignment = apps.get_model("tags", "TagAssignment")
+ChatterDoc = apps.get_model("chatterdemo", "ChatterDoc")
 
 CLONE = """
 mutation Clone($template: ID!, $name: String!, $owned: Boolean!, $key: String) {
@@ -200,7 +200,7 @@ def test_record_pages_projection_respects_role_and_both_write_ends(db):
     _grant(record, "viewer", reader)
     _grant(vault, "viewer", reader)
     # The test consumer declares vaults bindable; the no-arm regression below proves
-    # binding reads fail closed for a record type no fragment declares (extcontrib.Record).
+    # binding reads fail closed for a record type no fragment declares (chatterdemo.ChatterDoc).
     schema = addon_schema(schemas, "console")
     query = """query ($id: ID!, $role: String) {
       record_knowledge_bindings(model_label: "knowledge.Vault", record_id: $id, role: $role) {
@@ -233,12 +233,12 @@ def test_record_pages_projection_respects_role_and_both_write_ends(db):
 def test_binding_without_record_owner_arm_is_absent_in_every_read_direction_and_event(db, seat):
     """Even an actor who reads both ends, or an administrator, sees no binding to an unarmed record type."""
     # No record_binding fragment names this type; a fragment that does breaks the premise here.
-    assert not RecordBinding.declares_target(Record)
+    assert not RecordBinding.declares_target(ChatterDoc)
     author = create_user("binding-author")
     viewer = create_platform_admin("binding-admin") if seat == "administrator" else create_user("binding-reader")
     knowledge = vault_for(author, name="Knowledge end")
     with system_context(reason="test.binding.undeclared_record"):
-        record = Record.objects.create(name="Record end without a contributed binding arm")
+        record = ChatterDoc.objects.create(title="Record end without a contributed binding arm")
     _grant(record, "writer", author)
     with actor_context(author):
         page = Page.objects.create_in(knowledge, title="Bound page")
@@ -270,7 +270,7 @@ def test_binding_without_record_owner_arm_is_absent_in_every_read_direction_and_
     record_result = result_data(execute_schema(
         schema,
         """query ($id: ID!) {
-          record_knowledge_bindings(model_label: "extcontrib.Record", record_id: $id) { id page vault }
+          record_knowledge_bindings(model_label: "chatterdemo.ChatterDoc", record_id: $id) { id page vault }
         }""",
         {"id": str(record.sqid)}, user=viewer,
     ))

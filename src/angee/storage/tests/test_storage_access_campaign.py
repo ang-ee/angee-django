@@ -29,12 +29,12 @@ from rebac.actors import NoActorResolvedError
 from rebac.errors import PermissionDenied
 from rebac.models import active_relationship_model
 from rebac.testing import assert_decisions
-from tests.decision_table import seat_cells
 from tests.mtidemo.models import MtiChild, MtiChildProxy, MtiParent
 
 from angee.base.exceptions import RecordAccessSubjectRefused
 from angee.base.identity import public_subject_ref
 from angee.base.permissions import bind_rebac_schema, declared_schema_path
+from angee.base.testing.permissions import seat_cells
 from angee.base.testing.queries import statement_startswith
 from angee.graphql.relations import actor_scoped_public_id, actor_scoped_to_one
 from angee.graphql.testing.documents import execute_schema, result_data

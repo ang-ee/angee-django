@@ -14,12 +14,12 @@ from rebac.testing import install_schema
 from strawberry import auto
 
 from angee.base.models.base import AngeeDataModel
+from angee.base.testing.tables import model_tables
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.node import AngeeNode
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
-from tests.conftest import SchemaAddon
-from tests.tables import model_tables
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 
 
 class ScopedAggregateRecord(AngeeDataModel):

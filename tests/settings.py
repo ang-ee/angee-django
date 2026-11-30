@@ -99,6 +99,7 @@ INSTALLED_APPS = [
     "tests.extcontrib.apps.ExtContribConfig",
     "tests.mtidemo",
     "angee.storage.tests",
+    "angee.knowledge.tests",
     "angee.iam.testing.roster",
     "tests.hierdemo",
     "tests.recordrefdemo",
