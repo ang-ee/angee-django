@@ -135,6 +135,16 @@ class MessageTemplateType(AngeeNode):
         return parent.handler.carries_message_fields
 
     @strawberry_django.field(
+        only=["kind", "key"],
+        annotate={"_key_requirements": lambda info: key_requirements(MessageTemplate._base_manager.all())},
+    )
+    def key_must_print(parent: strawberry.Parent[MessageTemplateModel]) -> list[str]:
+        """What every mail of this row's kind and key must print, whichever row it is: the union of its shipped
+        templates' declarations in every language, which no edit of a row drops; empty for a key none declares."""
+
+        return list(parent.key_must_print)
+
+    @strawberry_django.field(
         only=["kind", "key"], prefetch_related=[_backlinks_prefetch], extensions=[PermissionsExtension(("preview",))],
     )
     def backlinks(
