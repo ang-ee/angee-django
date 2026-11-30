@@ -10,6 +10,53 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.scheduling`: **Changed behaviour. An occurrence read near year 9999 answers where its whole answer
+  lies within Python's dates.** A recurrence ends with Python's dates (years 1 to 9999) in the rule's zone.
+  Stepping a weekly rule's last week of 9999, dateutil builds that week's days in year 10000 and Python
+  refuses them, which refused the read (`out_of_range`). For a single rule without `BYSETPOS`, a read bounded
+  by an instant now answers from the occurrences before that point: `Recurrence.occurrences`,
+  `occurrences_after` and `validate(through=…)`, and `get_occurrence_after` and `get_last_occurrence` of a
+  series `UNTIL` ends. `get_occurrence_after` and `get_last_occurrence` answer too for a single rule whose
+  whole `COUNT` lies within the dates (dateutil counts only what it yields). A weekly January rule whose weeks
+  start on Tuesday, read across January 9999, gives its four occurrences. Still refused: a rule with
+  `BYSETPOS` and a rule set read to the end of the dates (dateutil builds a `BYSETPOS` period whole and reads
+  a rule set ahead, so the refusal can hide occurrences of 9999), the next occurrence of a series that runs
+  on past the dates, the last of a `COUNT` rule that does, and any read needing a date before year 1.
+  **Newly refused:** a `COUNT` rule dateutil stops at the end of 9999 with part of its count to come.
+  `FREQ=YEARLY;COUNT=20` from 9990 answered 9999 as its last occurrence and `None` as its next after
+  June 9999; both reads are refused. Its callers receive this as any `out_of_range` refusal, uncaught:
+  `DueRule.resolve_next` passes it to `Task.resolve_due` and `Task.create_repetition`, so the save that
+  completes such a task is refused; a workflow trigger's `next_occurrence` refuses its enablement, and the
+  schedule tick logs it for that trigger and leaves its cursor, as it did for a weekly rule's refusal. Known
+  gap: the next occurrence past the dates of an open-ended rule dateutil stops at them without failing still
+  reads `None`. **Upgrade:** nothing to run.
+
+- Addons require django-zed-rebac 0.39.0, which includes security fixes; versions
+  before it are excluded. The library's changelog lists its changes under 0.39.0.
+  The framework's own `REBAC_*` settings, relationship writes and permission
+  backings meet its new refusals, and its statement ceilings and planner budgets
+  measure as they did on 0.38.0.
+  **Upgrade:** relock (`uv lock`) and run the chain; its provision syncs the
+  policy. A host may meet three changes. A `REBAC_*` setting whose value is not
+  one the library accepts is named by `manage.py check` (`rebac.E028`, or the
+  setting's own check), and one with no safe reading raises
+  `ImproperlyConfigured` when it is read; `REBAC_TRACKED_MODELS` raises at
+  `django.setup()`. A value read from the environment is a string: convert it in
+  the settings module (`"False"` is not `False`). A relationship write whose
+  subject id is empty is refused, so write the subject's saved id;
+  `manage.py rebac unset-ids` lists stored rows and subjects whose id is empty.
+  A policy filter that names a database-generated column (`GeneratedField`) is
+  refused when the checks run (`rebac.E009`). A renamed or removed permission
+  backing no longer blocks `makemigrations` or `migrate` before `rebac sync`, so
+  the manual `--skip-checks` procedure for a blocking `rebac.E009` ends: across a
+  rename run `migrate`, then `rebac sync` (with `--prune-stale` to retire what no
+  app declares any more), then `check`. Between the first two the checks judge
+  what the apps declare and report `rebac.W016` for the relations the store still
+  holds, so `check --fail-level WARNING` fails until the sync has run. This covers
+  a backed relation whose managed record names that row and still holds what the
+  sync wrote; a relation an administrator edited stays `rebac.E009`, the error
+  for a backing that does not fit the models.
+
 - `angee.parties`: **A key repair that cannot save says so.** `repair_keys`, the walk `renormalize_handles` and
   `renormalize_domains` share, counts a row as failed only for an error of its own data, an `IntegrityError` or a
   `DataError` (`REPAIR_ROW_ERRORS`, the two errors after which Django keeps the connection usable); any other error
