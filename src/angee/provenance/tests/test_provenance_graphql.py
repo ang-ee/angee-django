@@ -30,7 +30,6 @@ from rebac.backends import reset_backend
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
 from simple_history.utils import get_history_manager_for_model
-from tests.core_persistence import OwnedRow
 
 from angee.base.identity import public_subject_ref
 from angee.base.models.base import AngeeDataModel
@@ -52,6 +51,7 @@ from angee.provenance.statements import (
     SourceKind,
     StatementLinkMixin,
 )
+from tests.core_persistence import OwnedRow
 
 Channel = apps.get_model('messaging', 'Channel')
 Page = apps.get_model('knowledge', 'Page')

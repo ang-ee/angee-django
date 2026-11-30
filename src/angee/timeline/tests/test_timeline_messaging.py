@@ -5,12 +5,12 @@ from __future__ import annotations
 import pytest
 from django.apps import apps
 from rebac import actor_context, system_context
-from angee.messaging.testing.chatter.models import ChatterDoc
 
 from angee.base.models.identity import public_id_of
 from angee.iam.testing import create_user
 from angee.messaging.testing.campaign import comment_record as comment_record  # noqa: F401 -- fixture
 from angee.messaging.testing.campaign import grant
+from angee.messaging.testing.chatter.models import ChatterDoc
 from angee.messaging.testing.fixtures import sourced as sourced  # noqa: F401 -- fixture
 from angee.messaging.timeline import CommentKind
 from angee.timeline.testing import read_timeline, timeline_entries
