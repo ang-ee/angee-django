@@ -221,7 +221,7 @@ def web_reader_paths(
                     change.name == "package.json"
                     and (
                         "*/web/package.json" in source
-                        or test.is_relative_to(directory) and re.search(
+                        or (test.is_relative_to(directory) or addon in source) and re.search(
                             r"""['"]web(?:['"]\s*/\s*['"]|/)package\.json['"]""", source,
                         )
                     )

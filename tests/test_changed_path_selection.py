@@ -678,7 +678,10 @@ def test_web_input_selects_its_python_reader_and_native_frontend_jobs(addon_repo
     reader = addon / "tests/test_reader.py"
     (root / reader).write_text(f"ASSET = '{asset.as_posix()}'\n")
     shared_reader, unrelated = Path("tests/test_manifest.py"), Path("tests/test_profile.py")
-    (root / shared_reader).write_text("GLOB = '*/web/package.json'\n")
+    (root / shared_reader).write_text(
+        "from fixture_addons.leaf import models\n"
+        "MANIFEST = Path(models.__file__).parent / 'web' / 'package.json'\n",
+    )
     git(root, "init")
     base = commit(root)
     (root / asset).write_text('{"changed": true}')
