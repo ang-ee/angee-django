@@ -468,7 +468,8 @@ jobs:
           status=0
           for addon in "${addons[@]}"; do
             echo "::group::$addon"
-            env -u DATABASE_URL "${python[@]}" -m angee.base.testing.host "$addon" "${args[@]}" || status=1
+            mapfile -t targets < <(jq -r --arg addon "$addon" '.[$addon][]' <<< "$ADDONS")
+            env -u DATABASE_URL "${python[@]}" -m angee.base.testing.host "$addon" "${args[@]}" "${targets[@]}" || status=1
             echo "::endgroup::"
           done
           exit "$status"

@@ -27,6 +27,7 @@ import pytest
 from packaging.markers import Marker
 
 GROUP = "angee.addons"
+CONSUMER_HOST_LIMIT = 5
 EMPTY_SHARED = "no shared pytest targets after standalone exclusion"
 GRAPH_INPUTS = {
     "pyproject.toml", "uv.lock", "pytest.ini", "setup.cfg", "tox.ini",
@@ -175,6 +176,62 @@ def addon_at(path: Path, owners: dict[Path, str]) -> tuple[Path, str] | None:
 def selectable(path: Path, apps: AppGraph) -> bool:
     # An addon's frontend may be read by its Python contracts or by consumer tests.
     return python_input(path) or (not metadata_input(path) and addon_at(path, apps.owners) is not None)
+
+
+def addon_web_input(path: Path, owners: dict[Path, str]) -> bool:
+    """Framework web inputs have native pnpm ownership and may have a concrete Python reader."""
+    owner = addon_at(path, owners)
+    return (
+        owner is not None and path.relative_to(owner[0]).parts[0] == "web"
+        and path.suffix in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts", ".css", ".json"}
+        and not metadata_input(path)
+    )
+
+
+def web_reader_paths(
+    root: Path, changes: Sequence[Path], shared: Sequence[Path], suites: dict[Path, str], owners: dict[Path, str],
+) -> tuple[set[Path], dict[str, list[str]]]:
+    """Reach tests naming a concrete web input, including recorder comparisons."""
+    if not changes:
+        return set(), {}
+    shared_paths: set[Path] = set()
+    addon_paths: dict[str, list[str]] = {}
+    native_paths = {
+        path.relative_to(root)
+        for directory in suites
+        if (tests := conventional_test_dir(root, directory))
+        for path in (root / tests).rglob("test_*.py")
+    }
+    inputs = {
+        path: owner for path in changes if (owner := addon_at(path, owners)) is not None
+    }
+    for test in sorted(set(shared) | native_paths):
+        source = (root / test).read_text()
+        for change, (directory, addon) in inputs.items():
+            if not (
+                change.as_posix() in source
+                or (
+                    change.name != "package.json"
+                    and re.search(rf"""['"]{re.escape(change.name)}['"]""", source)
+                    and (test.is_relative_to(directory) or addon in source)
+                )
+                or (
+                    change.name == "package.json"
+                    and (
+                        "*/web/package.json" in source
+                        or test.is_relative_to(directory) and re.search(
+                            r"""['"]web(?:['"]\s*/\s*['"]|/)package\.json['"]""", source,
+                        )
+                    )
+                )
+            ):
+                continue
+            if (owner := addon_at(test, suites)) and test in native_paths:
+                addon_paths.setdefault(owner[1], []).append(test.relative_to(owner[0]).as_posix())
+            else:
+                shared_paths.add(test)
+            break
+    return shared_paths, addon_paths
 
 
 def module_name(path: Path, owners: dict[Path, str]) -> str:
@@ -656,7 +713,7 @@ def web_plan(
             ):
                 continue
             source_apps.add(name)
-            runtime_inputs |= python_input(path)
+            runtime_inputs |= python_input(path) and not addon_web_input(path, graph.owners)
     if graph_fallback and (source_apps or reached or any(path.parts[0] == "src" for path in paths)):
         return packages, Selection("full", graph_fallback)
     affected = reverse_addons(source_apps, graph.dependencies)
@@ -960,7 +1017,10 @@ def installed_graph(root: Path, apps: Sequence[str]) -> tuple[AppGraph, str]:
         return AppGraph({}, {}, {}), f"native app graph unavailable: {error}"
 
 
-def quality_plan(changes: Sequence[Path], fallback: str, suites: dict[Path, str], *, framework: bool) -> Selection:
+def quality_plan(
+    changes: Sequence[Path], fallback: str, suites: dict[Path, str], *,
+    framework: bool, owners: dict[Path, str] | None = None,
+) -> Selection:
     if fallback:
         return Selection("full", fallback, ("lint", "python", "source"))
     substantive = [path for path in changes if not metadata_input(path)]
@@ -974,6 +1034,7 @@ def quality_plan(changes: Sequence[Path], fallback: str, suites: dict[Path, str]
         path.suffix in {".py", ".pyi"}
         or (
             path not in configs and python_input(path)
+            and not (framework and addon_web_input(path, owners or {}))
             and path not in JS_INPUTS | {STACK_LOCK} and path.parts[0] != "packages"
         )
         for path in substantive
@@ -999,6 +1060,7 @@ def shard_matrix(splits: int, addons: dict[str, list[str]], limit: int) -> list[
 
 def postgres_plan(
     root: Path, shared: Selection, hosts: Selection, suites: dict[Path, str],
+    addon_readers: dict[str, list[str]] | None = None,
 ) -> tuple[list[str], int, list[dict]]:
     """Keep manifest node IDs intact and assign standalone contracts to their pytest owner."""
     from scripts.postgres_selection import GROUPS, entries, groups, kept
@@ -1010,8 +1072,11 @@ def postgres_plan(
         owner = addon_at(path, suites)
         if owner is None:
             shared_entries.append(entry)
-        elif (addon := owner[1]) in hosts.paths:
-            addon_entries.setdefault(addon, []).append(entry.removeprefix(f"{owner[0].as_posix()}/"))
+        else:
+            directory, addon = owner
+            relative = entry.removeprefix(f"{directory.as_posix()}/")
+            if addon in hosts.paths or kept([relative], (addon_readers or {}).get(addon, [])):
+                addon_entries.setdefault(addon, []).append(relative)
     selected = shared_entries if shared.mode == "full" else kept(shared_entries, shared.paths)
     durations = json.loads((root / ".test_durations_postgres").read_text())
     splits = len(groups(shared_entries, selected, durations)) if durations else int(bool(selected))
@@ -1065,15 +1130,23 @@ def selection_plan(
     if framework and not plan.fallback and (changed or plan.additions):
         args = shared_pytest_args(root, pytest_args, plan.suites)
         tests, shared_tests, shared_apps, excluded = collected(root, args)
+    web_inputs = [
+        path for path in plan.python
+        if framework and addon_web_input(path, plan.graph.owners)
+    ]
     shared, hosts = select(
-        root, plan.python, tuple(tests), plan.graph, fallback=plan.fallback,
-        isolated=plan.suites, legacy=True, shared_tests=shared_tests,
+        root, [path for path in plan.python if path not in web_inputs], tuple(tests), plan.graph,
+        fallback=plan.fallback, isolated=plan.suites, legacy=True, shared_tests=shared_tests,
         shared_apps=shared_apps, added_apps=tuple(plan.additions.values()), preflight=not framework,
     )
+    shared_readers, addon_readers = web_reader_paths(root, web_inputs, tuple(tests), plan.suites, plan.graph.owners)
+    if shared.mode != "full" and shared_readers:
+        shared = Selection.reached([*shared.paths, *(path.as_posix() for path in shared_readers)])
+    sqlite_addons = {**addon_readers, **{addon: [] for addon in hosts.paths}}
     if excluded:
         shared = Selection("empty", EMPTY_SHARED)
     splits = 0
-    host_limit = 1
+    host_limit = CONSUMER_HOST_LIMIT
     if framework:
         from scripts.postgres_selection import GROUPS
         from scripts.postgres_selection import groups as duration_groups
@@ -1093,15 +1166,19 @@ def selection_plan(
         framework and not plan.comparison_fallback and bool(substantive) and substantive <= WEB_CODEGEN_INPUTS
     )
     dispatch = {
-        "sqlite": {"splits": splits, "matrix": shard_matrix(splits, {addon: [] for addon in hosts.paths}, host_limit)},
+        "sqlite": {"splits": splits, "matrix": shard_matrix(splits, sqlite_addons, host_limit)},
         "fragment_tests": not codegen_only,
     }
     if framework:
-        pg_tests, pg_splits, pg_matrix = postgres_plan(root, shared, hosts, plan.suites)
+        pg_tests, pg_splits, pg_matrix = postgres_plan(root, shared, hosts, plan.suites, addon_readers)
         dispatch["postgres"] = {"tests": pg_tests, "splits": pg_splits, "matrix": pg_matrix}
     return {
-        "shared": shared, "hosts": hosts, "packages": packages, "stack": stack,
-        "quality": quality_plan(plan.changes, plan.comparison_fallback, plan.suites, framework=framework),
+        "shared": shared,
+        "hosts": Selection.reached(sqlite_addons) if addon_readers and hosts.mode != "full" else hosts,
+        "packages": packages, "stack": stack,
+        "quality": quality_plan(
+            plan.changes, plan.comparison_fallback, plan.suites, framework=framework, owners=plan.graph.owners,
+        ),
     }, dispatch
 
 

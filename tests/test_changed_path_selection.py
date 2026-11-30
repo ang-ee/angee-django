@@ -84,13 +84,18 @@ def test_addon_frontend_edit_reaches_its_python_reader() -> None:
     graph = addon_graph(ROOT, ())
     suites = isolated_suites(ROOT, graph.owners)
     action = Path("src/angee/messaging_integrate_imap/web/src/ImportImapSampleAction.tsx")
-    unrelated = Path("tests/test_composed_examples.py")
-    shared, hosts = select(ROOT, [action], [unrelated], graph, isolated=suites, legacy=True)
-    assert hosts.mode == "selected"
-    assert "angee.messaging_integrate_imap" in hosts.paths
-    assert "angee.uom" not in hosts.paths
-    assert shared.mode != "full"
-    assert unrelated.as_posix() not in shared.paths
+    reader = Path("tests/test_messaging_imap.py")
+    shared_tests = [Path("tests/test_composed_examples.py")]
+    if (ROOT / reader).is_file():
+        shared_tests.append(reader)
+    shared, hosts = changed_path_selection.web_reader_paths(ROOT, [action], shared_tests, suites, graph.owners)
+
+    if reader in shared_tests:
+        assert shared == {reader}
+        assert hosts == {}
+    else:
+        assert shared == set()
+        assert hosts == {"angee.messaging_integrate_imap": [reader.as_posix()]}
 
 
 def test_calendar_change_reaches_global_composition_readers(framework) -> None:
@@ -615,6 +620,68 @@ def test_codegen_change_checks_generated_types_without_fragment_ui_tests(tmp_pat
     )
     assert dispatch["fragment_tests"]
     assert plan["stack"].paths == ("angee.consumer",)
+
+
+@pytest.mark.parametrize("web_file", ["package.json", "src/fixtures.recorded.json"])
+def test_web_input_selects_its_python_reader_and_native_frontend_jobs(addon_repo, monkeypatch, web_file) -> None:
+    root, graph, _ = addon_repo
+    addon = Path("fixture_addons/leaf")
+    asset = addon / "web" / web_file
+    (root / asset.parent).mkdir(parents=True)
+    (root / asset).write_text("{}")
+    (root / "pnpm-workspace.yaml").touch()
+    (root / ".github/ci").mkdir(parents=True)
+    (root / ".github/postgres-selection.txt").touch()
+    (root / ".test_durations").write_text("{}")
+    (root / ".test_durations_postgres").write_text("{}")
+    reader = addon / "tests/test_reader.py"
+    (root / reader).write_text(f"ASSET = '{asset.as_posix()}'\n")
+    shared_reader, unrelated = Path("tests/test_manifest.py"), Path("tests/test_profile.py")
+    (root / shared_reader).write_text("GLOB = '*/web/package.json'\n")
+    git(root, "init")
+    base = commit(root)
+    (root / asset).write_text('{"changed": true}')
+    if web_file == "package.json":
+        # The two existing-tool lockfiles in PR 625 still own full frontend checks.
+        (root / "pnpm-lock.yaml").touch()
+        (root / ".github/ci/pnpm-lock.yaml").touch()
+    head = commit(root)
+
+    monkeypatch.setattr(changed_path_selection, "installed_graph", lambda root, apps: (graph, ""))
+    monkeypatch.setattr(
+        changed_path_selection, "collected",
+        lambda root, args: ({shared_reader: "", unrelated: ""}, [], None, False),
+    )
+    monkeypatch.setattr(changed_path_selection, "pnpm_projects", lambda root, projects=(): {addon / "web"})
+
+    plan, dispatch = selection_plan(root, base, head, framework=True, apps=(), extra=(), donor=None, pytest_args=())
+
+    manifest = web_file == "package.json"
+    assert plan["quality"].paths == ("source",)
+    assert plan["shared"].paths == ((shared_reader.as_posix(),) if manifest else ())
+    assert plan["hosts"].paths == ("fixture_addons.leaf",)
+    assert plan["stack"].mode == ("full" if manifest else "selected")
+    assert plan["packages"].mode == ("full" if manifest else "empty")
+    assert dispatch["sqlite"]["matrix"][0]["addons"] == {"fixture_addons.leaf": ["tests/test_reader.py"]}
+    assert dispatch["postgres"]["matrix"] == []
+
+
+def test_consumer_native_hosts_keep_five_workers(addon_repo, monkeypatch) -> None:
+    root, graph, _ = addon_repo
+    suites = {Path(f"addons/addon{index}"): f"addon{index}" for index in range(8)}
+    for path in suites:
+        (root / path).mkdir(parents=True)
+        (root / path / "pytest.ini").touch()
+    monkeypatch.setattr(
+        changed_path_selection, "installed_graph",
+        lambda root, apps: (AppGraph(graph.owners | suites, {}, {}), ""),
+    )
+    _, dispatch = selection_plan(root, None, None, framework=False, apps=(), extra=(), donor=None, pytest_args=())
+
+    shards = dispatch["sqlite"]["matrix"]
+    assert len(shards) == 5
+    assigned = [addon for shard in shards for addon in shard["addons"]]
+    assert sorted(assigned) == sorted(set(graph.owners.values()) | set(suites.values()))
 
 
 def test_postgres_dispatch_preserves_backend_nodes_and_excludes_unreached_hosts(tmp_path) -> None:
