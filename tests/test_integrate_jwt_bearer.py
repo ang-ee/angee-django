@@ -11,7 +11,6 @@ from collections.abc import Callable
 from contextvars import copy_context
 from dataclasses import dataclass, field
 from datetime import timedelta
-from functools import cache
 from typing import Any
 
 import httpx2
@@ -20,7 +19,7 @@ from django.core.exceptions import ValidationError
 from django.db import connection, connections, transaction
 from django.utils import timezone
 from joserfc import jwt
-from joserfc.jwk import ECKey, RSAKey
+from joserfc.jwk import ECKey
 from rebac import system_context
 
 from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH
@@ -31,64 +30,19 @@ from angee.integrate.models import CredentialStatus
 from angee.integrate.net import AddressNotAllowedError
 from angee.integrate.oauth.errors import ENDPOINT_NOT_ALLOWED, OAuthFlowError
 from angee.integrate.testing.http import mock_transport, request_fields
+from angee.integrate.testing.jwt import ISSUER, JWT_BEARER_GRANT, KEY_ID, private_pem
+from angee.integrate.testing.jwt import TOKEN_ENDPOINT as TOKEN_ENDPOINT
+from angee.integrate.testing.jwt import create_jwt_bearer as create_jwt_bearer
+from angee.integrate.testing.jwt import google_key_file as google_key_file
+from angee.integrate.testing.jwt import neutral_key_file as neutral_key_file
+from angee.integrate.testing.jwt import signing_key as signing_key
 from tests.conftest import Credential, VcsBridge, Vendor, addon_schema, create_platform_admin, create_user
 
 iam_schema = importlib.import_module("angee.iam.schema")
 integrate_schema = importlib.import_module("angee.integrate.schema")
 
-TOKEN_ENDPOINT = "https://auth.provider.test/token"
-ISSUER = "room-writer@robots.provider.test"
-KEY_ID = "4f1c-key-id"
-JWT_BEARER_GRANT = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 WRITE = "calendar.write"
 READ = "calendar.read"
-
-
-@cache
-def signing_key() -> RSAKey:
-    """Return one process-wide RSA key, so key generation runs once per test session."""
-
-    return RSAKey.generate_key(2048)
-
-
-def private_pem() -> str:
-    return signing_key().as_pem(private=True).decode()
-
-
-def neutral_key_file(**overrides: Any) -> str:
-    """Return a key file in the provider-neutral vocabulary."""
-
-    document = {"issuer": ISSUER, "private_key": private_pem(), "key_id": KEY_ID, "token_endpoint": TOKEN_ENDPOINT}
-    return json.dumps({key: value for key, value in {**document, **overrides}.items() if value is not None})
-
-
-def google_key_file(**overrides: Any) -> str:
-    """Return a key file in Google's service-account format, with its extra members."""
-
-    document = {
-        "type": "service_account",
-        "project_id": "project",
-        "private_key_id": KEY_ID,
-        "private_key": private_pem(),
-        "client_email": ISSUER,
-        "client_id": "1234567890",
-        "auth_uri": "https://accounts.provider.test/o/oauth2/auth",
-        "token_uri": TOKEN_ENDPOINT,
-        "universe_domain": "provider.test",
-    }
-    return json.dumps({key: value for key, value in {**document, **overrides}.items() if value is not None})
-
-
-def create_jwt_bearer(name: str = "room-writer", key_file: str | None = None, *, user: Any = None) -> Any:
-    """Create, or re-enter, one JWT bearer credential through the manager's local-credential verb."""
-
-    with system_context(reason="test jwt bearer create"):
-        return Credential.objects.create_local_credential(
-            user or create_user(f"{name}-owner"),
-            kind=CredentialKind.JWT_BEARER,
-            name=name,
-            material={"key_file": key_file or neutral_key_file()},
-        )
 
 
 def set_status(credential: Any, status: str) -> None:
