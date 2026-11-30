@@ -11,6 +11,7 @@ from angee.decisions.contracts import (
     DecisionFact,
     DecisionRecordReference,
     DecisionRequest,
+    fact_runs,
     title_case,
 )
 from angee.decisions.testing.models import Decision
@@ -122,7 +123,7 @@ def test_a_value_key_reads_as_the_cards_title_case(key, card):
     [
         pytest.param("INV-0042", None, "INV-0042", id="text"),
         pytest.param(1234.5, "money", "1234.5", id="widget-reads-the-bare-value"),
-        pytest.param(["A", None, 3], None, "A; -; 3", id="list"),
+        pytest.param(["A", None, 3], None, "A; —; 3", id="list"),
         pytest.param(
             {"due_date": "2027-03-01", "amountPaid": 12, "note": ""}, None, "Due Date 2027-03-01 · Amount Paid 12",
             id="object",
@@ -145,10 +146,11 @@ LINES = DecisionFact(
 
 
 def test_a_table_fact_is_written_as_its_rows_cells_by_a_dot_and_rows_by_a_semicolon():
-    assert LINES.as_text() == "Piano tuning · 1 · yes; Travel · - · no; Strings · 2.5 · -"
-    assert LINES.text_rows() == [["Piano tuning", "1", "yes"], ["Travel", "-", "no"], ["Strings", "2.5", "-"]]
+    assert LINES.as_text() == "Piano tuning · 1 · yes; Travel · — · no; Strings · 2.5 · —"
+    assert LINES.text_rows() == [["Piano tuning", "1", "yes"], ["Travel", "—", "no"], ["Strings", "2.5", "—"]]
     assert LINES.model_copy(update={"value": []}).as_text() == ""
-    assert _fact("Supplier", "Acme Ltd").text_rows() == []
+    with pytest.raises(ValueError, match="Only a table fact has rows"):
+        _fact("Supplier", "Acme Ltd").text_rows()
 
 
 @pytest.mark.parametrize(
@@ -159,16 +161,40 @@ def test_a_table_fact_is_written_as_its_rows_cells_by_a_dot_and_rows_by_a_semico
         pytest.param({"value": ["Piano tuning"]}, "a list of rows, each a list of cells", id="a-row-not-a-list"),
         pytest.param({"value": [["Piano tuning", 1]]}, "holds 3 cells, one per column", id="short-row"),
         pytest.param({"value": [["Piano tuning", 1, True, "x"]]}, "holds 3 cells, one per column", id="long-row"),
-        pytest.param({"value": [["Piano tuning", [1], True]]}, "a string, a number, a boolean or null", id="list-cell"),
-        pytest.param({"value": [["Piano tuning", {"n": 1}, True]]}, "a string, a number, a boolean or null",
-                     id="object-cell"),
-        pytest.param({"widget": "money"}, "names no widget and no row", id="widget"),
-        pytest.param({"row": {"currency": "EUR"}}, "names no widget and no row", id="row"),
+        pytest.param({"value": [["Piano tuning", [1], True]]}, "a string, a finite number", id="list-cell"),
+        pytest.param({"value": [["Piano tuning", {"n": 1}, True]]}, "a string, a finite number", id="object-cell"),
+        pytest.param({"widget": "money"}, "names no widget and no widget row", id="widget"),
+        pytest.param({"row": {"currency": "EUR"}}, "names no widget and no widget row", id="row"),
     ],
 )
 def test_a_table_fact_of_any_other_shape_is_refused_and_says_why(shape, refusal):
     with pytest.raises(ValidationError, match=refusal):
         DecisionFact.model_validate({**LINES.model_dump(mode="json"), **shape})
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf")])
+def test_a_table_cell_is_a_finite_number(number):
+    with pytest.raises(ValidationError, match="a string, a finite number"):
+        DecisionFact.model_validate({**LINES.model_dump(mode="python"), "value": [["Piano tuning", number, True]]})
+
+
+def test_the_facts_run_in_order_plain_runs_together_and_each_table_alone():
+    """The card's ordering case (DecisionContext.test.tsx): two plain facts, two tables, one plain fact."""
+
+    supplier, number, total = _fact("Supplier", "Acme Ltd"), _fact("Number", "INV-7"), _fact("Total", "120.00")
+    lines = DecisionFact(pointer="/lines", label="Lines", authority="source", columns=("Description",),
+                         value=[["Tuning"]])
+    checks = DecisionFact(pointer="/checks", label="Checks", authority="source", columns=("Check", "Status"),
+                          value=[["Total", "Passed"]])
+    assert fact_runs([supplier, number, lines, checks, total]) == [[supplier, number], lines, checks, [total]]
+    assert fact_runs([]) == [] and fact_runs([lines]) == [lines]
+    assert [lines.is_table, supplier.is_table] == [True, False]
+
+
+@pytest.mark.parametrize(("authority", "word"), [("source", ""), ("correction", "correction"),
+                                                ("unverified", "unverified")])
+def test_every_authority_has_its_word(authority, word):
+    assert _fact("Amount", "1", authority=authority).authority_word == word
 
 
 def test_a_plain_fact_stores_no_columns_and_a_context_stored_before_tables_still_validates():

@@ -1,7 +1,8 @@
 """The proposal and the evidence accompanying one question."""
 
+import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from inspect import signature
 from typing import Annotated, Any, cast
 
@@ -9,6 +10,7 @@ from django.apps import apps
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
 from django.db import models
 from django.template.defaultfilters import yesno
+from django.utils.translation import pgettext
 from pydantic import (
     MISSING,
     AwareDatetime,
@@ -32,7 +34,7 @@ from angee.base.validators import SavedRow
 from angee.decisions.mixins import DecisionTargetMixin
 from angee.graphql.data.metadata import data_resource_contributions
 from angee.graphql.schema import schema_parts_for
-from angee.provenance.evidence import EvidenceFact, EvidenceReference
+from angee.provenance.evidence import EvidenceFact, EvidenceReference, FactAuthority
 
 
 class DecisionRecordReference(EvidenceReference):
@@ -58,6 +60,10 @@ def title_case(name: str) -> str:
     return re.sub(r"\b\w", lambda letter: letter.group(0).upper(), spaced, flags=re.ASCII)
 
 
+EMPTY_VALUE = "—"
+"""How an absent value reads: ``@angee/ui``'s ``EMPTY_VALUE``, the one placeholder the card writes too."""
+
+
 def _value_text(value: JsonValue) -> str:
     if isinstance(value, list):
         return "; ".join(_value_text(item) for item in value)
@@ -67,19 +73,21 @@ def _value_text(value: JsonValue) -> str:
         )
     if isinstance(value, bool):
         return str(yesno(value))
-    return "-" if value is None else str(value)
+    return EMPTY_VALUE if value is None else str(value)
 
 
 class DecisionFact(EvidenceFact):
     """One labelled value the card shows beside a question, with its authority and evidence.
 
-    A fact whose ``columns`` name its column headings, one or more, is a **table**:
-    its ``value`` is a list of rows, each a list of exactly one cell per heading, and
-    a cell is a string, a number, a boolean or null. A table names no ``widget`` and
-    no ``row``. Every other fact is plain, ``columns`` ``None``, and its stored form
-    carries no ``columns`` key, so a context stored before tables existed reads
-    unchanged. A table is one fact with one evidence list: a reader is shown it whole
-    or not at all (``Decision.facts_for``). Its author caps its rows.
+    A fact whose ``columns`` name its column headings, one or more, is a **table**
+    (:attr:`is_table`): its ``value`` is a list of rows, each a list of exactly one
+    cell per heading, and a cell is a string, a finite number, a boolean or null. A
+    table names no ``widget`` and no widget ``row``. Every other fact is plain,
+    ``columns`` ``None``, and its stored form carries no ``columns`` key, so a context
+    stored before tables existed reads unchanged. A table is one fact with one
+    evidence list: a reader is shown it whole or not at all (``Decision.facts_for``).
+    Its author caps its rows, writes its headings and formats its cells in the reader's
+    language: a number reads as it is given.
     """
 
     evidence: tuple[DecisionRecordReference, ...] = ()
@@ -89,12 +97,31 @@ class DecisionFact(EvidenceFact):
         default=None, exclude_if=lambda value: value is None,
     )
 
+    @property
+    def is_table(self) -> bool:
+        """Whether this fact is a table: it names its column headings."""
+        return self.columns is not None
+
+    @property
+    def authority_word(self) -> str:
+        """The word that marks this fact's value when it is not the source's, in the active language; ``""`` else.
+
+        One word per :class:`~angee.provenance.evidence.FactAuthority` member, so a new member fails here until it
+        has its word. The card says the same words (its ``context.correction`` and ``context.unverified``). The words
+        are gettext strings, and no catalog ships, so they read in English until a deployment provides one.
+        """
+        return {
+            FactAuthority.SOURCE: "",
+            FactAuthority.CORRECTION: pgettext("decision fact authority", "correction"),
+            FactAuthority.UNVERIFIED: pgettext("decision fact authority", "unverified"),
+        }[self.authority]
+
     @model_validator(mode="after")
     def validate_table(self) -> "DecisionFact":
         if self.columns is None:
             return self
         if self.widget is not None or self.row:
-            raise ValueError("A table fact names no widget and no row.")
+            raise ValueError("A table fact names no widget and no widget row.")
         if not isinstance(self.value, list):
             raise ValueError("A table fact's value is a list of rows, each a list of cells.")
         for row in self.value:
@@ -102,30 +129,50 @@ class DecisionFact(EvidenceFact):
                 raise ValueError("A table fact's value is a list of rows, each a list of cells.")
             if len(row) != len(self.columns):
                 raise ValueError(f"Each row of a table fact holds {len(self.columns)} cells, one per column.")
-            if any(isinstance(cell, (list, dict)) for cell in row):
-                raise ValueError("A table cell is a string, a number, a boolean or null.")
+            if any(isinstance(cell, (list, dict)) or (isinstance(cell, float) and not math.isfinite(cell))
+                   for cell in row):
+                raise ValueError("A table cell is a string, a finite number, a boolean or null.")
         return self
 
     def as_text(self) -> str:
-        """The value as text, as the card's ``FactValue`` writes it without a widget.
+        """The value as one line of text.
 
-        A list joined by ``;``, an object as ``Key value`` pairs joined by `` · `` (its
-        keys by :func:`title_case`, its empty members left out), a boolean as Django's
-        ``yesno`` in the active language, a ``None`` inside a list as the card's ``-``.
-        A table is its rows joined by ``;``, each its cells joined by `` · ``, without
-        its headings. A fact a widget reads gives its bare value:
-        its ``row`` is the widget's context, which only the widget reads, and no widget
-        declares a text form yet.
+        A plain value as the card's ``FactValue`` writes it without a widget: a list
+        joined by ``;``, an object as ``Key value`` pairs joined by `` · `` (its keys by
+        :func:`title_case`, its empty members left out), a boolean as Django's ``yesno``
+        in the active language, a ``None`` inside a list as :data:`EMPTY_VALUE`. A
+        table, which the card draws as a table, as its own text form: its rows
+        (:meth:`text_rows`) joined by ``;``, each its cells joined by `` · ``, without its
+        headings. A fact a widget reads gives its bare value: its ``row`` is the widget's
+        context, which only the widget reads, and no widget declares a text form yet.
         """
-        if self.columns is not None:
+        if self.is_table:
             return "; ".join(" · ".join(row) for row in self.text_rows())
         return _value_text(self.value)
 
     def text_rows(self) -> list[list[str]]:
-        """A table's rows with each cell as text, as :meth:`as_text` writes a cell; none for a plain fact."""
-        if self.columns is None:
-            return []
+        """A table's rows with each cell as text, as :meth:`as_text` writes a value; only a table has rows."""
+        if not self.is_table:
+            raise ValueError("Only a table fact has rows.")
         return [[_value_text(cell) for cell in row] for row in cast(list[list[JsonValue]], self.value)]
+
+
+def fact_runs(facts: Iterable[DecisionFact]) -> list[DecisionFact | list[DecisionFact]]:
+    """``facts`` in order, as a reader is shown them: each run of consecutive plain facts one list, each table alone.
+
+    The one grouping rule a question's facts are drawn by. Its twin is the card's run grouping in
+    ``decisions/web/src/DecisionContext.tsx``, which draws a run as one grid.
+    """
+    runs: list[DecisionFact | list[DecisionFact]] = []
+    for fact in facts:
+        last = runs[-1] if runs else None
+        if fact.is_table:
+            runs.append(fact)
+        elif isinstance(last, list):
+            last.append(fact)
+        else:
+            runs.append([fact])
+    return runs
 
 
 class DecisionContext(BaseModel):

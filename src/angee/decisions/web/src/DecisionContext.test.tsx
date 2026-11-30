@@ -6,7 +6,12 @@ import { createRouteHref, defaultWidgets } from "@angee/ui";
 import { createUiTestProviders } from "@angee/ui/testing";
 import { testDataResource } from "@angee/metadata/testing";
 
-import { DecisionContext, FactValue } from "./DecisionContext";
+import { DecisionContext as DecisionContextView, FactValue, parseDecisionContext } from "./DecisionContext";
+
+/** The card checks a stored context once and passes the result; these tests check each one as it renders. */
+function DecisionContext({ context, ...props }: { context: unknown; reasonOnly?: boolean; representedRecords?: readonly string[] }) {
+  return <DecisionContextView context={parseDecisionContext(context)} {...props} />;
+}
 
 const { Provider, clearClients } = createUiTestProviders({
   resources: [testDataResource("notes.Note"), testDataResource("storage.File"), testDataResource("knowledge.Page")],
@@ -41,9 +46,9 @@ describe("decision context", () => {
     }} /></ShellPageTestProviders></Provider>);
     expect(await screen.findByText("7")).toBeTruthy();
     expect(screen.getByText("Count")).toBeTruthy();
-    expect(screen.getByTitle("Source")).toBeTruthy();
+    expect(screen.queryByText("(correction)")).toBeNull();
     expect(screen.getByRole("heading", { name: "Facts", level: 2 })).toBeTruthy();
-    expect(screen.getByRole("heading", { name: "Evidence", level: 3 })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Evidence for Count", level: 3 })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "References", level: 2 })).toBeTruthy();
     expect(within(screen.getByRole("region", { name: "References" })).getByRole("link", { name: "Related note" }).getAttribute("href")).toBe("/notes/nte_related");
     expect(screen.getByRole("link", { name: "Evidence file" }).getAttribute("href")).toBe("/storage/fil_source?recordTab=preview&previewPage=fil_source%3A2");
@@ -132,12 +137,12 @@ describe("decision context", () => {
       pointer: "/lines", label: "Lines", authority: "correction", columns: ["Description", "Quantity", "Paid"],
       value: [["Piano tuning", 1, true], ["Travel", null, false]], widget: null, row: {},
     }] }} /></ShellPageTestProviders>);
-    const table = screen.getByRole("table", { name: "Lines" });
-    expect(screen.getByRole("heading", { name: "Lines", level: 3 })).toBeTruthy();
-    expect(screen.getByTitle("Correction").textContent).toBe("Lines");
+    const table = screen.getByRole("table", { name: "Lines (correction)" });
+    expect(screen.getByRole("heading", { name: "Lines (correction)", level: 3 })).toBeTruthy();
+    expect(screen.getByRole("group", { name: "Lines (correction)" }).contains(table)).toBe(true);
     expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["Description", "Quantity", "Paid"]);
     expect(within(table).getAllByRole("columnheader").every((head) => head.getAttribute("scope") === "col")).toBe(true);
-    expect(within(table).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["Piano tuning", "1", "Yes", "Travel", "-", "No"]);
+    expect(within(table).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["Piano tuning", "1", "Yes", "Travel", "—", "No"]);
   });
 
   test("keeps the facts in order: each run of plain facts is one grid and a table stands between them", () => {
@@ -159,8 +164,40 @@ describe("decision context", () => {
       pointer: "/lines", label: "Lines", authority: "source", columns: ["Description"], value: [["Tuning"]],
       evidence: [{ model: "storage.File", id: "fil_bill", label: "Bill" }],
     }] }} /></ShellPageTestProviders></Provider>);
-    expect(screen.getByRole("heading", { name: "Evidence", level: 4 })).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Bill" }).getAttribute("href")).toBe("/storage/fil_bill");
+    expect(screen.getByRole("heading", { name: "Evidence for Lines", level: 4 })).toBeTruthy();
+    const link = screen.getByRole("link", { name: "Bill" });
+    expect(link.getAttribute("href")).toBe("/storage/fil_bill");
+    expect(screen.getByRole("table", { name: "Lines" }).compareDocumentPosition(link) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  test("leaves out a table's evidence the card already shows as a concerned record", () => {
+    render(<Provider><ShellPageTestProviders runtime={runtime}><DecisionContext representedRecords={["fil_bill"]} context={{ facts: [{
+      pointer: "/lines", label: "Lines", authority: "source", columns: ["Description"], value: [["Tuning"]],
+      evidence: [{ model: "storage.File", id: "fil_bill", label: "Bill" }],
+    }] }} /></ShellPageTestProviders></Provider>);
+    expect(screen.getByRole("table", { name: "Lines" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Bill" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Evidence for Lines" })).toBeNull();
+  });
+
+  test("a table with no rows shows the empty placeholder under its headings", () => {
+    render(<ShellPageTestProviders><DecisionContext context={{ facts: [{
+      pointer: "/checks", label: "Checks", authority: "source", columns: ["Check", "Status"], value: [],
+    }] }} /></ShellPageTestProviders>);
+    const table = screen.getByRole("table", { name: "Checks" });
+    expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["Check", "Status"]);
+    const [empty] = within(table).getAllByRole("cell");
+    expect(empty?.textContent).toBe("—");
+    expect(empty?.getAttribute("colspan")).toBe("2");
+  });
+
+  test("a plain fact that is not the source's says so in words", () => {
+    render(<ShellPageTestProviders><DecisionContext context={{ facts: [
+      { pointer: "/amount", label: "Amount", authority: "correction", value: "120.00" },
+      { pointer: "/paid", label: "Paid", authority: "unverified", value: false },
+    ] }} /></ShellPageTestProviders>);
+    expect(screen.getByText("(correction)")).toBeTruthy();
+    expect(screen.getByText("(unverified)")).toBeTruthy();
   });
 
   test.each([
@@ -172,6 +209,9 @@ describe("decision context", () => {
     { facts: [{ pointer: "/t", label: "Not rows", authority: "source", columns: ["A"], value: "x" }] },
     { facts: [{ pointer: "/t", label: "Widget", authority: "source", columns: ["A"], value: [["1"]], widget: "money" }] },
     { facts: [{ pointer: "/t", label: "No headings", authority: "source", columns: [], value: [] }] },
+    { facts: [{ pointer: "/t", label: "Long row", authority: "source", columns: ["A", "B"], value: [["1", "2", "3"]] }] },
+    { facts: [{ pointer: "/t", label: "Object cell", authority: "source", columns: ["A"], value: [[{}]] }] },
+    { facts: [{ pointer: "/t", label: "Row", authority: "source", columns: ["A"], value: [["1"]], row: { currency: "EUR" } }] },
   ])("shows a readable error for unsupported retained context", (context) => {
     render(<ShellPageTestProviders><DecisionContext context={context} /></ShellPageTestProviders>);
     expect(screen.getByRole("alert").textContent).toContain("Context is unavailable.");

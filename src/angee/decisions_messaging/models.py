@@ -29,7 +29,7 @@ from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, Val
 from django.db import IntegrityError, models, transaction
 from django.db.models import F, prefetch_related_objects
 from django.utils import timezone, translation
-from django.utils.text import Truncator
+from django.utils.html import escape
 from django.views.decorators.debug import sensitive_variables
 from rebac import system_context
 
@@ -40,7 +40,7 @@ from angee.base.models.audit import retained_set_null
 from angee.base.models.base import AngeeModel
 from angee.base.origins import configured_public_origin
 from angee.base.querysets import AngeeQuerySet
-from angee.decisions.contracts import DecisionFact, DecisionProposal
+from angee.decisions.contracts import DecisionFact, DecisionProposal, fact_runs
 from angee.messaging.backends import OutboundEmailChannelMissing, SystemChannelMissing
 from angee.messaging_templates.engine import (
     NO_BRAND_KIT,
@@ -77,18 +77,27 @@ DIGEST_QUESTION_LIMIT = 10
 TABLE_ROW_LIMIT = 20
 """The most rows one table fact shows in an asked or reminder mail; "And N more rows in the app." counts the rest."""
 
-QUESTION_CELL_LIMIT = 200
-"""What the table facts of one question may spend in an asked or reminder mail: one for each heading, row and cell.
+QUESTION_CELL_LIMIT = 2 * min(VALUE_ITEMS_LIMIT, RENDER_ITERATION_LIMIT) // 5
+"""What the table facts of one question may spend in an asked or reminder mail: one for each heading, each row and
+each cell, so it counts headings and rows as well as cells (200, two fifths of the render's budget).
 
-Each is one loop render (``RENDER_ITERATION_LIMIT``) and one value item
-(``VALUE_ITEMS_LIMIT``), so a table fact of ``c`` headings and ``r`` rows spends
-``c + r × (c + 1)``. In fact order, a table fact shows its headings and as many of its
-first rows, at most :data:`TABLE_ROW_LIMIT`, as the rest of this budget holds; "And N
-more rows in the app." counts the rows it leaves out, and a table fact whose headings
-no longer fit is counted with the facts the mail does not show. A bill of twelve plain
-facts, a six-column Lines table and a three-column Checks table of twelve rows shows
-twenty lines whole: 6 + 20 × 7 + 3 + 12 × 4 = 197. Plain facts are not counted here:
-:data:`QUESTION_FACT_LIMIT` bounds them, each one row of two cells.
+Each heading, row and cell is one loop render (``RENDER_ITERATION_LIMIT``) and one
+value item (``VALUE_ITEMS_LIMIT``), so a table fact of ``c`` headings and ``r`` rows
+spends ``c + r × (c + 1)``. In fact order, a table fact shows its headings and as many
+of its first rows, at most :data:`TABLE_ROW_LIMIT`, as the rest of this budget holds;
+"And N more rows in the app." counts the rows it leaves out, and a table fact whose
+headings no longer fit is counted with the facts the mail does not show. A bill of
+twelve plain facts, a six-column Lines table and a three-column Checks table of twelve
+rows shows twenty lines whole: 6 + 20 × 7 + 3 + 12 × 4 = 197. Plain facts are not
+counted here: :data:`QUESTION_FACT_LIMIT` bounds them, each one row of two cells.
+
+The worst case of an asked or reminder mail, per render pass: 6 includes, at most
+:data:`QUESTION_RECORD_LIMIT` (5) records and :data:`QUESTION_CHOICE_LIMIT` (125)
+choices, at most 54 renders for the runs and tables and their plain rows (two per
+table and three per plain fact, eight plain facts alternating with seven tables), and
+this budget's 200: 390 of ``RENDER_ITERATION_LIMIT`` (500). Its values hold 5 + 125 +
+46 + 200 = 376 of ``VALUE_ITEMS_LIMIT`` (500) list items. The decision mail tests
+render it.
 """
 
 
@@ -99,27 +108,25 @@ def _text_limit(questions: int, *, texts: int, share: int) -> int:
     most ``VALUE_STRING_LIMIT``. The facts of the questions a mail lists take at most
     half of it (a label and a text each, at most :data:`QUESTION_FACT_LIMIT` per
     question), their reasons a quarter, and the rest of the mail the last quarter. An
-    ellipsis ends what is cut; the app shows it whole. The bound counts characters as
-    Django's ``Truncator`` does, while JSON writes a quote, backslash or newline in two
-    (the debt the README names), so a mail whose texts are mostly those can still pass
-    ``VALUES_JSON_LIMIT``, and that person's mail then fails as a defect.
+    ellipsis ends what is cut (:func:`cut`, which measures a text as the HTML prints it:
+    escaped, every code point counted); the app shows it whole. JSON writes a quote, backslash or newline
+    in two (the debt the README names), so a mail whose texts are mostly those can still
+    pass ``VALUES_JSON_LIMIT``, and that person's mail then fails as a defect.
 
     An asked or reminder mail shows its one question's facts as tables
     (:func:`fact_tables`). Each plain fact keeps its label and value at
     :data:`FACT_TEXT_LIMIT` and each table fact its caption, as a digest's facts keep
     theirs; the headings and cells of the table facts share what those leave of the
     facts' half, ``2 × QUESTION_FACT_LIMIT × FACT_TEXT_LIMIT`` (24,990 characters), the
-    longest cut first and none longer than a plain value. So the facts hold at most
-    24,990 characters whatever their shape, and their authority notes at most fifteen
-    more short words. The worst case of such a mail, per render pass: 6 includes, 5
-    records, :data:`QUESTION_CHOICE_LIMIT` (125) choices, at most 54 renders for the
-    tables and their plain rows (``2 × tables + 3 × plain facts``) and
-    :data:`QUESTION_CELL_LIMIT` (200) for the table facts, 390 of
-    ``RENDER_ITERATION_LIMIT`` (500); 5 + 125 + 46 + 200 = 376 of ``VALUE_ITEMS_LIMIT``
-    (500) value items. Its HTML, the default kit's markup summed with the longest text
-    every limit admits, stays under Gmail's clipping size (the decision mail tests
-    measure it). A digest lists its questions' facts as one line each and no table:
-    tables in ten questions would pass its render budget.
+    longest cut first and none longer than a plain value. So the facts print at most
+    24,990 characters whatever their shape and alphabet, and their authority notes at
+    most fifteen short words more. Every fact sits in the render's loops (runs, rows,
+    cells), whose output ``RENDER_OUTPUT_LIMIT`` (200,000) counts once a character: at
+    most those 24,990, the ``wbr`` filter's break points (five a sixteen characters) and
+    the tables' markup, about 200 bytes a heading or cell, so under half the budget.
+    The decision mail tests send the fullest mails in ASCII, ``&``, ``'`` and CJK text.
+    A digest lists its questions' facts as one line each and no table: tables in ten
+    questions would pass its render budget.
     """
 
     return min(VALUE_STRING_LIMIT, VALUES_JSON_LIMIT // (share * questions * texts))
@@ -380,21 +387,42 @@ def shared_values(decision: Any, *, origin: str, choice_limit: int) -> dict[str,
     }
 
 
-def authority_note(fact: DecisionFact) -> str:
-    """What follows a fact's value in mail when it is not the source's: the card's word, in the active language.
+def printed_length(text: str) -> int:
+    """The characters ``text`` prints in a mail's HTML: escaped as the engine escapes a value, every code point counted.
 
-    A mail's values are read in its template row's language, so the note reads in it;
-    an override of the question part cannot reword it.
+    It bounds what the text adds to the values' JSON and to the render's output alike:
+    a combining mark counts, and so does each character of ``&amp;`` or ``&#x27;``.
     """
 
-    notes = {"correction": translation.gettext("correction"), "unverified": translation.gettext("unverified")}
-    return f" ({notes[fact.authority]})" if fact.authority in notes else ""
+    return len(escape(text))
+
+
+def cut(text: str, limit: int) -> str:
+    """``text`` cut so it prints at most ``limit`` characters (:func:`printed_length`), an ellipsis ending what is cut.
+
+    The one cut of a mail's texts, so the budgets they share hold for any text: one with
+    no character the HTML escapes keeps ``limit`` characters.
+    """
+
+    if printed_length(text) <= limit:
+        return text
+    kept, over = 0, min(len(text), limit)
+    while kept < over:  # the longest prefix that prints, with the ellipsis, within the limit
+        middle = (kept + over + 1) // 2
+        kept, over = (middle, over) if printed_length(text[:middle]) <= limit - 1 else (kept, middle - 1)
+    return text[:kept] + "…"
+
+
+def authority_note(fact: DecisionFact) -> str:
+    """What follows a fact's value in mail when it is not the source's: its word (``DecisionFact.authority_word``)."""
+
+    return f" ({fact.authority_word})" if fact.authority_word else ""
 
 
 def fact_text(fact: DecisionFact, *, text_limit: int) -> str:
     """A fact's value as mail writes it: ``DecisionFact.as_text`` cut to ``text_limit``, then :func:`authority_note`."""
 
-    return Truncator(fact.as_text()).chars(text_limit) + authority_note(fact)
+    return cut(fact.as_text(), text_limit) + authority_note(fact)
 
 
 def fact_values(fact: DecisionFact, *, text_limit: int) -> dict[str, Any]:
@@ -404,17 +432,18 @@ def fact_values(fact: DecisionFact, *, text_limit: int) -> dict[str, Any]:
     (:data:`DIGEST_FACT_TEXT_LIMIT`); a table fact is its text form, its rows on one line.
     """
 
-    return {"label": Truncator(fact.label).chars(text_limit), "value": fact_text(fact, text_limit=text_limit)}
+    return {"label": cut(fact.label, text_limit), "value": fact_text(fact, text_limit=text_limit)}
 
 
 def _longest_within(texts: Sequence[str], budget: int, most: int) -> int:
     """The longest each of ``texts`` may run so they hold at most ``budget`` characters together, none over ``most``.
 
-    The longest are cut first, to one common length, at least the cut's one character;
-    the texts shorter than it stay whole.
+    Each is measured as it prints (:func:`printed_length`). The longest are cut first
+    (:func:`cut`), to one common length, at least the cut's one character; the texts
+    shorter than it stay whole.
     """
 
-    lengths = sorted(min(len(text), most) for text in texts)
+    lengths = sorted(min(printed_length(text), most) for text in texts)
     spent = 0
     for index, length in enumerate(lengths):
         if spent + length * (len(lengths) - index) > budget:
@@ -426,50 +455,44 @@ def _longest_within(texts: Sequence[str], budget: int, most: int) -> int:
 def fact_tables(facts: Sequence[DecisionFact], *, text_limit: int) -> tuple[list[dict[str, Any]], int]:
     """The tables ``parts/decisions_messaging.question`` shows ``facts`` as, in order, and the facts they leave out.
 
-    The grouping rule is the card's, written again here: each run of consecutive plain
-    facts is one table, each table fact stands alone (``DecisionContext.tsx`` in
-    decisions' web fragment draws the same runs as grids). A run is two columns without
-    headings: each fact's label, then its value (:func:`fact_text`). A table fact is
-    captioned by its label and authority note, with its headings and its first rows as
-    :data:`QUESTION_CELL_LIMIT` and :data:`TABLE_ROW_LIMIT` allow; ``more_rows`` counts
-    the rows it leaves out, and a table fact whose headings no longer fit is left out
-    whole and counted. Labels, plain values and captions are cut to ``text_limit``; the
-    headings and cells share what those leave of ``2 × QUESTION_FACT_LIMIT ×
-    text_limit``, the longest cut first, none longer than ``text_limit``
-    (:func:`_text_limit` states the worst case).
+    ``decisions.contracts.fact_runs`` groups them: each run of plain facts is a table of
+    two columns without headings, each fact's label then its value (:func:`fact_text`);
+    each table fact is its own, captioned by its label and authority note, with its
+    headings and its first rows as :data:`QUESTION_CELL_LIMIT` and
+    :data:`TABLE_ROW_LIMIT` allow; ``more_rows`` counts the rows it leaves out, and a
+    table fact whose headings no longer fit is left out whole and counted. Labels, plain
+    values and captions are cut to ``text_limit``; the headings and cells share what
+    those leave of ``2 × QUESTION_FACT_LIMIT × text_limit``, the longest cut first, none
+    longer than ``text_limit`` (:func:`_text_limit`).
     """
 
     tables: list[dict[str, Any]] = []
-    run: list[list[str]] | None = None
     left, dropped = QUESTION_CELL_LIMIT, 0
-    for fact in facts:
-        if fact.columns is None:
-            if run is None:
-                run = []
-                tables.append({"caption": "", "columns": [], "rows": run, "more_rows": 0})
-            run.append([Truncator(fact.label).chars(text_limit), fact_text(fact, text_limit=text_limit)])
+    for run in fact_runs(facts):
+        if isinstance(run, list):
+            rows = [[cut(fact.label, text_limit), fact_text(fact, text_limit=text_limit)] for fact in run]
+            tables.append({"caption": "", "columns": [], "rows": rows, "more_rows": 0})
             continue
-        run = None
-        width = len(fact.columns)
-        if width > left:
+        columns = list(run.columns or ())
+        if len(columns) > left:
             dropped += 1
             continue
-        rows = fact.text_rows()
-        shown = min(len(rows), TABLE_ROW_LIMIT, (left - width) // (width + 1))
-        left -= width + shown * (width + 1)
+        rows = run.text_rows()
+        shown = min(len(rows), TABLE_ROW_LIMIT, (left - len(columns)) // (len(columns) + 1))
+        left -= len(columns) + shown * (len(columns) + 1)
         tables.append({
-            "caption": Truncator(fact.label).chars(text_limit) + authority_note(fact),
-            "columns": list(fact.columns), "rows": rows[:shown], "more_rows": len(rows) - shown,
+            "caption": cut(run.label, text_limit) + authority_note(run),
+            "columns": columns, "rows": rows[:shown], "more_rows": len(rows) - shown,
         })
-    spent = sum(len(table["caption"]) for table in tables) + sum(
-        len(text) for table in tables if not table["columns"] for row in table["rows"] for text in row
+    spent = sum(printed_length(table["caption"]) for table in tables) + sum(
+        printed_length(text) for table in tables if not table["columns"] for row in table["rows"] for text in row
     )
     texts = [text for table in tables if table["columns"] for row in (table["columns"], *table["rows"]) for text in row]
     longest = _longest_within(texts, 2 * QUESTION_FACT_LIMIT * text_limit - spent, text_limit)
     for table in tables:
         if table["columns"]:
-            table["columns"] = [Truncator(text).chars(longest) for text in table["columns"]]
-            table["rows"] = [[Truncator(text).chars(longest) for text in row] for row in table["rows"]]
+            table["columns"] = [cut(text, longest) for text in table["columns"]]
+            table["rows"] = [[cut(text, longest) for text in row] for row in table["rows"]]
     return tables, dropped
 
 
@@ -501,7 +524,7 @@ def question_values(
     grouped, dropped = fact_tables(shown, text_limit=text_limit) if tables else ([], 0)
     return {
         **shared,
-        "reason": Truncator(row.context_for(reader).reason).chars(reason_limit),
+        "reason": cut(row.context_for(reader).reason, reason_limit),
         "records": labels[:QUESTION_RECORD_LIMIT],
         "more_records": max(len(labels) - QUESTION_RECORD_LIMIT, 0),
         "facts": [] if tables else [fact_values(fact, text_limit=text_limit) for fact in shown],

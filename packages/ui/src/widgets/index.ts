@@ -50,7 +50,7 @@ export { canonicalOptionValue, optionLabel, optionTextLabel, optionToken, relati
 export { StatusbarSteps, StatusbarSkeleton, type StatusbarStep, type StatusbarStepsProps } from "./statusbar";
 export { VisibilityControl } from "./visibility";
 export type { VisibilityControlProps } from "./visibility";
-export { JsonValueSchema } from "./json-value";
+export { JsonScalarSchema, JsonValueSchema } from "./json-value";
 export { formatJson } from "./json-format";
 export { widgetLabel } from "./label";
 export { slugify } from "./slug";

@@ -38,6 +38,7 @@ from django.template.base import DebugLexer, Node, Parser, tag_re
 from django.template.defaulttags import TemplateLiteral
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone, translation
+from django.utils.html import escape
 from django.utils.safestring import SafeString, mark_safe
 from hypothesis import HealthCheck, event, example, given, settings
 from hypothesis import strategies as st
@@ -67,6 +68,7 @@ from angee.messaging_templates.engine import (
     RENDER_OUTPUT_LIMIT,
     SUBJECT_TOO_LONG,
     VALUE_NOT_LINKABLE,
+    WBR_RUN_LENGTH,
     MessageTemplateEngine,
     RefusalSource,
     RenderBudget,
@@ -305,6 +307,7 @@ GUARD_FILTERS = {
     "floatformat": ((False, None, None), "(text, arg=-1)"),
     "length": ((False, None, None), "(value)"),
     "linebreaksbr": ((True, True, None), "(value, autoescape=True)"),
+    "wbr": ((True, True, None), "(value: 'Any', autoescape: 'bool' = True) -> 'SafeString'"),
     "lower": ((False, None, None), "(value)"),
     "pluralize": ((False, None, None), "(value, arg='s')"),
     "title": ((False, None, None), "(value)"),
@@ -414,7 +417,13 @@ LONG = "a" * 1_001
         pytest.param({"source": "a {{ b", "format": "html", "text_source": "x"}, "opens no template code",
                      id="6-text-opener"),
         pytest.param({"source": "<p>{{ a }}</p>", "format": "html", "text_source": "{{ a|linebreaksbr }}",
-                      "variables": {"a": "x"}}, "writes <br> into plain text", id="7-linebreaksbr-text"),
+                      "variables": {"a": "x"}}, "linebreaksbr writes markup into plain text", id="7-linebreaksbr-text"),
+        pytest.param({"source": "{{ a|wbr:'x' }}", "variables": {"a": "x"}, "format": "html", "text_source": "x"},
+                     "wbr takes no argument", id="5-wbr-argument"),
+        pytest.param({"source": "<p>{{ a }}</p>", "format": "html", "text_source": "{{ a|wbr }}",
+                      "variables": {"a": "x"}}, "wbr writes markup into plain text", id="7-wbr-text"),
+        pytest.param({"source": "<p>{{ a|wbr|upper }}</p>", "format": "html", "text_source": "x",
+                      "variables": {"a": "x"}}, "wbr writes markup, so it is the last filter", id="7-wbr-last"),
         pytest.param({"source": "Hi{% endblock %}{% block x %}X"}, "a template writes neither", id="8-author-block"),
         pytest.param({"subject": '{% include "parts/x" only %}'}, "not used in a subject", id="8-subject-include"),
         pytest.param({"source": '{% include "layouts/plain" only %}'}, "only blocks and parts", id="9-include-kind"),
@@ -607,7 +616,7 @@ OFF_THE_LIST = [
     "select", "option", "frameset", "frame", "object", "embed", "applet", "param", "form", "input", "button", "label",
     "link", "base", "video", "audio", "source", "track", "picture", "map", "area", "colgroup", "col", "caption",
     "marquee", "isindex", "image", "portal", "bgsound", "keygen", "dialog", "details", "summary", "menu", "slot",
-    "search", "nobr", "listing", "xml", "o:p", "abbr", "q", "wbr",
+    "search", "nobr", "listing", "xml", "o:p", "abbr", "q",
 ]
 """Elements off :data:`MAIL_ELEMENTS`: every mode-switching, framing, form, embedded and foreign element, and others."""
 
@@ -1187,7 +1196,7 @@ def _reading(html: str, *, scripting: bool) -> tuple[list[tuple[Any, ...]], list
     for element in root.iter():
         if not isinstance(element.tag, str):
             markup.append(("comment", element.text))
-        elif element.tag != "br" or element.attrib:  # linebreaksbr writes a bare <br> after escaping, as it may
+        elif element.tag not in ("br", "wbr") or element.attrib:  # a bare <br> or <wbr> a markup filter writes
             markup.append(("start", element.tag, tuple(element.attrib.items())))
             if element.tag in ("style", "script"):
                 raw.append(element.text or "")
@@ -1507,7 +1516,7 @@ def test_a_value_never_becomes_markup_through_markdown(kit: Any, source: str, he
 PROPERTY_SOURCE = (
     '<p>{{ v }}|{% with w=v %}{{ w }}{% endwith %}|{% include "blocks/echo" with x=v only %}|'
     "{% for i in items %}{{ i }}{% endfor %}|{{ v|default:'d' }}|{{ v|upper }}|{{ v|lower }}|{{ v|capfirst }}|"
-    "{{ v|title }}|{{ v|truncatechars:20 }}|{{ v|truncatewords:3 }}|{{ v|linebreaksbr }}|{{ v|length }}|"
+    "{{ v|title }}|{{ v|truncatechars:20 }}|{{ v|truncatewords:3 }}|{{ v|linebreaksbr }}|{{ v|wbr }}|{{ v|length }}|"
     "{{ when|date }}|{{ v|floatformat }}|{{ v|pluralize }}|{{ v|yesno }}</p>"
 )
 PROPERTY_LINKS = (
@@ -1570,6 +1579,28 @@ def test_a_cut_line_break_is_refused_since_markup_is_the_last_filter(plain: Any,
     assert "<br>x — x onmouseover=alert(document.domain)" in html
 
 
+def test_wbr_escapes_its_value_and_breaks_only_a_long_run(plain: Any, kit: Any) -> None:
+    """A word stays whole; a run of non-space longer than WBR_RUN_LENGTH gains <wbr>, escaped piece by piece."""
+
+    del plain
+    template = _mail("<p>{{ v|wbr }}</p>", {"v": "x"}, format="html", text_source="{{ v }}", key="tests.wbr")
+    run = "a&" * (WBR_RUN_LENGTH // 2 + 2)
+    rendered = _render(template, {"v": f"short <words> {run}"}, kit)
+    head, tail = run[:WBR_RUN_LENGTH], run[WBR_RUN_LENGTH:]
+    assert f"<p>short &lt;words&gt; {escape(head)}<wbr>{escape(tail)}</p>" in rendered.html
+    assert f"short <words> {run}" in rendered.plain_text and "wbr" not in rendered.plain_text
+
+
+def test_loop_output_is_charged_once_however_many_loops_enclose_it(plain: Any, kit: Any, work: Any) -> None:
+    """Each character a nested loop writes is charged by that loop alone, not again by every loop around it."""
+
+    del plain
+    source = "<p>{% for a in outer %}{% for b in a %}{% for c in b %}{{ c }}{% endfor %}{% endfor %}{% endfor %}</p>"
+    template = _mail(source, {"outer.*.*.*": "x"}, format="html", text_source="x", key="tests.once")
+    _render(template, {"outer": [[["abc"] * 3] * 3] * 3}, kit)
+    assert max(budget.output_charged for budget in work["passes"]) == 27 * len("abc")
+
+
 def test_only_a_markup_filter_returns_markup(plain: Any, kit: Any) -> None:
     """A filter's result is escaped though Django's filter hands on a safe input, marks its own result safe or returns
     its literal argument; a literal printed alone holds no <, > or "."""
@@ -1587,7 +1618,7 @@ def test_only_a_markup_filter_returns_markup(plain: Any, kit: Any) -> None:
 
 CHAIN_FILTERS = [
     "default:'d'", "upper", "lower", "capfirst", "title", "truncatechars:9", "truncatechars:10", "truncatechars:11",
-    "truncatewords:2", "linebreaksbr", "length", "floatformat", "pluralize", "yesno:'a,b'",
+    "truncatewords:2", "linebreaksbr", "wbr", "length", "floatformat", "pluralize", "yesno:'a,b'",
 ]
 """Every filter that reads a string, with arguments that cut where linebreaksbr writes <br>."""
 CHAIN_MESSAGES = ["aaaaaa\nbb cc", "aaaaaaa\nbb", "aaaaaaaa\nb", "&<>\"'\n\n", "a\n\n\nb", "1.5\n2"]

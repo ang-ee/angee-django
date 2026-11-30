@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type ReactElement, type ReactNode } from "react";
 import * as v from "valibot";
 import { useAuthoredQuery, useSetAuthoredQueryData } from "@angee/refine";
 import { holdsPermission, useSchemaFieldMetadata, modelMetadataForLabel } from "@angee/metadata";
@@ -7,7 +7,7 @@ import {
   RelativeTime, StatusIcon, cn, radioGroupVariants, textRoleVariants,
   actionFormSubmitResult, formSubmitError, titleCase, useAuthoredResourceMutation, useRevealedRecordField,
 } from "@angee/ui";
-import { DecisionContext, DecisionContextSchema, FactValue } from "./DecisionContext";
+import { DecisionContext, FactValue, parseDecisionContext } from "./DecisionContext";
 import { DECISION_MODELS, DecideDocument, DecisionDocument, type Decision } from "./documents.console";
 import { useDecisionsT } from "./i18n";
 import { ProposalSchema, VerdictValuesSchema } from "./proposal";
@@ -88,7 +88,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
       return acceptDecision(DecisionDocument, { id: answered.id }, { decisions_by_pk: answered });
     },
   });
-  const context = v.safeParse(DecisionContextSchema, decision.context);
+  const context = useMemo(() => parseDecisionContext(decision.context), [decision.context]);
   const references = context.success ? [...context.output.references, ...context.output.facts.flatMap((fact) => fact.evidence)] : [];
   const canAnswer = open && holdsPermission(decision, "act");
   const submit = async () => {
@@ -138,7 +138,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
       {summary}
       {!inStep ? <div className={textRoleVariants({ role: "caption" })}><DecisionOriginOutlet />
         {decision.requester ? <>{" · "}{t("decision.requestedBy", { name: decision.requester.display_name })}</> : null}</div> : null}
-      <DecisionContext context={decision.context} reasonOnly />
+      <DecisionContext context={context} reasonOnly />
       {proposal.success ? <ul aria-label={t("decision.decided")} className="grid gap-1.5">
         {alternatives.map((alternative) => {
           const picked = chosenKeys.includes(alternative.key);
@@ -160,10 +160,10 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
           </li>;
         })}
       </ul> : <ErrorBanner description={t("decision.invalidProposal")} />}
-      <div className="border-t border-border-subtle pt-2">
+      <div className="min-w-0 border-t border-border-subtle pt-2">
         <div className="flex min-w-0 flex-wrap gap-1">{decision.records.map((record) => record.record_id && record.record_id !== selfId
           ? <span key={record.id}>{recordLink(record.record_id)}</span> : null)}</div>
-        <DecisionContext context={decision.context} representedRecords={decision.records.flatMap((record) => record.record_id ? [record.record_id] : [])} />
+        <DecisionContext context={context} representedRecords={decision.records.flatMap((record) => record.record_id ? [record.record_id] : [])} />
       </div>
     </section></DecisionProvider>;
   }
@@ -194,7 +194,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
             {decision.requester ? t("decision.requestedBy", { name: decision.requester.display_name }) : null}{" · "}<RelativeTime value={decision.created_at} /></div> : null}
         </div>
       </div>
-      <DecisionContext context={decision.context} reasonOnly />
+      <DecisionContext context={context} reasonOnly />
       {proposal.success ? <>
         <div className="mt-3">{proposal.output.multiple ? <div role="group" aria-label={t("decision.multipleAlternatives")} className="grid gap-1.5">
           {alternatives.map((alternative) => {
@@ -222,7 +222,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
       {!compact ? <div className="mt-3 border-t border-border-subtle pt-2">
         <div className="flex min-w-0 flex-wrap gap-1">{decision.records.map((record) => record.record_id && record.record_id !== selfId && !inStep?.records.includes(record.record_id)
           ? <span key={record.id}>{recordLink(record.record_id)}</span> : null)}</div>
-        <DecisionContext context={decision.context} representedRecords={decision.records.flatMap((record) => record.record_id ? [record.record_id] : [])} />
+        <DecisionContext context={context} representedRecords={decision.records.flatMap((record) => record.record_id ? [record.record_id] : [])} />
       </div> : null}
     </section>
   </Card></DecisionProvider>;

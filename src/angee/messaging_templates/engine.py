@@ -3,7 +3,7 @@
 :class:`MessageTemplateEngine` is a standalone :class:`django.template.Engine` that
 loads none of Django's default builtins and exactly one library, this module's
 :data:`register`: Django's own ``if``, ``for``, ``with``, ``comment``, ``block``,
-``include``, ``extends`` and ``templatetag`` compile functions and fourteen
+``include``, ``extends`` and ``templatetag`` compile functions and fifteen
 filters (:data:`ALLOWED_TAGS`, :data:`ALLOWED_FILTERS`). Every other tag and
 filter, ``load`` included, fails at compile. ``include`` and ``extends`` take one
 quoted name, and ``include`` always ends with ``only``.
@@ -48,7 +48,8 @@ from django.template import (
 from django.template.base import FilterExpression, Node, NodeList, Parser, Token
 from django.template.loader_tags import IncludeNode
 from django.template.loaders.base import Loader
-from django.utils.safestring import SafeData, SafeString
+from django.utils.html import escape
+from django.utils.safestring import SafeData, SafeString, mark_safe
 from django.views.decorators.debug import sensitive_variables
 from markdown_it import MarkdownIt
 
@@ -60,15 +61,18 @@ ALLOWED_TAGS = ("if", "for", "with", "comment", "block", "include", "extends", "
 
 ALLOWED_FILTERS = (
     "default", "upper", "lower", "capfirst", "title", "truncatechars", "truncatewords", "linebreaksbr", "length",
-    "date", "floatformat", "pluralize", "yesno", "url",
+    "date", "floatformat", "pluralize", "yesno", "url", "wbr",
 )
-"""The filters a message template may use: Django's own thirteen and :func:`url`."""
+"""The filters a message template may use: Django's own thirteen, :func:`url` and :func:`wbr`."""
 
-MARKUP_FILTERS = frozenset({"linebreaksbr"})
-"""The filters whose output is markup: ``linebreaksbr`` escapes what it reads and writes ``<br>``. A markup filter is
-the last filter of a printed value (the walker's row rules), and no other filter's result is ever marked safe
-(:func:`_charged`). An output is escaped text, a literal (which holds no ``<``, ``>`` or ``"``), or one markup
-filter's whole output."""
+MARKUP_FILTERS = frozenset({"linebreaksbr", "wbr"})
+"""The filters whose output is markup: ``linebreaksbr`` escapes what it reads and writes ``<br>``, :func:`wbr`
+escapes it and writes ``<wbr>``. A markup filter is the last filter of a printed value (the walker's row rules), and
+no other filter's result is ever marked safe (:func:`_charged`). An output is escaped text, a literal (which holds no
+``<``, ``>`` or ``"``), or one markup filter's whole output."""
+
+WBR_RUN_LENGTH = 16
+"""The longest run of non-space characters :func:`wbr` leaves without a break opportunity."""
 
 URL_INPUT_LIMIT = 2_048
 """The longest value :func:`url` reads; a longer one gives no link."""
@@ -87,7 +91,7 @@ FILTER_CHARGE = 100
 
 INPUT_READING_FILTERS = frozenset({
     "upper", "lower", "capfirst", "title", "truncatechars", "truncatewords", "linebreaksbr", "floatformat",
-    "pluralize", "url",
+    "pluralize", "url", "wbr",
 })
 """The filters whose work grows with their input: they copy, scan or parse the string they read, so each call also
 charges its length. ``default``, ``length`` and ``yesno`` hand on or test their input, and ``date`` reads a date, so
@@ -173,7 +177,9 @@ RENDER_ITERATION_LIMIT = 500
 by it."""
 
 RENDER_OUTPUT_LIMIT = 200_000
-"""The characters one render pass's loops may write (:class:`RenderBudget`)."""
+"""The characters one render pass's loops may write (:class:`RenderBudget`), each once however many loops enclose it.
+A loop body joins its nested loops' output once more, so the work of writing it stays within this times the loops a
+tree may nest."""
 
 RENDER_FILTER_INPUT_LIMIT = 500_000
 """What one render pass's filters may read (:class:`RenderBudget`)."""
@@ -205,6 +211,12 @@ class RenderBudget:
         self.limits = {"iterations": iterations, "output": output, "filter_input": filter_input}
         self.left = dict(self.limits)
         self.exceeded = False
+
+    @property
+    def output_charged(self) -> int:
+        """The characters of loop output this pass has charged so far."""
+
+        return self.limits["output"] - self.left["output"]
 
     @classmethod
     def for_lines(cls) -> RenderBudget:
@@ -296,7 +308,11 @@ register = Library()
 
 
 class BudgetedLoopBody(Node):
-    """A ``for`` loop's body: each iteration charges one iteration, then the output it wrote."""
+    """A ``for`` loop's body: each iteration charges one iteration, then the output only it wrote.
+
+    A nested loop's output is part of this body's output, and that loop charged it already; so each character of
+    output is charged once, however many loops enclose it.
+    """
 
     child_nodelists = ("nodelist",)
 
@@ -310,8 +326,9 @@ class BudgetedLoopBody(Node):
 
         budget = RenderBudget.current()
         budget.charge(iterations=1)
+        before = budget.output_charged
         output = self.nodelist.render(context)
-        budget.charge(output=len(output))
+        budget.charge(output=max(0, len(output) - (budget.output_charged - before)))
         return output
 
 
@@ -523,10 +540,35 @@ def clean_link(value: Any, *, path: str = "link") -> str:
     return link
 
 
-for _name in ALLOWED_FILTERS[:-1]:
+def wbr(value: Any, autoescape: bool = True) -> SafeString:
+    """``value`` escaped, with ``<wbr>`` after every :data:`WBR_RUN_LENGTH` characters of a longer run of non-space.
+
+    A word stays whole, while a long link, code or IBAN gains places a reader may wrap it, so a table column holding
+    one need be no wider than its longest word; ``<wbr>`` adds no character to copied text. Without ``autoescape``,
+    in a plain-text form, the walker refuses it (a markup filter).
+    """
+
+    text = str(value)
+    clean = escape if autoescape else str
+    pieces, start = [], 0
+    for run in _LONG_RUN.finditer(text):
+        pieces.append(clean(text[start:run.start()]))
+        word = run.group()
+        pieces.append("<wbr>".join(clean(word[at:at + WBR_RUN_LENGTH]) for at in range(0, len(word), WBR_RUN_LENGTH)))
+        start = run.end()
+    pieces.append(clean(text[start:]))
+    return mark_safe("".join(pieces))  # noqa: S308 - every piece is escaped and <wbr> is static markup
+
+
+_LONG_RUN = re.compile(rf"\S{{{WBR_RUN_LENGTH + 1},}}")
+"""A run of non-space characters longer than :data:`WBR_RUN_LENGTH`."""
+
+
+for _name in ALLOWED_FILTERS[:-2]:
     # No flags: Library.filter would set them on Django's own function, which every engine shares.
     register.filter(_name, _charged(_name, defaultfilters.register.filters[_name]))
 register.filter("url", _charged("url", url), is_safe=False)
+register.filter("wbr", _charged("wbr", wbr), needs_autoescape=True)
 
 
 def filter_names(expression: FilterExpression) -> list[str]:

@@ -287,17 +287,21 @@ def test_the_table_blocks_sample_renders_with_no_warning(library: Any) -> None:
 
 
 def test_the_table_block_is_a_data_table_as_wide_as_the_mail(library: Any) -> None:
+    token = "ES91" + "2100041845" * 3
     rendered = _table(library, caption="Order lines", columns=["Item", "Price"],
-                      rows=[["Piano tuning", "120.00"], ["Travel", "15.00"]])
+                      rows=[["Piano tuning", "120.00"], ["Travel", token]])
     document = _document(rendered.html)
     (table,) = [attrs for name, attrs, _ in document.elements if name == "table"]
     assert "role" not in table and table["aria-label"] == "Order lines"
+    (caption,) = [attrs for name, attrs, _ in document.elements if name == "p"]
+    assert caption["aria-hidden"] == "true", "the table's name announces the caption, once"
     style = table["style"] or ""
     assert table["width"] == "100%" and "width:100%" in style and "border-collapse:collapse" in style
     assert library["kit"].font_body in style and "overflow-wrap:break-word;word-wrap:break-word" in style
     # word-break:break-word lets a column's minimum width break anywhere, so the table squeezed short words mid-word;
-    # overflow-wrap keeps every word whole, and each cell's max-width breaks only a token wider than a cell may grow.
-    assert "word-break" not in rendered.html
+    # overflow-wrap keeps every word whole, and wbr gives a long token the places it may wrap, so no cell is capped.
+    assert "word-break" not in rendered.html and "max-width" not in rendered.html
+    assert f"{token[:16]}<wbr>{token[16:32]}<wbr>{token[32:]}</td>" in rendered.html
     heads = [attrs for name, attrs, _ in document.elements if name == "th"]
     cells = [attrs for name, attrs, _ in document.elements if name == "td"]
     assert len(heads) == 2 and all(attrs["scope"] == "col" for attrs in heads)
@@ -305,13 +309,12 @@ def test_the_table_block_is_a_data_table_as_wide_as_the_mail(library: Any) -> No
     for attrs in (*heads, *cells):
         style = attrs["style"] or ""
         assert "padding:6px 8px" in style and "font-size:14px;line-height:20px" in style
-        assert style.endswith("max-width:160px"), style
         assert re.search(r"border-bottom:1px solid #[0-9a-f]{6}", style), style
         assert {"brand-border"} <= set((attrs["class"] or "").split())
     assert all("brand-muted" in (attrs["class"] or "") for attrs in heads)
     assert all("brand-text" in (attrs["class"] or "") for attrs in cells)
     assert document.tags.index("p") < document.tags.index("table"), "the caption stands above the table"
-    lines = ["Order lines", "Item | Price", "Piano tuning | 120.00", "Travel | 15.00"]
+    lines = ["Order lines", "Item | Price", "Piano tuning | 120.00", f"Travel | {token}"]
     assert rendered.plain_text.splitlines() == lines
 
 
@@ -351,18 +354,18 @@ def test_a_right_to_left_table_aligns_its_headings_to_the_right(library: Any) ->
 def test_an_override_of_the_table_block_is_judged_as_any_blocks_is(library: Any) -> None:
     shipped = library["rows"][("block", "table", "en")]
     cell = '<td\nclass="brand-text brand-border"'
-    assert shipped.source.count(cell) == 1 and shipped.source.count("{{ cell }}</td>") == 1
+    assert shipped.source.count(cell) == 1 and shipped.source.count("{{ cell|wbr }}</td>") == 1
     with system_context(reason="tests.messaging_templates.layout"):
         override = MessageTemplate.objects.override(shipped)
-        override.source = shipped.source.replace("{{ cell }}</td>", "{{ cell|linebreaksbr }}</td>")
+        override.source = shipped.source.replace("{{ cell|wbr }}</td>", "{{ cell|linebreaksbr }}</td>")
         override.full_clean()
         override.save()
         rendered = override.render({"caption": "", "columns": [], "rows": [["Two\nlines"]]}, kit=library["kit"])
         assert "Two<br>lines" in rendered.html
         for edit, refusal in (
             ((cell, '<td onclick="go()"\nclass="brand-text brand-border"'), "onclick attribute is not one a mail"),
-            (("{{ cell }}</td>", "<script>{{ cell }}</script></td>"), "elements alone"),
-            (("{{ cell }}</td>", '<a href="{{ cell }}">x</a></td>'), "url"),
+            (("{{ cell|wbr }}</td>", "<script>{{ cell }}</script></td>"), "elements alone"),
+            (("{{ cell|wbr }}</td>", '<a href="{{ cell }}">x</a></td>'), "url"),
         ):
             override.source = shipped.source.replace(*edit)
             with pytest.raises(ValidationError) as refused:

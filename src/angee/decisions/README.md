@@ -65,9 +65,15 @@ caller slices, as with `concern_labels`. A fact's `row` is its widget's context 
 names no record. `decision.readable_answered_for(reader)` and
 `readable_answer_evidence(reader)` likewise leave out a reference to a dropped model.
 `fact.as_text()` is the one text form of a
-fact's value, the card's without a widget: object keys by `title_case`, the card's
-`titleCase`, a table's rows joined by `;` and their cells by ` · `, and a widget
-fact's bare value; `fact.text_rows()` is a table's rows with each cell in that form.
+fact's value: a plain value as the card writes it without a widget (object keys by
+`title_case`, the card's `titleCase`; an absent value as `EMPTY_VALUE`, "—", the
+card's placeholder), a widget fact's bare value, and a table, which the card draws as
+a table, as its own line: its rows joined by `;`, their cells by ` · `.
+`fact.text_rows()` is a table's rows with each cell in that form; only a table has
+rows. `fact.authority_word` is the word that marks a value that is not the source's
+("correction", "unverified"), one per `FactAuthority` member; the card says the same
+words. It is a gettext string and no catalog ships, so it reads in English until a
+deployment provides one.
 `decision.get_absolute_url()` is the question's console path,
 `/decisions/<public id>`: the [web fragment's](web/README.md) record route, which a
 link sent outside the app joins to the public origin.
@@ -155,14 +161,17 @@ alternative that keeps its current values.
 The question and answer controls precede compact supporting facts. Facts may
 declare a registered read widget and its sibling row context, so formatting
 stays with the app's widgets rather than the decision renderer.
-A fact may instead be a **table**: `DecisionFact.columns` names its column headings,
-and its value is a list of rows, each one string, number, boolean or null per
-heading; a table names no widget and no row, and the model refuses any other shape,
-saying why. A plain fact stores no `columns`, so contexts stored before tables read
-unchanged. A table is one fact with one evidence list, so a reader is shown it whole
-or not at all. The card draws the facts in order: each run of consecutive plain
-facts is one grid, and each table stands alone under its label, scrolling sideways
-inside the card. Its author caps its rows.
+A fact may instead be a **table** (`DecisionFact.is_table`): `DecisionFact.columns`
+names its column headings, and its value is a list of rows, each one string, finite
+number, boolean or null per heading; a table names no widget and no widget `row`, and
+the model refuses any other shape, saying why. A plain fact stores no `columns`, so
+contexts stored before tables read unchanged. A table is one fact with one evidence
+list, so a reader is shown it whole or not at all. Its author caps its rows, writes
+its headings and formats its cells in the reader's language: a number reads as given.
+`fact_runs(facts)` is the one rule facts are drawn by, in order: each run of
+consecutive plain facts together, each table alone. The card draws a run as one grid
+and a table under its label, scrolling sideways inside the card; its run grouping is
+the web twin of `fact_runs`.
 Facts describe evidence; proposed fields live only in alternatives' actions.
 The models are `Decision` and `DecisionRecord`.
 

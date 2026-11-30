@@ -39,12 +39,17 @@ export const tableVariants = tv({
         cell: "h-8 px-2 py-1.5 text-2xs",
       },
     },
+    wrap: {
+      true: { cell: "h-auto py-1.5 align-top whitespace-normal break-words" },
+      false: "",
+    },
   },
   defaultVariants: {
     interactive: false,
     selected: false,
     sticky: false,
     density: "comfortable",
+    wrap: false,
   },
 });
 
@@ -163,9 +168,10 @@ export const TableHead = React.forwardRef<
 });
 TableHead.displayName = "TableHead";
 
-export type TableCellProps = React.TdHTMLAttributes<HTMLTableCellElement> & {
-  className?: string;
-};
+export type TableCellProps = React.TdHTMLAttributes<HTMLTableCellElement> &
+  Pick<TableRecipeProps, "wrap"> & {
+    className?: string;
+  };
 
 /**
  * @owner Table
@@ -173,9 +179,9 @@ export type TableCellProps = React.TdHTMLAttributes<HTMLTableCellElement> & {
 export const TableCell = React.forwardRef<
   HTMLTableCellElement,
   TableCellProps
->(function TableCell({ className, ...props }, ref) {
+>(function TableCell({ className, wrap = false, ...props }, ref) {
   const density = React.useContext(TableDensityContext);
-  const styles = tableVariants({ density });
+  const styles = tableVariants({ density, wrap });
   return <td ref={ref} className={styles.cell({ className })} {...props} />;
 });
 TableCell.displayName = "TableCell";

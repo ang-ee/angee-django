@@ -103,16 +103,16 @@
   name: Table
   description: >-
     Rows of values under column headings, such as an order's lines or a list of checks. An optional caption above it
-    names it; with no headings it has no heading row. It is a data table, as wide as the mail; a word stays whole, and a
-    token wider than a cell may grow (160px), such as a long link, breaks.
+    names it; with no headings it has no heading row. It is a data table, as wide as the mail, its columns as wide as
+    their text asks; a word stays whole, and a long link or code may wrap where the engine's wbr filter lets it.
   format: html
   source: |-
-    {% if caption %}<p class="brand-text"
+    {% if caption %}<p aria-hidden="true" class="brand-text"
     style="margin:0 0 6px;font:600 14px/20px {{ brand.font.body }};color:{{ brand.light.text }}">{{ caption }}</p>{% endif %}<table
     aria-label="{{ caption }}" cellpadding="0" cellspacing="0" width="100%" class="brand-text brand-border"
     style="width:100%;margin:0 0 20px;border-collapse:collapse;border-top:1px solid {{ brand.light.border }};font-family:{{ brand.font.body }};color:{{ brand.light.text }};overflow-wrap:break-word;word-wrap:break-word">{% if columns|length %}<thead><tr>{% for column in columns %}<th
-    scope="col" class="brand-muted brand-border" style="padding:6px 8px;border-bottom:1px solid {{ brand.light.border }};font-size:14px;line-height:20px;font-weight:600;color:{{ brand.light.muted }};text-align:{% if dir == 'rtl' %}right{% else %}left{% endif %};max-width:160px">{{ column }}</th>{% endfor %}</tr></thead>{% endif %}<tbody>{% for row in rows %}<tr>{% for cell in row %}<td
-    class="brand-text brand-border" style="padding:6px 8px;border-bottom:1px solid {{ brand.light.border }};font-size:14px;line-height:20px;color:{{ brand.light.text }};vertical-align:top;max-width:160px">{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>
+    scope="col" class="brand-muted brand-border" style="padding:6px 8px;border-bottom:1px solid {{ brand.light.border }};font-size:14px;line-height:20px;font-weight:600;color:{{ brand.light.muted }};text-align:{% if dir == 'rtl' %}right{% else %}left{% endif %}">{{ column|wbr }}</th>{% endfor %}</tr></thead>{% endif %}<tbody>{% for row in rows %}<tr>{% for cell in row %}<td
+    class="brand-text brand-border" style="padding:6px 8px;border-bottom:1px solid {{ brand.light.border }};font-size:14px;line-height:20px;color:{{ brand.light.text }};vertical-align:top">{{ cell|wbr }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>
   text_source: |-
     {% if caption %}{{ caption }}
     {% endif %}{% if columns|length %}{% for column in columns %}{{ column }}{% if not forloop.last %} | {% endif %}{% endfor %}

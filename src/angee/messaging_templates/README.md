@@ -89,8 +89,11 @@ Anything else fails to compile.
   the same rule of a value before a run with `MessageTemplate.objects.clean_link(value, path="link")`
   ([Sending as system work](#sending-as-system-work)). Dates go through `date` (`date:"DATE_FORMAT"`), money through
   `floatformat`. A path printed with a time (`DATETIME_FORMAT`, `H:i`) takes an
-  aware `datetime`, never a bare date. `linebreaksbr` writes markup, so it is
-  the last filter of a printed value.
+  aware `datetime`, never a bare date. `linebreaksbr` and `wbr` write markup, so
+  each is the last filter of a printed value: `wbr` escapes a value and writes
+  `<wbr>` into each run of more than `WBR_RUN_LENGTH` (16) non-space characters, so
+  a long link, code or IBAN may wrap where a word stays whole; copied text gains no
+  character. Neither writes into a plain-text form.
 - HTML is written in one strict spelling that every reader tokenises alike
   (`SpellingRule` in the [HTML checks](html_checks.py) states each rule with
   its refusal): no control character but tab and newline; a `<` only to open a
@@ -125,8 +128,8 @@ the table as a whole.
 | Dimension | The closed list | Enforced in | Test |
 |---|---|---|---|
 | Tags | `ALLOWED_TAGS`: `if`, `for`, `with`, `comment`, `block`, `include`, `extends`, `templatetag` | [engine](engine.py) `register`: anything else fails to compile | `test_the_engine_registers_exactly_the_allowlist_and_compiles_nothing_else` |
-| Filters | `ALLOWED_FILTERS`: Django's thirteen and `url`; at most four to an expression; literal arguments | `register`; walker `_RowRules.expression` | `test_the_walker_refuses_each_rule` |
-| Filter order and markup | `MARKUP_FILTERS` (`linebreaksbr`) the last filter of a printed value; `url` last, after `default` alone; `date` first; no other filter's result marked safe | `_RowRules.expression`; engine `_charged` | `test_a_cut_line_break_is_refused_since_markup_is_the_last_filter`, `test_only_a_markup_filter_returns_markup`, `test_no_chain_of_filters_lets_a_value_become_markup` |
+| Filters | `ALLOWED_FILTERS`: Django's thirteen, `url` and `wbr`; at most four to an expression; literal arguments | `register`; walker `_RowRules.expression` | `test_the_walker_refuses_each_rule` |
+| Filter order and markup | `MARKUP_FILTERS` (`linebreaksbr`, `wbr`) the last filter of a printed value; `url` last, after `default` alone; `date` first; no other filter's result marked safe | `_RowRules.expression`; engine `_charged` | `test_a_cut_line_break_is_refused_since_markup_is_the_last_filter`, `test_only_a_markup_filter_returns_markup`, `test_no_chain_of_filters_lets_a_value_become_markup` |
 | Literals | no `<`, `>` or `"`; at most 200 characters; never `_(…)` | walker `_literal_refusal` | `test_the_walker_refuses_each_rule` |
 | A row's characters | none of `CONTROL_CHARACTERS` and no carriage return (rule 1); every save writes a carriage return as a newline, as `clean()` does; in no column a lone surrogate, a NUL, a value nested over 64 levels, what JSON cannot write (NaN, an infinity, over 4,300 digits), nor `None` where the column is not null, refused by `clean_fields()` before anything hashes or stores it | walker `_check`, `check_html` (`SOURCE_CONTROLS`), `MessageTemplate.clean_fields`, `MessageTemplate.clean` | `test_a_row_holds_no_control_character_and_a_return_is_a_newline`, `test_the_console_stores_a_carriage_return_as_a_newline`, `test_clean_raises_only_validation_error_and_what_it_admits_saves`, `test_a_nul_is_refused_by_full_clean`, `test_the_console_refuses_what_no_column_can_store` |
 | HTML spelling | `SpellingRule` 2 to 6 and 8 | [HTML checks](html_checks.py) | `test_each_spelling_rule_refuses_with_its_message`, `test_the_strict_spelling_admits_what_every_reader_reads_alike`, `test_a_refusal_says_how_to_write_the_row` |
@@ -164,8 +167,8 @@ preview's 2 s (`review patched` in `test_preview_time`).
 | One row, before anything parses it | `SOURCE_LIMIT` (50,000 characters a column), `LINE_LIMIT`, `OPENERS_PER_LINE`, no opener that opens no template code, `NESTING_LIMIT`, `MARKDOWN_BRACKETS_PER_LINE`, `MARKDOWN_LABEL_SCAN_LIMIT` (50,000 characters of label scans, from the block pass alone); then `CONDITION_OPERATOR_LIMIT`, `FILTERS_PER_EXPRESSION`, `LITERAL_LIMIT` | `headings`, `rules`, `images`: refused before the Markdown pass; the construct table below |
 | One form, straight after the Markdown pass | `FORM_SPAN_LIMIT` (2,000 spans), `TEXT_LIMIT` characters of text, `FORM_OPENERS_PER_LINE` | `headings`, `rules`, refused before the HTML checks read them |
 | The walk, as it gathers rows | `WALK_SOURCE_LIMIT` (150,000 characters of source), each level counted from its rows' `text_length` (the database's `Length`, in characters) before their text is read; `WALK_VARIABLES_LIMIT` (100,000 characters of the rows' `variables` as JSON), each level counted from its rows' `variables_length` before their `variables` are read, and each row again in characters (`json.dumps(..., ensure_ascii=False)`): a bound, not an exact count. On PostgreSQL the two agree in length; on SQLite the level's count reads Django's stored text, which writes each non-ASCII character as a six-character escape (an astral one as twelve), so there the rows a walk includes declare at most about 16,600 non-ASCII characters together (8,300 astral), while a row's own walk counts characters; `description` and `sample` never read; each checked row's nodes, outputs and text against the tree's caps; what its rows' checks read, `WALK_READ_LIMIT` (600,000 characters of forms) and `WALK_SPAN_READ_LIMIT` (4,000 spans), comments included; no row fetched past `INCLUDE_DEPTH_LIMIT` includes below its tree's root; a saving walk's include targets resolved in one query a level | `quotes`, `single`, `fivedeep`, `thousand`: refused after one to three row checks; `combined`: refused at the read caps after four; a chain of 900 includes: 27 queries on the saving walk, 6 on the render-side judge (`test_a_chain_past_the_include_depth_is_refused_before_the_gather_reads_it`); a level of 600 parts of 48,999 characters: refused with none of its text read, in one query (`test_a_level_is_counted_before_its_text_is_read`); a tree of exactly 150,000 characters, astral ones among them, renders (`test_a_walk_at_the_source_cap_renders_and_one_character_more_is_refused_unread`); 400 parts each declaring one 40,000-character description or path: refused with none of their variables read (`test_a_level_s_variables_are_counted_before_they_are_read`); a tree declaring exactly 100,000 characters renders (`test_a_walk_at_the_variables_cap_renders_and_one_character_more_is_refused_unread`); `test_a_saving_walk_resolves_a_level_in_one_query` (24 queries: a level is two, its sizes and rows, then its text) |
-| Each tree a pass renders | `NODE_LIMIT`, `OUTPUT_LIMIT`, `TEXT_LIMIT`, `LOOP_DEPTH_LIMIT` (four loops, counted through includes: the `table` block's rows and cells inside a list of tables inside a list of questions; each iteration at every depth spends the pass's `RenderBudget`, so a deeper loop does no more work), `INCLUDE_DEPTH_LIMIT` | `review`; `18-loop-depth` refuses five |
-| Each pass | `RenderBudget`: 500 loop or include renders, 200,000 characters of loop output, 500,000 of filter input; a tenth for the subject and preheader | `q11b-combined`, `review`'s render, `review-subject` |
+| Each tree a pass renders | `NODE_LIMIT`, `OUTPUT_LIMIT`, `TEXT_LIMIT`, `LOOP_DEPTH_LIMIT` (four loops, counted through includes: a table's rows and cells, a list of tables, and a listing row reaching a part that lists tables, since a part shared with a listing row is walked whole; every iteration at every depth, and each character of output once, spends the pass's `RenderBudget`), `INCLUDE_DEPTH_LIMIT` | `review`; `18-loop-depth` refuses five |
+| Each pass | `RenderBudget`: 500 loop or include renders, 200,000 characters of loop output (each once, however many loops enclose it), 500,000 of filter input; a tenth for the subject and preheader | `q11b-combined`, `review`'s render, `review-subject` |
 | The values | `prepare()` costs a constant per declared path per value; `VALUES_JSON_LIMIT`, `VALUE_STRING_LIMIT`, `VALUE_ITEMS_LIMIT` | `dated` |
 | The call stack | the caps above keep the deepest admitted row (16 nested tags in each of four rows, three includes, four loops, a ten-operator condition) 259 frames over its caller's | `test_the_deepest_admitted_row_and_values_render` (under 300) |
 
@@ -249,7 +252,8 @@ whole, a layout around a fixed body, subject and preheader, a block or part
 alone. It returns the rendered message, or none, and warnings
 (`TemplateWarningCode`): a long subject, an empty or long preheader, a declared
 value nothing reads, a declared `unsubscribe_url` the body does not show, an
-empty plain-text body, HTML near Gmail's clipping size, or a render error, one
+empty plain-text body, HTML near Gmail's clipping size (`html_size`, its UTF-8 or
+quoted-printable bytes, whichever is longer, past `SIZE_WARNING_BYTES`), or a render error, one
 for each refusal, naming the column it belongs to (`field`, none for a refusal
 of the row as a whole). A `patch` of edited columns previews the row as it
 would save. It asks `write` as well as `preview`, and what the save's own gates
@@ -556,15 +560,18 @@ This addon ships the `base` layout, the `header`, `footer`, `button`, `quote`,
 English and, for the parts, Spanish. The `table` block is a data table, not a
 presentation one: an optional `caption` above it, `columns.*` as `th scope="col"`
 headings (no heading row when there are none) and `rows.*.*` as its cells, as wide as
-the mail, its cells padded and ruled. A word stays whole, so a column is at least its
-longest word wide (`overflow-wrap:break-word`; `word-break:break-word` would let auto
-table layout squeeze short columns until their words split); each cell grows to at
-most 160px (`max-width`), so a longer token, a link or a code, breaks rather than
-widening the mail. A table whose columns' longest words, plus padding, pass the mail's
-534px content column overflows its card instead of splitting words. Its plain-text form is the
-caption, then the headings and each row on a line, cells joined by ` | `. Its two loops
-count toward the walk's `LOOP_DEPTH_LIMIT` of four through includes, so a row may
-list tables, and a list may hold such rows, but no deeper. The layout is one 600px column with the
+the mail, its cells padded and ruled; the table's name is its caption, said once (the
+visible caption is hidden from assistive technology). Its columns take the widths
+their text asks. A word stays whole (`overflow-wrap:break-word`; `word-break:break-word`
+would let auto table layout squeeze short columns until their words split), and its
+headings and cells go through `wbr`, so a long link or code wraps at its break points
+instead of widening the mail: in a 600px mail a six-column table holding a
+120-character token stays within the column. A table whose columns' longest words,
+plus padding, pass the mail's 534px content column (six columns on a phone) overflows
+its card instead of splitting words. Its plain-text form is the caption, then the
+headings and each row on a line, cells joined by ` | `, without break points. Its two
+loops count toward the walk's `LOOP_DEPTH_LIMIT` of four through includes, so a row
+may list tables, and a list may hold such rows, but no deeper. The layout is one 600px column with the
 header and footer blocks around the content; it writes the light colours inline
 and sets the dark ones in `<style>` from role classes (`brand-text`,
 `brand-primary`, …), and `.brand-radius` rounds the button and the record card.

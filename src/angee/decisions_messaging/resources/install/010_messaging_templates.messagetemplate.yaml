@@ -160,7 +160,7 @@
     question.url: Where the question opens in the app.
     question.choices.*: The labels of the alternatives it offers, the first few.
     question.more_choices: How many more alternatives it offers than it names.
-  must_print: [question.url]
+  must_print: [question.tables.*.rows.*.*, question.url]
   sample:
     person:
       first_name: Ana
@@ -239,7 +239,7 @@
     question.url: Where the question opens in the app.
     question.choices.*: The labels of the alternatives it offers, the first few.
     question.more_choices: How many more alternatives it offers than it names.
-  must_print: [question.url]
+  must_print: [question.tables.*.rows.*.*, question.url]
   sample:
     person:
       first_name: Ana
@@ -330,7 +330,7 @@
     questions.*.url: Where the question opens in the app.
     questions.*.choices.*: The labels of the alternatives it offers, the first few.
     questions.*.more_choices: How many more alternatives it offers than it names.
-  must_print: [questions.*.url]
+  must_print: [questions.*.facts.*.value, questions.*.url]
   sample:
     person:
       first_name: Ana
