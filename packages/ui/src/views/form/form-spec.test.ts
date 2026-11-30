@@ -272,6 +272,21 @@ describe("deserializeFormSpec", () => {
     },
   );
 
+  test("resolves a definition nested in an embedded contract's own definitions", () => {
+    expect(deserializeFormSpec({
+      $defs: { schema_0: { $defs: { Evidence: { type: "string" } } } },
+      properties: { evidence: { $ref: "#/$defs/schema_0/$defs/Evidence" } },
+    }, defaultWidgets)).toEqual([{ name: "evidence", kind: "string", widget: "text", label: "Evidence" }]);
+    expect(() => deserializeFormSpec({
+      $defs: { schema_0: { $defs: {} } },
+      properties: { evidence: { $ref: "#/$defs/schema_0/$defs/Missing" } },
+    }, defaultWidgets)).toThrow(/Invalid .*evidence.*missing reference/i);
+    expect(() => deserializeFormSpec({
+      $defs: { schema_0: { properties: { evidence: { type: "string" } } } },
+      properties: { evidence: { $ref: "#/$defs/schema_0/properties/evidence" } },
+    }, defaultWidgets)).toThrow(/Invalid .*evidence.*unsupported reference/i);
+  });
+
   test("decodes escaped definition names", () => {
     expect(deserializeFormSpec({
       $defs: { "Identity/with~space ": { type: "string" } },
