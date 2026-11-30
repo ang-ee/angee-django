@@ -17,11 +17,21 @@ from rebac.preflight import _check_new_model
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
 
+from angee.dashboards.models import Dashboard as AbstractDashboard
 from angee.projects.testing.models import Queue
 from angee.spaces.testing.models import Group
 from tests.conftest import create_platform_admin, create_user
 from tests.money_models import Currency, CurrencyRate
-from tests.test_dashboards import DashboardTarget
+
+
+class DashboardTarget(AbstractDashboard):
+    """Production dashboard behavior in the installed test app registry."""
+
+    class Meta(AbstractDashboard.Meta):
+        abstract = False
+        app_label = "portfolio"
+        rebac_resource_type = "dashboards/dashboard"
+
 
 
 @pytest.fixture

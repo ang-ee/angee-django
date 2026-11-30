@@ -17,17 +17,26 @@ from django.db import IntegrityError, transaction
 from django.test import override_settings
 from rebac import actor_context, system_context
 from rebac.roles import grant as grant_role
+from rebac.schema import parse_zed
 
 from angee.base.build import merged_schemas
 from angee.base.checks import check_stored_impl_keys
+from angee.base.permissions import declared_schema_path
 from angee.base.testing.permissions import installed_field_owners
+from angee.iam.testing import create_platform_admin, create_user
 from angee.messaging.backends import ParsedHandle, ParsedMessage, ParsedPart, ParsedThread
 from angee.messaging.models import WebformSubmission
-from angee.messaging.testing.models import Channel, Message
 from angee.webforms.models import Delivery, DeliveryFailed
 from angee.webforms.targets import DeliveryRefused
-from angee.webforms.testing.models import Form, FormVersion, Response, ResponseRecord
-from tests.conftest import Vendor, create_platform_admin, create_user
+from angee.webforms_messaging.tests.fixtures import channel
+
+Channel = apps.get_model("messaging", "Channel")
+Form = apps.get_model("webforms", "Form")
+FormVersion = apps.get_model("webforms", "FormVersion")
+Message = apps.get_model("messaging", "Message")
+Response = apps.get_model("webforms", "Response")
+ResponseRecord = apps.get_model("webforms", "ResponseRecord")
+Vendor = apps.get_model("integrate", "Vendor")
 
 pytestmark = pytest.mark.django_db
 
@@ -47,14 +56,6 @@ ANSWERS = {
     "name": "Ada Example", "email": "ada@example.test", "phone": "555 0100",
     "topics": ["billing", "other"], "topics-Comment": "A refund", "urgent": True,
 }
-
-
-def channel(backend: str = "webform", name: str = "Enquiries") -> Any:
-    """A channel of ``backend``, owned by a user made for it."""
-
-    with system_context(reason="webforms messaging tests setup"):
-        Vendor.objects.get_or_create(slug=backend, defaults={"display_name": backend.title()})
-        return Channel.objects.create_disconnected(create_user(f"{name}-owner"), name=name, backend_class=backend)
 
 
 def form_on(target_channel: Any, *, contact: str = "email", slug: str = "enquiries", name: str = "Enquiry form") -> Any:
@@ -372,11 +373,15 @@ def test_a_form_that_leaves_the_message_target_may_not_keep_its_channel_and_slug
 
 
 def test_the_bridge_declares_the_message_as_a_type_a_response_becomes() -> None:
-    """On the bare host, whose roster has the bridge; the same roster without it declares no message."""
+    """The native bridge contributes the link edge; the authored base schema has none."""
+
+    source = declared_schema_path(apps.get_app_config("webforms"))
+    assert source is not None
+    base = parse_zed(source.read_text())
 
     def declared(configs: list[Any]) -> set[str]:
-        webforms = merged_schemas(configs, field_owners=installed_field_owners(configs))["angee.webforms"]
-        link = webforms.get_definition("webforms/response_record")
+        merged = merged_schemas(configs, field_owners=installed_field_owners(configs))
+        link = merged.get("angee.webforms", base).get_definition("webforms/response_record")
         return set(ResponseRecord.accepted_target_models(definition_for=lambda model: link))
 
     roster = list(apps.get_app_configs())

@@ -9,12 +9,14 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.db import IntegrityError, connection, transaction
 from rebac import system_context
 
-from angee.webforms.testing.models import Form
-from tests.lock_waits import submit, wait_for_lock
-from tests.test_webforms_messaging import channel
+from angee.base.testing.locks import submit, wait_for_lock
+from angee.webforms_messaging.tests.fixtures import channel
+
+Form = apps.get_model("webforms", "Form")
 
 pytestmark = [
     pytest.mark.django_db(transaction=True),

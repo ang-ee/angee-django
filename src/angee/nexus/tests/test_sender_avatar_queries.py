@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -13,10 +14,16 @@ from rebac import system_context
 
 from angee.base.models.identity import public_id_of
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
-from angee.messaging.testing.models import Channel, Handle, Message, Party, Person
+from angee.integrate.testing.records import make_integration
+from angee.nexus.tests.fixtures import console_schema as _schema
 from angee.storage.testing import PNG_BYTES, drive, image_drive  # noqa: F401 -- the image drive avatars land on
-from tests.conftest import File, make_integration
-from tests.test_nexus import _schema
+
+Channel = apps.get_model("messaging", "Channel")
+File = apps.get_model("storage", "File")
+Handle = apps.get_model("parties", "Handle")
+Message = apps.get_model("messaging", "Message")
+Party = apps.get_model("parties", "Party")
+Person = apps.get_model("parties", "Person")
 
 pytestmark = [
     pytest.mark.django_db,

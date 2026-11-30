@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test import override_settings
@@ -16,24 +17,27 @@ from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
 from rebac.backends import backend
 
+from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
-from angee.messaging.testing.models import (
-    Circle,
-    CircleMember,
-    Fragment,
-    Handle,
-    Message,
-    Part,
-    Party,
-    Reaction,
-    Recipient,
-    Thread,
-)
-from angee.messaging.tests.test_messaging import ThreadedTicket
+from angee.messaging.testing.chatter.models import TrackedRecordParent
+from angee.nexus.tests.fixtures import console_schema as _schema
 from angee.nexus.timeline import CorrespondenceKind
 from angee.timeline.testing import read_timeline
-from tests.conftest import Backend, Drive, File, MimeType
-from tests.test_nexus import _grant, _schema
+
+Backend = apps.get_model("storage", "Backend")
+Circle = apps.get_model("parties", "Circle")
+CircleMember = apps.get_model("parties", "CircleMember")
+Drive = apps.get_model("storage", "Drive")
+File = apps.get_model("storage", "File")
+Fragment = apps.get_model("messaging", "Fragment")
+Handle = apps.get_model("parties", "Handle")
+Message = apps.get_model("messaging", "Message")
+MimeType = apps.get_model("storage", "MimeType")
+Part = apps.get_model("messaging", "Part")
+Party = apps.get_model("parties", "Party")
+Reaction = apps.get_model("messaging", "Reaction")
+Recipient = apps.get_model("messaging", "Recipient")
+Thread = apps.get_model("messaging", "Thread")
 
 pytestmark = pytest.mark.django_db
 
@@ -250,7 +254,7 @@ def test_record_chatter_never_enters_the_inbox_thread_feed() -> None:
 
     owner = User.objects.create_user(username="feed-record")
     with actor_context(owner):
-        record = ThreadedTicket.objects.create(title="Private record", created_by=owner)
+        record = TrackedRecordParent.objects.create(title="Private record", created_by=owner)
         thread, _ = _messages(owner, thread=record.message_thread())
     _read_record_thread(thread, owner)
     with actor_context(owner):
@@ -671,7 +675,7 @@ def test_revalidation_projection_prefetch_preserves_related_permissions() -> Non
 def test_revalidation_keeps_record_attached_chatter_behind_its_record_gate() -> None:
     owner = User.objects.create_user(username="feed-retained-record")
     with actor_context(owner):
-        record = ThreadedTicket.objects.create(title="Private record", created_by=owner)
+        record = TrackedRecordParent.objects.create(title="Private record", created_by=owner)
         thread, rows = _messages(owner, thread=record.message_thread())
     _read_record_thread(thread, owner)
     with actor_context(owner):

@@ -21,13 +21,19 @@ from django.core.exceptions import ValidationError
 from rebac import actor_context, system_context
 from rebac.roles import grant as grant_role
 
-from angee.messaging.testing.models import Channel
+from angee.base.testing.packages import make_addon
+from angee.iam.testing import create_platform_admin, create_user
 from angee.provenance.context import changeset_model_label, current_changeset
 from angee.resources.exceptions import ResourceLoadError
-from angee.resources.testing.models import Resource
 from angee.webforms.models import FormStatus, FormUnavailable
-from angee.webforms.testing.models import Form, FormAlias, FormVersion, Response
-from tests.conftest import Vendor, create_platform_admin, create_user, make_addon
+
+Channel = apps.get_model("messaging", "Channel")
+Form = apps.get_model("webforms", "Form")
+FormAlias = apps.get_model("webforms", "FormAlias")
+FormVersion = apps.get_model("webforms", "FormVersion")
+Resource = apps.get_model("resources", "Resource")
+Response = apps.get_model("webforms", "Response")
+Vendor = apps.get_model("integrate", "Vendor")
 
 pytestmark = pytest.mark.django_db
 

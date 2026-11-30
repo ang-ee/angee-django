@@ -2,86 +2,30 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from pathlib import Path
-from typing import Any
 from unittest.mock import patch
 
 import pytest
 import tablib
 from django.apps import apps
-from django.db import models
 from django.test import override_settings
 from rebac import actor_context, system_context
-from rebac.backends import LocalBackend, backend, reset_backend
 from rebac.models import active_relationship_model
-from rebac.schema import parse_zed
-from rebac.testing import install_schema
 
-from angee.dashboards.models import Dashboard as AbstractDashboard
-from angee.dashboards.models import DashboardWidget as AbstractDashboardWidget
 from angee.graphql.schema import GraphQLSchemas
+from angee.iam.testing import create_user
 from angee.resources.entries import ResourceEntry, ResourceGroup
 from angee.resources.exceptions import ResourceLoadError
 from angee.resources.models import Resource
-from tests.conftest import create_user
 
-
-class DashboardTarget(AbstractDashboard):
-    """Production dashboard behavior in the installed test app registry."""
-
-    class Meta(AbstractDashboard.Meta):
-        abstract = False
-        app_label = "portfolio"
-        rebac_resource_type = "dashboards/dashboard"
-
-
-class DashboardTargetWidget(AbstractDashboardWidget):
-    """Production widget behavior pointing at the concrete test dashboard."""
-
-    dashboard = models.ForeignKey(DashboardTarget, on_delete=models.CASCADE, related_name="widgets")
-
-    class Meta(AbstractDashboardWidget.Meta):
-        abstract = False
-        app_label = "portfolio"
-        rebac_resource_type = "dashboards/widget"
-
-
-class DashboardResourceLedger(Resource):
-    """Concrete import ledger for replaying unchanged installed resources."""
-
-    class Meta(Resource.Meta):
-        abstract = False
-        app_label = "resources"
-
-
-@pytest.fixture()
-def dashboard_tables(db: Any) -> Iterator[None]:
-    """Load the production dashboard policy before creating dashboard rows."""
-
-    del db
-    reset_backend()
-    active = backend()
-    assert isinstance(active, LocalBackend)
-    policy = Path(__file__).parents[1] / "src/angee/dashboards/permissions.zed"
-    install_schema(
-        parse_zed(
-            "definition auth/user {}\n"
-            "definition auth/group { relation member: auth/user }\n"
-            "definition angee/role { relation member: auth/user }\n" + policy.read_text()
-        ),
-        backend=active,
-    )
-    try:
-        yield
-    finally:
-        reset_backend()
+DashboardTarget = apps.get_model("dashboards", "Dashboard")
+DashboardTargetWidget = apps.get_model("dashboards", "DashboardWidget")
+DashboardResourceLedger = apps.get_model("resources", "Resource")
 
 
 @pytest.mark.parametrize("scope", ["addon", "resource"])
 @pytest.mark.parametrize("allow_sudo", [True, False])
 def test_for_target_preserves_authored_precedence_with_scoped_installed_reads(
-    dashboard_tables: None, scope: str, allow_sudo: bool
+    db: None, scope: str, allow_sudo: bool
 ) -> None:
     """Shared baselines are ordinary readable rows and never grant write access."""
 
@@ -129,7 +73,7 @@ def test_for_target_preserves_authored_precedence_with_scoped_installed_reads(
             assert [widget["id"] for widget in selected.snapshot()["widgets"]] == ["welcome"]
 
 
-def test_dashboard_owner_changes_never_share_an_authored_snapshot(dashboard_tables: None) -> None:
+def test_dashboard_owner_changes_never_share_an_authored_snapshot(db: None) -> None:
     """Dirty and cleared owners cannot turn authored content into a baseline."""
 
     owner = create_user("dashboard-owner")
@@ -159,7 +103,7 @@ def test_dashboard_owner_changes_never_share_an_authored_snapshot(dashboard_tabl
         assert DashboardTarget.objects.for_target(outsider, "addon", "owner-change") == baseline
 
 
-def test_shared_baseline_creation_requires_the_resource_system_path(dashboard_tables: None) -> None:
+def test_shared_baseline_creation_requires_the_resource_system_path(db: None) -> None:
     owner = create_user("dashboard-baseline-candidate")
     with actor_context(owner):
         candidate = DashboardTarget(is_baseline=True, name="Shared", scope="addon", scope_key="candidate")
@@ -167,7 +111,7 @@ def test_shared_baseline_creation_requires_the_resource_system_path(dashboard_ta
         assert DashboardTarget(name="Personal", scope="personal").is_baseline is False
 
 
-def test_dashboard_owner_deletion_preserves_private_content_and_baseline(dashboard_tables: None) -> None:
+def test_dashboard_owner_deletion_preserves_private_content_and_baseline(db: None) -> None:
     owner = create_user("dashboard-deleted-owner")
     outsider = create_user("dashboard-deleted-reader")
     with system_context(reason="test.dashboards.owner.delete"):
@@ -182,7 +126,7 @@ def test_dashboard_owner_deletion_preserves_private_content_and_baseline(dashboa
         assert DashboardTarget.objects.for_target(outsider, "resource", "same") == baseline
 
 
-def test_dashboard_policy_bulk_writes_keep_baseline_separate_from_ownership(dashboard_tables: None) -> None:
+def test_dashboard_policy_bulk_writes_keep_baseline_separate_from_ownership(db: None) -> None:
     owner = create_user("dashboard-bulk-owner")
     outsider = create_user("dashboard-bulk-reader")
     with system_context(reason="test.dashboards.bulk"):
@@ -200,7 +144,7 @@ def test_dashboard_policy_bulk_writes_keep_baseline_separate_from_ownership(dash
     assert not active_relationship_model().objects.filter(resource_type="dashboards/dashboard").exists()
 
 
-def test_personal_dashboard_trash_retains_widgets_and_restores_under_revision(dashboard_tables: None) -> None:
+def test_personal_dashboard_trash_retains_widgets_and_restores_under_revision(db: None) -> None:
     owner = create_user("dashboard-trash-owner")
     with system_context(reason="test.dashboards.trash.seed"):
         dashboard = DashboardTarget.objects.create(owner=owner, name="Personal", scope="personal")
@@ -221,14 +165,14 @@ def test_personal_dashboard_trash_retains_widgets_and_restores_under_revision(da
 
 
 def test_resource_reload_preserves_unchanged_installed_reads_without_tuples(
-    dashboard_tables: None, monkeypatch: pytest.MonkeyPatch
+    db: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Initial and unchanged resource imports need no stored shared readers."""
 
     # This empty dashboard names no composed console resources.
     monkeypatch.setattr(GraphQLSchemas, "resources", lambda self, name: ())
     outsider = create_user("dashboard-reload-reader")
-    addon = apps.get_app_config("portfolio")
+    addon = apps.get_app_config("dashboards")
     entry = ResourceEntry(
         addon=addon,
         tier=Resource.Tier.INSTALL,
@@ -253,10 +197,10 @@ def test_resource_reload_preserves_unchanged_installed_reads_without_tuples(
         ).exists()
 
 
-def test_a_resource_row_never_states_the_baseline_flag(dashboard_tables: None) -> None:
+def test_a_resource_row_never_states_the_baseline_flag(db: None) -> None:
     """Every loaded dashboard is a baseline, ownerless; a row that states the flag is refused whole."""
 
-    addon = apps.get_app_config("portfolio")
+    addon = apps.get_app_config("dashboards")
     entry = ResourceEntry(
         addon=addon,
         tier=Resource.Tier.INSTALL,
