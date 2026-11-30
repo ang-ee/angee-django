@@ -10,6 +10,26 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.parties`: **A key repair that cannot save says so.** `repair_keys`, the walk `renormalize_handles` and
+  `renormalize_domains` share, counts a row as failed only for an error of its own data, an `IntegrityError` or a
+  `DataError` (`REPAIR_ROW_ERRORS`, the two errors after which Django keeps the connection usable); any other error
+  stops the run, the batch or fold in progress is rolled back and the next run resumes it. The `renormalize_handles` and
+  `renormalize_organization_domains` commands raise `KeyRepairIncomplete` (a `CommandError`, in
+  `angee.parties.management`) after their report when a row could not be saved, so a run by hand ends non-zero where
+  it printed the count and ended 0. The provision hook catches that error alone for each key repair, writes it to the
+  provision's error output and goes on to its other repairs, so a provision still completes and logs the count. A
+  fold the merge refuses is never a failure. **Upgrade:** with provenance in strict mode (`REBAC_STRICT_MODE`), a key
+  repair run with no changeset boundary open (a `manage.py` that does not call `angee.server.management.execute`, or
+  a plain `call_command`) now stops at the first row with provenance's `ChangesetRequired`, and the host fixes its
+  entrypoint (re-render `manage.py` from the project template); before, it counted every row as failed and reported
+  success. Without strict mode such a run saves the rows, as before. A deadlock, a lock timeout or a lost connection
+  inside a row's write or a deferred fold now stops the repair, where it was counted as a failed row and the run went
+  on; one in a batch's own lock query stopped the run before too. A stopped run prints no report, only the error, so
+  the next run's report says what is left. Run by hand, the command ends non-zero and the batch or fold in progress
+  (a batch is up to `REPAIR_BATCH`, 500 rows) is resumed by the next run; in a provision, the provision fails and its
+  readiness record stays in progress, so `serve --require-provisioned` and the Celery bootstep refuse to start until
+  a provision completes.
+
 - `angee.decisions`, `angee.messaging_templates`, `angee.decisions_messaging`: **A
   decision's fact can be a table, and decision mail shows its facts as tables.**
   - **New in decisions.** `DecisionFact.columns` names a fact's column headings,

@@ -7,6 +7,8 @@ from typing import Any
 from django.apps import apps
 from django.core.management.base import BaseCommand, CommandParser
 
+from angee.parties.management import KeyRepairIncomplete
+
 
 class Command(BaseCommand):
     """Run the handle-key repair over the whole backlog, or a share of it; a second run saves nothing."""
@@ -29,8 +31,8 @@ class Command(BaseCommand):
         )
 
     def handle(self, *args: Any, **options: Any) -> None:
-        """Dispatch to the Handle manager and report what it saved, folded, could not fold or save, and where a cap
-        stopped it."""
+        """Dispatch to the Handle manager and report what it saved, folded, could not fold and where a cap stopped it;
+        end non-zero (``KeyRepairIncomplete``) when a row could not be saved."""
 
         del args
         limit = options["limit"]
@@ -48,13 +50,6 @@ class Command(BaseCommand):
                     "the log names each and why."
                 )
             )
-        if repair.failed:
-            self.stderr.write(
-                self.style.ERROR(
-                    f"The keys of {repair.failed} handle(s) could not be saved; the log has each error, "
-                    "and the next provision or renormalize_handles run tries them again."
-                )
-            )
         unreached = repair.remaining - repair.failed - repair.refused
         if limit is not None and unreached:
             self.stdout.write(
@@ -62,4 +57,9 @@ class Command(BaseCommand):
                     f"Stopped at the cap of {limit} handle(s); {unreached} more await the next provision "
                     "or renormalize_handles run."
                 )
+            )
+        if repair.failed:
+            raise KeyRepairIncomplete(
+                f"The keys of {repair.failed} handle(s) could not be saved; the log has each error, "
+                "and the next provision or renormalize_handles run tries them again."
             )
