@@ -23,8 +23,6 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
-from tests.extcontrib.models import Claimed, ClaimedBilling, ClaimedSource, ClaimedStatementQuerySet, Stated
-from tests.statement_models import Ledger
 
 from angee.base.models.base import AngeeModel
 from angee.iam.testing import create_platform_admin, create_user
@@ -38,6 +36,8 @@ from angee.provenance.statements import (
     StatementRecords,
     StatementsMixin,
 )
+from tests.extcontrib.models import Claimed, ClaimedBilling, ClaimedSource, ClaimedStatementQuerySet, Stated
+from tests.statement_models import Ledger
 
 
 def test_statement_link_metadata_matches_the_declared_capability() -> None:
