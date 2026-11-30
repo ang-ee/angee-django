@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from django.core import mail
 from django.core.exceptions import ValidationError
-from django.db import connection
+from django.db import IntegrityError, connection, transaction
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils.html import escape
@@ -61,6 +61,7 @@ from angee.messaging_templates.engine import (
     refusal_item,
     refusal_sources,
 )
+from angee.messaging_templates.rendering import validate_must_print
 from angee.messaging_templates.testing.faults import failing_filter, failing_render
 from angee.messaging_templates.testing.models import MessageTemplate
 from angee.messaging_templates.walker import TemplateWalker, TemplateWarningCode
@@ -70,7 +71,7 @@ from tests.conftest import create_platform_admin, create_user
 from tests.messaging_campaign import grant
 from tests.test_messaging_compose import _refused
 from tests.test_messaging_system_mail import LOCMEM, SENDER, _install
-from tests.test_messaging_templates_render import ANGEE, _mail, _recording, _render, _row
+from tests.test_messaging_templates_render import ANGEE, _mail, _recording, _render, _row, _unsaved
 from tests.test_messaging_templates_render import kit as kit
 from tests.test_messaging_templates_render import plain as plain
 
@@ -227,6 +228,50 @@ def test_rendered_output_is_never_compiled_again(system_channel: Any, kit: Any) 
     text, html = (part.get_content() for part in wire.iter_parts())
     assert "Hello {{ brand.name }}." in text and "Hello {{ brand.name }}." in html
     assert str(wire["Subject"]) == "{% if 1 %}x{% endif %} from Acme"
+
+
+# ---------- what every mail of a key must print ----------
+
+
+def test_only_a_shipped_template_states_what_every_mail_of_its_key_must_print(db: None) -> None:
+    """The column is a list of distinct names, a bare string refused rather than read one character at a time; one
+    check constraint keeps it empty on every row but a shipped template: an override, a deployment's own row, and a
+    shipped layout, block or part."""
+
+    for paths, words in (("link", "as a list of names"), (["link", "link"], "once"), ([""], "as a list of names")):
+        with pytest.raises(ValidationError, match=words):
+            validate_must_print(paths)
+    validate_must_print(["link", "person.first_name"])
+    for kind, is_baseline in (("template", False), ("block", True)):
+        row = _unsaved(kind, key="tests.must_print", is_baseline=is_baseline, must_print=["link"])
+        with system_context(reason="tests.messaging_templates.send.must_print"):
+            with pytest.raises(ValidationError, match="only a shipped template states what every mail of its key"):
+                row.validate_constraints()
+            with pytest.raises(IntegrityError), transaction.atomic():
+                row.save()
+
+
+def test_every_row_of_a_key_is_held_to_the_union_of_its_baselines_read_at_no_further_statement(db: None) -> None:
+    """The key's requirement is the union of its baselines' in every language, whichever row renders: the row
+    ``effective_rows`` chooses carries it from the rows that read already loaded; a row loaded another way reads it
+    once and keeps it; a key no baseline declares has none."""
+
+    key, variables = "tests.must_print_union", {"link": "A link.", "code": "A code."}
+    _mail("[Go]({{ link }}) {{ code }}", variables, key=key, is_baseline=True, must_print=["link"])
+    _mail("[Ir]({{ link }}) {{ code }}", variables, key=key, language="es", is_baseline=True, must_print=["code"])
+    override = _mail("[Ir]({{ link }}) {{ code }}", variables, key=key, language="es")
+    with system_context(reason="tests.messaging_templates.send.must_print"):
+        with CaptureQueriesContext(connection) as unread:
+            MessageTemplate.objects.effective_rows(["template"], keys=[key], language="es")
+        with CaptureQueriesContext(connection) as read:
+            chosen = MessageTemplate.objects.effective("template", key, language="es")
+            assert (chosen.pk, chosen.must_print, chosen.key_must_print) == (override.pk, [], ("code", "link"))
+    assert len(read.captured_queries) == len(unread.captured_queries)
+    loaded = MessageTemplate._base_manager.get(pk=override.pk)
+    with CaptureQueriesContext(connection) as once:
+        assert loaded.key_must_print == loaded.key_must_print == ("code", "link")
+    assert len(once.captured_queries) == 1
+    assert MessageTemplate.objects.key_must_print("template", "tests.no_baseline") == ()
 
 
 # ---------- what is refused, before anything is written ----------

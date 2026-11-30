@@ -84,7 +84,7 @@ from angee.messaging_templates.engine import (
     clean_link,
     refusal_item,
 )
-from angee.messaging_templates.rendering import MessageTemplateFormat, validate_variables
+from angee.messaging_templates.rendering import MessageTemplateFormat, validate_must_print, validate_variables
 from angee.messaging_templates.resources import MessageTemplateResource
 from angee.messaging_templates.walker import (
     PreviewFrame,
@@ -135,7 +135,7 @@ validate_key = RegexValidator(_KEY, "Use lower-case names of letters, digits and
 
 STORED_COLUMNS = (
     "kind", "key", "language", "name", "description", "format", "subject", "preheader", "source", "text_source",
-    "layout", "variables", "sample",
+    "layout", "variables", "sample", "must_print",
 )
 """The columns :meth:`MessageTemplate.clean_fields` holds to what JSON writes and UTF-8 encodes, before anything else
 reads them."""
@@ -429,6 +429,12 @@ _KIND_HANDLERS: Mapping[MessageTemplateKind, MessageTemplateKindHandler] = {
 _MESSAGE_KINDS = [str(kind) for kind in MessageTemplateKind if kind.handler.carries_message_fields]
 
 
+def _key_must_print(declared: Iterable[list[str]]) -> tuple[str, ...]:
+    """The union of baselines' ``must_print``, sorted: what every mail of their key must print."""
+
+    return tuple(sorted({path for paths in declared for path in paths or ()}))
+
+
 def _siblings(rows: models.QuerySet[Any]) -> models.QuerySet[Any]:
     """The rows of the outer row's kind, key and language, read unscoped: every reader of a row reads them all."""
 
@@ -536,7 +542,10 @@ class MessageTemplateQuerySet[TemplateT: MessageTemplate](
         absent. ``kinds`` and ``keys`` are iterables of names (a bare string is
         refused, not iterated); ``keys`` ``None`` reads every key of ``kinds``.
         Rows are read through this queryset's scope, so a caller with no actor
-        reads through ``MessageTemplate.system_queryset()``.
+        reads through ``MessageTemplate.system_queryset()``. Every baseline of a
+        key it reads, in any language, is among the rows it loads, so it sets
+        each chosen row's :attr:`MessageTemplate.key_must_print` from them at no
+        further statement.
         """
 
         if isinstance(kinds, str) or isinstance(keys, str):
@@ -560,7 +569,10 @@ class MessageTemplateQuerySet[TemplateT: MessageTemplate](
                 languages, key=_fallback_order,
             )
             pair = languages[chosen]
-            effective[identity] = pair[False] if False in pair else pair[True]
+            row = effective[identity] = pair[False] if False in pair else pair[True]
+            row.__dict__["_key_must_print"] = _key_must_print(
+                rows_in[True].must_print for rows_in in languages.values() if True in rows_in
+            )
         return effective
 
     def effective(
@@ -583,6 +595,20 @@ class MessageTemplateQuerySet[TemplateT: MessageTemplate](
         return self.filter(
             models.Q(is_baseline=True) | models.Q(language=self.default_language()), kind=kind, key=key,
         ).exists()
+
+    def key_must_print(self, kind: str, key: str) -> tuple[str, ...]:
+        """The paths every mail of ``kind`` and ``key`` must print: the union of its baselines' ``must_print`` in
+        every language, sorted; empty for a key no baseline declares, a deployment's own key among them.
+
+        One structural statement through the base manager, which writes no permission audit row: the requirement is
+        the senders' contract, the same for every reader. :meth:`effective_rows` sets it on the row it chooses at no
+        statement, and :attr:`MessageTemplate.key_must_print` reads it here once for a row loaded another way.
+        """
+
+        declared = self.model._base_manager.filter(is_baseline=True, kind=kind, key=key).values_list(
+            "must_print", flat=True,
+        )
+        return _key_must_print(declared)
 
     def named_rows(self, names: Iterable[str], *, language: str) -> dict[str, TemplateT]:
         """Return the row a recipient in ``language`` reads for each template name (``blocks/button``) that has one.
@@ -1114,6 +1140,10 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
     (:func:`~angee.messaging_templates.rendering.validate_variables`); a block's or part's are its arguments."""
     sample = models.JSONField(default=dict, blank=True)
     """Values to preview the row with; administrators alone read them."""
+    must_print = models.JSONField(default=list, blank=True, editable=False, validators=[validate_must_print])
+    """The declared paths every mail of this key must print, the senders' contract, stated by a shipped template
+    alone (its resource row) and empty on every other row; what a row of the key is held to is
+    :attr:`key_must_print`, the union of the key's baselines'."""
     is_baseline = models.BooleanField(default=False, editable=False)
     """A default an addon ships, written only by its resource load (:class:`MessageTemplateResource`)."""
     content_hash = models.CharField(max_length=71, editable=False)
@@ -1183,9 +1213,17 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
                 violation_error_message="An HTML message template has a plain-text form; a Markdown one has none.",
             ),
             models.CheckConstraint(
-                condition=models.Q(is_baseline=False) | models.Q(baseline_hash=""),
-                name="%(app_label)s_message_template_baseline_hash",
-                violation_error_message="A shipped default overrides nothing.",
+                # One constraint, so ``full_clean`` checks both rules in one statement: a deployment's row states no
+                # requirement, and a shipped default overrides nothing and states one only as a template.
+                condition=models.Q(is_baseline=False, must_print=[]) | (
+                    models.Q(is_baseline=True, baseline_hash="")
+                    & (models.Q(must_print=[]) | models.Q(kind__in=_MESSAGE_KINDS))
+                ),
+                name="%(app_label)s_message_template_baseline_columns",
+                violation_error_message=(
+                    "A shipped default overrides nothing, and only a shipped template states what every mail of its "
+                    "key must print."
+                ),
             ),
         )
 
@@ -1199,6 +1237,16 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         """Return the behaviour owned by this row's kind."""
 
         return MessageTemplateKind(self.kind).handler
+
+    @property
+    def key_must_print(self) -> tuple[str, ...]:
+        """The paths every mail of this row's kind and key must print, whichever row it is: the union of the key's
+        baselines' :attr:`must_print` (:meth:`MessageTemplateQuerySet.key_must_print`). Set by
+        :meth:`MessageTemplateQuerySet.effective_rows` on the row it chooses, else read once and kept on the row."""
+
+        if (known := self.__dict__.get("_key_must_print")) is None:
+            known = self.__dict__["_key_must_print"] = type(self).objects.key_must_print(self.kind, self.key)
+        return known
 
     @property
     def is_effective(self) -> bool:
