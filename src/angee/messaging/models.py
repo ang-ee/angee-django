@@ -1421,14 +1421,14 @@ class Message(
 
     def carries_reply_to(self, *, actor: Any = None) -> bool:
         """Whether this message carries a ``Reply-To`` at all, read as :meth:`reply_addresses` reads it, whether or
-        not it names an address.
+        not it names an address: a value with anything but ASCII whitespace, a non-ASCII space included, is one.
 
         A message whose ``Reply-To`` names none is answered at no one (:meth:`reply_envelope`'s ``reply_to_invalid``)
         rather than at its sender, which may be a relay; a caller that would otherwise fall back to the sender asks
         this first.
         """
 
-        return any(value.strip() for value in self.source_header_values("reply-to", actor=actor))
+        return any(value.strip(ADDRESS_WHITESPACE) for value in self.source_header_values("reply-to", actor=actor))
 
     def require_reply(self, actor: Any) -> Channel:
         """Return the channel ``actor`` answers this message on, once they may read it and reply there.

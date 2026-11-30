@@ -1697,12 +1697,15 @@ def _received_by_imap(channel: Any, key: str, reply_to: str) -> Any:
     return Message._base_manager.get(pk=message.pk)
 
 
-@pytest.mark.parametrize("reply_to", ["\u00a0ada@example.test", "ada@example.test\u00a0", "\u0085ada@example.test"])
+@pytest.mark.parametrize("reply_to", [
+    "\u00a0ada@example.test", "ada@example.test\u00a0", "\u0085ada@example.test", "\u00a0", "\u3000", "\u00a0\u00a0",
+])
 def test_a_lone_reply_to_a_non_ascii_space_pads_into_no_address_is_answered_at_no_one(desk: Any, reply_to: str) -> None:
-    """Read as received from the IMAP envelope, the padded entry is no address, so the Reply-To names none and the
-    answer is refused (``reply_to_invalid``), never sent to the trimmed address nor to the relay that sent it."""
+    """Read as received from the IMAP envelope, the padded entry, or a Reply-To that is only a non-ASCII space, is no
+    address: the message still carries a Reply-To, which names none, so the answer is refused (``reply_to_invalid``),
+    never sent to the trimmed address nor to the relay that sent it."""
 
-    relayed = _received_by_imap(desk, f"padded-{ord(reply_to[0])}-{ord(reply_to[-1])}", reply_to)
+    relayed = _received_by_imap(desk, f"padded-{len(reply_to)}-{ord(reply_to[0])}-{ord(reply_to[-1])}", reply_to)
     assert relayed.reply_addresses(actor=desk.owner) == {}
     assert relayed.carries_reply_to(actor=desk.owner)
     with _refused(key="reply_to", code="reply_to_invalid"):

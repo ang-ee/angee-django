@@ -805,7 +805,8 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
         with system_context(reason="intake.need.reply_to"):
             if source.carries_reply_to():
                 return ""
-        return str(sender.canonical().value or "").strip()
+        # As the handle stores it: a value a non-ASCII space pads is an address of its own, never the plain one's.
+        return str(sender.canonical().value or "")
 
     def provide_requester_account(self, *, reason: str) -> Any:
         """Return the requester's account, giving a requester without one a passwordless person.
