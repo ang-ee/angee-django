@@ -13,7 +13,7 @@ from angee.appearance_integrate import schema as appearance_schema
 from angee.appearance_integrate.schema import AppearanceIntegrateQuery
 from angee.base.cache import increment_window
 from angee.graphql.testing.documents import execute_schema
-from tests.conftest import addon_schema
+from angee.graphql.testing.schemas import addon_schema
 
 _FACTS: dict[str, object] = {
     "final_url": "https://example.com", "title": "Example", "site_name": "Example",

@@ -13,14 +13,20 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from rebac import system_context
 
-from angee.tags.testing.models import Tag
+from angee.base.testing.locks import submit, wait_for_lock
 from angee.webforms.models import Delivery, FormChanged
-from angee.webforms.testing.models import Form, FormAlias, FormVersion, Response, ResponseRecord
-from tests.lock_waits import submit, wait_for_lock
+
+Form = apps.get_model("webforms", "Form")
+FormAlias = apps.get_model("webforms", "FormAlias")
+FormVersion = apps.get_model("webforms", "FormVersion")
+Response = apps.get_model("webforms", "Response")
+ResponseRecord = apps.get_model("webforms", "ResponseRecord")
+Tag = apps.get_model("tags", "Tag")
 
 pytestmark = [
     pytest.mark.django_db(transaction=True),

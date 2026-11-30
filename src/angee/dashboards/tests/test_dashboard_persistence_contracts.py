@@ -9,12 +9,12 @@ from rebac import PermissionDenied, actor_context, system_context
 from angee.base.models.locks import StaleRevisionError
 from angee.dashboards import models as dashboard_models
 from angee.dashboards.models import DashboardConflictError
+from angee.dashboards.tests.test_dashboards import DashboardTarget
 from angee.graphql.schema import GraphQLSchemas
+from angee.iam.testing import create_user
 from angee.provenance.context import changeset_model
-from tests.conftest import create_user
-from tests.test_dashboards import DashboardTarget, dashboard_tables  # noqa: F401
 
-pytestmark = pytest.mark.usefixtures("dashboard_tables")
+pytestmark = pytest.mark.django_db
 
 
 def test_personal_idempotency_replays_within_owner_scope():

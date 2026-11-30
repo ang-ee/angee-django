@@ -11,19 +11,20 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import connection
 from django.db.models import ProtectedError, RestrictedError
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from pydantic import BaseModel
 from rebac import PermissionDenied, actor_context, system_context
 from rebac.roles import grant as grant_role
+from tests.webformsdemo.targets import TagTarget
 
 from angee.base.models.identity import public_id_of
+from angee.iam.testing import create_platform_admin, create_user
 from angee.provenance.checks import check_merge_history
-from angee.tags.testing.models import Tag, TagCategory
 from angee.webforms import models as webforms_models
 from angee.webforms import tasks
 from angee.webforms.models import (
@@ -39,9 +40,15 @@ from angee.webforms.models import (
     FormUnavailable,
     retry_delay,
 )
-from angee.webforms.targets import DeliveryRefused, FormTarget
-from angee.webforms.testing.models import Form, FormAlias, FormVersion, Response, ResponseRecord
-from tests.conftest import create_platform_admin, create_user
+from angee.webforms.targets import DeliveryRefused
+
+Form = apps.get_model("webforms", "Form")
+FormAlias = apps.get_model("webforms", "FormAlias")
+FormVersion = apps.get_model("webforms", "FormVersion")
+Response = apps.get_model("webforms", "Response")
+ResponseRecord = apps.get_model("webforms", "ResponseRecord")
+Tag = apps.get_model("tags", "Tag")
+TagCategory = apps.get_model("tags", "TagCategory")
 
 pytestmark = pytest.mark.django_db
 
@@ -57,50 +64,6 @@ DEFINITION: dict[str, Any] = {
     ],
 }
 ANSWERS = {"name": "Ada Example", "email": "ada@example.test", "size": "other", "size-Comment": "Huge"}
-
-
-class TagNaming(BaseModel):
-    """How the tag target names what it makes."""
-
-    prefix: str = ""
-
-
-class TagTarget(FormTarget):
-    """A target that makes one tag named after the respondent (registered in ``tests/autoconfig.py``)."""
-
-    key = "tag"
-    config_model = TagNaming
-
-    def permits(self, actor: Any) -> bool:
-        return bool(Tag(name="A tag this target would make").with_actor(actor).has_access("create"))
-
-    def deliver(self, response: Any) -> Any:
-        return Tag.objects.create(name=self.config.prefix + response.answers["name"])
-
-
-class FailingTarget(FormTarget):
-    """A target that fails after writing, with a message that quotes an answer."""
-
-    key = "failing"
-
-    def permits(self, actor: Any) -> bool:
-        return False
-
-    def deliver(self, response: Any) -> Any:
-        Tag.objects.create(name="left behind?")
-        raise RuntimeError(f"Could not file {response.answers['email']}.")
-
-
-class RefusingTarget(FormTarget):
-    """A target whose owner refuses the response as it is."""
-
-    key = "refusing"
-
-    def permits(self, actor: Any) -> bool:
-        return False
-
-    def deliver(self, response: Any) -> Any:
-        raise DeliveryRefused("unknown_size")
 
 
 def form_with(target: str = "store", **fields: Any) -> tuple[Any, Any]:

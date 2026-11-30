@@ -11,14 +11,19 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
+from django.apps import apps
 from rebac import system_context
 from rebac.roles import grant as grant_role
 
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.schemas import addon_schema
+from angee.iam.testing import create_platform_admin, create_user
 from angee.webforms import schema as webforms_schema
 from angee.webforms.models import Delivery, FormStatus
-from angee.webforms.testing.models import Form, FormVersion, Response
-from tests.conftest import addon_schema, create_platform_admin, create_user
+
+Form = apps.get_model("webforms", "Form")
+FormVersion = apps.get_model("webforms", "FormVersion")
+Response = apps.get_model("webforms", "Response")
 
 pytestmark = pytest.mark.django_db
 
