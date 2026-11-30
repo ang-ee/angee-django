@@ -314,6 +314,37 @@ def test_companion_reaches_test_host_without_selecting_forward_prerequisites(add
     assert hosts.paths == ("fixture_addons.base",)
 
 
+def test_declared_companion_config_reaches_python_and_permission_changes(addon_repo) -> None:
+    root, graph, paths = addon_repo
+    (root / "fixture_addons/mixed/tests/test_contract.py").write_text("def test_contract(): pass\n")
+    companion = Path("fixture_addons/leaf/chatter")
+    (root / companion).mkdir()
+    (root / companion / "__init__.py").touch()
+    config = companion / "apps.py"
+    permissions = companion / "permissions.extends.zed"
+    (root / config).write_text(
+        "from django.apps import AppConfig\n"
+        "class ChatterConfig(AppConfig):\n"
+        "    name = 'fixture_addons.leaf.chatter'\n"
+    )
+    (root / permissions).touch()
+    suites = isolated_suites(root, graph.owners)
+    suite_config = root / "fixture_addons/base/pytest.ini"
+    original = suite_config.read_text()
+    for entry in ("fixture_addons.leaf.chatter", "fixture_addons.leaf.chatter.apps.ChatterConfig"):
+        suite_config.write_text(original + f"angee_test_apps = {entry}\n")
+        for change in (permissions, config):
+            _, hosts = select(root, [change], paths, graph, isolated=suites)
+            assert hosts.mode == "selected"
+            assert "fixture_addons.base" in hosts.paths
+            assert "fixture_addons.mixed" not in hosts.paths
+
+    suite_config.write_text(original + "angee_test_apps = fixture_addons.missing\n")
+    _, hosts = select(root, [permissions], paths, graph, isolated=suites)
+    assert hosts.mode == "full"
+    assert hosts.reason == "standalone test declarations unavailable"
+
+
 @pytest.mark.parametrize("config", ["pytest.ini", "conftest.py"])
 def test_standalone_runner_configuration_selects_only_its_host(addon_repo, config) -> None:
     root, graph, paths = addon_repo
