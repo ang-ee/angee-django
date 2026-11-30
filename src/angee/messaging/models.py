@@ -51,6 +51,7 @@ from rebac import (
     to_subject_ref,
 )
 
+from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.fields import ModelLabelField
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
@@ -1398,20 +1399,36 @@ class Message(
         spells it, with that entry's display name: what an answer is landed on
         (``MessageManager.compose``). An address no handle holds yet is stored and
         sent in that spelling; an address a handle holds is sent as that handle
-        stores it, with its display name, as every recipient is. An entry the
-        handle owner's predicate (``Handle.is_email_address``) rejects is no
-        address. Without a ``Reply-To`` the mapping is empty.
+        stores it, with its display name, as every recipient is. An entry is
+        trimmed of ASCII whitespace only (the folding white space and comments of
+        RFC 5322 the mail parser removes aside): one a non-ASCII space pads is
+        returned as written when the handle owner's predicate
+        (``Handle.is_email_address``) takes it as an address, a handle of its own
+        whose delivery the transport refuses, and is otherwise no address, as any
+        entry that predicate rejects. Without a ``Reply-To`` the mapping is empty;
+        one that names no address is :meth:`carries_reply_to`.
         """
 
         addresses: dict[str, str] = {}
         named: set[str] = set()
         for name, address in getaddresses(self.source_header_values("reply-to", actor=actor)):
-            address = address.strip()
+            address = address.strip(ADDRESS_WHITESPACE)
             key = Handle.spelling_key_of(Handle.Platform.EMAIL, address)
             if Handle.is_email_address(address) and key not in named:
                 named.add(key)
                 addresses[address] = name.strip()
         return addresses
+
+    def carries_reply_to(self, *, actor: Any = None) -> bool:
+        """Whether this message carries a ``Reply-To`` at all, read as :meth:`reply_addresses` reads it, whether or
+        not it names an address.
+
+        A message whose ``Reply-To`` names none is answered at no one (:meth:`reply_envelope`'s ``reply_to_invalid``)
+        rather than at its sender, which may be a relay; a caller that would otherwise fall back to the sender asks
+        this first.
+        """
+
+        return any(value.strip() for value in self.source_header_values("reply-to", actor=actor))
 
     def require_reply(self, actor: Any) -> Channel:
         """Return the channel ``actor`` answers this message on, once they may read it and reply there.
@@ -1461,7 +1478,7 @@ class Message(
         sender = channel.outbound_sender()
         addresses = self.reply_addresses(actor=actor)
         _require_at_most(MessageManager.recipient_limit(), "recipients", (("reply_to", tuple(addresses)),))
-        if not addresses and any(value.strip() for value in self.source_header_values("reply-to", actor=actor)):
+        if not addresses and self.carries_reply_to(actor=actor):
             raise ValidationError({"reply_to": ValidationError(
                 "The message's Reply-To names no address to answer.", code="reply_to_invalid",
             )})
@@ -2305,10 +2322,10 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
 
         A recorded address of a handle merged into this row's handle is read once to confirm it. A recorded address
         that neither names (the merge it was written under reverted, a row written past :meth:`save`), or that carries
-        surrounding space, is read as its message's channel says. On the system channel (``Channel.system_only``,
-        asked only here, one read of the channel), and for a message whose channel is gone, which the reader cannot
-        tell from system mail, the whole message is refused, an ``IntegrationError`` settled as its stored delivery
-        reason, so system mail is exact or not sent and never reaches the kept handle's mailbox.
+        surrounding ASCII whitespace, is read as its message's channel says. On the system channel
+        (``Channel.system_only``, asked only here, one read of the channel), and for a message whose channel is gone,
+        which the reader cannot tell from system mail, the whole message is refused, an ``IntegrationError`` settled as
+        its stored delivery reason, so system mail is exact or not sent and never reaches the kept handle's mailbox.
         A person's row, which records only spellings of its own handle and follows the handle, is mailed at its
         handle's ``value`` with a warning naming the row. Mail never goes where its handle's merges do not name.
         """
@@ -2341,7 +2358,7 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
         """
 
         address, handle, owner = self.address, self.handle, self.addressed_handle
-        if address != address.strip():
+        if address != address.strip(ADDRESS_WHITESPACE):
             return False
         if handle.is_spelling_of(address):
             return True

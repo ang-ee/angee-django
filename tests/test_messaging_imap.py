@@ -2501,3 +2501,27 @@ def test_the_parser_emits_addresses_lower_cased_so_an_already_synced_message_has
         ("to", "desk@example.test"), ("to", "other@bücher.example"), ("cc", "ccd@example.test"),
     ]
     assert parsed.sync_hash(channel_id=1, metadata={}) == _MIXED_CASE_SYNC_HASH
+
+
+_KELVIN_AND_PADDED = (
+    "From: Kate <Kate@Example.test>\r\n"
+    "To: Desk <desk@example.test　>,  Other@Example.test\r\n"
+    "Message-ID: <unruled-hash@example.test>\r\nSubject: Hello\r\nDate: Wed, 25 Nov 2026 10:00:00 +0000\r\n"
+    "Content-Type: text/plain; charset=utf-8\r\n\r\nbody\r\n"
+).encode()
+_KELVIN_AND_PADDED_SYNC_HASH = "fcc1c69622bad2052f21ff4c7fb3273d33db8ca4e15c706d1ef4e9d7b34b4352"
+"""The hash of a message whose addresses the parser's own form changes where the handle owner's rule would not."""
+
+
+def test_the_parsers_hashed_form_is_its_own_even_where_the_handle_owner_would_key_an_address_otherwise() -> None:
+    """The parser lower-cases and trims with ``str.lower`` and ``str.strip``: a Kelvin-sign From emits as ``k``, a
+    non-ASCII space at an address's end is trimmed. Every stored sync hash covers that form, so it does not move with
+    the handle owner's rule; a versioned parse form would be needed to change it."""
+
+    parsed = parse_message(_KELVIN_AND_PADDED, mailbox="INBOX", uid=1, uidvalidity=1)
+
+    assert parsed.sender is not None and parsed.sender.value == "kate@example.test"
+    assert [(row.role, row.handle.value) for row in parsed.recipients] == [
+        ("to", "desk@example.test"), ("to", "other@example.test"),
+    ]
+    assert parsed.sync_hash(channel_id=1, metadata={}) == _KELVIN_AND_PADDED_SYNC_HASH

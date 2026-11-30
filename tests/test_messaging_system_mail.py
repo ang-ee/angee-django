@@ -908,6 +908,20 @@ def test_a_django_email_to_an_address_the_transport_cannot_carry_is_refused_and_
     assert _rows() == rows
 
 
+@pytest.mark.parametrize("address", ["reader@example.test　", " reader@example.test"])
+def test_a_django_email_to_an_address_a_non_ascii_space_pads_is_refused_whole_and_nothing_is_recorded(
+    system_mailer: Any, address: str,
+) -> None:
+    """Only ASCII whitespace trims a recipient: the padded entry is no address as written, and the batch it is in is
+    refused, never sent to the plain address."""
+
+    rows = _rows()
+    with pytest.raises(ValidationError) as refused:
+        send_mail("Sign in", "Your link.", None, ["other@example.test", address])
+    assert [error.code for error in refused.value.error_dict["to"]] == ["invalid"]
+    assert _rows() == rows
+
+
 def test_an_email_with_no_recipient_is_skipped(system_mailer: Any) -> None:
     rows = _rows()
     assert SystemMailer().send_messages([EmailMessage("Nobody", "Body.")]) == 0

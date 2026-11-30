@@ -95,8 +95,13 @@ carry (`require_carried`: one whose part before the `@` is outside ASCII, as no
 transport here speaks SMTPUTF8, or whose domain is no host name in its IDNA
 form, such as one with a non-ASCII space right after the `@`, or longer than
 `Handle.DOMAIN_NAME_LIMIT`) is refused `cannot_carry` before anything is
-written, for a person's recipient as for a system mail's and a sender; a space
-at an entry's end is stripped by the recipient rule first. Only an address no
+written, for a person's recipient as for a system mail's and a sender. The
+recipient rule trims an entry of ASCII whitespace only (`ADDRESS_WHITESPACE` in
+`angee.base.email_addresses`, the handle owner's trim): an entry a non-ASCII
+space pads at either end is no address as written and is refused (`invalid`)
+naming it as typed, never trimmed onto the address it pads, and so is a sender
+setting so padded (under `channel`) and a batch Django's mail API hands the
+system mailer with such a recipient. Only an address no
 compose was handed fails at delivery with that reason: a recipient a reply
 inherits from its parent, the kept handle a person's address was merged into,
 and a row written before the rule. A spelling of an address the transport
@@ -123,7 +128,14 @@ cannot be delivered, as no transport here speaks SMTPUTF8: a compose handed one
 is refused (above), and the delivery of one no compose was handed fails with
 that reason stored, naming the address. One whose handle holds a domain the
 transport cannot write fails the same way with the domain's reason, never with
-the codec's error. A message takes at most
+the codec's error; a stored value a non-ASCII space pads is such a value, since
+delivery trims ASCII whitespace only, and is never written as the plain
+address. A `Reply-To` entry is trimmed the same way after the mail parser
+removes folding white space and comments: a lone entry a non-ASCII space pads
+is no address, so the answer is refused (`reply_to_invalid`), unless the domain
+rule reads the space as a letter, when the answer goes to that address of its
+own and its delivery fails; whether a message carries a `Reply-To` at all,
+naming an address or not, is `Message.carries_reply_to`. A message takes at most
 [`MessageManager.recipient_limit()`](managers.py) addresses across `to`, `cc`
 and `bcc` (`ANGEE_MESSAGING_MAX_RECIPIENTS`, 50) and
 `ANGEE_MESSAGING_MAX_ATTACHMENTS` attachments (20), both settings
@@ -342,7 +354,12 @@ from the deployment's `DEFAULT_FROM_EMAIL` (`AnymailEmailChannelBackend.outbound
 While that address is not one valid address the transport can carry, a send on the
 channel is refused under `channel`: the person sending reads only that the channel
 needs a valid sender address, and an operator fixes the channel's `from_email`, or
-`DEFAULT_FROM_EMAIL` when the channel names none.
+`DEFAULT_FROM_EMAIL` when the channel names none. A sender's host has two labels or
+more, or is `localhost`: Django's domain rule, which the sender rule asks, reads
+no other single label as a host, so a `DEFAULT_FROM_EMAIL` such as
+`webmaster@mailhost` leaves the deployment without system mail
+(`Channel.objects.system_mail_configured()` is false) until it names a host such
+as `mail.example.test`.
 
 Settings load refuses, naming the edit, a mailer setting that collides with the
 one messaging owns: a deployment's own `MAILERS.default` (rename it to
