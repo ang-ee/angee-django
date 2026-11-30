@@ -85,6 +85,7 @@ _TEMPLATES: dict[str, dict[str, Any]] = {
             "sign_in_url": "Where the person signs in.",
         },
         "sample": {"person": {"first_name": "Ana"}, "sign_in_url": "https://app.example.test/sign-in"},
+        "must_print": ["sign_in_url"],
     },
     "example.password_reset": {
         "name": "Password reset",
@@ -280,9 +281,10 @@ def _save(model: Any, **values: Any) -> Any:
 
 
 def _library(model: Any, kit_model: Any) -> None:
-    """The shipped library and kit, three shipped templates standing in for another addon's, two more shipped
-    layouts, the deployment's overrides (one current and one whose default changed, per kind), its own ``notice``
-    block and its own Arabic ``example.welcome``, and a second kit."""
+    """The shipped library and kit, three shipped templates standing in for another addon's (the welcome stating
+    what every mail of its key must print, as a resource row would), two more shipped layouts, the deployment's
+    overrides (one current and one whose default changed, per kind), its own ``notice`` block and its own Arabic
+    ``example.welcome``, and a second kit."""
 
     Resource.objects.load_addons((apps.get_app_config("brandkit"),), tiers=[Resource.Tier.INSTALL])
     Resource.objects.load_addons((apps.get_app_config("messaging_templates"),), tiers=[Resource.Tier.INSTALL])

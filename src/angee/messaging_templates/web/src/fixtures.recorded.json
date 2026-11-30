@@ -3536,7 +3536,9 @@
       "is_effective": true,
       "is_overridden": false,
       "key": "example.welcome",
-      "key_must_print": [],
+      "key_must_print": [
+       "sign_in_url"
+      ],
       "kind": "TEMPLATE",
       "language": "en",
       "layout": "base",
@@ -4864,7 +4866,9 @@
    "is_effective": true,
    "is_overridden": false,
    "key": "example.welcome",
-   "key_must_print": [],
+   "key_must_print": [
+    "sign_in_url"
+   ],
    "kind": "TEMPLATE",
    "language": "ar",
    "layout": "base",
@@ -4902,7 +4906,9 @@
    "is_effective": true,
    "is_overridden": false,
    "key": "example.welcome",
-   "key_must_print": [],
+   "key_must_print": [
+    "sign_in_url"
+   ],
    "kind": "TEMPLATE",
    "language": "en",
    "layout": "base",

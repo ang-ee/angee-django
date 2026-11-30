@@ -33,7 +33,7 @@ from angee.base.models.identity import public_id_of
 from angee.graphql.testing.documents import GraphQLDocumentRead, execute_schema, measure_graphql_document, result_data
 from angee.iam.roles import subject_permitted
 from angee.messaging_templates import schema as messaging_templates_schema
-from angee.messaging_templates.engine import NOT_A_TEMPLATE
+from angee.messaging_templates.engine import MESSAGE_TEMPLATE_REFUSED, NOT_A_TEMPLATE, VALUE_NOT_PRINTED
 from angee.messaging_templates.models import (
     BASE_LAYOUT,
     SHIPPED_DEFAULT_MESSAGE,
@@ -48,8 +48,9 @@ from tests.conftest import create_platform_admin, create_user
 from tests.messaging_campaign import grant
 from tests.test_messaging_templates import _UPDATE, _row, _schema
 from tests.test_messaging_templates_layout import library as library
-from tests.test_messaging_templates_render import TIMED, _recording, _text_read
+from tests.test_messaging_templates_render import TIMED, _mail, _recording, _text_read
 from tests.test_messaging_templates_render import kit as kit
+from tests.test_messaging_templates_render import plain as plain
 from tests.test_messaging_templates_send import installed as installed
 from tests.test_messaging_templates_send import mailing as mailing
 from tests.test_messaging_templates_send import sent as sent
@@ -133,17 +134,23 @@ _REQUIRED = """{ message_templates(where: {kind: {_eq: "TEMPLATE"}}) {
 } }"""
 LINKED = {"link": "Where the reader signs in."}
 _KEEPING = '{ message_templates(where: {kind: {_eq: "TEMPLATE"}}) { key can_keep_override } }'
-"""The keep gate alone, as a list that does not show the requirement reads it: from its own annotation."""
+"""The keep gate alone: the paths a key must print from its own annotation, the columns its walk reads from its own
+``only``."""
+_KEEPING_TEXT = """{ message_templates(where: {kind: {_eq: "TEMPLATE"}}) {
+  key format subject preheader source text_source layout variables key_must_print can_keep_override
+} }"""
+"""The keep gate beside the columns its walk reads, selected for themselves."""
 
 
-def test_every_row_of_a_key_reads_its_requirement_and_an_override_that_cannot_print_it_is_never_kept(
+def test_every_row_of_a_key_reads_what_it_must_print_and_an_override_that_cannot_print_it_is_never_kept(
     db: None,
 ) -> None:
-    """The type's ``key_must_print`` is the key's requirement on every row of it, an override's own column empty
-    though it is; ``can_keep_override`` is false for an override whose text cannot print it, true for one that can."""
+    """The type's ``key_must_print`` is what every mail of the key must print on every row of it, an override's own
+    column empty though it is; ``can_keep_override`` is false for an override whose text cannot print it, true for one
+    that can."""
 
     del db
-    admin = create_platform_admin("messaging-templates-console-requiring")
+    admin = create_platform_admin("messaging-templates-console-printing")
     _row("layout", "base", baseline=True)
     _row("template", "tests.console_must", baseline=True, source="[Sign in]({{ link }})", variables=LINKED,
          must_print=["link"])
@@ -159,7 +166,7 @@ def test_every_row_of_a_key_reads_its_requirement_and_an_override_that_cannot_pr
     ]
 
 
-def test_the_keys_requirement_is_read_on_the_console_schema_alone() -> None:
+def test_what_a_key_must_print_is_read_on_the_console_schema_alone() -> None:
     """``key_must_print`` is a field of the template type, which this addon contributes to the console schema alone;
     no other schema carries the type, so the public schema has no field of it."""
 
@@ -167,23 +174,137 @@ def test_the_keys_requirement_is_read_on_the_console_schema_alone() -> None:
     assert "key_must_print: [String!]!" in _schema().as_str()
 
 
-def test_the_keep_gate_reads_a_lists_requirements_in_its_one_statement(db: None) -> None:
-    """Overrides of keys that require nothing, the keep gate read alone: the requirement each needs is the gate's
-    own annotation, so one row and three cost the same statements."""
+_KEEP_BODY = '[Sign in]({{ link }})\n\n{% include "parts/keep_close" only %}'
+"""An override's text that prints the link and includes a part, as the shipped sign-in mail includes its button."""
 
-    del db
+
+@pytest.mark.parametrize("document", [_KEEPING, _KEEPING_TEXT], ids=["gate-alone", "gate-and-text"])
+@pytest.mark.parametrize("must_print", [[], ["link"]], ids=["printing-nothing", "printing-the-link"])
+def test_the_keep_gate_costs_a_list_the_same_at_one_override_and_at_eight_of_four_keys_in_two_languages(
+    plain: Any, must_print: list[str], document: str,
+) -> None:
+    """An override whose key must print nothing is not walked; the walks of those whose key must print a path are
+    batched, each step read once for every walk in every language, so a list of one costs what a list of eight costs,
+    whichever columns it selects beside the gate."""
+
+    del plain
     admin = create_platform_admin("messaging-templates-console-keep-lister")
     schema = _schema()
-    _row("layout", "base", baseline=True)
-    _row("template", "tests.keep_0", baseline=True)
-    _row("template", "tests.keep_0")
-    one = _measured(schema, _KEEPING, {}, admin)
-    for index in (1, 2):
-        _row("template", f"tests.keep_{index}", baseline=True)
-        _row("template", f"tests.keep_{index}")
-    many = _measured(schema, _KEEPING, {}, admin)
-    assert (len(one.data["message_templates"]), len(many.data["message_templates"])) == (2, 6)
+    for language in ("en", "es"):
+        _row("part", "keep_close", language, source="Bye.")
+
+    def keys(indexes: range, languages: tuple[str, ...]) -> None:
+        for index, language in product(indexes, languages):
+            _mail(_KEEP_BODY, LINKED, key=f"tests.keep_{index}", language=language, is_baseline=True,
+                  must_print=must_print)
+            _mail(_KEEP_BODY, LINKED, key=f"tests.keep_{index}", language=language)
+
+    keys(range(1), ("en",))
+    one = _measured(schema, document, {}, admin)
+    keys(range(1), ("es",))
+    keys(range(1, 4), ("en", "es"))
+    many = _measured(schema, document, {}, admin)
+    assert (len(one.data["message_templates"]), len(many.data["message_templates"])) == (2, 16)
+    assert {row["can_keep_override"] for row in many.data["message_templates"]} == {True, False}
     many.assert_ceiling(statements=one.statements, repeated=one.repeated)
+
+
+def test_the_keys_paths_cost_a_list_the_same_at_one_row_and_at_many(plain: Any) -> None:
+    """``key_must_print`` is its field's own annotation: a list selecting it alone reads no statement per row."""
+
+    del plain
+    admin = create_platform_admin("messaging-templates-console-paths-lister")
+    schema = _schema()
+    document = '{ message_templates(where: {kind: {_eq: "TEMPLATE"}}) { key key_must_print } }'
+    _mail("[Sign in]({{ link }})", LINKED, key="tests.paths_0", is_baseline=True, must_print=["link"])
+    one = _measured(schema, document, {}, admin)
+    for index in range(1, 5):
+        _mail("[Sign in]({{ link }})", LINKED, key=f"tests.paths_{index}", is_baseline=True, must_print=["link"])
+        _mail("[Entrar]({{ link }})", LINKED, key=f"tests.paths_{index}", language="es")
+    many = _measured(schema, document, {}, admin)
+    assert len(many.data["message_templates"]) == 9
+    assert {tuple(row["key_must_print"]) for row in many.data["message_templates"]} == {("link",)}
+    many.assert_ceiling(statements=one.statements, repeated=one.repeated)
+
+
+def test_can_keep_override_is_what_keep_override_does_on_every_row_whatever_its_key_must_print(installed: Any) -> None:
+    """One list read of the gate against the verb, row by row, for an administrator and a member: an override whose
+    key must print the link and whose default was updated, printing it or not, or not updated, printing it or not; one
+    that does not render; one whose key must print nothing; a row with no shipped default; and the shipped rows."""
+
+    del installed
+    admin = create_platform_admin("messaging-templates-console-keep-agreed")
+    member = create_user("messaging-templates-console-keep-onlooker")
+    _row("layout", "plain")
+    prints, unprintable = "Hello. [Sign in]({{ link }})", "Hello, and welcome."
+
+    def shipped(key: str, **values: Any) -> Any:
+        return _mail(prints, LINKED, key=key, is_baseline=True, layout="plain", **values)
+
+    rows: dict[str, Any] = {}
+    updated = shipped("tests.agreed_updated", must_print=["link"])
+    rows["updated, printing"] = _mail(prints + " Again.", LINKED, key="tests.agreed_updated", layout="plain")
+    with system_context(reason="tests.messaging_templates.console.release"):
+        updated.source = prints + " Released."
+        updated.save()
+    declared = shipped("tests.agreed_declared")
+    rows["updated, not printing"] = _mail(unprintable, LINKED, key="tests.agreed_declared", layout="plain")
+    with system_context(reason="tests.messaging_templates.console.release"):
+        declared.must_print = ["link"]
+        declared.save(update_fields=["must_print"])
+    shipped("tests.agreed_kept", must_print=["link"])
+    rows["not updated, printing"] = _mail(prints + " Kept.", LINKED, key="tests.agreed_kept", layout="plain")
+    shipped("tests.agreed_kept", language="es", must_print=["link"])
+    rows["not updated, not printing"] = _mail(unprintable, LINKED, key="tests.agreed_kept", language="es",
+                                              layout="plain")
+    shipped("tests.agreed_broken", must_print=["link"])
+    rows["not rendering"] = _mail(prints + '\n\n{% include "parts/agreed_gone" only %}', LINKED,
+                                  key="tests.agreed_broken", layout="plain")
+    shipped("tests.agreed_free")
+    rows["printing nothing required"] = _mail(unprintable, LINKED, key="tests.agreed_free", layout="plain")
+    rows["no shipped default"] = _mail(prints, LINKED, key="tests.agreed_updated", language="fr", layout="plain")
+    rows["shipped"] = updated
+    expected = {
+        "updated, printing": True, "updated, not printing": False, "not updated, printing": True,
+        "not updated, not printing": False, "not rendering": False, "printing nothing required": True,
+        "no shipped default": False, "shipped": False,
+    }
+    with system_context(reason="tests.messaging_templates.console.read"):
+        stale = {state: MessageTemplate.objects.with_row_facts().get(pk=row.pk).has_updated_default
+                 for state, row in rows.items() if state.startswith(("updated", "not updated"))}
+    assert stale == {"updated, printing": True, "updated, not printing": True, "not updated, printing": False,
+                     "not updated, not printing": False}
+    for user, administrator in ((admin, True), (member, False)):
+        listed = {row["id"]: row["can_keep_override"] for row in result_data(execute_schema(
+            _schema(), "{ message_templates { id can_keep_override } }", user=user))["message_templates"]}
+        for state, row in rows.items():
+            assert listed[public_id_of(row)] is (expected[state] and administrator), (state, user)
+            assert listed[public_id_of(row)] is _admitted(user, _KEEP, row), (state, user)
+    with actor_context(admin):
+        codes = {state: {str(item.code) for item in cast(ValidationError, MessageTemplate.objects.get(
+            pk=rows[state].pk).keep_override_refusal()).error_list} for state in (
+            "updated, not printing", "not updated, not printing", "not rendering")}
+    assert codes == {"updated, not printing": {VALUE_NOT_PRINTED}, "not updated, not printing": {VALUE_NOT_PRINTED},
+                     "not rendering": {MESSAGE_TEMPLATE_REFUSED}}
+
+
+def test_the_verbs_read_what_a_key_must_print_with_their_row(installed: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The saved preview, the test send and Keep override, each on a row it reads afresh, read the paths its key must
+    print in the statement that reads the row, Keep's locked read among them: none asks for them again."""
+
+    del installed
+    admin = create_platform_admin("messaging-templates-console-fresh-reader")
+    _row("layout", "plain")
+    sample = {"link": "https://app.example.test/sign-in/once"}
+    _mail("Hello. [Sign in]({{ link }})", LINKED, key="tests.fresh", is_baseline=True, layout="plain",
+          must_print=["link"], sample=sample)
+    override = _mail("Hi. [Sign in]({{ link }})", LINKED, key="tests.fresh", layout="plain", sample=sample)
+    asked: list[str] = []
+    _recording(monkeypatch, MessageTemplateQuerySet, "key_must_print", lambda rows, kind, key: asked.append(key))
+    variables = {"id": public_id_of(override)}
+    for document in (_PREVIEW, _SEND_TEST, _KEEP):
+        assert not execute_schema(_schema(), document, variables, user=admin).errors, document
+    assert asked == []
 
 
 def test_presence_asks_preview_because_create_is_not_decidable_for_the_type(db: None) -> None:
@@ -505,8 +626,9 @@ _OVERRIDABLE = "{ message_templates { id can_override } }"
 
 
 def test_the_projected_admissions_cost_what_their_docstrings_say(db: None) -> None:
-    """``overrides_default`` and ``can_keep_override`` ride the list's statement; ``can_override`` decides ``create``
-    for each row, a read for one record's page."""
+    """``overrides_default`` rides the list's statement, and so does ``can_keep_override`` for rows whose key must
+    print nothing (its walks of the others are batched, pinned above); ``can_override`` decides ``create`` for each
+    row, a read for one record's page."""
 
     del db
     admin = create_platform_admin("messaging-templates-console-costed")

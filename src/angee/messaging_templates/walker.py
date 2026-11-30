@@ -664,8 +664,8 @@ class TemplateWalk:
 
     @sensitive_variables()
     def render(
-        self, values: Mapping[str, Any], *, kit: BrandKit, frame: PreviewFrame | None = None,
-        must_print: tuple[str, ...] = (),
+        self, values: Mapping[str, Any], *, kit: BrandKit, must_print: tuple[str, ...],
+        frame: PreviewFrame | None = None,
     ) -> RenderedMessage:
         """Render the walked row with ``values``, the mail colours from ``kit``.
 
@@ -683,7 +683,7 @@ class TemplateWalk:
         filters), is Django's ``sensitive_variables``: the values and the text a
         report would show may hold a credential.
 
-        ``must_print``, the row's key's requirement (``MessageTemplate.key_must_print``,
+        ``must_print``, what every mail of the row's key must print (``MessageTemplate.key_must_print``,
         which every render, preview and test send passes), names the declared values
         the mail is sent for, each refused
         with ``value_not_printed``, one item per path and body: before anything
@@ -742,14 +742,15 @@ class TemplateWalk:
             return rendered
         raise guard.refused()
 
-    def print_refusal(self, must_print: Iterable[str]) -> ValidationError | None:
+    def print_refusal(self, must_print: tuple[str, ...]) -> ValidationError | None:
         """What refuses a mail of this walk that must print ``must_print``, before anything renders: one
         ``value_not_printed`` item (source ``template``) for each path the root row does not declare, and for each
         body that has no output of a path; ``None`` when nothing does. Asked by :meth:`render`, by a save of the row
-        (``MessageTemplate.validate_source``) and by the keep gate of an override
-        (``MessageTemplate.keep_override_refusal``); what a body shows for some values only a render can tell."""
+        (``MessageTemplate.validate_source``), by the keep gate of an override and the resource load
+        (``MessageTemplate._print_refusal``), each on a walk that has no refusals of its own; what a body shows for
+        some values only a render can tell."""
 
-        unprinted = self._unprinted(tuple(must_print))
+        unprinted = self._unprinted(must_print)
         return _refused(VALUE_NOT_PRINTED, (unprinted, RefusalSource.TEMPLATE)) if unprinted else None
 
     def _unprinted(self, must_print: tuple[str, ...]) -> list[str]:

@@ -70,10 +70,12 @@ from angee.messaging_templates.testing.models import MessageTemplate
 from angee.messaging_templates.walker import TemplateWalker, TemplateWarningCode
 from angee.provenance.context import changeset_model
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
+from angee.resources.exceptions import ResourceLoadError
 from tests.conftest import create_platform_admin, create_user
 from tests.messaging_campaign import grant
 from tests.test_messaging_compose import _refused
 from tests.test_messaging_system_mail import LOCMEM, SENDER, _install
+from tests.test_messaging_templates import _load
 from tests.test_messaging_templates_render import ANGEE, _mail, _recording, _render, _row, _unsaved
 from tests.test_messaging_templates_render import kit as kit
 from tests.test_messaging_templates_render import plain as plain
@@ -262,9 +264,9 @@ def test_only_a_shipped_template_states_what_every_mail_of_its_key_must_print(db
 
 
 def test_every_row_of_a_key_is_held_to_the_union_of_its_baselines_read_at_no_further_statement(db: None) -> None:
-    """The key's requirement is the union of its baselines' in every language, whichever row renders: the row
-    ``effective_rows`` chooses carries it from the rows that read already loaded; a row loaded another way reads it
-    once and keeps it; a key no baseline declares has none."""
+    """What a key must print is the union of its baselines' in every language, whichever row renders: the row
+    ``effective_rows`` chooses carries it from its read's own statement; a row loaded another way reads it once and
+    keeps it; a key no baseline declares has none."""
 
     key, variables = "tests.must_print_union", {"link": "A link.", "code": "A code."}
     _mail("[Go]({{ link }}) {{ code }}", variables, key=key, is_baseline=True, must_print=["link"])
@@ -282,6 +284,69 @@ def test_every_row_of_a_key_is_held_to_the_union_of_its_baselines_read_at_no_fur
         assert loaded.key_must_print == loaded.key_must_print == ("code", "link")
     assert len(once.captured_queries) == 1
     assert MessageTemplate.objects.key_must_print("template", "tests.no_baseline") == ()
+
+
+def test_the_row_effective_rows_chooses_reads_its_keys_paths_whatever_rows_its_queryset_reads(db: None) -> None:
+    """The union is read from every baseline of the key in the read's own statement, not taken from the rows the
+    queryset happens to load: one filtered to a language, to deployment rows, or deferring the column reads it whole."""
+
+    key, variables = "tests.must_print_scoped", {"link": "A link.", "code": "A code."}
+    _mail("[Go]({{ link }}) {{ code }}", variables, key=key, is_baseline=True, must_print=["link"])
+    _mail("[Ir]({{ link }}) {{ code }}", variables, key=key, language="es", is_baseline=True, must_print=["code"])
+    override = _mail("Hola, [ir]({{ link }}) {{ code }}.", variables, key=key, language="es")
+    with system_context(reason="tests.messaging_templates.send.must_print"):
+        rows = MessageTemplate.system_queryset()
+        for scoped in (rows, rows.filter(language="es"), rows.filter(is_baseline=False), rows.defer("must_print")):
+            with CaptureQueriesContext(connection) as read:
+                chosen = scoped.effective_rows(["template"], keys=[key], language="es")[("template", key)]
+                assert (chosen.pk, chosen.key_must_print) == (override.pk, ("code", "link"))
+            assert [query["sql"].split()[0] for query in read.captured_queries if "rebac_" not in query["sql"]] == [
+                "SELECT"]
+
+
+def test_one_read_of_several_languages_answers_each_as_its_own_read_does(db: None) -> None:
+    """``named_rows_in``, a batch's read, picks for each language what ``named_rows`` picks for it alone: a language
+    another one tries is not its to choose unless the key has a baseline in it."""
+
+    _row("part", "only_german", "de", source="Nur.")
+    _row("part", "shipped_french", "fr", source="Livré.", is_baseline=True)
+    _row("part", "shipped_french", "de", source="Unser.")
+    _row("part", "english", source="Ours.")
+    names = ["parts/only_german", "parts/shipped_french", "parts/english", "parts/missing"]
+    languages = ["de", "fr", "es"]
+    with system_context(reason="tests.messaging_templates.send.named"):
+        rows = MessageTemplate.system_queryset()
+        together = rows.named_rows_in(names, languages=languages)
+        alone = {language: rows.named_rows(names, language=language) for language in languages}
+    def languages_of(read: dict[str, Any]) -> dict[str, dict[str, str]]:
+        return {language: {name: row.language for name, row in found.items()} for language, found in read.items()}
+
+    assert languages_of(together) == languages_of(alone) == {
+        "de": {"parts/only_german": "de", "parts/shipped_french": "de", "parts/english": "en"},
+        "fr": {"parts/shipped_french": "fr", "parts/english": "en"},
+        "es": {"parts/shipped_french": "fr", "parts/english": "en"},
+    }
+
+
+def test_reloading_a_row_whole_reads_what_its_key_must_print_again(db: None) -> None:
+    """The paths a row read are kept until the row is reloaded whole, as Django keeps a row's prefetched relations:
+    a reload that adds one is seen by a row read before it once ``refresh_from_db`` reloads it, however it was read."""
+
+    key = "tests.must_print_refreshed"
+    variables = {"link": "A link.", "code": "A code."}
+    baseline = _mail("[Go]({{ link }}) {{ code }}", variables, key=key, is_baseline=True, must_print=["link"])
+    override = _mail("[Ir]({{ link }}) {{ code }}", variables, key=key)
+    with system_context(reason="tests.messaging_templates.send.must_print"):
+        rows = [MessageTemplate._base_manager.get(pk=override.pk),
+                MessageTemplate.system_queryset().with_key_must_print().get(pk=override.pk),
+                MessageTemplate.objects.effective("template", key)]
+        assert [row.key_must_print for row in rows] == [("link",)] * 3
+        baseline.must_print = ["code", "link"]
+        baseline.save(update_fields=["must_print"])
+        assert [row.key_must_print for row in rows] == [("link",)] * 3
+        for row in rows:
+            row.refresh_from_db()
+    assert [row.key_must_print for row in rows] == [("code", "link")] * 3
 
 
 def _codes_and_words(error: ValidationError) -> list[tuple[str, str]]:
@@ -328,14 +393,14 @@ def test_a_save_refuses_a_template_that_cannot_print_what_its_key_requires(plain
         printing.full_clean()
 
 
-def test_both_previews_and_the_test_send_are_held_to_the_keys_requirement_as_a_render_refusal(
+def test_both_previews_and_the_test_send_are_held_to_what_the_key_must_print_as_a_render_refusal(
     system_channel: Any, sent: list[str],
 ) -> None:
     """The saved preview of a row whose sample leaves the link out shows no rendering and the render's words; the
     preview of edits that drop the link is the save's refusal; the test send refuses as the real send would."""
 
     del system_channel
-    tester = create_platform_admin("messaging-templates-requiring-tester")
+    tester = create_platform_admin("messaging-templates-printing-tester")
     source, variables = "{% if flag %}[Sign in]({{ link }}){% endif %} Hello.", {**LINKED, "flag": "A flag."}
     _mail(source, variables, key="tests.preview_must", is_baseline=True, must_print=["link"])
     row = _mail(source, variables, key="tests.preview_must",
@@ -353,14 +418,14 @@ def test_both_previews_and_the_test_send_are_held_to_the_keys_requirement_as_a_r
     assert {item.code for item in refused.value.error_list} == {VALUE_NOT_PRINTED} and sent == []
 
 
-def test_an_override_that_predates_a_requirement_is_logged_at_reload_and_never_kept(
+def test_an_override_that_cannot_print_a_path_a_reload_adds_is_logged_and_never_kept(
     system_channel: Any, caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A reload adds a requirement an override's text cannot print: its baseline's hash moves, so the override shows
+    """A reload adds a path an override's text cannot print: its baseline's hash moves, so the override shows
     "default updated"; the load logs it, naming the row; "Keep override" refuses it, and keeps one that prints it."""
 
     del system_channel
-    admin = create_platform_admin("messaging-templates-requiring-keeper")
+    admin = create_platform_admin("messaging-templates-printing-keeper")
     _shipped_layout()
     baseline = _mail("[Sign in]({{ link }})", LINKED, key="tests.keep_must", is_baseline=True, **SHIPPED_LAYOUT)
     linkless = _mail("Hello, and welcome.", LINKED, key="tests.keep_must")
@@ -377,31 +442,97 @@ def test_an_override_that_predates_a_requirement_is_logged_at_reload_and_never_k
           system_context(reason="tests.messaging_templates.send.reload")):
         MessageTemplate.after_resource_load([baseline, other], tier="install", source="tests")
     assert [record.getMessage() for record in caplog.records if "cannot print" in record.getMessage()] == [
-        "The deployment's message template tests.keep_must (en) cannot print what every mail of its key "
-        "must print, so every send of it refuses until it is fixed: " + " ".join(words for _, words in NOT_PRINTED)]
+        "The deployment's message template tests.keep_must (en) cannot print a path its key must print, so every "
+        "send of it refuses until fixed: " + " ".join(words for _, words in NOT_PRINTED)]
     with actor_context(admin):
         refusal = MessageTemplate._base_manager.get(pk=linkless.pk).keep_override_refusal()
         kept = MessageTemplate._base_manager.get(pk=printing.pk).keep_override_refusal()
     assert refusal is not None and _codes_and_words(refusal) == NOT_PRINTED and kept is None
+    with system_context(reason="tests.messaging_templates.send.keep"), pytest.raises(ValidationError) as unkept:
+        MessageTemplate.objects.keep_override(MessageTemplate._base_manager.get(pk=linkless.pk))
+    assert _codes_and_words(unkept.value) == NOT_PRINTED
+    assert MessageTemplate._base_manager.get(pk=linkless.pk).has_updated_default
 
 
-def test_a_reload_fails_a_shipped_row_that_cannot_print_what_another_language_requires(plain: Any) -> None:
-    """The key's requirement is the union of its baselines in every language, judged after every row is written: an
-    English row declaring the link fails a Spanish row of the key that does not print it, whatever the load order."""
+def test_a_reload_reports_a_row_of_the_key_that_does_not_render_as_that_and_completes(
+    system_channel: Any, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An override of the key that includes a part no longer there is reported as not rendering, by the reload's log
+    and by the keep gate, never as not printing the path; a walk failing for a reason nobody foresaw is logged too,
+    and neither fails the load."""
+
+    del system_channel
+    admin = create_platform_admin("messaging-templates-broken-keeper")
+    _shipped_layout()
+    baseline = _mail("[Sign in]({{ link }})", LINKED, key="tests.broken_must", is_baseline=True, must_print=["link"],
+                     **SHIPPED_LAYOUT)
+    broken = _mail('[Sign in]({{ link }})\n\n{% include "parts/tests_gone" only %}', LINKED, key="tests.broken_must")
+    with actor_context(admin):
+        refusal = MessageTemplate._base_manager.get(pk=broken.pk).keep_override_refusal()
+    assert isinstance(refusal, ValidationError) and {item.code for item in refusal.error_list} == {
+        MESSAGE_TEMPLATE_REFUSED}
+    original = TemplateWalker.judge
+
+    def judge(walker: Any, root: Any, rows: Any) -> Any:
+        if root.language == "es":
+            raise refusal_item("The message template did not render.", RENDER_FAILED, RefusalSource.UNKNOWN)
+        return original(walker, root, rows)
+
+    _mail("[Entrar]({{ link }})", LINKED, key="tests.broken_must", language="es")
+    monkeypatch.setattr(TemplateWalker, "judge", judge)
+    with (caplog.at_level(logging.WARNING, logger="angee.messaging_templates.models"),
+          system_context(reason="tests.messaging_templates.send.reload")):
+        MessageTemplate.after_resource_load([baseline], tier="install", source="tests")
+    assert [record.getMessage() for record in caplog.records if "deployment's message template" in
+            record.getMessage()] == [
+        "The deployment's message template tests.broken_must (en) does not render, so every send of it refuses until "
+        "fixed: tests.broken_must: no message template parts/tests_gone in en",
+        "The deployment's message template tests.broken_must (es) does not render, so every send of it refuses until "
+        "fixed: The message template did not render.",
+    ]
+
+
+_SHIPPED_TEMPLATE_HEADERS = [
+    "_xref", "kind", "key", "language", "name", "format", "subject", "source", "text_source", "layout", "variables",
+    "must_print",
+]
+
+
+def _shipped_template(language: str, source: str, must_print: list[str]) -> tuple[Any, ...]:
+    """One resource row of the key ``tests.languages_must``, as a shipped file states it."""
+
+    return (f"languages_must_{language}", "template", "tests.languages_must", language, f"Languages ({language})",
+            "markdown", "Hello", source, "", SHIPPED_LAYOUT["layout"], LINKED, must_print)
+
+
+def test_a_reload_fails_naming_a_shipped_row_that_cannot_print_what_another_language_requires_whichever_loads_last(
+    plain: Any,
+) -> None:
+    """What a key must print is the union of its baselines in every language, stored by this load or an earlier one:
+    an English row declaring the link fails a Spanish row of the key that does not print it, loaded together or in
+    two loads in either order; the loader's refusal names the file, then the row's template and language."""
 
     del plain
     _shipped_layout()
-    english = _mail("[Sign in]({{ link }})", LINKED, key="tests.languages_must", is_baseline=True, must_print=["link"],
-                    **SHIPPED_LAYOUT)
-    spanish = _mail("Hola.", LINKED, key="tests.languages_must", language="es", is_baseline=True, **SHIPPED_LAYOUT)
-    for loaded in ([english, spanish], [spanish, english]):
-        with system_context(reason="tests.messaging_templates.send.reload"), pytest.raises(ValidationError) as failed:
-            MessageTemplate.after_resource_load(loaded, tier="install", source="tests")
-        assert _codes_and_words(failed.value) == NOT_PRINTED
+    english = _shipped_template("en", "[Sign in]({{ link }})", ["link"])
+    spanish = _shipped_template("es", "Hola.", [])
+    refusal = "angee.messaging_templates:resources/install/010_messaging_templates.messagetemplate.yaml: " + "; ".join(
+        f"tests.languages_must (es): {words}" for _, words in NOT_PRINTED)
+    for loads in ([[english, spanish]], [[english], [spanish]], [[spanish], [english]]):
+        with transaction.atomic():
+            for rows in loads[:-1]:
+                _load(*rows, headers=_SHIPPED_TEMPLATE_HEADERS)
+            with pytest.raises(ResourceLoadError) as failed:
+                _load(*loads[-1], headers=_SHIPPED_TEMPLATE_HEADERS)
+            transaction.set_rollback(True)
+        assert str(failed.value) == refusal, loads
+        assert isinstance(failed.value.__cause__, ValidationError)
+        assert _codes_and_words(failed.value.__cause__) == [
+            (code, f"tests.languages_must (es): {words}") for code, words in NOT_PRINTED]
 
 
-def test_the_content_hash_holds_a_requirement_only_when_the_row_states_one(plain: Any) -> None:
-    """No row that states no requirement hashes otherwise than before ``must_print`` was a column; a stated one is
+def test_the_content_hash_holds_must_print_only_when_the_row_states_a_path(plain: Any) -> None:
+    """No row that states no path hashes otherwise than before ``must_print`` was a column; a stated one is
     part of what the row is."""
 
     del plain
@@ -512,12 +643,12 @@ UNLINKABLE_HOST = ("link is not a link this mail can carry: its host is neither 
 LINK = {"link": "https://app.example.test/sign-in/once"}
 
 
-def _requiring(row: Any, paths: list[str]) -> Any:
+def _as_shipped(row: Any, paths: list[str]) -> Any:
     """``row`` as the shipped template of its key, declaring ``paths``: what every mail of the key must print. A
     row's flag is written once, so it is written again as the baseline a resource load would write."""
 
     fields = {name: getattr(row, name) for name in ("kind", "key", "language", *MessageTemplate.edited_fields)}
-    with system_context(reason="tests.messaging_templates.send.requiring"):
+    with system_context(reason="tests.messaging_templates.send.shipped"):
         row.delete()
         shipped = MessageTemplate(**fields, is_baseline=True, must_print=paths)
         shipped.save()
@@ -574,11 +705,11 @@ def test_an_override_that_no_longer_prints_what_its_key_requires_is_refused_with
                      ["link"], [], id="printed-by-an-included-part"),
     ],
 )
-def test_a_required_value_must_be_printed_by_each_body_through_any_include(
+def test_a_path_its_key_must_print_is_printed_by_each_body_through_any_include(
     system_channel: Any, make: Callable[[], Any], must_print: list[str], unprinted: list[str],
 ) -> None:
     del system_channel
-    row = _requiring(make(), must_print)
+    row = _as_shipped(make(), must_print)
     values = {"link": "https://app.example.test/sign-in/once", "person": {"first_name": "Ana"}}
     if not unprinted:
         _send(row, {key: value for key, value in values.items() if key in {p.split(".")[0] for p in must_print}})
@@ -630,7 +761,7 @@ def test_must_print_holds_a_plain_path_to_what_this_mail_shows_and_a_list_path_t
     refusals: list[str],
 ) -> None:
     del system_channel
-    row = _requiring(make(), must_print)
+    row = _as_shipped(make(), must_print)
     if not refusals:
         _send(row, values)
         return
@@ -650,7 +781,7 @@ def _decision(key: str = "tests.decision", **values: Any) -> Any:
     return _mail("[Open the decision]({{ link }})", LINKED, key=key, **values)
 
 
-@pytest.mark.parametrize("must_print", [[], ["link"]], ids=["no-requirement", "a-required-link"])
+@pytest.mark.parametrize("must_print", [[], ["link"]], ids=["printing-nothing", "printing-the-link"])
 def test_a_link_the_mail_cannot_carry_is_refused_before_anything_is_written_not_sent_empty(
     system_channel: Any, sent: list[str], settings: Any, django_capture_on_commit_callbacks: Any, must_print: list[str],
 ) -> None:
@@ -1260,9 +1391,9 @@ VALUE_CASES = [
     ("not-a-date", "On {{ when|date }}.", {"when": "A date."}, {"when": MARK}, [], {(INVALID_VALUES, "values")}),
     ("a-date-format", 'On {{ when|date:"DATETIME_FORMAT" }}. {{ note }}', {"when": "A date.", "note": "A note."},
      {"when": "2026-11-24", "note": MARK}, [], {(INVALID_VALUES, "template")}),
-    ("a-blank-required-value", "[Go]({{ link }}) {{ note }}", {"link": "A link.", "note": "A note."},
+    ("a-blank-value-its-key-must-print", "[Go]({{ link }}) {{ note }}", {"link": "A link.", "note": "A note."},
      {"link": "", "note": MARK}, ["link"], {(VALUE_NOT_PRINTED, "values")}),
-    ("a-hidden-required-value", "{% if flag %}[Go]({{ link }}){% endif %} {{ note }}",
+    ("a-hidden-value-its-key-must-print", "{% if flag %}[Go]({{ link }}){% endif %} {{ note }}",
      {"link": "A link.", "flag": "A flag.", "note": "A note."},
      {"link": f"https://app.example.test/{MARK}", "flag": "", "note": MARK}, ["link"],
      {(VALUE_NOT_PRINTED, "template")}),
