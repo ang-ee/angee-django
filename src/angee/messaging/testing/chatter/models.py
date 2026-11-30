@@ -11,7 +11,7 @@ always allows) cannot:
   without consulting ``can_post``.
 - **part 3** — a user with no grant cannot read the record, so its record tasks are
   unreachable: the task schema derives them from the record's chatter read and
-  write (``tests.extcontrib``), not from the task's own grants.
+  write (``angee.projects.testing.chatter``), independently of the task's grants.
 
 ``thread_post_access`` is overridden to ``"post"`` so post access diverges from the
 ``"write"`` that authorizes saving a tracked field; ``thread_read_access`` keeps its

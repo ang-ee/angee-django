@@ -12,14 +12,6 @@ definition scopedemo/doc {
     permission read = reviewer
 }
 
-// The record owns its read gate; source evidence never grants conversation read.
-// The record lends its chatter thread read, which the inbox never lists.
-definition messaging/thread {
-    relation chatter_record: chatterdemo/doc // rebac:field={"path":"attachments__chatterdemo_chatterdoc","filters":{"attachments__role":"chatter"}}
-
-    permission chatter_read = chatter_record->read
-}
-
 // Decision access follows the concerned record's live permissions. A user a
 // question names in `managed_user` is one its owner manages there: neither the
 // assignee arm nor the administrator arm reaches them for `act`, only an
@@ -31,18 +23,4 @@ definition decisions/decision {
     permission owner_eligible = concerned_record->write
     permission owner_managed = managed_user
     permission read = concerned_record->read
-}
-
-// The gated chatter demo record retains source conversations under its writers
-// and takes record tasks under its readers and writers.
-definition messaging/thread_attachment {
-    relation chatter_doc: chatterdemo/doc // rebac:field=target
-
-    permission target_write = chatter_doc->write
-}
-
-definition projects/task {
-    relation subject_chatter_doc: chatterdemo/doc // rebac:field=subject
-    permission subject_read = subject_chatter_doc->read
-    permission subject_write = subject_chatter_doc->write
 }
