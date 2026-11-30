@@ -56,7 +56,7 @@ src/angee/extraction/tests/test_extraction_models.py::test_retention_waits_for_a
 src/angee/decisions/tests/test_decisions_lifecycle.py
 src/angee/decisions/tests/test_decisions_concurrency.py
 src/angee/decisions_messaging/tests/test_decisions_messaging_concurrency.py
-tests/test_checklists.py
+src/angee/checklists/tests/test_checklists.py
 src/angee/calendar/tests/test_calendar_concurrency.py
 src/angee/brandkit/tests/test_brandkit_concurrency.py
 src/angee/messaging_templates/tests/test_messaging_templates_concurrency.py
@@ -147,8 +147,8 @@ tests/test_transitions.py::test_a_guarded_transition_holds_its_row_lock_until_co
 tests/test_task_rank_allocation.py
 src/angee/projects/tests/test_task_rank_allocation.py
 src/angee/projects/tests/test_projects_record_tasks.py
-tests/test_webforms_concurrency.py
-tests/test_webforms_messaging_concurrency.py
+src/angee/webforms/tests/test_webforms_concurrency.py
+src/angee/webforms_messaging/tests/test_webforms_messaging_concurrency.py
 src/angee/projects/tests/test_projects_access_projections.py
 src/angee/timeline/tests/test_timeline_concurrency.py
 src/angee/work/tests/test_work_intake_lock_campaign.py

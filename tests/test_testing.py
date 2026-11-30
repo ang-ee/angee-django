@@ -27,7 +27,6 @@ from angee.decisions.testing import models as decisions_models
 from angee.integrate.testing import integration as integration_models
 from angee.integrate.testing import models as integrate_models
 from angee.messaging.testing import models as messaging_models
-from angee.nexus.testing import models as nexus_models
 from angee.portfolio.testing import models as portfolio_models
 from angee.projects.testing import models as projects_models
 from angee.sequence.testing import models as sequence_models
@@ -68,7 +67,7 @@ assert not settings.configured
 
 @pytest.mark.parametrize("shared_models", (
     agents_models, decisions_models, integrate_models, integration_models,
-    messaging_models, nexus_models, portfolio_models, projects_models,
+    messaging_models, portfolio_models, projects_models,
     sequence_models, spaces_models, tags_models, workflow_models,
 ))
 def test_native_database_setup_creates_shared_model_tables(db: None, shared_models) -> None:
