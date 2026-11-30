@@ -543,7 +543,8 @@ class HandleManager[HandleT: Handle](_HandleManagerBase[HandleT]):
 
         if user is None or user.pk is None:
             raise ValueError("Handle author is required.")
-        email = (user.email or "").replace("\x00", "").strip()
+        # The account owner stores the email trimmed and refuses one a non-ASCII space pads (``User.save``).
+        email = (user.email or "").replace("\x00", "")
         username = user.get_username().replace("\x00", "").strip()
         value = email or username or str(user.pk)
         display_name = user.get_full_name().replace("\x00", "").strip() or username or value

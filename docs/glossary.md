@@ -549,7 +549,10 @@ full confidence. Reads follow Party authorization, with separate Handle and
 evidence gates.
 
 **Spelling key** — what makes two spellings one handle (`Handle.spelling_key_of`):
-for an email address, the address lower-cased (not case-folded) with its domain
+for an email address, the address trimmed of ASCII whitespace only, its local
+part in the one case `angee.base.email_addresses.normalize_local_part` gives
+(lower-cased, not case-folded, keeping a non-ASCII character whose lower case
+would be ASCII or of another length, such as the Kelvin sign), and its domain
 in one spelling, each label read through IDNA 2003 into Unicode (the
 domain-spelling rule, `Handle.normalize_email_domain`), so the spellings the
 email backend sends as one domain are one; none for a value

@@ -10,6 +10,53 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.base`, `angee.parties`, `angee.iam`, `angee.messaging`, `angee.intake`: **One rule for how an email
+  address is trimmed and how its local part compares.**
+  - **New in base.** `angee.base.email_addresses` owns `ADDRESS_WHITESPACE` (an address is trimmed of the ASCII
+    characters `str.isspace` holds, and no other) and `normalize_local_part` (the local part lower-cased, but for a
+    non-ASCII character whose lower case would be ASCII or of another length, the Kelvin sign and `İ` today, which is
+    kept as typed). Each run between kept characters is lower-cased as one string, so `ΟΔΟΣ@` keys as `οδος@`, with
+    the final sigma `str.lower` gives, and `οδοσ@` stays an address of its own. A handle's spelling key and iam's
+    account email key read both.
+  - **Parties: the handle rule is version 3.** `Handle.NORMALIZATION_VERSION` is 3, for the final sigma. The
+    provision repair `renormalize_handles` writes every handle's keys again with the new version (one history
+    version a row, no `updated_at`); only an email or iMessage address whose local part holds a capital sigma that
+    `str.lower` makes final keys otherwise (measured on synthetic handles: 71 of 844 rows, each of them such an
+    address, and a second run writes nothing), and one whose new key a live handle already holds is folded into the
+    older of the two, as the repair folds any two live handles of one address. A redirect an earlier rule folded
+    keeps its merge.
+  - **iam: changed behaviour.** `UserManager.normalize_email` trims ASCII whitespace only and cases the local part by
+    `normalize_local_part`; the domain is still lower-cased, never read through IDNA as a handle's is. An address
+    with the Kelvin sign is its own account, never `kate@`'s: with `link_on_email_match` on, a verified OIDC address
+    spelling an existing account's address that way was linked to that account and is now not. `İ` stays `İ`
+    (Django's validator admits it, where it refused the old `i` and combining dot), and `ΟΔΟΣ@` is `οδος@`'s account.
+    A non-ASCII space at either end of an email stays in its key: `User.clean` names it as an `email` error,
+    `User.save` refuses it whenever the email is written (a save whose `update_fields` leaves `email` out never
+    refuses), and `person_for_email` and `sign_in_addresses` answer nobody for such a value. OIDC create-on-login turns
+    the refusal into its identity error (`identity_resolution_failed`, 403); intake returns it in band.
+    **Upgrade:** no stored email changes: every address the old key stored is its own key under the new one, so
+    neither the person-email constraint, a sign-in link's account digest nor a lockout key moves. Rows a writer left
+    unnormalized (`bulk_create`, queryset `update()`) are worth finding first:
+    `[user.pk for user in User._base_manager.only("email") if user.email != user.email.strip()]`.
+  - **messaging: changed behaviour.** A typed recipient (`MessageManager.clean_recipient`), a Reply-To entry
+    (`Message.reply_addresses`), a recorded address (`Recipient`) and the stored value the delivery writes are
+    trimmed with `ADDRESS_WHITESPACE`. A recipient a non-ASCII space pads is refused as typed (`invalid`) where it was
+    trimmed onto the plain address, and so is a channel's `from_email` or `DEFAULT_FROM_EMAIL` so padded (under
+    `channel`; the deployment then has no system mail) and a batch Django's mail API hands the system mailer with
+    such a recipient. A stored handle value so padded, a handle of its own, fails delivery with the carry reason
+    instead of going to another handle's mailbox. A lone Reply-To so padded, read from the transport's envelope, names
+    no address, so the answer is refused (`reply_to_invalid`), or, when the domain rule reads the space as a letter,
+    goes to that address of its own and fails delivery; folding white space and comments are still removed by the
+    mail parser. New: `Message.carries_reply_to`, whether a message carries a Reply-To at all. The IMAP parser's
+    hashed form is unchanged. **Upgrade:** check `DEFAULT_FROM_EMAIL` and each email channel's `from_email` for a
+    non-ASCII space at either end; and find the recipients of held or queued messages whose handle's value has one,
+    which a contact administrator can re-address (`HandleManager.reidentify`) before upgrading:
+    `[row.pk for row in Recipient._base_manager.filter(message__status__in=("draft", "queued")).select_related("handle")
+    if row.handle.value != row.handle.value.strip()]`.
+  - **intake: changed behaviour.** `Need.requester_address` gives no address for an emailed request whose Reply-To
+    names none (`Message.carries_reply_to`), and such a request has no requester to ask, where both fell back to its
+    sender, which may be a relay: the relay's From is neither asked nor given an account.
+
 - `angee.decisions`: **Disclosure fix: GraphQL's `context` is the question's
   context as the reader is shown it.** It returned the stored context whole to every
   reader of the question, so a reader whose read on a referenced record, or on a
@@ -1781,7 +1828,8 @@ live in code docstrings.
   `Handle.spelling_key` (`Handle.spelling_key_of(platform, value)`: an email
   address trimmed of ASCII whitespace, its local part lower-cased but for a
   non-ASCII character whose lower case would be ASCII or of another length,
-  which is kept (`Handle.normalize_local_part`), not case-folded, its domain in one Unicode
+  which is kept (`normalize_local_part` in `angee.base.email_addresses`), not case-folded, its domain in one
+  Unicode
   spelling of those the email backend sends as one, so a punycode label and its Unicode,
   NFD and NFC, full-width letters and their ASCII, and `ß` and `ss` are one
   domain (`Handle.normalize_email_domain` takes each label through the
@@ -1814,11 +1862,12 @@ live in code docstrings.
   repair has not reached compares as it will, and two phone handles whose
   numbers the rule reads only as their digits (`Handle.is_fallback_key`:
   `1-800-FLOWERS` and `1-800-COLLECT` are both `1800`) are two addresses, which
-  only a contact administrator merges. `Handle.NORMALIZATION_VERSION` is 2: this rule,
+  only a contact administrator merges. `Handle.NORMALIZATION_VERSION` is 3: this rule,
   with three amendments made before any release carries it, a domain whose spelling would
   be longer than a domain name can be kept as typed, an email local part lower-cased
   but for a non-ASCII character whose lower case would be ASCII or of another length,
-  and an address and its domain trimmed of ASCII whitespace only. A consumer rule
+  and an address and its domain trimmed of ASCII whitespace only, and version 3's
+  final sigma (above). A consumer rule
   bound to an email handle now meets that handle for mail from every letter
   case and domain spelling of its address, and an account signing in with
   another letter case of a contact's address takes that handle as its own, as
@@ -1909,22 +1958,23 @@ live in code docstrings.
     `0.4`, the most recently updated (`.first()` over the model's `-updated_at`).
     One matching organization is suggested at `0.4` as before. Each further
     organization costs one suggestion's statements.
-  - **The handle rule's three amendments.** The domain-spelling rule keeps as typed
+  - **The handle rule's amendments.** The domain-spelling rule keeps as typed
     a name whose spelling would be longer than a domain name can be
     (`Handle.DOMAIN_NAME_LIMIT`, 253 characters: RFC 1034, as Django's
     `URLValidator` bounds a host name). A name of ligatures that each read as many
     letters (U+FDFA reads as 18) could otherwise key past the 512-character
     columns: an organization's save raised `DataError` on PostgreSQL, and a handle
     of such an address could not be stored. An email address's local part is
-    lower-cased character by character (`Handle.normalize_local_part`), but a
+    lower-cased run by run (`normalize_local_part`, now in `angee.base.email_addresses`), but a
     non-ASCII character whose lower case would be ASCII or of another length is
     kept as typed, so no non-ASCII character turns into another mailbox's ASCII
     letter: the Kelvin sign (U+212A) is no `k`, so its address is never `kate@`'s
     handle, and `İ` stays `İ`, while `JOSÉ@` and `josé@`, `MÜLLER@` and
     `müller@` stay one handle each and the Angstrom and Ohm signs still fold onto
     `å` and `ω`. The kept characters are computed from `str.lower`, and a test
-    pins today's two. An address and its domain are trimmed of ASCII whitespace
-    only (`Handle.ADDRESS_WHITESPACE`, the one rule on both sides of the `@`): a
+    pins today's two. `ΟΔΟΣ@` is `οδος@`, with the final sigma `str.lower` gives
+    (version 3, above). An address and its domain are trimmed of ASCII whitespace
+    only (`ADDRESS_WHITESPACE`, beside it, the one rule on both sides of the `@`): a
     value padded with a no-break or another non-ASCII space, at either end of the
     local part or of the domain, keeps the space in its spelling key and is a handle
     of its own, never the plain address's. Before the `@` it is no address
@@ -1989,13 +2039,13 @@ live in code docstrings.
     so neither the suggestion nor a consumer's `domain_filter` finds an
     organization by domain; provision keys them all, writing one history version
     per organization and no `updated_at`, at about 14 statements a row (5,000
-    rows took 446 seconds on a machine under load 44 to 51). The handle rule stays
-    at version 2, amended before any release: a host already keyed at 2 by the
-    unamended rule (one tracking main) keeps those keys, and only an email handle
-    whose domain reads to 254 to 512 characters, or whose local part holds a
-    Kelvin sign, an `İ` or a leading non-ASCII space, keys otherwise under the
-    amended rule. No `rebac sync` and no SDL change: the key is in no GraphQL
-    type.
+    rows took 446 seconds on a machine under load 44 to 51). The handle rule moves
+    to version 3 (above), so a host already keyed at 2, by the unamended rule or
+    not (one tracking main), has every handle's keys written again at its next
+    provision, and an email handle whose domain reads to 254 to 512 characters, or
+    whose local part holds a Kelvin sign, an `İ`, a leading non-ASCII space or a
+    final capital sigma, keyed as the rule gives it now. No `rebac sync` and no SDL
+    change: the key is in no GraphQL type.
     **Rollback:** older code runs beside the column (its database default fills
     an insert); a host leaving this code for good removes the column and its
     indexes with a reviewed migration.
