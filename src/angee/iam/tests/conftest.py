@@ -2,7 +2,6 @@
 
 import pytest
 
-from angee.base.testing.packages import addon_fixture_resources as addon_fixture_resources
 from angee.iam.testing.fixtures import iam_admin as iam_admin
 from angee.iam.testing.fixtures import legacy_person_emails as legacy_person_emails
 from angee.iam.testing.fixtures import person_events as person_events

@@ -4,27 +4,22 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
-from typing import Any
 
 import pytest
 from rebac import ObjectRef, to_object_ref
 
 from angee.agents.testing import models as agents_models  # noqa: F401 -- register shared FK targets
 from angee.base.testing.fixtures import installed_app_registry as installed_app_registry
-from angee.base.testing.packages import addon_fixture_resources as addon_fixture_resources
 from angee.base.testing.packages import make_addon as make_addon
 from angee.base.testing.packages import write_addon_package as write_addon_package
-from angee.checklists.testing import models as checklists_models  # noqa: F401 -- register checklist results
 from angee.decisions.testing import models as decisions_models  # noqa: F401 -- register shared FK targets
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import assert_private_hasura_insert_access as assert_private_hasura_insert_access
 from angee.graphql.testing.schemas import addon_schema as addon_schema
-from angee.graphql.testing.schemas import schema_addon
 from angee.iam.testing import create_platform_admin as create_platform_admin
 from angee.iam.testing import create_user as create_user
 from angee.iam_integrate_oidc.models import CredentialOidc as AbstractCredentialOidc
 from angee.iam_integrate_oidc.models import OAuthClientOidc as AbstractOAuthClientOidc
-from angee.intake.models import Need as AbstractNeed
 from angee.integrate.models import Credential as AbstractCredential
 from angee.integrate.models import ExternalAccount as AbstractExternalAccount
 from angee.integrate.models import OAuthClient as AbstractOAuthClient
@@ -46,10 +41,6 @@ from angee.knowledge.testing import vault_for as vault_for
 from angee.knowledge_integrate_notion.models import NotionConnection as AbstractNotionConnection
 from angee.messaging.testing import models as messaging_models  # noqa: F401 -- register messaging test models
 from angee.messaging.testing.models import Channel
-from angee.platform.models import Addon as AbstractAddon
-from angee.platform.models import PlatformExplorer as AbstractPlatformExplorer
-from angee.platform_integrate_vcs.models import AddonCatalog as AbstractAddonCatalog
-from angee.platform_integrate_vcs.models import CatalogProvenance as AbstractCatalogProvenance
 from angee.posts.models import Feed as AbstractFeed
 from angee.posts.models import FeedFollow as AbstractFeedFollow
 from angee.posts.models import PostMetrics as AbstractPostMetrics
@@ -410,73 +401,11 @@ class StorageRole(AbstractStorageRole):
 # The brand kit's logos point at the storage File registered above.
 from angee.brandkit.testing import models as brandkit_models  # noqa: E402, F401
 from angee.messaging_templates.testing import models as messaging_templates_models  # noqa: E402, F401
-from angee.nexus.testing import models as nexus_models  # noqa: E402, F401
-from angee.operator.testing import models as operator_models  # noqa: E402, F401
 from angee.portfolio.testing import models as portfolio_models  # noqa: E402, F401
 from angee.projects.testing import models as projects_models  # noqa: E402, F401
 from angee.sequence.testing import models as sequence_models  # noqa: E402, F401
 from angee.tags.testing import models as tags_models  # noqa: E402, F401
-from angee.webforms.testing import models as webforms_models  # noqa: E402, F401
 from tests import proposals_models  # noqa: E402, F401
-
-
-class Need(AbstractNeed):
-    """Canonical intake edges required by the merged party/task permission graph."""
-
-    class Meta(AbstractNeed.Meta):
-        abstract = False
-        app_label = "intake"
-        db_table = "test_intake_need"
-        rebac_resource_type = "intake/need"
-
-
-class Addon(AbstractCatalogProvenance, AbstractAddon):
-    """Concrete platform reflection row used by source-addon tests.
-
-    Folds the ``platform_integrate_vcs`` provenance extension (``vcs_source`` /
-    ``vcs_path``) onto the one table, the way the composer folds ``CatalogProvenance``
-    onto the emitted ``platform.Addon`` — so the marketplace tier reads its fields off
-    one concrete row.
-    """
-
-    class Meta(AbstractAddon.Meta):
-        """Django model options for the canonical test platform addon row."""
-
-        abstract = False
-        app_label = "platform"
-        db_table = "test_platform_addon"
-        rebac_resource_type = "platform/addon"
-
-
-class PlatformExplorer(AbstractPlatformExplorer):
-    """Concrete table-less REBAC anchor for the platform explorer surface."""
-
-    class Meta(AbstractPlatformExplorer.Meta):
-        """Django model options for the canonical test platform explorer anchor."""
-
-        abstract = False
-        managed = False
-        app_label = "platform"
-        rebac_resource_type = "platform/explorer"
-
-
-class AddonCatalog(AbstractAddonCatalog):
-    """Concrete addon-source dispatch binding for source-addon tests.
-
-    Table-less (``managed = False``): its ``source_kind`` registers the ``addon`` kind
-    with integrate's ``Source`` dispatch, and its manager reconciles discovered rows
-    into the ``platform.Addon`` table above.
-    """
-
-    source_kind = "addon"
-
-    class Meta(AbstractAddonCatalog.Meta):
-        """Django model options for the canonical test addon catalog binding."""
-
-        abstract = False
-        managed = False
-        app_label = "platform_integrate_vcs"
-        rebac_resource_type = "platform_integrate_vcs/catalog"
 
 
 class Feed(AbstractFeed, Channel):
@@ -530,21 +459,3 @@ class Quota(AbstractQuota):
         app_label = "posts"
         db_table = "test_posts_quota"
         rebac_resource_type = "posts/quota"
-
-
-SchemaAddon = schema_addon
-
-
-def catalogue_package(name: str, *, depends_on: tuple[str, ...] = (), description: str = "") -> dict[str, Any]:
-    """One already-projected catalogue value for isolated marketplace tests."""
-
-    return {
-        "name": name,
-        "namespace": name.split(".", 1)[0],
-        "distribution": name.replace(".", "-").replace("_", "-"),
-        "description": description,
-        "keywords": (),
-        "category": "",
-        "depends_on": depends_on,
-        "requirements": tuple(dependency.replace(".", "-").replace("_", "-") for dependency in depends_on),
-    }

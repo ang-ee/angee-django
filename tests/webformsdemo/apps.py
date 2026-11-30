@@ -17,3 +17,4 @@ class WebformsDemoConfig(AppConfig):
 
     name = "tests.webformsdemo"
     label = "webformsdemo"
+    requires_apps = ("angee.webforms", "angee.tags")

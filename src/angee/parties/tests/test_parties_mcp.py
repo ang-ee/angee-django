@@ -1,6 +1,6 @@
 """The parties addon's MCP tool surface: every spec compiles against the parties ``public`` bucket.
 
-Compiling against the real bucket (built standalone, as :mod:`tests.test_parties_graphql`
+Compiling against the real bucket (built standalone, as :mod:`angee.parties.tests.test_parties_graphql`
 builds it) makes a drift between a tool spec and the schema fail here rather than at an
 agent's first call.
 """
