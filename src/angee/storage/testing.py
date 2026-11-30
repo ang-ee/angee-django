@@ -1,12 +1,16 @@
 """Test storage drives through the models installed by the running host."""
 
+import hashlib
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from rebac import system_context
+from rebac import actor_context, system_context
+
+from angee.storage.models import UploadState
 
 
 @pytest.fixture
@@ -59,3 +63,26 @@ PNG_BYTES = bytes.fromhex(
     "0000000a49444154789c6360000002000100ffff03000006000557bfabd4000000"
     "0049454e44ae426082"
 )
+PNG_SHA256 = hashlib.sha256(PNG_BYTES).hexdigest()
+SVG_BYTES = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+
+
+def proxy_upload(drive: Any, payload: bytes, **draft_kwargs: Any) -> Any:
+    """Run the draft → push → finalize cycle as the drive owner."""
+
+    file_model = apps.get_model("storage", "File")
+    with actor_context(drive.alice):
+        row = file_model.objects.draft(
+            filename="test.png",
+            mime_type="image/png",
+            size_bytes=len(payload),
+            drive_id=str(drive.sqid),
+            **draft_kwargs,
+        )
+        if row.upload_state == UploadState.READY:
+            return row
+        token = row.issue_upload_token()
+        file_model.objects.for_upload_token(token).receive_bytes(BytesIO(payload))
+        fresh = file_model.objects.all().from_public_id(str(row.sqid))
+        assert fresh is not None
+        return fresh.finalize(expected_hash=hashlib.sha256(payload).hexdigest(), expected_size=len(payload))

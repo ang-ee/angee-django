@@ -1,6 +1,6 @@
 // Additive REBAC extension — contributes to a definition owned by another addon.
 // @rebac_package: extcontrib
-// @rebac_schema_revision: 10
+// @rebac_schema_revision: 11
 
 // `scopedemo/doc` is owned by `tests.scopedemo`; this fragment contributes a
 // `reviewer` relation and unions it into the `read` arm without editing the
@@ -20,31 +20,6 @@ definition messaging/thread {
     permission chatter_read = chatter_record->read
 }
 
-// Account actions follow the bound team's live roster. Preview authority stays
-// with IAM's platform-admin rule; this fragment contributes no preview arm.
-// The role manages people: `list` admits it to the whole directory and to every
-// account's restricted fields. `write` reaches only the name fields: IAM's
-// field gates keep identity, credential and authority columns with administrators.
-definition auth/user {
-    relation manager: extcontrib/role // rebac:const=manager
-
-    permission create = manager->effective_member
-    permission list = manager->effective_member
-    permission write = manager->effective_member
-    permission issue_password = manager->effective_member
-    permission reset_password = manager->effective_member
-    permission set_active = manager->effective_member
-    permission rename = manager->effective_member
-}
-
-// The role is elevated: its holders' accounts are protected from account actions,
-// including other managers'.
-definition iam/protected {
-    relation manager: extcontrib/role // rebac:const=manager
-
-    permission member = manager->effective_member
-}
-
 // Decision access follows the concerned record's live permissions. A user a
 // question names in `managed_user` is one its owner manages there: neither the
 // assignee arm nor the administrator arm reaches them for `act`, only an
@@ -58,17 +33,10 @@ definition decisions/decision {
     permission read = concerned_record->read
 }
 
-// A consumer makes record types attachable and bindable: one relation per type,
+// A consumer makes record types bindable: one relation per type,
 // backed by the edge's GenericForeignKey, over the type's canonical model (an
-// MTI child is reached through its typed parent). Drives, vaults and the MTI
-// demo stand in for product records in the edge tests.
-definition storage/file_attachment {
-    relation drive: storage/drive // rebac:field=target
-    relation mti_parent: mtidemo/parent // rebac:field=target
-
-    permission target_write = drive->write + mti_parent->write
-}
-
+// MTI child is reached through its typed parent). Vaults and the MTI
+// demo stand in for product records in the binding tests.
 definition knowledge/record_binding {
     relation record_vault: knowledge/vault // rebac:field=target
     relation mti_parent: mtidemo/parent // rebac:field=target

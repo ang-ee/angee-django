@@ -66,9 +66,9 @@ from angee.brandkit.testing.models import BrandKit
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.provenance.context import changeset
 from angee.resources.testing.models import Resource
+from angee.storage.testing import PNG_BYTES, drive, image_drive  # noqa: F401 -- the image drive logos live on
 from tests.conftest import File, addon_schema, create_platform_admin, create_user
 from tests.decision_table import seat_cells
-from tests.test_storage import PNG_BYTES, drive, image_drive  # noqa: F401 -- the image drive logos live on
 from tests.test_zed_extensions import _contrib_addon
 
 ROOT = Path(__file__).resolve().parents[1]

@@ -50,11 +50,11 @@ from angee.parties.backends import (
 )
 from angee.provenance.context import changeset
 from angee.provenance.evidence import EvidenceReference
+from angee.storage.testing import PNG_BYTES, drive, image_drive  # noqa: F401 -- the image drive avatars land on
 from tests.conftest import File, current_stream, make_integration
 from tests.iam_models import Group
 from tests.lock_waits import submit, wait_for_lock
 from tests.stream_adapters import applied_history
-from tests.test_storage import PNG_BYTES, drive, image_drive  # noqa: F401 -- the image drive avatars land on
 
 pytestmark = pytest.mark.django_db(transaction=True)
 

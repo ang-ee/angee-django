@@ -31,12 +31,12 @@ from angee.extraction.profiles import EvidenceLayout, ExtractionProfile
 from angee.provenance.evidence import FactAuthority
 from angee.storage.models import File as AbstractFile
 from angee.storage.models import FileManager
+from angee.storage.testing import drive as drive
 from angee.workflows_extraction.steps import InferEvidenceInput, InferEvidenceStep
 from tests.conftest import Drive, File, create_platform_admin
 from tests.extraction_models import Extraction, ExtractionLineage, ExtractionPage, ExtractionPart, ExtractionSource
 from tests.lock_waits import submit, wait_for_lock
 from tests.mtidemo.models import MtiChild
-from tests.test_storage import drive as drive
 
 
 def test_extraction_storage_shape_has_one_target_and_outcome():

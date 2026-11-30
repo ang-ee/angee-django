@@ -38,6 +38,7 @@ from angee.extraction.contracts import (
 )
 from angee.extraction.inference import derive_text_claims
 from angee.extraction.profiles import ExtractionProfile
+from angee.storage.testing import drive as drive
 from angee.workflows.definition import Definition
 from angee.workflows.maps import MapItem
 from angee.workflows.testing.drivers import load_workflow, run_until
@@ -53,7 +54,6 @@ from tests.conftest import File, MimeType, make_integration
 from tests.extraction_models import Extraction
 from tests.test_extraction_models import NotesProfile
 from tests.test_extraction_models import evidence as evidence
-from tests.test_storage import drive as drive
 
 pytestmark = pytest.mark.django_db(transaction=True)
 

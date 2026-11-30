@@ -20,13 +20,13 @@ from angee.messaging import session as messaging_session
 from angee.messaging.session import LiveChannelSession
 from angee.messaging.testing.models import Handle, Party, Person
 from angee.parties.backends import AvatarReport, ParsedPhoto
-from tests.conftest import File, SchemaAddon
-from tests.test_storage import (  # noqa: F401 -- the image drive avatars land on
+from angee.storage.testing import (  # noqa: F401 -- the image drive avatars land on
     PNG_BYTES,
     SVG_BYTES,
     drive,
     image_drive,
 )
+from tests.conftest import File, SchemaAddon
 
 pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("image_drive")]
 parties_schema = importlib.import_module("angee.parties.schema")

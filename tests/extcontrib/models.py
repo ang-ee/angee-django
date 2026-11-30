@@ -1,4 +1,4 @@
-"""Example owners of roster authority, record-derived decision access and donor aspects."""
+"""Example owners of record-derived decision access and donor aspects."""
 
 from typing import cast
 
@@ -6,7 +6,6 @@ from django.db import models
 
 from angee.base.fields.relations import RetainedGenericRelation
 from angee.base.models.base import AngeeDataModel
-from angee.base.models.roles import role_anchor
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.statements import (
     Aspect,
@@ -15,8 +14,6 @@ from angee.provenance.statements import (
     StatementRecords,
     StatementsMixin,
 )
-
-Role = role_anchor("extcontrib/role", name="Role")
 
 
 class Record(AngeeDataModel):

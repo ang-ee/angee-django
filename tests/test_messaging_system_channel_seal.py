@@ -24,13 +24,13 @@ from rebac.models import active_relationship_model
 from rebac.testing import assert_decisions
 
 from angee.base.build import extension_source_map
+from angee.iam.testing.roster.fixtures import roster_manager as _manager
 from angee.messaging.checks import check_messaging_seals
 from angee.messaging.testing.models import Channel, Message, Part, Person, Thread
 from angee.projects.testing.models import Project, ProjectBinding
 from angee.spaces.testing.models import Group, Membership
 from tests.conftest import create_platform_admin, create_user, make_integration
 from tests.messaging_campaign import grant
-from tests.test_iam_account_actions import _manager
 from tests.test_messaging_system_mail import LOCMEM, SENDER, _install
 from tests.test_zed_extensions import _addon, _apply_emitted_schema_paths, _contrib_addon
 

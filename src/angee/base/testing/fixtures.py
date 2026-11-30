@@ -342,6 +342,10 @@ def restore_composed_permission_bindings(monkeypatch: pytest.MonkeyPatch) -> Ite
     (``rebac.testing.install_schema``); the next test reads the stored baseline again.
     """
 
+    if not apps.is_installed("rebac"):
+        yield
+        return
+
     for config in apps.get_app_configs():
         for key in ("rebac_schema", SCHEMA_BINDING):
             existed = key in config.__dict__

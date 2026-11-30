@@ -162,25 +162,26 @@ def _check() -> None:
     import django
     from django.apps import apps
     from django.core.management import call_command
-    from rebac import backend
-    from rebac.schema import Schema
-
-    from angee.base.permissions import declared_rebac_schema
-
     django.setup()
-    call_command("rebac", "check", skip_checks=True)
-    # Native build-zed checks cross-app collisions, but drops field backings.
-    with TemporaryDirectory() as directory:
-        call_command("rebac", "build-zed", out=Path(directory) / "effective.zed", skip_checks=True)
-    # REBAC's checks inspect the active schema. Bind the emitted declarations
-    # in this process so those checks do not require a synchronized database.
-    schemas = [
-        schema for config in apps.get_app_configs() if (schema := declared_rebac_schema(config)) is not None
-    ]
-    backend().set_schema(Schema(
-        definitions=[definition for schema in schemas for definition in schema.definitions],
-        caveats=[caveat for schema in schemas for caveat in schema.caveats],
-    ))
+    if apps.is_installed("rebac"):
+        from rebac import backend
+        from rebac.schema import Schema
+
+        from angee.base.permissions import declared_rebac_schema
+
+        call_command("rebac", "check", skip_checks=True)
+        # Native build-zed checks cross-app collisions, but drops field backings.
+        with TemporaryDirectory() as directory:
+            call_command("rebac", "build-zed", out=Path(directory) / "effective.zed", skip_checks=True)
+        # REBAC's checks inspect the active schema. Bind the emitted declarations
+        # in this process so those checks do not require a synchronized database.
+        schemas = [
+            schema for config in apps.get_app_configs() if (schema := declared_rebac_schema(config)) is not None
+        ]
+        backend().set_schema(Schema(
+            definitions=[definition for schema in schemas for definition in schema.definitions],
+            caveats=[caveat for schema in schemas for caveat in schema.caveats],
+        ))
     # Django probes backend field capabilities when the database list is absent.
     call_command("check", databases=[])
 

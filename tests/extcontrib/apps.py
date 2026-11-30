@@ -1,19 +1,14 @@
-"""AppConfig for the additive zed-extension demo contributor (test-only app).
+"""AppConfig for the additive Zed extension contributor used by shared tests.
 
-The example contributes ``scopedemo/doc`` review access, account actions, and
-file-attachment and knowledge-binding target types through
-``permissions.extends.zed``. Its own ``extcontrib/role`` definition
-derives account authority from a bound team's roster. The composer merges the
-fragments; the library reads the resulting schemas and the role's base schema.
+The example exercises record, decision and binding access through
+``permissions.extends.zed``; the composer merges its fragments into their owners.
 """
-
-from __future__ import annotations
 
 from django.apps import AppConfig
 
 
 class ExtContribConfig(AppConfig):
-    """Installed example of additive permissions and a roster-backed role."""
+    """Example demonstrating additive grants from external record owners."""
 
     name = "tests.extcontrib"
     label = "extcontrib"

@@ -81,13 +81,13 @@ from angee.parties_integrate_carddav.backend import (
 )
 from angee.storage.exceptions import UploadTargetNotFound, UploadTooLarge
 from angee.storage.models import UploadState
-from tests.conftest import Backend, Drive, File, MimeType, current_stream, make_integration
-from tests.stream_adapters import applied_history, failure_state
-from tests.test_storage import (  # noqa: F401 -- the image drive the regression card's PHOTO lands on
+from angee.storage.testing import (  # noqa: F401 -- the image drive the regression card's PHOTO lands on
     PNG_BYTES,
     drive,
     image_drive,
 )
+from tests.conftest import Backend, Drive, File, MimeType, current_stream, make_integration
+from tests.stream_adapters import applied_history, failure_state
 
 pytestmark = pytest.mark.django_db(transaction=True)
 

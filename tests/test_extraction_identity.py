@@ -7,9 +7,9 @@ import pytest
 from django.core.exceptions import ValidationError
 
 from angee.extraction.contracts import ExtractionPartKind
+from angee.storage.testing import drive as drive
 from tests.extraction_models import Extraction
 from tests.test_extraction_models import evidence as evidence
-from tests.test_storage import drive as drive
 
 
 def test_repeated_held_candidate_keeps_successful_authority_until_correspondence(evidence):

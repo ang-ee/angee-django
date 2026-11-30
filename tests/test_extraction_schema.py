@@ -10,10 +10,10 @@ from angee.extraction import schema as evidence_schema
 from angee.extraction.acquisition import PageCarrier
 from angee.extraction.contracts import DocumentPart, ExtractionPartKind, Source
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.storage.testing import drive as drive
 from tests.conftest import addon_schema, create_platform_admin
 from tests.test_extraction_models import evidence as evidence
 from tests.test_messaging_part_tree import part_tree as part_tree
-from tests.test_storage import drive as drive
 
 
 @pytest.fixture
