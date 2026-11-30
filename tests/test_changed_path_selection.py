@@ -552,23 +552,30 @@ def test_custom_native_layout_broadens_host_selection(addon_repo) -> None:
     assert hosts.reason == "custom isolated test layout"
 
 
-@pytest.mark.parametrize(("change", "reached"), [
-    ("fixture_addons/leaf/host_fixtures.py", True),
-    ("fixture_addons/leaf/models.py", False),
-])
-def test_declared_isolated_plugin_reaches_its_host_without_a_runtime_edge(
-    addon_repo, change: str, reached: bool,
-) -> None:
+@pytest.mark.parametrize("conftest", ["conftest.py", "tests/conftest.py", "tests/nested/conftest.py"])
+def test_declared_isolated_plugin_reaches_its_host_without_a_runtime_edge(addon_repo, conftest: str) -> None:
     root, graph, paths = addon_repo
     fixtures = Path("fixture_addons/leaf/host_fixtures.py")
     (root / fixtures).write_text("import pytest\n")
     (root / "fixture_addons/mixed/tests/test_contract.py").write_text("def test_contract(): pass\n")
-    (root / "fixture_addons/mixed/conftest.py").write_text(
-        "pytest_plugins = ('fixture_addons.leaf.host_fixtures',)\n",
-    )
-    _, hosts = select(root, [Path(change)], paths, graph, isolated=graph.owners)
-    assert ("fixture_addons.mixed" in hosts.paths) == reached
+    plugin = root / "fixture_addons/mixed" / conftest
+    plugin.parent.mkdir(parents=True, exist_ok=True)
+    plugin.write_text("pytest_plugins = ('fixture_addons.leaf.host_fixtures',)\n")
+    _, hosts = select(root, [fixtures], paths, graph, isolated=graph.owners)
+    assert "fixture_addons.mixed" in hosts.paths
     assert "fixture_addons.base" not in hosts.paths
+
+    source = Path("fixture_addons/leaf/models.py")
+    _, hosts = select(root, [source], paths, graph, isolated=graph.owners)
+    assert "fixture_addons.mixed" not in hosts.paths
+
+
+@pytest.mark.parametrize("path", ["src/angee/base/testing/host.py", "src/angee/base/testing/fixtures.py"])
+def test_universal_native_runner_inputs_reach_every_suite(addon_repo, path: str) -> None:
+    root, graph, paths = addon_repo
+    shared, hosts = select(root, [Path(path)], paths, graph, isolated=graph.owners)
+    assert shared.mode == hosts.mode == "full"
+    assert set(hosts.paths) == set(graph.owners.values())
 
 
 @pytest.mark.parametrize("name", ["permissions.extends.zed", "sample.edi.xml", "invoice.pdf", "documents.console.ts"])
