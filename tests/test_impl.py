@@ -197,7 +197,7 @@ def test_impl_registry_and_field_collect_every_registry_fault() -> None:
     assert [error.id for error in errors] == ["angee.E003", "angee.E004", "angee.E004"]
     assert all(error.obj is field for error in errors)
     assert "MissingImpl" in errors[0].msg
-    assert "is not a _BaseImpl" in errors[1].msg
+    assert f"is not a {_BaseImpl.__name__}." in errors[1].msg
     assert "with key 'refined'" in errors[2].msg
 
 
