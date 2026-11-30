@@ -109,6 +109,32 @@ def test_manual_contact_is_unconfirmed_and_dismissed_link_stays_dismissed(
     assert not repeated.handle.party_link_confirmed
 
 
+@pytest.mark.parametrize("padded", [" contact@example.test", "contact@example.test　"])
+def test_a_typed_contact_email_a_non_ascii_space_pads_is_refused_and_an_ascii_padded_one_lands_on_the_plain_handle(
+    db: None, padded: str,
+) -> None:
+    """A person's typed email is trimmed of ASCII whitespace only: one a non-ASCII space still pads is refused on
+    ``value``, writing nothing, never landed on the plain address's handle nor kept as a padded handle of its own."""
+
+    del db
+    owner = _user("manual-contact-padded")
+    with system_context(reason="test manual contact party"):
+        party = Party._base_manager.create(display_name="Counterparty", created_by=owner)
+        plain = Handle.objects.upsert(platform="email", value="contact@example.test", created_by_id=owner.pk)
+    handles = Handle._base_manager.count()
+
+    with actor_context(owner):
+        with pytest.raises(ValidationError) as refused:
+            Party.objects.propose_manual_contact(party, platform="email", value=padded, actor=owner)
+        assert [error.code for error in refused.value.error_dict["value"]] == ["invalid"]
+        assert Handle._base_manager.count() == handles
+        landed = Party.objects.propose_manual_contact(
+            party, platform="email", value=" \tcontact@example.test\n", actor=owner,
+        )
+
+    assert landed.handle_id == plain.pk
+
+
 def test_manual_contact_reuses_a_retained_alias_survivor(db: None) -> None:
     del db
     owner = _user("manual-contact-redirect-owner")

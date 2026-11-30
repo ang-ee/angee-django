@@ -65,6 +65,7 @@ from rebac.actors import is_sudo, to_subject_ref
 from rebac.field_visibility import redacted_fields
 from rebac.resources import model_resource_type
 
+from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.fields.identity import SqidField
 from angee.base.hooks import resolve_hooks
 from angee.base.identity import public_data_id_field
@@ -2201,7 +2202,10 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         reviewable ``PartyStatement``. Reusing a global Handle therefore requires
         read access and never refreshes its display fields. Repeating a dismissed
         Party association returns that durable anti-link unchanged; confirmation
-        remains the explicit human action.
+        remains the explicit human action. An email value is trimmed of ASCII
+        whitespace only; one a non-ASCII space still pads at either end is
+        refused on ``value``, as an account's email and a typed recipient are.
+        A phone value is trimmed of any whitespace and read by the phone rule.
         """
 
         actor = to_subject_ref(party.require_access("write", actor))
@@ -2212,11 +2216,18 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         }
         normalized_platform = str(platform or "").strip().lower()
         normalized_label = " ".join(str(label or "").split()).strip()
-        contact_value = str(value or "").strip()
         if normalized_platform not in allowed_platforms:
             raise ValidationError({"platform": "Choose email or phone."})
+        # An email address is trimmed of ASCII whitespace only, as its handle keys it; a phone number keeps its trim.
+        email = normalized_platform == str(handle_model.Platform.EMAIL)
+        contact_value = str(value or "").strip(ADDRESS_WHITESPACE if email else None)
         if not contact_value:
             raise ValidationError({"value": "Enter an email address or phone number."})
+        if email and contact_value != contact_value.strip():
+            # Never trimmed onto the plain address, nor kept as a padded handle of its own from a paste.
+            raise ValidationError({"value": ValidationError(
+                "An email address has no space at either end.", code="invalid",
+            )})
         candidate = handle_model(
             platform=normalized_platform,
             value=contact_value,
