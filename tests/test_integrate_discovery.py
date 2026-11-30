@@ -42,6 +42,7 @@ from angee.integrate.session_runner import run_bridge_session_job
 from angee.integrate.signals import discovery_finished
 from angee.integrate.streams import BridgeSyncError
 from angee.integrate.testing.http import mock_transport
+from angee.integrate.testing.jwt import neutral_key_file
 from angee.integrate.testing.models import RecordLink, SyncStream
 from angee.jobs.celery import app as celery_app
 from tests.conftest import (
@@ -54,7 +55,6 @@ from tests.conftest import (
     make_integration,
 )
 from tests.integrate_fixtures import CONNECTION_CLASSES, ConnectionAdapter, ConnectionBridge, LiveConnectionAdapter
-from tests.test_integrate_jwt_bearer import neutral_key_file
 
 pytestmark = pytest.mark.django_db(transaction=True)
 

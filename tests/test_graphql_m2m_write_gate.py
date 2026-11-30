@@ -17,8 +17,8 @@ from django.core.exceptions import PermissionDenied
 from rebac import actor_context, system_context
 
 from angee.agents.testing.models import Agent, MCPServer
+from angee.agents.testing.schemas import console_schema as _schema
 from angee.graphql.testing.documents import execute_schema
-from tests.test_agents_graphql import _schema
 
 pytestmark = pytest.mark.django_db
 

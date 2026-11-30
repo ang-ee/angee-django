@@ -57,7 +57,6 @@ from angee.integrate.oauth.client import OAuthClientProtocol
 from angee.integrate.oauth.errors import SCOPE_NOT_IN_CATALOGUE, OAuthFlowError
 from angee.integrate.testing.http import mock_transport
 from tests import (
-    test_agents_graphql,  # noqa: F401 -- register the concrete relation graph
     test_messaging,  # noqa: F401 -- register the concrete relation graph
 )
 from tests.conftest import Credential, ExternalAccount, OAuthClient, SchemaAddon, addon_schema

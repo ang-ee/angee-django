@@ -8,10 +8,10 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import PermissionDenied, actor_context, generic_target, system_context
 
+from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.integrate.testing.integration import Integration
 from angee.projects.testing.models import Link, Project, ProjectBinding, Task
 from tests.conftest import Backend, Drive, Folder, Vendor, create_user, vault_for
-from tests.test_knowledge import _grant
 
 
 @pytest.fixture

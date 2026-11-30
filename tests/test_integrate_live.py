@@ -21,9 +21,8 @@ from angee.integrate.live import PairingState
 from angee.integrate.models import Bridge, IntegrationRuntimeStatus
 from angee.integrate.session import PASSWORD_SKIPPED, LiveSession, PasswordSkipped
 from angee.messaging.backends import LiveChannelBackend, ParsedMessage, ParsedPart, ParsedThread
-from angee.messaging.testing.models import Message
+from angee.messaging.testing.models import Channel, Message
 from tests.conftest import make_integration
-from tests.test_messaging_graphql import Channel
 
 Sent = list[tuple[str, dict[str, Any]]]
 """The task sends ``capture_tasks`` records at the Celery boundary."""

@@ -18,22 +18,25 @@ from django.db.models.fields import NOT_PROVIDED
 from import_export.results import RowResult
 from rebac import system_context
 from tests.chatterdemo.models import TrackedRecordChild
-from tests.conftest import (
-    Repository,
-    Source,
-    Template,
-    VcsBridge,
-    make_integration,
-)
 
-from angee.agents.testing.models import Agent, AgentSession, AgentTurn, InferenceModel, InferenceProvider
 from angee.base.models.transitions import StateTransitions
+from angee.integrate.testing.records import make_integration
 from angee.resources.entries import ResourceEntry
 from angee.resources.exceptions import ResourceLoadError
 from angee.resources.loader import AngeeResource, build_resource
-from angee.resources.testing.models import Resource
-from angee.resources.tests.test_resources import addon
+from angee.resources.tests.support import addon
 from angee.resources.widgets import split_xref
+
+Agent = apps.get_model("agents", "Agent")
+AgentSession = apps.get_model("agents", "AgentSession")
+AgentTurn = apps.get_model("agents", "AgentTurn")
+InferenceModel = apps.get_model("agents", "InferenceModel")
+InferenceProvider = apps.get_model("agents", "InferenceProvider")
+Repository = apps.get_model("integrate_vcs", "Repository")
+Resource = apps.get_model("resources", "Resource")
+Source = apps.get_model("integrate_vcs", "Source")
+Template = apps.get_model("integrate_vcs", "Template")
+VcsBridge = apps.get_model("integrate_vcs", "VcsBridge")
 
 
 def _write_rows(path: Path, model: str, rows: list[dict[str, Any]]) -> None:
@@ -308,7 +311,7 @@ def test_demo_agent_seed_reload_preserves_provisioned_state(tmp_path: Path, monk
         user = get_user_model().objects.create_user(username="demo-state-owner")
         provider = make_integration("state-provider", model=InferenceProvider, backend_class="manual")
         inference_model = InferenceModel.objects.create(provider=provider, name="Seed model")
-        bridge = make_integration("state-vcs", model=VcsBridge, backend_class="stub")
+        bridge = make_integration("state-vcs", model=VcsBridge, backend_class="local")
         repository = Repository.objects.create(
             vcs_bridge=bridge, name="templates", org="tests", remote="https://example.test/templates",
         )

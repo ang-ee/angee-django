@@ -33,6 +33,7 @@ from django.utils import timezone
 from openai import DefaultHttpxClient, OpenAI
 from rebac import PermissionDenied, actor_context, system_context
 
+from angee.agents.testing.models import InferenceModel, InferenceProvider
 from angee.base.fields import create_only_selectors
 from angee.base.models.identity import public_id_for
 from angee.graphql import records as graphql_records
@@ -51,7 +52,6 @@ from angee.integrate.webhooks import WebhookDeliveryError
 from angee.integrate_vcs.backend import LocalVCSBackend
 from angee.messaging.testing.models import Channel
 from tests import (
-    test_agents_graphql,  # noqa: F401 -- register the concrete relation graph
     test_messaging,  # noqa: F401 -- register the concrete relation graph
 )
 from tests.conftest import (
@@ -71,7 +71,6 @@ from tests.conftest import create_platform_admin as _platform_admin
 from tests.integrate_fixtures import ConnectionBridge
 from tests.stream_adapters import failure_state
 from tests.tables import store_column
-from tests.test_agents import InferenceModel, InferenceProvider
 
 User = get_user_model()
 iam_schema = importlib.import_module("angee.iam.schema")

@@ -16,6 +16,7 @@ from rebac import (
 )
 from rebac.testing import assert_decisions
 
+from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.base.testing.queries import statement_startswith
 from angee.graphql.access import ChangeReadGate
 from angee.graphql.events import ChangePayload
@@ -39,7 +40,6 @@ from tests.conftest import (
 from tests.decision_table import seat_cells
 from tests.extcontrib.models import Record
 from tests.knowledge_campaign import clone_template as clone_template
-from tests.test_knowledge import _grant
 
 CLONE = """
 mutation Clone($template: ID!, $name: String!, $owned: Boolean!, $key: String) {
