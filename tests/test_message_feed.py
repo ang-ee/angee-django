@@ -29,9 +29,9 @@ from angee.messaging.testing.models import (
     Recipient,
     Thread,
 )
+from angee.messaging.tests.test_messaging import ThreadedTicket
 from angee.nexus.timeline import CorrespondenceKind
 from tests.conftest import Backend, Drive, File, MimeType
-from tests.test_messaging import ThreadedTicket
 from tests.test_nexus import _grant, _schema
 from tests.test_timeline import read_timeline
 

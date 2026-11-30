@@ -9,10 +9,10 @@ from rebac import actor_context, to_subject_ref
 from angee.base.testing.queries import statement_startswith
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.models import StepWatch, Trigger, TriggerEvent
+from angee.workflows.testing.steps import document
+from angee.workflows.testing.triggers import trigger_resource_schema as trigger_resource_schema
+from angee.workflows.testing.watches import Watch, record_deliveries, start_watcher
 from tests.conftest import Page, Vault
-from tests.test_workflows_triggers import trigger_resource_schema as trigger_resource_schema
-from tests.test_workflows_watches import Watch, record_deliveries, start_watcher
-from tests.workflow_steps import document
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("workflow_step_classes")]
 

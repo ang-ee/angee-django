@@ -1,6 +1,6 @@
 ---
 name: angee-tests
-description: "Authors an Angee addon's tests: domain contracts (transitions, verb outcomes, invariants, Hypothesis properties), the permission decision table and its enforcement points, bare-host test models, resource loads, schema-driven GraphQL tests, vitest fragment tests, story fixtures and e2e specs. Use for 'write tests for <addon>', 'add e2e'."
+description: "Authors an Angee addon's tests: domain contracts (transitions, verb outcomes, invariants, Hypothesis properties), the permission decision table and its enforcement points, resource loads, schema-driven GraphQL tests, vitest fragment tests, story fixtures and e2e specs. Use for 'write tests for <addon>', 'add e2e'."
 ---
 
 # Angee Tests
@@ -18,11 +18,11 @@ This skill authors tests; running them, their roots and CI coverage belong to `d
 
 | File or module | Owns | Reference |
 |---|---|---|
-| `<addon>/testing/models.py`, `tests/settings.py`, `tests/conftest.py` | concrete models of the bare host, the app roster, one-time registration | `src/angee/tags/testing/models.py`, `INSTALLED_APPS` in `tests/settings.py` |
+| Addon-local `pytest.ini` and `tests/conftest.py` | Test collection, companion apps and local fixtures | `src/angee/uom/pytest.ini`, [Isolated addon test hosts](../../../docs/checks.md#isolated-addon-test-hosts) |
 | `src/angee/base/testing/fixtures.py`, `permissions.py` | `django_db_setup`; `composed_permissions` (`permissions.py`) | module docstrings |
-| `tests/conftest.py` | actors and schema drivers: `create_user` (owned by `angee.iam.testing`), `create_platform_admin`, `vault_for`, `addon_schema` | `tests/test_tags.py` |
+| `tests/conftest.py` | Shared foundation and compiler fixtures | [Python and composition contracts](../../../docs/checks.md#python-and-composition-contracts) |
 | `src/angee/graphql/testing/documents.py` | document execution as an actor and statement ceilings: `execute_schema`, `result_data`, `measure_graphql_document` | [GraphQL document budgets](../../../docs/checks.md#graphql-document-budgets) |
-| `tests/test_<addon>*.py` (framework, shared host) / `src/angee/<addon>/tests/test_*.py` (framework, addon host) / `<addon>/tests/test_*.py` (consumer) | the test modules, one per concern; an addon-host module reads the composer's models with `apps.get_model` and runs with `python -m angee.base.testing.host angee.<addon>` | `tests/test_work_cycles.py`, `src/angee/uom/tests/`, `examples/src/example/notes/tests/` |
+| `<addon>/tests/test_*.py` | the test modules, one per concern; an addon-host module reads the composer's models with `apps.get_model` and runs with `python -m angee.base.testing.host angee.<addon>` | `src/angee/uom/tests/`, `examples/src/example/notes/tests/` |
 | `tests/composed_host.py` | `run_composed_tests`: one composed host per profile running its `TransactionTestCase` labels, each test reported as a pytest subtest | `test_composed_examples` in `tests/test_composed_examples.py` |
 | `packages/refine/src/testing-wire.ts` | `graphqlWireFetch`, the GraphQL wire fake: one handler per root field, loud on an unhandled field or a missing required variable | `src/angee/spaces/web/src/SpacesPage.native.test.tsx` |
 | `packages/app/src/testing.tsx`, `packages/ui/src/testing.tsx` | `expectValidBaseAddon`, `chromeSnapshotForRoute`, `TEST_SCHEMAS`; `createUiTestProviders`, `recordFocusCalls` (`ui`) | `src/angee/tags/web/src/index.test.ts` |
@@ -34,10 +34,12 @@ This skill authors tests; running them, their roots and CI coverage belong to `d
 
 - Database: native `db` or `composed_permissions` (`angee.base.testing`); never a private `rebac sync` or table fixture.
 - Generated cases: `pytest.param(..., id=...)` tables for named examples; Hypothesis (`given`, `example`, `RuleBasedStateMachine`, dev group) for properties and state machines, never a hand-rolled random loop.
-- Actors: `create_user`, `create_platform_admin`, `rebac.actor_context` / `system_context`, `rebac.roles.grant`, a grantee through the model's `grant_record_access`.
-- Stand-in records from owning test apps: `angee.messaging.testing.models` (`Party`, `Handle`), `angee.projects.testing.models` (`Task`, `Queue`, `Cycle`), `tests.conftest` (`Page`, `File`, `Need`, `vault_for`); `tests/mtidemo`, `hierdemo`, `recordrefdemo` for structural probes.
+- Actors: `angee.iam.testing.create_user` and `create_platform_admin`, `rebac.actor_context` / `system_context`, `rebac.roles.grant`, a grantee through the model's `grant_record_access`.
+- Records: use the emitted models from `apps.get_model` and registry-backed
+  factories like `angee.knowledge.testing.vault_for`. Synthetic models belong in
+  their test app when the check needs a structural probe with no product record.
 - Workflow and decision states: `angee.workflows.testing.drivers` (`load_workflow`, `start_run`, `run_until`, `decide`), never fabricated step runs ([source-addon test models](../../../docs/checks.md#source-addon-test-models)).
-- PostgreSQL lock races: `submit` and `wait_for_lock` (`tests/lock_waits.py`), never a private polling loop.
+- PostgreSQL lock races: `submit` and `wait_for_lock` (`angee.base.testing.locks`), never a private polling loop.
 - Query budgets: Django `CaptureQueriesContext` at 1 and 25 rows; a document's statement ceiling through `measure_graphql_document`.
 - Frontend: `@angee/app/testing`, `@angee/ui/testing`, `@angee/ui/testing/shell`, `@angee/refine/testing`, `@angee/refine/testing/wire`, `@angee/metadata/testing`, `@angee/storybook/testing`, Testing Library; a story imports only the entries free of a test runner (`@angee/app/testing`, `@angee/ui/testing/shell`, `@angee/refine/testing/wire`, `@angee/metadata/testing`, `@angee/storybook/testing`). Browser: `@angee/e2e` only, Page Objects under `pages/`.
 
@@ -45,14 +47,13 @@ This skill authors tests; running them, their roots and CI coverage belong to `d
 
 1. **Map the set before writing.** Backend: the domain contract of each owner (step 4), the decision table and enforcement points (step 5), resource load, GraphQL roots and budget, one module per shipped seam (steps, commands, MCP tools). Web: `index.test.ts`, page declarations, `.native.test.tsx` provider tests, widgets, stories; browser: a Page Object and specs. Name modules `test_<concern>.py` and tests `test_<behavior>`. Before adding a test, find the owner test of the same contract: one rule is proved once, at its owner, not again at every layer above it. **Owner rule:** one concern per module so focused selection and discovery agree ([source-addon test models](../../../docs/checks.md#source-addon-test-models)).
 
-2. **Choose the test host.** A new framework or consumer addon declares its own
+2. **Choose the test host.** Framework and consumer addons declare an
    [isolated addon test host](../../../docs/checks.md#isolated-addon-test-hosts)
-   with native `pytest.ini`; its local fixtures live in `tests/conftest.py` and
-   read emitted models through the app registry. Existing consumer tests run in
-   their authored project host. For existing framework bare-host
-   tests, keep using the concrete test models that are already registered through
-   their [owning test apps](../../../docs/checks.md#source-addon-test-models).
-   Django owns model registration and pytest-django owns test database setup.
+   with native `pytest.ini`. Declare any companion roots there and keep fixtures
+   in the addon's `tests/conftest.py`. Read emitted models from Django's registry.
+   Shared foundation and compiler probes follow their existing project host.
+   Select and reuse verification by the
+   [verification policy](../../../docs/checks.md#verification-policy).
 
 3. **Pick the database contract per module.** Request `db`; REBAC decides over the session baseline, which binds and synchronizes the enabled addons' merged `permissions.extends.zed`. `composed_permissions` binds a test-owned copy for a test that edits a `.zed`. Each test rolls back. Mark `django_db(transaction=True)` only for real commit semantics: another connection or thread, a lock race, a vendor check. A changeset or `on_commit` effect runs through `django_capture_on_commit_callbacks(execute=True)` (`test_a_party_merge_moves_what_points_at_the_merged_party_and_revert_restores_it` in `tests/test_parties_circles.py`). Consumer modules are `TransactionTestCase` classes driven through `tests/composed_host.py` (`NotesAuthorizationTests` in `examples/src/example/notes/tests/test_rebac.py`). Mark PostgreSQL-only modules `pytest.mark.skipif(connection.vendor != "postgresql", …)`. **Owner rule:** pytest-django and the base plugin own setup, rollback and flush; `--nomigrations` and PostgreSQL settings belong to the CI selection, never to a module ([Python contracts](../../../docs/checks.md#python-and-composition-contracts)).
 
@@ -82,7 +83,7 @@ This skill authors tests; running them, their roots and CI coverage belong to `d
 
 6. **Load declared resources.** Framework: a throwaway addon loading one tier (`Resource.objects.load_addons((addon,), tiers=[Resource.Tier.INSTALL])` in `tests/test_messaging_resources.py`); consumer: the demo tier loads twice with the same rows (`test_demo_load_is_idempotent` in `test_rebac.py`). `tests/test_resource_fixtures.py` already validates every declared value; do not repeat it. **Owner rule:** the loader owns xref and tier semantics; a test asserts rows and grants, not file parsing ([Resource loading](../../../docs/backend/guidelines.md#resource-loading)).
 
-7. **Drive GraphQL through the schema.** Bare host: `execute_schema(addon_schema(<addon>.schemas, "console"), document, variables, user=actor)`; composed host: the login mutation and a `Client` POST (`test_owner_gated_flag_is_not_an_aggregate_group_by` in `examples/src/example/notes/tests/test_iam_graphql.py`). Cover a non-admin reader, the denied anonymous write with its code, and an identical query count at 1 and 25 rows; snapshot resource metadata on the bare host through `GraphQLSchemas(enabled_apps((<app>,), group="angee.addons").app_configs).render_metadata()`, what a host enabling the addon alone emits (`GraphQLSdl.from_discovery()` needs a composed runtime, which the bare host has none of; `tests/test_messaging_templates_console_fixture.py`). **Owner rule:** resolvers are thin callers; test the schema contract, never a resolver function ([GraphQL pitfalls](../angee-graphql/references/pitfalls.md)).
+7. **Drive GraphQL through the schema.** Call `angee.graphql.testing.schemas.addon_schema` for a direct document test. A project HTTP test uses the login mutation and a `Client` POST (`test_owner_gated_flag_is_not_an_aggregate_group_by` in `examples/src/example/notes/tests/test_iam_graphql.py`). Cover a non-admin reader, the denied anonymous write with its code, and an identical query count at 1 and 25 rows. Read resource metadata from the host’s emitted schema when the check covers composition. **Owner rule:** resolvers are thin callers; test the schema contract, never a resolver function ([GraphQL pitfalls](../angee-graphql/references/pitfalls.md)).
 
 8. **Test the web fragment.** `web/vitest.config.ts` is `defineAngeeWebVitestConfig({ gqlAlias })`; `src/index.test.ts` asserts `expectValidBaseAddon` and the containers. Page declarations: call the page as a function and parse `pageChildren`/`parsePageColumns` (`TagsPage.test.tsx`). Providers: `.native.test.tsx` under happy-dom with `createUiTestProviders` (`RecordTagsWidget.native.test.tsx`). Stories export a fixture fed by `storySchema({ <root field>: handler }, { schema: "console", resources, onRequest })`, reused by the native test, which matches requests by `fields` or `operationName` (`TriggersPage.native.test.tsx`). **Owner rule:** `@angee/app` owns the Vitest defaults and the manifest contract ([frontend packages](../../../docs/checks.md#frontend-packages-and-addon-fragments), [story fixtures](references/web-pitfalls.md)).
 

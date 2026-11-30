@@ -21,8 +21,6 @@ from angee.messaging.testing.models import Person, ThreadFollower
 from angee.projects.testing.models import Project, Task
 from tests.chatterdemo.models import ChatterDoc
 
-pytest_plugins = ("tests.test_messaging_access",)
-
 
 def test_task_visibility_projects_its_audience_label() -> None:
     """The task owner names inherited and narrowed audiences for the widget."""

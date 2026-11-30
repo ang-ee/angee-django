@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 ADDON = ROOT / "src/angee/messaging_templates"
-MODULE = "tests/test_messaging_templates_render.py"
+MODULE = "tests/test_messaging_templates_render.py"  # relative to the addon host
 PROPERTIES = "never_becomes"
 
 type Edit = tuple[str, str, str]
@@ -130,8 +130,11 @@ def run(arguments: list[str], plugins: Path) -> tuple[str, dict[str, int]]:
     """Run pytest on the render module, returning its summary line and how often each test failed."""
 
     done = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-n", "2", "--hypothesis-seed=0",
-         "-p", "messaging_templates_profiles", *arguments],
+        [
+            sys.executable, "-m", "angee.base.testing.host", "angee.messaging_templates",
+            "-q", "-p", "no:cacheprovider", "-n", "2", "--hypothesis-seed=0",
+            "-p", "messaging_templates_profiles", *arguments,
+        ],
         cwd=ROOT, capture_output=True, text=True, check=False,
         env={"PATH": "/usr/bin:/bin", "HOME": str(Path.home()), "PYTHONPATH": str(plugins)},
     )

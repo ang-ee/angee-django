@@ -241,7 +241,7 @@ markers = ["shared_inputs: reads inputs across the composed host or repository"]
 cache_dir = ".pytest_cache"
 DJANGO_SETTINGS_MODULE = "tests.settings"
 python_files = ["test_*.py"]
-testpaths = ["tests", "src/angee/resources/tests"]
+testpaths = ["tests"]
 pythonpath = ["src", "examples/src", "."]
 addopts = "-ra --strict-markers --import-mode=importlib -p no:randomly"
 
@@ -423,7 +423,8 @@ warn_unused_ignores = true
 # Materialized addon migrations are digest-pinned executable artifacts, like the
 # Ruff boundary above; integrity and execution tests validate their bodies.
 # Addon migration templates (compose_migrations/) are typed source and checked.
-exclude = ["(^|/)runtime_migrations/"]
+# Addon-local pytest suites replace root tests, which are outside typed source discovery.
+exclude = ["(^|/)runtime_migrations/", "(^|/)src/angee/[^/]+/tests/"]
 
 [[tool.mypy.overrides]]
 module = ["simple_history.*", "django_sqids.*"]

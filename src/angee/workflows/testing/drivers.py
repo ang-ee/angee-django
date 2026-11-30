@@ -13,26 +13,11 @@ from django.apps import apps
 from django.conf import settings
 from rebac import system_context
 
-from angee.base.signals import change_published
-from angee.jobs.enqueue import celery_app
+from angee.base.testing.signals import observe as observe
 from angee.workflows import tasks
 from angee.workflows.runner import runner
 from angee.workflows.states import StepRunStatus
 from angee.workflows.steps import Step
-
-
-@contextmanager
-def capture_tasks(*, error: Exception | None = None) -> Iterator[list[tuple[str, dict[str, Any]]]]:
-    """Capture Celery sends after commit; optionally simulate a failed delivery."""
-    sent: list[tuple[str, dict[str, Any]]] = []
-
-    def send(name: str, **kwargs: Any) -> None:
-        sent.append((name, kwargs))
-        if error is not None:
-            raise error
-
-    with patch.object(celery_app, "send_task", send):
-        yield sent
 
 
 def deliver_decision_wakes(sent: Sequence[tuple[str, dict[str, Any]]], decision_id: int) -> list[int]:
@@ -42,21 +27,6 @@ def deliver_decision_wakes(sent: Sequence[tuple[str, dict[str, Any]]], decision_
         if name == "workflows.wake_decisions" and envelope["kwargs"].get("decision_id") == decision_id:
             delivered.append(tasks.wake_decisions.apply(kwargs=envelope["kwargs"], throw=True).get())
     return delivered
-
-
-@contextmanager
-def observe(model: type[Any]) -> Iterator[list[Any]]:
-    """Collect local owner change publications for one concrete model."""
-    published: list[Any] = []
-
-    def collect(sender: type[Any], payload: Any, **kwargs: Any) -> None:
-        published.append(payload)
-
-    change_published.connect(collect, sender=model, weak=False)
-    try:
-        yield published
-    finally:
-        change_published.disconnect(collect, sender=model)
 
 
 @contextmanager

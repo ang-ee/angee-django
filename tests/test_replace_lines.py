@@ -15,9 +15,9 @@ from rebac import (
     write_relationships,
 )
 
+from angee.graphql.tests.test_aggregates import ResourceChild, ResourceParent
 from tests.conftest import create_user
 from tests.linesdemo.models import Document, DocumentLine, PinnedLine, Product, Tag
-from tests.test_aggregates import ResourceChild, ResourceParent
 
 
 def _grant(document: Document, relation: str, user: Any) -> None:

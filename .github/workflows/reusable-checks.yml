@@ -357,7 +357,7 @@ jobs:
             (if .stack.mode != "empty" or ($slot == "angee-messaging-bridges" and $shared != "empty")
              then [{kind: "integration", group: 1, splits: 1}] else [] end)
             + (if $slot != "angee" and $slot != "angee-messaging-bridges" then
-                (if $shared == "full" then 5 elif $shared == "selected" then 1 else 0 end) as $splits |
+                .consumer_splits as $splits |
                 [range(1; $splits + 1) | {kind: "consumer", group: ., splits: $splits}]
                else [] end)
           ' <<< "$plan")
@@ -396,6 +396,21 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.select.outputs.sqlite-matrix) }}
+    services:
+      postgres:
+        image: ${{ !inputs.uv-enabled && inputs.consumer-path != '' && 'pgvector/pgvector:pg17' || '' }}
+        env: &postgres-env
+          POSTGRES_DB: angee
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        ports: &postgres-ports
+          # Actions keys the mapping by container port. Publish only the address used by DATABASE_URL.
+          - "127.0.0.1::5432"
+        options: &postgres-health >-
+          --health-cmd "pg_isready -U postgres -d angee"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v5
         if: inputs.uv-enabled
@@ -432,6 +447,22 @@ jobs:
           angee-version: ${{ inputs.angee-version }}
           python-version: ${{ inputs.python-version }}
           roots: ${{ inputs.consumer-roots }}
+      - name: Size the PostgreSQL lock table
+        if: ${{ job.services.postgres.id != '' }}
+        run: &size-postgres-lock-table |
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d angee -c "ALTER SYSTEM SET max_locks_per_transaction = 256"
+          docker restart ${{ job.services.postgres.id }}
+          until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres -d angee; do sleep 1; done
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d angee -tAc "SHOW max_locks_per_transaction"
+          # Docker published the service on a free host port, so jobs sharing one Docker
+          # host never collide; the restart can move it, so the URL is read after it.
+          port=$(docker inspect --format '{{ (index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort }}' ${{ job.services.postgres.id }})
+          echo "DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:$port/angee" >> "$GITHUB_ENV"
+      - name: Enable pgvector for test databases
+        if: ${{ job.services.postgres.id != '' }}
+        run: &enable-postgres-test-extensions >-
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d template1 -v ON_ERROR_STOP=1
+          -c "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm"
       - name: Check reached shared SQLite paths
         if: ${{ matrix.group <= fromJSON(needs.select.outputs.plan).sqlite.splits }}
         shell: bash
@@ -449,11 +480,12 @@ jobs:
           env -u DATABASE_URL uv run --locked pytest -q -n auto --dist loadfile --durations=25 \
             ${{ inputs.pytest-extra-args }} "${args[@]}" "${tests[@]}" \
             || { [ $? -eq 5 ] && [ "$MODE" = selected ] && [ "$SPLITS" -gt 1 ]; }
-      - name: Check assigned SQLite addon hosts
+      - name: Check assigned addon hosts
         if: ${{ toJSON(matrix.addons) != '{}' }}
         shell: bash
         env:
           UV_ENABLED: ${{ inputs.uv-enabled }}
+          USE_POSTGRES: ${{ job.services.postgres.id != '' }}
           ADDONS: ${{ toJSON(matrix.addons) }}
         run: |
           python=( uv run --locked python )
@@ -464,12 +496,15 @@ jobs:
             python=( "$PWD/stack/.venv/bin/python" )
             cd "stack/workspaces/src/$PRIMARY_SLOT"
           fi
+          if [ "$USE_POSTGRES" = false ]; then
+            unset DATABASE_URL
+          fi
           mapfile -t addons < <(jq -r 'keys[]' <<< "$ADDONS")
           status=0
           for addon in "${addons[@]}"; do
             echo "::group::$addon"
             mapfile -t targets < <(jq -r --arg addon "$addon" '.[$addon][]' <<< "$ADDONS")
-            env -u DATABASE_URL "${python[@]}" -m angee.base.testing.host "$addon" "${args[@]}" "${targets[@]}" || status=1
+            "${python[@]}" -m angee.base.testing.host "$addon" "${args[@]}" "${targets[@]}" || status=1
             echo "::endgroup::"
           done
           exit "$status"
@@ -496,17 +531,9 @@ jobs:
     services:
       postgres:
         image: pgvector/pgvector:pg17
-        env:
-          POSTGRES_DB: angee
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_USER: postgres
-        ports:
-          - "127.0.0.1::5432"
-        options: >-
-          --health-cmd "pg_isready -U postgres -d angee"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+        env: *postgres-env
+        ports: *postgres-ports
+        options: *postgres-health
     steps:
       - uses: actions/checkout@v5
       - uses: astral-sh/setup-uv@v7
@@ -515,19 +542,11 @@ jobs:
       - name: Size the lock table for one-pass schema creation
         # Each worker creates every table in one transaction, which the default
         # lock table (64 per transaction x 100 connections) no longer holds.
-        run: |
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d angee -c "ALTER SYSTEM SET max_locks_per_transaction = 256"
-          docker restart ${{ job.services.postgres.id }}
-          until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres -d angee; do sleep 1; done
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d angee -tAc "SHOW max_locks_per_transaction"
-          # Docker published the service on a free host port, so jobs sharing one Docker
-          # host never collide; the restart can move it, so the URL is read after it.
-          port=$(docker inspect --format '{{ (index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort }}' ${{ job.services.postgres.id }})
-          echo "DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:$port/angee" >> "$GITHUB_ENV"
+        run: *size-postgres-lock-table
       - name: Enable pgvector for test databases
         # --nomigrations and composed hosts create tables without the pre_migrate
         # extension receiver; each native test database inherits template1.
-        run: docker exec ${{ job.services.postgres.id }} psql -U postgres -d template1 -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm"
+        run: *enable-postgres-test-extensions
       - name: Verify selected PostgreSQL contracts execute without skips
         env:
           TESTS: ${{ toJSON(fromJSON(needs.select.outputs.plan).postgres.tests) }}
@@ -658,18 +677,9 @@ jobs:
           ${{ (matrix.kind == 'consumer' || fromJSON(needs.select.outputs.plan).stack.mode == 'full' ||
           (fromJSON(needs.select.outputs.plan).stack.mode == 'selected' &&
           fromJSON(needs.select.outputs.plan).packages.mode == 'empty')) && 'pgvector/pgvector:pg17' || '' }}
-        env:
-          POSTGRES_DB: angee
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_USER: postgres
-        ports:
-          # Actions keys the mapping by container port. Publish only the address used by DATABASE_URL.
-          - "127.0.0.1::5432"
-        options: >-
-          --health-cmd "pg_isready -U postgres -d angee"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
+        env: *postgres-env
+        ports: *postgres-ports
+        options: *postgres-health
     steps:
       - name: Start from an empty stack directory
         run: rm -rf stack
@@ -793,14 +803,7 @@ jobs:
           '
       - name: Size the PostgreSQL lock table for consumer test schemas
         if: ${{ matrix.kind == 'consumer' }}
-        run: |
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d angee -c "ALTER SYSTEM SET max_locks_per_transaction = 256"
-          docker restart ${{ job.services.postgres.id }}
-          until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres -d angee; do sleep 1; done
-          # Docker published the service on a free host port, so jobs sharing one Docker
-          # host never collide; the restart can move it, so the URL is read after it.
-          port=$(docker inspect --format '{{ (index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort }}' ${{ job.services.postgres.id }})
-          echo "DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:$port/angee" >> "$GITHUB_ENV"
+        run: *size-postgres-lock-table
       - name: Run the consumer's PostgreSQL test shard
         if: ${{ matrix.kind == 'consumer' }}
         working-directory: stack

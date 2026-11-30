@@ -59,9 +59,8 @@ harness discovers these on its own: read each step's file before that step.
 2. [`angee-addon`](../angee/.agents/skills/angee-addon/SKILL.md) — folder,
    `pyproject.toml`, app label, fragment; render a new addon from the framework's
    `templates/addons/web` Copier template into `src/{{ addon_namespace }}/<name>/`
-   with `addon_name={{ addon_namespace }}.<name>` and the default
-   `test_host=composed` (consumer tests read the composed model through
-   `apps.get_model`; `testing/models.py` is a framework-addon artifact).
+   with `addon_name={{ addon_namespace }}.<name>`. The addon-local test reads
+   the emitted model through `apps.get_model`.
 3. [`angee-models`](../angee/.agents/skills/angee-models/SKILL.md) +
    [`angee-permissions`](../angee/.agents/skills/angee-permissions/SKILL.md) —
    the model and its REBAC gate.

@@ -640,7 +640,9 @@ database, and these commands do not create one.
 
 The [CI workflow](../.github/workflows/ci.yml) compares each pull request's
 exact base with its checked merge commit and each push to `main` with that
-event's `before` commit. A pull request can supersede its previous run. Every
+event's `before` commit. A stacked pull request includes any runner, lockfile
+or other broad input below it until the lower change reaches the comparison
+base. A pull request can supersede its previous run. Every
 push keeps its own run because its change range can differ from the next push's.
 A merge can reuse successful checks from a same-repository pull request on the
 default GitHub-hosted runner when its comparison base and checked head trees
@@ -655,7 +657,13 @@ own Python reachability, including reverse consumers, explicit global readers
 and imported test helpers. Prerequisites are available to the affected tests
 through composition. Their own suites run when reached. Unknown coverage,
 unavailable comparison, removed executable inputs and changed common
-declarations keep the relevant checks broad. Changes and removals of prose and
+declarations keep the relevant checks broad. An addon AppConfig change stays
+broad when the comparison cannot rule out changes to registration,
+dependencies, ready hooks or signal setup. A proven provision-only edit
+follows the addon and its reverse dependents. Framework addon files under
+`web/` reach pnpm and composition through the normal web plan. Python checks
+reach tests that reference those files, including the SQLite recorder
+comparisons. Changes and removals of prose and
 known agent adapters reach the documentation and methodology contracts. A native additive lock proof can keep a new addon
 local even when adding its workspace membership changes the manifests.
 
@@ -687,11 +695,15 @@ selection. The two aggregate checks wait for their workers.
   `max_locks_per_transaction` to 256 for one-transaction schema creation.
   The framework `uv` verdict requires selection, quality and every reached
   SQLite, PostgreSQL and isolated addon job to succeed.
-- **Addon hosts:** SQLite workers divide the selected
+- **Addon hosts:** the bounded workers divide the selected
   [standalone suites](#isolated-addon-test-hosts) across their shards. Each
   suite runs once, including a new consumer addon outside the legacy project's
-  activation roots. Framework hosts reuse generated artifacts when the
-  compiler's native `compose --if-stale` verification accepts them.
+  activation roots. Consumers with a declared `consumer-path` use PostgreSQL 17
+  with `vector` and `pg_trgm` in `template1`; framework and bridge hosts use
+  SQLite. Shared consumer PostgreSQL checks retain up to five pytest-split
+  shards. A preflight selection that must defer collection runs with the full
+  five-worker allowance. Framework hosts reuse generated artifacts when the compiler's native
+  `compose --if-stale` verification accepts them.
 - **Packages:** CI skips the framework package workspace when the plan finds no
   affected package. Reached packages and their pnpm dependents run typecheck and
   tests. The owning distribution checks use the required built package cohort.

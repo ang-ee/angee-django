@@ -8,6 +8,7 @@ import io
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tarfile
@@ -34,7 +35,7 @@ GRAPH_INPUTS = {
     ".python-version", "settings.py", "settings.yaml",
     ".test_durations", ".test_durations_postgres", "tests/settings.py", "tests/settings.yaml",
 }
-APP_INPUTS = {"apps.py", "autoconfig.py", "permissions.zed", "permissions.extends.zed"}
+PERMISSION_INPUTS = {Path("permissions.zed"), Path("permissions.extends.zed")}
 WORKSPACE_INPUTS = {Path("pyproject.toml"), Path("uv.lock")}
 JS_INPUTS = {Path("package.json"), Path("pnpm-workspace.yaml"), Path("pnpm-lock.yaml")}
 STACK_LOCK = Path(".github/ci/pnpm-lock.yaml")
@@ -183,7 +184,7 @@ def addon_web_input(path: Path, owners: dict[Path, str]) -> bool:
     owner = addon_at(path, owners)
     return (
         owner is not None and path.relative_to(owner[0]).parts[0] == "web"
-        and path.suffix in {".js", ".jsx", ".ts", ".tsx", ".mjs", ".mts", ".css", ".json"}
+        and path.suffix not in {".py", ".pyi"}
         and not metadata_input(path)
     )
 
@@ -210,6 +211,7 @@ def web_reader_paths(
         for change, (directory, addon) in inputs.items():
             if not (
                 change.as_posix() in source
+                or test.is_relative_to(directory) and change.relative_to(directory).as_posix() in source
                 or (
                     change.name != "package.json"
                     and re.search(rf"""['"]{re.escape(change.name)}['"]""", source)
@@ -411,6 +413,18 @@ def conftest_imports(path: Path, reference: re.Pattern[str]) -> set[str]:
     return loaded
 
 
+def ini_plugins(path: Path) -> set[str]:
+    """Read explicit pytest plugin modules from the suite's native addopts."""
+    from iniconfig import IniConfig
+
+    args = shlex.split(IniConfig(str(path)).get("pytest", "addopts", "") or "")
+    return {
+        name for index, arg in enumerate(args)
+        if arg.startswith("-p") and (name := arg[2:] or (args[index + 1] if index + 1 < len(args) else ""))
+        and not name.startswith("no:")
+    }
+
+
 def import_reach(
     root: Path, apps: AppGraph, changed: Sequence[Path], tests: Sequence[Path], affected: set[str],
     *, python_inputs: bool, isolated: dict[Path, str],
@@ -440,22 +454,29 @@ def import_reach(
 
     reference = re.compile(r"""["']((?:""" + "|".join(map(re.escape, sorted(packages))) + r""")(?:\.\w+)+)""")
     selected = {path for path in changed if path in tests}
-    seeds = changed_modules.intersection(modules) | affected
-    reach = set(seeds)
-    for module in seeds:
-        if module in modules:
-            as_package = module in affected or any(
-                path.name == "__init__.py" and module_name(path, owners) == module for path in changed
-            )
-            reach.update(graph.find_downstream_modules(module, as_package=as_package))
-            if as_package:
-                reach.update(graph.find_descendants(module))
+    exact_reach = changed_modules.intersection(modules)
+    for module in sorted(exact_reach):
+        as_package = any(
+            path.name == "__init__.py" and module_name(path, owners) == module for path in changed
+        )
+        exact_reach.update(graph.find_downstream_modules(module, as_package=as_package))
+        if as_package:
+            exact_reach.update(graph.find_descendants(module))
+    reach = exact_reach | affected
+    for module in affected.intersection(modules):
+        reach.update(graph.find_downstream_modules(module, as_package=True))
+        reach.update(graph.find_descendants(module))
+
     for directory, addon in isolated.items():
         conftest = root / directory / "conftest.py"
-        if conftest.is_file() and reach.intersection(conftest_imports(conftest, reference)):
+        if (conftest.is_file() and exact_reach.intersection(conftest_imports(conftest, reference))) or (
+            exact_reach.intersection(ini_plugins(root / directory / "pytest.ini"))
+        ):
             reach.add(f"{addon}.conftest")
     root_conftest = root / "conftest.py"
-    if python_inputs and root_conftest.is_file() and reach.intersection(conftest_imports(root_conftest, reference)):
+    if python_inputs and root_conftest.is_file() and exact_reach.intersection(
+        conftest_imports(root_conftest, reference),
+    ):
         selected.update(tests)
         reach.add("conftest")
         return selected, reach
@@ -534,19 +555,17 @@ def select(
             if path.suffix != ".py":
                 broad_shared = f"test data input: {path}"
             continue
+        if relative.parts[0] in {"testing", "testing.py"} and path.suffix == ".py":
+            continue
         if path not in tests:
             source_apps.add(addon)
         if (
-            (path.name in APP_INPUTS and (shared_apps is None or addon in shared_apps))
-            or (path.name not in APP_INPUTS and relative.parts[0] != "resources"
+            (relative in PERMISSION_INPUTS and (shared_apps is None or addon in shared_apps))
+            or (relative not in PERMISSION_INPUTS and relative.parts[0] != "resources"
                 and path.suffix != ".py" and python_input(path))
             or path.name == "conftest.py"
-            or relative.parts[0] == "testing"
         ):
             broad_shared = f"shared-host input: {path}"
-        # Test plugins are often loaded by argv or conftest, independent of native addon edges.
-        if relative.parts[0] in {"testing", "testing.py"}:
-            broad_hosts = f"test support input: {path}"
 
     affected = reverse_addons(source_apps, apps.dependencies)
     python_inputs = bool(added_apps) or any(map(python_input, changes))
@@ -582,20 +601,22 @@ def select(
 
     # Test-helper imports can cross suite boundaries independently of native app requirements.
     owner_tests.update(addon for addon in full_hosts if any(name.startswith(f"{addon}.") for name in importers))
-    if affected and isolated and not broad_hosts:
+    if isolated and not broad_hosts:
         try:
             from angee.base.testing.host import test_apps
         except ImportError:
             broad_hosts = "standalone test declarations unavailable"
         else:
-            owner_tests.update(
-                addon for directory, addon in isolated.items()
-                if affected.intersection(test_apps(root / directory / "pytest.ini"))
-            )
+            changed_modules = {module_name(path, apps.owners) for path in changes if path.suffix == ".py"}
+            for directory, addon in isolated.items():
+                companions = test_apps(root / directory / "pytest.ini")
+                if affected.intersection(companions) or any(
+                    name == companion or name.startswith(f"{companion}.")
+                    for name in changed_modules for companion in companions
+                ):
+                    owner_tests.add(addon)
     if imports is None and full_hosts:
         broad_hosts = "isolated test-support imports unavailable"
-    if any(path.parts[0] == "tests" and path not in tests for path in changes):
-        broad_hosts = "legacy test support or profile changed"
     hosts = Selection("full", broad_hosts, full_hosts) if broad_hosts else Selection.reached(
         sorted(set(full_hosts) & (affected | owner_tests)),
     )
@@ -709,11 +730,11 @@ def web_plan(
             test_dir = conventional_test_dir(root, directory) if directory in isolated else None
             if (
                 (test_dir and path.is_relative_to(test_dir))
-                or path.relative_to(directory).parts[0] in {"tests", "testing"}
+                or path.relative_to(directory).parts[0] in {"tests", "testing", "testing.py"}
             ):
                 continue
             source_apps.add(name)
-            runtime_inputs |= python_input(path) and not addon_web_input(path, graph.owners)
+            runtime_inputs |= python_input(path) and not (framework and addon_web_input(path, graph.owners))
     if graph_fallback and (source_apps or reached or any(path.parts[0] == "src" for path in paths)):
         return packages, Selection("full", graph_fallback)
     affected = reverse_addons(source_apps, graph.dependencies)
@@ -910,10 +931,14 @@ class Inputs:
     additions: dict[Path, str]
     comparison_fallback: str
     graph_fallback: str
+    population_fallback: str = ""
 
     @property
     def fallback(self) -> str:
-        return self.comparison_fallback or self.graph_fallback or shared_input_reason(self.python)
+        return (
+            self.comparison_fallback or self.graph_fallback or self.population_fallback
+            or shared_input_reason(self.python)
+        )
 
 
 def unchanged_manifest(root: Path, base: str | None, path: Path) -> bool:
@@ -926,6 +951,77 @@ def unchanged_manifest(root: Path, base: str | None, path: Path) -> bool:
         return tomllib.loads(previous.stdout.decode()) == tomllib.loads((root / path).read_text())
     except (OSError, ValueError):
         return False
+
+
+def provisioning_exception(module: ast.Module, name: str) -> bool:
+    """A pure management error declaration may be imported by the provisioning hook."""
+    imports = {
+        "__future__": {"annotations"},
+        "django.core.management.base": {"CommandError"},
+    }
+    for node in module.body:
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str):
+            continue
+        if isinstance(node, ast.ImportFrom) and not node.level and node.module in imports and all(
+            alias.name in imports[node.module] and alias.asname is None for alias in node.names
+        ):
+            continue
+        if (
+            isinstance(node, ast.ClassDef) and node.name == name and not node.decorator_list and not node.keywords
+            and len(node.bases) == 1 and isinstance(node.bases[0], ast.Name) and node.bases[0].id == "CommandError"
+            and len(node.body) == 1 and isinstance(node.body[0], ast.Expr)
+            and isinstance(node.body[0].value, ast.Constant) and isinstance(node.body[0].value.value, str)
+        ):
+            continue
+        return False
+    return any(isinstance(node, ast.ClassDef) and node.name == name for node in module.body)
+
+
+def population_signature(root: Path, path: Path, addon: str, source: bytes, ref: str | None = None) -> str:
+    """Compare executable app population declarations independent of post-provision work."""
+    tree = ast.parse(source)
+    provision_names: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            for member in node.body:
+                if isinstance(member, ast.FunctionDef) and member.name == "compose_provision":
+                    provision_names.update(
+                        candidate.id for child in member.body for candidate in ast.walk(child)
+                        if isinstance(candidate, ast.Name)
+                    )
+                    member.body = []
+    population_names = {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+    for node in tuple(tree.body):
+        if (
+            isinstance(node, ast.ImportFrom) and not node.level and node.module == f"{addon}.management"
+            and len(node.names) == 1 and (name := node.names[0].name) in provision_names - population_names
+            and node.names[0].asname is None
+        ):
+            module = path.parent / "management/__init__.py"
+            data = git(root, "show", f"{ref}:{module.as_posix()}").stdout if ref else (root / module).read_bytes()
+            if provisioning_exception(ast.parse(data), name):
+                tree.body.remove(node)
+    return ast.dump(tree)
+
+
+def population_reason(root: Path, base: str | None, changes: Sequence[Path], graph: AppGraph) -> str:
+    """Unproven app identity, dependency, ready or signal changes run all Python hosts."""
+    for path in changes:
+        owner = addon_at(path, graph.owners)
+        if owner is None or path != owner[0] / "apps.py":
+            continue
+        if base:
+            previous = git(root, "show", f"{base}:{path.as_posix()}")
+            if previous.returncode == 0:
+                try:
+                    if population_signature(root, path, owner[1], previous.stdout, base) == population_signature(
+                        root, path, owner[1], (root / path).read_bytes(),
+                    ):
+                        continue
+                except (OSError, SyntaxError, ValueError):
+                    pass
+        return f"app population may change (registration, dependencies, ready or signals): {path}"
+    return ""
 
 
 def inputs(
@@ -951,7 +1047,10 @@ def inputs(
         if path not in JS_INPUTS | {STACK_LOCK} and path.parts[0] != "packages"
         and (not additions or (path not in WORKSPACE_INPUTS and addon_at(path, additions) is None))
     ]
-    return Inputs(changes, python, graph, suites, additions, fallback, graph_fallback)
+    return Inputs(
+        changes, python, graph, suites, additions, fallback, graph_fallback,
+        population_reason(root, base, python, graph),
+    )
 
 
 def run_selected(
@@ -1172,6 +1271,14 @@ def selection_plan(
     if framework:
         pg_tests, pg_splits, pg_matrix = postgres_plan(root, shared, hosts, plan.suites, addon_readers)
         dispatch["postgres"] = {"tests": pg_tests, "splits": pg_splits, "matrix": pg_matrix}
+    else:
+        # Consumer collection is deferred until the generated PostgreSQL host is ready.
+        # A preflight selection with no file list can still reach every native test.
+        dispatch["consumer_splits"] = (
+            0 if shared.mode == "empty" else
+            min(CONSUMER_HOST_LIMIT, len(shared.paths)) if shared.mode == "selected" and shared.paths else
+            CONSUMER_HOST_LIMIT
+        )
     return {
         "shared": shared,
         "hosts": Selection.reached(sqlite_addons) if addon_readers and hosts.mode != "full" else hosts,
