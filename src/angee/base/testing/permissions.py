@@ -11,6 +11,7 @@ import pytest
 from django.apps import AppConfig, apps
 from django_compose.artifacts import atomic_write
 from rebac import RelationshipTuple, to_object_ref, to_subject_ref, write_relationships
+from rebac.schema import resolve_schema_path
 
 from angee.base.permissions import bind_rebac_schema, declared_schema_path, merged_schema_relpath
 
@@ -62,7 +63,13 @@ def composed_permissions(restore_composed_permission_bindings: None, tmp_path: P
     edit itself.
     """
 
-    emit_permissions(apps.get_app_configs(), tmp_path / "permissions")
+    configs = tuple(apps.get_app_configs())
+    sources = {
+        merged_schema_relpath(config.name): source.read_text(encoding="utf-8")
+        for config in configs
+        if (source := resolve_schema_path(config)) is not None
+    }
+    emit_permissions(configs, tmp_path / "permissions", sources=sources)
 
 
 def grant_test_relation(resource: Any, relation: str, user: Any) -> None:
