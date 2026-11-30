@@ -6,14 +6,15 @@ from django.apps import AppConfig
 class WorkflowsTestingConfig(AppConfig):
     """Install the native synthetic run subject used by the workflow test host."""
 
+    default = False
     name = "angee.workflows.testing"
     label = "workflows_testing"
 
 
 class SharedWorkflowsTestingConfig(WorkflowsTestingConfig):
-    """Register legacy concrete declarations in the shared source test project."""
+    """Keep the historical package root usable by bare source test projects."""
 
-    default = False
+    default = True
 
     def import_models(self) -> None:
         super().import_models()
