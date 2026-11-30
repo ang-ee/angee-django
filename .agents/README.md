@@ -135,4 +135,5 @@ independent evidence. Synthesis failure returns the adjudicated claims.
 `tests/test_agent_methodology.py` checks adapter parity, skill frontmatter,
 links and invocation policy, the `.claude/skills` link, workspace example
 inputs, and helper/workflow behavior with mocked browser and runner interfaces.
-See [verification commands and execution roots](../docs/checks.md).
+See [verification selection and evidence reuse](../docs/checks.md#verification-policy)
+and the commands and execution roots in that guide.

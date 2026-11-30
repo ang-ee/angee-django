@@ -361,13 +361,16 @@ Unicode, NFD and NFC, full-width letters and their ASCII, `ß` and `ss`. A label
 the standard library's `idna` codec cannot read or write stays as typed, so
 `xn--strae-oqa` (IDNA 2008's spelling of `straße`) is a domain of its own. A
 value with no `@` is no address and has no spelling key. A local part is
-lower-cased character by character (`Handle.normalize_local_part`), but a
-non-ASCII character whose lower case would be ASCII or of another length is kept
-as typed, so that no non-ASCII character turns into another mailbox's ASCII
-letter: the Kelvin sign is no `k`, so its address is never `kate@`'s handle, and
-`İ` stays `İ`, while `JOSÉ@` and `josé@` are one handle. The kept characters are
-computed from `str.lower`, never listed; a test pins today's two. An address and
-its domain are trimmed of ASCII whitespace only (`Handle.ADDRESS_WHITESPACE`), so a
+lower-cased (`normalize_local_part` in `angee.base.email_addresses`, which iam's
+account email key reads too), but a non-ASCII character whose lower case would be
+ASCII or of another length is kept as typed, so that no non-ASCII character turns
+into another mailbox's ASCII letter: the Kelvin sign is no `k`, so its address is
+never `kate@`'s handle, and `İ` stays `İ`, while `JOSÉ@` and `josé@` are one
+handle. Each run between kept characters is lower-cased whole, so `ΟΔΟΣ@` is
+`οδος@`, with the final sigma `str.lower` gives, and `οδοσ@` an address of its
+own. The kept characters are computed from `str.lower`, never listed; a test pins
+today's two. An address and its domain are trimmed of ASCII whitespace only
+(`ADDRESS_WHITESPACE`, beside it), so a
 value padded with a non-ASCII space, at either end of the local part or the domain,
 keeps the space in its key and is a handle of its own, never the plain address's.
 Before the `@` such a value is no address (`Handle.is_email_address`); after it, it

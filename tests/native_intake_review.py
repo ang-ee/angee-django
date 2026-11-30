@@ -66,8 +66,9 @@ def refusing(task):
         task_woken.disconnect(dispatch_uid="tests.intake.review.refuse")
 
 
-def email(channel, external_id, *, sender=REQUESTER, subject="Room booking", in_reply_to="", headers=()):
-    """Ingest one email on ``channel`` as messaging's transports do."""
+def email(channel, external_id, *, sender=REQUESTER, subject="Room booking", in_reply_to="", headers=(), envelope=None):
+    """Ingest one email on ``channel`` as messaging's transports do; ``envelope`` is the raw header mapping an
+    adapter retains (the IMAP parser's ``metadata["headers"]``), read before the trimmed header parts."""
 
     parsed = ParsedMessage(
         external_id=external_id,
@@ -77,6 +78,7 @@ def email(channel, external_id, *, sender=REQUESTER, subject="Room booking", in_
         headers=tuple(headers),
         sender=ParsedHandle(platform="email", value=sender),
         body=ParsedPart(type="text/plain", role="body", text=f"Body of {external_id}"),
+        metadata={"headers": dict(envelope)} if envelope else {},
     )
     with system_context(reason="tests.intake.review.ingest"):
         (message,) = apps.get_model("messaging", "Message").objects.ingest([parsed], channel=channel)
@@ -476,14 +478,57 @@ class ClarifyTests(IntakeAccessCase):
 
     @override_settings(MAILERS=TRANSPORT)
     def test_a_request_whose_reply_to_names_no_address_is_never_asked_at_its_relay(self):
-        request = email(
-            self.channel(), "intranet@example.test", sender="relay@example.test",
-            headers=(("Reply-To", "Requester <requester@intranet>"),),
+        """No requester address and no requester: the relay's From is neither asked nor given an account. A non-ASCII
+        space padding the Reply-To's entry makes it no address, as one the handle owner refuses does."""
+
+        channel = self.channel()
+        cases = (
+            {"headers": (("Reply-To", "Requester <requester@intranet>"),)},
+            {"headers": (("Reply-To", "Requester <\u00a0requester@example.test>"),)},
+            # Retained as received, as an adapter keeps its envelope: a Reply-To that is only a non-ASCII space.
+            {"envelope": {"Reply-To": ["\u00a0"]}},
+            {"envelope": {"Reply-To": ["\u3000"]}},
         )
-        with self.assertRaises(ValidationError) as refused:
-            self.clarify(self.Need._base_manager.get(source_message=request))
-        self.assertIn("to", refused.exception.error_dict)
+        for index, case in enumerate(cases):
+            with self.subTest(case=case):
+                request = email(channel, f"relayed-{index}@example.test", sender="relay@example.test",
+                                subject=f"Room booking {index}", **case)
+                need = self.Need._base_manager.get(source_message=request)
+                self.assertEqual((need.reply_to_addresses(), need.requester_address()), ((), ""))
+                with self.assertRaises(ValidationError) as refused:
+                    self.clarify(need)
+                self.assertEqual(refused.exception.message_dict, {"to": ["This task has no requester to ask."]})
+        self.assertFalse(self.User._base_manager.filter(email="relay@example.test").exists())
         self.assertFalse(apps.get_model("messaging", "Message")._base_manager.filter(direction="outbound").exists())
+
+    def test_a_padded_requester_address_is_its_own_and_never_another_accounts(self):
+        """A request from a handle a non-ASCII space pads, or relayed with a Reply-To so padded (a space the domain
+        rule reads as part of the address): its requester address is that value as written, which no account holds
+        and the account owner refuses to store with its one ``email`` error, so the existing account of the plain
+        address is neither returned nor linked."""
+
+        with system_context(reason="tests.intake.review.padded_requester"):
+            kate = self.User.objects.create_user(username="kate", email="kate@example.test")
+        accounts = self.User._base_manager.count()
+        channel = self.channel()
+        requests = (
+            email(channel, "padded-sender@example.test", sender="kate@example.test\u3000", subject="Sender"),
+            # Retained as received, as an adapter keeps its envelope.
+            email(channel, "padded-reply-to@example.test", sender="relay@example.test", subject="Relayed",
+                  envelope={"Reply-To": ["Kate <kate@example.test\u3000>"]}),
+        )
+        for request in requests:
+            with self.subTest(request=request.external_id):
+                need = self.Need._base_manager.get(source_message=request)
+                self.assertEqual(need.requester_address(), "kate@example.test\u3000")
+                with self.assertRaises(ValidationError) as refused:
+                    need.provide_requester_account(reason="tests.intake.review.padded_requester")
+                self.assertEqual(refused.exception.message_dict,
+                                 {"email": ["An email address has no space at either end."]})
+                need.refresh_from_db()
+                self.assertIsNone(need.party_id)
+        self.assertEqual(self.User._base_manager.count(), accounts)
+        self.assertEqual(self.User._base_manager.get(pk=kate.pk).email, "kate@example.test")
 
     def reviewer_reading_the_channel(self, need, channel):
         """The task's assignee, made its editor, who reads the channel but holds no ``reply`` on it."""

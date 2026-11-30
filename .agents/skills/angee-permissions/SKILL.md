@@ -133,7 +133,7 @@ into the test database, and each test requesting `db` rolls back over it.
 6. **Delegate from resolvers and verbs.** Resolve the target through the exact permission and let the owner act:
    ```python
    target = authorized_permission_target(info, model, target_id, "delete",
-                                         narrow=lambda rows: rows.trash_targets())
+                                         shape=lambda rows: rows.trash_targets())
    target.trash(reason=reason)                     # trash_target in src/angee/graphql/trash.py
    ```
    - Instance verbs: `self.require_access("write")`; unsaved rows: native `create` on `insert()`, or `candidate_relationships(instance, action).allows(subject, action)` (`permissions.py`) for a preflight on a row that is not the stored one.
@@ -177,10 +177,9 @@ into the test database, and each test requesting `db` rolls back over it.
 
 ## Verify
 
-Validator: the addon's focused test module plus the system checks; the loop is `.agents/skills/slice/SKILL.md`.
+Select checks for the changed permission boundary under the [verification policy](../../../docs/checks.md#verification-policy).
 
-- In a jj lane (no host, database or JS install): the focused Python tests, `tests/test_permission_composition.py`, `tests/test_layering.py`, `lint-imports`, lint and types on touched files, all under `docs/checks.md#python-and-composition-contracts`. Per-actor assertions run here because the session baseline syncs REBAC into the SQLite test database (`docs/checks.md#source-addon-test-models`).
-- Only on integrated `src`: composition drift, `check` (`angee.E015-E017`, `E022`, `E024`, `E027`, `E045`, `rebac.E009`, `tags.E002`), the stack sync and the composed example suite under `docs/checks.md#composition-and-schema`; the live page under `docs/checks.md#browser-verification`; CI scope under `docs/checks.md#what-ci-actually-runs`.
+- Commands and roots: [Python contracts](../../../docs/checks.md#python-and-composition-contracts), [composition and schema](../../../docs/checks.md#composition-and-schema), [browser verification](../../../docs/checks.md#browser-verification). Per-actor tests use the owning host's synchronized REBAC baseline; relevant system checks are `angee.E015-E017`, `E022`, `E024`, `E027`, `E045`, `rebac.E009` and `tags.E002`.
 - Done means: the test module proves read/write/deny for at least owner, grantee and outsider; `check` is clean; a grant through the share surface appears in `direct_record_access()`; a backed relation leaves no stored tuples.
 - False greens: a green unit suite with a live "loaded N rows outside actor scope" failure (`docs/backend/guidelines.md#rebac`, "Never `select_related` a REBAC-guarded relation into an actor-scoped queryset"); admin-only tests that hide a leaked system scope ("User-requested reads and writes retain their actor scope").
 

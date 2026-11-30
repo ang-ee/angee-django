@@ -301,18 +301,19 @@ def authorized_permission_target(
     id: PublicID,
     permission: str,
     *,
-    narrow: Callable[[models.QuerySet[_ActionTarget]], models.QuerySet[_ActionTarget]] | None = None,
+    shape: Callable[[models.QuerySet[_ActionTarget]], models.QuerySet[_ActionTarget]] | None = None,
 ) -> _ActionTarget:
     """Resolve a target through the exact requested permission scope.
 
-    ``narrow`` lets the verb's owner keep rows another verb owns out of the
-    lookup; a narrowed-away row reads as not found.
+    ``shape`` lets the verb's owner shape the lookup: keep rows another verb
+    owns out of it, a row shaped away reading as not found; or read what the
+    verb needs of the row in the same statement, an annotation.
     """
 
     user = session_user(info)
     scoped: models.QuerySet[_ActionTarget] = require_rebac_queryset(model, actor=user).with_action(permission)
-    if narrow is not None:
-        scoped = narrow(scoped)
+    if shape is not None:
+        scoped = shape(scoped)
     instance = instance_for_id(model, id, queryset=scoped)
     return _require_action_permission(instance, model, id, permission)
 

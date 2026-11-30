@@ -1,10 +1,50 @@
 # Development Checks
 
-This guide owns verification commands and their execution context. The
-[backend](backend/guidelines.md) and [frontend](frontend/guidelines.md) guides own
+This guide owns verification selection, evidence reuse, commands and execution
+context. The [backend](backend/guidelines.md) and [frontend](frontend/guidelines.md) guides own
 what behavior needs coverage; manifests and CI own the executable scripts.
-Run focused checks while editing, then the relevant broad checks before handoff.
 Do not weaken a failing check or claim a check ran when its environment was absent.
+
+## Verification Policy
+
+Read the owning code, the diff and existing evidence first. Use reasoning to
+identify which behavior can change and which check can expose a defect there.
+The command inventories in this guide and the artifact skills are available
+checks, not a checklist to execute for every task.
+
+- **Before and during implementation:** no automatic baseline suite. Run a
+  focused check only to answer a concrete unresolved question or reproduce a
+  failure that inspection cannot settle. Finish the owner changes and caller
+  migrations before consolidated verification.
+- **Final verification:** one owner runs the affected checks once, carrying
+  forward valid results. Select by changed behavior and dependency reach using
+  the native affected-check tooling below. Changes affecting every composed area
+  require the full relevant Python suite; use the full relevant suite when
+  shared impact cannot be bounded. An addon-local change does not by itself
+  require retesting the foundation or unrelated addons.
+- **Reuse:** a result remains valid when the code and dependency closure it
+  exercised, check configuration and relevant environment are unchanged. A new
+  commit hash, rebase, merge, handoff or reviewer is not itself an invalidation.
+  Inspect intervening changes and rerun only the checks whose evidence they
+  invalidate. After a failure, diagnose its cause before selecting the next run.
+- **Coordination and review:** assign each required check one execution owner
+  and share its result in the existing task note or report. Builders,
+  coordinators and reviewers consume that evidence. Reviewers independently
+  inspect code and results; additional execution must resolve a concrete finding
+  or evidence gap. Integration needs checks for newly introduced interactions,
+  not automatic repetition of every lane's checks.
+- **Isolation:** changes to collection, test-model registration or shared
+  fixtures require affected modules to pass alone and with relevant peers.
+  A broad pass can hide a registry leak; an assertion-only edit does not require
+  this extra isolation run without evidence of that risk.
+
+Before a run or rerun, state briefly what question it answers and why existing
+evidence does not answer it; use the current task update, not a separate audit.
+Keep results attributable to their tested inputs, command and environment.
+Required CI and applicable migration, authorization and browser checks remain
+delivery gates. Local success does not establish hosted CI success. Report
+missing evidence and its limitation; do not launch duplicate local runs merely
+because CI, publication or a handoff is pending.
 
 ## Choose The Working Directory
 
@@ -54,7 +94,7 @@ locked dependencies from `pyproject.toml`/`uv.lock`:
 | Full framework test plan, including every declared addon host | `uv run --locked python scripts/changed_path_selection.py framework` |
 | Consumer selection, from its source slot and installed test environment | `python <framework-slot>/scripts/changed_path_selection.py pytest --base <base-sha> --head <checkout-sha> -- -q` |
 | PostgreSQL timing map refresh: merge a green main push run's measured durations (needs `gh` signed in) | `uv run --locked python scripts/postgres_durations.py <run-id>` |
-| Python/addon/template handoff: full SQLite suite; required for shared foundation/composition changes | `env -u DATABASE_URL uv run --locked python -m pytest -q -n auto --dist loadfile --durations=25` |
+| Full SQLite suite: shared foundation/composition changes with suite-wide or unbounded impact | `env -u DATABASE_URL uv run --locked python -m pytest -q -n auto --dist loadfile --durations=25` |
 | Randomized parallel isolation proof | `uv run --locked python -m pytest -q -n auto --dist loadfile -p randomly --randomly-seed=137 --durations=25` |
 | Message template CPU-time bounds, skipped otherwise since they depend on the machine and its load: run whenever `src/angee/messaging_templates/` changes and at integration, serially, and report the times with the load | `ANGEE_TIMED_TESTS=1 env -u DATABASE_URL uv run --locked python -m pytest -q -s -n 0 tests/test_messaging_templates_render.py tests/test_messaging_templates_console.py` |
 | Message template mutations: drop or widen each rule that keeps a value text, and see that the value properties fail on generated examples alone where the mutation is a real break; run when those rules or their generator change, in a slot whose addon holds no uncommitted change (it restores the files) | `env -u DATABASE_URL uv run --locked python scripts/messaging_templates_mutations.py` |
@@ -419,8 +459,9 @@ export SSL_CERT_FILE="$(python -m certifi)"
 
 ## Agent Methodology And Documentation
 
-For changes limited to instructions, tool adapters, or their tests, run from the
-**framework source root**:
+For changes limited to instructions, tool adapters, or their tests, select the
+affected modules below under the [verification policy](#verification-policy)
+and run from the **framework source root**:
 
 ```sh
 uv run --locked python .agents/tools/sync-adapters.py --check
@@ -439,8 +480,9 @@ and their references, a guide line in shorthand (`guidelines:120`) and a line
 cited in prose (`line 120`); only `docs/` references keep a line.
 Disabling pytest-django, application configuration, and conftest intentionally
 isolates these tests; use normal pytest for application or template behavior.
-If template source changes too, run its contract tests and the Python suite above. A prose-only
-change does not require starting a browser. Review rewritten rules semantically:
+Template behavior changes also need their affected contract tests; template prose
+uses these documentation checks. A prose-only change does not require starting a
+browser. Review rewritten rules semantically:
 passing link and policy tests does not prove the prose agrees with architecture.
 
 ## Composition And Schema

@@ -34,7 +34,7 @@ reminds once per session on the first source edit; it is advisory.
 | No parallel implementations beside an owner | `angee-framework` step 7: required imports survive only as narrow aliases in `CORE_ADDON_BINDINGS` | the `lint-imports` contract *Foundation stays below every capability addon* | `architecture-reviewer` | — |
 | Less code; prefer deletion to abstraction | owner map carries a deletion list and a growth line; growth is legitimate only for missing behaviour or a missing owner ([DRY](../docs/guidelines.md#dont-repeat-yourself-dry)), otherwise it is the parallel-implementation signal | — | reviewers' lifted/unearned-code lens; net source growth on a redesign | — |
 | Kill rot when encountered | every skill's *Sources* records doc-versus-code mismatches with the owner to change; `angee-framework` step 9 reconciles | `test_documentation_contracts.py` (links, anchors, documented commands and files) | the handover names blocked cleanup | — |
-| Never quick-fix to make it run | *Verify* in every skill names false greens; `slice` requires evidence at the artifact's boundary | the checks the area requires per [checks.md](../docs/checks.md) | acceptance in the browser for changed UI | — |
+| Never quick-fix to make it run | *Verify* in every skill names false greens; [verification policy](../docs/checks.md#verification-policy) owns selection and evidence reuse | affected checks at their owning boundaries | independent code and evidence review; browser acceptance for changed UI | — |
 
 ## Native Django and the stack
 

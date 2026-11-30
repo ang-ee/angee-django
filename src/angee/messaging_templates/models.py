@@ -63,9 +63,11 @@ from django.core.validators import RegexValidator
 from django.db import IntegrityError, models, transaction
 from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Cast, Length
+from django.utils.functional import cached_property
 from django.views.decorators.debug import sensitive_variables
 from rebac import PermissionDenied, actor_context, current_actor, system_context, to_object_ref, to_subject_ref
 
+from angee.base.expressions import JSONArraySubquery
 from angee.base.fields.state import StateField
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.locks import ImmutableFieldsMixin
@@ -80,11 +82,12 @@ from angee.messaging_templates.engine import (
     NO_BRAND_KIT,
     NOT_A_TEMPLATE,
     NOT_EFFECTIVE,
+    VALUE_NOT_PRINTED,
     RefusalSource,
     clean_link,
     refusal_item,
 )
-from angee.messaging_templates.rendering import MessageTemplateFormat, validate_variables
+from angee.messaging_templates.rendering import MessageTemplateFormat, validate_must_print, validate_variables
 from angee.messaging_templates.resources import MessageTemplateResource
 from angee.messaging_templates.walker import (
     PreviewFrame,
@@ -121,8 +124,12 @@ def _fallback_order(language: str) -> tuple[bool, str]:
     return language != FALLBACK_LANGUAGE, language
 
 
-CONTENT_HASH_FIELDS = ("kind", "format", "subject", "preheader", "source", "text_source", "layout", "variables")
-"""The columns ``content_hash`` fingerprints: what a row is and renders, not what it is called."""
+CONTENT_HASH_FIELDS = (
+    "kind", "format", "subject", "preheader", "source", "text_source", "layout", "variables", "must_print",
+)
+"""The columns ``content_hash`` fingerprints: what a row is and renders, not what it is called. ``must_print`` is
+fingerprinted only when it states a path, so no row that states none hashes otherwise than before it was a column, and
+a path a reload adds marks the key's overrides "default updated"."""
 
 TEXT_COLUMNS = ("subject", "preheader", "source", "text_source")
 """The columns a row's text is written in, whose line endings :meth:`MessageTemplate.clean` makes newlines."""
@@ -135,7 +142,7 @@ validate_key = RegexValidator(_KEY, "Use lower-case names of letters, digits and
 
 STORED_COLUMNS = (
     "kind", "key", "language", "name", "description", "format", "subject", "preheader", "source", "text_source",
-    "layout", "variables", "sample",
+    "layout", "variables", "sample", "must_print",
 )
 """The columns :meth:`MessageTemplate.clean_fields` holds to what JSON writes and UTF-8 encodes, before anything else
 reads them."""
@@ -429,6 +436,21 @@ _KIND_HANDLERS: Mapping[MessageTemplateKind, MessageTemplateKindHandler] = {
 _MESSAGE_KINDS = [str(kind) for kind in MessageTemplateKind if kind.handler.carries_message_fields]
 
 
+_KEEP_PRINTS = "_keep_print_refusal"
+"""Where a list's batch (:class:`_KeepPrints`) leaves what refuses keeping each override it walked."""
+
+_KEY_MUST_PRINT = "_key_must_print"
+"""The annotation of each row's key's baselines' ``must_print`` lists, whose union
+:attr:`MessageTemplate.key_must_print` takes; :meth:`MessageTemplateQuerySet.key_must_print_annotation` alone spells it
+for a read."""
+
+
+def _paths_union(declared: Iterable[list[str] | None]) -> tuple[str, ...]:
+    """The union of baselines' ``must_print``, sorted: what every mail of their key must print."""
+
+    return tuple(sorted({path for paths in declared for path in paths or ()}))
+
+
 def _siblings(rows: models.QuerySet[Any]) -> models.QuerySet[Any]:
     """The rows of the outer row's kind, key and language, read unscoped: every reader of a row reads them all."""
 
@@ -536,32 +558,57 @@ class MessageTemplateQuerySet[TemplateT: MessageTemplate](
         absent. ``kinds`` and ``keys`` are iterables of names (a bare string is
         refused, not iterated); ``keys`` ``None`` reads every key of ``kinds``.
         Rows are read through this queryset's scope, so a caller with no actor
-        reads through ``MessageTemplate.system_queryset()``.
+        reads through ``MessageTemplate.system_queryset()``. When ``kinds`` names a
+        template, the same statement reads what each row's key must print
+        (:meth:`with_key_must_print`), from every baseline of the key whatever this
+        queryset reads, so a chosen row's :attr:`MessageTemplate.key_must_print`
+        costs no statement.
+        """
+
+        candidates = self.language_candidates(language=language, person=person)
+        return self._effective_in(kinds, keys, {"": candidates})[""]
+
+    def _effective_in(
+        self, kinds: Iterable[str], keys: Iterable[str] | None, candidates: Mapping[str, list[str]],
+    ) -> dict[str, dict[tuple[str, str], TemplateT]]:
+        """:meth:`effective_rows` for each of ``candidates``, a label and the languages it tries, read in one query.
+
+        A key's language that a label does not try is its to choose only when the
+        key has a baseline in it, as :meth:`effective_rows` reads such a language
+        for one label alone; each row says so (``_in_shipped_language``).
         """
 
         if isinstance(kinds, str) or isinstance(keys, str):
             raise TypeError("Pass kinds and keys as iterables of names, not one name.")
-        candidates = self.language_candidates(language=language, person=person)
+        kinds = [*kinds]
         shipped = self.model._base_manager.filter(
             is_baseline=True,
             kind=models.OuterRef("kind"),
             key=models.OuterRef("key"),
             language=models.OuterRef("language"),
         )
-        rows = self.filter(models.Q(language__in=candidates) | models.Exists(shipped), kind__in=[*kinds])
+        tried = sorted({code for codes in candidates.values() for code in codes})
+        rows = cast("MessageTemplateQuerySet[TemplateT]", self.annotate(
+            _in_shipped_language=models.Exists(shipped),
+        ).filter(models.Q(language__in=tried) | models.Q(_in_shipped_language=True), kind__in=kinds))
         if keys is not None:
             rows = rows.filter(key__in=[*keys])
+        if not {str(kind) for kind in kinds}.isdisjoint(_MESSAGE_KINDS):
+            rows = rows.with_key_must_print()
         found: dict[tuple[str, str], dict[str, dict[bool, TemplateT]]] = {}
         for row in rows.order_by("kind", "key", "language", "is_baseline"):
             found.setdefault((str(row.kind), row.key), {}).setdefault(row.language, {})[row.is_baseline] = row
-        effective: dict[tuple[str, str], TemplateT] = {}
-        for identity, languages in found.items():
-            chosen = next((code for code in candidates if code in languages), None) or min(
-                languages, key=_fallback_order,
-            )
-            pair = languages[chosen]
-            effective[identity] = pair[False] if False in pair else pair[True]
-        return effective
+        chosen: dict[str, dict[tuple[str, str], TemplateT]] = {}
+        for label, codes in candidates.items():
+            effective = chosen[label] = {}
+            for identity, languages in found.items():
+                open_to = [code for code, pair in languages.items()
+                           if code in codes or cast(Any, next(iter(pair.values())))._in_shipped_language]
+                if open_to:
+                    pair = languages[next((code for code in codes if code in open_to), None)
+                                     or min(open_to, key=_fallback_order)]
+                    effective[identity] = pair[False] if False in pair else pair[True]
+        return chosen
 
     def effective(
         self, kind: str, key: str, *, language: str | None = None, person: Person | None = None,
@@ -584,6 +631,44 @@ class MessageTemplateQuerySet[TemplateT: MessageTemplate](
             models.Q(is_baseline=True) | models.Q(language=self.default_language()), kind=kind, key=key,
         ).exists()
 
+    @staticmethod
+    def _key_baselines(model: type[models.Model], kind: Any, key: Any) -> models.QuerySet[Any]:
+        """The baselines of ``kind`` and ``key`` (values, or outer references), every language, read unscoped through
+        the base manager, which writes no permission audit row: what a key must print is the senders' contract, the
+        same for every reader. The one predicate of :meth:`key_must_print` and :meth:`key_must_print_annotation`."""
+
+        return model._base_manager.filter(is_baseline=True, kind=kind, key=key)
+
+    @classmethod
+    def key_must_print_annotation(cls, rows: models.QuerySet[Any]) -> dict[str, JSONArraySubquery]:
+        """The annotation a read of many rows carries so each row's :attr:`MessageTemplate.key_must_print` costs no
+        statement: each outer row's key's baselines' ``must_print`` lists, every language, as one JSON array
+        (base's :class:`~angee.base.expressions.JSONArraySubquery`), under the one name that property reads.
+        ``rows`` names the model, as a row fact's builder's does."""
+
+        shipped = cls._key_baselines(rows.model, models.OuterRef("kind"), models.OuterRef("key"))
+        return {_KEY_MUST_PRINT: JSONArraySubquery(shipped.order_by("language").values(_item=models.F("must_print")))}
+
+    def with_key_must_print(self) -> MessageTemplateQuerySet[TemplateT]:
+        """These rows, each with what its key must print read in the same statement
+        (:meth:`key_must_print_annotation`), as :meth:`with_row_facts` reads the row facts."""
+
+        return self.annotate(**self.key_must_print_annotation(self))
+
+    def key_must_print(self, kind: str, key: str) -> tuple[str, ...]:
+        """The paths every mail of ``kind`` and ``key`` must print: the union of its baselines' ``must_print`` in
+        every language, sorted; empty for a key no baseline declares, a deployment's own key among them, and for a
+        layout, block or part, which states none (and is read for none).
+
+        One structural statement over :meth:`_key_baselines`. A read annotates it instead
+        (:meth:`with_key_must_print`), :meth:`effective_rows` among them, and :attr:`MessageTemplate.key_must_print`
+        asks it here for a row read without it, one not yet saved among them.
+        """
+
+        if str(kind) not in _MESSAGE_KINDS:
+            return ()
+        return _paths_union(self._key_baselines(self.model, kind, key).values_list("must_print", flat=True))
+
     def named_rows(self, names: Iterable[str], *, language: str) -> dict[str, TemplateT]:
         """Return the row a recipient in ``language`` reads for each template name (``blocks/button``) that has one.
 
@@ -600,20 +685,29 @@ class MessageTemplateQuerySet[TemplateT: MessageTemplate](
         name with no row is absent.
         """
 
+        return self._named_rows_in(names, languages=[language])[language]
+
+    def _named_rows_in(self, names: Iterable[str], *, languages: Iterable[str]) -> dict[str, dict[str, TemplateT]]:
+        """The read behind :meth:`named_rows`, for each of ``languages`` in its one query, keyed by language:
+        :meth:`named_rows` asks it for one language, a batch of walks (``_BatchedRows``) for all of theirs at once."""
+
+        languages = [*languages]
         identities: dict[tuple[str, str], str] = {}
         for name in names:
             if (identity := MessageTemplateKind.for_template_name(name)) is not None:
                 identities[identity] = name
         if not identities:
-            return {}
+            return {language: {} for language in languages}
         sized = cast(Self, self.defer("source", "text_source", "variables", "description", "sample").annotate(
             text_length=Length("source") + Length("text_source"),
             variables_length=Length(Cast("variables", output_field=models.TextField())),
         ))
-        rows = sized.effective_rows(
-            {kind for kind, _ in identities}, keys={key for _, key in identities}, language=language,
+        chosen = sized._effective_in(
+            {kind for kind, _ in identities}, {key for _, key in identities},
+            {language: self.language_candidates(language=language) for language in languages},
         )
-        return {identities[identity]: row for identity, row in rows.items() if identity in identities}
+        return {language: {identities[identity]: row for identity, row in rows.items() if identity in identities}
+                for language, rows in chosen.items()}
 
     def with_text(self, rows: Mapping[str, TemplateT]) -> dict[str, TemplateT]:
         """Return ``rows`` (from :meth:`named_rows`) with their ``source``, ``text_source`` and ``variables`` read.
@@ -678,7 +772,6 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
     @sensitive_variables()
     def send_as_system(
         self, row: TemplateT, *, reason: str, to: str, values: Mapping[str, Any], kit: BrandKit | None = None,
-        must_print: Iterable[str] = (),
     ) -> Message:
         """Render ``row`` with ``values`` as named system work and record it on the system channel, queued.
 
@@ -710,15 +803,16 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
         sends again, unless it claims a key of its own first, as :meth:`send_test`
         does.
 
-        ``must_print`` names the values the mail is useless without, a credential
-        or a call to action's target (``["link"]``, ``["person.first_name"]``): a
-        caller that mails one passes its path, and the send is refused
+        What the mail is useless without, a credential or a call to action's
+        target, is its key's to declare, not the caller's: the shipped template's
+        ``must_print`` (``[link]``), held for every row of the key
+        (:attr:`MessageTemplate.key_must_print`), so the send is refused
         (``value_not_printed``) when a body cannot print it, or, for a path with
         no ``*``, when this mail's body does not show it, as
-        :meth:`MessageTemplate.render` states for each kind of path. The default
-        requires nothing. A link value the mail cannot carry is refused whatever
-        ``must_print`` says (``value_not_linkable``); :attr:`clean_link` asks that
-        rule of a value before a run.
+        :meth:`MessageTemplate.render` states for each kind of path. A link value
+        the mail cannot carry is refused whatever its key must print
+        (``value_not_linkable``); :attr:`clean_link` asks that rule of a value
+        before a run.
 
         In order: a blank ``reason`` is a ``ValueError``, before anything is read;
         :meth:`MessageTemplate.send_refusal`; the render
@@ -763,7 +857,7 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
             raise ValueError("System mail requires a named reason.")
         if (refusal := row.send_refusal()) is not None:
             raise refusal
-        return self._render_and_record(row, reason=reason, to=to, values=values, kit=kit, must_print=must_print)
+        return self._render_and_record(row, reason=reason, to=to, values=values, kit=kit)
 
     @sensitive_variables()
     def send_test(
@@ -853,7 +947,7 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
 
     def _render_and_record(
         self, row: TemplateT, *, reason: str, to: str, values: Mapping[str, Any], kit: BrandKit | None,
-        subject_prefix: str = "", must_print: Iterable[str] = (),
+        subject_prefix: str = "",
     ) -> Message:
         """Render ``row`` as named system work and record it on the system channel: the one path of both sends.
 
@@ -862,7 +956,7 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
         """
 
         with system_context(reason=reason):
-            rendered = row.render(values, kit=kit, must_print=must_print)
+            rendered = row.render(values, kit=kit)
         return cast("Message", apps.get_model("messaging", "Message").objects.compose_as_system(
             reason=reason, to=[to], subject=subject_prefix + rendered.subject, text=rendered.plain_text,
             html=rendered.html,
@@ -923,21 +1017,25 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
     def keep_override(self, override: TemplateT) -> TemplateT:
         """Keep ``override``'s text over its baseline as it is now, which clears "has an updated default".
 
-        Asks :meth:`MessageTemplate.keep_override_refusal` first, before anything
-        is locked, and raises what it answers: the acting reader may not write
-        ``override``, or it overrides no shipped default (named system work skips
-        the permission). Then, under its row lock, refuses a row that overrides no
-        baseline and stamps its ``baseline_hash`` with the baseline's ``content_hash``.
+        Asks the steps of :meth:`MessageTemplate.keep_override_refusal` that walk
+        nothing first, before anything is locked, and raises what they answer: the
+        acting reader may not write ``override``, or it overrides no shipped default
+        (named system work skips both). Then, under its row lock and for every
+        caller, system work among them, refuses the stored row when it overrides no
+        baseline or cannot print a path its key must print
+        (:meth:`MessageTemplate._print_refusal`, read unscoped, as every reader
+        reads every template), the gate's last step decided once, on what is kept;
+        and stamps its ``baseline_hash`` with the baseline's ``content_hash``.
         """
 
         actor, unscoped = override.effective_actor(strict=True)
         if not unscoped:
             with actor_context(actor):
-                refusal = override.keep_override_refusal()
+                refusal = override._keep_refusal_unwalked()
             if refusal is not None:
                 raise refusal
         with transaction.atomic():
-            locked = self.model.system_queryset(lock=("self",)).filter(pk=override.pk).first()
+            locked = self.model.system_queryset(lock=("self",)).filter(pk=override.pk).with_key_must_print().first()
             shipped = None if locked is None or locked.is_baseline else (
                 self.model.system_queryset()
                 .filter(is_baseline=True, kind=locked.kind, key=locked.key, language=locked.language)
@@ -945,6 +1043,9 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
             )
             if locked is None or shipped is None:
                 raise ValidationError(NO_BASELINE_MESSAGE, code="no_baseline")
+            refusal = locked._print_refusal(self.model.system_queryset(), TemplateWalker(saving=True))
+            if refusal is not None:
+                raise refusal
             if unscoped:
                 locked.sudo(reason="messaging_templates.message_template.keep_override")
             else:
@@ -1051,6 +1152,118 @@ class _Backlinks(InstancePrefetch):
         return answers, lambda answer: answer[0], lambda row: identities.get(row.pk)
 
 
+class _BatchedRows:
+    """The walker's reader for a batch of walks, whose every read answers each walk of the batch (:class:`_KeepPrints`).
+
+    A walk asks it as it asks the model's manager. What it has not read it
+    records and answers as absent, which ends that walk refused; :meth:`read`
+    then reads everything recorded at once, one statement for each of the three
+    asks whatever the walks and their languages: the names
+    (``MessageTemplateQuerySet._named_rows_in``), the text
+    (:meth:`~MessageTemplateQuerySet.with_text`) and the resolving names
+    (:meth:`~MessageTemplateQuerySet.resolving_names`). A name is read once, for
+    every language the batch has asked, so no row is read twice and its text is
+    read once. A walk walked again after a read gets further; one that asks
+    nothing unread read what it reads alone.
+    """
+
+    def __init__(self, rows: MessageTemplateQuerySet[Any]) -> None:
+        self.rows = rows
+        self.languages: set[str] = set()
+        self.named: dict[tuple[str, str], Any] = {}
+        self.texted: dict[Any, bool] = {}
+        self.resolving: dict[str, bool] = {}
+        self.unread_names: set[tuple[str, str]] = set()
+        self.unread_texts: dict[Any, Any] = {}
+        self.unread_resolving: set[str] = set()
+        self.misses = 0
+
+    def named_rows(self, names: Iterable[str], *, language: str) -> Mapping[str, Any]:
+        self.languages.add(language)
+        found = {}
+        for name in names:
+            if (name, language) not in self.named:
+                self.misses += 1
+                self.unread_names.add((name, language))
+            elif (row := self.named[name, language]) is not None:
+                found[name] = row
+        return found
+
+    def with_text(self, rows: Mapping[str, Any]) -> Mapping[str, Any]:
+        texted = {}
+        for name, row in rows.items():
+            if row.pk not in self.texted:
+                self.misses += 1
+                self.unread_texts[row.pk] = row
+            elif self.texted[row.pk]:
+                texted[name] = row
+        return texted
+
+    def resolving_names(self, names: Iterable[str]) -> frozenset[str]:
+        resolving = set()
+        for name in names:
+            if name not in self.resolving:
+                self.misses += 1
+                self.unread_resolving.add(name)
+            elif self.resolving[name]:
+                resolving.add(name)
+        return frozenset(resolving)
+
+    def read(self) -> None:
+        """Read everything asked since the last read, each ask in one statement, and answer every one of them."""
+
+        if asked := self.unread_names:
+            names = {name for name, _ in asked}
+            found = self.rows._named_rows_in(names, languages=self.languages)
+            self.named.update({(name, language): rows.get(name) for language, rows in found.items() for name in names})
+        if unread := self.unread_texts:
+            texted = {row.pk for row in self.rows.with_text({str(pk): row for pk, row in unread.items()}).values()}
+            self.texted.update({pk: pk in texted for pk in unread})
+        if resolving := self.unread_resolving:
+            found_names = self.rows.resolving_names(resolving)
+            self.resolving.update({name: name in found_names for name in resolving})
+        self.unread_names, self.unread_texts, self.unread_resolving = set(), {}, set()
+
+
+class _KeepPrints(InstancePrefetch):
+    """What refuses keeping each listed override on what its key must print (:meth:`MessageTemplate._print_refusal`),
+    for the list at once, so its statements do not grow with its rows, keys or languages.
+
+    Exactly the rows the keep gate walks are walked: those it does not stop
+    first (:meth:`MessageTemplate._keep_refusal_unwalked`), the rest getting no
+    answer and causing no read. They are walked in rounds through one reader
+    (:class:`_BatchedRows`) and one walker: each round walks every walk not yet
+    done and reads what they asked together, so the list costs the statements
+    of its walks' steps, at most three a round. The rounds end: each read
+    answers every ask it was given (each name in every language asked, each
+    text, each resolving name, found or not), so a walk walked again gets at
+    least a step further, and a level of its rows takes it at most two rounds
+    (their names, then their text and what resolves). The walker reads no
+    include nested past :data:`~angee.messaging_templates.walker.INCLUDE_DEPTH_LIMIT`,
+    refusing it unread, so the rounds are bounded by twice the levels that
+    limit admits. Each answer is
+    ``(pk, refusal or None)``, what the gate's last step answers for the row
+    alone.
+    """
+
+    def related(
+        self, instances: list[Any], queryset: models.QuerySet[Any],
+    ) -> tuple[list[tuple[Any, ValidationError | None]], Callable[[Any], object], Callable[[Any], object]]:
+        rows, walker = _BatchedRows(cast("MessageTemplateQuerySet[Any]", queryset)), TemplateWalker(saving=True)
+        answers: dict[Any, ValidationError | None] = {}
+        walking = [row for row in instances if row._keep_refusal_unwalked() is None]
+        while walking:
+            unread = []
+            for row in walking:
+                misses = rows.misses
+                answers[row.pk] = row._print_refusal(rows, walker)
+                if rows.misses != misses:
+                    unread.append(row)
+            rows.read()
+            walking = unread
+        return list(answers.items()), lambda answer: answer[0], lambda row: row.pk
+
+
 def _lacking(row: MessageTemplate, permission: str) -> PermissionDenied | None:
     """``PermissionDenied`` in :meth:`~angee.base.models.base.AngeeModel.require_access`'s words when the acting reader
     does not hold ``permission`` on ``row`` (:func:`~angee.graphql.capabilities.held_permissions`, the list's own
@@ -1114,6 +1327,10 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
     (:func:`~angee.messaging_templates.rendering.validate_variables`); a block's or part's are its arguments."""
     sample = models.JSONField(default=dict, blank=True)
     """Values to preview the row with; administrators alone read them."""
+    must_print = models.JSONField(default=list, blank=True, editable=False, validators=[validate_must_print])
+    """The declared paths every mail of this key must print, the senders' contract, stated by a shipped template
+    alone (its resource row) and empty on every other row; what a row of the key is held to is
+    :attr:`key_must_print`, the union of the key's baselines'."""
     is_baseline = models.BooleanField(default=False, editable=False)
     """A default an addon ships, written only by its resource load (:class:`MessageTemplateResource`)."""
     content_hash = models.CharField(max_length=71, editable=False)
@@ -1129,6 +1346,7 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
     )
 
     _backlinks = _Backlinks()
+    _keep_prints = _KeepPrints()
 
     @classmethod
     def backlinks_prefetch(cls, queryset: models.QuerySet[Any], *, to_attr: str) -> models.Prefetch:
@@ -1142,6 +1360,14 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         """
 
         return models.Prefetch("_backlinks", queryset=queryset, to_attr=to_attr)
+
+    @classmethod
+    def keep_prints_prefetch(cls, queryset: models.QuerySet[Any]) -> models.Prefetch:
+        """Batch, through the supplied scope, what refuses keeping each listed override on what its key must print
+        (:class:`_KeepPrints`), which :meth:`keep_override_refusal` then reads instead of walking the row; select the
+        columns a walk reads, ``key_must_print``'s annotation and ``overrides_default`` on the requesting rows."""
+
+        return models.Prefetch("_keep_prints", queryset=queryset, to_attr=_KEEP_PRINTS)
 
     class Meta:
         """Django model options for a message template."""
@@ -1183,9 +1409,18 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
                 violation_error_message="An HTML message template has a plain-text form; a Markdown one has none.",
             ),
             models.CheckConstraint(
-                condition=models.Q(is_baseline=False) | models.Q(baseline_hash=""),
-                name="%(app_label)s_message_template_baseline_hash",
-                violation_error_message="A shipped default overrides nothing.",
+                # Which of the two columns a row carries by its role: a deployment's row (an override or its own)
+                # states no path its key must print; a shipped default holds no baseline hash, and states paths only
+                # as a template.
+                condition=models.Q(is_baseline=False, must_print=[]) | (
+                    models.Q(is_baseline=True, baseline_hash="")
+                    & (models.Q(must_print=[]) | models.Q(kind__in=_MESSAGE_KINDS))
+                ),
+                name="%(app_label)s_message_template_baseline_columns",
+                violation_error_message=(
+                    "Only an override holds the hash of the shipped default it overrides (baseline_hash), and only a "
+                    "shipped template states what every mail of its key must print (must_print)."
+                ),
             ),
         )
 
@@ -1199,6 +1434,21 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         """Return the behaviour owned by this row's kind."""
 
         return MessageTemplateKind(self.kind).handler
+
+    @cached_property
+    def key_must_print(self) -> tuple[str, ...]:
+        """The paths every mail of this row's kind and key must print, whichever row it is: the union of the key's
+        baselines' :attr:`must_print`; none for a layout, block or part, read for none. Taken from its read's
+        annotation (:meth:`MessageTemplateQuerySet.with_key_must_print`, which
+        :meth:`~MessageTemplateQuerySet.effective_rows` reads), else read once
+        (:meth:`MessageTemplateQuerySet.key_must_print`) by kind and key, which a row not yet saved has, and kept
+        until :meth:`refresh_from_db` reloads the row."""
+
+        if not self.handler.carries_message_fields:
+            return ()
+        if (declared := self.__dict__.get(_KEY_MUST_PRINT)) is not None:
+            return _paths_union(declared)
+        return type(self).objects.key_must_print(self.kind, self.key)
 
     @property
     def is_effective(self) -> bool:
@@ -1250,16 +1500,47 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         ``PermissionDenied`` when the reader may not write this row
         (:func:`~angee.graphql.capabilities.held_permissions`, the list's own
         projection when it carries one); else ``no_baseline`` when the row
-        overrides no shipped default (:attr:`overrides_default`); ``None`` when
-        nothing does. The verb asks it first, and the console projects
-        ``can_keep_override`` from it.
+        overrides no shipped default (:attr:`overrides_default`); else
+        ``message_template_refused`` when its text does not walk, else
+        ``value_not_printed`` when it cannot print a path its key must print
+        (:attr:`key_must_print`), so an override a reload made unsendable is
+        never kept as if it were sound; ``None`` when nothing does. Every such
+        override is walked, whether or not its default is updated, since keeping
+        writes the row either way. The verb asks its first steps before its lock
+        and its last on the locked row; the console projects ``can_keep_override``
+        from it, a list reading every row's walk in one batch
+        (:meth:`keep_prints_prefetch`).
         """
+
+        if (refused := self._keep_refusal_unwalked()) is not None:
+            return refused
+        if (answer := self.__dict__.get(_KEEP_PRINTS)) is not None:  # the list's batch walked it so (_KeepPrints)
+            return cast("ValidationError | None", answer[1])
+        return self._print_refusal(type(self).objects, TemplateWalker(saving=True))
+
+    def _keep_refusal_unwalked(self) -> Exception | None:
+        """What refuses keeping this override before any walk: the reader may not write it, or it overrides no
+        shipped default. The keep gate's first steps, which the list's batch asks too, so it walks the same rows."""
 
         if (refused := _lacking(self, "write")) is not None:
             return refused
         if not self.overrides_default:
             return ValidationError(NO_BASELINE_MESSAGE, code="no_baseline")
         return None
+
+    def _print_refusal(self, rows: Any, walker: TemplateWalker) -> ValidationError | None:
+        """What refuses this row on what every mail of its key must print, walked by ``walker`` through ``rows``: the
+        walk's own refusal (``message_template_refused``) when the row does not walk, its fault coming first; else
+        :meth:`~angee.messaging_templates.walker.TemplateWalk.print_refusal`; ``None``, and no walk, when its key must
+        print nothing. The keep gate's last step and its check on the locked row, and the reload's check."""
+
+        if not (paths := self.key_must_print):
+            return None
+        try:
+            walk = walker.walk(self, rows)
+        except ValidationError as refusal:
+            return refusal
+        return walk.print_refusal(paths)
 
     def send_test_refusal(self) -> Exception | None:
         """What refuses the acting reader's test send of this row (:meth:`MessageTemplateManager.send_test`).
@@ -1370,7 +1651,9 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         row's), :meth:`validate_source`, through the
         same scope, kept as :attr:`_clean_walk`: an edit of only the name, the
         description or the sample walks nothing. The stored layout and hash are a
-        structural read of the row's own columns (``_base_manager``).
+        structural read of the row's own columns (``_base_manager``), which also
+        reads what every mail of a stored template's key must print when the row
+        has not read it, so the walk asks nothing more.
         """
 
         self._clean_walk = None
@@ -1379,11 +1662,18 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         super().clean()
         self._write_newlines()
         errors: dict[str, str] = {}
-        stored_layout, stored_hash = (None, None) if self._state.adding else (
-            type(self)._base_manager.filter(pk=self.pk).values_list("layout", "content_hash").first()
-            or (None, None)
-        )
-        if self.kind in MessageTemplateKind.values and self.handler.carries_message_fields:
+        message = self.kind in MessageTemplateKind.values and self.handler.carries_message_fields
+        stored: dict[str, Any] = {}
+        if not self._state.adding:
+            row = type(self)._base_manager.filter(pk=self.pk)
+            paths = message and not {"key_must_print", _KEY_MUST_PRINT} & self.__dict__.keys()
+            if paths:  # what the walk below holds the row to, read with the stored row (kind and key never change)
+                row = row.annotate(**MessageTemplateQuerySet.key_must_print_annotation(row))
+            stored = row.values("layout", "content_hash", *([_KEY_MUST_PRINT] if paths else [])).first() or {}
+            if _KEY_MUST_PRINT in stored:
+                self.__dict__[_KEY_MUST_PRINT] = stored[_KEY_MUST_PRINT]
+        stored_layout, stored_hash = stored.get("layout"), stored.get("content_hash")
+        if message:
             if not self.layout:
                 errors["layout"] = (
                     "Name the layout this template sits in: a mail renders inside its layout, which gives it its "
@@ -1444,15 +1734,24 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         which only a resource load writes, reaches only shipped rows, so a
         deployment's row never refuses a load. A layout, block or part saved walks
         what it reaches; templates including it are judged when they render.
+
+        Then a template that must print a path is refused, ``value_not_printed``,
+        when its text does not declare the path or a body does not print it
+        (:meth:`~angee.messaging_templates.walker.TemplateWalk.print_refusal`): a
+        baseline against its own :attr:`must_print`, any other row against its
+        key's (:attr:`key_must_print`). What a body shows for some values, and a
+        block or layout edited after, only a render can tell.
         """
 
         rows = type(self).objects
-        return TemplateWalker(saving=True).walk(self, rows.filter(is_baseline=True) if self.is_baseline else rows)
+        walk = TemplateWalker(saving=True).walk(self, rows.filter(is_baseline=True) if self.is_baseline else rows)
+        required = tuple(self.must_print) if self.is_baseline else self.key_must_print
+        if (refusal := walk.print_refusal(required)) is not None:
+            raise refusal
+        return walk
 
     @sensitive_variables("values")
-    def render(
-        self, values: Mapping[str, Any], *, kit: BrandKit | None = None, must_print: Iterable[str] = (),
-    ) -> RenderedMessage:
+    def render(self, values: Mapping[str, Any], *, kit: BrandKit | None = None) -> RenderedMessage:
         """Render this row with ``values``, in ``kit``'s name and colours (the default kit when ``None``).
 
         Walks the row first, so a row written past :meth:`clean` that would not
@@ -1468,22 +1767,19 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         ``subject_too_long``, ``no_brand_kit``, ``render_failed``) in ``error_list``
         (:class:`~angee.messaging_templates.walker.refusals_only`).
 
-        ``must_print`` is an iterable of the declared paths the mail is sent for
-        (a bare string is a ``TypeError``), held as
+        Every render is held to the paths every mail of its key must print
+        (:attr:`key_must_print`, its shipped templates' ``must_print``), as
         :meth:`~angee.messaging_templates.walker.TemplateWalk.render` states: every
         path declared and printed by each body's text, a path the row no longer
         declares refused like one its text no longer prints, because an override
         may edit ``variables`` as well as the text; a path with no ``*`` also
         shown by each body of this mail, its value text that is not blank; a path
         through a list held to the text alone, so an empty list passes. Each
-        refusal is ``value_not_printed``, one item per path and body. The preview
-        warns of a declared value nothing reads, but it knows no caller's
-        requirement, so it stays a warning; the requirement is the sender's to
-        pass here.
+        refusal is ``value_not_printed``, one item per path and body.
         """
 
         walk = TemplateWalker().walk(self, type(self).objects)
-        return walk.render(values, kit=self._brand_kit(kit), must_print=must_print)
+        return walk.render(values, kit=self._brand_kit(kit), must_print=self.key_must_print)
 
     @sensitive_variables()
     def preview(self, *, kit: BrandKit | None = None, patch: Mapping[str, Any] | None = None) -> TemplatePreview:
@@ -1529,7 +1825,9 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         try:
             if walk is None:
                 walk = TemplateWalker().walk(row, type(row).objects)
-            rendered = walk.render(row.sample, kit=self._brand_kit(kit), frame=row.handler.preview_frame)
+            rendered = walk.render(
+                row.sample, kit=self._brand_kit(kit), frame=row.handler.preview_frame, must_print=row.key_must_print,
+            )
             warnings = walk.preview_warnings(rendered, row.sample)
         except ValidationError as error:
             return TemplatePreview(rendered=None, warnings=_refusals(error, TemplateWarningCode.RENDER_ERROR))
@@ -1584,13 +1882,28 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         or is laid out by) is logged as a warning naming both rows and the
         refusal, the load completes, and the shipped row refuses at render until
         the deployment fixes its row.
+
+        Once every row is written, every stored baseline of each loaded key, this
+        load's or an earlier one's, in every language, must print the paths its
+        key must print (:attr:`key_must_print`, the union of the key's
+        baselines'), so the outcome does not hang on which load came last; else
+        the load fails. Each refusal that fails the load names its row's template
+        and language. Each of the key's other rows, an override or a deployment's
+        own row, that cannot print them or does not render is logged as a warning
+        naming the row and why: every send of it refuses until the deployment
+        fixes it, and "Keep override" refuses it meanwhile.
         """
 
         loaded = tuple(instances)
         walker = TemplateWalker(saving=True)
         rows = cls.objects
+        shipped = rows.filter(is_baseline=True)
+        walks: dict[Any, TemplateWalk] = {}
         for instance in loaded:
-            walker.walk(instance, rows.filter(is_baseline=True))
+            try:
+                walks[instance.pk] = walker.walk(instance, shipped)
+            except ValidationError as error:
+                raise instance._load_refusal(error) from error
             try:
                 walk = walker.judge(instance, rows)
             except ValidationError as error:  # a failure nobody foresaw, logged where it happened
@@ -1606,7 +1919,57 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
                     instance.handler.template_name(instance.key), instance.language, deployment,
                     "; ".join(dict.fromkeys(refusals)),
                 )
+        keys = {(str(row.kind), row.key) for row in loaded if row.handler.carries_message_fields}
+        of_keys = models.Q(pk__in=[])
+        for kind, key in sorted(keys):
+            of_keys |= models.Q(kind=kind, key=key)
+        required = models.Q(pk__in=[])
+        for baseline in shipped.filter(of_keys).with_key_must_print().order_by("kind", "key", "language"):
+            if not (paths := baseline.key_must_print):
+                continue
+            required |= models.Q(kind=baseline.kind, key=baseline.key)
+            if baseline.pk in walks:
+                refusal = walks[baseline.pk].print_refusal(paths)
+            else:
+                refusal = baseline._print_refusal(shipped, walker)
+            if refusal is not None:
+                raise baseline._load_refusal(refusal)
+        for row in rows.filter(required, is_baseline=False).with_key_must_print().order_by("kind", "key", "language"):
+            if (refusal := row._print_refusal(rows, walker)) is not None:
+                unprinted = all(item.code == VALUE_NOT_PRINTED for item in refusal.error_list)
+                logger.warning(
+                    "The deployment's message template %s (%s) %s, so every send of it refuses until fixed: %s",
+                    row.handler.template_name(row.key), row.language,
+                    "cannot print a path its key must print" if unprinted else "does not render",
+                    " ".join(refusal.messages),
+                )
         super().after_resource_load(loaded, tier=tier, source=source)
+
+    def _load_refusal(self, refusal: ValidationError) -> ValidationError:
+        """``refusal`` of this shipped row as a resource load raises it, which the loader names the file of: each item
+        led by the row's template and language, its code kept. A load's failure, not a send's refusal."""
+
+        name = f"{self.handler.template_name(self.key)} ({self.language})"
+        return ValidationError([
+            ValidationError(f"{name}: {message}", code=item.code) for item in refusal.error_list
+            for message in item.messages
+        ])
+
+    def refresh_from_db(
+        self,
+        using: str | None = None,
+        fields: Iterable[str] | None = None,
+        from_queryset: models.QuerySet[Any] | None = None,
+    ) -> None:
+        """Reload the row; reloading it whole also forgets what other rows decide that was read with it, as Django
+        forgets the row's prefetched relations: what its key must print, its row facts (``with_row_facts``) and the
+        keep gate's batched answer, each read again when next asked."""
+
+        if fields is None:
+            facts = [f"_{name}" for name in MessageTemplateQuerySet.row_fact_expressions]
+            for name in ("key_must_print", _KEY_MUST_PRINT, _KEEP_PRINTS, *facts):
+                self.__dict__.pop(name, None)
+        super().refresh_from_db(using=using, fields=fields, from_queryset=from_queryset)
 
     def delete_blocker(self, *, cascaded: bool = False) -> str | None:
         """Refuse deleting a row other rows name while its key would stop resolving without it.
@@ -1642,10 +2005,13 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         :data:`CONTENT_HASH_FIELDS`, which :meth:`save` stores as ``content_hash``; ``stored`` gives the stored value of
         a column the instance's own value stands in for."""
 
-        return "sha256:" + canonical_json_sha256({
+        content = {
             field.name: (stored or {}).get(field.name, field.value_from_object(self))
             for field in self._meta.concrete_fields if field.name in CONTENT_HASH_FIELDS
-        })
+        }
+        if not content.get("must_print"):
+            del content["must_print"]
+        return "sha256:" + canonical_json_sha256(content)
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Save the row, deriving ``content_hash`` and stamping a new override's ``baseline_hash``.

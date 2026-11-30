@@ -189,9 +189,10 @@ jj -R <store-path> workspace add --colocate \
   touches that repository.
 - Attach `.work` beside the slot by the work-state repository's `AGENTS.md`.
 - The workspace has no running host, no database, and no JS install: the
-  stack's JS install links only the `src` workspace's slots. Run focused Python
-  checks in the slot. Run web checks, codegen, and browser verification on
-  `src`, after bringing the workspace's sealed change there with
+  stack's JS install links only the `src` workspace's slots. Select checks under
+  the [verification policy](../../../docs/checks.md#verification-policy).
+  Checks needing that host or JS install run on `src`, after bringing the sealed
+  change there with
   [Hand Off A Lane Locally](#hand-off-a-lane-locally).
 
 Remove one with `jj -R <store-path> workspace forget <stack>--<name>`, then

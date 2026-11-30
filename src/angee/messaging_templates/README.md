@@ -210,8 +210,8 @@ float holds where `floatformat` or `pluralize` reads it, a moment the local zone
 cannot hold, a bare date printed with a time), `values_too_large` (the values
 over 50,000 characters of JSON), `message_template_refused` (the
 walk), `value_not_linkable` (a value printed through `url` that gives no link),
-`value_not_printed` (a value passed in `must_print` that a body does not
-print; see [Sending as system work](#sending-as-system-work)), `render_budget` (a pass's `RenderBudget`; the subject and preheader get a
+`value_not_printed` (a path the row's key must print, its shipped templates'
+`must_print`, that a body does not print; see [Sending as system work](#sending-as-system-work)), `render_budget` (a pass's `RenderBudget`; the subject and preheader get a
 tenth of a body's), `subject_too_long`, `no_brand_kit`, and `render_failed` for
 any other failure, which is logged first as one error record naming the row (its
 kind, key and language) and the exception's type, never its message or its traceback,
@@ -268,7 +268,7 @@ permission), in the kit it names or the default one.
 
 ## Sending as system work
 
-`MessageTemplate.objects.send_as_system(row, *, reason, to, values, kit=None, must_print=())`
+`MessageTemplate.objects.send_as_system(row, *, reason, to, values, kit=None)`
 sends one effective template to one address with the caller's values, as named
 system work: system mail, which a person's button may cause when the caller's
 own permission decided the send, the causing actor recorded in the caller's
@@ -292,10 +292,29 @@ The verb takes a row: a key with no row raises `DoesNotExist` from the caller's
 own lookup, and a caller that offers the send to a person turns it into its own
 coded refusal.
 
-A caller that mails a credential or a call to action passes the paths of the
-values the mail is useless without as `must_print`, an iterable of paths
-(`["link"]`, `["person.first_name"]`; a bare string is a `TypeError`). Each is
-refused `value_not_printed`, one item per path and body, as follows. For every
+What a mail is useless without, a credential or a call to action's target, is
+its key's to declare, not the caller's: the shipped template's resource row
+states `must_print`, a list of the declared paths every mail of the key must
+print:
+
+```yaml
+- xref: template.sign_in_link.en
+  kind: template
+  key: iam_messaging.sign_in_link
+  variables:
+    link: The single-use sign-in link the server builds; whoever opens it can sign in once.
+  must_print: [link]
+```
+
+Only a shipped template states it (one constraint keeps it empty on every other
+row); an override neither copies nor edits it. Whichever row renders, an override
+or a deployment's own row in any language, is held to the union of the key's
+shipped rows' declarations in every language (`MessageTemplate.key_must_print`,
+which the console shows read-only under Variables). A later resource row that
+omits `must_print` leaves the stored value: a row that stops stating its paths states `[]`.
+Every render of a row of the key is held to it: the send, the test send and both
+previews. Each path the key must print is refused `value_not_printed`, one item per path
+and body, as follows. For every
 path, before anything renders: a path the row no longer declares, once (an
 override may edit `variables` as well as the text), and a body with no output of
 it, through any include, a condition around it or not (a value only tested, or
@@ -314,8 +333,25 @@ must-print value distinct (a link or a long code is; a two-digit number is not).
 Before a run that mails one link to many recipients, a caller asks
 `MessageTemplate.objects.clean_link(value, path="link")`: for a value as a
 render prepares it, the link a mail prints, `""` for a blank one, or exactly the
-render's `value_not_linkable` refusal. The preview's "Nothing reads …" warning stays
-a warning: it knows no caller's requirement. The row renders as the instance holds it: edits not yet saved are
+render's `value_not_linkable` refusal.
+
+A save refuses the part a save can see: a template whose text does not declare a
+path its key must print, or a body that does not print it, is refused `value_not_printed`
+(a shipped row against its own `must_print`, so a shipped row that does not
+print its declared path fails its resource load; any other row against its
+key's). What only a render can tell, a value blank or left out by a condition
+for some values, or a block or layout edited after, the previews and the send
+refuse. A resource load checks every stored baseline of each key it loads, in
+every language and whichever load stored it, so the outcome does not hang on
+which load came last; a shipped row that cannot print what its key must print
+fails the load, the refusal naming its template and language. A path a reload
+adds marks every override of the key "default updated", as its baseline's hash
+moves; an override, or a deployment's own row, that cannot print it, or does not
+render, is logged at the load, and "Keep override" refuses it until its text
+prints it: the gate, and the verb on the stored row under its lock for every
+caller, system work among them.
+
+The row renders as the instance holds it: edits not yet saved are
 sent, and a row never saved is refused `not_effective`. `to` is one entry as
 messaging's `clean_recipient` reads it; pass a bare address, since a typed name
 fills the display name of a handle that has none. Nothing is idempotent: a caller
@@ -367,15 +403,20 @@ exception's own message, so no refusal's words quote a value
 
 ### A send's refusals
 
-Every refusal item a send returns from this addon carries its source in
+Every refusal item `send_as_system` returns from this addon carries its source in
 `params["source"]` (`REFUSAL_SOURCE`), one of `RefusalSource`, set where it is
-raised. A `RefusalSource` is a string enum: it compares equal to its string
+raised, and so does each of the test send's from its row and its render. The test
+send's own refusals before any render, `no_test_address` and a claim's
+`unavailable` ([A test send](#a-test-send)), carry none: read them by their codes.
+A `RefusalSource` is a string enum: it compares equal to its string
 (`"values"`) and serializes as it. A sender reads a refusal's sources with
 `refusal_sources(error)`, exported beside `SEND_CODES`: the set of its items'
 sources, keyed or not, and empty for a refusal that is not this addon's, whose
-items carry none. Every `ValidationError` a render raises carries a source: one
-that a filter, a tag or a loader raises without one is refused as `render_failed`
-(`unknown`), logged by its type alone. The sources are named for what a sender does:
+items carry none. Every item of every `ValidationError` a render raises carries a
+source: one that a filter, a tag or a loader raises with any item that does not,
+or whose `source` is no `RefusalSource`, is refused whole as `render_failed`
+(`unknown`), logged by its type alone. `item_sources(error)` gives each item's
+source in order, `None` where it has none, and never raises. The sources are named for what a sender does:
 
 | source | what a sender does |
 |---|---|
@@ -432,8 +473,7 @@ gives it no source:
   cannot carry (`cannot_carry`), no system channel
   (`SystemChannelMissing.code`), and a system channel not connected
   (`OutboundEmailChannelMissing.code`).
-- a caller's own mistakes: `ValueError` for a blank `reason`, `TypeError` for a
-  `must_print` that is one string rather than an iterable of paths.
+- a caller's own mistake: `ValueError` for a blank `reason`.
 - `MemoryError` and `RecursionError` from the render, which pass through as
   they are.
 
@@ -447,7 +487,8 @@ row's `preview` alone, as a preview is, and the mail is named system work on
 `send_as_system`'s one path, under the reason
 `messaging_templates.message_template.send_test`, with `actor` recorded as who
 caused it (the message's `created_by`, and the actor of the changeset its rows
-join). In order:
+join). It is held to what every mail of the row's key must print, as the real
+send is, so a sample that leaves out a link its key must print refuses here first. In order:
 
 1. `MessageTemplate.send_test_refusal()`, under `actor`: without `preview`,
    `PermissionDenied` before the verb reads anything else, whatever the host's
@@ -570,7 +611,9 @@ subtag); the first with a row wins, its override before its baseline. When none
 has one, the language of a baseline wins, English first and then by code.
 Callers pass languages as parties stores them, a primary subtag (`en`, `zh`), not
 a locale such as `en-us`. Both read through the caller's scope; work with no actor
-reads through `MessageTemplate.system_queryset()`.
+reads through `MessageTemplate.system_queryset()`. The same statement reads what
+every mail of each template's key must print, from all the key's baselines
+whatever the scope reads, so a chosen row's `key_must_print` costs nothing more.
 
 A key **resolves** (`resolves(kind, key)`) when it has a baseline in some language
 or a row in the default language, so every recipient finds it. A template's
@@ -630,15 +673,21 @@ read. A member's read reads and checks nothing for it.
 and return an `ActionResult` naming the override. They refuse as the framework's
 actions do: a signed-out caller gets the session's GraphQL error, and a caller
 who may not create or write the override a `PERMISSION_DENIED` GraphQL error; an
-unreadable or missing row, a row that is not a shipped default (`not_a_baseline`)
-and an override of none (`no_baseline`) come back in band as `ok: false`.
-Each verb first asks one predicate on the row,
+unreadable or missing row, a row that is not a shipped default (`not_a_baseline`),
+an override of none (`no_baseline`), and an override that does not render
+(`message_template_refused`) or cannot print a path its key must print
+(`value_not_printed`) come back in band as `ok: false`.
+Each verb asks one predicate on the row,
 `MessageTemplate.override_refusal()` and `keep_override_refusal()`, and raises
-what it answers; a row projects the same answers for its reader as
-`can_override` and `can_keep_override`, so a page offers a verb exactly where it
-runs. `can_keep_override` rides the list's statement; `can_override` decides the
-reader's `create` on the override for each row, so it is a read for one record's
-page.
+what it answers (Keep asks the predicate's walk of the text on the stored row,
+under its lock, so a row changed since it was read is judged as it is kept); a
+row projects the same answers for its reader as `can_override` and
+`can_keep_override`, so a page offers a verb exactly where it runs. `can_keep_override` rides the list's statement for a row whose key must
+print nothing; a list walks the others in one batch
+(`MessageTemplate.keep_prints_prefetch`), each step of the walks read once for
+every row in every language, so it costs the same at one row as at many.
+`can_override` decides the reader's `create` on the override for each row, so it
+is a read for one record's page.
 
 `message_template_preview(template, brand_kit, patch)` returns a row's preview,
 in the named kit or the default one, to a caller who may preview it. `patch` is

@@ -124,6 +124,8 @@ function MessageTemplateForm({
       </Group>
       <Group label={t("form.variables")} columns={1}>
         <Field name="variables" label={t("field.variables")} widget="json" />
+        <Field name="key_must_print" label={t("field.keyMustPrint")} description={t("field.keyMustPrintHint")}
+          widget="json" readOnly showWhen={carriesMessageFields} />
       </Group>
       <Group label={t("form.details")} columns={1}>
         <Field name="description" label={t("field.description")} widget="textarea" body={false} />
