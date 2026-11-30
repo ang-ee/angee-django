@@ -13,7 +13,7 @@ def test_composed_knowledge_search(tmp_path: Path, subtests: pytest.Subtests) ->
     (addon / "__init__.py").write_text("")
     write_addon_distribution(addon , 'example.retrieval_test', depends_on=('angee.knowledge',))
     (addon / "autoconfig.py").write_text(
-        'SETTINGS = {"ANGEE_KNOWLEDGE_RETRIEVAL_CLASSES.reverse": "tests.knowledge_retrieval.ReverseRetrieval"}\n'
+        'SETTINGS = {"ANGEE_KNOWLEDGE_RETRIEVAL_CLASSES.reverse": "angee.knowledge.tests.retrieval.ReverseRetrieval"}\n'
     )
     labels = ("tests.native_knowledge_search",)
     run_composed_tests(

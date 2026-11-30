@@ -1,8 +1,7 @@
 # The PostgreSQL lane's selection (docs/checks.md#what-ci-actually-runs): one test file or
 # node id per line. A listed file runs whole, so it holds no SQLite-only test; a file that
-# also has SQLite-only tests contributes its PostgreSQL nodes by id. A push to main runs
-# every entry; a pull request runs the entries its changed paths reach
-# (scripts/postgres_selection.py).
+# also has SQLite-only tests contributes its PostgreSQL nodes by id. The selector
+# routes entries to the reached shared shard or addon test host.
 tests/test_workflows_definition.py
 tests/test_workflows_concurrency.py
 tests/test_impl_concurrency.py
@@ -78,10 +77,10 @@ tests/test_parties_directory_backend.py::test_an_account_adopting_a_pages_candid
 tests/test_parties_same_as_concurrency.py
 tests/test_parties_handle_keys_concurrency.py
 tests/test_parties_organization_domains_concurrency.py
-tests/test_agent_sessions.py
-tests/test_agent_sessions_concurrency.py
+src/angee/agents/tests/test_agent_sessions.py
+src/angee/agents/tests/test_agent_sessions_concurrency.py
 tests/test_integrate_discovery_concurrency.py
-tests/test_integrate_jwt_bearer.py::test_concurrent_mints_serialize_across_processes_on_postgresql
+src/angee/integrate/tests/test_integrate_jwt_bearer.py::test_concurrent_mints_serialize_across_processes_on_postgresql
 tests/test_integrate_oauth_accounts.py::test_concurrent_attaches_bind_one_account_on_postgresql
 tests/test_integrate_oauth_accounts.py::test_racing_first_connects_keep_the_refresh_token_on_postgresql
 tests/test_integrate_oauth_accounts.py::test_legacy_adoption_racing_an_attach_binds_without_deadlock_on_postgresql
@@ -98,19 +97,19 @@ tests/test_oidc.py::test_credential_disconnect_preserves_other_sign_in_methods
 tests/test_oidc.py::test_credential_disconnect_reads_current_sign_in_facts_despite_cached_relations
 tests/test_oidc.py::test_disconnect_does_not_count_unusable_oidc_alternatives
 tests/test_integrate_streams.py
-tests/test_integrate_scheduler.py::test_scheduled_admission_uses_the_schedulers_single_row_lock
-tests/test_integrate_scheduler.py::test_scheduler_skips_row_locked_bridge_and_enqueues_other_due_bridges
-tests/test_knowledge_clone_concurrency_campaign.py
+src/angee/integrate/tests/test_integrate_scheduler.py::test_scheduled_admission_uses_the_schedulers_single_row_lock
+src/angee/integrate/tests/test_integrate_scheduler.py::test_scheduler_skips_row_locked_bridge_and_enqueues_other_due_bridges
+src/angee/knowledge/tests/test_knowledge_clone_concurrency_campaign.py
 tests/test_knowledge_search.py
 tests/test_postgresql_extensions.py
 tests/test_postgresql_jit.py
-tests/test_knowledge_graph_pgvector_extraction.py
-tests/test_knowledge_graph_pgvector_local.py
-tests/test_knowledge_graph_pgvector_index.py
-tests/test_knowledge_graph_pgvector_jobs.py
-tests/test_knowledge_graph_pgvector_evaluation.py
-tests/test_knowledge_graph_pgvector_postgres.py
-tests/test_knowledge_graph_pgvector_resolution.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_extraction.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_local.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_index.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_jobs.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_evaluation.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_postgres.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_resolution.py
 tests/test_messaging.py
 tests/test_messaging_concurrency_campaign.py
 tests/test_messaging_channel_concurrency.py
@@ -135,7 +134,7 @@ tests/test_ownership_seams.py
 tests/test_portfolio_concurrency.py
 tests/test_proposals_campaign_queries.py
 tests/test_proposals_concurrency.py
-tests/test_resource_ledger.py::test_concurrent_upserts_converge_on_one_row_and_refuse_another_model
+src/angee/resources/tests/test_resource_ledger.py::test_concurrent_upserts_converge_on_one_row_and_refuse_another_model
 tests/test_sequence.py
 tests/test_spaces_concurrency_campaign.py
 tests/test_stage_fractional_transition.py

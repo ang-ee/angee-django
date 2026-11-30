@@ -5,19 +5,17 @@ import yaml
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from rebac import actor_context, system_context
-from tests.conftest import (
-    Page,
-    create_platform_admin,
-    create_user,
-    make_addon,
-    vault_for,
-)
 
 from angee.base.models.identity import public_id_of
+from angee.base.testing.packages import make_addon
+from angee.iam.testing import create_platform_admin, create_user
+from angee.knowledge.testing import vault_for
 from angee.resources.exceptions import ResourceLoadError
 from angee.resources.loader import AngeeResource, ResourceResolution
-from angee.resources.testing.models import Resource
-from angee.spaces.testing.models import Group
+
+Group = apps.get_model("spaces", "Group")
+Page = apps.get_model("knowledge", "Page")
+Resource = apps.get_model("resources", "Resource")
 
 
 @pytest.mark.django_db

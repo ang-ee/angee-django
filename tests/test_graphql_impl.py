@@ -4,13 +4,13 @@ import pytest
 from django.apps import apps
 from rebac import system_context
 
+from angee.agents.testing.models import InferenceProvider  # noqa: F401 -- register the provider metadata owner
 from angee.graphql.impl import ConsoleImplChoicesQuery
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.integrate_github.backend import GitHubBackend
 from angee.messaging.testing.models import Channel  # noqa: F401 -- register the channel metadata owner
 from tests.conftest import Vendor, addon_schema, create_platform_admin, create_user
-from tests.test_agents import InferenceProvider  # noqa: F401 -- register the provider metadata owner
 
 
 class ScopedDefaultBackend(GitHubBackend):
