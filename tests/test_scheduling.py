@@ -8,6 +8,7 @@ by overriding ``TIME_ZONE`` per case.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
 from time import perf_counter
@@ -356,10 +357,17 @@ def test_a_read_bounded_in_9999_answers_and_one_whose_answer_lies_past_it_is_ref
     ended = Recurrence("FREQ=WEEKLY;WKST=TU;BYMONTH=1;UNTIL=99990301T000000Z")
     assert ended.get_last_occurrence(start, zone=zone) == found[-1]
     assert ended.get_occurrence_after(start, found[-1], zone=zone) is None
+    # Seventeen occurrences lie within the dates: a COUNT of 17 ends there, one of 18 runs on past them.
+    counted = Recurrence("FREQ=WEEKLY;WKST=TU;BYMONTH=1;COUNT=17")
+    assert counted.get_last_occurrence(start, zone=zone) == found[-1]
+    assert counted.get_occurrence_after(start, found[-1], zone=zone) is None
     # The next occurrence, and the last of a series still counting, lie past the dates.
     for ask in (
         lambda: januaries.get_occurrence_after(start, found[-1], zone=zone),
-        lambda: Recurrence("FREQ=WEEKLY;WKST=TU;BYMONTH=1;COUNT=30").get_last_occurrence(start, zone=zone),
+        lambda: Recurrence("FREQ=WEEKLY;WKST=TU;BYMONTH=1;COUNT=18").get_last_occurrence(start, zone=zone),
+        lambda: Recurrence("FREQ=WEEKLY;WKST=TU;BYMONTH=1;COUNT=18").get_occurrence_after(start, found[-1], zone=zone),
+        # dateutil stops at the end of 9999 after ten years: the other ten lie past the dates.
+        lambda: Recurrence("FREQ=YEARLY;COUNT=20").get_last_occurrence(_utc(9990, 1, 1, 9), zone="UTC"),
     ):
         with pytest.raises(ValidationError) as refused:
             ask()
@@ -754,6 +762,7 @@ def _last_week_of_9999(window_start: datetime, window_end: datetime, until: str 
 @example(case=_last_week_of_9999(_utc(9998, 11, 24, 5), _utc(9999, 1, 25, 5)))  # the window ends on an occurrence
 @example(case=_last_week_of_9999(_utc(9998, 11, 24, 5), _utc(9999, 3, 1)))
 @example(case=_last_week_of_9999(_utc(9999, 2, 1), _utc(9999, 3, 1), ";UNTIL=99991231T235959Z"))
+@example(case=_last_week_of_9999(_utc(9999, 2, 1), _utc(9999, 3, 1), ";COUNT=17"))  # its whole count ends 9999-01-25
 @example(case=(  # ended in 9994, read in 9999: its last week of 9999 holds Saturday 10000-01-01
     "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,SA;BYMONTH=1;UNTIL=99940102T040000Z", "America/New_York",
     _utc(9993, 9, 20, 4), _utc(9999, 2, 8, 5), _utc(9999, 2, 9, 5),
@@ -772,20 +781,25 @@ def test_a_reanchored_read_equals_the_full_expansion_in_its_window(
     expanded: list[datetime] = []
     following: datetime | None = None
     beyond = False
+    whole = int(count[1]) if (count := re.search(r"COUNT=(\d+)", rule)) else None
+    walked = 0
     walk = iter(recurrence._compile(dtstart.astimezone(ZoneInfo(zone))))
     while True:
         try:
             instant = next(walk).astimezone(UTC)
         except StopIteration:
+            # dateutil ended: at UNTIL or its COUNT, or stopping at the end of the dates with part of a COUNT to come.
+            beyond = following is None and "UNTIL=" not in rule and whole is not None and walked < whole
             break
         except (OverflowError, ValueError) as past:
             # dateutil's walk leaves the dates: a moment past the last UTC instant, or a day of year 10000,
             # which it builds stepping the last week of 9999 and Python refuses, naming its year.
             if isinstance(past, ValueError) and str(datetime.max.year + 1) not in str(past):
                 raise
-            # A series UNTIL ends has no next occurrence past the dates; one that runs on has it there.
-            beyond = following is None and "UNTIL=" not in rule
+            # A series UNTIL ends, or one that yielded its whole COUNT, has no next occurrence past the dates.
+            beyond = following is None and "UNTIL=" not in rule and walked != whole
             break
+        walked += 1
         if following is None and instant > window_start:
             following = instant
         if instant > window_end:

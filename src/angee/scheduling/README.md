@@ -57,11 +57,19 @@ invalid; a read holding more, or spanning more of the rule's periods from where 
 starts, is refused (`series_too_long`) with a `ValidationError`, never truncated; and
 at save `validate(dtstart=…, through=…)` counts a series from its start to a
 horizon against the same cap. A rule dateutil refuses at a given start is
-`invalid`; an expansion that reaches past the representable dates (years 1 to
-9999) is refused (`out_of_range`). `occurrences_after` refuses more unless the
-caller pages with `limit` and resumes after the last occurrence it got. A consumer
-whose rows must not repeat too often declares `RecurrenceField(finest_frequency=…)`
-(a calendar event repeats at most daily); other consumers keep every frequency.
+`invalid`. `occurrences_after` refuses more unless the caller pages with `limit`
+and resumes after the last occurrence it got. A consumer whose rows must not repeat
+too often declares `RecurrenceField(finest_frequency=…)` (a calendar event repeats
+at most daily); other consumers keep every frequency.
+
+**A series ends with the dates dateutil builds:** the end of year 9999 in the
+rule's zone. A read bounded by an instant (a window, a save's horizon, `UNTIL`)
+answers from the occurrences before it, and so does a read of a rule whose whole
+`COUNT` lies within those dates. A read whose answer lies past them is refused
+(`out_of_range`): the next occurrence of a series that runs on, the last of a
+`COUNT` rule that runs on, and any read that needs a date before year 1. One case
+answers instead: dateutil can stop at the end of year 9999 without building a day
+past it, and the next occurrence of an open-ended rule is then `None`.
 
 ## Due rules
 

@@ -15,12 +15,16 @@ live in code docstrings.
   Stepping its last week of 9999, dateutil builds that week's days in year 10000 and Python refuses them.
   A read bounded by an instant now answers from the moments before that point, where it was refused
   (`out_of_range`). Such reads are `Recurrence.occurrences`, `occurrences_after`, `validate(through=…)`,
-  and, for a series `UNTIL` ends, `get_occurrence_after` and `get_last_occurrence`. A weekly January
-  rule whose weeks start on Tuesday, read across January 9999, gives its four occurrences. A read whose
-  answer lies past the dates is still refused: the next occurrence of a series that runs on, and the last
-  of a `COUNT` series. A date dateutil cannot build before year 1 still refuses the read. `never_occurs`
-  answers `True` (and `validate` refuses `never_occurs`) for a rule `UNTIL` ends that has no occurrence
-  in the dates, where it refused `out_of_range`. **Upgrade:** nothing to run.
+  and, for a series `UNTIL` ends, `get_occurrence_after` and `get_last_occurrence`. The last two
+  answer too for a single rule whose whole `COUNT` lies within the dates (dateutil counts only what it
+  yields). A weekly January rule whose weeks start on Tuesday, read across January 9999, gives its four
+  occurrences. A read whose answer lies past the dates is still refused: the next occurrence of a series
+  that runs on, and the last of a `COUNT` rule that runs on. That last read now refuses where dateutil
+  stops at the end of 9999 instead of building a day past it, too: `FREQ=YEARLY;COUNT=20` from 9990
+  answered 9999 as its last occurrence and is refused. A date dateutil cannot build before year 1 still
+  refuses the read. `never_occurs` answers `True` (and `validate` refuses `never_occurs`) for a rule
+  `UNTIL` ends that has no occurrence in the dates, where it refused `out_of_range`. **Upgrade:** nothing
+  to run.
 
 - `angee.base`, `angee.parties`, `angee.iam`, `angee.messaging`, `angee.intake`: **One rule for how an email
   address is trimmed and how its local part compares.**
