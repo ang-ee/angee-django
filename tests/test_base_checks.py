@@ -163,14 +163,13 @@ def test_installed_hook_owners_register_their_checks(monkeypatch) -> None:
     from angee.mcp.apps import check_settings as mcp_settings
     from angee.parties.apps import check_settings as parties_settings
     from angee.timeline.apps import check_settings as timeline_settings
-    from angee.webforms.apps import check_settings as webforms_settings
 
     # The source test host deliberately uses BareGraphQLConfig; exercise its
     # production ready hook explicitly without leaking check registrations.
     monkeypatch.setattr(registry, "registered_checks", registry.registered_checks.copy())
     GraphQLConfig("angee.graphql", apps.get_app_config("graphql").module).ready()
     for owner_check in (
-        base_settings, graphql_settings, mcp_settings, parties_settings, timeline_settings, webforms_settings,
+        base_settings, graphql_settings, mcp_settings, parties_settings, timeline_settings,
     ):
         assert owner_check in registry.registered_checks
         assert owner_check() == []
