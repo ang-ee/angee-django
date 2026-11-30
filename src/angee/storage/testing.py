@@ -34,7 +34,7 @@ def drive(tmp_path: Path, db: None) -> Any:
             prefix="assets",
             created_by=alice,
         )
-    row.alice = alice
+    setattr(row, "alice", alice)
     return row
 
 
@@ -47,6 +47,7 @@ def image_drive(drive: Any) -> Any:
     with system_context(reason="test storage image drive"):
         mime_model._base_manager.create(mime_type="image/gif", category="image", label="GIF image")
         row = drive_model.objects.image_drive()
-    row.alice = drive.alice
-    row.assets = drive
+    assert row is not None
+    setattr(row, "alice", drive.alice)
+    setattr(row, "assets", drive)
     return row
