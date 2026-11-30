@@ -12,14 +12,27 @@ from __future__ import annotations
 
 from functools import cache
 
+from django.core.exceptions import ValidationError
+
 ADDRESS_WHITESPACE = "".join(character for character in map(chr, range(128)) if character.isspace())
 """What an email address and its domain are trimmed of at either end: the ASCII characters ``str.isspace`` holds, and
 no other.
 
 A non-ASCII space (a no-break space, an ideographic space) is part of the address it pads, on either side of the
 ``@``, so a value it pads is never the plain address: such a value keys apart from it and is never trimmed onto it.
-Whether an owner refuses such a value or keeps it as an address of its own is that owner's rule.
+Whether an owner refuses such a value (:func:`require_unpadded_address`) or keeps it as an address of its own is that
+owner's rule.
 """
+
+
+def require_unpadded_address(value: str, *, key: str) -> None:
+    """Refuse ``value`` under ``key`` (code ``invalid``) when, trimmed of :data:`ADDRESS_WHITESPACE`, any whitespace
+    still pads it at either end: an owner that will not keep a padded address as one of its own refuses it this way,
+    rather than trimming it onto the plain address."""
+
+    trimmed = (value or "").strip(ADDRESS_WHITESPACE)
+    if trimmed != trimmed.strip():
+        raise ValidationError({key: ValidationError("An email address has no space at either end.", code="invalid")})
 
 
 @cache

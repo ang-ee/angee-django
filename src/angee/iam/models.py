@@ -57,7 +57,7 @@ from rebac.permissions_mixin import RebacPermissionsMixin
 from rebac.resources import model_resource_type
 from rebac.roles import ROLE_RELATION
 
-from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part
+from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part, require_unpadded_address
 from angee.base.exceptions import DomainError
 from angee.base.fields.state import StateField
 from angee.base.identity import canonical_subject_ref
@@ -843,15 +843,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
 
         super().clean()
         self.email = type(self).objects.normalize_email(self.email)
-        self._require_unpadded_email()
-
-    def _require_unpadded_email(self) -> None:
-        """Refuse the email when a non-ASCII space pads it at either end: such a value keys as no account's address."""
-
-        if self.email != self.email.strip():
-            raise ValidationError({"email": ValidationError(
-                "An email address has no space at either end.", code="invalid",
-            )})
+        require_unpadded_address(self.email, key="email")
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Normalize email only when saving it, refusing one a non-ASCII space pads; keep service principals
@@ -869,7 +861,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             kwargs["update_fields"] = update_field_names
         if update_field_names is None or "email" in update_field_names:
             self.email = type(self).objects.normalize_email(self.email)
-            self._require_unpadded_email()
+            require_unpadded_address(self.email, key="email")
         if str(self.kind) == str(UserKind.SERVICE) and self.has_usable_password():
             self.set_unusable_password()
             if update_field_names is not None:

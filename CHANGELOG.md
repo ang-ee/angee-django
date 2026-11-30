@@ -17,7 +17,9 @@ live in code docstrings.
     non-ASCII character whose lower case would be ASCII or of another length, the Kelvin sign and `İ` today, which is
     kept as typed). Each run between kept characters is lower-cased as one string, so `ΟΔΟΣ@` keys as `οδος@`, with
     the final sigma `str.lower` gives, and `οδοσ@` stays an address of its own. A handle's spelling key and iam's
-    account email key read both.
+    account email key read both. `require_unpadded_address(value, key=...)` refuses (code `invalid`, "An email
+    address has no space at either end.") an address any whitespace still pads once ASCII whitespace is trimmed: an
+    account's email and a person's typed contact raise it, each under its own field.
   - **Parties: the handle rule is version 3.** `Handle.NORMALIZATION_VERSION` is 3, for the final sigma. The
     provision repair `renormalize_handles` writes every handle's keys again with the new version (one history
     version a row, no `updated_at`); only an email or iMessage address whose local part holds a capital sigma that

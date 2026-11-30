@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 
+import pytest
+from django.core.exceptions import ValidationError
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part
+from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part, require_unpadded_address
 
 
 def _every_code_point() -> Iterator[str]:
@@ -19,6 +21,22 @@ def test_an_address_is_trimmed_of_ascii_whitespace_and_no_other() -> None:
 
     assert ADDRESS_WHITESPACE == "\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f "
     assert " kate@example.test　".strip(ADDRESS_WHITESPACE) == " kate@example.test　"
+
+
+def test_an_address_any_other_space_still_pads_once_trimmed_is_refused_under_the_owners_key() -> None:
+    """Every non-ASCII space at either end, after the ASCII trim, is refused under the caller's key with one wording
+    and code; ASCII padding and a space inside the address are not this refusal's."""
+
+    spaces = [character for character in _every_code_point() if character.isspace() and not character.isascii()]
+    assert len(spaces) == 19
+    for space in spaces:
+        for padded in (f"{space}kate@example.test", f"kate@example.test{space}", f" {space}kate@example.test\t"):
+            with pytest.raises(ValidationError) as refused:
+                require_unpadded_address(padded, key="value")
+            assert refused.value.message_dict == {"value": ["An email address has no space at either end."]}
+            assert [error.code for error in refused.value.error_dict["value"]] == ["invalid"]
+    for kept in (" \tkate@example.test\n", "kate@example.test", "kate　x@example.test", ""):
+        require_unpadded_address(kept, key="email")
 
 
 def test_the_local_part_keeps_exactly_the_characters_whose_lower_case_would_be_ascii_or_of_another_length() -> None:
