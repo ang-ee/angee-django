@@ -33,6 +33,10 @@ live in code docstrings.
   `decisions_messaging`, and regenerate the SDL and `@angee/gql` (one read-only field,
   `MessageTemplate.key_must_print`). No permission schema changes.
 
+- `angee.resources`: **A post-load hook's refusal names its file.** A `ValidationError`
+  raised by `ResourceLoadMixin.after_resource_load` arrives as `ResourceLoadError`
+  led by the resource file (`<addon>:<path>: …`), as a refused row's does.
+
 - `angee.decisions`: **Disclosure fix: GraphQL's `context` is the question's
   context as the reader is shown it.** It returned the stored context whole to every
   reader of the question, so a reader whose read on a referenced record, or on a
