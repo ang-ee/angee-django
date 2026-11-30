@@ -209,9 +209,9 @@ of the profile's labels in it with Django's test runner on worker-named secondar
 test databases, and report each test as a pytest subtest named by its Django test id;
 [`run_composed_tests`](../tests/composed_host.py) owns that run and its one hang limit.
 A profile lists its SQLite and PostgreSQL labels separately, so the PostgreSQL lane runs
-only the composed PostgreSQL contracts and a skipped one fails its zero-skip gate. The full
+only the composed PostgreSQL contracts and a skipped one fails its zero-skip gate. The shared
 suite runs on SQLite with migrations enabled and `DATABASE_URL` unset; do not
-apply the PostgreSQL lane's settings to the full suite. PostgreSQL-only modules
+apply the PostgreSQL lane's settings to the shared SQLite suite. PostgreSQL-only modules
 skip explicitly on SQLite. Report those skips separately from the PostgreSQL
 lane's executed coverage.
 
@@ -638,7 +638,9 @@ database, and these commands do not create one.
 
 The [CI workflow](../.github/workflows/ci.yml) compares each pull request's
 exact base with its checked merge commit and each push to `main` with that
-event's `before` commit. A pull request can supersede its previous run. Every
+event's `before` commit. A stacked pull request includes any runner, lockfile
+or other broad input below it until the lower change reaches the comparison
+base. A pull request can supersede its previous run. Every
 push keeps its own run because its change range can differ from the next push's.
 A merge can reuse successful checks from a same-repository pull request on the
 default GitHub-hosted runner when its comparison base and checked head trees
@@ -653,7 +655,13 @@ own Python reachability, including reverse consumers, explicit global readers
 and imported test helpers. Prerequisites are available to the affected tests
 through composition. Their own suites run when reached. Unknown coverage,
 unavailable comparison, removed executable inputs and changed common
-declarations keep the relevant checks broad. Changes and removals of prose and
+declarations keep the relevant checks broad. An addon AppConfig change stays
+broad when the comparison cannot rule out changes to registration,
+dependencies, ready hooks or signal setup. A proven provision-only edit
+follows the addon and its reverse dependents. Framework addon files under
+`web/` reach pnpm and composition through the normal web plan. Python checks
+reach tests that reference those files, including the SQLite recorder
+comparisons. Changes and removals of prose and
 known agent adapters reach the documentation and methodology contracts. A native additive lock proof can keep a new addon
 local even when adding its workspace membership changes the manifests.
 
@@ -690,7 +698,9 @@ selection. The two aggregate checks wait for their workers.
   Framework addon hosts use `-n 2 --dist loadfile`; each consumer addon host
   runs serially within its assigned shard. Native addon hosts use `--nomigrations`.
   Consumers with a declared `consumer-path` use PostgreSQL 17 with `vector` and
-  `pg_trgm` in `template1`; framework and bridge hosts use SQLite. Each suite
+  `pg_trgm` in `template1`; framework and bridge hosts use SQLite. Shared consumer
+  checks retain up to five pytest-split shards. A preflight selection that defers
+  collection keeps all five because its workload is not yet known. Each suite
   runs once, including a new consumer addon outside the legacy project's
   activation roots. Framework hosts reuse generated artifacts when the
   compiler's native `compose --if-stale` verification accepts them.
