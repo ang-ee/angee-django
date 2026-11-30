@@ -26,18 +26,21 @@ live in code docstrings.
     `str.lower` makes final keys otherwise (measured on synthetic handles: 71 of 844 rows, each of them such an
     address, and a second run writes nothing), and one whose new key a live handle already holds is folded into the
     older of the two, as the repair folds any two live handles of one address. A redirect an earlier rule folded
-    keeps its merge, and the repair counts nothing for it: version 2 folded `ΟΔΟΣ@` into `οδοσ@`, so that spelling is
-    still attributed to the medial-sigma handle, while `οδος@` is a handle of its own. The effect is attribution only:
-    no address whose local part is outside ASCII is delivered. A person's typed contact
-    (`PartyManager.propose_manual_contact`) trims an email value of ASCII whitespace only and refuses on `value` one a
-    non-ASCII space still pads, where it trimmed it onto the plain address's handle; a phone value keeps its trim.
-    **Upgrade:** nothing to run. The next provision, while it holds the services, writes every handle stored at
-    version 2 once, even one whose keys do not move: about 14 statements a handle that folds nothing (400 such handles
-    took 5,615 statements on SQLite and on PostgreSQL), more for one it folds. It happens once; the provision after it
-    writes nothing. To list the redirects version 2 folded by a capital sigma, with any merge a contact administrator
-    made of such an address into another one:
-    `[h.pk for h in Handle._base_manager.filter(platform="email", merged_into__isnull=False, value__contains="Σ")
-    if h.spelling_key != h.canonical().spelling_key]`.
+    keeps its merge, and the repair counts nothing for it: version 2 folded `ΟΔΟΣ@` and `οδοσ@` into one handle,
+    whichever way round, so both spellings are still attributed to it though version 3 reads them as two addresses.
+    The effect is attribution only: no address whose local part is outside ASCII is delivered. A person's typed
+    contact (`PartyManager.propose_manual_contact`) trims an email value of ASCII whitespace only and refuses on
+    `value` one a non-ASCII space still pads, where it trimmed it onto the plain address's handle; a phone value keeps
+    its trim. **Upgrade:** nothing to run. The next provision, while it holds the services, writes every handle stored
+    at version 2 once, even one whose keys do not move: about 14 statements a handle that folds nothing, more for one
+    it folds (measured once, on SQLite and on PostgreSQL alike: 400 email handles `person-N@example.test` made by one
+    user and stamped at version 2, with nothing else to repair, took parties' provision step 5,615 statements against
+    10 with nothing behind; the figure moves with the data). It happens once; the provision after it writes nothing.
+    After that provision, which writes the keys this reads, list the redirects version 2 folded by a capital sigma,
+    in either direction, with any merge a contact administrator made between such an address and another one (`Q`
+    from `django.db.models`):
+    `[h.pk for h in Handle._base_manager.filter(Q(value__contains="Σ") | Q(merged_into__value__contains="Σ"),
+    platform="email", merged_into__isnull=False) if h.spelling_key != h.canonical().spelling_key]`.
   - **iam: changed behaviour.** `UserManager.normalize_email` trims ASCII whitespace only and cases the local part by
     `normalize_local_part`; the domain is still lower-cased, never read through IDNA as a handle's is. An address
     with the Kelvin sign is its own account, never `kate@`'s: with `link_on_email_match` on, a verified OIDC address
@@ -61,14 +64,17 @@ live in code docstrings.
     key.strip()]`. Check the admin email provision bootstraps (`ANGEE_BOOTSTRAP_ADMIN_EMAIL`, else
     `DJANGO_SUPERUSER_EMAIL`) for such a space too: `bootstrap_admin` now stops on it. The change stops new wrong
     links and removes none: an OIDC identity is found by its subject before its address, so one the released rule
-    (`.strip().lower()`) linked to an account by a Kelvin-sign or padded address still signs in to it. A host counts
-    them with `len([a.pk for a in ExternalAccount._base_manager.select_related("owner").exclude(owner=None)
-    if (email := str(a.identity_claims.get("email") or "")).strip().lower() == a.owner.email !=
-    User.objects.normalize_email(email)])`: the identities whose claimed address the released key made their owner's
-    and the new key does not. An identity whose address differs from its owner's only in ASCII case or whitespace,
-    claims none, or was connected under another address is never counted. An account the released rule created from
-    a Kelvin-sign address stores the plain form (`kate@`) and cannot be told apart from one created for `kate@`: no
-    query finds it, and when an OIDC identity created it, that identity is counted with the wrong links.
+    (`.strip().lower()`) linked to an account by a Kelvin-sign or padded address still signs in to it. After upgrading,
+    a host counts the identities whose claimed address the released key made their owner's and the new key does not,
+    reading the address as the resolver does, through the client's `email_claim`:
+    `len([a.pk for a in ExternalAccount._base_manager.select_related("owner", "oauth_client").exclude(owner=None)
+    if (email := a.oauth_client.email_from_claims(a.identity_claims or {})).strip().lower() == a.owner.email !=
+    User.objects.normalize_email(email)])`. Beside the wrong links it counts every account the released rule created
+    for its own identity from a Kelvin-sign, dotted-`İ` or padded address: the account stores the address as the
+    released key made it (`kate@` for a Kelvin sign), so the rows cannot tell it from a wrong link. It never counts an
+    identity whose address differs from its owner's only in ASCII case or whitespace, claims none, or was connected
+    under another address. It cannot find a wrong link whose owner has changed address since, nor an account another
+    writer created from such an address.
   - **messaging: changed behaviour.** A typed recipient (`MessageManager.clean_recipient`), a Reply-To entry
     (`Message.reply_addresses`), a recorded address (`Recipient`) and the stored value the delivery writes are
     trimmed with `ADDRESS_WHITESPACE`. A recipient a non-ASCII space pads is refused as typed (`invalid`) where it was
@@ -83,11 +89,15 @@ live in code docstrings.
     "its Reply-To's addresses, else its sender only when it carries no Reply-To" that `reply_envelope` and intake
     compose; it reads the header once. The IMAP parser's
     hashed form is unchanged. **Upgrade:** check `DEFAULT_FROM_EMAIL` and each email channel's `from_email` for a
-    non-ASCII space at either end; and find the recipients of held or queued messages whose handle's value or
-    recorded address has one, whose delivery would fail with the carry reason (a contact administrator can re-address
-    such a handle with `HandleManager.reidentify` before upgrading):
+    non-ASCII space at either end; and, before upgrading, find the recipients of held or queued messages whose handle's
+    value or recorded address still has one once `ADDRESS_WHITESPACE` is trimmed (its ten characters are spelled out,
+    so the query runs on the version before this one):
     `[row.pk for row in Recipient._base_manager.filter(message__status__in=("draft", "queued")).select_related("handle")
-    if any(value != value.strip() for value in (row.handle.value, row.address))]`.
+    if any((v := value.strip("\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f ")) != v.strip() for value in (row.handle.value,
+    row.address))]`. Their delivery fails with the carry reason, unless the padded value is only a recorded address
+    that no longer names its handle (the merge it was written under has been reverted): a person's message is then
+    mailed at the handle's own value, and system mail is refused. A contact administrator can re-address such a handle
+    with `HandleManager.reidentify` before upgrading.
   - **intake: changed behaviour.** `Need.requester_address` gives no address for an emailed request whose Reply-To
     names none (`Message.reply_addressees`), and such a request has no requester to ask, where both fell back to its
     sender, which may be a relay: the relay's From is neither asked nor given an account. A sender's address is the
