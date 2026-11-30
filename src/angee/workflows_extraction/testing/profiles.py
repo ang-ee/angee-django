@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from angee.extraction.contracts import DocumentPart, Result, Source
+from angee.extraction.enums import ExtractionRole
 from angee.extraction.inference import derive_text_claims
 from angee.extraction.profiles import ExtractionProfile
 
@@ -33,7 +34,7 @@ class TextProfile(ExtractionProfile):
             value,
             tuple(parts),
             derive_text_claims(value, parts),
-            ("recognition",) if recognition_used else (),
+            (ExtractionRole.RECOGNITION,) if recognition_used else (),
             provider_metadata={"unresolved_reasons": config.get("unresolved_reasons", [])},
         )
 
@@ -49,4 +50,4 @@ class TextProfile(ExtractionProfile):
         config: dict[str, Any],
         recognition_used: bool = False,
     ) -> Result:
-        return Result(value, tuple(parts), claims, ("mapping",), provider_metadata=metadata)
+        return Result(value, tuple(parts), claims, (ExtractionRole.MAPPING,), provider_metadata=metadata)

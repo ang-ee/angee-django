@@ -214,6 +214,7 @@ def test_composed_test_host_uses_its_own_service_settings(tmp_path: Path) -> Non
         "CACHE_URL": "deployment-cache",
         "REDIS_URL": "deployment-redis",
         "CELERY_BROKER_URL": "deployment-broker",
+        "HYPOTHESIS_STORAGE_DIRECTORY": "/deployment/hypothesis",
         "DATABASE_URL": "deployment-database",
         "SENTRY_DSN": "deployment-monitoring",
         "ANGEE_PROJECT_DIR": "/deployment",
@@ -223,6 +224,8 @@ def test_composed_test_host_uses_its_own_service_settings(tmp_path: Path) -> Non
         "PATH": "/tools",
     }
     assert host_environ(tmp_path, environment) == {
+        "CELERY_BROKER_URL": "memory://",
+        "HYPOTHESIS_STORAGE_DIRECTORY": str(tmp_path / ".hypothesis"),
         "PYTHONPATH": os.pathsep.join((str(tmp_path), "/test-imports")),
         "PATH": "/tools",
         "PYTHONSAFEPATH": "1",

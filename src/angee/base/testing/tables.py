@@ -64,5 +64,6 @@ def standalone_relation(source: type[models.Model], name: str) -> models.Field:
     """Keep a test model's copied FK without claiming its source's reverse accessor."""
 
     field = source._meta.get_field(name)
+    assert isinstance(field, models.ForeignKey)
     _, _, args, kwargs = field.deconstruct()
     return type(field)(*args, **(kwargs | {"related_name": "+"}))

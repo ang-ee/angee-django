@@ -464,6 +464,7 @@ jobs:
           docker exec ${{ job.services.postgres.id }} psql -U postgres -d template1 -v ON_ERROR_STOP=1
           -c "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm"
       - name: Check reached shared SQLite paths
+        id: shared-sqlite
         if: ${{ matrix.group <= fromJSON(needs.select.outputs.plan).sqlite.splits }}
         shell: bash
         env:
@@ -481,7 +482,7 @@ jobs:
             ${{ inputs.pytest-extra-args }} "${args[@]}" "${tests[@]}" \
             || { [ $? -eq 5 ] && [ "$MODE" = selected ] && [ "$SPLITS" -gt 1 ]; }
       - name: Check assigned addon hosts
-        if: ${{ toJSON(matrix.addons) != '{}' }}
+        if: ${{ !cancelled() && (success() || steps.shared-sqlite.outcome == 'failure') && toJSON(matrix.addons) != '{}' }}
         shell: bash
         env:
           UV_ENABLED: ${{ inputs.uv-enabled }}
@@ -564,6 +565,7 @@ jobs:
           assert cases and not skipped, f"expected executed PostgreSQL tests, got tests={len(cases)}, skipped={skipped}"
           PY
           }
+          status=0
           if ((GROUP <= SPLITS)); then
             mapfile -t tests < <(jq -r '.[]' <<< "$TESTS")
             durations=.test_durations_postgres
@@ -575,16 +577,17 @@ jobs:
             fi
             uv run --locked python -m pytest -q -n 4 --dist loadfile --nomigrations --durations=25 \
               --junitxml=postgresql-contracts.xml --splits "$SPLITS" --group "$GROUP" \
-              --splitting-algorithm least_duration --durations-path "$durations" "${record[@]}" "${tests[@]}"
-            verify_report postgresql-contracts.xml
+              --splitting-algorithm least_duration --durations-path "$durations" "${record[@]}" "${tests[@]}" || status=1
+            verify_report postgresql-contracts.xml || status=1
           fi
           while IFS= read -r addon; do
             mapfile -t tests < <(jq -r --arg addon "$addon" '.[$addon][]' <<< "$ADDONS")
             report="$PWD/postgresql-contracts-$addon.xml"
             uv run --locked python -m angee.base.testing.host "$addon" -q --durations=25 \
-              --junitxml="$report" "${tests[@]}"
-            verify_report "$report"
+              --junitxml="$report" "${tests[@]}" || status=1
+            verify_report "$report" || status=1
           done < <(jq -r 'keys[]' <<< "$ADDONS")
+          exit "$status"
       - name: Keep the group's measured durations
         # A green group's measurements and its JUnit report, for two weeks.
         if: env.RECORD_DURATIONS == 'true'

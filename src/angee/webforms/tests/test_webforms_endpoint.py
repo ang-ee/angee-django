@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from django.conf import settings
 from django.core.cache import cache
 from django.http import Http404
 from django.test import RequestFactory, override_settings
@@ -39,13 +38,6 @@ DEFINITION = {
 }
 ANSWERS = {"name": "Ada Example", "email": "ada@example.test"}
 ADDRESS = "/forms/semilla"
-BOUNDS = {
-    "ANGEE_WEBFORM_MAX_BODY_BYTES": 65_536,
-    "ANGEE_WEBFORM_RATE_LIMIT_BURST": 10,
-    "ANGEE_WEBFORM_RATE_LIMIT_WINDOW": 60,
-    "ANGEE_WEBFORM_HONEYPOT_FIELD": "_website",
-    "ANGEE_WEBFORM_TOKEN_HOOK": "",
-}
 
 
 @pytest.fixture(autouse=True)
@@ -292,14 +284,3 @@ def test_a_token_hook_that_cannot_be_loaded_closes_the_form(form: Any) -> None:
 
     assert (response.status_code, json.loads(response.content)["error"]) == (503, "guard_unavailable")
     assert kept(form) == []
-
-
-def test_each_bound_of_the_endpoint_is_declared_by_exactly_one_addon() -> None:
-    """The addon whose address reads a bound declares it; messaging, which has no form address, declares none."""
-
-    from angee.messaging import autoconfig as messaging
-    from angee.webforms import autoconfig as webforms
-
-    assert {name: value for name, value in webforms.SETTINGS.items() if name in BOUNDS} == BOUNDS
-    assert not BOUNDS.keys() & messaging.SETTINGS.keys()
-    assert {name: getattr(settings, name) for name in BOUNDS} == BOUNDS

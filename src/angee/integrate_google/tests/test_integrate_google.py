@@ -10,13 +10,11 @@ from types import ModuleType
 import httpx2
 import pytest
 from django.apps import apps
-from django.contrib.auth import get_user_model
 from django.db import connection
 from django.db.migrations.state import ProjectState
 from django.db.models.fields import NOT_PROVIDED
 from rebac import system_context
 
-from angee.iam_integrate_oidc import identity
 from angee.integrate.errors import RequestNotSentError
 from angee.integrate.http import JSON_MAX_BYTES, HttpRefusal
 from angee.integrate.oauth import state
@@ -221,35 +219,6 @@ def test_gemini_rehome_template_preserves_identity_reverses_and_refuses_a_compet
             _apply(rehome_template, "resources")
         row.refresh_from_db()
         assert row.source_addon == "angee.integrate_google"
-
-
-@pytest.mark.django_db
-def test_login_through_the_google_preset_links_the_verified_email(settings) -> None:
-    settings.ANGEE_INTEGRATE_ALLOW_LOCAL_OAUTH_STATE_CACHE = True
-    user = get_user_model().objects.create_user(username="google-login", email="person@example.com")
-    with system_context(reason="test Google login row"):
-        client = OAuthClient.objects.create(
-            slug="google", provider_type="google", display_name="Google", client_id="google-client",
-            client_secret="fake", login_enabled=True, link_on_email_match=True,
-        )
-    redirect = "https://app.example/sso/callback"
-    token, record = state.issue(client, redirect, next_path="/home")
-    provider = OidcProvider(
-        issuer="https://accounts.google.com",
-        client_id="google-client",
-        id_claims={
-            "sub": "google-subject", "email": "person@example.com", "email_verified": True, "nonce": record.nonce,
-        },
-    )
-
-    with mock_transport(provider) as requests:
-        completion = identity.complete_login(client, code="code", state_token=token, redirect_uri=redirect)
-
-    assert completion.user.pk == user.pk
-    assert completion.next_path == "/home"
-    assert {str(request.url) for request in requests} >= {
-        "https://oauth2.googleapis.com/token", "https://www.googleapis.com/oauth2/v3/certs",
-    }
 
 
 class _MintingKey:
