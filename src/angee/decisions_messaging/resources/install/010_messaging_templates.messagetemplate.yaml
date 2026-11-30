@@ -28,15 +28,27 @@
 
     {% for fact in question.facts %}
 
-    - {{ fact.label }}: {{ fact.value }}{% if fact.authority == 'correction' %} (corrected){% elif fact.authority == 'unverified' %} (unverified){% endif %}
+    - {{ fact.label }}: {{ fact.value }}
+
+    {% endfor %}
+
+    {% endif %}
+
+    {% for table in question.tables %}
+
+    {% include "blocks/table" with caption=table.caption columns=table.columns rows=table.rows only %}
+
+    {% if table.more_rows %}
+
+    And {{ table.more_rows }} more {{ table.more_rows|pluralize:"row,rows" }} in the app.
+
+    {% endif %}
 
     {% endfor %}
 
     {% if question.more_facts %}
 
     And {{ question.more_facts }} more {{ question.more_facts|pluralize:"fact,facts" }} in the app.
-
-    {% endif %}
 
     {% endif %}
 
@@ -60,9 +72,12 @@
     question.reason: Why it is asked; may be empty.
     question.records.*: The labels of the records it concerns that the reader reads, the first few.
     question.more_records: How many more of those records there are than it names.
-    question.facts.*.label: What one fact the reader may see is.
-    question.facts.*.value: Its value as text.
-    question.facts.*.authority: Where its value comes from (source, correction or unverified).
+    question.facts.*.label: What one fact the reader may see is, as a line of a digest; none in the asked and reminder mails.
+    question.facts.*.value: Its value as text, a table's rows on one line, marked when it is not the source's.
+    question.tables.*.caption: The table fact a table shows, marked when it is not the source's; empty for a run of plain facts.
+    question.tables.*.columns.*: Its column headings; none for a run of plain facts, whose rows are a label and a value.
+    question.tables.*.rows.*.*: Its first rows' cells, as text; a digest has no tables.
+    question.tables.*.more_rows: How many more of its rows there are than it shows.
     question.more_facts: How many more of those facts there are than it shows.
     question.asked_by: Who asked it; empty when no person did.
     question.due_at: When an answer is due; empty when it is undated.
@@ -76,16 +91,31 @@
       records:
         - Invoice INV-0042
       more_records: 2
-      facts:
-        - label: Supplier
-          value: Acme Ltd
-          authority: source
-        - label: Amount
-          value: 1234.50 EUR
-          authority: correction
-        - label: Paid
-          value: 'no'
-          authority: unverified
+      facts: []
+      tables:
+        - caption: ''
+          columns: []
+          rows:
+            - - Supplier
+              - Acme Ltd
+            - - Amount
+              - 1234.50 EUR (correction)
+            - - Paid
+              - no (unverified)
+          more_rows: 0
+        - caption: Lines
+          columns:
+            - Description
+            - Quantity
+            - Subtotal
+          rows:
+            - - Piano tuning
+              - '1'
+              - '120.00'
+            - - Travel to the venue
+              - '1'
+              - '15.00'
+          more_rows: 1
       more_facts: 1
       asked_by: Tomás Rey
       due_at: '2027-03-01T09:00:00+00:00'
@@ -118,9 +148,12 @@
     question.reason: Why it is asked; may be empty.
     question.records.*: The labels of the records it concerns that the reader reads, the first few.
     question.more_records: How many more of those records there are than it names.
-    question.facts.*.label: What one fact the reader may see is.
-    question.facts.*.value: Its value as text.
-    question.facts.*.authority: Where its value comes from (source, correction or unverified).
+    question.facts.*.label: What one fact the reader may see is, as a line of a digest; none in the asked and reminder mails.
+    question.facts.*.value: Its value as text, a table's rows on one line, marked when it is not the source's.
+    question.tables.*.caption: The table fact a table shows, marked when it is not the source's; empty for a run of plain facts.
+    question.tables.*.columns.*: Its column headings; none for a run of plain facts, whose rows are a label and a value.
+    question.tables.*.rows.*.*: Its first rows' cells, as text; a digest has no tables.
+    question.tables.*.more_rows: How many more of its rows there are than it shows.
     question.more_facts: How many more of those facts there are than it shows.
     question.asked_by: Who asked it; empty when no person did.
     question.due_at: When an answer is due; empty when it is undated.
@@ -136,16 +169,31 @@
       records:
         - Invoice INV-0042
       more_records: 2
-      facts:
-        - label: Supplier
-          value: Acme Ltd
-          authority: source
-        - label: Amount
-          value: 1234.50 EUR
-          authority: correction
-        - label: Paid
-          value: 'no'
-          authority: unverified
+      facts: []
+      tables:
+        - caption: ''
+          columns: []
+          rows:
+            - - Supplier
+              - Acme Ltd
+            - - Amount
+              - 1234.50 EUR (correction)
+            - - Paid
+              - no (unverified)
+          more_rows: 0
+        - caption: Lines
+          columns:
+            - Description
+            - Quantity
+            - Subtotal
+          rows:
+            - - Piano tuning
+              - '1'
+              - '120.00'
+            - - Travel to the venue
+              - '1'
+              - '15.00'
+          more_rows: 1
       more_facts: 1
       asked_by: Tomás Rey
       due_at: '2027-03-01T09:00:00+00:00'
@@ -178,9 +226,12 @@
     question.reason: Why it is asked; may be empty.
     question.records.*: The labels of the records it concerns that the reader reads, the first few.
     question.more_records: How many more of those records there are than it names.
-    question.facts.*.label: What one fact the reader may see is.
-    question.facts.*.value: Its value as text.
-    question.facts.*.authority: Where its value comes from (source, correction or unverified).
+    question.facts.*.label: What one fact the reader may see is, as a line of a digest; none in the asked and reminder mails.
+    question.facts.*.value: Its value as text, a table's rows on one line, marked when it is not the source's.
+    question.tables.*.caption: The table fact a table shows, marked when it is not the source's; empty for a run of plain facts.
+    question.tables.*.columns.*: Its column headings; none for a run of plain facts, whose rows are a label and a value.
+    question.tables.*.rows.*.*: Its first rows' cells, as text; a digest has no tables.
+    question.tables.*.more_rows: How many more of its rows there are than it shows.
     question.more_facts: How many more of those facts there are than it shows.
     question.asked_by: Who asked it; empty when no person did.
     question.due_at: When an answer is due; empty when it is undated.
@@ -196,16 +247,31 @@
       records:
         - Invoice INV-0042
       more_records: 2
-      facts:
-        - label: Supplier
-          value: Acme Ltd
-          authority: source
-        - label: Amount
-          value: 1234.50 EUR
-          authority: correction
-        - label: Paid
-          value: 'no'
-          authority: unverified
+      facts: []
+      tables:
+        - caption: ''
+          columns: []
+          rows:
+            - - Supplier
+              - Acme Ltd
+            - - Amount
+              - 1234.50 EUR (correction)
+            - - Paid
+              - no (unverified)
+          more_rows: 0
+        - caption: Lines
+          columns:
+            - Description
+            - Quantity
+            - Subtotal
+          rows:
+            - - Piano tuning
+              - '1'
+              - '120.00'
+            - - Travel to the venue
+              - '1'
+              - '15.00'
+          more_rows: 1
       more_facts: 1
       asked_by: Tomás Rey
       due_at: '2027-03-01T09:00:00+00:00'
@@ -250,9 +316,12 @@
     questions.*.reason: Why it is asked; may be empty.
     questions.*.records.*: The labels of the records it concerns that the reader reads, the first few.
     questions.*.more_records: How many more of those records there are than it names.
-    questions.*.facts.*.label: What one fact the reader may see is.
-    questions.*.facts.*.value: Its value as text.
-    questions.*.facts.*.authority: Where its value comes from (source, correction or unverified).
+    questions.*.facts.*.label: What one fact the reader may see is, as a line of a digest; none in the asked and reminder mails.
+    questions.*.facts.*.value: Its value as text, a table's rows on one line, marked when it is not the source's.
+    questions.*.tables.*.caption: The table fact a table shows, marked when it is not the source's; empty for a run of plain facts.
+    questions.*.tables.*.columns.*: Its column headings; none for a run of plain facts, whose rows are a label and a value.
+    questions.*.tables.*.rows.*.*: Its first rows' cells, as text; a digest has no tables.
+    questions.*.tables.*.more_rows: How many more of its rows there are than it shows.
     questions.*.more_facts: How many more of those facts there are than it shows.
     questions.*.asked_by: Who asked it; empty when no person did.
     questions.*.due_at: When an answer is due; empty when it is undated.
@@ -273,7 +342,9 @@
         facts:
           - label: Supplier
             value: Acme Ltd
-            authority: source
+          - label: Lines
+            value: Piano tuning · 1 · 120.00; Travel to the venue · 1 · 15.00
+        tables: []
         more_facts: 0
         asked_by: Tomás Rey
         due_at: '2027-03-01T09:00:00+00:00'
@@ -287,6 +358,7 @@
         records: []
         more_records: 0
         facts: []
+        tables: []
         more_facts: 0
         asked_by: ''
         due_at: ''

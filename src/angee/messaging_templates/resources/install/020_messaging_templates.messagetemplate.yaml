@@ -96,3 +96,41 @@
     kind: Task
     title: Book the piano tuner
     status: In progress
+- xref: block.table.en
+  kind: block
+  key: table
+  language: en
+  name: Table
+  description: >-
+    Rows of values under column headings, such as an order's lines or a list of checks. An optional caption above it
+    names it; with no headings it has no heading row. It is a data table, as wide as the mail, its long words broken.
+  format: html
+  source: |-
+    {% if caption %}<p class="brand-text"
+    style="margin:0 0 6px;font:600 14px/20px {{ brand.font.body }};color:{{ brand.light.text }}">{{ caption }}</p>{% endif %}<table
+    aria-label="{{ caption }}" cellpadding="0" cellspacing="0" width="100%" class="brand-text brand-border"
+    style="width:100%;margin:0 0 20px;border-collapse:collapse;border-top:1px solid {{ brand.light.border }};font-family:{{ brand.font.body }};color:{{ brand.light.text }};word-break:break-word">{% if columns|length %}<thead><tr>{% for column in columns %}<th
+    scope="col" class="brand-muted brand-border" style="padding:6px 8px;border-bottom:1px solid {{ brand.light.border }};font-size:14px;line-height:20px;font-weight:600;color:{{ brand.light.muted }};text-align:{% if dir == 'rtl' %}right{% else %}left{% endif %}">{{ column }}</th>{% endfor %}</tr></thead>{% endif %}<tbody>{% for row in rows %}<tr>{% for cell in row %}<td
+    class="brand-text brand-border" style="padding:6px 8px;border-bottom:1px solid {{ brand.light.border }};font-size:14px;line-height:20px;color:{{ brand.light.text }};vertical-align:top">{{ cell }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>
+  text_source: |-
+    {% if caption %}{{ caption }}
+    {% endif %}{% if columns|length %}{% for column in columns %}{{ column }}{% if not forloop.last %} | {% endif %}{% endfor %}
+    {% endif %}{% for row in rows %}{% for cell in row %}{{ cell }}{% if not forloop.last %} | {% endif %}{% endfor %}{% if not forloop.last %}
+    {% endif %}{% endfor %}
+  variables:
+    caption: What the table holds, on a line above it; may be empty.
+    columns.*: The column headings, in order; none, and the table has no heading row.
+    rows.*.*: Each row's cells, as text, one per column in the columns' order.
+  sample:
+    caption: Order lines
+    columns:
+      - Item
+      - Quantity
+      - Price
+    rows:
+      - - Piano tuning
+        - '1'
+        - '120.00'
+      - - Travel to the venue, both ways
+        - '1'
+        - '15.00'

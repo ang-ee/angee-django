@@ -1,7 +1,8 @@
-import type { ReactElement } from "react";
+import { useId, type ReactElement, type ReactNode } from "react";
 import * as v from "valibot";
 import {
-  ErrorBanner, JsonValueSchema, MetaGrid, RecordReference, RecordReferencePreview, SectionEyebrow, statusLabel, textRoleVariants, titleCase, useResolvedWidget, useUiT,
+  ErrorBanner, JsonValueSchema, MetaGrid, RecordReference, RecordReferencePreview, SectionEyebrow, statusLabel, Table, TableBody, TableCell,
+  TableHead, TableHeader, TableRow, textRoleVariants, titleCase, useResolvedWidget, useUiT,
   type JsonValue, type RecordTargetSearch,
 } from "@angee/ui";
 
@@ -16,20 +17,30 @@ const ReferenceSchema = v.strictObject({
   page: v.nullish(v.pipe(v.number(), v.integer()), null),
   search: v.optional(v.record(v.string(), v.nullable(v.string())), {}),
 });
+const FactFields = {
+  pointer: v.string(),
+  label: v.string(),
+  authority: v.picklist(["source", "correction", "unverified"]),
+  evidence: v.optional(v.array(ReferenceSchema), []),
+  widget: v.nullish(v.string()),
+  row: v.optional(v.record(v.string(), JsonValueSchema), {}),
+};
+/** `DecisionFact` with `columns`: rows of one scalar cell per heading, and no widget or row. */
+const TableFactSchema = v.pipe(v.strictObject({
+  ...FactFields,
+  columns: v.pipe(v.array(v.string()), v.minLength(1)),
+  value: v.array(v.array(v.union([v.string(), v.number(), v.boolean(), v.null()]))),
+}), v.check((fact) => fact.widget == null && !Object.keys(fact.row).length
+  && fact.value.every((row) => row.length === fact.columns.length)));
 export const DecisionContextSchema = v.strictObject({
   reason: v.optional(v.string(), ""),
-  facts: v.optional(v.array(v.strictObject({
-    pointer: v.string(),
-    label: v.string(),
-    value: JsonValueSchema,
-    authority: v.picklist(["source", "correction", "unverified"]),
-    evidence: v.optional(v.array(ReferenceSchema), []),
-    widget: v.nullish(v.string()),
-    row: v.optional(v.record(v.string(), JsonValueSchema), {}),
-  })), []),
+  facts: v.optional(v.array(v.union([TableFactSchema, v.strictObject({ ...FactFields, value: JsonValueSchema })])), []),
   references: v.optional(v.array(ReferenceSchema), []),
 });
 type Reference = v.InferOutput<typeof ReferenceSchema>;
+type Fact = v.InferOutput<typeof DecisionContextSchema>["facts"][number];
+type TableFact = v.InferOutput<typeof TableFactSchema>;
+type Indexed<T> = { fact: T; index: number };
 
 /** Project the decisions-owned context contract with canonical record links and exact targets. */
 export function DecisionContext({ context, reasonOnly = false, representedRecords = [] }: {
@@ -45,20 +56,51 @@ export function DecisionContext({ context, reasonOnly = false, representedRecord
   const authorityLabels = {
     source: t("context.source"), correction: t("context.correction"), unverified: t("context.unverified"),
   };
+  const label = (fact: Fact) => <span title={authorityLabels[fact.authority]}>{fact.label}</span>;
+  const evidence = (fact: Fact, heading: "h3" | "h4") => fact.evidence.length
+    ? <References heading={heading} title={t("context.evidence")} references={fact.evidence.filter((reference) => !representedRecords.includes(reference.id))} />
+    : null;
+  // The grouping rule, written twice: in order, each run of consecutive plain facts is one grid and each table fact
+  // stands alone. Decision mail draws the same runs as tables (`fact_tables`, angee/decisions_messaging/models.py).
+  const runs = facts.reduce<(Indexed<TableFact> | Indexed<Fact>[])[]>((grouped, fact, index) => {
+    const last = grouped.at(-1);
+    if ("columns" in fact) grouped.push({ fact, index });
+    else if (Array.isArray(last)) last.push({ fact, index });
+    else grouped.push([{ fact, index }]);
+    return grouped;
+  }, []);
   return <section aria-label={t("context.title")} className="min-w-0 space-y-2 [overflow-wrap:anywhere]">
     {facts.length ? <section aria-label={t("context.facts")} className="space-y-1">
       <SectionEyebrow as="h2">{t("context.facts")}</SectionEyebrow>
-      <MetaGrid rows={facts.map((fact, index) => ({
-        id: `${fact.pointer}:${index}`,
-        label: <span title={authorityLabels[fact.authority]}>{fact.label}</span>,
-        value: <>
-          <FactValue value={fact.value} widget={fact.widget} row={fact.row} />
-          {fact.evidence.length ? <div className="ml-1 inline-block align-baseline"><References heading="h3" title={t("context.evidence")} references={fact.evidence.filter((reference) => !representedRecords.includes(reference.id))} /></div> : null}
-        </>,
-      }))} />
+      {runs.map((run) => Array.isArray(run)
+        ? <MetaGrid key={`${run[0]!.fact.pointer}:${run[0]!.index}`} rows={run.map(({ fact, index }) => ({
+          id: `${fact.pointer}:${index}`,
+          label: label(fact),
+          value: <>
+            <FactValue value={fact.value} widget={fact.widget} row={fact.row} />
+            {fact.evidence.length ? <div className="ml-1 inline-block align-baseline">{evidence(fact, "h3")}</div> : null}
+          </>,
+        }))} />
+        : <FactTable key={`${run.fact.pointer}:${run.index}`} fact={run.fact} label={label(run.fact)}>{evidence(run.fact, "h4")}</FactTable>)}
     </section> : null}
     <References title={t("context.references")} references={references} />
   </section>;
+}
+
+/** A table fact: its label as a heading over its column headings and rows, scrolling sideways inside the card. */
+function FactTable({ fact, label, children }: { fact: TableFact; label: ReactNode; children?: ReactNode }): ReactElement {
+  const heading = useId();
+  return <div className="min-w-0 space-y-1">
+    <SectionEyebrow as="h3" id={heading} tracking="normal" weight="medium" className="normal-case">{label}</SectionEyebrow>
+    <div className="max-w-full overflow-x-auto">
+      <Table aria-labelledby={heading}>
+        <TableHeader><TableRow>{fact.columns.map((column, index) => <TableHead key={index}>{column}</TableHead>)}</TableRow></TableHeader>
+        <TableBody>{fact.value.map((row, rowIndex) => <TableRow key={rowIndex}>{row.map((cell, index) =>
+          <TableCell key={index} className="h-auto py-1.5 align-top break-words"><FactValue value={cell} /></TableCell>)}</TableRow>)}</TableBody>
+      </Table>
+    </div>
+    {children}
+  </div>;
 }
 
 export function FactValue({ value, widget, row, relationModel, label, tab, search, options, emptyLabel = "-" }: {
@@ -79,7 +121,7 @@ export function FactValue({ value, widget, row, relationModel, label, tab, searc
 }
 
 function References({ title, references, heading: Heading = "h2" }: {
-  title: string; references: readonly Reference[]; heading?: "h2" | "h3";
+  title: string; references: readonly Reference[]; heading?: "h2" | "h3" | "h4";
 }): ReactElement | null {
   if (!references.length) return null;
   return <section aria-label={title} className="inline-flex flex-wrap gap-1">

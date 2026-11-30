@@ -127,10 +127,51 @@ describe("decision context", () => {
     expect(container.querySelector("pre, code")).toBeNull();
   });
 
+  test("draws a table fact as a table under its label, with its headings and cells", () => {
+    render(<ShellPageTestProviders><DecisionContext context={{ facts: [{
+      pointer: "/lines", label: "Lines", authority: "correction", columns: ["Description", "Quantity", "Paid"],
+      value: [["Piano tuning", 1, true], ["Travel", null, false]], widget: null, row: {},
+    }] }} /></ShellPageTestProviders>);
+    const table = screen.getByRole("table", { name: "Lines" });
+    expect(screen.getByRole("heading", { name: "Lines", level: 3 })).toBeTruthy();
+    expect(screen.getByTitle("Correction").textContent).toBe("Lines");
+    expect(within(table).getAllByRole("columnheader").map((head) => head.textContent)).toEqual(["Description", "Quantity", "Paid"]);
+    expect(within(table).getAllByRole("columnheader").every((head) => head.getAttribute("scope") === "col")).toBe(true);
+    expect(within(table).getAllByRole("cell").map((cell) => cell.textContent)).toEqual(["Piano tuning", "1", "Yes", "Travel", "-", "No"]);
+  });
+
+  test("keeps the facts in order: each run of plain facts is one grid and a table stands between them", () => {
+    const { container } = render(<ShellPageTestProviders><DecisionContext context={{ facts: [
+      { pointer: "/supplier", label: "Supplier", authority: "source", value: "Acme Ltd" },
+      { pointer: "/number", label: "Number", authority: "source", value: "INV-7" },
+      { pointer: "/lines", label: "Lines", authority: "source", columns: ["Description"], value: [["Tuning"]] },
+      { pointer: "/checks", label: "Checks", authority: "source", columns: ["Check", "Status"], value: [["Total", "Passed"]] },
+      { pointer: "/total", label: "Total", authority: "source", value: "120.00" },
+    ] }} /></ShellPageTestProviders>);
+    const drawn = [...container.querySelectorAll("dl, table")].map((element) => element.tagName === "TABLE"
+      ? element.getAttribute("aria-labelledby") && document.getElementById(element.getAttribute("aria-labelledby")!)?.textContent
+      : [...element.querySelectorAll("dt")].map((term) => term.textContent).join(", "));
+    expect(drawn).toEqual(["Supplier, Number", "Lines", "Checks", "Total"]);
+  });
+
+  test("links a table fact's evidence below its table", () => {
+    render(<Provider><ShellPageTestProviders runtime={runtime}><DecisionContext context={{ facts: [{
+      pointer: "/lines", label: "Lines", authority: "source", columns: ["Description"], value: [["Tuning"]],
+      evidence: [{ model: "storage.File", id: "fil_bill", label: "Bill" }],
+    }] }} /></ShellPageTestProviders></Provider>);
+    expect(screen.getByRole("heading", { name: "Evidence", level: 4 })).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Bill" }).getAttribute("href")).toBe("/storage/fil_bill");
+  });
+
   test.each([
     { facts: [{ label: "Malformed", authority: "source", value: 2 }] },
     { references: [{ model: "notes.Note", id: "nte_bad", page: "two" }] },
     { facts: [], references: [], evidence: [] },
+    { facts: [{ pointer: "/t", label: "Short row", authority: "source", columns: ["A", "B"], value: [["only one"]] }] },
+    { facts: [{ pointer: "/t", label: "Nested cell", authority: "source", columns: ["A"], value: [[["x"]]] }] },
+    { facts: [{ pointer: "/t", label: "Not rows", authority: "source", columns: ["A"], value: "x" }] },
+    { facts: [{ pointer: "/t", label: "Widget", authority: "source", columns: ["A"], value: [["1"]], widget: "money" }] },
+    { facts: [{ pointer: "/t", label: "No headings", authority: "source", columns: [], value: [] }] },
   ])("shows a readable error for unsupported retained context", (context) => {
     render(<ShellPageTestProviders><DecisionContext context={context} /></ShellPageTestProviders>);
     expect(screen.getByRole("alert").textContent).toContain("Context is unavailable.");

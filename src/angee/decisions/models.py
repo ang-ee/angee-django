@@ -313,7 +313,7 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
         """The facts of this question's context ``reader`` is shown (:meth:`context_for`) that have a value.
 
         In stored order. A fact with an empty value (``None`` or ``""``) is left out, as
-        the card's grid leaves it out. As :meth:`concern_labels` returns labels, the
+        the card leaves it out. As :meth:`concern_labels` returns labels, the
         caller slices and counts.
         """
         return [fact for fact in self.context_for(reader).facts if fact.value not in (None, "")]

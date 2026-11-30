@@ -9,6 +9,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from email import message_from_bytes
+from html.parser import HTMLParser
 from types import SimpleNamespace
 from typing import Any
 
@@ -45,10 +46,12 @@ from angee.decisions_messaging.models import (
     DIGEST_QUESTION_LIMIT,
     DIGEST_REASON_TEXT_LIMIT,
     FACT_TEXT_LIMIT,
+    QUESTION_CELL_LIMIT,
     QUESTION_CHOICE_LIMIT,
     QUESTION_FACT_LIMIT,
     REASON_TEXT_LIMIT,
     RETRIED_REFUSALS,
+    TABLE_ROW_LIMIT,
     DecisionMailUnsendable,
     DecisionNoticeOccasion,
     MailAudience,
@@ -79,6 +82,7 @@ from angee.messaging_templates.engine import (
 )
 from angee.messaging_templates.testing.faults import failing_filter, failing_render
 from angee.messaging_templates.testing.models import MessageTemplate
+from angee.messaging_templates.walker import SIZE_WARNING_BYTES
 from angee.projects.testing.models import Task
 from tests.conftest import create_platform_admin, vault_for
 from tests.test_messaging_compose import MAILERS, NO_TRANSPORT
@@ -667,13 +671,14 @@ def test_a_null_required_value_skips_that_question_only(world: Any) -> None:
 def test_a_reader_whose_own_values_fail_is_skipped_and_the_next_reader_is_still_mailed(
     world: Any, caplog: Any,
 ) -> None:
-    """The row prints each fact a reader is shown twenty times: the facts a reader reads pass the render's budget."""
+    """The row prints each cell a reader is shown twenty times: the facts a reader reads pass the render's budget."""
 
     override(
         DecisionNoticeOccasion.ASKED.template_key,
-        source="Open [the question]({{ question.url }}).\n\n"
-               "{% for fact in question.facts %}\n\n" + "{{ fact.value }}" * 20 + "\n\n{% endfor %}",
-        variables={"question.url": "Where it opens.", "question.facts.*.value": "Its value as text."},
+        source="Open [the question]({{ question.url }}).\n\n{% for table in question.tables %}"
+               "{% for row in table.rows %}{% for cell in row %}" + "{{ cell }}" * 20 + "{% endfor %}{% endfor %}"
+               "{% endfor %}",
+        variables={"question.url": "Where it opens.", "question.tables.*.rows.*.*": "Its cells as text."},
     )
     blind = addressed_user("dm-blind")
     write_relationships([RelationshipTuple(to_object_ref(world.subject), "viewer", to_subject_ref(blind))])
@@ -1126,17 +1131,17 @@ def test_a_mail_shows_the_facts_its_reader_may_see(world: Any) -> None:
     assert mail_decision(question.pk, "asked") == 2
     ((_subject, admin_text),) = mails(DecisionNotice, world.admin, decision=question)
     ((_subject, reviewer_text),) = mails(DecisionNotice, world.reviewer, decision=question)
-    assert "- Supplier: Acme Ltd" in admin_text and "- Amount: 1234.5 (corrected)" in admin_text
-    assert "- Paid: no (unverified)" in admin_text
-    assert "- Supplier: Acme Ltd" in reviewer_text and "Paid" not in reviewer_text, "its evidence is unreadable now"
+    assert "Supplier | Acme Ltd\nAmount | 1234.5 (correction)\nPaid | no (unverified)" in admin_text
+    assert "Supplier | Acme Ltd\nAmount | 1234.5 (correction)" in reviewer_text
+    assert "Paid" not in reviewer_text, "its evidence is unreadable now"
 
 
 def test_one_overlong_fact_is_cut_and_its_question_still_mailed(world: Any) -> None:
     question = ask(world, world.reviewer, context=full_facts(1, value="x" * (VALUE_STRING_LIMIT + 1)))
     assert mail_decision(question.pk, "asked") == 2
     ((_subject, text),) = mails(DecisionNotice, world.reviewer, decision=question)
-    (line,) = [line for line in text.splitlines() if line.startswith("- Check 1: ")]
-    assert line == f"- Check 1: {'x' * (FACT_TEXT_LIMIT - 1)}…"
+    (line,) = [line for line in text.splitlines() if line.startswith("Check 1 | ")]
+    assert line == f"Check 1 | {'x' * (FACT_TEXT_LIMIT - 1)}…"
 
 
 def test_an_asked_mail_keeps_far_more_of_each_fact_than_a_digest_does(world: Any) -> None:
@@ -1147,12 +1152,10 @@ def test_an_asked_mail_keeps_far_more_of_each_fact_than_a_digest_does(world: Any
     assert mail_decision(question.pk, "asked") == 2
     assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2)) == 2
 
-    def checks(text: str) -> list[str]:
-        return [line.partition(": ")[2] for line in text.splitlines() if line.startswith("- Check ")]
-
     ((_subject, asked_text),) = mails(DecisionNotice, world.reviewer, decision=question)
     ((_subject, digest_text),) = mails(DigestNotice, world.reviewer)
-    asked, digested = checks(asked_text), checks(digest_text)
+    asked = [line.partition(" | ")[2] for line in asked_text.splitlines() if line.startswith("Check ")]
+    digested = [line.partition(": ")[2] for line in digest_text.splitlines() if line.startswith("- Check ")]
     assert len(asked) == len(digested) == 11
     assert all(line == f"{detail[:FACT_TEXT_LIMIT - 1]}…" for line in asked)
     assert all(line == f"{detail[:DIGEST_FACT_TEXT_LIMIT - 1]}…" for line in digested)
@@ -1189,9 +1192,9 @@ def test_the_fullest_asked_mail_renders(world: Any) -> None:
     question = ask(world, world.reviewer, context=context)
     assert mail_decision(question.pk, "asked") == 2
     ((_subject, text),) = mails(DecisionNotice, world.reviewer, decision=question)
-    lines = [line for line in text.splitlines() if line.startswith("- ") and ": " in line and long[:50] in line]
+    lines = [line for line in text.splitlines() if " | " in line and long[:50] in line]
     assert len(lines) == QUESTION_FACT_LIMIT and "And 1 more fact in the app." in text
-    assert lines[0] == f"- {f'1 {long}'[:FACT_TEXT_LIMIT - 1]}…: {long[:FACT_TEXT_LIMIT - 1]}…"
+    assert lines[0] == f"{f'1 {long}'[:FACT_TEXT_LIMIT - 1]}… | {long[:FACT_TEXT_LIMIT - 1]}…"
 
 
 def test_a_question_with_a_bills_checklist_renders_whole_in_the_asked_mail_and_the_digest(world: Any) -> None:
@@ -1200,8 +1203,229 @@ def test_a_question_with_a_bills_checklist_renders_whole_in_the_asked_mail_and_t
     assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2)) == 2
     ((_subject, asked_text),) = mails(DecisionNotice, world.reviewer, decision=question)
     ((_subject, digest_text),) = mails(DigestNotice, world.reviewer)
-    for text in (asked_text, digest_text):
-        assert all(f"- Check {index}: passed" in text for index in range(1, 12)) and "more fact" not in text
+    assert all(f"Check {index} | passed" in asked_text for index in range(1, 12)) and "more fact" not in asked_text
+    assert all(f"- Check {index}: passed" in digest_text for index in range(1, 12)) and "more fact" not in digest_text
+
+
+# ---------- facts as tables ----------
+
+
+class _DataTables(HTMLParser):
+    """The data tables a mail's HTML holds, in order: each one's caption (its name), headings and rows of cells."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.tables: list[dict[str, Any]] = []
+        self.open = False
+        self.text: str | None = None
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        named = dict(attrs)
+        if tag == "table" and "aria-label" in named:
+            assert "role" not in named, "a data table, not a presentation one"
+            self.tables.append({"caption": named["aria-label"], "columns": [], "rows": []})
+            self.open = True
+        elif self.open and tag == "tbody":
+            self.tables[-1]["body"] = True
+        elif self.open and tag == "tr" and self.tables[-1].get("body"):
+            self.tables[-1]["rows"].append([])
+        elif self.open and tag in ("th", "td"):
+            self.text = ""
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.open and tag == "th" and self.text is not None:
+            self.tables[-1]["columns"].append(self.text)
+            self.text = None
+        elif self.open and tag == "td" and self.text is not None:
+            self.tables[-1]["rows"][-1].append(self.text)
+            self.text = None
+        elif tag == "table":
+            self.open = False
+
+    def handle_data(self, data: str) -> None:
+        if self.text is not None:
+            self.text += data
+
+
+def data_tables(html: str) -> list[dict[str, Any]]:
+    parser = _DataTables()
+    parser.feed(html)
+    parser.close()
+    return [{key: table[key] for key in ("caption", "columns", "rows")} for table in parser.tables]
+
+
+def html_of(ledger: Any, user: Any, **identity: Any) -> list[str]:
+    """The HTML of each mail ``ledger`` recorded for ``user``, as its channel writes it."""
+
+    with system_context(reason=READ):
+        notices = ledger.objects.filter(user=user, **identity).values("message_id")
+        rows = Message._base_manager.select_related("channel").filter(pk__in=notices).order_by("pk")
+        return [
+            alternative.content for row in rows for alternative in row.channel.backend.email_message(row).alternatives
+            if alternative.mimetype == "text/html"
+        ]
+
+
+def plain(label: str, value: Any, authority: str = "source") -> DecisionFact:
+    return DecisionFact(pointer=f"/{label.lower()}", label=label, value=value, authority=authority)
+
+
+def table(label: str, columns: tuple[str, ...], rows: list[list[Any]], authority: str = "source") -> DecisionFact:
+    return DecisionFact(pointer=f"/{label.lower()}", label=label, value=rows, columns=columns, authority=authority)
+
+
+def asked_mail(world: Any, *facts: DecisionFact, reason: str = "") -> tuple[str, str]:
+    """The plain text and HTML of the asked mail the reviewer gets about a question of ``facts``."""
+
+    question = ask(world, world.reviewer, context=DecisionContext(reason=reason, facts=facts))
+    assert mail_decision(question.pk, "asked") == 2
+    ((_subject, text),) = mails(DecisionNotice, world.reviewer, decision=question)
+    (html,) = html_of(DecisionNotice, world.reviewer, decision=question)
+    return text, html
+
+
+def test_an_asked_mail_shows_its_facts_in_order_as_two_column_tables_and_captioned_tables(world: Any) -> None:
+    text, html = asked_mail(
+        world,
+        plain("Supplier", "Acme Ltd"),
+        plain("Number", "INV-7"),
+        table("Lines", ("Description", "Quantity"), [["Tuning", 1], ["Strings", None]], authority="unverified"),
+        plain("Total", "135.00", authority="correction"),
+    )
+    assert data_tables(html) == [
+        {"caption": "", "columns": [], "rows": [["Supplier", "Acme Ltd"], ["Number", "INV-7"]]},
+        {"caption": "Lines (unverified)", "columns": ["Description", "Quantity"],
+         "rows": [["Tuning", "1"], ["Strings", "-"]]},
+        {"caption": "", "columns": [], "rows": [["Total", "135.00 (correction)"]]},
+    ]
+    lines = [line for line in text.splitlines() if line]
+    start = lines.index("Supplier | Acme Ltd")
+    assert lines[start:start + 7] == [
+        "Supplier | Acme Ltd", "Number | INV-7",
+        "Lines (unverified)", "Description | Quantity", "Tuning | 1", "Strings | -",
+        "Total | 135.00 (correction)",
+    ]
+    assert "more row" not in text and "more fact" not in text
+
+
+def test_a_table_fact_shows_its_first_rows_and_counts_the_rest(world: Any) -> None:
+    lines = [[f"Line {index}"] for index in range(1, TABLE_ROW_LIMIT + 2)]
+    text, html = asked_mail(world, table("Lines", ("Line",), lines))
+    (drawn,) = data_tables(html)
+    assert drawn["rows"] == lines[:TABLE_ROW_LIMIT]
+    assert "And 1 more row in the app." in text and "And 1 more row in the app." in html
+    assert f"Line {TABLE_ROW_LIMIT + 1}" not in text + html
+
+
+def test_a_questions_tables_share_one_cell_budget_and_say_what_they_leave_out(world: Any) -> None:
+    """146 for the first table, 48 for six rows of the second, and the third's ten headings no longer fit."""
+
+    wide = ("A", "B", "C", "D", "E", "F")
+
+    def rows(name: str, count: int, width: int = 6) -> list[list[Any]]:
+        return [[f"{name}{row}.{column}" for column in range(width)] for row in range(count)]
+
+    text, html = asked_mail(
+        world,
+        table("First", wide, rows("f", TABLE_ROW_LIMIT)),
+        table("Second", wide, rows("s", TABLE_ROW_LIMIT)),
+        table("Third", tuple("GHIJKLMNOP"), rows("t", 1, width=10)),
+        plain("After", "kept"),
+    )
+    first, second, after = data_tables(html)
+    assert len(first["rows"]) == TABLE_ROW_LIMIT and len(second["rows"]) == 6
+    assert 6 + TABLE_ROW_LIMIT * 7 + 6 + 6 * 7 <= QUESTION_CELL_LIMIT < 6 + TABLE_ROW_LIMIT * 7 + 6 + 7 * 7 + 10
+    assert after == {"caption": "", "columns": [], "rows": [["After", "kept"]]}
+    assert "Third" not in text and "t0.0" not in text
+    for form in (text, html):
+        assert "And 14 more rows in the app." in form and "And 1 more fact in the app." in form
+
+
+def test_a_bills_posting_approval_shows_twenty_lines_and_every_check_whole(world: Any) -> None:
+    """Twelve plain facts, a six-column Lines table of 25 lines and a three-column Checks table of twelve."""
+
+    fields = [plain(f"Field {index}", f"Value {index}") for index in range(1, 13)]
+    lines = table(
+        "Lines", ("Description", "Quantity", "Unit price", "Discount", "Taxes", "Subtotal"),
+        [[f"Concert grand tuning and voicing, visit {index}", index, "120.00", None, "VAT 21%", "145.20"]
+         for index in range(1, 26)],
+    )
+    checks = table(
+        "Checks", ("Check", "Status", "Detail"),
+        [[f"Check {index}", "Passed", f"The bill's figure {index} agrees with the purchase order within 0.5%."]
+         for index in range(1, 13)],
+    )
+    text, html = asked_mail(world, *fields, lines, checks)
+    drawn = data_tables(html)
+    assert [found["caption"] for found in drawn] == ["", "Lines", "Checks"]
+    assert drawn[0]["rows"] == [[f"Field {index}", f"Value {index}"] for index in range(1, 13)]
+    assert drawn[1]["rows"] == [
+        [f"Concert grand tuning and voicing, visit {index}", str(index), "120.00", "-", "VAT 21%", "145.20"]
+        for index in range(1, TABLE_ROW_LIMIT + 1)
+    ]
+    assert drawn[2]["rows"] == [[f"Check {index}", "Passed", f"The bill's figure {index} agrees with the purchase "
+                                 f"order within 0.5%."] for index in range(1, 13)]
+    assert "…" not in text and "And 5 more rows in the app." in text and "more fact" not in text
+
+
+def test_the_headings_and_cells_share_what_the_plain_facts_leave_the_longest_cut_first() -> None:
+    note = plain("Note", "n" * 2_000)
+    big = table("Big", tuple("ABCDEF"), [["ok", *["x" * 1_000] * 5] for _ in range(TABLE_ROW_LIMIT)])
+    (run, drawn), dropped = decision_mail.fact_tables([note, big], text_limit=FACT_TEXT_LIMIT)
+    assert dropped == 0 and run["rows"] == [["Note", f"{'n' * (FACT_TEXT_LIMIT - 1)}…"]], "plain values keep their cut"
+    share = 2 * QUESTION_FACT_LIMIT * FACT_TEXT_LIMIT - len("Note") - FACT_TEXT_LIMIT - len("Big")
+    longest = (share - 6 - 2 * TABLE_ROW_LIMIT) // (5 * TABLE_ROW_LIMIT)
+    assert drawn["columns"] == list("ABCDEF")
+    assert drawn["rows"] == [["ok", *[f"{'x' * (longest - 1)}…"] * 5]] * TABLE_ROW_LIMIT
+    assert sum(len(text) for row in (drawn["columns"], *drawn["rows"]) for text in row) <= share
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        pytest.param("plain", id="fourteen-long-plain-facts-and-a-full-table"),
+        pytest.param("headings", id="fourteen-long-plain-facts-and-two-hundred-headings"),
+        pytest.param("alternating", id="fifteen-tables-alternating"),
+    ],
+)
+def test_the_fullest_asked_mail_with_tables_stays_inside_the_values_and_under_gmails_clipping(
+    world: Any, shape: str,
+) -> None:
+    """Every text as long as a value may be: the mail renders (the JSON, item and render caps) and stays unclipped."""
+
+    long = "y" * VALUE_STRING_LIMIT
+    facts: list[DecisionFact]
+    if shape == "plain":
+        facts = [plain(f"{index} {long}", long) for index in range(14)]
+        facts.append(table(long, tuple(long for _ in range(6)), [[long] * 6] * 30, authority="unverified"))
+    elif shape == "headings":
+        facts = [plain(f"{index} {long}", long) for index in range(14)]
+        facts.append(table(long, tuple(long for _ in range(QUESTION_CELL_LIMIT)), [[long] * QUESTION_CELL_LIMIT]))
+    else:
+        facts = []
+        for index in range(QUESTION_FACT_LIMIT):
+            facts.append(plain(f"{index} {long}", long) if index % 2 == 0
+                         else table(long, tuple(long for _ in range(28)), [[long] * 28] * 3))
+    text, html = asked_mail(world, *facts, reason="r" * (VALUE_STRING_LIMIT + 1))
+    size = len(html.encode())
+    print(f"fullest asked mail, {shape}: {size} bytes of HTML")  # noqa: T201
+    assert size < SIZE_WARNING_BYTES and "Open the decision" in text
+
+
+def test_a_digest_lists_a_table_fact_as_one_line_of_its_text_form(world: Any) -> None:
+    rows = [["Tuning", 1], ["Strings", 2]]
+    question = ask(world, world.reviewer, context=DecisionContext(facts=(
+        plain("Supplier", "Acme Ltd"),
+        table("Lines", ("Description", "Quantity"), rows, authority="correction"),
+        table("Notes", ("Note",), [["z" * 100]] * 50),
+    )))
+    assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2)) == 2
+    ((_subject, text),) = mails(DigestNotice, world.reviewer)
+    (html,) = html_of(DigestNotice, world.reviewer)
+    assert "- Supplier: Acme Ltd" in text and "- Lines: Tuning · 1; Strings · 2 (correction)" in text
+    (notes,) = [line for line in text.splitlines() if line.startswith("- Notes: ")]
+    assert notes == f"- Notes: {('; '.join(['z' * 100] * 50))[:DIGEST_FACT_TEXT_LIMIT - 1]}…"
+    assert data_tables(html) == [] and "Description" not in text and link(question) in text
 
 
 # ---------- the daily digest ----------

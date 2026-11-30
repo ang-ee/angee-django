@@ -3,7 +3,7 @@
 import re
 from collections.abc import Mapping, Sequence
 from inspect import signature
-from typing import Any
+from typing import Annotated, Any, cast
 
 from django.apps import apps
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
@@ -71,9 +71,40 @@ def _value_text(value: JsonValue) -> str:
 
 
 class DecisionFact(EvidenceFact):
+    """One labelled value the card shows beside a question, with its authority and evidence.
+
+    A fact whose ``columns`` name its column headings, one or more, is a **table**:
+    its ``value`` is a list of rows, each a list of exactly one cell per heading, and
+    a cell is a string, a number, a boolean or null. A table names no ``widget`` and
+    no ``row``. Every other fact is plain, ``columns`` ``None``, and its stored form
+    carries no ``columns`` key, so a context stored before tables existed reads
+    unchanged. A table is one fact with one evidence list: a reader is shown it whole
+    or not at all (``Decision.facts_for``). Its author caps its rows.
+    """
+
     evidence: tuple[DecisionRecordReference, ...] = ()
     widget: str | None = None
     row: dict[str, JsonValue] = Field(default_factory=dict)
+    columns: Annotated[tuple[str, ...], Field(min_length=1)] | None = Field(
+        default=None, exclude_if=lambda value: value is None,
+    )
+
+    @model_validator(mode="after")
+    def validate_table(self) -> "DecisionFact":
+        if self.columns is None:
+            return self
+        if self.widget is not None or self.row:
+            raise ValueError("A table fact names no widget and no row.")
+        if not isinstance(self.value, list):
+            raise ValueError("A table fact's value is a list of rows, each a list of cells.")
+        for row in self.value:
+            if not isinstance(row, list):
+                raise ValueError("A table fact's value is a list of rows, each a list of cells.")
+            if len(row) != len(self.columns):
+                raise ValueError(f"Each row of a table fact holds {len(self.columns)} cells, one per column.")
+            if any(isinstance(cell, (list, dict)) for cell in row):
+                raise ValueError("A table cell is a string, a number, a boolean or null.")
+        return self
 
     def as_text(self) -> str:
         """The value as text, as the card's ``FactValue`` writes it without a widget.
@@ -81,11 +112,20 @@ class DecisionFact(EvidenceFact):
         A list joined by ``;``, an object as ``Key value`` pairs joined by `` · `` (its
         keys by :func:`title_case`, its empty members left out), a boolean as Django's
         ``yesno`` in the active language, a ``None`` inside a list as the card's ``-``.
-        A fact a widget reads gives its bare value:
+        A table is its rows joined by ``;``, each its cells joined by `` · ``, without
+        its headings. A fact a widget reads gives its bare value:
         its ``row`` is the widget's context, which only the widget reads, and no widget
         declares a text form yet.
         """
+        if self.columns is not None:
+            return "; ".join(" · ".join(row) for row in self.text_rows())
         return _value_text(self.value)
+
+    def text_rows(self) -> list[list[str]]:
+        """A table's rows with each cell as text, as :meth:`as_text` writes a cell; none for a plain fact."""
+        if self.columns is None:
+            return []
+        return [[_value_text(cell) for cell in row] for row in cast(list[list[JsonValue]], self.value)]
 
 
 class DecisionContext(BaseModel):

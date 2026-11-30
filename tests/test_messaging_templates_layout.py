@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 import yaml
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from rebac import system_context
 
 from angee.brandkit.testing.models import BrandKit
@@ -269,3 +270,97 @@ def test_the_readme_recipe_for_shipping_a_template_names_a_file_the_loader_resol
         entry = ResourceEntry.from_declaration(apps.get_app_config("messaging_templates"), "install", declaration)
         label = entry.model or entry.infer_model_label()
         assert apps.get_model(label) is MessageTemplate, declaration
+
+
+# ---------- the table block ----------
+
+
+def _table(library: Any, **values: Any) -> Any:
+    with system_context(reason="tests.messaging_templates.layout"):
+        return library["rows"][("block", "table", "en")].render(values, kit=library["kit"])
+
+
+def test_the_table_blocks_sample_renders_with_no_warning(library: Any) -> None:
+    with system_context(reason="tests.messaging_templates.layout"):
+        preview = library["rows"][("block", "table", "en")].preview(kit=library["kit"])
+    assert preview.rendered is not None and preview.warnings == []
+
+
+def test_the_table_block_is_a_data_table_as_wide_as_the_mail(library: Any) -> None:
+    rendered = _table(library, caption="Order lines", columns=["Item", "Price"],
+                      rows=[["Piano tuning", "120.00"], ["Travel", "15.00"]])
+    document = _document(rendered.html)
+    (table,) = [attrs for name, attrs, _ in document.elements if name == "table"]
+    assert "role" not in table and table["aria-label"] == "Order lines"
+    style = table["style"] or ""
+    assert table["width"] == "100%" and "width:100%" in style and "border-collapse:collapse" in style
+    assert library["kit"].font_body in style and "word-break:break-word" in style, "the cells inherit both"
+    heads = [attrs for name, attrs, _ in document.elements if name == "th"]
+    cells = [attrs for name, attrs, _ in document.elements if name == "td"]
+    assert len(heads) == 2 and all(attrs["scope"] == "col" for attrs in heads)
+    assert len(cells) == 4
+    for attrs in (*heads, *cells):
+        style = attrs["style"] or ""
+        assert "padding:6px 8px" in style and "font-size:14px;line-height:20px" in style
+        assert re.search(r"border-bottom:1px solid #[0-9a-f]{6}", style), style
+        assert {"brand-border"} <= set((attrs["class"] or "").split())
+    assert all("brand-muted" in (attrs["class"] or "") for attrs in heads)
+    assert all("brand-text" in (attrs["class"] or "") for attrs in cells)
+    assert document.tags.index("p") < document.tags.index("table"), "the caption stands above the table"
+    lines = ["Order lines", "Item | Price", "Piano tuning | 120.00", "Travel | 15.00"]
+    assert rendered.plain_text.splitlines() == lines
+
+
+def test_a_table_with_no_headings_has_no_heading_row_in_either_form(library: Any) -> None:
+    rendered = _table(library, caption="", columns=[], rows=[["Supplier", "Acme Ltd"], ["Total", "135.00 EUR"]])
+    document = _document(rendered.html)
+    assert not {"thead", "th", "p"} & set(document.tags)
+    assert [name for name, _, _ in document.elements if name == "td"] == ["td"] * 4
+    assert rendered.plain_text.splitlines() == ["Supplier | Acme Ltd", "Total | 135.00 EUR"]
+    captioned = _table(library, caption="Bill", columns=[], rows=[["Supplier", "Acme Ltd"]])
+    assert not {"thead", "th"} & set(_document(captioned.html).tags)
+    assert captioned.plain_text.splitlines() == ["Bill", "Supplier | Acme Ltd"], "no empty heading line"
+
+
+def test_a_table_cell_is_text_never_markup(library: Any) -> None:
+    rendered = _table(library, caption="<b>x</b>", columns=["<th>"], rows=[['<a href="https://evil.test/">y</a>']])
+    assert "<b>" not in rendered.html and "<a href" not in rendered.html
+    assert "&lt;b&gt;x&lt;/b&gt;" in rendered.html and "&lt;th&gt;" in rendered.html
+    assert rendered.plain_text.splitlines() == ["<b>x</b>", "<th>", '<a href="https://evil.test/">y</a>']
+
+
+def test_a_right_to_left_table_aligns_its_headings_to_the_right(library: Any) -> None:
+    with system_context(reason="tests.messaging_templates.layout"):
+        block = library["rows"][("block", "table", "en")]
+        template = MessageTemplate(
+            kind=MessageTemplateKind.TEMPLATE, key="tests.table_rtl", language="ar", name="Table", format="markdown",
+            layout="base", subject="Table", preheader="Table.",
+            source='{% include "blocks/table" with caption=caption columns=columns rows=rows only %}',
+            variables={"caption": "x", "columns.*": "x", "rows.*.*": "x"},
+        )
+        template.full_clean()
+        template.save()
+        rendered = template.render({"caption": "", "columns": ["A"], "rows": [["1"]]}, kit=library["kit"])
+    assert block.language == "en" and "text-align:right" in rendered.html
+
+
+def test_an_override_of_the_table_block_is_judged_as_any_blocks_is(library: Any) -> None:
+    shipped = library["rows"][("block", "table", "en")]
+    cell = '<td\nclass="brand-text brand-border"'
+    assert shipped.source.count(cell) == 1 and shipped.source.count("{{ cell }}</td>") == 1
+    with system_context(reason="tests.messaging_templates.layout"):
+        override = MessageTemplate.objects.override(shipped)
+        override.source = shipped.source.replace("{{ cell }}</td>", "{{ cell|linebreaksbr }}</td>")
+        override.full_clean()
+        override.save()
+        rendered = override.render({"caption": "", "columns": [], "rows": [["Two\nlines"]]}, kit=library["kit"])
+        assert "Two<br>lines" in rendered.html
+        for edit, refusal in (
+            ((cell, '<td onclick="go()"\nclass="brand-text brand-border"'), "onclick attribute is not one a mail"),
+            (("{{ cell }}</td>", "<script>{{ cell }}</script></td>"), "elements alone"),
+            (("{{ cell }}</td>", '<a href="{{ cell }}">x</a></td>'), "url"),
+        ):
+            override.source = shipped.source.replace(*edit)
+            with pytest.raises(ValidationError) as refused:
+                override.full_clean()
+            assert any(refusal in message for message in refused.value.messages), refused.value.messages

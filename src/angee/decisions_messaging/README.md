@@ -71,17 +71,48 @@ Each mail is written from values read for that one person, in their own scope:
 question's facts they are shown (the first `QUESTION_FACT_LIMIT`, with a count of the
 rest), and `Decision.requester_name(person)` who asked, so a mail never shows a
 label, a fact or a name the person could not read in the app, even after their read
-was revoked. The facts are a short list of label and value (`DecisionFact.as_text`,
-the card's text form), marked "(corrected)" or "(unverified)" when the value is not
-the source's; a fact a widget reads gives its bare value. A fact's label and value
-are each cut with an ellipsis to a length derived from the renderer's limits
+was revoked. A table fact is shown whole or not at all, since its one evidence list
+decides it. How the facts read depends on the mail:
+
+- **Asked and reminder mails** show them as tables, through the message template
+  library's `table` block, in order, as the card shows them as grids
+  (`fact_tables`; the rule is written twice, here and in decisions' card): each run
+  of consecutive plain facts is one table of two columns without headings, a label
+  then a value, and each table fact is its own table, captioned by its label, with
+  its headings and rows. A table fact shows its first `TABLE_ROW_LIMIT` (20) rows, as
+  many of them as the question's `QUESTION_CELL_LIMIT` (200) still holds: each
+  heading, row and cell spends one, the loop render and value item it costs, so a
+  six-column table of twenty rows spends 146. "And N more rows in the app." follows
+  a table that leaves rows out, and a table fact whose headings no longer fit is left
+  out whole and counted in "And N more facts in the app.", so nothing is cut
+  silently. A bill of twelve plain facts, a six-column Lines table and a
+  three-column Checks table of twelve rows shows twenty lines and every check whole.
+- **The digest**, which lists up to `DIGEST_QUESTION_LIMIT` questions, lists each
+  fact as one line of label and value, a table fact as its text form
+  (`DecisionFact.as_text`, its rows on one line), so it stays compact: tables in ten
+  questions would pass a render's budget.
+
+A value is its text form (`DecisionFact.as_text`, the card's), and a fact a widget
+reads gives its bare value. A value that is not the source's is followed by the
+card's word for it, "(correction)" or "(unverified)", which the bridge writes as a
+translatable string in the mail's language (`authority_note`), on a table fact's
+caption too; an override of the question part can no longer reword it. Each text is
+cut with an ellipsis to a length derived from the renderer's limits
 (`VALUES_JSON_LIMIT`, `VALUE_STRING_LIMIT`) for the questions the mail lists, so the
-fullest mail stays inside them: `FACT_TEXT_LIMIT` in an asked or reminder mail, which
-carries one question, and `DIGEST_FACT_TEXT_LIMIT` in the digest, which shares the
-same budget among up to `DIGEST_QUESTION_LIMIT`. The question's reason is cut the
-same way, to `REASON_TEXT_LIMIT` or `DIGEST_REASON_TEXT_LIMIT`. The app shows them
-whole. This holds
-whatever authority `decision_asked` was sent under, which a supersede elevates. The
+fullest mail stays inside them: a plain fact's label and value and a table fact's
+caption to `FACT_TEXT_LIMIT` (833) in an asked or reminder mail, which carries one
+question, and to `DIGEST_FACT_TEXT_LIMIT` (83) in the digest, which shares the same
+budget among up to `DIGEST_QUESTION_LIMIT`. In an asked or reminder mail the
+headings and cells of the table facts share what those texts leave of the facts'
+half of the mail (fifteen plain facts' worth, 24,990 characters), the longest cut
+first and none longer than a plain value; short cells stay whole. The fullest such
+mail spends at most 390 of a render's 500 loop and include renders and 376 of its
+500 value items, and its HTML, the default kit's markup summed with the longest
+text every limit admits, is about 84 KB, under Gmail's clipping size (about
+102 KB); a kit's font stack of the most 255 characters adds about 6 KB.
+`_text_limit` in the models module states the arithmetic. The question's reason is
+cut the same way, to `REASON_TEXT_LIMIT` or `DIGEST_REASON_TEXT_LIMIT`. The app
+shows them whole. This holds whatever authority `decision_asked` was sent under, which a supersede elevates. The
 question's kind, reason, due time and choices are the same for everyone it is put to.
 A question names its first choices (`QUESTION_CHOICE_LIMIT` in an asked or reminder
 mail, `DIGEST_CHOICE_LIMIT` per question in a digest, each a quarter of the
@@ -98,7 +129,13 @@ rows are `decisions_messaging.decision_asked`, `decisions_messaging.decision_rem
 and `decisions_messaging.decision_digest`. Each includes the part
 `decisions_messaging.question`, which says what one question is about and ends with
 one "Open the decision" button. A deployment overrides any of them as it overrides
-any shipped row.
+any shipped row. The part takes the question's facts as `question.facts.*` (`label`,
+`value`) in the digest and as `question.tables.*` (`caption`, `columns.*`,
+`rows.*.*`, `more_rows`) in the asked and reminder mails, the other one empty. An
+override of the part or of one of the three templates written before tables no
+longer agrees with the rows it includes or is included by: the walk refuses it, and
+each run fails once saying to edit that template row, until the override is reset
+(deleted) or rewritten from the new shipped default.
 
 Decision mail renders in the deployment's default brand kit (it names none), so a
 deployment needs a default brand kit for decision mail.

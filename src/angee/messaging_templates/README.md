@@ -164,10 +164,10 @@ preview's 2 s (`review patched` in `test_preview_time`).
 | One row, before anything parses it | `SOURCE_LIMIT` (50,000 characters a column), `LINE_LIMIT`, `OPENERS_PER_LINE`, no opener that opens no template code, `NESTING_LIMIT`, `MARKDOWN_BRACKETS_PER_LINE`, `MARKDOWN_LABEL_SCAN_LIMIT` (50,000 characters of label scans, from the block pass alone); then `CONDITION_OPERATOR_LIMIT`, `FILTERS_PER_EXPRESSION`, `LITERAL_LIMIT` | `headings`, `rules`, `images`: refused before the Markdown pass; the construct table below |
 | One form, straight after the Markdown pass | `FORM_SPAN_LIMIT` (2,000 spans), `TEXT_LIMIT` characters of text, `FORM_OPENERS_PER_LINE` | `headings`, `rules`, refused before the HTML checks read them |
 | The walk, as it gathers rows | `WALK_SOURCE_LIMIT` (150,000 characters of source), each level counted from its rows' `text_length` (the database's `Length`, in characters) before their text is read; `WALK_VARIABLES_LIMIT` (100,000 characters of the rows' `variables` as JSON), each level counted from its rows' `variables_length` before their `variables` are read, and each row again in characters (`json.dumps(..., ensure_ascii=False)`): a bound, not an exact count. On PostgreSQL the two agree in length; on SQLite the level's count reads Django's stored text, which writes each non-ASCII character as a six-character escape (an astral one as twelve), so there the rows a walk includes declare at most about 16,600 non-ASCII characters together (8,300 astral), while a row's own walk counts characters; `description` and `sample` never read; each checked row's nodes, outputs and text against the tree's caps; what its rows' checks read, `WALK_READ_LIMIT` (600,000 characters of forms) and `WALK_SPAN_READ_LIMIT` (4,000 spans), comments included; no row fetched past `INCLUDE_DEPTH_LIMIT` includes below its tree's root; a saving walk's include targets resolved in one query a level | `quotes`, `single`, `fivedeep`, `thousand`: refused after one to three row checks; `combined`: refused at the read caps after four; a chain of 900 includes: 27 queries on the saving walk, 6 on the render-side judge (`test_a_chain_past_the_include_depth_is_refused_before_the_gather_reads_it`); a level of 600 parts of 48,999 characters: refused with none of its text read, in one query (`test_a_level_is_counted_before_its_text_is_read`); a tree of exactly 150,000 characters, astral ones among them, renders (`test_a_walk_at_the_source_cap_renders_and_one_character_more_is_refused_unread`); 400 parts each declaring one 40,000-character description or path: refused with none of their variables read (`test_a_level_s_variables_are_counted_before_they_are_read`); a tree declaring exactly 100,000 characters renders (`test_a_walk_at_the_variables_cap_renders_and_one_character_more_is_refused_unread`); `test_a_saving_walk_resolves_a_level_in_one_query` (24 queries: a level is two, its sizes and rows, then its text) |
-| Each tree a pass renders | `NODE_LIMIT`, `OUTPUT_LIMIT`, `TEXT_LIMIT`, `LOOP_DEPTH_LIMIT`, `INCLUDE_DEPTH_LIMIT` | `review` |
+| Each tree a pass renders | `NODE_LIMIT`, `OUTPUT_LIMIT`, `TEXT_LIMIT`, `LOOP_DEPTH_LIMIT` (four loops, counted through includes: the `table` block's rows and cells inside a list of tables inside a list of questions; each iteration at every depth spends the pass's `RenderBudget`, so a deeper loop does no more work), `INCLUDE_DEPTH_LIMIT` | `review`; `18-loop-depth` refuses five |
 | Each pass | `RenderBudget`: 500 loop or include renders, 200,000 characters of loop output, 500,000 of filter input; a tenth for the subject and preheader | `q11b-combined`, `review`'s render, `review-subject` |
 | The values | `prepare()` costs a constant per declared path per value; `VALUES_JSON_LIMIT`, `VALUE_STRING_LIMIT`, `VALUE_ITEMS_LIMIT` | `dated` |
-| The call stack | the caps above keep the deepest admitted row (16 nested tags in each of four rows, three includes, two loops, a ten-operator condition) 254 frames over its caller's | `test_the_deepest_admitted_row_and_values_render` (under 300) |
+| The call stack | the caps above keep the deepest admitted row (16 nested tags in each of four rows, three includes, four loops, a ten-operator condition) 259 frames over its caller's | `test_the_deepest_admitted_row_and_values_render` (under 300) |
 
 The Markdown pass and the row checks scan per opener in the inline constructs below, and nowhere else; the block
 rules scan each line once, and the HTML rules are off. Each row's worst cost is measured on one row of 49 lines of 999
@@ -510,9 +510,15 @@ error output unless the host configures logging otherwise; the shipped row
 refuses at render until the deployment fixes its row. Saving an included row
 does not judge the rows that include it.
 
-This addon ships the `base` layout, the `header`, `footer`, `button`, `quote` and
-`record_card` blocks and the `greeting`, `ignore_notice` and `signature` parts, in
-English and, for the parts, Spanish. The layout is one 600px column with the
+This addon ships the `base` layout, the `header`, `footer`, `button`, `quote`,
+`record_card` and `table` blocks and the `greeting`, `ignore_notice` and `signature` parts, in
+English and, for the parts, Spanish. The `table` block is a data table, not a
+presentation one: an optional `caption` above it, `columns.*` as `th scope="col"`
+headings (no heading row when there are none) and `rows.*.*` as its cells, as wide as
+the mail, its cells padded and ruled, long words broken; its plain-text form is the
+caption, then the headings and each row on a line, cells joined by ` | `. Its two loops
+count toward the walk's `LOOP_DEPTH_LIMIT` of four through includes, so a row may
+list tables, and a list may hold such rows, but no deeper. The layout is one 600px column with the
 header and footer blocks around the content; it writes the light colours inline
 and sets the dark ones in `<style>` from role classes (`brand-text`,
 `brand-primary`, …), and `.brand-radius` rounds the button and the record card.

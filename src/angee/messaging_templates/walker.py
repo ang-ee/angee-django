@@ -140,7 +140,10 @@ DATE_FORMAT_NAMES = frozenset({
 })
 NODE_LIMIT = 1_000
 OUTPUT_LIMIT = 300
-LOOP_DEPTH_LIMIT = 2
+LOOP_DEPTH_LIMIT = 4
+"""The most loops one tree nests, counted through includes. A table (rows, then cells) is two, so a row listing tables
+in a list of its own reaches four: decision mail's digest loops its questions, each question its tables. The work
+stays bounded by the pass's ``RenderBudget``, which charges every iteration at every depth."""
 INCLUDE_DEPTH_LIMIT = 3
 TEXT_LIMIT = 200_000
 FORM_SPAN_LIMIT = 2 * 1_000

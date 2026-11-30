@@ -462,9 +462,8 @@ LONG = "a" * 1_001
                      "True is a name the mail", id="18-constant"),
         pytest.param({"source": "{% for lang in items %}{% endfor %}", "variables": {"items.*": "x"}},
                      "lang is a name the mail", id="18-loop-variable"),
-        pytest.param({"source": "{% for i in items %}{% for j in items %}{% for k in items %}{% endfor %}{% endfor %}"
-                                "{% endfor %}", "variables": {"items.*": "x"}}, "loops nest over 2",
-                     id="18-loop-depth"),
+        pytest.param({"source": "{% for i in items %}" * 5 + "{% endfor %}" * 5, "variables": {"items.*": "x"}},
+                     "loops nest over 4", id="18-loop-depth"),
         pytest.param({"source": "\n".join(["{{ a }}" * 25] * 13), "format": "html", "text_source": "x",
                       "variables": {"a": "x"}}, "over 300 outputs", id="18-outputs"),
     ],
@@ -2078,7 +2077,7 @@ def test_a_lone_surrogate_is_refused_as_invalid_values(plain: Any, kit: Any) -> 
 
 
 def test_the_deepest_admitted_row_and_values_render(plain: Any, kit: Any) -> None:
-    """Tags nested 16 deep in each of four rows, three includes, two loops, eight-segment paths and a condition of
+    """Tags nested 16 deep in each of four rows, three includes, four loops, eight-segment paths and a condition of
     ten operators: the walk and the render stay far under Python's default recursion limit, so no RecursionError,
     which stays unconverted, can arise from a row."""
 
@@ -2093,13 +2092,13 @@ def test_the_deepest_admitted_row_and_values_render(plain: Any, kit: Any) -> Non
                          ("depth1", nested('{% include "parts/depth2" with x=x only %}'))):
         _row("part", name, format="html", source=source, text_source=source, variables={"x": "x"})
     deep = "a.b.c.d.e.f.g.h"
-    body = ("{% for o in outer %}{% for i in o.inner %}{% with x=i.v %}"
-            + nested('{% include "parts/depth1" with x=x only %}', 13)
-            + "{% endwith %}{% endfor %}{% endfor %}{{ " + deep + " }}")
-    template = _mail(body, {"outer.*.inner.*.v": "x", deep: "x"}, format="html", text_source=body,
+    body = ("{% for o in outer %}{% for i in o %}{% for j in i %}{% for k in j %}{% with x=k.v %}"
+            + nested('{% include "parts/depth1" with x=x only %}', 11)
+            + "{% endwith %}{% endfor %}{% endfor %}{% endfor %}{% endfor %}{{ " + deep + " }}")
+    template = _mail(body, {"outer.*.*.*.*.v": "x", deep: "x"}, format="html", text_source=body,
                      key="tests.deepest")
     assert _refusals(template) == []
-    values: dict[str, Any] = {"outer": [{"inner": [{"v": "Deep"}] * 10}] * 10}
+    values: dict[str, Any] = {"outer": [[[[{"v": "Deep"}] * 2] * 2] * 5] * 5}
     node = values
     for segment in deep.split("."):
         node = node.setdefault(segment, {}) if segment != "h" else node.setdefault(segment, "Eight")

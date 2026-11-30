@@ -60,13 +60,14 @@ every row's labels (`Decision.concern_records_prefetch`). A list a caller reads
 itself, as the record timeline and the mails do, takes both through
 `Decision.reader_prefetches(reader)`; a mail adds the requester's name
 (`Decision.requester_names_prefetch`). `decision.facts_for(reader)`
-is its facts that have a value, in stored order, as the card's grid shows them; the
+is its facts that have a value, in stored order, as the card shows them; the
 caller slices, as with `concern_labels`. A fact's `row` is its widget's context and
 names no record. `decision.readable_answered_for(reader)` and
 `readable_answer_evidence(reader)` likewise leave out a reference to a dropped model.
 `fact.as_text()` is the one text form of a
 fact's value, the card's without a widget: object keys by `title_case`, the card's
-`titleCase`, and a widget fact's bare value.
+`titleCase`, a table's rows joined by `;` and their cells by ` · `, and a widget
+fact's bare value; `fact.text_rows()` is a table's rows with each cell in that form.
 `decision.get_absolute_url()` is the question's console path,
 `/decisions/<public id>`: the [web fragment's](web/README.md) record route, which a
 link sent outside the app joins to the public origin.
@@ -154,6 +155,14 @@ alternative that keeps its current values.
 The question and answer controls precede compact supporting facts. Facts may
 declare a registered read widget and its sibling row context, so formatting
 stays with the app's widgets rather than the decision renderer.
+A fact may instead be a **table**: `DecisionFact.columns` names its column headings,
+and its value is a list of rows, each one string, number, boolean or null per
+heading; a table names no widget and no row, and the model refuses any other shape,
+saying why. A plain fact stores no `columns`, so contexts stored before tables read
+unchanged. A table is one fact with one evidence list, so a reader is shown it whole
+or not at all. The card draws the facts in order: each run of consecutive plain
+facts is one grid, and each table stands alone under its label, scrolling sideways
+inside the card. Its author caps its rows.
 Facts describe evidence; proposed fields live only in alternatives' actions.
 The models are `Decision` and `DecisionRecord`.
 

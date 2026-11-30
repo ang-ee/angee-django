@@ -1,6 +1,7 @@
 """A question's facts as one reader is shown them: the readable ones, in stored order."""
 
 import pytest
+from pydantic import ValidationError
 from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
@@ -13,6 +14,7 @@ from angee.decisions.contracts import (
     title_case,
 )
 from angee.decisions.testing.models import Decision
+from angee.provenance.evidence import FactAuthority
 from tests.conftest import create_user, vault_for
 
 
@@ -132,3 +134,79 @@ def test_a_fact_has_one_text_form(value, widget, text):
     fact = DecisionFact(pointer="/x", label="X", value=value, authority="source", widget=widget,
                         row={"currency": "EUR", "precision": 2})
     assert fact.as_text() == text
+
+
+# ---------- a fact may be a table ----------
+
+LINES = DecisionFact(
+    pointer="/lines", label="Lines", authority=FactAuthority.SOURCE, columns=("Description", "Quantity", "Paid"),
+    value=[["Piano tuning", 1, True], ["Travel", None, False], ["Strings", 2.5, None]],
+)
+
+
+def test_a_table_fact_is_written_as_its_rows_cells_by_a_dot_and_rows_by_a_semicolon():
+    assert LINES.as_text() == "Piano tuning · 1 · yes; Travel · - · no; Strings · 2.5 · -"
+    assert LINES.text_rows() == [["Piano tuning", "1", "yes"], ["Travel", "-", "no"], ["Strings", "2.5", "-"]]
+    assert LINES.model_copy(update={"value": []}).as_text() == ""
+    assert _fact("Supplier", "Acme Ltd").text_rows() == []
+
+
+@pytest.mark.parametrize(
+    ("shape", "refusal"),
+    [
+        pytest.param({"columns": ()}, "at least 1 item", id="no-headings"),
+        pytest.param({"value": "Piano tuning"}, "a list of rows, each a list of cells", id="not-a-list"),
+        pytest.param({"value": ["Piano tuning"]}, "a list of rows, each a list of cells", id="a-row-not-a-list"),
+        pytest.param({"value": [["Piano tuning", 1]]}, "holds 3 cells, one per column", id="short-row"),
+        pytest.param({"value": [["Piano tuning", 1, True, "x"]]}, "holds 3 cells, one per column", id="long-row"),
+        pytest.param({"value": [["Piano tuning", [1], True]]}, "a string, a number, a boolean or null", id="list-cell"),
+        pytest.param({"value": [["Piano tuning", {"n": 1}, True]]}, "a string, a number, a boolean or null",
+                     id="object-cell"),
+        pytest.param({"widget": "money"}, "names no widget and no row", id="widget"),
+        pytest.param({"row": {"currency": "EUR"}}, "names no widget and no row", id="row"),
+    ],
+)
+def test_a_table_fact_of_any_other_shape_is_refused_and_says_why(shape, refusal):
+    with pytest.raises(ValidationError, match=refusal):
+        DecisionFact.model_validate({**LINES.model_dump(mode="json"), **shape})
+
+
+def test_a_plain_fact_stores_no_columns_and_a_context_stored_before_tables_still_validates():
+    stored = {"reason": "Check the bill", "facts": [
+        {"pointer": "/supplier", "label": "Supplier", "value": "Acme Ltd", "authority": "source",
+         "evidence": [], "widget": None, "row": {}},
+    ], "references": []}
+    context = DecisionContext.model_validate(stored)
+    assert context.facts[0].columns is None
+    assert context.model_dump(mode="json") == stored
+
+
+def test_a_context_holding_a_table_fact_round_trips_through_storage(question):
+    issuer, *_ = question
+    supplier = _fact("Supplier", "Acme Ltd")
+    decision = Decision.objects.ask(DecisionRequest(
+        kind="review_lines", records=(vault_for(issuer, name="Bill"),),
+        requester=issuer, proposal={"alternatives": [{"key": "keep", "label": "Keep", "outcome": "done"}]},
+        context=DecisionContext(facts=(supplier, LINES)),
+    ), actor=issuer)
+    stored = Decision.system_queryset().get(pk=decision.pk)
+    assert [fact.get("columns") for fact in stored.context["facts"]] == [None, ["Description", "Quantity", "Paid"]]
+    assert "columns" not in stored.context["facts"][0]
+    assert DecisionContext.model_validate(stored.context).facts == (supplier, LINES)
+    assert stored.facts_for(issuer) == [supplier, LINES]
+
+
+def test_a_reader_who_may_not_read_a_tables_evidence_is_shown_no_part_of_it(question):
+    issuer, reviewer, _outsider, statement, row = question
+    lines = LINES.model_copy(update={"evidence": (DecisionRecordReference.of(statement),)})
+    context = DecisionContext.model_validate(row.context)
+    with system_context(reason="test.facts.table"):
+        Decision.system_queryset().filter(pk=row.pk).owner_update(
+            context=context.model_copy(update={"facts": (*context.facts, lines)}).model_dump(mode="json"),
+        )
+    row = Decision.system_queryset().get(pk=row.pk)
+    assert labels(row.facts_for(reviewer))[-1] == "Lines"
+    _revoke_viewer(statement, reviewer)
+    row = Decision.system_queryset().get(pk=row.pk)
+    assert "Lines" not in labels(row.facts_for(reviewer))
+    assert labels(row.facts_for(issuer))[-1] == "Lines" and row.facts_for(issuer)[-1] == lines
