@@ -238,7 +238,8 @@ permission on `auth/user`. IAM owns the set and its shared refusals
 
 **Sign-in link** — a single-use link an administrator emails a person so they
 sign in once without a password; it expires, a newer link retires it, and it
-is never sent to a protected account. Owned by
+is never sent to a protected account. Its mail is the message template
+`iam_messaging.sign_in_link`, sent as **System mail**. Owned by
 [`angee.iam_messaging`](../src/angee/iam_messaging/README.md); a host without
 that addon has none.
 
@@ -392,8 +393,8 @@ a sender is read; the message's source keeps its `From` header. See
 [the message model](../src/angee/messaging/models.py).
 
 **Recipient** — whom a message is addressed to: one concept at two levels. As
-addresses, the message's `Recipient` rows, one per handle and envelope role
-(`to`, `cc`, `bcc`), each recording the address a compose was given for it
+addresses, the message's `Recipient` rows, one per mailbox of a handle and
+envelope role (`to`, `cc`, `bcc`), each recording the address a compose was given for it
 (`Recipient.address`, empty for one no caller handed as an address), which the message
 is mailed at; as accounts, chatter's direct addressees
 (`recipient_user_ids`, `suggested_recipients`). See

@@ -70,10 +70,6 @@ import {
   type FormSectionModel,
 } from "./form-view-model";
 import {
-  lineRowErrorsFromDottedPaths,
-  type ValidationErrors,
-} from "./validation-errors";
-import {
   useFormViewRecordChrome,
   type FormViewRecordChromeSurface,
 } from "./use-form-view-record-chrome";
@@ -174,6 +170,8 @@ export interface UseFormViewSurfaceProps {
   defaultValues?: Record<string, unknown>;
   acknowledgedSource?: FormViewAcknowledgedSource;
   onSaved?: (row: Row) => void;
+  /** Called after the native trash action succeeds, for example to close a routed record. */
+  onTrashed?: () => void;
   submit?: FormSubmit;
   createSubmit?: FormSubmit;
   /** Additional model caches refreshed after an accepted save. */
@@ -239,7 +237,6 @@ export interface FormViewSurface
   linesTrailing: boolean;
   railGroups: readonly RecordRailGroupProps[];
   subtitleParts: readonly React.ReactNode[];
-  lineRowErrors: readonly (ValidationErrors | undefined)[] | undefined;
   declaredActions: readonly RecordActionDescriptor[];
   genericActions: readonly RecordActionDescriptor[];
   actionsBlocked: boolean;
@@ -272,6 +269,7 @@ export function useFormViewSurface({
   defaultValues,
   acknowledgedSource,
   onSaved,
+  onTrashed,
   submit,
   createSubmit,
   invalidateModels,
@@ -799,7 +797,7 @@ export function useFormViewSurface({
     t("form.record"),
   ), [modelMetadata, t, titleField]);
   const archiveActions = useArchiveActions(modelMetadata);
-  const trashActions = useTrashActions(dataResource, { name: recordName });
+  const trashActions = useTrashActions(dataResource, { name: recordName, onTrashed });
   const genericActions = React.useMemo(
     () => isCreate || readOnly ? [] : [...(submit ? [] : archiveActions), ...trashActions],
     [archiveActions, isCreate, readOnly, submit, trashActions],
@@ -862,16 +860,6 @@ export function useFormViewSurface({
         developerMode,
       ),
     [developerMode, id, modelMetadata, save.displayRecord, t],
-  );
-  const lineRowErrors = React.useMemo(
-    () =>
-      save.linesActive && save.linesField
-        ? lineRowErrorsFromDottedPaths(
-            save.serverFieldErrors,
-            save.linesField,
-          )
-        : undefined,
-    [save.linesActive, save.linesField, save.serverFieldErrors],
   );
   const recordToolbarContext = React.useMemo<RecordToolbarContext>(
     () => ({
@@ -997,7 +985,6 @@ export function useFormViewSurface({
     linesTrailing,
     railGroups: visibleRailGroups,
     subtitleParts,
-    lineRowErrors,
     declaredActions,
     genericActions,
     actionsBlocked,
