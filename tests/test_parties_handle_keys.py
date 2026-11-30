@@ -588,9 +588,14 @@ def test_the_rule_was_pinned_under_the_unicode_data_this_interpreter_reads() -> 
     ``Handle.NORMALIZATION_VERSION`` so provisioning keys stored handles again, and plan an iam data step for stored
     account emails (``angee.base.email_addresses``)."""
 
-    assert unicodedata.unidata_version == NORMALIZATION_UNICODE[Handle.NORMALIZATION_VERSION], (
-        f"This interpreter reads Unicode {unicodedata.unidata_version}; the handle rule's version "
-        f"{Handle.NORMALIZATION_VERSION} was pinned under {NORMALIZATION_UNICODE[Handle.NORMALIZATION_VERSION]}."
+    version, unicode = Handle.NORMALIZATION_VERSION, unicodedata.unidata_version
+    pinned = NORMALIZATION_UNICODE.get(version)
+    assert pinned is not None, (
+        f"The handle rule's version {version} pins no Unicode data: once its sample is checked under this "
+        f"interpreter, add {version}: {unicode!r} to NORMALIZATION_UNICODE."
+    )
+    assert unicode == pinned, (
+        f"This interpreter reads Unicode {unicode}; the handle rule's version {version} was pinned under {pinned}."
     )
 
 
