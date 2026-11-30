@@ -30,7 +30,7 @@ from angee.base.build import extension_source_map
 from angee.base.testing.permissions import emit_permissions, installed_field_owners
 from angee.provenance.context import changeset
 from angee.provenance.testing import load_statement_sources
-from tests.chatterdemo.models import ChatterDoc
+from angee.messaging.testing.chatter.models import ChatterDoc
 Task = apps.get_model('projects', 'Task')
 ActivityType = apps.get_model('projects', 'ActivityType')
 Attachment = apps.get_model('messaging', 'ThreadAttachment')

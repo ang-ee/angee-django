@@ -14,14 +14,6 @@ import strawberry
 from django.core.exceptions import ImproperlyConfigured
 from django.db import models
 from django.db.backends.postgresql.base import DatabaseWrapper
-from graphql import (
-    GraphQLError,
-    Undefined,
-    build_schema,
-    coerce_input_value,
-    get_named_type,
-    validate_input_value,
-)
 from strawberry.scalars import JSON
 from strawberry_django_hasura import hasura_config
 from strawberry_django_hasura.inputs import build_bool_exp, comparison_for_python_type, host_module
@@ -39,6 +31,14 @@ from angee.graphql.data.contracts import (
 )
 from angee.graphql.data.lookups import resource_filter_lookups
 from angee.graphql.data.query import ResourceQueryProjection
+from graphql import (
+    GraphQLError,
+    Undefined,
+    build_schema,
+    coerce_input_value,
+    get_named_type,
+    validate_input_value,
+)
 
 _SCHEMA = """
 interface Node { id: ID! }
@@ -386,7 +386,7 @@ _SCALAR_OPERANDS = {
     "choice": "open",
 }
 _OPERATOR_FIXTURE = (
-    Path(__file__).resolve().parents[1] / "packages/app/src/tests/fixtures/resource-query-operators.json"
+    Path(__file__).resolve().parents[4] / "packages/app/src/tests/fixtures/resource-query-operators.json"
 )
 _TIME_OPERANDS = {
     "valid": [

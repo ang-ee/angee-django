@@ -21,10 +21,10 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
-from tests.chatterdemo.models import ChatterDoc
 
 from angee.base.exceptions import RecordAccessSubjectRefused
 from angee.iam.testing import create_platform_admin
+from angee.messaging.testing.chatter.models import ChatterDoc
 
 Message = apps.get_model("messaging", "Message")
 Part = apps.get_model("messaging", "Part")

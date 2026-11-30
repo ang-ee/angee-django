@@ -9,9 +9,9 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from tests.composed_host import COMPOSED_TEST_TIMEOUT
 
 from angee.base.testing.packages import write_addon_distribution
-from tests.composed_host import COMPOSED_TEST_TIMEOUT
 
 
 @pytest.fixture
@@ -240,7 +240,7 @@ def test_graphql_startup_connects_emitted_publishers_without_building_schema(col
 def _run_startup(program: str, tmp_path: Path, *, timeout: int = 30) -> None:
     """Run a cold host with only its fixture addon and the current source on its path."""
 
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[4]
     env = dict(os.environ)
     env.pop("DJANGO_SETTINGS_MODULE", None)
     python_path = [str(tmp_path), str(root), str(root / "src")]

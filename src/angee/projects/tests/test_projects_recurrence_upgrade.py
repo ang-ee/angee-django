@@ -2,7 +2,7 @@
 
 The previous release's task and history tables hold ``recurrence`` and lack the due
 columns: the test gives both tables that shape under a migration state derived from
-the installed models, and a project's own history (``tests.project_history``) holds
+the installed models, and a project's own history (``angee.base.testing.migrations``) holds
 a copy of the template, which the drop guard judges as ``migrate`` and ``provision``
 judge it.
 """
@@ -20,8 +20,8 @@ from django.core.management.base import CommandError
 from django.db import connection, migrations
 from django.db.migrations.state import ProjectState
 from rebac import system_context
-from tests.project_history import INITIAL, project_history
 
+from angee.base.testing.migrations import INITIAL, project_history
 from angee.projects.compose_migrations.projects import task_recurrence_due_rule as template
 from angee.scheduling.fields import RecurrenceField
 

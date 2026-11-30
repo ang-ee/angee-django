@@ -7,18 +7,18 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 
-import tests.test_parties_circles  # noqa: F401 -- register the fixture model graph before database setup
 from angee.base.models.identity import public_id_of
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.messaging import session as messaging_session
 from angee.messaging.session import LiveChannelSession
-from angee.messaging.testing.models import Handle, Party, Person
 from angee.parties.backends import AvatarReport, ParsedPhoto
 from angee.storage.testing import (  # noqa: F401 -- the image drive avatars land on
     PNG_BYTES,
@@ -26,7 +26,12 @@ from angee.storage.testing import (  # noqa: F401 -- the image drive avatars lan
     drive,
     image_drive,
 )
-from tests.conftest import File, SchemaAddon
+
+File = apps.get_model("storage", "File")
+Handle = apps.get_model("parties", "Handle")
+Party = apps.get_model("parties", "Party")
+Person = apps.get_model("parties", "Person")
+
 
 pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("image_drive")]
 parties_schema = importlib.import_module("angee.parties.schema")

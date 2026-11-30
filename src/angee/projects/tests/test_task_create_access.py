@@ -25,14 +25,15 @@ from rebac.actors import is_sudo
 from rebac.backends import LocalBackend, backend, reset_backend
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
+from tests.scopedemo.models import Scope
 
 from angee.base.models.merge_references import MergeContractMixin, MergePolicy
+from angee.base.testing.tables import standalone_relation
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, hasura_model_resource, public_pk_decoder
 from angee.graphql.node import AngeeNode
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.iam.testing import create_platform_admin, create_user
 from angee.projects.models import Task as AbstractTask
-from tests.conftest import create_platform_admin, create_user, standalone_relation
-from tests.scopedemo.models import Scope
 
 
 class ProjectAccessTask(AbstractTask):

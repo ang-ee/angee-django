@@ -5,7 +5,7 @@ that model, with its fields and constraints, in place of ``Recipient`` in a migr
 state derived from the installed models and creates its table, so the template's
 callables run on historical models. Messages, threads and handles are the installed
 models' rows. Every name and address is invented. The drop guard judges a copy of the
-template in a project's own history (``tests.project_history``), as ``migrate`` and
+template in a project's own history (``angee.base.testing.migrations``), as ``migrate`` and
 ``provision`` judge it.
 """
 
@@ -31,9 +31,14 @@ from django_compose.migrations import DropGuardAutodetector
 from rebac import system_context
 
 from angee.base.fields.state import StateField
+from angee.base.signals import mute_changes
+from angee.base.testing.migrations import INITIAL, project_history
 from angee.messaging.compose_migrations.messaging import participants_to_recipients as template
-from angee.messaging.testing.models import Handle, Message, Recipient, Thread
-from tests.project_history import INITIAL, project_history
+
+Message = apps.get_model("messaging", "Message")
+Recipient = apps.get_model("messaging", "Recipient")
+Thread = apps.get_model("messaging", "Thread")
+Handle = apps.get_model("parties", "Handle")
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -97,21 +102,16 @@ def _tables() -> set[str]:
 
 @contextmanager
 def _previous_release() -> Iterator[ProjectState]:
-    """Create the previous release's participant table and yield its state; drop whichever table is left.
-
-    PostgreSQL names a constraint once per schema, and the bare host's own recipient
-    table already holds the name the template gives the renamed table: that table
-    yields it for the block and takes it back after.
-    """
+    """Use the actual historical table names, restoring the empty native table after migration."""
 
     state = _previous_release_state()
-    yields = connection.vendor == "postgresql"
+    assert not Recipient._base_manager.exists()
     with connection.schema_editor() as editor:
+        editor.delete_model(Recipient)
         editor.create_model(state.apps.get_model("messaging", "Participant"))
-        for constraint in Recipient._meta.constraints if yields else ():
-            editor.remove_constraint(Recipient, constraint)
     try:
-        yield state
+        with mute_changes():
+            yield state
     finally:
         left = _tables()
         with connection.schema_editor() as editor:
@@ -119,8 +119,7 @@ def _previous_release() -> Iterator[ProjectState]:
                 editor.delete_model(_after(state).apps.get_model("messaging", "Recipient"))
             if _PARTICIPANTS in left:
                 editor.delete_model(state.apps.get_model("messaging", "Participant"))
-            for constraint in Recipient._meta.constraints if yields else ():
-                editor.add_constraint(Recipient, constraint)
+            editor.create_model(Recipient)
         MigrationRecorder(connection).record_unapplied("messaging", _NAME)
 
 
@@ -221,15 +220,13 @@ def test_the_template_renames_the_rows_moves_their_senders_and_reverses(caplog: 
             _RECIPIENTS,
         )
         (written,) = MigrationAutodetector(after, ProjectState.from_apps(apps)).changes(graph=_history())["messaging"]
-        # The bare test host names its own table; a composed host keeps the renamed default. The template keeps its
-        # bytes, so the host's next native migration moves the constraint to the mailbox's.
+        # The template renames the table. The next native migration aligns the mailbox constraint.
         assert [
             (type(operation).__name__, getattr(operation, "constraint", operation).name.lower())
             for operation in written.operations
         ] == [
             ("RemoveConstraint", "uq_recipient_message_handle_role"),
             ("AddConstraint", "uq_recipient_message_handle_role_address"),
-            ("AlterModelTable", "recipient"),
         ]
 
         executor.unapply_migration(before.clone(), _migration())

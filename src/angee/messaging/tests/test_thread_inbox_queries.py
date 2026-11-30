@@ -4,14 +4,20 @@ import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
 
-from angee.messaging.testing.models import Fragment, Message, Part, Thread, ThreadAttachment
-from tests.chatterdemo.models import ChatterDoc
+from angee.messaging.testing.chatter.models import ChatterDoc
+
+Fragment = apps.get_model("messaging", "Fragment")
+Message = apps.get_model("messaging", "Message")
+Part = apps.get_model("messaging", "Part")
+Thread = apps.get_model("messaging", "Thread")
+ThreadAttachment = apps.get_model("messaging", "ThreadAttachment")
 
 pytestmark = pytest.mark.django_db
 

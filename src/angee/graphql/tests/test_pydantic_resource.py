@@ -13,7 +13,7 @@ from pydantic import BaseModel, computed_field
 
 from angee.graphql.data.pydantic_resource import hasura_pydantic_resource, pydantic_node
 from angee.graphql.schema import GraphQLSchemas
-from tests.conftest import SchemaAddon
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 
 
 class PlatformAddon(BaseModel):

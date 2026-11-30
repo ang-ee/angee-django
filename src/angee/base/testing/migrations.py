@@ -1,4 +1,4 @@
-"""A project's own migration history in the bare test host, so a template is applied as a host applies it.
+"""A project's own migration history in a test host, so a template is applied as a host applies it.
 
 A host copies a migration template into ``runtime/<label>/migrations/``, pins its
 placeholder dependencies to its own leaves and keeps its bytes. ``migrate``, and so
@@ -36,7 +36,7 @@ from django_compose.migrations import check_plan_drops
 INITIAL = "0001_initial"
 # Each started history's initial operations, by the module that declares them.
 _DECLARED: dict[str, list[Operation]] = {}
-_INITIAL_SOURCE = "from tests.project_history import initial\n\nMigration = initial(__name__)\n"
+_INITIAL_SOURCE = "from angee.base.testing.migrations import initial\n\nMigration = initial(__name__)\n"
 
 
 def initial(module: str) -> type[migrations.Migration]:

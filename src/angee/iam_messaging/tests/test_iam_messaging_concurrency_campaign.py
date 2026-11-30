@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import authenticate, get_user_model
 from django.core.exceptions import ValidationError
 from django.db import connection
@@ -12,12 +13,13 @@ from django.test.utils import CaptureQueriesContext, override_settings
 from rebac import actor_context
 
 from angee.base.testing.queries import statement_startswith
+from angee.iam.testing.fixtures import iam_admin as iam_admin
 from angee.iam.testing.fixtures import run_with_lock_timeout as _thread
 from angee.iam_messaging.auth import sign_in_credentials
 from angee.iam_messaging.models import SIGN_IN_LINK_COOLDOWN_MESSAGE
-from angee.iam_messaging.testing.models import SignInLink
-from tests.iam_campaign import iam_admin as iam_admin
-from tests.test_iam_messaging_sign_in_links import DELIVERABLE, _load_mail, _mails, _token, _written
+from angee.iam_messaging.tests.test_iam_messaging_sign_in_links import DELIVERABLE, _load_mail, _mails, _token, _written
+
+SignInLink = apps.get_model("iam_messaging", "SignInLink")
 
 pytestmark = [
     pytest.mark.django_db(transaction=True),

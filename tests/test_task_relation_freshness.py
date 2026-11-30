@@ -5,12 +5,12 @@ from __future__ import annotations
 import pytest
 from django.db import connection, models
 
+from angee.base.testing.tables import standalone_relation
 from angee.projects.models import Milestone as AbstractMilestone
 from angee.projects.models import Task as AbstractTask
 from angee.projects.testing.models import Stage, Task
 from angee.work.models import Stage as AbstractStage
 from angee.work.models import TaskWork
-from tests.conftest import standalone_relation
 from tests.scopedemo.models import Scope
 
 

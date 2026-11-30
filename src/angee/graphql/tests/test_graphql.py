@@ -21,7 +21,6 @@ from django.db.models.functions import Upper
 from django.test import RequestFactory
 from django.test.utils import isolate_apps
 from django_choices_field import IntegerChoicesField
-from graphql import GraphQLEnumType, GraphQLError, GraphQLObjectType, get_named_type
 from rebac import (
     MissingActorError,
     PermissionDenied,
@@ -61,6 +60,7 @@ from angee.graphql.schema import (
 )
 from angee.graphql.view_as import ViewAsReadOnlyExtension
 from angee.iam.testing import create_platform_admin, create_user
+from graphql import GraphQLEnumType, GraphQLError, GraphQLObjectType, get_named_type
 
 
 @strawberry.type
