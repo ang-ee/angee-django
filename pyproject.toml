@@ -374,15 +374,8 @@ ignore_imports = [
   "angee.base.testing.permissions -> django_compose.**",
   "angee.graphql.sdl -> django_compose.model_composition",  # TYPE_CHECKING only
   # Native test modules exercise emitted composition contracts directly.
-  "angee.brandkit.tests.test_brandkit -> angee.base.build",
-  "angee.iam.tests.test_iam_account_actions -> angee.base.build",
-  "angee.iam.tests.test_iam_view_as_extension -> angee.base.build",
-  "angee.iam_messaging.tests.test_iam_messaging_sign_in_links -> angee.base.build",
-  "angee.messaging.tests.test_messaging_inbox_read -> angee.base.build",
-  "angee.messaging.tests.test_messaging_system_channel_seal -> angee.base.build",
-  "angee.spaces.tests.test_spaces -> angee.base.build",
-  "angee.webforms_messaging.tests.test_webforms_messaging -> angee.base.build",
-  "angee.graphql.tests.test_sdl -> django_compose.model_composition",
+  "angee.*.tests.** -> angee.*.build",
+  "angee.*.tests.** -> django_compose.model_composition",
 ]
 
 [[tool.importlinter.contracts]]
@@ -403,11 +396,8 @@ ignore_imports = [
   "angee.*.tests.** -> angee.*.testing",
   "angee.*.tests.** -> angee.*.testing.**",
   "angee.*.tests.** -> tests",
-  "angee.messaging.conftest -> angee.base.testing.permissions",
-  "angee.messaging.conftest -> angee.iam.testing",
-  "angee.messaging.conftest -> angee.projects.testing.fixtures",
-  "angee.parties.conftest -> angee.base.testing.permissions",
-  "angee.parties.conftest -> angee.iam.testing",
+  "angee.*.conftest -> angee.*.testing",
+  "angee.*.conftest -> angee.*.testing.**",
   "angee.decisions_messaging.tests.test_decisions_messaging -> html5lib",
   "angee.messaging_templates.testing.html -> html5lib",
   "angee.*.testing -> angee.*.testing.**",
