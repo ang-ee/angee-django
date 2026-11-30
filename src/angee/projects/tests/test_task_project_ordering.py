@@ -16,7 +16,7 @@ from rebac.schema.parser import parse_zed
 from rebac.testing import install_schema
 
 from angee.graphql.testing.documents import graphql_request
-from tests.native_work import WorkCase
+from angee.work.testing.fixtures import WorkCase
 
 _MOVE = """mutation Move($id: String!, $set: project_tasks_set_input!) {
   update_project_tasks_by_pk(pk_columns: {id: $id}, _set: $set) { id sort_order }
@@ -24,6 +24,8 @@ _MOVE = """mutation Move($id: String!, $set: project_tasks_set_input!) {
 
 
 class TaskProjectOrderingTests(WorkCase):
+
+    __test__ = True
     def setUp(self):
         super().setUp()
         with system_context(reason="tests.task_order.project"):
