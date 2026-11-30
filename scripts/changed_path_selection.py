@@ -35,6 +35,8 @@ GRAPH_INPUTS = {
     ".python-version", "settings.py", "settings.yaml",
     ".test_durations", ".test_durations_postgres", "tests/settings.py", "tests/settings.yaml",
 }
+# host.py loads the same base fixture plugin for every native addon suite.
+NATIVE_RUNNER_INPUTS = {Path("src/angee/base/testing") / name for name in ("host.py", "fixtures.py")}
 PERMISSION_INPUTS = {Path("permissions.zed"), Path("permissions.extends.zed")}
 WORKSPACE_INPUTS = {Path("pyproject.toml"), Path("uv.lock")}
 JS_INPUTS = {Path("package.json"), Path("pnpm-workspace.yaml"), Path("pnpm-lock.yaml")}
@@ -131,7 +133,8 @@ def python_input(path: Path) -> bool:
 
 def shared_input(path: Path) -> bool:
     return path.parts[0] != "templates" and (
-        path.as_posix() in GRAPH_INPUTS or path.name == "pyproject.toml" or path.parts[0] in {".github", "scripts"}
+        path.as_posix() in GRAPH_INPUTS or path in NATIVE_RUNNER_INPUTS
+        or path.name == "pyproject.toml" or path.parts[0] in {".github", "scripts"}
     )
 
 
@@ -221,7 +224,7 @@ def web_reader_paths(
                     change.name == "package.json"
                     and (
                         "*/web/package.json" in source
-                        or test.is_relative_to(directory) and re.search(
+                        or (test.is_relative_to(directory) or addon in source) and re.search(
                             r"""['"]web(?:['"]\s*/\s*['"]|/)package\.json['"]""", source,
                         )
                     )
@@ -415,9 +418,12 @@ def conftest_imports(path: Path, reference: re.Pattern[str]) -> set[str]:
 
 def ini_plugins(path: Path) -> set[str]:
     """Read explicit pytest plugin modules from the suite's native addopts."""
-    from iniconfig import IniConfig
+    from iniconfig import IniConfig, ParseError
 
-    args = shlex.split(IniConfig(str(path)).get("pytest", "addopts", "") or "")
+    try:
+        args = shlex.split(IniConfig(str(path)).get("pytest", "addopts", "") or "")
+    except (OSError, ParseError, ValueError):
+        return set()
     return {
         name for index, arg in enumerate(args)
         if arg.startswith("-p") and (name := arg[2:] or (args[index + 1] if index + 1 < len(args) else ""))
@@ -468,9 +474,12 @@ def import_reach(
         reach.update(graph.find_descendants(module))
 
     for directory, addon in isolated.items():
-        conftest = root / directory / "conftest.py"
-        if (conftest.is_file() and exact_reach.intersection(conftest_imports(conftest, reference))) or (
-            exact_reach.intersection(ini_plugins(root / directory / "pytest.ini"))
+        conftests = [root / directory / "conftest.py"]
+        if tests_dir := conventional_test_dir(root, directory):
+            conftests.extend((root / tests_dir).rglob("conftest.py"))
+        if exact_reach.intersection(ini_plugins(root / directory / "pytest.ini")) or any(
+            conftest.is_file() and exact_reach.intersection(conftest_imports(conftest, reference))
+            for conftest in conftests
         ):
             reach.add(f"{addon}.conftest")
     root_conftest = root / "conftest.py"
@@ -617,6 +626,8 @@ def select(
                     owner_tests.add(addon)
     if imports is None and full_hosts:
         broad_hosts = "isolated test-support imports unavailable"
+    elif any(module_name(path, apps.owners) in importers for path in NATIVE_RUNNER_INPUTS):
+        broad_hosts = "a changed input reaches the native test runner"
     hosts = Selection("full", broad_hosts, full_hosts) if broad_hosts else Selection.reached(
         sorted(set(full_hosts) & (affected | owner_tests)),
     )
@@ -1145,27 +1156,27 @@ def framework_testpaths(root: Path) -> list[str]:
     return config["testpaths"]
 
 
-def validate_framework_suites(root: Path) -> None:
+def validate_framework_suites(root: Path, suites: dict[Path, str]) -> None:
     """An addon test directory must have a native host or be covered by shared pytest."""
     undeclared = [
         path.relative_to(root) for path in sorted(root.glob("src/angee/*/tests"))
-        if path.is_dir() and not (path.parent / "pytest.ini").is_file()
+        if path.is_dir() and path.parent.relative_to(root) not in suites
     ]
     if undeclared:
         shared = tuple(map(Path, framework_testpaths(root)))
         missing = [directory for directory in undeclared if not any(directory.is_relative_to(path) for path in shared)]
         if missing:
             locations = ", ".join(path.as_posix() for path in missing)
-            raise ValueError(f"addon suite requires a native pytest.ini: {locations}")
+            raise ValueError(f"test suite requires native addon ownership or shared pytest testpaths: {locations}")
 
 
 def selection_plan(
     root: Path, base: str | None, head: str | None, *, framework: bool,
     apps: Sequence[str], extra: Sequence[str], donor: Path | None, pytest_args: Sequence[str],
 ) -> tuple[dict[str, Selection], dict]:
-    if framework:
-        validate_framework_suites(root)
     plan = inputs(root, base, head, apps=apps, extra=extra, donor=donor)
+    if framework and (plan.fallback or not all(map(metadata_input, plan.changes))):
+        validate_framework_suites(root, isolated_suites(root, plan.graph.owners))
     packages, stack = web_plan(
         root, plan.changes, plan.graph, plan.suites, base=base, fallback=plan.comparison_fallback,
         additions=plan.additions, graph_fallback=plan.graph_fallback, framework=framework,

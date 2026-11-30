@@ -121,9 +121,9 @@ template's test adds the legacy schema to a `ProjectState` derived from the
 installed models and to the table, then applies and unapplies the template's
 `Migration` through Django's `MigrationExecutor`, so its callables run on
 historical models; fixtures and assertions may use live models (the
-[address-book template test](../tests/test_parties_addressbook_upgrade.py)). A
+[address-book template test](../src/angee/parties/tests/test_parties_addressbook_upgrade.py)). A
 template that removes storage is also copied into a project's own history
-([`tests/project_history.py`](../tests/project_history.py)) and migrated on rows that
+([`src/angee/base/testing/migrations.py`](../src/angee/base/testing/migrations.py)) and migrated on rows that
 hold data, so the drop guard judges it as `migrate` does; a copy without its
 declarations is refused there.
 The [native-history tests](../tests/test_native_initial_history.py)
@@ -147,14 +147,14 @@ covers workflow definition, publication, execution,
 test-harness and composed-consumer contracts, plus decision
 [lifecycle](../src/angee/decisions/tests/test_decisions_lifecycle.py) and
 [concurrency](../src/angee/decisions/tests/test_decisions_concurrency.py), and the
-[checklist status rule](../tests/test_checklists.py), whose derived input has a
+[checklist status rule](../src/angee/checklists/tests/test_checklists.py), whose derived input has a
 PostgreSQL branch. This named file selection
 also covers [review waiters](../src/angee/workflows/tests/test_workflows_review.py), their
 [locking races](../src/angee/workflows/tests/test_workflows_review_concurrency.py),
 [execution links](../src/angee/workflows/tests/test_workflows_review_graphql.py), and
 [inbox predicates](../src/angee/decisions/tests/test_decisions_inbox.py),
-[committed timeline waits and inherited timeline subscriptions](../tests/test_timeline_workflows.py),
-[timeline stream authorization](../tests/test_timeline_subscriptions.py),
+[committed timeline waits and inherited timeline subscriptions](../src/angee/timeline/tests/test_timeline_workflows.py),
+[timeline stream authorization](../src/angee/timeline/tests/test_timeline_subscriptions.py),
 [schedule trigger capture races](../src/angee/workflows/tests/test_workflows_schedule_concurrency.py), plus the
 [agent session loop](../src/angee/agents/tests/test_agent_sessions.py) and its
 [locking races](../src/angee/agents/tests/test_agent_sessions_concurrency.py), plus
@@ -196,15 +196,17 @@ expected failure would read as a skip;
 the PostgreSQL branches in `test_extraction_models.py`, the
 [resource ledger's](../src/angee/resources/tests/test_resource_ledger.py)
 concurrent upsert, a form's submission, delivery and publication
-[races](../tests/test_webforms_concurrency.py), and the composed profiles that carry PostgreSQL contracts also run by
-node. The selection also runs the [race of two forms](../tests/test_webforms_messaging_concurrency.py)
+[races](../src/angee/webforms/tests/test_webforms_concurrency.py), and the composed profiles that carry PostgreSQL contracts also run by
+node. The selection also runs the [race of two forms](../src/angee/webforms_messaging/tests/test_webforms_messaging_concurrency.py)
 saved on one channel and slug. Every other listed file runs whole, which keeps the SQLite
-floor tests out of the PostgreSQL zero-skip gate. The six groups are assigned
-by pytest-split's `least_duration` algorithm over the
-[PostgreSQL timing map](../.test_durations_postgres); each runs with four xdist
-workers grouped by file, `--nomigrations`, a JUnit report, and a zero-skip
-gate. Pytest-django creates a separate PostgreSQL test database
-for each worker. Composed-host tests compose and boot one host per profile, run all
+floor tests out of the PostgreSQL zero-skip gate. Pytest-split assigns shared
+tests to up to six groups using `least_duration` and the
+[PostgreSQL timing map](../.test_durations_postgres). Each shared group uses
+four xdist workers grouped by file. The matrix also assigns native addon
+suites to groups. Each suite runs serially on its own host with its exact
+manifest entries. Both paths use `--nomigrations` and require a JUnit report
+with executed tests and zero skips. Pytest-django creates a separate
+PostgreSQL test database for each xdist worker. Composed-host tests compose and boot one host per profile, run all
 of the profile's labels in it with Django's test runner on worker-named secondary
 test databases, and report each test as a pytest subtest named by its Django test id;
 [`run_composed_tests`](../tests/composed_host.py) owns that run and its one hang limit.
