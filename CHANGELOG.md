@@ -24,7 +24,9 @@ live in code docstrings.
     `str.lower` makes final keys otherwise (measured on synthetic handles: 71 of 844 rows, each of them such an
     address, and a second run writes nothing), and one whose new key a live handle already holds is folded into the
     older of the two, as the repair folds any two live handles of one address. A redirect an earlier rule folded
-    keeps its merge.
+    keeps its merge. **Upgrade:** nothing to run; the next provision writes every handle once, about 14 statements
+    a handle that folds nothing (400 such handles took 5,615 statements on SQLite and on PostgreSQL), more for one
+    it folds, and the provision after it writes nothing.
   - **iam: changed behaviour.** `UserManager.normalize_email` trims ASCII whitespace only and cases the local part by
     `normalize_local_part`; the domain is still lower-cased, never read through IDNA as a handle's is. An address
     with the Kelvin sign is its own account, never `kate@`'s: with `link_on_email_match` on, a verified OIDC address
