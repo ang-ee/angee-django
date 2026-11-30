@@ -409,7 +409,10 @@ def test_bare_settings_use_addon_owned_defaults(settings, tmp_path: Path):
 
     assert settings.REBAC_LOCAL_BACKEND_STORAGE == "registry"
     assert settings.REBAC_STRICT_MODE is True
-    production = {"INSTALLED_APPS": ("example.notes", "angee.workflows_extraction")}
+    production = {"INSTALLED_APPS": (
+        "example.notes", "angee.workflows_extraction", "angee.agents_runtime_pydantic",
+        "angee.agents_integrate_openai", "angee.agents_integrate_ollama",
+    )}
     _configure(production, tmp_path)
     assert production["CELERY_WORKER_PREFETCH_MULTIPLIER"] == 1
     steps = settings.ANGEE_WORKFLOW_STEP_CLASSES
@@ -424,13 +427,13 @@ def test_bare_settings_use_addon_owned_defaults(settings, tmp_path: Path):
         "process_evidence",
         "infer_evidence",
     } <= production["ANGEE_WORKFLOW_STEP_CLASSES"].keys()
-    assert {"none", "retention_notes", "step_text"} <= settings.ANGEE_EXTRACTION_PROFILE_CLASSES.keys()
+    assert "none" in production["ANGEE_EXTRACTION_PROFILE_CLASSES"]
     assert not hasattr(settings, "ANGEE_EXTRACTION_BACKEND_CLASSES")
     assert {"email", "webform", "manual", "fake_live"} <= settings.ANGEE_CHANNEL_BACKEND_CLASSES.keys()
-    assert {"anthropic", "openai", "ollama", "stub_inference"} <= settings.ANGEE_INFERENCE_BACKEND_CLASSES.keys()
-    assert "pydantic" in settings.ANGEE_AGENT_RUNTIME_CLASSES
+    assert {"anthropic", "openai", "ollama"} <= production["ANGEE_INFERENCE_BACKEND_CLASSES"].keys()
+    assert "stub_inference" in settings.ANGEE_INFERENCE_BACKEND_CLASSES
+    assert "pydantic" in production["ANGEE_AGENT_RUNTIME_CLASSES"]
     assert "stub" in settings.ANGEE_VCS_BACKEND_CLASSES
-    assert "stub" in settings.ANGEE_POSTS_FEED_BACKEND_CLASSES
 
 
 

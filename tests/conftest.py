@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import os
-import tempfile
 from collections.abc import Iterator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, cast
 
@@ -13,8 +11,8 @@ import pytest
 from django.db import models
 from rebac import ObjectRef, system_context, to_object_ref
 
-from angee.agents.backends import InferenceBackend, InferenceModelSpec
 from angee.agents.testing import models as agents_models  # noqa: F401 -- register shared FK targets
+from angee.agents.testing.providers import StubInferenceBackend as StubInferenceBackend
 from angee.base.testing.fixtures import installed_app_registry as installed_app_registry
 from angee.base.testing.packages import addon_fixture_resources as addon_fixture_resources
 from angee.base.testing.packages import make_addon as make_addon
@@ -22,7 +20,7 @@ from angee.base.testing.packages import write_addon_package as write_addon_packa
 from angee.checklists.testing import models as checklists_models  # noqa: F401 -- register checklist results
 from angee.decisions.testing import models as decisions_models  # noqa: F401 -- register shared FK targets
 from angee.graphql.schema import GraphQLSchemas
-from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.documents import assert_private_hasura_insert_access as assert_private_hasura_insert_access
 from angee.graphql.testing.schemas import addon_schema as addon_schema
 from angee.iam.testing import create_platform_admin as create_platform_admin
 from angee.iam.testing import create_user as create_user
@@ -35,24 +33,20 @@ from angee.integrate.models import ExternalAccount as AbstractExternalAccount
 from angee.integrate.models import OAuthClient as AbstractOAuthClient
 from angee.integrate.models import Vendor as AbstractVendor
 from angee.integrate.models import WebhookSubscription as AbstractWebhookSubscription
-from angee.integrate.states import StreamDefinition
-from angee.integrate.streams import StreamPage
 from angee.integrate.testing.integration import Integration
 from angee.integrate.testing.records import current_stream as current_stream
 from angee.integrate.testing.records import make_integration as make_integration
-from angee.integrate_vcs.backend import Checkout, RepoDescriptor, TreeEntry, VCSBackend
 from angee.integrate_vcs.models import Repository as AbstractRepository
 from angee.integrate_vcs.models import Source as AbstractSource
 from angee.integrate_vcs.models import Template as AbstractTemplate
 from angee.integrate_vcs.models import VcsBridge as AbstractVcsBridge
+from angee.integrate_vcs.testing import StubVCSBackend as StubVCSBackend
 from angee.knowledge.models import Link as AbstractLink
 from angee.knowledge.models import MarkdownPage as AbstractMarkdownPage
 from angee.knowledge.models import Page as AbstractPage
 from angee.knowledge.models import RecordBinding as AbstractRecordBinding
 from angee.knowledge.models import Vault as AbstractVault
 from angee.knowledge.testing import vault_for as vault_for
-from angee.knowledge_graph_pgvector.models import PageIndexState, VaultEmbeddingModel, VaultGraphExtraction
-from angee.knowledge_graph_pgvector.testing import models as pgv_models  # noqa: F401 -- register passage test models
 from angee.knowledge_integrate_notion.models import NotionConnection as AbstractNotionConnection
 from angee.messaging.testing import models as messaging_models  # noqa: F401 -- register messaging test models
 from angee.messaging.testing.models import Channel
@@ -60,7 +54,6 @@ from angee.platform.models import Addon as AbstractAddon
 from angee.platform.models import PlatformExplorer as AbstractPlatformExplorer
 from angee.platform_integrate_vcs.models import AddonCatalog as AbstractAddonCatalog
 from angee.platform_integrate_vcs.models import CatalogProvenance as AbstractCatalogProvenance
-from angee.posts.backends import FeedBackend, ParsedPost
 from angee.posts.models import Feed as AbstractFeed
 from angee.posts.models import FeedFollow as AbstractFeedFollow
 from angee.posts.models import PostMetrics as AbstractPostMetrics
@@ -78,7 +71,6 @@ from angee.storage.models import StorageRole as AbstractStorageRole
 from angee.storage_integrate.models import Mount as AbstractMount
 from angee.storage_integrate.models import MountMode
 from angee.workflows.triggers import RecordChangedOptIn, TriggerGrantTarget
-from angee.workflows_integrate.testing import models as sync_cycle_models  # noqa: F401 -- register bridge test subject
 from tests import (
     extraction_models,  # noqa: F401 -- register shared FK targets before database setup
     integrate_fixtures,  # noqa: F401 -- register discovery targets before database setup
@@ -190,7 +182,7 @@ class WebhookSubscription(AbstractWebhookSubscription):
         rebac_resource_type = "integrate/webhook_subscription"
 
 
-class Vault(RecordChangedOptIn, VaultSpace, VaultProjects, VaultGraphExtraction, VaultEmbeddingModel, AbstractVault):
+class Vault(RecordChangedOptIn, VaultSpace, VaultProjects, AbstractVault):
     """Concrete knowledge vault carrying workflow, projects and spaces donors."""
 
     rebac_grantable = AbstractVault.rebac_grantable
@@ -217,7 +209,7 @@ class Vault(RecordChangedOptIn, VaultSpace, VaultProjects, VaultGraphExtraction,
         rebac_resource_type = "knowledge/vault"
 
 
-class Page(RecordChangedOptIn, PageIndexState, AbstractPage):
+class Page(RecordChangedOptIn, AbstractPage):
     """Concrete knowledge page used by source-addon tests."""
 
     @classmethod
@@ -336,137 +328,6 @@ class Template(AbstractTemplate):
         app_label = "integrate_vcs"
         db_table = "test_integrate_template"
         rebac_resource_type = "integrate_vcs/template"
-
-
-class StubVCSBackend(VCSBackend):
-    """In-memory VCS backend for tests; canned data rides on ``VcsBridge.config``.
-
-    Registered as the ``stub`` key in the test ``ANGEE_VCS_BACKEND_CLASSES`` so a
-    ``VcsBridge(backend_class="stub")`` resolves to it. Each test injects
-    ``stub_repos``/``stub_tree``/``stub_blobs`` through the bridge config.
-    """
-
-    key = "stub"
-    repository_search_scope_config_key = "stub_org"
-
-    def ls_repos(self, *, org: str = "") -> list[RepoDescriptor]:
-        """Return the configured repositories (filtered to ``org`` when given)."""
-
-        repos = [RepoDescriptor(**spec) for spec in self.bridge.config.get("stub_repos", [])]
-        return [repo for repo in repos if not org or repo.org == org]
-
-    def get_repo(self, name: str) -> RepoDescriptor:
-        """Return one configured repository by name or raise."""
-
-        for spec in self.bridge.config.get("stub_repos", []):
-            if spec["name"] == name:
-                return RepoDescriptor(**spec)
-        raise FileNotFoundError(name)
-
-    def search_repos(self, query: str, *, org: str = "") -> list[RepoDescriptor]:
-        """Return configured repositories whose name contains ``query``."""
-
-        return [repo for repo in self.ls_repos(org=org) if query in repo.name]
-
-    def ls_tree(self, repository: Any, *, ref: str, path: str, recursive: bool = False) -> list[TreeEntry]:
-        """Return the configured tree entries under ``path``."""
-
-        del repository, ref, recursive
-        prefix = path.strip("/")
-        entries = [TreeEntry(**spec) for spec in self.bridge.config.get("stub_tree", [])]
-        return [entry for entry in entries if not prefix or entry.path == prefix or entry.path.startswith(f"{prefix}/")]
-
-    def cat_file(self, repository: Any, *, ref: str, path: str) -> bytes:
-        """Return the configured blob bytes for ``path`` or raise."""
-
-        del repository, ref
-        blobs = self.bridge.config.get("stub_blobs", {})
-        if path in blobs:
-            return str(blobs[path]).encode("utf-8")
-        raise FileNotFoundError(path)
-
-    def rev_parse(self, repository: Any, ref: str) -> str:
-        """Return a fixed stub commit oid."""
-
-        del repository, ref
-        return "stubsha"
-
-    @contextmanager
-    def materialize(self, repository: Any, *, ref: str, checkout: Checkout) -> Iterator[tuple[Path, str]]:
-        """Provide the configured source files through the native ingestion seam."""
-
-        del repository, ref, checkout
-        with tempfile.TemporaryDirectory(prefix="angee-stub-source-") as temporary:
-            root = Path(temporary).resolve()
-            for name, content in self.bridge.config.get("stub_blobs", {}).items():
-                path = root / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(str(content), encoding="utf-8")
-            yield root, "stubsha"
-
-    def verify_webhook(self, vcs_bridge: Any, request: Any) -> bool:
-        """Accept every webhook in tests."""
-
-        del vcs_bridge, request
-        return True
-
-
-class StubInferenceBackend(InferenceBackend):
-    """In-memory inference backend for tests; canned models ride on ``provider.config``.
-
-    Registered as the ``stub_inference`` key in the test ``ANGEE_INFERENCE_BACKEND_CLASSES`` so
-    an ``InferenceProvider(backend_class="stub_inference")`` resolves to it. Each test injects
-    ``stub_models`` (a list of ``InferenceModelSpec`` kwargs) through the provider config.
-    """
-
-    key = "stub_inference"
-
-    def list_models(self) -> list[InferenceModelSpec]:
-        """Return the models configured on the provider's ``config``."""
-
-        return [InferenceModelSpec(**spec) for spec in self.provider.config.get("stub_models", [])]
-
-
-class StubFeedBackend(FeedBackend):
-    """In-memory feed backend for tests; canned posts are queued per feed row.
-
-    Registered as the ``stub`` key in the test ``ANGEE_POSTS_FEED_BACKEND_CLASSES`` so
-    a ``Feed(feed_backend_class="stub")`` resolves to it. ``ParsedPost`` carries nested
-    dataclasses (not JSON), so a test queues the posts through :meth:`queue` keyed by
-    the feed row rather than riding them on the JSON ``config``; ``extract`` returns
-    what was queued for the bound feed.
-    """
-
-    key = "stub"
-    requires_connection_discovery = False
-    label = "Stub"
-    _posts: dict[Any, list[ParsedPost]] = {}
-
-    @classmethod
-    def queue(cls, feed: Any, posts: list[ParsedPost]) -> None:
-        """Queue the posts a subsequent ``feed.sync()`` should fetch."""
-
-        cls._posts[feed.pk] = list(posts)
-
-    @classmethod
-    def reset(cls) -> None:
-        """Drop every queued post (called on fixture teardown)."""
-
-        cls._posts.clear()
-
-    def streams(self, *, deadline=None):
-        """Expose the native independently committed feed partition."""
-
-        return (StreamDefinition(key="activity", partition=str(self.bridge.pk)),)
-
-    def extract(self, stream, page_bound, *, deadline=None):
-        """Return one bounded deterministic page through integrate's driver."""
-
-        posts = type(self)._posts.get(self.bridge.pk, [])
-        offset = stream.cursor.get("offset", 0)
-        end = offset + page_bound
-        exhausted = end >= len(posts)
-        return StreamPage(records=posts[offset:end], cursor={} if exhausted else {"offset": end}, exhausted=exhausted)
 
 
 class Link(AbstractLink):
@@ -604,7 +465,6 @@ class ExtcontribRole(Role):
 # Every installed backing needs its concrete model before native database setup.
 # The brand kit's logos point at the storage File registered above.
 from angee.brandkit.testing import models as brandkit_models  # noqa: E402, F401
-from angee.decisions_messaging.testing import models as decisions_messaging_models  # noqa: E402, F401
 from angee.messaging_templates.testing import models as messaging_templates_models  # noqa: E402, F401
 from angee.nexus.testing import models as nexus_models  # noqa: E402, F401
 from angee.operator.testing import models as operator_models  # noqa: E402, F401
@@ -769,56 +629,3 @@ def catalogue_package(name: str, *, depends_on: tuple[str, ...] = (), descriptio
         "depends_on": depends_on,
         "requirements": tuple(dependency.replace(".", "-").replace("_", "-") for dependency in depends_on),
     }
-
-
-def assert_private_hasura_insert_access(
-    schema: Any,
-    *,
-    creator: Any,
-    outsider: Any,
-    create_mutation: str,
-    create_root: str,
-    detail_query: str,
-    detail_root: str,
-    update_mutation: str,
-    update_root: str,
-    create_variables: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """Execute and assert the private-row create/read/write/denied-read contract."""
-
-    assert not creator.is_superuser
-    created = result_data(
-        execute_schema(
-            schema,
-            create_mutation,
-            create_variables,
-            user=creator,
-        )
-    )[create_root]
-    variables = {"id": created["id"]}
-    readable = result_data(
-        execute_schema(
-            schema,
-            detail_query,
-            variables,
-            user=creator,
-        )
-    )[detail_root]
-    updated = result_data(
-        execute_schema(
-            schema,
-            update_mutation,
-            variables,
-            user=creator,
-        )
-    )[update_root]
-    denied = result_data(
-        execute_schema(
-            schema,
-            detail_query,
-            variables,
-            user=outsider,
-        )
-    )[detail_root]
-    assert denied is None
-    return created, readable, updated
