@@ -26,9 +26,11 @@ from angee.graphql.consumers import AngeeGraphQLWSConsumer
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.sdl import GraphQLSdl
 from angee.graphql.testing import capture_broadcasts
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.testing import create_user
+from angee.knowledge.testing import vault_for
 from angee.timeline import schema as timeline_schema
 from angee.timeline.events import broadcast_timeline_changes, timeline_group
-from tests.conftest import SchemaAddon, create_user, vault_for
 
 pytestmark = pytest.mark.django_db(transaction=True)
 

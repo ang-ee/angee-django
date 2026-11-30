@@ -21,6 +21,7 @@ from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
 from angee.messaging.testing.chatter.models import ChatterDoc, TrackedRecordParent
+from angee.messaging.testing.fixtures import sourced as sourced
 from angee.messaging.tests.test_messaging_graphql import _schema
 
 Project = apps.get_model("projects", "Project")
@@ -31,26 +32,6 @@ ThreadAttachment = apps.get_model("messaging", "ThreadAttachment")
 
 def _grant(resource: Any, relation: str, user: Any) -> None:
     write_relationships([RelationshipTuple(to_object_ref(resource), relation, to_subject_ref(user))])
-
-
-@pytest.fixture
-def sourced(db: None) -> dict[str, Any]:
-    """A task owner, a task reader who also reads the conversation, and the conversation."""
-
-    del db
-    owner, reader, outsider = (create_user(name) for name in ("source-owner", "source-reader", "source-outsider"))
-    with actor_context(owner):
-        project = Project.objects.create(title="Sourced")
-        task = Task.objects.create(project=project, title="Captured")
-        project.grant_record_access("reader", reader)
-    with system_context(reason="test.source_threads.seed"):
-        thread = Thread.objects.create()
-    # A thread reads its record relations through its attachments, so writing a
-    # source edge also takes write on the thread: the owner edits it, the others read.
-    _grant(thread, "editor", owner)
-    for user in (reader, outsider):
-        _grant(thread, "reader", user)
-    return {"owner": owner, "reader": reader, "outsider": outsider, "task": task, "thread": thread}
 
 
 def test_source_edge_takes_write_on_the_record_and_lists_in_one_scoped_statement(sourced: dict[str, Any]) -> None:

@@ -12,13 +12,16 @@ from angee.base.models.identity import public_id_of
 from angee.base.refs import generic_pointer_target
 from angee.base.testing.queries import statement_startswith
 from angee.graphql.testing import capture_broadcasts
+from angee.iam.testing import create_platform_admin
 from angee.integrate.states import StreamKind
-from angee.integrate.testing.models import RecordLink
-from angee.messaging.testing.models import Channel
+from angee.integrate.testing.records import current_stream, make_integration
+from angee.knowledge.testing import vault_for
 from angee.provenance.context import changeset as open_changeset
 from angee.provenance.timeline import ChangeKind
-from tests.conftest import create_platform_admin, current_stream, make_integration, vault_for
-from tests.test_timeline import timeline_entries
+from angee.timeline.testing import timeline_entries
+
+Channel = apps.get_model('messaging', 'Channel')
+RecordLink = apps.get_model('integrate', 'RecordLink')
 
 pytestmark = pytest.mark.django_db(transaction=True)
 

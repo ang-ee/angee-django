@@ -6,13 +6,13 @@ from django.contrib.contenttypes.models import ContentType
 from django.db.models import Q
 from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 from simple_history.utils import get_history_manager_for_model
-
-from angee.base.models.merge_references import has_live_references, named_in_relationships, owned_reference_parts
-from angee.provenance.context import changeset
-from angee.provenance.statements import SourceKind
-from tests.conftest import create_user
 from tests.mtidemo.models import MtiChild, MtiParent
 from tests.recordrefdemo.models import RecordRefSubjectEdge
+
+from angee.base.models.merge_references import has_live_references, named_in_relationships, owned_reference_parts
+from angee.iam.testing import create_user
+from angee.provenance.context import changeset
+from angee.provenance.statements import SourceKind
 
 pytestmark = pytest.mark.django_db
 

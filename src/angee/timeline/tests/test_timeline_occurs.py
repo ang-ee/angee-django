@@ -14,23 +14,25 @@ from rebac.models import PermissionAuditEvent
 from angee.base.refs import generic_pointer_target
 from angee.base.testing.queries import statement_startswith
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
-from angee.decisions.testing.models import Decision
 from angee.decisions.timeline import DecisionKind
+from angee.iam.testing import create_platform_admin, create_user
+from angee.knowledge.testing import vault_for
 from angee.nexus.timeline import CorrespondenceKind
 from angee.projects.timeline import TaskKind
 from angee.provenance.context import changeset
 from angee.provenance.timeline import ChangeKind
 from angee.timeline.reading import Timeline
 from angee.timeline.testing import assert_branch_omitted, assert_occurs
+from angee.timeline.tests.test_timeline_nexus import correspondence as correspondence  # noqa: F401 -- shared corpus
 from angee.workflows.states import RunStatus
 from angee.workflows.testing.drivers import load_workflow, run_until
-from angee.workflows.testing.models import WorkflowRun
 from angee.workflows.testing.review import review as review  # noqa: F401 -- real decision/run fixture
 from angee.workflows.testing.review import start_review
 from angee.workflows.testing.steps import document
 from angee.workflows.timeline import RunKind
-from tests.conftest import create_platform_admin, create_user, vault_for
-from tests.test_timeline_nexus import correspondence as correspondence  # noqa: F401 -- shared corpus
+
+Decision = apps.get_model('decisions', 'Decision')
+WorkflowRun = apps.get_model('workflows', 'WorkflowRun')
 
 
 @pytest.mark.django_db(transaction=True)

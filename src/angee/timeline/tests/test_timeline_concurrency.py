@@ -6,9 +6,9 @@ from threading import Event
 import pytest
 from django.db import connection, connections, transaction
 
-from tests.test_timeline import timeline_entries
-from tests.test_timeline_decisions import ask
-from tests.test_timeline_decisions import people as people  # noqa: F401 -- shared fixture
+from angee.timeline.testing import timeline_entries
+from angee.timeline.tests.test_timeline_decisions import ask
+from angee.timeline.tests.test_timeline_decisions import people as people  # noqa: F401 -- shared fixture
 
 pytestmark = pytest.mark.django_db(transaction=True)
 

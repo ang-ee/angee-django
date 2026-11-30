@@ -4,10 +4,10 @@ import pytest
 from django.test import override_settings
 from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
 
+from angee.iam.testing import create_user
 from angee.provenance.context import changeset, changeset_model, current_changeset
-from tests.conftest import create_user
-from tests.test_provenance_graphql import _history, _schema, _titled_page
-from tests.test_timeline import read_timeline
+from angee.provenance.tests.test_provenance_graphql import _history, _schema, _titled_page
+from angee.timeline.testing import read_timeline
 
 pytestmark = pytest.mark.django_db(transaction=True)
 

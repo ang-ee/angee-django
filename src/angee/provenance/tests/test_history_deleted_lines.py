@@ -14,10 +14,10 @@ from rebac.schema import parse_zed
 from rebac.testing import install_schema
 
 from angee.base.models.identity import public_id_of
+from angee.iam.testing import create_user
 from angee.provenance.context import changeset
 from angee.provenance.querysets import model_history
 from angee.provenance.schema import RecordHistory
-from tests.conftest import create_user
 
 pytestmark = pytest.mark.django_db
 

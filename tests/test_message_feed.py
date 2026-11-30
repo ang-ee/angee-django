@@ -31,9 +31,9 @@ from angee.messaging.testing.models import (
 )
 from angee.messaging.tests.test_messaging import ThreadedTicket
 from angee.nexus.timeline import CorrespondenceKind
+from angee.timeline.testing import read_timeline
 from tests.conftest import Backend, Drive, File, MimeType
 from tests.test_nexus import _grant, _schema
-from tests.test_timeline import read_timeline
 
 pytestmark = pytest.mark.django_db
 

@@ -15,13 +15,16 @@ from rebac import actor_context
 from angee.base.models.identity import public_id_of
 from angee.base.pagination import KeysetOrder, keyset_signer
 from angee.base.signals import mute_changes
-from angee.graphql.testing.documents import GraphQLDocumentRead, execute_schema, measure_graphql_document, result_data
+from angee.graphql.testing.documents import GraphQLDocumentRead, measure_graphql_document
+from angee.graphql.testing.schemas import addon_schema
+from angee.iam.testing import create_platform_admin, create_user
+from angee.knowledge.testing import vault_for
 from angee.messaging.timeline import CommentKind
 from angee.provenance.context import changeset as open_changeset
 from angee.timeline import schema as timeline_schema
 from angee.timeline.kinds import timeline_kinds
 from angee.timeline.reading import Timeline
-from tests.conftest import addon_schema, create_platform_admin, create_user, vault_for
+from angee.timeline.testing import QUERY, read_timeline
 
 KINDS = [
     "angee.provenance.timeline.timeline_kinds",
@@ -30,25 +33,6 @@ KINDS = [
     "angee.messaging.timeline.timeline_kinds",
     "angee.projects.timeline.timeline_kinds",
 ]
-
-QUERY = """
-query($model: String!, $id: ID!, $kinds: [String!], $needsMe: Boolean, $before: String, $limit: Int) {
-  timeline(model: $model, id: $id, kinds: $kinds, needs_me: $needsMe, before: $before, limit: $limit) {
-    kinds { id count } needs_me has_more next_before
-    entries { key at kind title actor detail needs_me target_model target_id children { kind count } }
-  }
-  timeline_attention(model: $model, id: $id)
-}
-"""
-
-
-def read_timeline(record, actor, **variables):
-    """Exercise both public reads under the supplied nonambient actor."""
-    schema = addon_schema(timeline_schema.schemas, "console")
-    return result_data(execute_schema(
-        schema, QUERY, {"model": record._meta.label, "id": public_id_of(record), **variables}, user=actor,
-    ))
-
 
 def test_cursor_round_trips_and_orders_the_page_totally() -> None:
     at = datetime(2026, 10, 19, 9, 41, tzinfo=UTC)
@@ -179,11 +163,6 @@ def test_member_reading_by_grant_pays_a_fixed_rail_cost(record_property) -> None
     # Structural attention removes its audit write; occurrence probes keep empty branches out.
     # PostgreSQL planner allocation is budgeted separately in test_timeline_workflows.py.
     few.assert_ceiling(statements=15)
-
-
-def timeline_entries(record, actor=None, *, kind=None):
-    """Read the service directly where a fixture already authorizes the record."""
-    return Timeline(record, actor).page(kinds=[kind] if kind else None, limit=100).entries
 
 
 @pytest.mark.django_db(transaction=True)

@@ -18,10 +18,10 @@ from angee.base.models.identity import public_id_of
 from angee.base.refs import generic_pointer_target
 from angee.base.signals import mute_changes, publish_change
 from angee.graphql.testing import capture_broadcasts
+from angee.iam.testing import create_platform_admin
 from angee.nexus.timeline import CORRESPONDENCE_KIND, CorrespondenceKind
 from angee.timeline.kinds import timeline_kinds
-from tests.conftest import create_platform_admin
-from tests.test_timeline import timeline_entries
+from angee.timeline.testing import timeline_entries
 
 AT = datetime(2026, 10, 19, 12, tzinfo=UTC)
 

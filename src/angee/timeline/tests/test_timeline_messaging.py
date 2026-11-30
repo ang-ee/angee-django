@@ -3,18 +3,21 @@
 from __future__ import annotations
 
 import pytest
+from django.apps import apps
 from rebac import actor_context, system_context
+from tests.chatterdemo.models import ChatterDoc
 
 from angee.base.models.identity import public_id_of
-from angee.messaging.testing.models import Message, ThreadAttachment
-from angee.messaging.tests.test_messaging_source_threads import sourced as sourced  # noqa: F401 -- fixture
+from angee.iam.testing import create_user
+from angee.messaging.testing.campaign import comment_record as comment_record  # noqa: F401 -- fixture
+from angee.messaging.testing.campaign import grant
+from angee.messaging.testing.fixtures import sourced as sourced  # noqa: F401 -- fixture
 from angee.messaging.timeline import CommentKind
-from angee.projects.testing.models import Task
-from tests.chatterdemo.models import ChatterDoc
-from tests.conftest import create_user
-from tests.messaging_campaign import comment_record as comment_record  # noqa: F401 -- fixture
-from tests.messaging_campaign import grant
-from tests.test_timeline import read_timeline, timeline_entries
+from angee.timeline.testing import read_timeline, timeline_entries
+
+Message = apps.get_model('messaging', 'Message')
+Task = apps.get_model('projects', 'Task')
+ThreadAttachment = apps.get_model('messaging', 'ThreadAttachment')
 
 
 @pytest.fixture(autouse=True)
