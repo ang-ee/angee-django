@@ -269,6 +269,54 @@ def test_companion_reaches_test_host_without_selecting_forward_prerequisites(add
     assert hosts.paths == ("fixture_addons.base",)
 
 
+@pytest.mark.parametrize("config", ["pytest.ini", "conftest.py"])
+def test_standalone_runner_configuration_selects_only_its_host(addon_repo, config) -> None:
+    root, graph, paths = addon_repo
+    addon = Path("fixture_addons/leaf")
+    changed = [addon / config]
+    suites = isolated_suites(root, graph.owners)
+
+    shared, hosts = select(root, changed, paths, graph, isolated=suites, legacy=True)
+    assert shared.mode == "empty"
+    assert hosts.paths == ("fixture_addons.leaf",)
+    packages, stack = web_plan(
+        root, changed, graph, suites,
+        base=None, fallback="", additions={}, graph_fallback="", framework=True,
+    )
+    assert packages.mode == stack.mode == "empty"
+
+
+def test_companion_root_change_does_not_collect_unrelated_shared_tests(addon_repo, monkeypatch) -> None:
+    root, graph, _ = addon_repo
+    git(root, "init")
+    (root / ".github").mkdir()
+    (root / ".github/postgres-selection.txt").touch()
+    (root / ".test_durations_postgres").write_text("{}")
+    base = commit(root)
+    config = root / "fixture_addons/leaf/pytest.ini"
+    config.write_text(config.read_text() + "angee_test_apps = fixture_addons.mixed\n")
+    head = commit(root)
+
+    def unexpected_collection(*args):
+        pytest.fail("addon runner settings do not reach shared collection")
+
+    monkeypatch.setattr(changed_path_selection, "installed_graph", lambda root, apps: (graph, ""))
+    monkeypatch.setattr(changed_path_selection, "collected", unexpected_collection)
+    plan, dispatch = selection_plan(root, base, head, framework=True, apps=(), extra=(), donor=None, pytest_args=())
+
+    assert plan["hosts"].paths == ("fixture_addons.leaf",)
+    assert plan["shared"].mode == plan["stack"].mode == "empty"
+    assert plan["quality"].paths == ("source",)
+    assert dispatch["sqlite"] == {"splits": 0, "matrix": [{"group": 1, "addons": {"fixture_addons.leaf": []}}]}
+
+
+@pytest.mark.parametrize("path", ["pytest.ini", "tests/settings.py", "settings.yaml"])
+def test_shared_runner_settings_keep_global_coverage(addon_repo, path) -> None:
+    root, graph, paths = addon_repo
+    shared, hosts = select(root, [Path(path)], paths, graph, isolated=isolated_suites(root, graph.owners))
+    assert shared.mode == hosts.mode == "full"
+
+
 def test_package_edit_reaches_native_reverse_fragments(tmp_path, monkeypatch) -> None:
     library = Path("packages/library")
     consumer = Path("src/angee/consumer")
