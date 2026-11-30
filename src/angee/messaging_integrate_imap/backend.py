@@ -32,7 +32,9 @@ never dropped and one poison message never stalls the mailbox — while worker
 cancellation propagates with the cursor unchanged. UIDs the server fails to
 answer for are logged rather than silently skipped. Authentication draws on the
 channel's credential: ``basic_auth`` logs in with username/password, ``oauth``
-refreshes then presents the access token over XOAUTH2 (Gmail, Outlook). The
+refreshes then presents the access token over XOAUTH2. An OAuth mailbox connects
+through the client its vendor names and needs the IMAP scope that client's
+provider declares (``ImapChannelBackend.oauth_scopes_for``). The
 operator-supplied host passes the shared outbound address judgement under the
 operator-configured-connection policy (``integrate.net``): self-hosted private
 hosts work, metadata escapes never do.
@@ -202,6 +204,12 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
     special-use folder, else everything selectable minus junk/trash/drafts),
     ``skip_mailboxes``, ``own_addresses`` (direction detection), ``batch_size``,
     ``max_message_bytes``, ``max_batch_bytes``, ``timeout``.
+
+    A mailbox signed in with a username and password keeps the ``imap`` vendor,
+    which names no OAuth client. One read with an OAuth account carries its
+    provider's vendor (``google``), whose client it connects through
+    (``BridgeImpl.oauth_client``), and that provider's IMAP server and scope
+    (``OAuthProviderType.imap_access``).
     """
 
     key = "imap"
@@ -211,6 +219,36 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
 
     client_class = IMAPClient
     """The protocol client factory — a seam so tests substitute an in-memory server."""
+
+    @classmethod
+    def oauth_scopes_for(cls, oauth_client: Any | None) -> tuple[str, ...] | None:
+        """Ask ``oauth_client``'s provider what its IMAP server takes a token with; ``None`` when it offers no IMAP.
+
+        The provider owns the scope (``OAuthProviderType.imap_access``): Gmail's
+        is ``https://mail.google.com/``. A token without it logs in nowhere, so a
+        client whose provider declares no IMAP access cannot serve a mailbox, and
+        neither can a sign-in with no OAuth client.
+        """
+
+        access = None if oauth_client is None else oauth_client.provider.imap_access
+        return None if access is None else access.scopes
+
+    def credential_blocker(self, credential: Any) -> str | None:
+        """Admit a username/password login, or an OAuth account this mailbox reads mail with.
+
+        An OAuth account qualifies only as a grant of the client the channel's
+        vendor names that holds its provider's IMAP scope
+        (``Integration.reads_with``), so a token is never sent to another
+        provider's server, nor one the server would refuse.
+        """
+
+        if credential.kind == CredentialKind.BASIC_AUTH:
+            return None
+        if credential.kind != CredentialKind.OAUTH:
+            return f"IMAP cannot sign in with a {CredentialKind(credential.kind).label} credential."
+        if self.bridge.reads_with(credential):
+            return None
+        return "This account cannot read this mailbox; connect it again with mail access."
 
     def __init__(self, integration: object) -> None:
         """Bind to the channel row and start with no in-run paging state."""
@@ -890,9 +928,13 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
         """
 
         try:
-            addresses = resolved_addresses(host, port)
-        except ValidationError as error:
-            raise ImapError(f"IMAP host {host!r} could not be resolved.") from error
+            addresses: tuple[Any, ...] | None = resolved_addresses(host, port)
+        except ValidationError:
+            # Refused past the handler: the GraphQL error owner reads the first
+            # validation refusal in an error's chain, which would replace this message.
+            addresses = None
+        if addresses is None:
+            raise ImapError(f"IMAP host {host!r} could not be resolved.")
         for address in addresses:
             if is_unsafe_address(address, allow_private=True):
                 raise ImapError(f"IMAP host {host!r} resolves to a forbidden address.")

@@ -373,10 +373,14 @@ class ConnectWithAccount:
         """Project ``integration``'s connect facts for ``user``, beside the implementing type's own ``fields``."""
 
         registration = integration.ready_oauth_client()
+        scopes = integration.oauth_scopes_for(registration)
+        if scopes is None:
+            # A registration that cannot serve the capability connects no account for it.
+            registration, scopes = None, ()
         accounts = integration.connectable_credentials(user).select_related("external_account").order_by("pk")
         return cls(
             oauth_client=strawberry.ID(registration.public_id) if registration is not None else None,
-            oauth_scopes=list(integration.connection_oauth_scopes),
+            oauth_scopes=list(scopes),
             accounts=[
                 ConnectWithAccountChoice(
                     id=PublicID(public_id_of(account)),
@@ -457,6 +461,12 @@ class OAuthClientType(AngeeNode):
         """Return this OAuth client's operator-facing configuration readiness."""
 
         return str(cast(Any, self).configuration_state)
+
+    @strawberry_django.field
+    def configuration_problem(self) -> str | None:
+        """Why the stored client ID or secret cannot authenticate this client, never quoting them; or none."""
+
+        return cast(str | None, cast(Any, self).client_credential_problem())
 
 
 @strawberry.input

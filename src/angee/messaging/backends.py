@@ -392,6 +392,18 @@ class ChannelBackend(BridgeImpl, HttpClientMixin):
 
         return False
 
+    def credential_blocker(self, credential: Any) -> str | None:
+        """Return a public-safe refusal of a credential this protocol cannot sign in with, or ``None`` to admit it.
+
+        The channel's admission rule (``Channel.credential_blocker``): integrate
+        raises it on every attachment, so no path points a channel at a credential
+        its protocol would refuse or send elsewhere, and the connect picker shows it
+        beside each account. The base admits any credential.
+        """
+
+        del credential
+        return None
+
     category = "channel"
     label = "Channel"
     icon = "inbox"

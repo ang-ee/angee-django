@@ -133,7 +133,10 @@ source addon contributes one adapter class, its registry key and its tests. Refe
    autocommit. Kinds are `CredentialKind` handlers (`src/angee/integrate/credentials.py`). If the vendor already
    has a client (Google's `google` row from `src/angee/integrate_google/providers.py`) → set `oauth_client` to its
    slug and declare the adapter's extra scopes in `oauth_scopes` (`OAuthConnectIntent` in
-   `src/angee/integrate/impl.py`). If it reads with one of the user's accounts → its `credential_blocker` composes
+   `src/angee/integrate/impl.py`). If the scope is each provider's own (a protocol, such as IMAP over XOAUTH2) →
+   keep the `{vendor}` client and override `oauth_scopes_for(oauth_client)` to read it from the client's provider
+   preset, answering `None` for a provider that declares none (`ImapChannelBackend.oauth_scopes_for` in
+   `src/angee/messaging_integrate_imap/backend.py` over `OAuthProviderType.imap_access`). If it reads with one of the user's accounts → its `credential_blocker` composes
    `Integration.reads_with`, and its connect dialog offers `Integration.connectable_credentials` through the
    `ConnectWithAccount` interface and `ConnectWithAccountAction` (`src/angee/integrate/README.md`), never a
    local picker. If the vendor needs an OAuth preset → subclass `OAuthProviderType` with a

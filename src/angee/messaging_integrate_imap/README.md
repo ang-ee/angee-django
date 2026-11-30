@@ -1,6 +1,47 @@
-# IMAP historical imports
+# IMAP mailboxes
 
-## Mbox files
+## Signing in
+
+A mailbox signs in with a username and password, or with one of the person's
+OAuth accounts over XOAUTH2.
+
+**Connect IMAP** takes a host, a security mode, a port and a login. The
+[connect service](connect.py) runs the backend's connection test (resolve the
+host, dial, log in) before the channel is committed, so a host that does not
+resolve or a refused login fails the connect with the backend's own message and
+leaves nothing behind. **Update credential** re-enters the login in place.
+
+**Connect with Google account** reads a mailbox with an OAuth account. The
+provider owns the facts: its preset declares its IMAP server and the scope its
+server takes a token with (`OAuthProviderType.imap_access`; Google:
+`imap.gmail.com` and `https://mail.google.com/`), so nobody types a host. One
+action is offered per provider whose ready OAuth client declares IMAP access
+(`imap_account_providers`); a deployment with no such client shows none. The
+dialog lists the person's accounts of that provider that granted the scope, each by
+its email, and **Connect another account** runs the provider's flow with its
+account chooser, asking for the scope. Each account becomes its own channel,
+named by its email, with the provider's vendor, whose client it connects
+through; the login is the account's email unless the channel's config names one.
+
+On an IMAP channel the same action points the channel at the chosen account in
+place, keeping its mailboxes and cursors: a channel signed in with a password
+switches to the account, its host replaced by the provider's. Integrate attaches
+the credential (`Integration.attach_credential`), admitted by its connect rule
+(the channel's owner, with write) and the channel's backend
+(`ImapChannelBackend.credential_blocker`: a username/password login, or an OAuth
+account of the channel's client that holds its provider's IMAP scope). A channel
+stays bound to the account it was first connected as. **Update credential** on a
+channel read with an account signs it in with a password again, re-entering the
+login it had before, and gives it back the `imap` vendor.
+
+A channel connected through an account without the scope (before mailboxes asked
+for it) offers integrate's **Connect**, which asks for it, as a calendar does
+(`Integration.lacks_oauth_scopes`). A provider whose preset declares no IMAP access
+is refused at connect, never with a token the server would reject.
+
+## Historical imports
+
+### Mbox files
 
 Import a plain mbox archive through **Files → select the file → Run workflow →
 Archive import from file**. The review offers writable, **paused IMAP channels**;
@@ -39,7 +80,7 @@ ZIP exports and Apple Mail directory bundles must first be extracted to their
 plain mbox files. Mbox `From ` separator escaping follows the standard library's
 mboxo reader.
 
-## Mailbox samples
+### Mailbox samples
 
 A paused IMAP channel can preview mailbox headers and import an explicitly
 selected historical sample without moving its live polling cursor. Preview

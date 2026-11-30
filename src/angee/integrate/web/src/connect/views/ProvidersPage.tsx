@@ -93,6 +93,9 @@ export function ProvidersPage(): React.ReactElement {
           <Field name="environment" />
           <Field name="client_id" />
           <Field name="client_secret" />
+          {/* Why a stored client ID or secret cannot work (`OAuthClient.client_credential_problem`); it never quotes them. */}
+          <Field name="configuration_problem" label={t("providers.configurationProblem")} readOnly widget="textarea"
+            showWhen={(record) => typeof record.configuration_problem === "string"} />
         </Group>
         <Group label={t("providers.group.endpoints")} columns={2}>
           <Field name="discovery_url" />

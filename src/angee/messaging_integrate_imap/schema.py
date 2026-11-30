@@ -15,9 +15,17 @@ from django.views.decorators.debug import sensitive_variables
 from graphql import GraphQLError
 
 from angee.base.exceptions import exception_text
-from angee.graphql.actions import ActionResult, action_target, authorized_action_target, session_user
+from angee.graphql.actions import (
+    ActionResult,
+    action_target,
+    authorized_action_target,
+    resolve_action_target,
+    session_user,
+)
 from angee.graphql.ids import PublicID
 from angee.iam.permissions import ADMIN_PERMISSION_CLASSES
+from angee.integrate.oauth.errors import OAuthFlowError
+from angee.integrate.schema import ConnectWithAccount
 from angee.messaging.schema import ChannelType
 from angee.messaging_integrate_imap.backend import (
     ImapError,
@@ -26,9 +34,15 @@ from angee.messaging_integrate_imap.backend import (
     ImapSamplePreview,
     ImapSamplePreviewRequest,
 )
-from angee.messaging_integrate_imap.connect import ImapConnectError, connect_imap_channel
+from angee.messaging_integrate_imap.connect import (
+    ImapConnectError,
+    connect_imap_account,
+    connect_imap_channel,
+    imap_account_vendors,
+)
 
 Channel = apps.get_model("messaging", "Channel")
+Credential = apps.get_model("integrate", "Credential")
 
 
 @contextmanager
@@ -41,6 +55,19 @@ def _imap_errors() -> Iterator[None]:
         raise GraphQLError(error.public_message, extensions={"code": "BAD_USER_INPUT"}) from error
     except ImapConnectError as error:
         raise GraphQLError(str(error), extensions={"code": "BAD_USER_INPUT"}) from error
+
+
+@contextmanager
+def _connect_errors() -> Iterator[None]:
+    """Expose a connect's safe failures: the IMAP ones, integrate's connect refusal and a missing vendor row."""
+
+    try:
+        with _imap_errors():
+            yield
+    except OAuthFlowError as error:
+        raise GraphQLError(error.public_message, extensions={"code": "BAD_USER_INPUT"}) from error
+    except ImproperlyConfigured as error:
+        raise GraphQLError("IMAP integration is not configured.", extensions={"code": "BAD_USER_INPUT"}) from error
 
 
 @strawberry.experimental.pydantic.type(model=ImapSampleMessage, all_fields=True, name="ImapSampleMessage")
@@ -59,8 +86,41 @@ class ImapSampleImportType:
 
 
 @strawberry.type
+class ImapAccountProviderType(ConnectWithAccount):
+    """What connecting a mailbox with an account of one provider asks for: the session user's accounts it reads with.
+
+    ``vendor`` is the catalogue slug the mailbox's channel carries, which names
+    the OAuth client it connects through; ``label`` is the vendor's name.
+    """
+
+    vendor: str
+    label: str
+
+
+@strawberry.type
 class MessagingImapQuery:
     """Explicit read-only mailbox probes, admitted by the channel's write owner."""
+
+    @strawberry.field(permission_classes=ADMIN_PERMISSION_CLASSES)
+    def imap_account_providers(self, info: strawberry.Info) -> list[ImapAccountProviderType]:
+        """Describe connecting a mailbox with an account of each provider that reads mail over IMAP.
+
+        One entry per vendor whose ready OAuth client's provider declares IMAP
+        access (``imap_account_vendors``), built from an unsaved channel of it, so
+        its accounts are the session user's that hold the provider's IMAP scope
+        (``Integration.connectable_credentials``) and connecting another asks for it.
+        """
+
+        user = session_user(info)
+        return [
+            ImapAccountProviderType.of(
+                Channel.objects.build(backend_class="imap", vendor=vendor),
+                user,
+                vendor=vendor.slug,
+                label=vendor.display_name,
+            )
+            for vendor in imap_account_vendors()
+        ]
 
     @strawberry.field(permission_classes=ADMIN_PERMISSION_CLASSES, graphql_type=ImapSamplePreviewType)
     def preview_imap_sample(
@@ -155,35 +215,55 @@ class MessagingImapMutation:
             strawberry.argument(name="own_addresses"),
         ] = None,
     ) -> ChannelType:
-        """Create a Basic-auth credential and active IMAP channel for sync."""
+        """Create a Basic-auth credential and active IMAP channel for sync, once the server took the login."""
 
-        with _imap_errors():
-            try:
-                channel = connect_imap_channel(
-                    session_user(info),
-                    name=name,
-                    host=host,
-                    username=username,
-                    password=password,
-                    security=security,
-                    port=port,
-                    mailboxes=mailboxes,
-                    own_addresses=own_addresses,
-                )
-            except ImproperlyConfigured as error:
-                raise GraphQLError(
-                    "IMAP integration is not configured.",
-                    extensions={"code": "BAD_USER_INPUT"},
-                ) from error
+        with _connect_errors():
+            channel = connect_imap_channel(
+                session_user(info),
+                name=name,
+                host=host,
+                username=username,
+                password=password,
+                security=security,
+                port=port,
+                mailboxes=mailboxes,
+                own_addresses=own_addresses,
+            )
         return cast(ChannelType, channel)
+
+    @strawberry.mutation(permission_classes=ADMIN_PERMISSION_CLASSES)
+    def connect_imap_account(
+        self, info: strawberry.Info, credential_id: PublicID, id: PublicID | None = None,
+    ) -> ChannelType:
+        """Read a mailbox with one of the session user's OAuth accounts, through its provider.
+
+        Without ``id`` a channel is created for the account; with one, that IMAP
+        channel the user may write is pointed at the account in place
+        (``connect_imap_account``). The account is one of the session user's own
+        connected accounts: an unknown id and another user's fail alike. The
+        provider's server and scope are used; nothing is typed.
+        """
+
+        user = session_user(info)
+        credential = resolve_action_target(
+            Credential,
+            credential_id,
+            reason="messaging_integrate_imap.connect_account",
+            queryset=Credential.objects.connected_for(user),
+        )
+        channel = None if id is None else authorized_action_target(info, Channel, id, "write")
+        with _connect_errors():
+            return cast(ChannelType, connect_imap_account(user, credential, channel=channel))
 
     @strawberry.mutation(permission_classes=ADMIN_PERMISSION_CLASSES)
     @sensitive_variables("password")
     def update_imap_channel_credential(self, id: PublicID, username: str, password: str) -> ActionResult:
         """Re-enter an IMAP channel's username/password without recreating the channel.
 
-        The record verb behind the channel page's "Update credential" form: the
-        channel and its credential stay, only the encrypted material changes.
+        The record verb behind the channel page's "Update credential" form: a
+        channel signed in with a password keeps its credential and only the
+        encrypted material changes; one read with an OAuth account signs in with
+        this password again (``ImapChannelSampling.update_imap_credential``).
         Follow it with "Test connection" to prove the new login.
         """
 

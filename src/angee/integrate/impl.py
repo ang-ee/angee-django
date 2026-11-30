@@ -38,11 +38,26 @@ class OAuthConnectIntent:
     vendor; blank means no OAuth connect). ``oauth_scopes`` are the scopes needed
     beyond that client's default scopes; each must be in its ``scopes_catalogue``
     (``OAuthClient.requested_scopes``). Every capability implementation base
-    composes this one declaration.
+    composes this one declaration; :meth:`oauth_scopes_for` is where integrate
+    reads it.
     """
 
     oauth_client: ClassVar[str] = ""
     oauth_scopes: ClassVar[tuple[str, ...]] = ()
+
+    @classmethod
+    def oauth_scopes_for(cls, oauth_client: Any | None) -> tuple[str, ...] | None:
+        """Return the scopes needed from ``oauth_client`` beyond its defaults, or ``None`` when it cannot serve.
+
+        :attr:`oauth_scopes`, whatever the client, by default. A protocol
+        capability whose scope is each provider's own (IMAP over XOAUTH2, which a
+        provider declares as ``OAuthProviderType.imap_access``) reads it from the
+        client's provider instead, and answers ``None`` for a client whose
+        provider offers none, or for no client at all.
+        """
+
+        del oauth_client
+        return cls.oauth_scopes
 
 
 class IntegrationImpl(OAuthConnectIntent, ImplBase):

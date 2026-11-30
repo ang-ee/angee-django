@@ -105,20 +105,40 @@ class ImapChannelSampling(Composable, extends="messaging.Channel"):
                 reset_stream(stream, cursor=cursor)
 
     def update_imap_credential(self, *, username: str, password: str) -> None:
-        """Re-enter this IMAP channel's Basic-auth login in place.
+        """Re-enter this IMAP channel's Basic-auth login in place, or sign it in with one again.
 
-        The channel keeps its row, config, cursor and credential identity; only
-        the encrypted material is replaced, validated by the credential's own
-        kind handler. A channel whose credential was detached has nothing to
-        update and must be connected again.
+        A channel signed in with a password keeps its row, config, cursor and
+        credential identity; only the encrypted material is replaced, validated
+        by the credential's own kind handler. A channel read with an OAuth
+        account signs in with a password again: its owner's channel-scoped login
+        (the one it was connected with, re-entered by name) is attached through
+        integrate (``Integration.attach_credential``), and the channel takes the
+        ``imap`` vendor back, which names no OAuth client; it keeps its host. A
+        channel whose credential was detached has nothing to update and must be
+        connected again.
         """
+
+        from angee.messaging_integrate_imap.connect import credential_name
 
         credential = self.credential
         if credential is None:
             raise ValidationError("This channel has no credential; connect it again.")
-        if credential.kind != CredentialKind.BASIC_AUTH:
-            raise ValidationError("Only a username/password IMAP login can be re-entered here.")
-        credential.replace_material({"username": str(username).strip(), "password": str(password)})
+        material = {"username": str(username).strip(), "password": str(password)}
+        if credential.kind == CredentialKind.BASIC_AUTH:
+            credential.replace_material(material)
+            return
+        if self.owner is None:
+            raise ValidationError("This channel has no owner to hold its login.")
+        with system_context(reason="messaging_integrate_imap.sign_in_with_password"), transaction.atomic():
+            login = type(credential).objects.create_local_credential(
+                self.owner,
+                kind=CredentialKind.BASIC_AUTH,
+                name=credential_name(self.display_name or str(self.config.get("host") or ""), self.sqid),
+                material=material,
+            )
+            self.vendor = apps.get_model("integrate", "Vendor").objects.seeded(self.backend_class)
+            self.save(update_fields=["vendor", "updated_at"])
+            self.attach_credential(login)
 
     def prepare_imap_new_mail(self, *, actor: Any) -> tuple[int, bool]:
         """Atomically exclude the selected mailboxes' current contents from live sync.

@@ -10,6 +10,44 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.integrate`, `angee.integrate_google`, `angee.messaging_integrate_imap`: **An IMAP mailbox connects
+  with an OAuth account and asks its provider for the mail scope.** A provider preset declares how its mailboxes
+  are read over IMAP (`OAuthProviderType.imap_access`: the server and the scope its token needs); Google's is
+  `imap.gmail.com` with `https://mail.google.com/`. Integrate reads a capability's scopes through
+  `Integration.oauth_scopes_for(oauth_client)` (`OAuthConnectIntent.oauth_scopes_for`), which defaults to the
+  static `oauth_scopes`; the IMAP backend answers its client's provider's IMAP scope, or `None` for a provider that
+  declares none, which connect refuses (`oauth_client_not_connectable`). **Connect with Google account** on
+  **Channels** lists the person's Google accounts that granted mail access, each by its email, and connects another
+  through Google's account chooser asking for the scope; each account becomes its own channel, with the `google`
+  vendor, whose client it connects through, and Gmail's server, nobody typing a host. On an IMAP channel the action
+  switches it to an account in place (`connect_imap_account` with `id`, through `Integration.attach_credential`), and
+  **Update credential** signs it in with a password again. An IMAP channel admits only a username/password login or
+  an OAuth grant of its client holding the scope (`ImapChannelBackend.credential_blocker`, which `Channel` now asks
+  through `ChannelBackend.credential_blocker`). A channel connected through an account without the scope offers
+  **Connect**, which asks for it. **Connect IMAP** with a typed host now runs the backend's connection test before the
+  channel is committed: a host that does not resolve or a refused login fails the connect with the backend's message
+  and saves nothing. **Changed contract:** the `Integration.connection_oauth_scopes` property is replaced by
+  `Integration.oauth_scopes_for(oauth_client)`, and `lacks_oauth_scopes` reads the attached grant's client.
+  **Upgrade:** regenerate the console SDL and `@angee/gql` (`imap_account_providers`, `connect_imap_account`,
+  `OAuthClientType.configuration_problem`); a channel connected through Google before this offers **Connect** to add
+  the mail scope. No Microsoft preset ships yet, so Outlook mailboxes still sign in with a password.
+
+- `angee.integrate`: **An OAuth client's id and secret hold printable ASCII only.** RFC 6749 defines both as
+  `VSCHAR` (`%x20-7E`). Their columns (`OAuthClientIdField`, `OAuthClientSecretField`) store a value without the
+  whitespace around it and refuse a list bullet, a non-breaking or zero-width space, a line break or any other
+  character outside that range on every write (the console, `ANGEE_INTEGRATE_OAUTH_CLIENTS` through
+  `manage.py oauth_clients`, resource loads, `update()`), naming the character and its position and never the value.
+  Other secrets keep any character. A row written before holds what it held: a malformed client id reads
+  `needs_client`; a malformed secret is refused where a flow starts (`OAuthClient.require_configured`) and before
+  any token request (`OAuthClientProtocol`), so it never reaches the provider as `invalid_client`, and the console
+  form shows `configuration_problem`, which says which value to re-enter. Readiness still reads no secret.
+  **Upgrade:** nothing to run; a migration is not needed (the columns record their former field). Re-enter a secret
+  the form reports.
+
+- `@angee/ui`: **A password field can be shown.** `PasswordEdit` carries a labelled toggle button ("Show <label>",
+  its state in `aria-pressed`) that shows the value as typed, so a person can check what they pasted; every field
+  starts masked and keeps its autocomplete hint.
+
 - `angee.scheduling`: **Changed behaviour. An occurrence read near year 9999 answers where its whole answer
   lies within Python's dates.** A recurrence ends with Python's dates (years 1 to 9999) in the rule's zone.
   Stepping a weekly rule's last week of 9999, dateutil builds that week's days in year 10000 and Python

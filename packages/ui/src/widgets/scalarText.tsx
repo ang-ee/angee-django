@@ -1,5 +1,8 @@
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 
+import { Glyph } from "../chrome/Glyph";
+import { useUiT } from "../i18n";
+import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { NavLink } from "../ui/nav-link";
 import { widgetLabel } from "./label";
@@ -115,19 +118,36 @@ function PasswordEdit({
   readOnly,
   controlRef,
 }: WidgetRenderProps<string>): ReactElement {
+  const t = useUiT();
+  // Masked until the person asks to see what they typed or pasted (a list bullet, a stray space).
+  const [shown, setShown] = useState(false);
+  const label = widgetLabel(field, "Password");
   return (
-    <Input
-      ref={controlRef}
-      {...field?.controlProps}
-      type="password"
-      autoComplete={field?.autoComplete ?? "new-password"}
-      value={value ?? ""}
-      readOnly={readOnly}
-      aria-label={widgetLabel(field, "Password")}
-      placeholder={fieldPlaceholder(field)}
-      onChange={(event) => onChange?.(event.currentTarget.value)}
-      onBlur={onCommit}
-    />
+    <div className="flex w-full min-w-0 items-center gap-1">
+      <Input
+        ref={controlRef}
+        {...field?.controlProps}
+        className="min-w-0 flex-1"
+        type={shown ? "text" : "password"}
+        autoComplete={field?.autoComplete ?? "new-password"}
+        value={value ?? ""}
+        readOnly={readOnly}
+        aria-label={label}
+        placeholder={fieldPlaceholder(field)}
+        onChange={(event) => onChange?.(event.currentTarget.value)}
+        onBlur={onCommit}
+      />
+      <Button
+        type="button"
+        variant="ghost"
+        size="iconMd"
+        pressed={shown}
+        aria-label={t("password.show", { label })}
+        onClick={() => setShown((current) => !current)}
+      >
+        <Glyph name="eye" />
+      </Button>
+    </div>
   );
 }
 
@@ -161,8 +181,10 @@ export const phoneWidget = {
  * autocomplete hint is the field's own `autoComplete` (a form asking for the
  * person's current password declares `current-password`), and `new-password`, the
  * standard hint that keeps a browser from filling the person's saved sign-in into
- * it, when the field declares none. The read form masks a value and shows nothing
- * for none.
+ * it, when the field declares none. Beside it a toggle button ("Show <label>",
+ * its state in `aria-pressed`) shows the value as typed, so a person can check
+ * what they pasted; each control starts masked. The read form masks a value and
+ * shows nothing for none.
  */
 export const passwordWidget = {
   edit: PasswordEdit,

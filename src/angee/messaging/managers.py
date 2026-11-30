@@ -425,13 +425,20 @@ class ChannelManager[ChannelT: Channel](_ChannelManagerBase[ChannelT]):
         *,
         name: str,
         backend_class: str,
+        vendor: str = "",
         **extra: Any,
     ) -> Any:
-        """Create one vendor-backed channel in its initial disconnected state."""
+        """Create one vendor-backed channel in its initial disconnected state.
+
+        ``vendor`` is the seeded catalogue slug the channel is connected to; the
+        backend key names it when blank. A protocol another vendor's account can
+        serve (IMAP through a Google account) names that vendor, whose OAuth
+        client the channel then connects through (``OAuthConnectIntent``).
+        """
 
         vendor_model = apps.get_model("integrate", "Vendor")
         return self.create(
-            vendor_id=vendor_model.objects.seeded(backend_class).pk,
+            vendor_id=vendor_model.objects.seeded(vendor or backend_class).pk,
             owner_id=user.pk,
             backend_class=backend_class,
             display_name=self.normalized_name(name),

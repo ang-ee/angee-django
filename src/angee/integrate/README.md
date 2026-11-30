@@ -195,7 +195,12 @@ whose one client serves several capabilities has its own addon
 ([`integrate_google`](../integrate_google/__init__.py)).
 
 One client serves every consumer of a provider: a capability declares its client
-and scopes once (`OAuthConnectIntent` in [`impl.py`](impl.py)). The owners of the
+and scopes once (`OAuthConnectIntent` in [`impl.py`](impl.py)), and integrate reads
+them through `Integration.oauth_scopes_for(oauth_client)`. A protocol capability
+whose scope is each provider's own reads it from the client's provider instead and
+refuses a client whose provider declares none: an IMAP mailbox asks for the scope
+of `OAuthProviderType.imap_access` ([`oauth/providers.py`](oauth/providers.py)),
+Gmail's `https://mail.google.com/`. The owners of the
 connect rules are `OAuthClient.requested_scopes` (scopes),
 `CredentialManager.upsert_for_user` (one credential per external account and the
 grant checks), `Integration.attach_connection` (the account binding),
@@ -253,7 +258,16 @@ are refused too. `OAuthClient.is_public_client` owns that classification.
 registration for the picker, connect and the operation-local
 [registration snapshot](oauth/registrations.py), which the console projections
 pass to `Integration.is_oauth_connectable`. Readiness reads public
-configuration fields, never client secrets. OIDC
+configuration fields, never client secrets. A client id and secret are RFC 6749
+`VSCHAR` strings: their columns (`OAuthClientIdField`, `OAuthClientSecretField` in
+[`fields.py`](fields.py)) store them without surrounding whitespace and refuse any
+other character outside printable ASCII on every write, naming the character and
+its position, never the value. Other secrets keep any character. A row that holds
+such a character from before is judged by `OAuthClient.client_credential_problem`:
+its client id makes it `needs_client`; its secret is refused where a flow starts
+(`OAuthClient.require_configured`) and before any token request
+(`OAuthClientProtocol`), so it never reaches the provider as `invalid_client`; the
+console's `configuration_problem` says which value to re-enter. OIDC
 metadata discovery resolves OAuth endpoints independently of connection
 discovery. Host
 settings are applied through `oauth_clients` after resources load.
