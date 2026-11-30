@@ -25,6 +25,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 import pytest
+from django.core.exceptions import ImproperlyConfigured
 from packaging.markers import Marker
 
 GROUP = "angee.addons"
@@ -520,6 +521,27 @@ def import_reach(
     return selected, reach
 
 
+def companion_hosts(
+    root: Path, changed: Sequence[Path], affected: set[str], apps: AppGraph, suites: dict[Path, str],
+) -> set[str]:
+    """Reach hosts through the native name and directory of every declared companion."""
+    from django.apps import AppConfig
+
+    from angee.base.testing.host import test_apps
+
+    companions = {name: (name, root / directory) for directory, name in apps.owners.items()}
+    reached = set()
+    for directory, addon in suites.items():
+        for entry in test_apps(root / directory / "pytest.ini"):
+            if entry not in companions:
+                config = AppConfig.create(entry)
+                companions[entry] = (config.name, Path(config.path).resolve())
+            name, path = companions[entry]
+            if name in affected or any((root / change).is_relative_to(path) for change in changed):
+                reached.add(addon)
+    return reached
+
+
 def select(
     root: Path, changed: Sequence[Path], tests: Sequence[Path], apps: AppGraph, *, fallback: str = "",
     isolated: dict[Path, str] | None = None, legacy: bool = False, shared_tests: Sequence[Path] = (),
@@ -612,18 +634,9 @@ def select(
     owner_tests.update(addon for addon in full_hosts if any(name.startswith(f"{addon}.") for name in importers))
     if isolated and not broad_hosts:
         try:
-            from angee.base.testing.host import test_apps
-        except ImportError:
+            owner_tests.update(companion_hosts(root, changes, affected, apps, isolated))
+        except (ImportError, ImproperlyConfigured):
             broad_hosts = "standalone test declarations unavailable"
-        else:
-            changed_modules = {module_name(path, apps.owners) for path in changes if path.suffix == ".py"}
-            for directory, addon in isolated.items():
-                companions = test_apps(root / directory / "pytest.ini")
-                if affected.intersection(companions) or any(
-                    name == companion or name.startswith(f"{companion}.")
-                    for name in changed_modules for companion in companions
-                ):
-                    owner_tests.add(addon)
     if imports is None and full_hosts:
         broad_hosts = "isolated test-support imports unavailable"
     elif any(module_name(path, apps.owners) in importers for path in NATIVE_RUNNER_INPUTS):
@@ -756,7 +769,6 @@ def web_plan(
     resource_candidates = set(additions.values()) | (affected if runtime_inputs else set())
     resource_roots = set()
     if resource_candidates:
-        from django.core.exceptions import ImproperlyConfigured
         from django_compose.components import installed_components
 
         from angee.base.addons import addon_facts
@@ -1077,8 +1089,6 @@ def run_selected(
 
 
 def installed_graph(root: Path, apps: Sequence[str]) -> tuple[AppGraph, str]:
-    from django.core.exceptions import ImproperlyConfigured
-
     try:
         return addon_graph(root, apps), ""
     except (ImportError, ImproperlyConfigured) as error:
