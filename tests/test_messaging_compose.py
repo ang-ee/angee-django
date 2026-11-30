@@ -1714,6 +1714,26 @@ def test_a_lone_reply_to_a_non_ascii_space_pads_into_no_address_is_answered_at_n
         Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner)
 
 
+@pytest.mark.parametrize(("reply_to", "carried"), [
+    ("", False), (" \t", False), ("(nobody)", False), ("Nobody:;", True),
+])
+def test_an_empty_or_blank_reply_to_is_none_and_one_with_any_text_is_carried(
+    desk: Any, reply_to: str, carried: bool,
+) -> None:
+    """Read from the IMAP envelope: a Reply-To with nothing but ASCII whitespace is no Reply-To, so the answer goes to
+    the sender (the mail parser renders a lone comment as an empty header); one with any text, an empty group here, is
+    carried and names no address (``reply_to_invalid``)."""
+
+    relayed = _received_by_imap(desk, f"blank-{len(reply_to)}-{carried}", reply_to)
+    if carried:
+        with _refused(key="reply_to", code="reply_to_invalid"):
+            Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner)
+        return
+    assert relayed.reply_addressees(actor=desk.owner).handle == relayed.sender
+    answer = Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner, queued=True)
+    assert [address.addr_spec for address in _delivered(answer)["To"].addresses] == ["noreply@forms.example.test"]
+
+
 def test_a_lone_reply_to_padded_into_an_address_of_its_own_is_answered_there_and_its_delivery_fails(desk: Any) -> None:
     """A space the domain rule reads as a letter (U+3000) makes the padded entry an address of its own: the answer
     goes to it as written, a handle of its own, and the delivery fails with the carry reason, never the plain

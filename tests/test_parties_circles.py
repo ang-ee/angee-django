@@ -135,6 +135,24 @@ def test_a_typed_contact_email_a_non_ascii_space_pads_is_refused_and_an_ascii_pa
     assert landed.handle_id == plain.pk
 
 
+def test_a_typed_contact_phone_keeps_its_own_trim_of_any_whitespace(db: None) -> None:
+    """A phone number is no email address: a non-ASCII space around it is trimmed as before, and it lands on the
+    number's handle."""
+
+    del db
+    owner = _user("manual-contact-phone")
+    with system_context(reason="test manual contact party"):
+        party = Party._base_manager.create(display_name="Counterparty", created_by=owner)
+        plain = Handle.objects.upsert(platform="phone", value="+17875550100", created_by_id=owner.pk)
+
+    with actor_context(owner):
+        landed = Party.objects.propose_manual_contact(
+            party, platform="phone", value="\u00a0+17875550100\u3000", actor=owner,
+        )
+
+    assert landed.handle_id == plain.pk
+
+
 def test_manual_contact_reuses_a_retained_alias_survivor(db: None) -> None:
     del db
     owner = _user("manual-contact-redirect-owner")
