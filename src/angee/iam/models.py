@@ -57,6 +57,7 @@ from rebac.permissions_mixin import RebacPermissionsMixin
 from rebac.resources import model_resource_type
 from rebac.roles import ROLE_RELATION
 
+from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part
 from angee.base.exceptions import DomainError
 from angee.base.fields.state import StateField
 from angee.base.identity import canonical_subject_ref
@@ -387,18 +388,23 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
 
     @classmethod
     def normalize_email(cls, email: str | None) -> str:
-        """Lowercase the whole address for every account kind, unlike Django.
+        """Return the account's email key, for every account kind: what is stored, looked up and mailed to.
 
-        Django lowercases only the domain. The platform matches addresses
-        case-insensitively (one handle per address, ``Handle.spelling_key_of``), so
-        the account's key is lower-cased whole; mail to the account goes to this
-        stored spelling. Python owns whitespace stripping and
-        Unicode lowercasing; the stored email is the key, with no SQL transform.
-        ``bulk_create`` and queryset ``update()`` bypass normalization; callers
+        The address trimmed of ASCII whitespace only (``angee.base.email_addresses.ADDRESS_WHITESPACE``), its local
+        part in the case a handle's spelling key reads it too (``normalize_local_part`` there: lower-cased, but the
+        Kelvin sign is no ``k`` and ``İ`` stays ``İ``, so no account takes another mailbox's ASCII letter) and its
+        domain lower-cased; a value with no ``@`` is cased as a local part. Unlike Django, which lower-cases only
+        the domain: the platform matches addresses case-insensitively. A non-ASCII space at either end stays, so a
+        value it pads keys as no account's plain address; :meth:`User.save` refuses to store one. The domain is
+        lower-cased, never read through IDNA as a handle's is, so ``bücher.example`` and its punycode are two
+        accounts' domains. The stored email is the key, with no SQL transform; a change of what this returns needs a
+        data step for the stored addresses. ``bulk_create`` and queryset ``update()`` bypass normalization; callers
         writing emails through them must normalize first.
         """
 
-        return (email or "").strip().lower()
+        address = (email or "").strip(ADDRESS_WHITESPACE)
+        local, at, domain = address.rpartition("@")
+        return f"{normalize_local_part(local)}@{domain.lower()}" if at else normalize_local_part(address)
 
     def _person_email_matches(self, *emails: str | None, domains: Iterable[str] = ()) -> UserQuerySet[UserT]:
         keys = sorted({key for email in emails if (key := self.normalize_email(email))})
@@ -833,15 +839,25 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         ]
 
     def clean(self) -> None:
-        """Normalize username and email before validation."""
+        """Normalize username and email before validation; an email a non-ASCII space pads is an ``email`` error."""
 
         super().clean()
         self.email = type(self).objects.normalize_email(self.email)
+        self._require_unpadded_email()
+
+    def _require_unpadded_email(self) -> None:
+        """Refuse the email when a non-ASCII space pads it at either end: such a value keys as no account's address."""
+
+        if self.email != self.email.strip():
+            raise ValidationError({"email": ValidationError(
+                "An email address has no space at either end.", code="invalid",
+            )})
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        """Normalize email only when saving it; keep service principals passwordless.
+        """Normalize email only when saving it, refusing one a non-ASCII space pads; keep service principals
+        passwordless.
 
-        Partial saves excluding email neither load nor rewrite that field.
+        Partial saves excluding email neither load, rewrite nor refuse that field.
         ``bulk_create`` and queryset ``update()`` bypass this normalization;
         callers writing emails through them must normalize first.
         """
@@ -853,6 +869,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             kwargs["update_fields"] = update_field_names
         if update_field_names is None or "email" in update_field_names:
             self.email = type(self).objects.normalize_email(self.email)
+            self._require_unpadded_email()
         if str(self.kind) == str(UserKind.SERVICE) and self.has_usable_password():
             self.set_unusable_password()
             if update_field_names is not None:

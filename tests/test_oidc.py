@@ -863,6 +863,57 @@ def test_resolver_link_on_email_match_rejects_ambiguous_email() -> None:
             editor.add_constraint(user_model, constraint)
 
 
+@pytest.mark.parametrize("email", ["Kate@example.com", "kate@example.com　", " kate@example.com"])
+def test_a_verified_address_that_only_looks_like_an_accounts_is_never_linked_to_it(db: None, email: str) -> None:
+    """A Kelvin sign where an account has ``k``, or a non-ASCII space padding the account's address: another address,
+    so email-match login links nobody and the sign-in fails as for any refused address."""
+
+    user_model = get_user_model()
+    kate = user_model.objects.create_user(username="kate", email="kate@example.com")
+    oauth_client = _oauth_client(link_on_email_match=True)
+
+    with pytest.raises(IdentityFlowError) as caught:
+        identity.resolve(oauth_client, sub="sub-look-alike", email=email,
+                         claims={"sub": "sub-look-alike", "email": email, "email_verified": True})
+
+    assert caught.value.code == IDENTITY_RESOLUTION_FAILED
+    with system_context(reason="test oidc assertions"):
+        assert not ExternalAccount.objects.filter(oauth_client=oauth_client, external_id="sub-look-alike").exists()
+    assert user_model._base_manager.values_list("email", flat=True).get(pk=kate.pk) == "kate@example.com"
+
+
+@pytest.mark.parametrize("email", ["new@example.com　", " new@example.com"])
+def test_create_on_login_refuses_an_address_a_non_ascii_space_pads_as_a_sign_in_error(db: None, email: str) -> None:
+    """The account owner refuses to store such an address; the sign-in fails with the identity error, never an
+    unhandled one, and no account or external account is made."""
+
+    user_model = get_user_model()
+    accounts = user_model._base_manager.count()
+    oauth_client = _oauth_client(create_on_login=True, link_on_email_match=True)
+
+    with pytest.raises(IdentityFlowError) as caught:
+        identity.resolve(oauth_client, sub="sub-padded", email=email,
+                         claims={"sub": "sub-padded", "email": email, "email_verified": True})
+
+    assert (caught.value.code, caught.value.http_status) == (IDENTITY_RESOLUTION_FAILED, 403)
+    assert user_model._base_manager.count() == accounts
+    with system_context(reason="test oidc assertions"):
+        assert not ExternalAccount.objects.filter(oauth_client=oauth_client, external_id="sub-padded").exists()
+
+
+def test_create_on_login_gives_a_kelvin_sign_address_its_own_account(db: None) -> None:
+    """With provisioning on, the Kelvin-sign identity gets an account of its own address, never the ``k`` one's."""
+
+    kate = get_user_model().objects.create_user(username="kate", email="kate@example.com")
+    oauth_client = _oauth_client(create_on_login=True, link_on_email_match=True)
+
+    user = identity.resolve(oauth_client, sub="sub-kelvin", email="Kate@example.com",
+                            claims={"sub": "sub-kelvin", "email": "Kate@example.com", "email_verified": True})
+
+    assert user.pk != kate.pk
+    assert user.email == "Kate@example.com"
+
+
 def test_resolver_create_on_login_provisions_user_and_external_account(
     db: None,
 ) -> None:
