@@ -866,7 +866,8 @@ def test_resolver_link_on_email_match_rejects_ambiguous_email() -> None:
 @pytest.mark.parametrize("email", ["Kate@example.com", "kate@example.com　", " kate@example.com"])
 def test_a_verified_address_that_only_looks_like_an_accounts_is_never_linked_to_it(db: None, email: str) -> None:
     """A Kelvin sign where an account has ``k``, or a non-ASCII space padding the account's address: another address,
-    so email-match login links nobody and the sign-in fails as for any refused address."""
+    which no account holds, so email-match login finds and links nobody and, with provisioning off, the resolution ends
+    in its final identity error."""
 
     user_model = get_user_model()
     kate = user_model.objects.create_user(username="kate", email="kate@example.com")
@@ -896,6 +897,9 @@ def test_create_on_login_refuses_an_address_a_non_ascii_space_pads_as_a_sign_in_
                          claims={"sub": "sub-padded", "email": email, "email_verified": True})
 
     assert (caught.value.code, caught.value.http_status) == (IDENTITY_RESOLUTION_FAILED, 403)
+    # The account owner's refusal of the address is the cause, chained.
+    assert isinstance(caught.value.__cause__, ValidationError)
+    assert list(caught.value.__cause__.error_dict) == ["email"]
     assert user_model._base_manager.count() == accounts
     with system_context(reason="test oidc assertions"):
         assert not ExternalAccount.objects.filter(oauth_client=oauth_client, external_id="sub-padded").exists()
