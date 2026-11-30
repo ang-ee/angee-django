@@ -59,6 +59,7 @@ from rebac import (
     actor_context,
     check_new,
     current_actor,
+    share_id_sets,
     system_context,
 )
 from rebac.actors import is_sudo, to_subject_ref
@@ -1755,6 +1756,8 @@ class PartyQuerySet[PartyT: Party](MergeableQuerySet[PartyT], StatementSubjectQu
         reachable. Its cost is a few reads per window, flat for a reader who reads
         the cited handles. The residual worst case: a reader who reads both
         endpoints of a long run of pairs but not their cited handles walks that run.
+        A window's statement shares its permission id sets (``share_id_sets``), so the
+        reader's party scope, read for both endpoints, is written and planned once.
         """
 
         actor, unscoped = self.effective_actor(strict=True)
@@ -1767,7 +1770,7 @@ class PartyQuerySet[PartyT: Party](MergeableQuerySet[PartyT], StatementSubjectQu
         visible = self.canonical().scoped_for_aggregate().values("pk")
         statements = pair_model.statements.applied()
         statements = statements.sudo(reason="parties.same_as_pairs") if unscoped else statements.with_actor(actor)
-        pairs = (
+        pairs = share_id_sets(
             pair_model._base_manager.filter(left_id__in=Subquery(visible), right_id__in=Subquery(visible))
             .untrashed()
             .filter(Q() if parties is None else Q(left_id__in=list(parties), right_id__in=list(parties)))
