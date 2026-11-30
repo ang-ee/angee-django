@@ -139,7 +139,7 @@ jobs:
         if: inputs.uv-enabled
         with:
           python-version: ${{ inputs.python-version }}
-      - if: ${{ inputs.uv-enabled && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'python') }}
+      - if: ${{ inputs.uv-enabled && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'lint') }}
         run: uv run --locked python -m ruff check . --no-cache
       - if: ${{ inputs.uv-enabled && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'python') }}
         run: uv run --locked lint-imports --no-cache

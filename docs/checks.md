@@ -665,12 +665,11 @@ SQLite and PostgreSQL each use up to six worker jobs on the framework, with
 shared and isolated tests assigned within those jobs. Shard dispatch waits for
 selection. The two aggregate checks wait for their workers.
 
-- **Static:** `python-quality` runs Ruff, mypy and import contracts for Python
-  inputs, source-only contracts for substantive changes, and documentation and
-  methodology contracts for metadata edits. Consumer lint, typing and declared
-  source-only tests run for reached inputs even when composed or shared test
-  selections are empty. Source-only tests are excluded from shared pytest
-  invocations.
+- The **static** job runs Ruff for Python edits, with mypy and import contracts
+  for production and test-support changes. Substantive changes also run
+  source-only contracts. Metadata edits run documentation and methodology
+  contracts. Consumer lint, typing and declared source-only tests follow
+  their own input scope. Shared pytest excludes the source-only tests.
 - **SQLite:** reached shared tests and standalone suites start workers. The native pytest-split
   timings determine the number of shards, up to six on a full run. Each uses
   `-n auto --dist loadfile`, with migrations enabled and `DATABASE_URL` unset.

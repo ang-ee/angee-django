@@ -314,6 +314,18 @@ def test_companion_root_change_does_not_collect_unrelated_shared_tests(addon_rep
     assert dispatch["sqlite"] == {"splits": 0, "matrix": [{"group": 1, "addons": {"fixture_addons.leaf": []}}]}
 
 
+def test_standalone_assertion_edits_keep_lint_without_production_typing() -> None:
+    addon = Path("src/angee/leaf")
+    suites = {addon: "angee.leaf"}
+    checks = changed_path_selection.quality_plan
+    assertion = addon / "tests/test_contract.py"
+
+    assert checks([assertion], "", suites, framework=True).paths == ("lint", "source")
+    for change in (addon / "models.py", addon / "tests/conftest.py", Path("unowned.py")):
+        assert checks([assertion, change], "", suites, framework=True).paths == ("lint", "python", "source")
+    assert checks([assertion], "unavailable base", suites, framework=True).paths == ("lint", "python", "source")
+
+
 def test_framework_rejects_an_addon_suite_stranded_by_its_removed_config(tmp_path) -> None:
     suite = tmp_path / "src/angee/leaf/tests"
     suite.mkdir(parents=True)
