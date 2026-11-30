@@ -10,6 +10,46 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.messaging_templates`: **A shipped template declares what every mail of its key must print.**
+  `MessageTemplate.must_print`, a list of declared paths, is stated by a shipped
+  template's resource row and held for every row of the key, an override or a deployment's
+  own row in any language: `MessageTemplate.key_must_print`, the union of the key's
+  baselines', which `MessageTemplateQuerySet` reads in the statement that reads the row
+  (`with_key_must_print()`; `effective_rows` does), and the console shows read-only under
+  Variables. **Removed:** the `must_print` argument of `send_as_system` and
+  `MessageTemplate.render` (and its bare-string `TypeError`): a sender's constant moves
+  into its template's resource row (`must_print: [link]`), as `iam_messaging`'s sign-in
+  mail and `decisions_messaging`'s three mails now do; their `must_print=` arguments and
+  `QUESTION_LINK` and `DIGEST_LINKS` are gone. **New behaviour:** the send, the test send
+  and the saved preview refuse a mail that does not print a path its key must print
+  (`value_not_printed`) as a render refusal, and the preview of unsaved edits shows it as
+  Save would refuse it (`SAVE_REFUSED`); a save refuses a template whose text does not
+  declare or print such a path. A resource load checks every stored baseline of each key
+  it loads, in every language, so a shipped row that cannot print what its key must print
+  fails the load whichever load came last, the refusal naming its template and language;
+  each other row of the key that cannot print it, or does not render, is logged. "Keep
+  override" refuses such an override: its gate (`can_keep_override`, whose walks a list
+  reads in one batch, the same statements at one row as at many) and the verb, which
+  decides it on the stored row under its lock for every caller, system work among them. A
+  later resource row that omits `must_print` leaves the stored value: a row that stops
+  stating its paths states `[]`. The content hash fingerprints the column only when it
+  states a path, so only the shipped rows that state one change hash. **A host:** run
+  `makemigrations` (the column, and the baseline constraint
+  `message_template_baseline_hash` replaced by `message_template_baseline_columns`), then
+  run provision, which migrates and then reloads the resources, before serving. Do not
+  serve between a bare `migrate` and the reload: until the reload no shipped row states a
+  path, so an override that dropped the sign-in link would be sent. The reload marks every
+  existing override of the five shipped rows (four keys) that now state paths "Default
+  updated", not only those that cannot print them, because those rows' hashes now
+  fingerprint `must_print`. Regenerate the SDL and `@angee/gql` (one read-only field,
+  `MessageTemplateType.key_must_print`). No permission schema changes: the field projects
+  a fact of a row its reader already reads, and only a resource load, as system work,
+  writes the column.
+
+- `angee.resources`: **A post-load hook's refusal names its file.** A `ValidationError`
+  raised by `ResourceLoadMixin.after_resource_load` arrives as `ResourceLoadError`
+  led by the resource file (`<addon>:<path>: …`), as a refused row's does.
+
 - `angee.decisions`: **Disclosure fix: GraphQL's `context` is the question's
   context as the reader is shown it.** It returned the stored context whole to every
   reader of the question, so a reader whose read on a referenced record, or on a
@@ -27,6 +67,11 @@ live in code docstrings.
   for one row or many. Console users see the change where a proposal
   names a record they may not read: its relation value shows without that record's
   stored label.
+
+- `angee.graphql`: **`authorized_permission_target`'s `narrow` keyword is `shape`.** It
+  shapes the lookup's queryset: keep rows another verb owns out (a row shaped away reads
+  as not found), or read what the verb needs of the row in the same statement (an
+  annotation). A caller passing `narrow=` passes `shape=`; the trash verb's caller moved.
 
 - `angee.decisions`, `angee.decisions_messaging`: **Open decisions are mailed to
   the people they can be put to.**
@@ -234,8 +279,10 @@ live in code docstrings.
   (`render_failed`, values that are not JSON, a lone surrogate) as its `__cause__` or its
   `__context__`, so a caller that logs one with its traceback prints neither; `refusals_only`
   swallows the failure and its entry raises `guard.refused()` after the block. A
-  `ValidationError` that a filter, a tag or a loader raises inside a render with no source
-  is refused as `render_failed` (`unknown`), so every one a render raises carries a source.
+  `ValidationError` that a filter, a tag or a loader raises inside a render, any item of
+  which carries no source (or a `source` param that is no `RefusalSource`, which
+  `item_sources` reads as none, never raising), is refused whole as `render_failed`
+  (`unknown`), so every item of every one a render raises carries a source.
   A value of the wrong shape covers the required paths under it, in that list item alone. No refusal's
   words or `params` quote a value, nor a key of the values the row does not declare
   (`A value is over 10000 characters.`). **Changed words, which

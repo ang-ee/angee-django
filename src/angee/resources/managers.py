@@ -10,12 +10,13 @@ from typing import TYPE_CHECKING, Any, Self, overload
 
 from django.apps import apps
 from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import IntegrityError, models, transaction
 from django_compose.components import installed_components
 from import_export.exceptions import ImportError as ResourceImportError
 from rebac import system_context
 
+from angee.base.exceptions import exception_text
 from angee.base.fields.identity import SqidField
 from angee.base.fields.text import ModelLabelField
 from angee.base.implementations import resolve_impl_class
@@ -511,7 +512,10 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
         self,
         loaded_groups: list[tuple[ResourceGroup, Any]],
     ) -> None:
-        """Dispatch ``ResourceLoadMixin.after_resource_load`` after all selected resource rows load."""
+        """Dispatch ``ResourceLoadMixin.after_resource_load`` after all selected resource rows load.
+
+        A hook's ``ValidationError`` arrives as ``ResourceLoadError`` naming the file, as a refused row's does.
+        """
 
         for group, resource in loaded_groups:
             if not issubclass(group.model, ResourceLoadMixin):
@@ -522,11 +526,14 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
                 if instance is not None:
                     instances_by_pk[instance.pk] = instance
             if instances_by_pk:
-                group.model.after_resource_load(
-                    tuple(instances_by_pk.values()),
-                    tier=group.entry.tier,
-                    source=group.entry.source,
-                )
+                try:
+                    group.model.after_resource_load(
+                        tuple(instances_by_pk.values()),
+                        tier=group.entry.tier,
+                        source=group.entry.source,
+                    )
+                except ValidationError as error:
+                    raise ResourceLoadError(f"{group.entry.display}: {exception_text(error)}") from error
 
     def _addon_aliases(self, addons: Iterable[Any]) -> dict[str, str]:
         """Return app names and labels mapped to canonical app names."""

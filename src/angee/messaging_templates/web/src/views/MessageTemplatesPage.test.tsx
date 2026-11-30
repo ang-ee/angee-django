@@ -100,7 +100,7 @@ describe("MessageTemplateForm", () => {
       "kind", "key", "language", "carries_message_fields", "permissions",
       "subject", "preheader", "layout",
       "format", "source", "text_source",
-      "variables",
+      "variables", "key_must_print",
       "description",
       "sample",
     ]);
@@ -124,7 +124,7 @@ describe("MessageTemplateForm", () => {
     const conditional = fields.filter((field) => field.showWhen && field.name !== "text_source");
 
     expect(fields.filter((field) => field.showWhen).map((field) => field.name))
-      .toEqual(["subject", "preheader", "layout", "text_source"]);
+      .toEqual(["subject", "preheader", "layout", "text_source", "key_must_print"]);
     for (const field of conditional) {
       expect(field.showWhen?.({ carries_message_fields: true })).toBe(true);
       expect(field.showWhen?.({ carries_message_fields: false })).toBe(false);
