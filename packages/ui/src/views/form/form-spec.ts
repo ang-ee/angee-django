@@ -220,14 +220,23 @@ export function resolveSchemaReference<T>(
   root: { $defs?: Readonly<Record<string, T>>; definitions?: Readonly<Record<string, T>> },
   path = "schema",
 ): T {
-  const match = /^#\/(\$defs|definitions)\/([^/]+)$/.exec(reference);
-  if (!match) throw new Error(`Invalid ${path}: unsupported reference "${reference}".`);
-  const definitions = match[1] === "$defs" ? root.$defs : root.definitions;
-  const name = decodeURIComponent(match[2]!).replace(/~1/g, "/").replace(/~0/g, "~");
-  if (!definitions || !Object.hasOwn(definitions, name)) {
-    throw new Error(`Invalid ${path}: missing reference "${reference}".`);
+  // A composed contract nests its own definitions (`#/$defs/schema_0/$defs/Item`), so follow every
+  // definitions step of the pointer; anything else is not a root-local definition.
+  if (!/^#(?:\/(?:\$defs|definitions)\/[^/]+)+$/.test(reference)) {
+    throw new Error(`Invalid ${path}: unsupported reference "${reference}".`);
   }
-  return definitions[name]!;
+  const steps = reference.slice(2).split("/");
+  let current: unknown = root;
+  for (let index = 0; index < steps.length; index += 2) {
+    const scope = current as { $defs?: Readonly<Record<string, T>>; definitions?: Readonly<Record<string, T>> } | null;
+    const definitions = steps[index] === "$defs" ? scope?.$defs : scope?.definitions;
+    const name = decodeURIComponent(steps[index + 1]!).replace(/~1/g, "/").replace(/~0/g, "~");
+    if (!definitions || typeof definitions !== "object" || !Object.hasOwn(definitions, name)) {
+      throw new Error(`Invalid ${path}: missing reference "${reference}".`);
+    }
+    current = definitions[name];
+  }
+  return current as T;
 }
 
 /** Resolve references and unambiguous nullable wrappers only for projected nodes. */

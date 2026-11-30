@@ -161,5 +161,13 @@
     "tests/test_testing.py::test_shared_models_preserve_source_grant_contract[WorkflowRun]": 0.01260988200004931,
     "tests/test_testing.py::test_shared_models_preserve_source_grant_contract[Workflow]": 0.01124781699999744,
     "tests/test_testing.py::test_workflow_run_reads_through_the_version_workflow_relation": 1.1159458850000021,
-    "tests/test_transitions.py::test_a_guarded_transition_holds_its_row_lock_until_commit": 2.4369711730000176
+    "tests/test_transitions.py::test_a_guarded_transition_holds_its_row_lock_until_commit": 2.4369711730000176,
+    "src/angee/server/tests/test_prepared_statements.py::test_a_create_rule_check_binds_with_the_setting_on": 2.958,
+    "src/angee/server/tests/test_prepared_statements.py::test_a_foreign_key_column_is_added_and_dropped_with_the_setting_on": 2.836,
+    "src/angee/server/tests/test_prepared_statements.py::test_a_point_check_binds_with_the_setting_on": 3.0,
+    "src/angee/server/tests/test_prepared_statements.py::test_reconnecting_restores_the_test_connection_after_a_failure": 1.772,
+    "src/angee/server/tests/test_prepared_statements.py::test_the_cap_keeps_the_most_recently_used_statements[connection]": 2.33,
+    "src/angee/server/tests/test_prepared_statements.py::test_the_cap_keeps_the_most_recently_used_statements[pool]": 2.704,
+    "src/angee/server/tests/test_prepared_statements.py::test_the_setting_prepares_a_repeated_read_and_reaches_a_generic_plan": 1.367,
+    "src/angee/server/tests/test_prepared_statements.py::test_the_setting_unset_binds_on_the_client_and_prepares_nothing": 3.0
 }

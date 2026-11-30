@@ -10,6 +10,36 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.base`, `angee.server`: **A web process can keep its repeated PostgreSQL
+  statements prepared, as a switch that is off by default.**
+  `ANGEE_DB_PREPARED_STATEMENTS`, an environment variable or a project setting,
+  sets Django's `server_side_binding` and `prepare_threshold` (1) on the
+  database a `DATABASE_URL` builds
+  (`angee.base.conf.enable_prepared_statements`), so psycopg prepares a statement
+  from its second execution on a connection. It applies where `ANGEE_DB_POOL`
+  applies: a URL of one of the four PostgreSQL engines django-environ selects,
+  never a project-defined `DATABASES`. While the switch is on, a `DATABASE_URL`
+  that names `server_side_binding` or `prepare_threshold` itself is refused
+  when settings load (`ImproperlyConfigured`), also where a project-defined
+  `DATABASES` takes precedence; while it is off, such a URL builds what it built
+  before. `ANGEE_DB_PREPARED_STATEMENTS_MAX` (100, psycopg's own default) is a
+  connection's `prepared_max` in psycopg: the cap past which psycopg drops the
+  least recently used prepared statement, one each time the connection runs a
+  statement new to it, so a connection can hold up to twice the cap.
+  `angee.server` applies it to each connection the ASGI process opens that
+  prepares statements, and the process refuses to start on a value that is not
+  a whole number of at least 1, whether the switch is on or not. Processes that
+  do not serve HTTP (Celery workers, `migrate`, other commands) keep psycopg's
+  default. Keep the switch off behind a PgBouncer that cannot route named
+  prepared statements or `DEALLOCATE ALL`.
+  [Prepared statements](docs/stack.md#prepared-statements) names the PgBouncer
+  and libpq versions, lists what server-side binding refuses that Django's
+  default binding accepts, and says when the switch pays, what it costs in
+  PostgreSQL memory for each connection, how schema changes are applied while
+  it is on, and that server-side binding is verified on the `postgresql` engine
+  only. **Upgrade:** nothing; with the switch unset, the database options are
+  what they were.
+
 - Web packages require `react-hook-form` 7.92.0 and `@base-ui/react` 1.9.0. The declared
   floors (`^7.80.0` or `^7.81.0`, and `^1.6.0`) admitted releases the framework's code does
   not work with, so a host whose install resolved one met the older behaviour.
