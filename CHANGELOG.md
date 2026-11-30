@@ -26,25 +26,49 @@ live in code docstrings.
     `str.lower` makes final keys otherwise (measured on synthetic handles: 71 of 844 rows, each of them such an
     address, and a second run writes nothing), and one whose new key a live handle already holds is folded into the
     older of the two, as the repair folds any two live handles of one address. A redirect an earlier rule folded
-    keeps its merge. A person's typed contact (`PartyManager.propose_manual_contact`) trims an email value of
-    ASCII whitespace only and refuses on `value` one a non-ASCII space still pads, where it trimmed it onto the plain
-    address's handle; a phone value keeps its trim. **Upgrade:** nothing to run. The next provision, while it holds
-    the services, writes every handle at version 2 once, even one whose keys do not move: about 14 statements a
-    handle that folds nothing (400 such handles took 5,615 statements on SQLite and on PostgreSQL), more for one it
-    folds. It happens once; the provision after it writes nothing.
+    keeps its merge, and the repair counts nothing for it: version 2 folded `ΟΔΟΣ@` into `οδοσ@`, so that spelling is
+    still attributed to the medial-sigma handle, while `οδος@` is a handle of its own. The effect is attribution only:
+    no address whose local part is outside ASCII is delivered. A person's typed contact
+    (`PartyManager.propose_manual_contact`) trims an email value of ASCII whitespace only and refuses on `value` one a
+    non-ASCII space still pads, where it trimmed it onto the plain address's handle; a phone value keeps its trim.
+    **Upgrade:** nothing to run. The next provision, while it holds the services, writes every handle stored at
+    version 2 once, even one whose keys do not move: about 14 statements a handle that folds nothing (400 such handles
+    took 5,615 statements on SQLite and on PostgreSQL), more for one it folds. It happens once; the provision after it
+    writes nothing. To list the redirects version 2 folded by a capital sigma, with any merge a contact administrator
+    made of such an address into another one:
+    `[h.pk for h in Handle._base_manager.filter(platform="email", merged_into__isnull=False, value__contains="Σ")
+    if h.spelling_key != h.canonical().spelling_key]`.
   - **iam: changed behaviour.** `UserManager.normalize_email` trims ASCII whitespace only and cases the local part by
     `normalize_local_part`; the domain is still lower-cased, never read through IDNA as a handle's is. An address
     with the Kelvin sign is its own account, never `kate@`'s: with `link_on_email_match` on, a verified OIDC address
-    spelling an existing account's address that way was linked to that account and is now not. `İ` stays `İ`
-    (Django's validator admits it, where it refused the old `i` and combining dot), and `ΟΔΟΣ@` is `οδος@`'s account.
-    A non-ASCII space at either end of an email stays in its key: `User.clean` names it as an `email` error,
-    `User.save` refuses it whenever the email is written (a save whose `update_fields` leaves `email` out never
-    refuses), and `person_for_email` and `sign_in_addresses` answer nobody for such a value. OIDC create-on-login turns
-    the refusal into its identity error (`identity_resolution_failed`, 403); intake returns it in band.
-    **Upgrade:** no stored email changes: every address the old key stored is its own key under the new one, so
-    neither the person-email constraint, a sign-in link's account digest nor a lockout key moves. Rows a writer left
-    unnormalized (`bulk_create`, queryset `update()`) are worth finding first:
-    `[user.pk for user in User._base_manager.only("email") if user.email != user.email.strip()]`.
+    spelling an existing account's address that way, or padding it with a non-ASCII space, is no longer linked to that
+    account. `İ` stays `İ` (Django's validator admits it, where it refused the old `i` and combining dot), and
+    `ΟΔΟΣ@` is `οδος@`'s account. A non-ASCII space at either end of an email stays in its key: `User.clean` names it
+    as an `email` error, `User.save` refuses it whenever the email is written (a save whose `update_fields` leaves
+    `email` out never refuses), and `person_for_email` and `sign_in_addresses` answer nobody for such a value. The
+    person factories (`create_person`, `create_person_as_system`) refuse it first, as their one `email` error, so
+    intake returns that alone in band; OIDC create-on-login turns it into its identity error
+    (`identity_resolution_failed`, 403), and passes any other refusal of the new account on unchanged; and
+    `bootstrap_admin` turns it into a `CommandError`. A full `save()` of a row a bulk writer (`bulk_create`, queryset
+    `update()`) left so padded now raises, where it trimmed the row silently: it fails closed, and Django's own
+    `SetPasswordForm.save()` is where it shows (a 500 in a Django view). Only a row a bulk writer left padded can
+    hit it. `create_user_from_seed` looks for a free username in the NFKC form `normalize_username` stores, so an
+    identity whose stored name another account holds (the Kelvin sign stores as `K`) gets the next numeric suffix,
+    where its sign-in failed. **Upgrade:** no stored email changes: every address the old key stored is its own key
+    under the new one, so neither the person-email constraint, a sign-in link's account digest nor a lockout key
+    moves. The rows a full `save()` refuses, exactly:
+    `[user.pk for user in User._base_manager.only("email") if (key := User.objects.normalize_email(user.email)) !=
+    key.strip()]`. Check the admin email provision bootstraps (`ANGEE_BOOTSTRAP_ADMIN_EMAIL`, else
+    `DJANGO_SUPERUSER_EMAIL`) for such a space too: `bootstrap_admin` now stops on it. The change stops new wrong
+    links and removes none: an OIDC identity is found by its subject before its address, so one the released rule
+    (`.strip().lower()`) linked to an account by a Kelvin-sign or padded address still signs in to it. A host counts
+    them with `len([a.pk for a in ExternalAccount._base_manager.select_related("owner").exclude(owner=None)
+    if (email := str(a.identity_claims.get("email") or "")).strip().lower() == a.owner.email !=
+    User.objects.normalize_email(email)])`: the identities whose claimed address the released key made their owner's
+    and the new key does not. An identity whose address differs from its owner's only in ASCII case or whitespace,
+    claims none, or was connected under another address is never counted. An account the released rule created from
+    a Kelvin-sign address stores the plain form (`kate@`) and cannot be told apart from one created for `kate@`: no
+    query finds it, and when an OIDC identity created it, that identity is counted with the wrong links.
   - **messaging: changed behaviour.** A typed recipient (`MessageManager.clean_recipient`), a Reply-To entry
     (`Message.reply_addresses`), a recorded address (`Recipient`) and the stored value the delivery writes are
     trimmed with `ADDRESS_WHITESPACE`. A recipient a non-ASCII space pads is refused as typed (`invalid`) where it was
@@ -59,15 +83,18 @@ live in code docstrings.
     "its Reply-To's addresses, else its sender only when it carries no Reply-To" that `reply_envelope` and intake
     compose; it reads the header once. The IMAP parser's
     hashed form is unchanged. **Upgrade:** check `DEFAULT_FROM_EMAIL` and each email channel's `from_email` for a
-    non-ASCII space at either end; and find the recipients of held or queued messages whose handle's value has one,
-    which a contact administrator can re-address (`HandleManager.reidentify`) before upgrading:
+    non-ASCII space at either end; and find the recipients of held or queued messages whose handle's value or
+    recorded address has one, whose delivery would fail with the carry reason (a contact administrator can re-address
+    such a handle with `HandleManager.reidentify` before upgrading):
     `[row.pk for row in Recipient._base_manager.filter(message__status__in=("draft", "queued")).select_related("handle")
-    if row.handle.value != row.handle.value.strip()]`.
+    if any(value != value.strip() for value in (row.handle.value, row.address))]`.
   - **intake: changed behaviour.** `Need.requester_address` gives no address for an emailed request whose Reply-To
     names none (`Message.reply_addressees`), and such a request has no requester to ask, where both fell back to its
     sender, which may be a relay: the relay's From is neither asked nor given an account. A sender's address is the
     value its handle stores, no longer trimmed of Unicode whitespace, so a request from a handle a non-ASCII space pads
-    is never given the plain address's account.
+    is never given the plain address's account; nor is one whose Reply-To such a space pads. Its requester address is
+    then the padded value, which the account owner refuses with its one `email` error, or none where the space leaves
+    no address (at the start, or a trailing U+00A0 or U+0085).
 
 - `angee.decisions`: **Disclosure fix: GraphQL's `context` is the question's
   context as the reader is shown it.** It returned the stored context whole to every
