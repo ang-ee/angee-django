@@ -51,12 +51,9 @@ use the native compiler owner for generic Django composition.
 
 ## Verify
 
-Use [Checks](../../../docs/checks.md) for the execution root and appropriate
-Python/template/package checks. Complete source and caller migrations before
-consolidated verification. Reuse passing evidence for unchanged code. Shared
-foundation changes need the full relevant integrated Python suite; meaningful UI
-changes need browser evidence. Missing integration or dependencies are explicit
-handoff boundaries, never reasons to weaken checks.
+Use the [verification policy](../../../docs/checks.md#verification-policy) and
+its area-specific commands and execution roots. Report missing integration or
+dependencies as explicit handoff boundaries.
 
 ## Read next
 

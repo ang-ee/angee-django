@@ -10,10 +10,9 @@ Commands live in [Python and composition contracts](../../../../docs/checks.md#p
 
 ## Verification procedure
 
-Run focused tests while editing, the applicable broad checks before handoff,
-and report any check that could not run with its blocker. Which command and
-execution root each check takes is in
-[Checks](../../../../docs/checks.md); what CI covers is in
+Check selection, timing and reuse follow the
+[verification policy](../../../../docs/checks.md#verification-policy).
+Commands and execution roots are in [Checks](../../../../docs/checks.md); CI coverage is in
 [What CI actually runs](../../../../docs/checks.md#what-ci-actually-runs).
 
 Before deploying writer tiers, run the default system checks (`manage.py
@@ -29,9 +28,9 @@ builds its schemas lazily on its first observable write.
   different ports replace each other's login cookies unless the session and
   CSRF cookie names differ; the project template's project-scoped names are the
   [development server contract](../../../../docs/backend/guidelines.md#development-server).
-- **Run every changed test module standalone.** A full suite's file order can
-  leak concrete test models into the shared registry and mask a missing
-  registration; a broad run does not replace the direct module run.
+- **Registry isolation follows the verification policy.** Collection and
+  registration changes can leak concrete models through file order and mask a
+  missing registration.
 - **A public manager or queryset method is an inventory edit where its addon has
   one.** [`tests/test_workflows_surface.py`](../../../../tests/test_workflows_surface.py)
   is the one such inventory: its expected tables pin the public Python surface

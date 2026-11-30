@@ -190,10 +190,9 @@ wires declarations only; the reference example throughout is `examples/src/examp
 Done means: package metadata parses, the app entry-point key agrees with its native config, the bare host imports with the addon listed; the
 fragment's `index.test.ts` passes; `runtime/web/manifest.json` (`WebRuntime.manifest_json` in `src/angee/web/build.py`) lists the package.
 
-- In a lane (jj workspace: no host, database or JS install): focused pytest, ruff and mypy on touched files,
-  `lint-imports`, `tests/test_layering.py` — [Python and composition contracts](../../../docs/checks.md#python-and-composition-contracts).
-- Only on integrated `src`: composition drift, runtime checks, SDL, codegen, composed and per-package typecheck,
-  vitest and the architecture guardrail — [composition and schema](../../../docs/checks.md#composition-and-schema),
+- Select checks and reuse evidence under the [verification policy](../../../docs/checks.md#verification-policy).
+  Commands and roots: [Python contracts](../../../docs/checks.md#python-and-composition-contracts),
+  [composition and schema](../../../docs/checks.md#composition-and-schema),
   [frontend packages and addon fragments](../../../docs/checks.md#frontend-packages-and-addon-fragments).
 - Loop: `.agents/skills/slice/SKILL.md`. False greens: the composed-fragment typecheck row does not replace the
   per-package row, and root test/typecheck scripts do not perform codegen, so `@angee/gql` is stale until it reruns

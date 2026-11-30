@@ -77,8 +77,9 @@ repo rule applies, fall back to React's and TypeScript's own idioms, and say so.
   says they are owned — not reimplemented.
 
 ## Verify, don't assume
-Read the code and cite `path:line`. Verify firsthand using `docs/checks.md`;
-inspect `any`, `as unknown as`, `eslint-disable`, dependency-array suppressions,
+Read the code and cite `path:line`. Independently assess it and supplied evidence
+under the [verification policy](../../docs/checks.md#verification-policy).
+Inspect `any`, `as unknown as`, `eslint-disable`, dependency-array suppressions,
 index-as-key, raw client usage,
 etc. — rather than guessing. Distinguish a real React/TS defect (wrong, slow,
 unsafe, inaccessible) from a style preference; lead with the defects. Be
