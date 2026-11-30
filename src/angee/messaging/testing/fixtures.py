@@ -13,7 +13,7 @@ from django.db import DatabaseError, connection
 from django.template.defaultfilters import pprint
 from django.test.utils import CaptureQueriesContext
 from django.views.debug import ExceptionReporter
-from rebac import system_context
+from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.base.signals import mute_changes
 from angee.provenance.context import changeset_model
@@ -201,3 +201,27 @@ def exception_chain(error: BaseException | None) -> list[BaseException]:
         chain.append(error)
         error = error.__cause__ or error.__context__
     return chain
+
+
+@pytest.fixture
+def sourced(db: None) -> dict[str, Any]:
+    """A task owner, a task reader who also reads the conversation, and the conversation."""
+
+    del db
+    project_model = apps.get_model("projects", "Project")
+    task_model = apps.get_model("projects", "Task")
+    thread_model = apps.get_model("messaging", "Thread")
+    owner, reader, outsider = (create_user(name) for name in ("source-owner", "source-reader", "source-outsider"))
+    with actor_context(owner):
+        project = project_model.objects.create(title="Sourced")
+        task = task_model.objects.create(project=project, title="Captured")
+        project.grant_record_access("reader", reader)
+    with system_context(reason="test.source_threads.seed"):
+        thread = thread_model.objects.create()
+    # A thread reads its record relations through its attachments, so writing a
+    # source edge also takes write on the thread: the owner edits it, the others read.
+    write_relationships([
+        RelationshipTuple(to_object_ref(thread), relation, to_subject_ref(actor))
+        for actor, relation in ((owner, "editor"), (reader, "reader"), (outsider, "reader"))
+    ])
+    return {"owner": owner, "reader": reader, "outsider": outsider, "task": task, "thread": thread}

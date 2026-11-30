@@ -1,6 +1,6 @@
 {
   "name": "@angee/app",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "LGPL-3.0-or-later",
   "repository": {
     "type": "git",
@@ -175,7 +175,7 @@
     "happy-dom": "^20.10.6",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "react-hook-form": "^7.80.0",
+    "react-hook-form": "^7.92.0",
     "typescript": "^6.0.3",
     "vitest": "^4.1.9"
   }
