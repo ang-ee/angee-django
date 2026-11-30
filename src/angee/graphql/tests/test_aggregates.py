@@ -20,6 +20,7 @@ from strawberry_django_aggregates.errors import GroupByFieldNotAllowed
 from strawberry_django_hasura import hasura_config
 
 from angee.base.models.base import AngeeDataModel
+from angee.base.testing.tables import model_tables
 from angee.graphql.data import metadata as metadata_module
 from angee.graphql.data.contracts import (
     DataAggregateMeasureMetadata,
@@ -47,8 +48,7 @@ from angee.graphql.ids import require_public_id
 from angee.graphql.node import AngeeNode
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
-from tests.conftest import SchemaAddon
-from tests.tables import model_tables
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 
 
 class ResourceThing(AngeeDataModel):

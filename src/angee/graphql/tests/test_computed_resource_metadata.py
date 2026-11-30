@@ -28,7 +28,7 @@ from angee.graphql.data.metadata import (
     _finalize_data_resource as _project_final_data_resource,
 )
 from angee.graphql.schema import GraphQLSchemas
-from tests.conftest import SchemaAddon
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 
 
 @strawberry.type

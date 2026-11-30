@@ -32,6 +32,7 @@ from strawberry import auto
 
 from angee.base.models.base import AngeeDataModel
 from angee.base.testing.queries import statement_body, statement_startswith
+from angee.base.testing.tables import model_tables
 from angee.graphql.capabilities import permissions_field
 from angee.graphql.data.hasura import (
     _declared_aliases,
@@ -43,8 +44,7 @@ from angee.graphql.node import AngeeNode
 from angee.graphql.relations import actor_scoped_public_ids, actor_scoped_to_many, actor_scoped_to_one
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
-from tests.conftest import SchemaAddon
-from tests.tables import model_tables
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 
 
 @pytest.fixture(autouse=True)

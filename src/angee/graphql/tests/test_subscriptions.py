@@ -35,6 +35,7 @@ from rebac.graphql.strawberry import RebacChannelsConsumerMixin
 from rebac.roles import grant as grant_role
 from rebac.roles import revoke as revoke_role
 from strawberry_django.utils.requests import get_request
+from tests.scopedemo.models import FactoryDoc, Scope, ScopedDoc
 
 from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH
 from angee.base.signals import publish_change
@@ -46,13 +47,13 @@ from angee.graphql.mixins import ChangeBroadcastMixin
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.subscriptions import changes
 from angee.graphql.testing import capture_broadcasts
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam import schema as iam_schema
 from angee.iam.identity import user_display_label, user_label
 from angee.iam.models import UserAccountAction
 from angee.iam.schema import IAMQuery
+from angee.iam.testing import create_platform_admin
 from angee.timeline import schema as timeline_schema
-from tests.conftest import SchemaAddon, create_platform_admin
-from tests.scopedemo.models import FactoryDoc, Scope, ScopedDoc
 
 ANON = anonymous_actor()
 SubscriptionResolver = Callable[

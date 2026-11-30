@@ -30,20 +30,21 @@ from rebac import (
     write_relationships,
 )
 from strawberry import auto
+from tests.linesdemo.models import Document, DocumentLine, LineReceipt, PinnedLine, Product, Tag
 
 from angee.base.fields import ImplClassField
 from angee.base.models.identity import SqidMixin
 from angee.base.models.implementations import ImplDefaultsMixin
+from angee.base.testing.implementations import BaseImplementation as _BaseImpl
 from angee.base.testing.queries import statement_startswith
+from angee.base.testing.tables import model_tables, store_column
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, HasuraLines, hasura_model_resource
 from angee.graphql.impl import IMPL_CHOICES_REFUSED
 from angee.graphql.node import AngeeNode
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, graphql_request, measure_graphql_document, result_data
-from tests.conftest import SchemaAddon, create_platform_admin, create_user
-from tests.linesdemo.models import Document, DocumentLine, LineReceipt, PinnedLine, Product, Tag
-from tests.tables import model_tables, store_column
-from tests.test_impl import _BaseImpl
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.testing import create_platform_admin, create_user
 
 
 @strawberry_django.type(DocumentLine)
@@ -1198,7 +1199,7 @@ def test_insert_decodes_each_public_id_once(
 
 
 @pytest.mark.django_db(transaction=True)
-@override_settings(ANGEE_TEST_IMPLS={"typed": "tests.test_impl._TypedConfigImpl"})
+@override_settings(ANGEE_TEST_IMPLS={"typed": "angee.base.testing.implementations.TypedImplementation"})
 @isolate_apps()
 def test_a_lines_save_naming_a_create_only_selector_asks_the_choices_admission() -> None:
     """The lines save patches its parent as the update does, so a patch naming a create-only selector asks the

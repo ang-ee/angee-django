@@ -17,7 +17,7 @@ def roster_manager(username: str) -> Any:
     with system_context(reason="test.account.manager"):
         group = group_model.objects.create(name=f"Managers {username}", slug=f"managers-{username}")
         membership = membership_model.objects.create(
-            group=group, party=person_model.objects.for_user(actor), role="owner",
+            group=group, party=person_model.objects.for_user(actor), role=membership_model.MembershipRole.OWNER,
         )
         membership.confirm()
     write_relationships([

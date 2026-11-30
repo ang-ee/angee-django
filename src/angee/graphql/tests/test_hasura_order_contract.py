@@ -9,12 +9,12 @@ import strawberry_django
 from rebac import system_context
 from strawberry import auto
 
+from angee.base.testing.tables import model_tables
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.node import AngeeNode
 from angee.graphql.testing.documents import execute_schema, result_data
-from tests.tables import model_tables
-from tests.test_aggregates import ResourceParent
-from tests.test_group_rows import StatusGroupThing, _schema
+from angee.graphql.tests.test_aggregates import ResourceParent
+from angee.graphql.tests.test_group_rows import StatusGroupThing, _schema
 
 # Four rows whose two columns order them differently, created in an order that follows neither: within
 # a status the row made first is the earlier name among the closed ones and the later among the open

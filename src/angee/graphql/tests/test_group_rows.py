@@ -15,14 +15,19 @@ from strawberry import auto
 from angee.base.fields.state import StateField
 from angee.base.models.base import AngeeDataModel
 from angee.base.pagination import MAX_PAGE_SIZE
+from angee.base.testing.tables import model_tables
 from angee.graphql.data.hasura import _bucket_value, hasura_model_resource
 from angee.graphql.node import AngeeNode
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
-from tests.conftest import SchemaAddon
-from tests.tables import model_tables
-from tests.test_aggregates import HasuraJsonResourceThing, HasuraResourceThing, ResourceChild, ResourceParent
-from tests.test_grouping_relation_permissions import GroupParent, relation_grouping_case  # noqa: F401
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.graphql.tests.test_aggregates import (
+    HasuraJsonResourceThing,
+    HasuraResourceThing,
+    ResourceChild,
+    ResourceParent,
+)
+from angee.graphql.tests.test_grouping_relation_permissions import GroupParent, relation_grouping_case  # noqa: F401
 
 
 class DatedGroupThing(AngeeDataModel):
