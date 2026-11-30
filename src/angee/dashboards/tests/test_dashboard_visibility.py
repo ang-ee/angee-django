@@ -6,15 +6,11 @@ from django.core.exceptions import ValidationError
 from rebac import system_context
 
 from angee.dashboards.models import canonical_dashboard_snapshot, widget_visibility_answers
-from angee.projects.testing import (
-    models as projects_models,  # noqa: F401 -- registers the concrete work.Queue and projects.Task
-)
-from tests.conftest import create_user
+from angee.iam.testing import create_user
 
 
 @pytest.mark.parametrize("key", ["slug", "queue.slug"])
 def test_direct_or_dotted_undeclared_scope_is_rejected(key):
-    assert apps.get_model("work.Queue") is projects_models.Queue
     resource = "work.Queue" if key == "slug" else "projects.Task"
     with pytest.raises(ValidationError, match="Use a declared container scope key"):
         widget_visibility_answers([{"resource": resource, "key": key, "value": "incoming"}], actor=None)
@@ -24,11 +20,9 @@ def test_direct_or_dotted_undeclared_scope_is_rejected(key):
 def test_declared_related_scope_resolves_real_queue_field():
     """``queue__slug`` reads the real Queue rows, scoped to the asking actor."""
 
-    assert apps.get_model("projects.Task") is projects_models.Task
-    assert apps.get_model("work.Queue") is projects_models.Queue
     owner, outsider = create_user("visibility-queue-owner"), create_user("visibility-outsider")
     with system_context(reason="test dashboard visibility queue"):
-        projects_models.Queue.objects.create(name="Incoming", slug="incoming", key="INC", owner=owner)
+        apps.get_model("work", "Queue").objects.create(name="Incoming", slug="incoming", key="INC", owner=owner)
     rule = [{"resource": "projects.Task", "key": "queue__slug", "value": "incoming"}]
 
     assert widget_visibility_answers(rule, owner) == [True]

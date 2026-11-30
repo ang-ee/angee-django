@@ -6,45 +6,40 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.test import override_settings
 from rebac import (
-    RelationshipTuple,
     actor_context,
     system_context,
-    to_object_ref,
-    to_subject_ref,
-    write_relationships,
 )
 from rebac.roles import grant as grant_role
 
-from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
-from angee.graphql.testing.documents import execute_schema
+from angee.base.testing.permissions import grant_test_relation as _grant
+from angee.graphql.testing.documents import assert_private_hasura_insert_access, execute_schema
 from angee.graphql.testing.documents import result_data as _data
 from angee.messaging.managers import MessageQuerySet
-from angee.messaging.testing.models import (
-    Handle,
-    Message,
-    MessageEdge,
-    Party,
-    Person,
-    Recipient,
-    Relationship,
-    RelationshipKind,
-    Thread,
-    ThreadFollower,
-)
-from angee.messaging.tests import test_messaging_graphql
-from angee.messaging.tests.test_messaging import ThreadedTicket
+from angee.messaging.testing.chatter.models import TrackedRecordParent
 from angee.nexus.models import Cadence as AbstractCadence
 from angee.nexus.models import Tie as AbstractTie
-from angee.nexus.testing.models import Cadence, Tie
+from angee.nexus.tests.fixtures import console_schema as _schema
 from angee.provenance.querysets import model_history
-from tests.conftest import SchemaAddon, assert_private_hasura_insert_access
 
-nexus_schema = __import__("angee.nexus.schema", fromlist=["schemas"])
+Cadence = apps.get_model("nexus", "Cadence")
+Handle = apps.get_model("parties", "Handle")
+Message = apps.get_model("messaging", "Message")
+MessageEdge = apps.get_model("messaging", "MessageEdge")
+Party = apps.get_model("parties", "Party")
+Person = apps.get_model("parties", "Person")
+Recipient = apps.get_model("messaging", "Recipient")
+Relationship = apps.get_model("parties", "Relationship")
+RelationshipKind = apps.get_model("parties", "RelationshipKind")
+Thread = apps.get_model("messaging", "Thread")
+ThreadFollower = apps.get_model("messaging", "ThreadFollower")
+Tie = apps.get_model("nexus", "Tie")
+
 User = get_user_model()
 _T0 = datetime(2026, 1, 10, 12, 0, tzinfo=UTC)
 
@@ -94,34 +89,6 @@ def _messages_involving(*parties: Any) -> list[Any]:
         recipients=Recipient._base_manager.all(),
     )).values_list("pk", flat=True))
 
-
-def _schema() -> Any:
-    """Build the composed console schema used by nexus."""
-
-    modules = (
-        test_messaging_graphql.parties_schema,
-        test_messaging_graphql.messaging_schema,
-        nexus_schema,
-    )
-    addons = [
-        SchemaAddon({"console": {key: tuple(module.schemas["console"].get(key, ())) for key in SCHEMA_PART_KEYS}})
-        for module in modules
-    ]
-    return GraphQLSchemas(addons).build("console")
-
-
-def _grant(resource: Any, relation: str, user: Any) -> None:
-    """Grant one direct relation on a REBAC resource."""
-
-    write_relationships(
-        [
-            RelationshipTuple(
-                resource=to_object_ref(resource),
-                relation=relation,
-                subject=to_subject_ref(user),
-            )
-        ]
-    )
 
 
 def test_tie_declares_a_canonical_party_pair_with_no_human_columns() -> None:
@@ -392,7 +359,7 @@ def test_recompute_excludes_record_chatter_and_public_threads(db: None) -> None:
         bob = _party("Bob")
         alice_handle = _handle(alice, "alice@example.com")
         bob_handle = _handle(bob, "bob@example.com")
-        ticket = ThreadedTicket._base_manager.create(title="Private record")
+        ticket = TrackedRecordParent._base_manager.create(title="Private record")
         chatter = ticket.message_thread()
         assert chatter is not None
         chatter.platform = "email"

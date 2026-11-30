@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.conf import settings
 from django.core.cache import cache
 from django.http import Http404
@@ -20,8 +21,12 @@ from rebac import system_context
 
 from angee.base.serialization import MAX_JSON_DEPTH
 from angee.webforms import views
-from angee.webforms.testing.models import Form, FormAlias, FormVersion, Response
 from angee.webforms.urls import PUBLIC_PREFIX
+
+Form = apps.get_model("webforms", "Form")
+FormAlias = apps.get_model("webforms", "FormAlias")
+FormVersion = apps.get_model("webforms", "FormVersion")
+Response = apps.get_model("webforms", "Response")
 
 pytestmark = pytest.mark.django_db
 

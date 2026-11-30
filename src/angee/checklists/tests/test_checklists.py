@@ -33,6 +33,8 @@ from rebac import (
 )
 from rebac.models import SchemaOverride, SchemaPermission
 from strawberry import auto
+from tests.checklistdemo.models import CraneInspection, Inspection, Notice, Report
+from tests.mtidemo.models import MtiParent
 
 from angee.base.permissions import bind_rebac_schema
 from angee.checklists.contracts import Checklist, ChecklistCategory, ChecklistItem, ChecklistStatus
@@ -45,16 +47,17 @@ from angee.checklists.managers import (
 )
 from angee.checklists.models import ChecklistMixin
 from angee.checklists.schema import ChecklistNode, ChecklistResultChangeGate, resource_filters
-from angee.checklists.testing.models import ChecklistEvidence, ChecklistResult
 from angee.checklists.timeline import ChecklistResultKind
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
-from angee.decisions.testing.models import Decision
 from angee.graphql.node import AngeeNode
 from angee.graphql.testing.documents import execute_schema, measure_graphql_document, result_data
 from angee.graphql.testing.publishing import capture_broadcasts
-from tests.checklistdemo.models import CraneInspection, Inspection, Notice, Report
-from tests.conftest import addon_schema, create_platform_admin, create_user
-from tests.mtidemo.models import MtiParent
+from angee.graphql.testing.schemas import addon_schema
+from angee.iam.testing import create_platform_admin, create_user
+
+ChecklistEvidence = apps.get_model("checklists", "ChecklistEvidence")
+ChecklistResult = apps.get_model("checklists", "ChecklistResult")
+Decision = apps.get_model("decisions", "Decision")
 
 CATEGORIES = ("identity", "content", "archive")
 LABELS = {"identity": "Identity", "content": "Content", "archive": "Archive"}
