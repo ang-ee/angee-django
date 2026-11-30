@@ -28,16 +28,20 @@ def failure_state(failure: SyncFailure, **values: Any) -> SyncFailure:
     owner = failure.link or failure.stream
     owner.refresh_from_db()
     if values:
-        state = owner.outbox_last_error if failure.slot is None else owner.inbound[failure.slot]
+        if failure.slot is None:
+            link = failure.link
+            assert link is not None
+            state = link.outbox_last_error
+            fields = ["outbox_last_error"]
+            if "retry_at" in values:
+                link.outbox_retry_at = values["retry_at"]
+                fields.append("outbox_retry_at")
+        else:
+            state = owner.inbound[failure.slot]
+            fields = ["inbound"]
         state.update(
             {key: value.isoformat() if isinstance(value, datetime) else value for key, value in values.items()}
         )
-        fields = ["inbound"]
-        if failure.slot is None:
-            fields = ["outbox_last_error"]
-            if "retry_at" in values:
-                owner.outbox_retry_at = values["retry_at"]
-                fields.append("outbox_retry_at")
         owner.save(update_fields=fields)
     return next(row for row in owner.failures() if row.slot == failure.slot)
 
