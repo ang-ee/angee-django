@@ -5,8 +5,11 @@ Production settings and serving code must not depend on this test support.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from hashlib import sha256
 from typing import Any
 
+import pytest
 from django.contrib.auth import get_user_model
 from rebac import system_context
 from rebac.roles import grant as grant_role
@@ -27,3 +30,19 @@ def create_platform_admin(username: str, **fields: Any) -> Any:
         user = get_user_model().objects.create_user(username=username, **fields)
         grant_role(actor=user, role="angee/role:admin")
     return user
+
+
+@pytest.fixture
+def stable_user_factory(request: pytest.FixtureRequest) -> Callable[..., Any]:
+    """Create users whose keys and addresses depend on the test ID and their role."""
+    prefix = sha256(request.node.nodeid.encode()).hexdigest()[:12]
+
+    def create(role: str, **fields: Any) -> Any:
+        with system_context(reason="test role account"):
+            return get_user_model().objects.create_user(
+                username=f"test-{prefix}-{role}",
+                email=f"test-{prefix}-{role}@example.test",
+                **fields,
+            )
+
+    return create
