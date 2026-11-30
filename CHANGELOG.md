@@ -10,6 +10,18 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.scheduling`: **Changed behaviour. A windowed occurrence read near year 9999 answers instead of
+  refusing.** A recurrence ends with the dates dateutil builds, the end of year 9999 in the rule's zone.
+  Stepping its last week of 9999, dateutil builds that week's days in year 10000 and Python refuses them.
+  A read bounded by an instant now answers from the moments before that point, where it was refused
+  (`out_of_range`). Such reads are `Recurrence.occurrences`, `occurrences_after`, `validate(through=…)`,
+  and, for a series `UNTIL` ends, `get_occurrence_after` and `get_last_occurrence`. A weekly January
+  rule whose weeks start on Tuesday, read across January 9999, gives its four occurrences. A read whose
+  answer lies past the dates is still refused: the next occurrence of a series that runs on, and the last
+  of a `COUNT` series. A date dateutil cannot build before year 1 still refuses the read. `never_occurs`
+  answers `True` (and `validate` refuses `never_occurs`) for a rule `UNTIL` ends that has no occurrence
+  in the dates, where it refused `out_of_range`. **Upgrade:** nothing to run.
+
 - `angee.base`, `angee.parties`, `angee.iam`, `angee.messaging`, `angee.intake`: **One rule for how an email
   address is trimmed and how its local part compares.**
   - **New in base.** `angee.base.email_addresses` owns `ADDRESS_WHITESPACE` (an address is trimmed of the ASCII

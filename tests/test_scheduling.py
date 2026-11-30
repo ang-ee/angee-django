@@ -342,6 +342,45 @@ def test_an_expansion_past_the_representable_dates_is_refused_never_overflowed()
     assert refused.value.code == "out_of_range"
 
 
+def test_a_read_bounded_in_9999_answers_and_one_whose_answer_lies_past_it_is_refused() -> None:
+    """Weeks starting on Tuesday end 9999 with Monday 10000-01-03, a day dateutil cannot build: the series ends."""
+
+    januaries = Recurrence("FREQ=WEEKLY;WKST=TU;BYMONTH=1")
+    start = _utc(9995, 5, 29, 4)  # a Monday, midnight in New York
+    found = [_utc(9999, 1, day, 5) for day in (4, 11, 18, 25)]
+    zone = "America/New_York"
+
+    assert januaries.occurrences(start, _utc(9999, 1, 1), _utc(9999, 3, 1), zone=zone) == found
+    assert januaries.occurrences_after(start, _utc(9999, 1, 1), _utc(9999, 3, 1), zone=zone) == found
+    januaries.validate(dtstart=start, zone=zone, through=_utc(9999, 12, 29))
+    ended = Recurrence("FREQ=WEEKLY;WKST=TU;BYMONTH=1;UNTIL=99990301T000000Z")
+    assert ended.get_last_occurrence(start, zone=zone) == found[-1]
+    assert ended.get_occurrence_after(start, found[-1], zone=zone) is None
+    # The next occurrence, and the last of a series still counting, lie past the dates.
+    for ask in (
+        lambda: januaries.get_occurrence_after(start, found[-1], zone=zone),
+        lambda: Recurrence("FREQ=WEEKLY;WKST=TU;BYMONTH=1;COUNT=30").get_last_occurrence(start, zone=zone),
+    ):
+        with pytest.raises(ValidationError) as refused:
+            ask()
+        assert refused.value.code == "out_of_range"
+
+
+def test_a_date_before_year_one_refuses_a_read_and_never_ends_it() -> None:
+    """Weeks starting on Tuesday number year 1 from year 0's last week, a date dateutil cannot build."""
+
+    week_one = Recurrence("FREQ=YEARLY;BYWEEKNO=1;WKST=TU")
+    start = datetime(1, 1, 2, 9, tzinfo=UTC)
+
+    for ask in (
+        lambda: week_one.occurrences(start, _utc(1, 1, 2), _utc(1, 3, 1), zone="UTC"),
+        lambda: week_one.occurrences_after(start, _utc(1, 1, 2), _utc(1, 3, 1), zone="UTC"),
+    ):
+        with pytest.raises(ValidationError) as refused:
+            ask()
+        assert refused.value.code == "out_of_range"
+
+
 def test_a_rule_that_never_matches_a_day_is_refused_at_once() -> None:
     february_thirtieth = Recurrence("FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30")
 
@@ -695,6 +734,15 @@ def _fall_back(year: int, month: int, day: int, hour: int, zone: str, rule: str)
     return rule, zone, dtstart, window_start, window_start + timedelta(days=3)
 
 
+def _last_week_of_9999(window_start: datetime, window_end: datetime, until: str = "") -> _Case:
+    """A weekly January case whose weeks start on Tuesday: its last week of 9999 holds Monday 10000-01-03."""
+
+    return (
+        f"FREQ=WEEKLY;INTERVAL=1;WKST=TU;BYMONTH=1{until}", "America/New_York", _utc(9995, 5, 29, 4),
+        window_start, window_end,
+    )
+
+
 @settings(max_examples=200, deadline=4000, database=None)
 @given(case=_cases())
 @example(case=_fall_back(2025, 11, 2, 1, "America/New_York", "FREQ=DAILY;BYHOUR=1;BYMINUTE=0,30,45"))
@@ -703,6 +751,13 @@ def _fall_back(year: int, month: int, day: int, hour: int, zone: str, rule: str)
 @example(case=_fall_back(2025, 10, 25, 23, "Asia/Beirut", "FREQ=MONTHLY;BYMONTHDAY=25,26,-1"))
 @example(case=_fall_back(2019, 2, 16, 23, "America/Sao_Paulo", "FREQ=YEARLY;BYMONTH=2;BYDAY=3SA"))
 @example(case=_fall_back(2021, 9, 21, 23, "Asia/Tehran", "FREQ=WEEKLY;WKST=SU;BYDAY=TU,WE;BYSECOND=17"))
+@example(case=_last_week_of_9999(_utc(9998, 11, 24, 5), _utc(9999, 1, 25, 5)))  # the window ends on an occurrence
+@example(case=_last_week_of_9999(_utc(9998, 11, 24, 5), _utc(9999, 3, 1)))
+@example(case=_last_week_of_9999(_utc(9999, 2, 1), _utc(9999, 3, 1), ";UNTIL=99991231T235959Z"))
+@example(case=(  # ended in 9994, read in 9999: its last week of 9999 holds Saturday 10000-01-01
+    "FREQ=WEEKLY;INTERVAL=1;BYDAY=MO,TU,SA;BYMONTH=1;UNTIL=99940102T040000Z", "America/New_York",
+    _utc(9993, 9, 20, 4), _utc(9999, 2, 8, 5), _utc(9999, 2, 9, 5),
+))
 def test_a_reanchored_read_equals_the_full_expansion_in_its_window(
     case: _Case,
 ) -> None:
@@ -717,11 +772,19 @@ def test_a_reanchored_read_equals_the_full_expansion_in_its_window(
     expanded: list[datetime] = []
     following: datetime | None = None
     beyond = False
-    for moment in recurrence._compile(dtstart.astimezone(ZoneInfo(zone))):
+    walk = iter(recurrence._compile(dtstart.astimezone(ZoneInfo(zone))))
+    while True:
         try:
-            instant = moment.astimezone(UTC)
-        except OverflowError:
-            beyond = following is None
+            instant = next(walk).astimezone(UTC)
+        except StopIteration:
+            break
+        except (OverflowError, ValueError) as past:
+            # dateutil's walk leaves the dates: a moment past the last UTC instant, or a day of year 10000,
+            # which it builds stepping the last week of 9999 and Python refuses, naming its year.
+            if isinstance(past, ValueError) and str(datetime.max.year + 1) not in str(past):
+                raise
+            # A series UNTIL ends has no next occurrence past the dates; one that runs on has it there.
+            beyond = following is None and "UNTIL=" not in rule
             break
         if following is None and instant > window_start:
             following = instant
@@ -736,7 +799,7 @@ def test_a_reanchored_read_equals_the_full_expansion_in_its_window(
         dict.fromkeys(moment for moment in expanded if window_start < moment <= window_end)
     )
     if beyond:
-        # The next occurrence lies past the last UTC instant: the read refuses it rather than overflow.
+        # The next occurrence lies past the dates: the read refuses it rather than overflow.
         with pytest.raises(ValidationError):
             recurrence.get_occurrence_after(dtstart, window_start, zone=zone)
     else:
