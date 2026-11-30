@@ -578,6 +578,20 @@ def test_universal_native_runner_inputs_reach_every_suite(addon_repo, path: str)
     assert set(hosts.paths) == set(graph.owners.values())
 
 
+def test_helper_imported_by_the_native_runner_reaches_every_suite(addon_repo, monkeypatch) -> None:
+    root, graph, paths = addon_repo
+    leaf = Path("fixture_addons/leaf")
+    plugin = Path("fixture_addons/base/testing.py")
+    (root / plugin).write_text("from fixture_addons.leaf.testing import VALUE\n")
+    monkeypatch.setattr(changed_path_selection, "NATIVE_RUNNER_INPUTS", {plugin})
+
+    _, hosts = select(root, [leaf / "testing.py"], paths, graph, isolated=graph.owners)
+
+    assert hosts.mode == "full"
+    assert hosts.reason == "a changed input reaches the native test runner"
+    assert set(hosts.paths) == set(graph.owners.values())
+
+
 @pytest.mark.parametrize("name", ["permissions.extends.zed", "sample.edi.xml", "invoice.pdf", "documents.console.ts"])
 def test_non_python_addon_inputs_broaden_the_shared_host(addon_repo, name: str) -> None:
     root, graph, paths = addon_repo
