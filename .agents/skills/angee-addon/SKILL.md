@@ -187,7 +187,8 @@ wires declarations only; the reference example throughout is `examples/src/examp
 
 ## Verify
 
-Done means: package metadata parses, the app entry-point key agrees with its native config, the bare host imports with the addon listed; the
+Package metadata parses, the app entry-point key agrees with its native config,
+and the isolated addon host composes and passes its Python contracts. The
 fragment's `index.test.ts` passes; `runtime/web/manifest.json` (`WebRuntime.manifest_json` in `src/angee/web/build.py`) lists the package.
 
 - Select checks and reuse evidence under the [verification policy](../../../docs/checks.md#verification-policy).

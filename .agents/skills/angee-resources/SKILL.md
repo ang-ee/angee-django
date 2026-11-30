@@ -187,7 +187,7 @@ new file and rows; `resources load` creates the rows and a second run reports 0 
 
 - In a lane (jj workspace: no host, database or JS install): focused pytest against the
   `angee.resources.testing` ledger ([source-addon test models](../../../docs/checks.md#source-addon-test-models)),
-  `tests/test_catalogue_trait.py`, ruff and mypy on touched files ([Python contracts](../../../docs/checks.md#python-and-composition-contracts)).
+  `src/angee/resources/tests/test_catalogue_trait.py`, ruff and mypy on touched files ([Python contracts](../../../docs/checks.md#python-and-composition-contracts)).
 - Only on integrated `src`: `resources validate`/`load`/`diff`, `check`, and the browser
   suite that reads the demo rows ([browser verification](../../../docs/checks.md#browser-verification)).
 - Loop: `.agents/skills/slice/SKILL.md`. False greens: `validate` is a rolled-back dry run that

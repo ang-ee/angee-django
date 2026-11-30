@@ -32,7 +32,7 @@ builds its schemas lazily on its first observable write.
   registration changes can leak concrete models through file order and mask a
   missing registration.
 - **A public manager or queryset method is an inventory edit where its addon has
-  one.** [`test_workflows_surface.py`](../../../../src/angee/workflows/tests/test_workflows_surface.py)
+  one.** [`test_workflows_surface.py`](../../../../src/angee/workflows_extraction/tests/test_workflows_surface.py)
   is the one such inventory: its expected tables pin the public Python surface
   of `workflows`, `decisions` and `extraction`, their manager and queryset verbs
   included; the other `test_workflows_*_surface.py` modules test reads, not
