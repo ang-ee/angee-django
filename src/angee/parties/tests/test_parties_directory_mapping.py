@@ -21,15 +21,10 @@ from django.core.exceptions import ImproperlyConfigured
 
 from angee.integrate.states import LinkStatus
 from angee.integrate.streams import begin_stream_cycle
-from angee.integrate.testing.models import RecordLink
-from angee.messaging.testing.models import Handle, Party, Person
+from angee.integrate.testing.streams import applied_history
 from angee.parties.backends import MAPPINGS, DirectoryMapping, ParsedContact
 from angee.parties.checks import check_directory_mappings
-from angee.resources.testing.models import Resource
-from angee.tags.testing.models import Tag, TagAssignment
-from tests.conftest import MarkdownPage, RecordBinding, Vault
-from tests.stream_adapters import applied_history
-from tests.test_parties_directory_backend import (
+from angee.parties.tests.test_parties_directory_backend import (
     _ADA,
     _GRACE,
     Pull,
@@ -37,8 +32,19 @@ from tests.test_parties_directory_backend import (
     TwoWayDirectoryBackend,
     _existing,
 )
-from tests.test_parties_directory_backend import adoption as adoption  # noqa: F401 -- the directory adopting
-from tests.test_parties_directory_backend import pull as pull  # noqa: F401 -- the scripted pull-only directory
+from angee.parties.tests.test_parties_directory_backend import adoption as adoption
+from angee.parties.tests.test_parties_directory_backend import pull as pull
+
+Handle = apps.get_model("parties", "Handle")
+MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
+Party = apps.get_model("parties", "Party")
+Person = apps.get_model("parties", "Person")
+RecordBinding = apps.get_model("knowledge", "RecordBinding")
+RecordLink = apps.get_model("integrate", "RecordLink")
+Resource = apps.get_model("resources", "Resource")
+Tag = apps.get_model("tags", "Tag")
+TagAssignment = apps.get_model("tags", "TagAssignment")
+Vault = apps.get_model("knowledge", "Vault")
 
 pytestmark = pytest.mark.django_db(transaction=True)
 

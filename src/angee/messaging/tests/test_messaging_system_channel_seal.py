@@ -22,17 +22,27 @@ from rebac import (
 )
 from rebac.models import active_relationship_model
 from rebac.testing import assert_decisions
+from tests.extcontrib.fixtures import roster_manager as _manager
 
 from angee.base.build import extension_source_map
+from angee.base.testing.permissions import bind_test_permissions as _apply_emitted_schema_paths
+from angee.base.testing.permissions import permission_addon as _addon
+from angee.base.testing.permissions import permissions_extension_addon as _contrib_addon
+from angee.iam.testing import create_platform_admin, create_user
+from angee.integrate.testing.records import make_integration
 from angee.messaging.checks import check_messaging_seals
-from angee.messaging.testing.models import Channel, Message, Part, Person, Thread
-from angee.projects.testing.models import Project, ProjectBinding
-from angee.spaces.testing.models import Group, Membership
-from tests.conftest import create_platform_admin, create_user, make_integration
-from tests.messaging_campaign import grant
-from tests.test_iam_account_actions import _manager
-from tests.test_messaging_system_mail import LOCMEM, SENDER, _install
-from tests.test_zed_extensions import _addon, _apply_emitted_schema_paths, _contrib_addon
+from angee.messaging.testing.campaign import grant
+from angee.messaging.tests.test_messaging_system_mail import LOCMEM, SENDER, _install
+
+Channel = apps.get_model("messaging", "Channel")
+Group = apps.get_model("spaces", "Group")
+Membership = apps.get_model("spaces", "Membership")
+Message = apps.get_model("messaging", "Message")
+Part = apps.get_model("messaging", "Part")
+Person = apps.get_model("parties", "Person")
+Project = apps.get_model("projects", "Project")
+ProjectBinding = apps.get_model("projects", "ProjectBinding")
+Thread = apps.get_model("messaging", "Thread")
 
 # A fragment arm on each sealed channel permission would reach the system channel past its
 # seal. Fragments widen the parent integration instead, which the seal subtracts: the

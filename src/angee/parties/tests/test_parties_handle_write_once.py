@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -20,16 +21,23 @@ from rebac.roles import grant as grant_role
 
 from angee.base.models.identity import public_id_of
 from angee.base.models.merge import MergeableMixin
+from angee.base.testing.packages import make_addon
 from angee.graphql import records
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.messaging.testing.models import Handle, Message, Party, Recipient
+from angee.graphql.testing.schemas import addon_schema
+from angee.iam.testing import create_platform_admin, create_user
+from angee.messaging.testing.campaign import grant, make_user
+from angee.messaging.tests.test_messaging_compose import DESK, _wire  # noqa: F401 -- the desk fixture
+from angee.messaging.tests.test_messaging_compose import desk as desk
 from angee.parties import schema as parties_schema
 from angee.provenance.context import changeset
 from angee.resources.exceptions import ResourceLoadError
-from angee.resources.testing.models import Resource
-from tests.conftest import addon_schema, create_platform_admin, create_user, make_addon
-from tests.messaging_campaign import grant, make_user
-from tests.test_messaging_compose import DESK, _wire, desk  # noqa: F401 -- the desk fixture
+
+Handle = apps.get_model("parties", "Handle")
+Message = apps.get_model("messaging", "Message")
+Party = apps.get_model("parties", "Party")
+Recipient = apps.get_model("messaging", "Recipient")
+Resource = apps.get_model("resources", "Resource")
 
 KEYS = ("platform", "value", "external_id", "spelling_key", "normalized_value")
 REFUSAL = "This identity or receipt is immutable."

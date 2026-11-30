@@ -16,10 +16,8 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from graphql import get_named_type
 from rebac import (
-    ObjectRef,
     PermissionDenied,
     RelationshipTuple,
-    SubjectRef,
     actor_context,
     backend,
     system_context,
@@ -37,9 +35,8 @@ from angee.graphql.testing.documents import execute_schema, graphql_request, res
 from angee.iam.checks import check_account_actions, check_account_disclosures
 from angee.iam.models import PROTECTED_ACCOUNT_MESSAGE, UserAccountAction
 from angee.iam.signals import DJANGO_LAST_LOGIN_UID, stamp_last_login
-from angee.spaces.testing.models import Group, Membership
 from tests.conftest import create_platform_admin
-from tests.iam_campaign import Person
+from tests.extcontrib.fixtures import roster_manager as _manager
 from tests.iam_campaign import iam_admin as iam_admin
 from tests.test_iam_graphql import _schema
 from tests.test_zed_extensions import _addon, _apply_emitted_schema_paths, _contrib_addon
@@ -63,24 +60,6 @@ RESET = """mutation($id: ID!, $confirmed: Boolean!, $revision: Int!) {
 }"""
 ISSUE = "mutation($id: ID!) { issue_user_password(id: $id) { username password } }"
 LIST = "{ users(limit: 100) { username account_actions last_login revision } }"
-
-
-def _manager(username: str) -> Any:
-    """Return a person holding the extension example's roster-backed manager role."""
-
-    actor = User.objects.create_user(username, f"{username}@example.com")
-    with system_context(reason="test.account.manager"):
-        group = Group.objects.create(name=f"Managers {username}", slug=f"managers-{username}")
-        membership = Membership.objects.create(group=group, party=Person.objects.for_user(actor), role="owner")
-        membership.confirm()
-    write_relationships([
-        RelationshipTuple(
-            resource=ObjectRef("extcontrib/role", "manager"),
-            relation="team",
-            subject=SubjectRef.of("spaces/group", str(group.pk)),
-        ),
-    ])
-    return actor
 
 
 def _stored(user: Any) -> Any:

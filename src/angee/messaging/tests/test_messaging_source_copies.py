@@ -13,27 +13,27 @@ from graphql import GraphQLError
 from rebac import actor_context, system_context
 
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
+from angee.iam.testing import create_platform_admin
+from angee.integrate.testing.records import make_integration
 from angee.jobs.enqueue import celery_app
 from angee.messaging.backends import ParsedHandle, ParsedMessage, ParsedPart, ParsedRecipient
 from angee.messaging.inbox import InboxCoverage, InboxSearch
 from angee.messaging.inbox_transcript import InboxTranscript
 from angee.messaging.source_copies import observe_email_identity
-from angee.messaging.testing.models import (
-    Channel,
-    Message,
-    Thread,
-    ThreadAttachment,
-    ThreadFollower,
-    ThreadNotification,
-)
-from angee.provenance.statements import Statement
-from tests.chatterdemo.models import ChatterDoc
-from tests.conftest import create_platform_admin, make_integration
-from tests.messaging_campaign import grant, make_user
+from angee.messaging.testing.campaign import grant, make_user
+from angee.messaging.testing.chatter.models import ChatterDoc
+from angee.messaging.testing.schemas import nexus_console_schema as _schema
 from angee.messaging.tests.test_messaging import ThreadedTicket, _ingest, _parsed
 from angee.messaging.tests.test_messaging import channel as channel
-from tests.test_messaging_system_mail import LOCMEM, SENDER, SYSTEM, _install, _recorded
-from tests.test_nexus import _schema
+from angee.messaging.tests.test_messaging_system_mail import LOCMEM, SENDER, SYSTEM, _install, _recorded
+from angee.provenance.statements import Statement
+
+Channel = apps.get_model("messaging", "Channel")
+Message = apps.get_model("messaging", "Message")
+Thread = apps.get_model("messaging", "Thread")
+ThreadAttachment = apps.get_model("messaging", "ThreadAttachment")
+ThreadFollower = apps.get_model("messaging", "ThreadFollower")
+ThreadNotification = apps.get_model("messaging", "ThreadNotification")
 
 
 @pytest.fixture

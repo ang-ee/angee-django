@@ -24,13 +24,24 @@ from rebac.roles import grant as grant_role
 
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.messaging.testing.models import Circle, CircleMember, Directory, Folder, Handle, Party, Person
-from angee.projects.testing.models import Task
-from angee.resources.testing.models import Resource
-from tests.conftest import MarkdownPage, Page, RecordBinding, SchemaAddon, Vault
-from tests.iam_models import Group
-from tests.test_parties_directory_readers import _allowed, _grant, _scoped
-from tests.test_parties_directory_readers import contacts as contacts  # noqa: F401 -- the shared contacts world
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.parties.tests.test_parties_directory_readers import _allowed, _grant, _scoped
+from angee.parties.tests.test_parties_directory_readers import contacts as contacts  # noqa: F401 -- the shared contacts world
+
+Circle = apps.get_model("parties", "Circle")
+CircleMember = apps.get_model("parties", "CircleMember")
+Directory = apps.get_model("parties", "Directory")
+Folder = apps.get_model("parties", "Folder")
+Group = apps.get_model("iam", "Group")
+Handle = apps.get_model("parties", "Handle")
+MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
+Page = apps.get_model("knowledge", "Page")
+Party = apps.get_model("parties", "Party")
+Person = apps.get_model("parties", "Person")
+RecordBinding = apps.get_model("knowledge", "RecordBinding")
+Resource = apps.get_model("resources", "Resource")
+Task = apps.get_model("projects", "Task")
+Vault = apps.get_model("knowledge", "Vault")
 
 ROLES = ("contact_reader", "contact_manager", "contact_admin")
 parties_schema = importlib.import_module("angee.parties.schema")

@@ -3,15 +3,19 @@
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
 from rebac import RelationshipTuple, actor_context, delete_relationship, to_object_ref, to_subject_ref
 
 from angee.messaging.managers import ThreadFollowerManager
 from angee.messaging.models import ThreadedModelMixin
-from angee.messaging.testing.models import Message, ThreadAttachment, ThreadFollower
-from angee.projects.testing.models import Project
-from tests.test_record_sharing import record_access_target as record_access_target
+from angee.projects.testing.fixtures import record_access_target as record_access_target
+
+Message = apps.get_model("messaging", "Message")
+Project = apps.get_model("projects", "Project")
+ThreadAttachment = apps.get_model("messaging", "ThreadAttachment")
+ThreadFollower = apps.get_model("messaging", "ThreadFollower")
 
 
 class PlainChatterRecord(ThreadedModelMixin):

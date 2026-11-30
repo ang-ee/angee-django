@@ -9,6 +9,9 @@ from angee.messaging.models import AudienceMember, NotificationPolicy
 class CampaignProjectAudience(Composable, extends="projects.Project"):
     """Prove a consumer can name a roster field and an explicitly addressed lead."""
 
+    class Meta:
+        abstract = True
+
     thread_team_field = "team"
 
     def thread_audience_members(self) -> tuple[AudienceMember, ...]:

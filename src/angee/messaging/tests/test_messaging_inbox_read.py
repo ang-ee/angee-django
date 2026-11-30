@@ -25,17 +25,27 @@ from rebac.schema import PermBinOp, PermRef, permission_sources
 
 from angee.base.build import extension_source_map, merged_schemas
 from angee.base.permissions import contextual_action_holds, purpose_read_holds
+from angee.base.testing.permissions import bind_test_permissions as _apply_emitted_schema_paths
 from angee.base.testing.permissions import installed_field_owners
+from angee.base.testing.permissions import permission_addon as _addon
+from angee.base.testing.permissions import permissions_extension_addon as _contrib_addon
+from angee.iam.testing import create_platform_admin
+from angee.integrate.testing.records import make_integration
 from angee.messaging.checks import check_messaging_seals
 from angee.messaging.inbox_results import InboxResultOptions, InboxResults
-from angee.messaging.testing.models import Channel, Message, Part, Thread, ThreadAttachment
-from angee.projects.testing.models import Project, ProjectBinding, Task
-from tests.chatterdemo.models import ChatterDoc
-from tests.conftest import Page, Vault, create_platform_admin, make_integration
-from tests.messaging_campaign import grant
-from tests.t3_campaign import campaign_access as campaign_access
-from tests.t3_campaign import campaign_user as campaign_user
-from tests.test_zed_extensions import _addon, _apply_emitted_schema_paths, _contrib_addon
+from angee.messaging.testing.campaign import grant
+from angee.messaging.testing.chatter.models import ChatterDoc
+
+Channel = apps.get_model("messaging", "Channel")
+Message = apps.get_model("messaging", "Message")
+Page = apps.get_model("knowledge", "Page")
+Part = apps.get_model("messaging", "Part")
+Project = apps.get_model("projects", "Project")
+ProjectBinding = apps.get_model("projects", "ProjectBinding")
+Task = apps.get_model("projects", "Task")
+Thread = apps.get_model("messaging", "Thread")
+ThreadAttachment = apps.get_model("messaging", "ThreadAttachment")
+Vault = apps.get_model("knowledge", "Vault")
 
 RECORD_READ_HINT = (
     "Union the fragment's arm into an extension point the sealed expression composes, "

@@ -940,8 +940,7 @@ def test_a_confirmed_handle_reads_as_the_persons_statement_beside_its_producer(d
 def test_statement_reads_never_widen_what_the_party_reader_sees(db: None) -> None:
     """``asserted_by`` names a principal only when the reader may read it; evidence keeps its own gates."""
 
-    from tests.conftest import make_integration
-
+    from angee.integrate.testing.records import make_integration
     from angee.provenance.statements import (
         SourceKind,
     )

@@ -18,39 +18,41 @@ from django.utils import timezone
 from rebac import PermissionDenied, actor_context, system_context
 from rebac.actors import to_subject_ref
 
+from angee.iam.testing import create_platform_admin
 from angee.integrate.states import StreamKind
-from angee.integrate.testing.models import RecordLink, SyncStream
+from angee.integrate.testing.records import current_stream, make_integration
 from angee.messaging.backends import ManualChannelBackend
-from angee.messaging.testing.models import (
-    Address,
-    Channel,
-    Circle,
-    CircleMember,
-    Directory,
-    Folder,
-    Handle,
-    Message,
-    Organization,
-    Party,
-    Person,
-    Reaction,
-    Recipient,
-    Relationship,
-    RelationshipKind,
-    Thread,
-    ThreadFollower,
-)
+from angee.messaging.tests.test_messaging import _grant
 from angee.parties.backends import ManualDirectoryBackend, ParsedAddress, ParsedContact
 from angee.parties.models import RelationshipKind as AbstractRelationshipKind
-from angee.projects.testing.models import Participant as ProjectParticipant
-from angee.projects.testing.models import Project
 from angee.provenance.statements import (
     SourceKind,
     StatementSourceMixin,
 )
-from angee.tags.testing.models import Tag, TagAssignment
-from tests.conftest import create_platform_admin, current_stream, make_integration
-from angee.messaging.tests.test_messaging import _grant
+
+Address = apps.get_model("parties", "Address")
+Channel = apps.get_model("messaging", "Channel")
+Circle = apps.get_model("parties", "Circle")
+CircleMember = apps.get_model("parties", "CircleMember")
+Directory = apps.get_model("parties", "Directory")
+Folder = apps.get_model("parties", "Folder")
+Handle = apps.get_model("parties", "Handle")
+Message = apps.get_model("messaging", "Message")
+Organization = apps.get_model("parties", "Organization")
+Party = apps.get_model("parties", "Party")
+Person = apps.get_model("parties", "Person")
+Project = apps.get_model("projects", "Project")
+ProjectParticipant = apps.get_model("projects", "Participant")
+Reaction = apps.get_model("messaging", "Reaction")
+Recipient = apps.get_model("messaging", "Recipient")
+RecordLink = apps.get_model("integrate", "RecordLink")
+Relationship = apps.get_model("parties", "Relationship")
+RelationshipKind = apps.get_model("parties", "RelationshipKind")
+SyncStream = apps.get_model("integrate", "SyncStream")
+Tag = apps.get_model("tags", "Tag")
+TagAssignment = apps.get_model("tags", "TagAssignment")
+Thread = apps.get_model("messaging", "Thread")
+ThreadFollower = apps.get_model("messaging", "ThreadFollower")
 
 User = get_user_model()
 

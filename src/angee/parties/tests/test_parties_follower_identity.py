@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ImproperlyConfigured
@@ -36,12 +37,20 @@ from rebac.types import RelationshipFilter
 from angee.base.testing.queries import statement_startswith
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.messaging.testing.models import Handle, Organization, Party, Person, Thread, ThreadFollower
-from angee.nexus.testing.models import Cadence, Tie
-from angee.spaces.testing.models import Group, Membership
+from angee.messaging.testing.schemas import nexus_console_schema as nexus_schema
 from angee.messaging.tests.test_messaging import ThreadedTicket
-from tests.test_nexus import _schema as nexus_schema
 from angee.parties.tests.test_parties_graphql import parties_schema
+
+Cadence = apps.get_model("nexus", "Cadence")
+Group = apps.get_model("spaces", "Group")
+Handle = apps.get_model("parties", "Handle")
+Membership = apps.get_model("spaces", "Membership")
+Organization = apps.get_model("parties", "Organization")
+Party = apps.get_model("parties", "Party")
+Person = apps.get_model("parties", "Person")
+Thread = apps.get_model("messaging", "Thread")
+ThreadFollower = apps.get_model("messaging", "ThreadFollower")
+Tie = apps.get_model("nexus", "Tie")
 
 PARTY_PRIVATE: dict[str, Any] = {
     "notes": "Private notes",

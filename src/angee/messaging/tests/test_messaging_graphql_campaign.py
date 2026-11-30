@@ -13,6 +13,7 @@ from angee.iam.testing import create_platform_admin
 from angee.messaging.testing.campaign import grant, make_user
 from angee.messaging.testing.chatter.models import ChatterDoc
 from angee.messaging.tests.test_messaging_graphql import _schema, _storage_drive, messaging_schema
+from angee.projects.testing.fixtures import activity_catalog as activity_catalog
 
 Channel = apps.get_model("messaging", "Channel")
 Fragment = apps.get_model("messaging", "Fragment")

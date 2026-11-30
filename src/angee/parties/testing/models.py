@@ -32,4 +32,3 @@ class PersonFavourites(Composable, extends="parties.Person"):
 
     class Meta:
         abstract = True
-

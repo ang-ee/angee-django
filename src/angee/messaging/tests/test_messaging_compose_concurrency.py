@@ -186,7 +186,7 @@ def test_two_system_mails_naming_the_same_addresses_in_opposite_orders_take_thei
 ) -> None:
     """System work lands its handles through the same ordered writer, under the non-user attribution."""
 
-    from tests.test_messaging_system_mail import _install
+    from angee.messaging.testing.fixtures import install_system_channel as _install
 
     system = _install()
     Message.objects.compose_as_system(reason="tests.system_mail.warm", to=["warm@example.test"], text="Warm.")

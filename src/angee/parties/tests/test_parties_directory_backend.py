@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
@@ -37,10 +38,11 @@ from rebac.roles import grant as grant_role
 
 from angee import parties as parties_package
 from angee.base.models.identity import public_id_of
+from angee.base.testing.locks import submit, wait_for_lock
 from angee.integrate.states import LinkStatus, StreamDirection, StreamKind
 from angee.integrate.streams import StreamPage, advance_stream, open_stream, reconcile_stream
-from angee.integrate.testing.models import RecordLink, SyncStream
-from angee.messaging.testing.models import Directory, Handle, Organization, Party, Person, RelationshipKind
+from angee.integrate.testing.records import current_stream, make_integration
+from angee.integrate.testing.streams import applied_history
 from angee.parties.backends import (
     CONTACTS,
     DirectoryBackend,
@@ -51,11 +53,18 @@ from angee.parties.backends import (
 from angee.parties.testing import existing_contact as _existing
 from angee.provenance.context import changeset
 from angee.provenance.evidence import EvidenceReference
-from tests.conftest import File, current_stream, make_integration
-from tests.iam_models import Group
-from tests.lock_waits import submit, wait_for_lock
-from tests.stream_adapters import applied_history
-from tests.test_storage import PNG_BYTES, drive, image_drive  # noqa: F401 -- the image drive avatars land on
+from angee.storage.testing import PNG_BYTES
+
+Directory = apps.get_model("parties", "Directory")
+File = apps.get_model("storage", "File")
+Group = apps.get_model("iam", "Group")
+Handle = apps.get_model("parties", "Handle")
+Organization = apps.get_model("parties", "Organization")
+Party = apps.get_model("parties", "Party")
+Person = apps.get_model("parties", "Person")
+RecordLink = apps.get_model("integrate", "RecordLink")
+RelationshipKind = apps.get_model("parties", "RelationshipKind")
+SyncStream = apps.get_model("integrate", "SyncStream")
 
 pytestmark = pytest.mark.django_db(transaction=True)
 

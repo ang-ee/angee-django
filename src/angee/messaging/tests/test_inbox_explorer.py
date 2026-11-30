@@ -10,19 +10,16 @@ from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
 
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
-from angee.graphql.testing.schemas import addon_schema
 from angee.integrate.testing.records import make_integration
-from angee.messaging import schema as messaging_schema
 from angee.messaging.inbox import InboxCoverage, InboxSearch
 from angee.messaging.inbox_groups import InboxGroupScope
 from angee.messaging.inbox_navigator import InboxNavigator, InboxNavigatorOptions
 from angee.messaging.inbox_related import InboxRelated
 from angee.messaging.inbox_results import InboxResultOptions, InboxResults
 from angee.messaging.inbox_transcript import InboxTranscript
+from angee.messaging.testing.schemas import nexus_console_schema as _schema
 from angee.messaging.tests.test_messaging import _storage_drive
-from angee.nexus import schema as nexus_schema
 from angee.nexus.inbox import NexusInboxNavigator, NexusInboxNavigatorOptions
-from angee.parties import schema as parties_schema
 
 Channel = apps.get_model("messaging", "Channel")
 Fragment = apps.get_model("messaging", "Fragment")
@@ -32,9 +29,6 @@ Part = apps.get_model("messaging", "Part")
 Party = apps.get_model("parties", "Party")
 Recipient = apps.get_model("messaging", "Recipient")
 Thread = apps.get_model("messaging", "Thread")
-
-def _schema():
-    return addon_schema(parties_schema.schemas, "console", messaging_schema.schemas, nexus_schema.schemas)
 
 pytestmark = pytest.mark.django_db
 User = get_user_model()

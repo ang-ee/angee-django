@@ -1,6 +1,7 @@
 """Follower identity is reachable through record read, without private contact access."""
 
 import pytest
+from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -10,14 +11,16 @@ from rebac.backends.local import LocalBackend
 
 from angee.base.testing.queries import statement_startswith
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.messaging.testing.models import Party, Person, ThreadFollower
-from angee.nexus.testing.models import Cadence, Tie
-from tests.chatterdemo.models import ChatterDoc
-from tests.messaging_campaign import grant
-from tests.t3_campaign import campaign_access as campaign_access
-from tests.t3_campaign import campaign_user as campaign_user
-from tests.t3_campaign import relationship_snapshot
-from tests.test_parties_follower_identity import identity_graphql as identity_graphql
+from angee.messaging.testing.campaign import grant
+from angee.messaging.testing.chatter.models import ChatterDoc
+from angee.parties.tests.test_parties_follower_identity import identity_graphql as identity_graphql
+from angee.provenance.testing import relationship_snapshot
+
+Cadence = apps.get_model("nexus", "Cadence")
+Party = apps.get_model("parties", "Party")
+Person = apps.get_model("parties", "Person")
+ThreadFollower = apps.get_model("messaging", "ThreadFollower")
+Tie = apps.get_model("nexus", "Tie")
 
 
 @pytest.fixture
