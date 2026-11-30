@@ -2,34 +2,30 @@
 
 from __future__ import annotations
 
-import itertools
-import json
 import os
-import sys
 import tempfile
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
-from importlib.util import spec_from_file_location
+from contextlib import contextmanager
 from pathlib import Path
-from types import ModuleType
 from typing import Any, cast
 
 import pytest
-import tomlkit
 from django.apps import AppConfig
 from django.contrib.auth import get_user_model
 from django.db import models
 from rebac import ObjectRef, actor_context, system_context, to_object_ref
-from rebac.roles import grant as grant_role
 
 from angee.agents.backends import InferenceBackend, InferenceModelSpec
 from angee.agents.testing import models as agents_models  # noqa: F401 -- register shared FK targets
 from angee.base.testing.fixtures import installed_app_registry as installed_app_registry
-from angee.base.testing.packages import write_addon_distribution
+from angee.base.testing.packages import addon_fixture_resources as addon_fixture_resources
+from angee.base.testing.packages import make_addon as make_addon
+from angee.base.testing.packages import write_addon_package as write_addon_package
 from angee.checklists.testing import models as checklists_models  # noqa: F401 -- register checklist results
 from angee.decisions.testing import models as decisions_models  # noqa: F401 -- register shared FK targets
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.iam.testing import create_platform_admin as create_platform_admin
 from angee.iam.testing import create_user as create_user
 from angee.iam_integrate_oidc.models import CredentialOidc as AbstractCredentialOidc
 from angee.iam_integrate_oidc.models import OAuthClientOidc as AbstractOAuthClientOidc
@@ -818,103 +814,6 @@ def vault_for(owner: Any, *, name: str = "Research") -> Any:
         return Vault.objects.create_for(owner, name=name)
 
 
-_TEST_ADDON_SEQ = itertools.count()
-_TEST_ADDON_CONTEXTS = ExitStack()
-
-
-@pytest.fixture(autouse=True)
-def addon_fixture_resources(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Release fake addons before restoring their callers' module monkeypatches."""
-
-    del monkeypatch
-    with _TEST_ADDON_CONTEXTS:
-        yield
-
-
-def make_addon(
-    *,
-    schemas: dict[str, Any] | None = None,
-    depends_on: tuple[str, ...] = (),
-    name: str | None = None,
-    label: str | None = None,
-    path: Path | None = None,
-    web: dict[str, Any] | None = None,
-    resources: dict[str, Any] | None = None,
-) -> AppConfig:
-    """Create a package-backed config and native editable distribution metadata.
-
-    Resource convenience inputs use canonical ledger paths; authored TOML carries
-    resources-relative paths. Dependencies on known addon apps become native
-    Requires-Dist edges; foreign app declarations remain ``requires_apps``.
-    Tests outside this directory import ``addon_fixture_resources`` to scope the
-    temporary packages and metadata alongside their module monkeypatches.
-    """
-
-    name = name or f"tests._addon_{next(_TEST_ADDON_SEQ)}"
-    path = path or Path(_TEST_ADDON_CONTEXTS.enter_context(tempfile.TemporaryDirectory()))
-    path.mkdir(parents=True, exist_ok=True)
-    (path / "__init__.py").touch()
-    monkeypatch = _TEST_ADDON_CONTEXTS.enter_context(pytest.MonkeyPatch.context())
-    module = ModuleType(name)
-    module.__file__ = str(path / "__init__.py")
-    module.__path__ = [str(path)]
-    module.__spec__ = spec_from_file_location(name, module.__file__, submodule_search_locations=[str(path)])
-    monkeypatch.setitem(sys.modules, name, module)
-    tool: dict[str, Any] = {}
-    if schemas is not None:
-        schema_module = ModuleType(f"{name}.schema")
-        schema_module.schemas = schemas
-        monkeypatch.setitem(sys.modules, f"{name}.schema", schema_module)
-        tool["graphql"] = {"schema": "schema.schemas"}
-    if resources is not None:
-
-        def authored_source(value: Any) -> Any:
-            if isinstance(value, str):
-                addon, separator, source = value.partition(":")
-                if "://" in value:
-                    return value
-                if separator:
-                    return f"{addon}:{source.removeprefix('resources/')}"
-                return value.removeprefix("resources/")
-            if isinstance(value, dict):
-                return {
-                    key: authored_source(item) if key in {"path", "depends_on"} else item for key, item in value.items()
-                }
-            if isinstance(value, tuple | list):
-                return [authored_source(item) for item in value]
-            return value
-
-        tool["resources"] = {
-            key: value if key == "retired_models" else authored_source(value) for key, value in resources.items()
-        }
-    write_addon_distribution(path, name, depends_on=depends_on, label=label, capabilities=tool, metadata_root=path)
-    monkeypatch.syspath_prepend(str(path))
-    if web is not None:
-        web_root = path / "web"
-        web_root.mkdir(exist_ok=True)
-        package: dict[str, Any] = {}
-        if "package" in web:
-            package["name"] = web["package"]
-        if "codegen" in web:
-            package["angee"] = {"codegen": web["codegen"]}
-        (web_root / "package.json").write_text(json.dumps(package), encoding="utf-8")
-    # Foreign app edges belong to the selected native class, so rediscovery by
-    # dependency traversal sees the same declarations as the returned root.
-    monkeypatch.delitem(sys.modules, f"{name}.apps", raising=False)
-    _TEST_ADDON_CONTEXTS.callback(sys.modules.pop, f"{name}.apps", None)
-    config = AppConfig.create(name)
-    return config
-
-
-def write_addon_package(config: AppConfig, **capabilities: Any) -> None:
-    """Replace the fixture's capability tables in the native package document."""
-
-    path = Path(config.path) / "pyproject.toml"
-    document = tomlkit.parse(path.read_text())
-    document["tool"] = {"angee": capabilities}
-    path.write_text(tomlkit.dumps(document), encoding="utf-8")
-
-
 def catalogue_package(name: str, *, depends_on: tuple[str, ...] = (), description: str = "") -> dict[str, Any]:
     """One already-projected catalogue value for isolated marketplace tests."""
 
@@ -1001,14 +900,3 @@ def assert_private_hasura_insert_access(
     )[detail_root]
     assert denied is None
     return created, readable, updated
-
-
-def create_platform_admin(username: str, **fields: Any) -> Any:
-    """Create a regular user with an explicit platform-admin membership grant."""
-
-    fields.setdefault("email", f"{username}@example.com")
-    fields.setdefault("password", "admin")
-    with system_context(reason="test.platform_admin"):
-        user = get_user_model().objects.create_user(username=username, **fields)
-        grant_role(actor=user, role="angee/role:admin")
-    return user

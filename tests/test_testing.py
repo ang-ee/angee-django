@@ -22,6 +22,7 @@ from angee.agents.testing import models as agents_models
 from angee.base.testing import fixtures as testing_fixtures
 from angee.base.testing.fixtures import SESSION_BASELINE, database_rows, relationship_storage
 from angee.base.testing.host import SETTINGS_MODULE, host_environ, postgres_database, write
+from angee.base.testing.host import test_apps as declared_test_apps
 from angee.decisions.testing import models as decisions_models
 from angee.integrate.testing import integration as integration_models
 from angee.integrate.testing import models as integrate_models
@@ -229,6 +230,14 @@ def test_composed_test_host_uses_its_own_service_settings(tmp_path: Path) -> Non
         "PATH": "/tools",
         "DJANGO_SETTINGS_MODULE": SETTINGS_MODULE,
     }
+
+
+def test_addon_host_reads_companion_apps_from_native_config(tmp_path: Path) -> None:
+    config = tmp_path / "pytest.ini"
+    config.write_text("[pytest]\ntestpaths = tests\n", encoding="utf-8")
+    assert declared_test_apps(config) == ()
+    config.write_text("[pytest]\nangee_test_apps = angee.iam\n    angee.scheduling\n", encoding="utf-8")
+    assert declared_test_apps(config) == ("angee.iam", "angee.scheduling")
 
 
 def test_postgres_test_names_distinguish_host_and_source_database(tmp_path: Path) -> None:
