@@ -298,9 +298,11 @@ models through Django's app registry and request the usual `db` fixture.
 
 Run `uv run --locked python -m angee.base.testing.host angee.<addon>` from the
 framework slot. The compiler resolves the addon's native requirements, emits
-concrete models, and hands the host to pytest. An explicit repeatable `--app`
-includes a companion test app for a local run. The default CI invocation uses
-the declared addon's native closure. The host loads pytest-django and the base
+concrete models, and hands the host to pytest. Declare companion test roots as
+a whitespace-separated `angee_test_apps` value in the addon's `pytest.ini`.
+Those apps and their native prerequisites participate in the test host. Changes
+reaching a companion also select the declaring suite. An explicit repeatable
+`--app` adds roots for a local run. The host loads pytest-django and the base
 fixture plugin in that order. Register optional fixture plugins with
 `pytest_plugins` in the addon's root `conftest.py`, such as
 `angee.provenance.testing.fixtures` when the suite needs attribution. The
@@ -640,31 +642,36 @@ The [CI workflow](../.github/workflows/ci.yml) compares each pull request's
 exact base with its checked merge commit and each push to `main` with that
 event's `before` commit. A pull request can supersede its previous run. Every
 push keeps its own run because its change range can differ from the next push's.
-Use **Run workflow** for a full check in the same workflow. The framework's
+A merge can reuse successful checks from a same-repository pull request on the
+default GitHub-hosted runner when its comparison base and checked head trees
+match. The framework's history guards still run. Use **Run workflow** for a
+fresh full check in the same workflow. The framework's
 `guards` job scans history with gitleaks and rejects tracked `.work/` paths.
 
 The [selector](../scripts/changed_path_selection.py) provides the shared pytest,
-addon host, package and stack selections. Each reports `full`, `selected` or
+addon host, package, stack and static selections. Each reports `full`, `selected` or
 `empty` with a reason. Native installed app dependencies and pytest collection
 own Python reachability, including reverse consumers, explicit global readers
 and imported test helpers. Prerequisites are available to the affected tests
 through composition. Their own suites run when reached. Unknown coverage,
-unavailable comparison, removed inputs and changed common declarations keep
-the relevant checks broad. A native additive lock proof can keep a new addon
+unavailable comparison, removed executable inputs and changed common
+declarations keep the relevant checks broad. Changes and removals of prose and
+known agent adapters reach the documentation and methodology contracts. A native additive lock proof can keep a new addon
 local even when adding its workspace membership changes the manifests.
 
 The reusable workflow's `runs-on` input accepts the `CI_RUNS_ON` JSON value.
 The framework defaults to `ubuntu-latest`, and forks use GitHub-hosted runners.
-A full fallback expands to 20 framework jobs. At most 17 are eligible
-concurrently, including the static tier and guards, because shard dispatch waits
-for selection and the two aggregate checks wait for their workers. This leaves
-room within the organization's 20 concurrent GitHub-hosted jobs.
+SQLite and PostgreSQL each use up to six worker jobs on the framework, with
+shared and isolated tests assigned within those jobs. Shard dispatch waits for
+selection. The two aggregate checks wait for their workers.
 
-- **Static:** `python-quality` runs the framework's Ruff, mypy, import contracts,
-  and source-only contract tests. Consumer lint, typing and declared source-only
-  tests run in the same role even when composed or shared test selections are
-  empty. These source-only tests are excluded from shared pytest invocations.
-- **SQLite:** only the reached shared tests start jobs. The native pytest-split
+- **Static:** `python-quality` runs Ruff, mypy and import contracts for Python
+  inputs, source-only contracts for substantive changes, and documentation and
+  methodology contracts for metadata edits. Consumer lint, typing and declared
+  source-only tests run for reached inputs even when composed or shared test
+  selections are empty. Source-only tests are excluded from shared pytest
+  invocations.
+- **SQLite:** reached shared tests and standalone suites start workers. The native pytest-split
   timings determine the number of shards, up to six on a full run. Each uses
   `-n auto --dist loadfile`, with migrations enabled and `DATABASE_URL` unset.
   A reached composed profile boots once and reports its tests as subtests.
@@ -672,24 +679,30 @@ room within the organization's 20 concurrent GitHub-hosted jobs.
   its native Notes and Nexus roots and their prerequisites. Global emitted
   registry contracts run without provisioning a database.
 - **PostgreSQL:** [declared contracts](../.github/postgres-selection.txt) are
-  intersected with the shared selection. Each group uses pytest-split's
-  `least_duration` timings and runs with `-n 4 --dist loadfile --nomigrations`.
-  Each group writes JUnit and requires executed tests with no skips. The
+  intersected with reached shared paths and isolated addon hosts. The shared
+  invocation uses pytest-split's `least_duration` timings and runs with
+  `-n 4 --dist loadfile --nomigrations`. A group also runs assigned isolated
+  addon hosts with their exact manifest entries. Every invocation writes JUnit
+  and requires executed tests with no skips. The
   PostgreSQL 17 service enables pgvector on test databases and raises
   `max_locks_per_transaction` to 256 for one-transaction schema creation.
   The framework `uv` verdict requires selection, quality and every reached
   SQLite, PostgreSQL and isolated addon job to succeed.
-- **Addon hosts:** one job runs the selected [standalone suites](#isolated-addon-test-hosts)
-  once, including a new consumer addon outside the legacy project's activation
-  roots. Framework hosts reuse generated artifacts only when the compiler's
-  native `compose --if-stale` verification accepts them.
+- **Addon hosts:** SQLite workers divide the selected
+  [standalone suites](#isolated-addon-test-hosts) across their shards. Each
+  suite runs once, including a new consumer addon outside the legacy project's
+  activation roots. Framework hosts reuse generated artifacts when the
+  compiler's native `compose --if-stale` verification accepts them.
 - **Packages:** CI skips the framework package workspace when the plan finds no
   affected package. Reached packages and their pnpm dependents run typecheck and
   tests. The owning distribution checks use the required built package cohort.
 - **Composition:** a selected stack job composes the reached addon roots or the
   authored profile needed for changed package consumers, verifies native
   migrations and the installed SDL command, and uses the generated web manifest and pnpm's reverse
-  filters for affected fragment checks. A selected addon closure migrates its
+  filters for affected fragment checks. Changes limited to the web codegen
+  entry point, implementation and its own tests run package contracts,
+  rendered codegen and generated-document type checks. Fragment UI tests run for changes to runtime
+  inputs. A selected addon closure migrates its
   disposable database, syncs permissions, runs system checks, loads installed
   resource tiers including demo data, and exercises deferred reads and saves
   of composed models.
@@ -697,7 +710,8 @@ room within the organization's 20 concurrent GitHub-hosted jobs.
   includes the reached resource roots before loading demo data.
   The full profile provisions its database before running the same smoke check.
   A selected bridge source run can use its native
-  SQLite settings without stack composition, provisioning or Node setup.
+  SQLite settings without stack composition, provisioning or Node setup. The
+  stack verdict also requires successful framework package checks when reached.
 
 A test missing from the durations still runs: pytest-split gives it the average
 duration and places it in exactly one shard. Ties in the assignment fall back
@@ -717,24 +731,31 @@ env -u DATABASE_URL uv run --locked python -m pytest -q -n auto --dist loadfile 
 
 Refresh the PostgreSQL map from a green full run on `main`. Run the workflow
 manually on `main` when no recent push required full coverage. Only full runs
-on that branch retain the complete group timings. The
+on that branch retain the complete shared group timings. The
 [refresh](../scripts/postgres_durations.py) fetches the run's six
 `postgres-durations-<group>` artifacts with `gh run download`, or reads a
 directory of them, and merges their measured entries into the map: a measured
-entry replaces the map's, and an entry no group ran is kept. Review the result
-and commit it:
+entry replaces the map's, and an entry no group ran is kept. Standalone suites
+have their own JUnit reports. Review and commit the timing map after refreshing it.
 
 ```bash
 uv run --locked python scripts/postgres_durations.py <run-id>
 ```
 
-To run the PostgreSQL selection locally, on a server prepared as in
-[Local PostgreSQL Prerequisites](#local-postgresql-prerequisites):
+Use the same plan to run PostgreSQL contracts on a server prepared as in
+[Local PostgreSQL Prerequisites](#local-postgresql-prerequisites).
+Pass the shared entries to root pytest. Standalone entries are relative to
+their addon and go to its test host.
 
 ```bash
 export DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/angee
-pg_tests=$(uv run --locked python scripts/postgres_selection.py --all)
-uv run --locked python -m pytest -q -n 4 --dist loadfile --nomigrations $pg_tests
+plan=$(uv run --locked python scripts/changed_path_selection.py framework)
+tests=()
+while IFS= read -r test; do tests+=("$test"); done < <(jq -r '.postgres.tests[]' <<< "$plan")
+uv run --locked python -m pytest -q -n 4 --dist loadfile --nomigrations "${tests[@]}"
+jq '.postgres.matrix[].addons | select(length > 0)' <<< "$plan"
+# Pass the entry or entries for the addon you want to run.
+uv run --locked python -m angee.base.testing.host <addon> <addon-relative-test-entry>
 ```
 
 The SQLite map came from a local macOS arm64 run of its command (with `-n 6`) on
@@ -748,9 +769,10 @@ The [staging smoke](../.github/workflows/staging-smoke.yml) deploys a staging ho
 the runner's Docker the way a host does: `angee init -t staging` and `angee up` with
 the latest released CLI, with this commit's templates and framework slot and the
 messaging bridges as a public repository. It then waits for Django behind the SPA
-and signs the administrator in. It runs on pull requests that change the stack,
-project or workspace templates, the Django base image (which it then builds instead
-of pulling) or the root JS manifests, and on demand.
+and signs the administrator in. Pull requests trigger it when they change
+executable stack, project or workspace template inputs, the Django base image
+or the root JS manifests. Template prose and rendered agent instructions run
+through their static contracts. Staging smoke also supports on-demand runs.
 
 Separate workflows enforce private-path exclusion and other repository policies.
 The [release workflow](../.github/workflows/release.yml) runs on pushes to `main`: it

@@ -10,11 +10,13 @@ import pytest
 from scripts import changed_path_selection
 from scripts.changed_path_selection import (
     AppGraph,
+    Selection,
     additive_addons,
     addon_graph,
     changed_paths,
     collected,
     isolated_suites,
+    postgres_plan,
     select,
     selection_plan,
     web_plan,
@@ -52,7 +54,7 @@ def framework():
 def test_changes_without_shared_inputs_exclude_shared_suites(framework, changes, expected_hosts) -> None:
     graph, paths, profiles = framework
     suites = isolated_suites(ROOT, graph.owners)
-    assert list(suites.values()) == ["angee.uom"]
+    assert suites[Path("src/angee/uom")] == "angee.uom"
     shared, hosts = select(
         ROOT, list(map(Path, changes)), paths,
         graph, isolated=suites, legacy=True, shared_tests=profiles,
@@ -250,6 +252,21 @@ def test_isolated_test_helper_can_reach_a_legacy_consumer_before_collection(addo
     shared, hosts = select(root, [test], [], graph, isolated=suites, preflight=True)
     assert shared.mode == "selected"
     assert hosts.paths == ("fixture_addons.leaf",)
+
+
+def test_companion_reaches_test_host_without_selecting_forward_prerequisites(addon_repo) -> None:
+    root, graph, paths = addon_repo
+    isolated = isolated_suites(root, graph.owners)
+    config = root / "fixture_addons/base/pytest.ini"
+    config.write_text(config.read_text() + "angee_test_apps = fixture_addons.leaf\n")
+    _, hosts = select(
+        root, [Path("fixture_addons/leaf/models.py")], paths, graph, isolated=isolated,
+    )
+    assert hosts.paths == tuple(sorted(isolated.values()))
+    _, hosts = select(
+        root, [Path("fixture_addons/base/tests/test_contract.py")], paths, graph, isolated=isolated,
+    )
+    assert hosts.paths == ("fixture_addons.base",)
 
 
 def test_package_edit_reaches_native_reverse_fragments(tmp_path, monkeypatch) -> None:
@@ -459,6 +476,88 @@ def test_exact_diff_handles_missing_baselines_and_deletions(tmp_path: Path) -> N
     assert "head" in changed_paths(tmp_path, base, base)[1]
     module.unlink()
     assert "removed" in changed_paths(tmp_path, base, commit(tmp_path))[1]
+
+
+@pytest.mark.parametrize("metadata", [
+    ".agents/agents/react-reviewer.toml", "templates/stacks/_shared/AGENTS.md.jinja", "docs/obsolete.md",
+])
+def test_removing_metadata_keeps_only_static_contracts(tmp_path, monkeypatch, metadata) -> None:
+    git(tmp_path, "init")
+    old = tmp_path / metadata
+    old.parent.mkdir(parents=True)
+    old.write_text("instructions")
+    base = commit(tmp_path)
+    old.unlink()
+    head = commit(tmp_path)
+
+    def unexpected_graph(*args):
+        pytest.fail("metadata-only selection must not inspect the application graph")
+
+    monkeypatch.setattr(changed_path_selection, "installed_graph", unexpected_graph)
+    plan, _ = selection_plan(
+        tmp_path, base, head, framework=False, apps=(), extra=(), donor=None, pytest_args=(),
+    )
+    expected = ("metadata", "template-metadata") if metadata.startswith("templates/") else ("metadata",)
+    assert plan["quality"].paths == expected
+    assert all(plan[key].mode == "empty" for key in ("shared", "hosts", "packages", "stack"))
+
+
+def test_codegen_change_checks_generated_types_without_fragment_ui_tests(tmp_path, monkeypatch) -> None:
+    git(tmp_path, "init")
+    app = Path("packages/app")
+    codegen = app / "src/web-codegen.mjs"
+    (tmp_path / codegen).parent.mkdir(parents=True)
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github/postgres-selection.txt").touch()
+    (tmp_path / ".test_durations_postgres").write_text("{}")
+    (tmp_path / codegen).write_text("first")
+    base = commit(tmp_path)
+    (tmp_path / codegen).write_text("second")
+    head = commit(tmp_path)
+    addon = Path("src/angee/consumer")
+    monkeypatch.setattr(changed_path_selection, "pnpm_projects", lambda root, projects=(): {app, addon / "web"})
+    monkeypatch.setattr(
+        changed_path_selection, "installed_graph", lambda root, apps: (AppGraph({addon: "angee.consumer"}, {}, {}), ""),
+    )
+
+    plan, dispatch = selection_plan(
+        tmp_path, base, head, framework=True, apps=(), extra=(), donor=None, pytest_args=(),
+    )
+    assert plan["quality"].paths == ("source",)
+    assert plan["packages"].paths == (app.as_posix(),)
+    assert plan["stack"].paths == ("angee.consumer",)
+    assert not dispatch["fragment_tests"]
+    ui = tmp_path / app / "src/button.tsx"
+    ui.touch()
+    mixed_head = commit(tmp_path)
+    plan, dispatch = selection_plan(
+        tmp_path, base, mixed_head, framework=True, apps=(), extra=(), donor=None, pytest_args=(),
+    )
+    assert dispatch["fragment_tests"]
+    assert plan["stack"].paths == ("angee.consumer",)
+
+
+def test_postgres_dispatch_preserves_backend_nodes_and_excludes_unreached_hosts(tmp_path) -> None:
+    (tmp_path / ".github").mkdir()
+    (tmp_path / ".github/postgres-selection.txt").write_text(
+        "tests/test_shared.py\n"
+        "src/angee/leaf/tests/test_races.py::test_database[case with spaces]\n"
+        "src/angee/other/tests/test_other.py\n"
+    )
+    (tmp_path / ".test_durations_postgres").write_text("{}")
+    suites = {Path(f"src/angee/{name}"): f"angee.{name}" for name in ("leaf", "other")}
+    tests, splits, matrix = postgres_plan(
+        tmp_path, Selection.reached(()), Selection.reached(("angee.leaf",)), suites,
+    )
+    assert tests == []
+    assert splits == 0
+    assert matrix == [{"group": 1, "addons": {"angee.leaf": ["tests/test_races.py::test_database[case with spaces]"]}}]
+    tests, splits, matrix = postgres_plan(
+        tmp_path, Selection("full", "manual"), Selection("full", "manual", tuple(suites.values())), suites,
+    )
+    assert tests == ["tests/test_shared.py"]
+    assert splits == 1
+    assert matrix[1] == {"group": 2, "addons": {"angee.other": ["tests/test_other.py"]}}
 
 
 def test_plan_finds_the_caller_test_package_from_outside_its_root(tmp_path: Path) -> None:
