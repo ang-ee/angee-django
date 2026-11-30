@@ -1,0 +1,398 @@
+"""Smoke tests for the framework jobs app."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+from unittest.mock import Mock
+
+import pytest
+from django.apps import apps
+from django.db import transaction
+
+from angee.jobs.enqueue import celery_app, enqueue_task
+from angee.jobs.testing import capture_task_sends
+from angee.jobs.testing import capture_tasks as capture_tasks
+from angee.jobs.timeouts import task_claim_lease, task_time_budget
+
+
+@pytest.mark.parametrize("soft,hard,seconds", [(840, 900, 810), (180, 120, 90), (30, 60, 0)])
+def test_task_time_budget_reserves_settlement_below_both_limits(
+    settings: Any,
+    soft: int,
+    hard: int,
+    seconds: int,
+) -> None:
+    """Bounded task bodies finish before whichever worker limit comes first."""
+
+    settings.CELERY_TASK_SOFT_TIME_LIMIT = soft
+    settings.CELERY_TASK_TIME_LIMIT = hard
+    assert task_time_budget() == timedelta(seconds=seconds)
+
+
+@pytest.mark.parametrize("soft,hard", [(840, 900), (180, 120)])
+def test_effect_claim_lease_outlives_both_worker_limits(settings: Any, soft: int, hard: int) -> None:
+    """The row reaper cannot supersede a task that survives its soft limit."""
+
+    settings.CELERY_TASK_SOFT_TIME_LIMIT = soft
+    settings.CELERY_TASK_TIME_LIMIT = hard
+    assert task_claim_lease() > timedelta(seconds=max(soft, hard))
+
+
+def test_jobs_app_exports_celery_app() -> None:
+    """The framework jobs app exposes one configured Celery application."""
+
+    from angee.jobs.celery import app
+
+    assert apps.is_installed("angee.jobs")
+    assert app.main == "angee"
+
+
+def test_workflow_app_discovery_leaves_celery_unconstructed() -> None:
+    """App discovery must finish autoconfig before Celery selects its task base."""
+
+    environment = dict(os.environ, PYTHONPATH=os.pathsep.join(sys.path))
+    environment.pop("DJANGO_SETTINGS_MODULE", None)
+    script = "import sys; import angee.workflows_agents.apps; assert 'angee.jobs.celery' not in sys.modules"
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_core_celery_app_uses_native_task_without_loading_provenance(tmp_path: Path) -> None:
+    """Jobs can construct its native app and task class with no provenance owner."""
+
+    script = """
+import os
+import sys
+from django.conf import settings
+settings.configure(SECRET_KEY="native-jobs", INSTALLED_APPS=[], CELERY_BROKER_URL="memory://")
+from celery.contrib.django.task import DjangoTask
+from angee.jobs.celery import app
+assert app.task_cls == "celery.contrib.django.task:DjangoTask"
+assert issubclass(app.Task, DjangoTask)
+assert not any(name == "angee.provenance" or name.startswith("angee.provenance.") for name in sys.modules)
+assert "ANGEE_PROJECT_DIR" not in os.environ
+assert os.environ["DJANGO_SETTINGS_MODULE"] == "settings"
+assert settings.SECRET_KEY == "native-jobs"
+"""
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"DJANGO_SETTINGS_MODULE", "ANGEE_PROJECT_DIR", "PYTHONPATH"}
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        env=environment,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.django_db(transaction=True)
+def test_enqueue_task_sends_named_task(monkeypatch: Any) -> None:
+    """Callers enqueue by stable task name through the Angee seam."""
+
+    calls: list[tuple[str, dict[str, Any] | None, str | None, float | datetime | None]] = []
+
+    def fake_send_task(
+        name: str,
+        *,
+        kwargs: dict[str, Any] | None = None,
+        queue: str | None = None,
+        expires: float | datetime | None = None,
+    ) -> None:
+        calls.append((name, kwargs, queue, expires))
+
+    monkeypatch.setattr("angee.jobs.enqueue.celery_app.send_task", fake_send_task)
+
+    enqueue_task("test.task", kwargs={"run_id": 1}, queue="default")
+    enqueue_task(
+        "integrate.run_bridge_session",
+        kwargs={"model_label": "messaging.channel", "pk": 1},
+        queue="whatsapp",
+        expires=60.0,
+    )
+
+    assert calls == [
+        ("test.task", {"run_id": 1}, "default", None),
+        (
+            "integrate.run_bridge_session",
+            {"model_label": "messaging.channel", "pk": 1},
+            "whatsapp",
+            60.0,
+        ),
+    ]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_enqueue_task_waits_for_outer_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The jobs owner copies the payload and waits for the enclosing commit."""
+
+    send = Mock()
+    monkeypatch.setattr("angee.jobs.enqueue.celery_app.send_task", send)
+    payload = {"run_id": 1}
+    with transaction.atomic():
+        with transaction.atomic():
+            enqueue_task("test.task", kwargs=payload)
+        payload["run_id"] = 2
+        send.assert_not_called()
+
+    send.assert_called_once_with("test.task", kwargs={"run_id": 1}, queue=None, expires=None)
+
+
+@pytest.mark.django_db
+def test_enqueue_task_discards_rolled_back_savepoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rolling back the producer's savepoint discards its task submission."""
+
+    send = Mock()
+    monkeypatch.setattr("angee.jobs.enqueue.celery_app.send_task", send)
+    with transaction.atomic():
+        with pytest.raises(ValueError, match="rollback"), transaction.atomic():
+            enqueue_task("test.task", kwargs={})
+            raise ValueError("rollback")
+    send.assert_not_called()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("atomic", [False, True])
+def test_enqueue_task_propagates_send_failure(monkeypatch: pytest.MonkeyPatch, atomic: bool) -> None:
+    """Broker failure is observable at an immediate send or the outer commit."""
+
+    send = Mock(side_effect=RuntimeError("broker unavailable"))
+    monkeypatch.setattr("angee.jobs.enqueue.celery_app.send_task", send)
+    with pytest.raises(RuntimeError, match="broker unavailable"):
+        if atomic:
+            with transaction.atomic():
+                enqueue_task("test.task", kwargs={})
+                send.assert_not_called()
+        else:
+            enqueue_task("test.task", kwargs={})
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("atomic", [False, True])
+def test_robust_enqueue_logs_failure_without_suppressing_later_delivery(monkeypatch, caplog, atomic):
+    """The queue owner owns robustness as well as the single commit boundary."""
+    delivered = []
+
+    def send(name, **kwargs):
+        if name == "unavailable":
+            raise RuntimeError("Transport temporarily unavailable")
+        delivered.append(name)
+
+    monkeypatch.setattr("angee.jobs.enqueue.celery_app.send_task", send)
+    if atomic:
+        with transaction.atomic():
+            enqueue_task("unavailable", kwargs={}, robust=True)
+            enqueue_task("later", kwargs={})
+            assert delivered == []
+    else:
+        enqueue_task("unavailable", kwargs={}, robust=True)
+        enqueue_task("later", kwargs={})
+    assert delivered == ["later"]
+    assert "Transport temporarily unavailable" in caplog.text
+
+
+def test_job_autoconfig_declares_celery_defaults_only() -> None:
+    """The framework jobs app owns Celery defaults, not addon task schedules."""
+
+    from angee.jobs.autoconfig import SETTINGS
+
+    assert "CELERY_BEAT_SCHEDULE" not in SETTINGS
+    assert "CELERY_BEAT_SCHEDULE:append" not in SETTINGS
+    assert SETTINGS["CELERY_TASK_IGNORE_RESULT"] is True
+    assert SETTINGS["CELERY_WORKER_PREFETCH_MULTIPLIER"] == 1
+    # Beat keeps its schedule in the database through the jobs-owned scheduler.
+    assert SETTINGS["CELERY_BEAT_SCHEDULER"] == "angee.jobs.scheduler:DatabaseScheduler"
+    assert "CELERY_BEAT_SCHEDULE_FILENAME" not in SETTINGS
+
+
+@pytest.mark.django_db
+def test_beat_database_schedule_is_owned_by_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Setup writes declared entries and prunes rows code no longer declares."""
+
+    from celery import Celery
+    from django_celery_beat import schedulers as native
+    from django_celery_beat.models import IntervalSchedule, PeriodicTask
+
+    from angee.jobs.scheduler import DatabaseScheduler
+
+    # The library recycles connections between reads; the in-memory test
+    # database would not survive being closed.
+    monkeypatch.setattr(native, "close_old_connections", lambda: None)
+
+    every_minute = IntervalSchedule.objects.create(every=60, period=IntervalSchedule.SECONDS)
+    PeriodicTask.objects.create(name="retired.tick", task="retired.tick", interval=every_minute)
+    app = Celery("beat-ownership-test", set_as_current=False)
+    app.conf.beat_schedule = {"kept.tick": {"task": "kept.tick", "schedule": 30.0}}
+
+    DatabaseScheduler(app=app)
+
+    names = set(PeriodicTask.objects.values_list("name", flat=True))
+    assert "retired.tick" not in names
+    assert "kept.tick" in names
+    # Library defaults (the result backend cleanup) are declared too, never pruned.
+    assert "celery.backend_cleanup" in names
+
+
+def test_beat_keeps_its_last_schedule_when_the_database_read_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Embedded beat has no supervisor: a failed re-read must not end it."""
+
+    from django.db.utils import OperationalError
+    from django_celery_beat.schedulers import DatabaseScheduler as NativeDatabaseScheduler
+
+    from angee.jobs import scheduler as jobs_scheduler
+    from angee.jobs.scheduler import DatabaseScheduler
+
+    recycled: list[bool] = []
+    monkeypatch.setattr(jobs_scheduler, "close_old_connections", lambda: recycled.append(True))
+    scheduler = DatabaseScheduler.__new__(DatabaseScheduler)
+    scheduler._schedule = {"kept.tick": object()}
+
+    def unavailable(self: object) -> dict[str, object]:
+        raise OperationalError("database restarting")
+
+    monkeypatch.setattr(NativeDatabaseScheduler, "all_as_schedule", unavailable)
+
+    assert scheduler.all_as_schedule() == {"kept.tick": scheduler._schedule["kept.tick"]}
+    # The broken connection is dropped so the next re-read reconnects.
+    assert recycled == [True]
+
+
+def test_addons_own_their_periodic_celery_schedules() -> None:
+    """Each addon contributes the beat entries for its own task names."""
+
+    from angee.integrate.autoconfig import SETTINGS as INTEGRATE_SETTINGS
+    from angee.workflows.autoconfig import SETTINGS as WORKFLOW_SETTINGS
+
+    integrate_schedule = INTEGRATE_SETTINGS["CELERY_BEAT_SCHEDULE:append"]
+    workflow_schedule = WORKFLOW_SETTINGS["CELERY_BEAT_SCHEDULE:append"]
+    assert isinstance(integrate_schedule, dict)
+    assert isinstance(workflow_schedule, dict)
+
+    assert integrate_schedule["integrate.sync_due_bridges"]["task"] == "integrate.sync_due_bridges"
+    assert set(workflow_schedule) == {"workflows.tick"}
+    assert workflow_schedule["workflows.tick"]["task"] == "workflows.tick"
+
+
+@pytest.mark.parametrize(
+    "installed,arguments,code,message",
+    [
+        (True, ["worker", "--help"], 0, "Start worker instance"),
+        (True, ["worker", "--not-a-celery-option"], 2, "No such option"),
+        (False, ["worker", "--help"], 1, "Unknown command: 'celery'"),
+    ],
+)
+def test_celery_command_loads_declared_roots_before_importing_jobs(
+    tmp_path: Path,
+    installed: bool,
+    arguments: list[str],
+    code: int,
+    message: str,
+) -> None:
+    """Native installed roots expose Celery without activating provenance."""
+
+    source = Path(__file__).resolve().parents[4]
+    (tmp_path / "settings.yaml").write_text(
+        "SECRET_KEY: celery-entrypoint-test\n"
+        "ANGEE_SERVER_COMMAND_CONTEXT: []\n"
+        f"COMPOSE_OUTPUT_DIR: {str(tmp_path / 'runtime')!r}\n"
+        "COMPOSE_OUTPUT_MODULE: runtime\n"
+        f"INSTALLED_APPS: {['angee.jobs'] if installed else []!r}\n"
+        "DATABASES:\n  default:\n    ENGINE: django.db.backends.sqlite3\n    NAME: ':memory:'\n",
+    )
+    template = source / "templates/projects/web/template"
+    (tmp_path / "settings.py").write_text((template / "settings.py").read_text())
+    launcher = (template / "manage.py.jinja").read_text().replace("{{ project_name }}", "celery-probe")
+    # Keep the native launcher call; this assertion observes both successful and
+    # failing CLI exits without adding a command/context dispatcher.
+    launcher = launcher.replace(
+        "    execute()",
+        "    try:\n        execute()\n"
+        "    finally:\n"
+        "        import sys\n"
+        "        assert not any(n == 'angee.provenance' or n.startswith('angee.provenance.') for n in sys.modules)",
+    )
+    (tmp_path / "manage.py").write_text(launcher)
+    environment = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith(("ANGEE_", "COMPOSE_", "YAMLCONF_", "SENTRY_"))
+        and key not in {"DJANGO_SETTINGS_MODULE", "DJANGO_COMPOSE_MODE", "DATABASE_URL", "PYTHONPATH"}
+    }
+    built = subprocess.run(
+        [sys.executable, str(tmp_path / "manage.py"), "compose"],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert built.returncode == 0, built.stdout + built.stderr
+    result = subprocess.run(
+        [sys.executable, str(tmp_path / "manage.py"), "celery", *arguments],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == code, result.stdout + result.stderr
+    assert message in result.stdout + result.stderr
+    assert "Traceback" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["worker", "--beat", "--loglevel=INFO"],
+        ["worker", "-Q", "whatsapp,telegram", "--pool", "threads", "--concurrency", "16", "--loglevel=INFO"],
+    ],
+)
+def test_celery_management_command_delegates_native_arguments_and_exit_status(
+    monkeypatch: pytest.MonkeyPatch,
+    arguments: list[str],
+) -> None:
+    """The Django adapter adds no worker parser or worker lifecycle."""
+
+    from angee.jobs.management.commands.celery import Command, app
+
+    seen = []
+
+    def start(argv: list[str]) -> int:
+        seen.append(argv)
+        return 7
+
+    monkeypatch.setattr(app, "start", start)
+    with pytest.raises(SystemExit) as error:
+        Command().run_from_argv(["manage.py", "celery", *arguments])
+    assert error.value.code == 7
+    assert seen == [arguments]
+
+
+def test_capture_tasks_fixture_and_scoped_failure(capture_tasks):
+    """The fixture and context manager restore the previous sender after failure."""
+    celery_app.send_task("outer", kwargs={"id": 1})
+    with capture_task_sends(error=RuntimeError("send failed")) as nested:
+        with pytest.raises(RuntimeError, match="send failed"):
+            celery_app.send_task("inner", kwargs={"id": 2})
+    celery_app.send_task("outer-again", kwargs={"id": 3})
+    assert [name for name, _ in capture_tasks] == ["outer", "outer-again"]
+    assert [name for name, _ in nested] == ["inner"]

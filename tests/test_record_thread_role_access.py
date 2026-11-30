@@ -4,9 +4,9 @@ from rebac import actor_context, system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.messaging.testing.models import Thread, ThreadAttachment
+from angee.messaging.tests.test_messaging_graphql import _schema
 from angee.projects.testing.models import Project, Task
 from tests.conftest import create_user
-from tests.test_messaging_graphql import _schema
 
 
 def test_record_reader_needs_source_thread_read(db: None) -> None:

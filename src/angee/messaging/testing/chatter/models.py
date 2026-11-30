@@ -1,0 +1,126 @@
+"""A REBAC-gated threaded record for the F-v messaging tests.
+
+``ChatterDoc`` is a document that composes
+:class:`~angee.messaging.models.ThreadedModelMixin`: a real REBAC resource whose
+``read``/``write``/``post`` permissions diverge, so the messaging tests can drive
+the surface-isolation scenarios that ``ThreadedTicket`` (ungated — ``can_post``
+always allows) cannot:
+
+- **part 1** — an actor granted ``writer`` may change a tracked field (``write``)
+  but may not post comments (``post``); native history captures the edit
+  without consulting ``can_post``.
+- **part 3** — a user with no grant cannot read the record, so its record tasks are
+  unreachable: the task schema derives them from the record's chatter read and
+  write (``tests.extcontrib``), not from the task's own grants.
+
+``thread_post_access`` is overridden to ``"post"`` so post access diverges from the
+``"write"`` that authorizes saving a tracked field; ``thread_read_access`` keeps its
+``"read"`` default.
+"""
+
+from __future__ import annotations
+
+from django.db import models
+
+from angee.base.fields.state import StateField
+from angee.base.models.audit import AuditMixin
+from angee.base.models.base import AngeeModel
+from angee.base.models.identity import SqidMixin
+from angee.base.models.transitions import StateTransitions, save_state, transition
+from angee.messaging.models import ThreadedModelMixin
+from angee.provenance.contrib.angee.history import HistoryMixin
+
+
+# Django materializes compatible managers on these concrete fixture classes.
+class ChatterDoc(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):  # type: ignore[misc]
+    """A gated document that opts into record chatter with post-access divergence."""
+
+    sqid_prefix = "cdc_"
+    thread_post_access = "post"
+
+    title = models.CharField(max_length=160)
+    status = models.CharField(
+        max_length=32,
+        choices=(("open", "Open"), ("closed", "Closed")),
+        default="open",
+    )
+
+    class Meta:
+        """Django model options for the gated threaded test record."""
+
+        abstract = False
+        app_label = "chatterdemo"
+        db_table = "test_chatterdemo_doc"
+        rebac_resource_type = "chatterdemo/doc"
+
+    def __str__(self) -> str:
+        """Return the document title for the thread's title fragment."""
+
+        return self.title
+
+
+class TrackedRecordParent(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):  # type: ignore[misc]
+    """Concrete threaded parent standing in for a materialized ``extends`` target.
+
+    Keeps native history and guards ``status`` with a
+    ``StateTransitions`` graph whose transition persists through ``save_state`` — so
+    a transition creates a native version without a chatter callback. Ungated (no
+    ``rebac_resource_type``), like ``ThreadedTicket``, to keep the history scenario
+    free of permission setup.
+    """
+
+    class Status(models.TextChoices):
+        """Lifecycle for the tracked record."""
+
+        OPEN = "open", "Open"
+        CLOSED = "closed", "Closed"
+
+    sqid_prefix = "trp_"
+
+    title = models.CharField(max_length=160)
+    status = StateField(choices_enum=Status, default=Status.OPEN)
+    status_transitions = StateTransitions(status, {Status.OPEN: [Status.CLOSED]})
+
+    class Meta:
+        """Django model options for the tracked threaded parent."""
+
+        abstract = False
+        app_label = "chatterdemo"
+        db_table = "test_chatterdemo_tracked_parent"
+
+    @transition(status, source=Status.OPEN, target=Status.CLOSED, on_success=save_state)
+    def close(self) -> None:
+        """Move ``status`` open -> closed and persist it (a ``save_state`` edge)."""
+
+    def __str__(self) -> str:
+        """Return the record title for the thread's title fragment."""
+
+        return self.title
+
+
+class _AbstractTrackedRecordChild(models.Model):
+    """The abstract source a materialized child contributes over the parent."""
+
+    note = models.CharField(max_length=64, blank=True, default="")
+
+    class Meta:
+        """Django model options for the child's abstract source."""
+
+        abstract = True
+        app_label = "chatterdemo"
+
+
+class TrackedRecordChild(_AbstractTrackedRecordChild, TrackedRecordParent):  # type: ignore[misc]
+    """A narrow abstract child before its concrete threaded parent.
+
+    Native Django MTI inherits the parent's framework columns. A transition save
+    traverses ``ThreadedModelMixin.save`` once and writes both tables, producing
+    the native historical version for the state change.
+    """
+
+    class Meta:
+        """Django model options for the materialized tracked child."""
+
+        abstract = False
+        app_label = "chatterdemo"
+        db_table = "test_chatterdemo_tracked_child"

@@ -31,12 +31,18 @@ EMPTY_SHARED = "no shared pytest targets after standalone exclusion"
 GRAPH_INPUTS = {
     "pyproject.toml", "uv.lock", "pytest.ini", "setup.cfg", "tox.ini",
     ".python-version", "settings.py", "settings.yaml",
-    ".test_durations", ".test_durations_postgres",
+    ".test_durations", ".test_durations_postgres", "tests/settings.py", "tests/settings.yaml",
 }
 APP_INPUTS = {"apps.py", "autoconfig.py", "permissions.zed", "permissions.extends.zed"}
 WORKSPACE_INPUTS = {Path("pyproject.toml"), Path("uv.lock")}
 JS_INPUTS = {Path("package.json"), Path("pnpm-workspace.yaml"), Path("pnpm-lock.yaml")}
 STACK_LOCK = Path(".github/ci/pnpm-lock.yaml")
+WEB_CODEGEN_INPUTS = {
+    Path(f"packages/app/{name}") for name in (
+        "bin/angee-web-codegen.mjs", "src/web-codegen.mjs", "src/web-codegen.d.mts",
+        "src/web-codegen-cli.test.ts", "src/web-codegen-vite.test.ts", "src/codegen-groups.test.ts",
+    )
+}
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 TEMPLATE_READER = re.compile(r"""/\s*["']templates[/"']""")
 APP_LOOKUP = re.compile(r"""\b(?:get_model|get_app_config)\(\s*["'](\w+)(?:\.\w+)?["']""")
@@ -72,8 +78,22 @@ def absent_at(root: Path, base: str, path: Path) -> bool:
     return not entry.returncode and not entry.stdout
 
 
+def metadata_input(path: Path) -> bool:
+    """Known prose and agent adapters can change source contracts without reaching the application."""
+    return (
+        path.suffix == ".md"
+        or (path.parts[0] == "templates" and path.name in {"AGENTS.md.jinja", "CLAUDE.md.jinja"})
+        or path.parts[:2] == (".agents", "agents") and path.suffix == ".toml"
+        or path.parts[:2] == (".agents", "skills") and path.parts[-2:] == ("agents", "openai.yaml")
+        or path.as_posix() in {
+            ".claude/agents", ".claude/commands", ".claude/settings.json", ".claude/skills",
+            ".claude/workflows", ".codex/config.toml", ".mcp.json",
+        }
+    )
+
+
 def changed_paths(root: Path, base: str | None, head: str | None) -> tuple[list[Path], str]:
-    """Compare the caller's precise base and checked head, treating removals as unknown ownership."""
+    """Compare the exact checkout range, preserving known metadata removals for static checks."""
     if not base or not head:
         return [], "no pull-request comparison"
     if not COMMIT.fullmatch(base) or not COMMIT.fullmatch(head):
@@ -90,7 +110,9 @@ def changed_paths(root: Path, base: str | None, head: str | None) -> tuple[list[
     fallback = ""
     for status, name in zip(fields[::2], fields[1::2], strict=True):
         path = Path(os.fsdecode(name))
-        if status not in {b"A", b"M"} or not (root / path).is_file():
+        if metadata_input(path):
+            paths.append(path)
+        elif status not in {b"A", b"M"} or not (root / path).is_file():
             fallback = fallback or f"removed or replaced input: {path}"
         else:
             paths.append(path)
@@ -99,7 +121,7 @@ def changed_paths(root: Path, base: str | None, head: str | None) -> tuple[list[
 
 def python_input(path: Path) -> bool:
     """Ignore prose and ordinary frontend sources; codegen documents are Python test inputs."""
-    return path.suffix != ".md" and (
+    return not metadata_input(path) and (
         path.suffix not in {".ts", ".tsx", ".js", ".jsx", ".css"}
         or path.stem.split(".")[0] == "documents"
     )
@@ -107,7 +129,7 @@ def python_input(path: Path) -> bool:
 
 def shared_input(path: Path) -> bool:
     return path.parts[0] != "templates" and (
-        path.name in GRAPH_INPUTS or path.parts[0] in {".github", "scripts"}
+        path.as_posix() in GRAPH_INPUTS or path.name == "pyproject.toml" or path.parts[0] in {".github", "scripts"}
     )
 
 
@@ -152,7 +174,7 @@ def addon_at(path: Path, owners: dict[Path, str]) -> tuple[Path, str] | None:
 
 def selectable(path: Path, apps: AppGraph) -> bool:
     # An addon's frontend may be read by its Python contracts or by consumer tests.
-    return python_input(path) or (path.suffix != ".md" and addon_at(path, apps.owners) is not None)
+    return python_input(path) or (not metadata_input(path) and addon_at(path, apps.owners) is not None)
 
 
 def module_name(path: Path, owners: dict[Path, str]) -> str:
@@ -173,6 +195,16 @@ def reverse_addons(changed: set[str], dependencies: dict[str, list[str]]) -> set
 def isolated_suites(root: Path, owners: dict[Path, str]) -> dict[Path, str]:
     """An addon-local pytest.ini declares and configures a standalone composed suite."""
     return {directory: addon for directory, addon in owners.items() if (root / directory / "pytest.ini").is_file()}
+
+
+
+def suite_runner_inputs(suites: dict[Path, str]) -> dict[Path, str]:
+    """The addon-local pytest configuration and initial conftest govern only that suite."""
+    return {
+        directory / name: addon
+        for directory, addon in suites.items()
+        for name in ("pytest.ini", "conftest.py")
+    }
 
 
 def uv_export(root: Path, extra: Sequence[str], *, prune: Sequence[str] = ()) -> dict:
@@ -251,7 +283,7 @@ def additive_addons(
     if not additions or new_apps.intersection(apps) or reverse_addons(new_apps, graph.dependencies) != new_apps:
         return {}
     if any(
-        path not in WORKSPACE_INPUTS | {Path("pnpm-lock.yaml"), STACK_LOCK} and path.suffix != ".md"
+        path not in WORKSPACE_INPUTS | {Path("pnpm-lock.yaml"), STACK_LOCK} and not metadata_input(path)
         and addon_at(path, additions) is None
         for path in changes
     ) or git(root, "diff", "--quiet", "HEAD", "--").returncode:
@@ -414,15 +446,19 @@ def select(
     fallback = fallback or shared_input_reason(changes)
     if fallback:
         return Selection("full", fallback), Selection("full", fallback, full_hosts)
+    config_owners = suite_runner_inputs(isolated)
+    owner_tests = {config_owners[path] for path in changes if path in config_owners}
+    changes = [path for path in changes if path not in config_owners]
+    if owner_tests and not changes and not added_apps:
+        return Selection.reached(()), Selection.reached(sorted(owner_tests))
     if not changes and not added_apps:
         # Consumer contract suites can read frontend declarations directly.
         paths = [path.as_posix() for path in shared_tests] if not legacy and any(
-            path.suffix != ".md" for path in changed
+            not metadata_input(path) for path in changed
         ) else []
         return Selection.reached(paths), Selection.reached(())
 
     test_dirs = {directory: conventional_test_dir(root, directory) for directory in isolated}
-    owner_tests: set[str] = set()
     source_apps = set(added_apps)
     broad_shared = ""
     broad_hosts = "custom isolated test layout" if None in test_dirs.values() else ""
@@ -489,6 +525,16 @@ def select(
 
     # Test-helper imports can cross suite boundaries independently of native app requirements.
     owner_tests.update(addon for addon in full_hosts if any(name.startswith(f"{addon}.") for name in importers))
+    if affected and isolated and not broad_hosts:
+        try:
+            from angee.base.testing.host import test_apps
+        except ImportError:
+            broad_hosts = "standalone test declarations unavailable"
+        else:
+            owner_tests.update(
+                addon for directory, addon in isolated.items()
+                if affected.intersection(test_apps(root / directory / "pytest.ini"))
+            )
     if imports is None and full_hosts:
         broad_hosts = "isolated test-support imports unavailable"
     if any(path.parts[0] == "tests" and path not in tests for path in changes):
@@ -539,7 +585,7 @@ def web_plan(
 
     if fallback:
         return Selection("full", fallback), Selection("full", fallback)
-    paths = [path for path in changes if path.suffix != ".md"]
+    paths = [path for path in changes if not metadata_input(path)]
     global_js = JS_INPUTS.intersection(paths)
     if any(path.parts[0] == ".github" and path != STACK_LOCK for path in paths):
         global_js.add(Path(".github"))
@@ -589,13 +635,14 @@ def web_plan(
     roots = {name for path, name in additions.items() if (root / path / "web/package.json").is_file()}
     source_apps = set()
     runtime_inputs = False
+    config_owners = suite_runner_inputs(isolated)
     for path in paths:
         if (
             path.parts[0] in {"templates", "scripts"}
-            or path.name in {"settings.py", "settings.yaml", ".python-version"}
+            or path.as_posix() in {"settings.py", "settings.yaml", ".python-version"}
         ):
             return packages, Selection("full", f"shared composition input: {path}")
-        if addon_at(path, additions) is not None or path in WORKSPACE_INPUTS:
+        if path in config_owners or addon_at(path, additions) is not None or path in WORKSPACE_INPUTS:
             continue
         owner = addon_at(path, graph.owners)
         if owner is None and path.parts[0] == "src":
@@ -830,6 +877,8 @@ def inputs(
 ) -> Inputs:
     changes, fallback = changed_paths(root, base, head)
     changes = [path for path in changes if not unchanged_manifest(root, base, path)]
+    if not fallback and all(map(metadata_input, changes)):
+        return Inputs(changes, (), AppGraph({}, {}, {}), {}, {}, "", "")
     graph, graph_fallback = installed_graph(root, apps)
     suites = isolated_suites(root, graph.owners)
     if graph_fallback:
@@ -863,6 +912,10 @@ def run_selected(
     try:
         plan = inputs(root, base, head, apps=apps, extra=extra, donor=donor)
         fallback = plan.fallback
+        configs = suite_runner_inputs(plan.suites)
+        if not fallback and all(path in configs or metadata_input(path) for path in plan.changes):
+            print(json.dumps(asdict(Selection.reached(()))), flush=True)
+            return 0
         args = shared_pytest_args(root, pytest_args, plan.suites)
         if registry.ready and "DJANGO_SETTINGS_MODULE" not in os.environ:
             fallback = fallback or "caller Django settings are local to its interpreter"
@@ -907,10 +960,89 @@ def installed_graph(root: Path, apps: Sequence[str]) -> tuple[AppGraph, str]:
         return AppGraph({}, {}, {}), f"native app graph unavailable: {error}"
 
 
+def quality_plan(changes: Sequence[Path], fallback: str, suites: dict[Path, str], *, framework: bool) -> Selection:
+    if fallback:
+        return Selection("full", fallback, ("lint", "python", "source"))
+    substantive = [path for path in changes if not metadata_input(path)]
+    if not substantive:
+        tags = {"metadata"} if changes else set()
+        if any(path.parts[0] == "templates" for path in changes):
+            tags.add("template-metadata")
+        return Selection.reached(sorted(tags))
+    configs = suite_runner_inputs(suites)
+    if any(
+        path.suffix in {".py", ".pyi"}
+        or (
+            path not in configs and python_input(path)
+            and path not in JS_INPUTS | {STACK_LOCK} and path.parts[0] != "packages"
+        )
+        for path in substantive
+    ):
+        if framework and all(
+            path.match("test_*.py") and any(path.is_relative_to(directory / "tests") for directory in suites)
+            for path in substantive
+        ):
+            return Selection.reached(("lint", "source"))
+        return Selection.reached(("lint", "python", "source"))
+    return Selection.reached(("source",))
+
+
+def shard_matrix(splits: int, addons: dict[str, list[str]], limit: int) -> list[dict]:
+    """Reuse the backend's bounded jobs for isolated suites, one owner per suite."""
+    workers = max(splits, min(limit, len(addons)))
+    assignments = list(sorted(addons.items()))
+    return [
+        {"group": group, "addons": dict(assignments[group - 1::workers])}
+        for group in range(1, workers + 1)
+    ]
+
+
+def postgres_plan(
+    root: Path, shared: Selection, hosts: Selection, suites: dict[Path, str],
+) -> tuple[list[str], int, list[dict]]:
+    """Keep manifest node IDs intact and assign standalone contracts to their pytest owner."""
+    from scripts.postgres_selection import GROUPS, entries, groups, kept
+
+    shared_entries = []
+    addon_entries: dict[str, list[str]] = {}
+    for entry in entries(root / ".github/postgres-selection.txt"):
+        path = Path(entry.partition("::")[0])
+        owner = addon_at(path, suites)
+        if owner is None:
+            shared_entries.append(entry)
+        elif (addon := owner[1]) in hosts.paths:
+            addon_entries.setdefault(addon, []).append(entry.removeprefix(f"{owner[0].as_posix()}/"))
+    selected = shared_entries if shared.mode == "full" else kept(shared_entries, shared.paths)
+    durations = json.loads((root / ".test_durations_postgres").read_text())
+    splits = len(groups(shared_entries, selected, durations)) if durations else int(bool(selected))
+    return selected, splits, shard_matrix(splits, addon_entries, GROUPS)
+
+
+def framework_testpaths(root: Path) -> list[str]:
+    config = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]
+    return config["testpaths"]
+
+
+def validate_framework_suites(root: Path) -> None:
+    """An addon test directory must have a native host or be covered by shared pytest."""
+    undeclared = [
+        path.relative_to(root) for path in sorted(root.glob("src/angee/*/tests"))
+        if path.is_dir() and not (path.parent / "pytest.ini").is_file()
+    ]
+    if undeclared:
+        shared = tuple(map(Path, framework_testpaths(root)))
+        missing = [directory for directory in undeclared if not any(directory.is_relative_to(path) for path in shared)]
+        if missing:
+            locations = ", ".join(path.as_posix() for path in missing)
+            raise ValueError(f"addon suite requires a native pytest.ini: {locations}")
+
+
 def selection_plan(
     root: Path, base: str | None, head: str | None, *, framework: bool,
     apps: Sequence[str], extra: Sequence[str], donor: Path | None, pytest_args: Sequence[str],
-) -> tuple[dict[str, Selection], list[int]]:
+) -> tuple[dict[str, Selection], dict]:
+    if framework:
+        validate_framework_suites(root)
     plan = inputs(root, base, head, apps=apps, extra=extra, donor=donor)
     packages, stack = web_plan(
         root, plan.changes, plan.graph, plan.suites, base=base, fallback=plan.comparison_fallback,
@@ -924,7 +1056,8 @@ def selection_plan(
             if directory / "pyproject.toml" in plan.changes and absent_at(root, base, directory)
         }
         stack = Selection("full", stack.reason, tuple(sorted(new_roots | set(stack.paths))))
-    changed = any(selectable(path, plan.graph) for path in plan.python)
+    configs = suite_runner_inputs(plan.suites)
+    changed = any(path not in configs and selectable(path, plan.graph) for path in plan.python)
     tests = {}
     shared_tests = []
     shared_apps = None
@@ -939,20 +1072,37 @@ def selection_plan(
     )
     if excluded:
         shared = Selection("empty", EMPTY_SHARED)
-    groups = []
+    splits = 0
+    host_limit = 1
     if framework:
         from scripts.postgres_selection import GROUPS
         from scripts.postgres_selection import groups as duration_groups
 
+        host_limit = GROUPS
+
         if shared.mode == "full":
-            config = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]
-            roots = shared_targets(root, config["testpaths"], [root / path for path in plan.suites])
+            roots = shared_targets(root, framework_testpaths(root), [root / path for path in plan.suites])
             shared = Selection("full", shared.reason, tuple(roots))
-            groups = list(range(1, GROUPS + 1))
+            splits = GROUPS
         elif shared.mode == "selected":
             durations = json.loads((root / ".test_durations").read_text())
-            groups = duration_groups([path.as_posix() for path in tests], shared.paths, durations) if durations else [1]
-    return {"shared": shared, "hosts": hosts, "packages": packages, "stack": stack}, groups
+            paths = [path.as_posix() for path in tests]
+            splits = len(duration_groups(paths, shared.paths, durations)) if durations else 1
+    substantive = {path for path in plan.changes if not metadata_input(path)}
+    codegen_only = (
+        framework and not plan.comparison_fallback and bool(substantive) and substantive <= WEB_CODEGEN_INPUTS
+    )
+    dispatch = {
+        "sqlite": {"splits": splits, "matrix": shard_matrix(splits, {addon: [] for addon in hosts.paths}, host_limit)},
+        "fragment_tests": not codegen_only,
+    }
+    if framework:
+        pg_tests, pg_splits, pg_matrix = postgres_plan(root, shared, hosts, plan.suites)
+        dispatch["postgres"] = {"tests": pg_tests, "splits": pg_splits, "matrix": pg_matrix}
+    return {
+        "shared": shared, "hosts": hosts, "packages": packages, "stack": stack,
+        "quality": quality_plan(plan.changes, plan.comparison_fallback, plan.suites, framework=framework),
+    }, dispatch
 
 
 def main(argv: Sequence[str]) -> int:
@@ -985,12 +1135,12 @@ def main(argv: Sequence[str]) -> int:
         framework = options.command == "framework"
         root = options.root.resolve()
         sys.path.insert(0, str(root))
-        plan, groups = selection_plan(
+        plan, dispatch = selection_plan(
             root, options.base, options.head, framework=framework,
             apps=options.app, extra=options.extra, donor=options.donor, pytest_args=pytest_args,
         )
         data = {name: asdict(selection) for name, selection in plan.items()}
-        print(json.dumps({**data, "groups": groups} if framework else data))
+        print(json.dumps({**data, **dispatch}))
         return 0
     return run_selected(
         pytest_args,

@@ -91,7 +91,7 @@ INSTALLED_APPS = [
     "angee.resources.testing",
     "angee.provenance.testing",
     "angee.integrate.testing",
-    "angee.workflows.testing",
+    "angee.workflows.testing.apps.SharedWorkflowsTestingConfig",
     "angee.calendar.testing",
     "tests.linesdemo",
     "tests.chatterdemo",
