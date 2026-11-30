@@ -1,34 +1,13 @@
 """Queue inheritance, comment access and fragment scope on composed work tasks."""
 
-from copy import deepcopy
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import PermissionDenied, actor_context, system_context
 from rebac.backends import backend
 from rebac.models import active_relationship_model
-from rebac.schema.parser import parse_zed
-from rebac.testing import install_schema
 
-from angee.work.testing.fixtures import WorkCase
-
-
-def withhold_assignees(case):
-    """Contribute a test-only queue exclusion through the native fragment seam."""
-    original = backend().schema()
-    schema = deepcopy(original)
-    fragment = parse_zed("""definition work/queue {
-        relation excluded: auth/user // rebac:field=tasks__assignee
-        permission withheld = excluded
-    }""").definitions[0]
-    schema.definitions = [
-        definition.extend(relations=fragment.relations, permission_arms=fragment.permissions)
-        if definition.resource_type == "work/queue"
-        else definition
-        for definition in schema.definitions
-    ]
-    install_schema(schema)
-    case.addCleanup(install_schema, original)
+from angee.work.testing.fixtures import WorkCase, withhold_assignees
 
 
 class TaskAccessTests(WorkCase):

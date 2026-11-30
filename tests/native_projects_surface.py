@@ -15,9 +15,9 @@ from rebac.schema.parser import parse_zed
 from rebac.testing import install_schema
 
 from angee.graphql.schema import GraphQLSchemas
+from angee.work.testing.fixtures import withhold_assignees
 from tests.native_intake_capture import IntakeAccessCase
 from tests.native_work import WorkCase
-from tests.test_work_task_access import withhold_assignees
 
 
 class ProjectSurfaceCampaign(WorkCase):
