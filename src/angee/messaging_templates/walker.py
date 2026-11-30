@@ -665,7 +665,7 @@ class TemplateWalk:
     @sensitive_variables()
     def render(
         self, values: Mapping[str, Any], *, kit: BrandKit, frame: PreviewFrame | None = None,
-        must_print: Iterable[str] = (),
+        must_print: tuple[str, ...] = (),
     ) -> RenderedMessage:
         """Render the walked row with ``values``, the mail colours from ``kit``.
 
@@ -678,14 +678,14 @@ class TemplateWalk:
         HTML engine, the subject and preheader at its top level; (4) the plain-text
         body on the text engine, from the rows' text forms. ``frame`` renders a
         layout around a fixed body, subject and preheader. Raises ``ValidationError``
-        alone (:class:`refusals_only`), but ``must_print`` given as one bare string, a
-        ``TypeError``, before anything else; the paths are read once, so any iterable
-        serves both checks below. Every variable of this frame, and of every
+        alone (:class:`refusals_only`). Every variable of this frame, and of every
         frame it calls (:meth:`prepare`, the engine, Django's template frames, the
         filters), is Django's ``sensitive_variables``: the values and the text a
         report would show may hold a credential.
 
-        ``must_print`` names the declared values the mail is sent for, each refused
+        ``must_print``, the row's key's requirement (``MessageTemplate.key_must_print``,
+        which every render, preview and test send passes), names the declared values
+        the mail is sent for, each refused
         with ``value_not_printed``, one item per path and body: before anything
         renders, a path the root row does not declare (once: an override may edit
         ``variables`` as well as the text), and a body that has no output of the
@@ -699,9 +699,6 @@ class TemplateWalk:
         every item's value is in this mail, so an empty list passes.
         """
 
-        if isinstance(must_print, str):
-            raise TypeError("Pass must_print as an iterable of paths, not one path.")
-        must_print = tuple(must_print)
         with refusals_only(self.root) as guard:
             unprinted = self._unprinted(must_print)
             if unprinted:

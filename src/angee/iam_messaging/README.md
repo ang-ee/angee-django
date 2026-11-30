@@ -63,7 +63,7 @@ by `MessageTemplate.objects.effective("template", ..., person=...)`: their
 person's languages, then the deployment's default. A deployment edits the text
 as an override of the shipped row, as for any message template
 ([message templates](../messaging_templates/README.md)), and the override must
-show `link` in both bodies: the send asks it (`must_print=["link"]`), so an
+show `link` in both bodies: the shipped rows declare it (`must_print: [link]`), so an
 override that drops the link, from either body or from a block it includes, or
 shows it only under a condition that is false for this person, is refused when a
 link is issued. The action refuses in band ("The sign-in link's email template does

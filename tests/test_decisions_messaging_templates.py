@@ -12,13 +12,7 @@ from django.apps import apps
 from rebac import system_context
 
 from angee.brandkit.testing.models import BrandKit
-from angee.decisions_messaging.models import (
-    DIGEST_LINKS,
-    DIGEST_TEMPLATE_KEY,
-    QUESTION_LINK,
-    DecisionNoticeOccasion,
-    mail_reason,
-)
+from angee.decisions_messaging.models import DIGEST_TEMPLATE_KEY, DecisionNoticeOccasion, mail_reason
 from angee.decisions_messaging.testing.drivers import MAIL_ADDONS, install_decision_mail, load_mail_templates
 from angee.messaging_templates.testing.models import MessageTemplate
 from angee.resources.testing.models import Resource
@@ -86,17 +80,18 @@ def test_every_shipped_row_renders_its_sample_with_no_warning(library: Any) -> N
 
 
 @pytest.mark.parametrize(
-    ("key", "must_print"),
+    "key",
     [
-        pytest.param(DecisionNoticeOccasion.ASKED.template_key, QUESTION_LINK, id="asked"),
-        pytest.param(DecisionNoticeOccasion.REMINDER.template_key, QUESTION_LINK, id="reminder"),
-        pytest.param(DIGEST_TEMPLATE_KEY, DIGEST_LINKS, id="digest"),
+        pytest.param(DecisionNoticeOccasion.ASKED.template_key, id="asked"),
+        pytest.param(DecisionNoticeOccasion.REMINDER.template_key, id="reminder"),
+        pytest.param(DIGEST_TEMPLATE_KEY, id="digest"),
     ],
 )
 def test_each_shipped_occasion_sends_its_sample_through_the_system_send_in_the_default_kit(
-    library: Any, settings: Any, key: str, must_print: tuple[str, ...],
+    library: Any, settings: Any, key: str,
 ) -> None:
-    """The rows the resource loader installed, sent as the bridge sends them: named work, ``must_print``, no kit."""
+    """The rows the resource loader installed, sent as the bridge sends them: named work, no kit, each held to what
+    its key's shipped rows declare it must print."""
 
     settings.MAILERS = MAILERS
     settings.DEFAULT_FROM_EMAIL = "Angee <noreply@example.test>"
@@ -106,6 +101,6 @@ def test_each_shipped_occasion_sends_its_sample_through_the_system_send_in_the_d
     with system_context(reason=mail_reason(key)):
         row = templates.effective("template", key)
     message = templates.send_as_system(
-        row, reason=mail_reason(key), to="reader@example.test", values=row.sample, must_print=must_print,
+        row, reason=mail_reason(key), to="reader@example.test", values=row.sample,
     )
     assert message.pk is not None

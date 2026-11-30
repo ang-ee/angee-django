@@ -704,7 +704,6 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
     @sensitive_variables()
     def send_as_system(
         self, row: TemplateT, *, reason: str, to: str, values: Mapping[str, Any], kit: BrandKit | None = None,
-        must_print: Iterable[str] = (),
     ) -> Message:
         """Render ``row`` with ``values`` as named system work and record it on the system channel, queued.
 
@@ -736,15 +735,16 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
         sends again, unless it claims a key of its own first, as :meth:`send_test`
         does.
 
-        ``must_print`` names the values the mail is useless without, a credential
-        or a call to action's target (``["link"]``, ``["person.first_name"]``): a
-        caller that mails one passes its path, and the send is refused
+        What the mail is useless without, a credential or a call to action's
+        target, is its key's to declare, not the caller's: the shipped template's
+        ``must_print`` (``[link]``), held for every row of the key
+        (:attr:`MessageTemplate.key_must_print`), so the send is refused
         (``value_not_printed``) when a body cannot print it, or, for a path with
         no ``*``, when this mail's body does not show it, as
-        :meth:`MessageTemplate.render` states for each kind of path. The default
-        requires nothing. A link value the mail cannot carry is refused whatever
-        ``must_print`` says (``value_not_linkable``); :attr:`clean_link` asks that
-        rule of a value before a run.
+        :meth:`MessageTemplate.render` states for each kind of path. A link value
+        the mail cannot carry is refused whatever the key requires
+        (``value_not_linkable``); :attr:`clean_link` asks that rule of a value
+        before a run.
 
         In order: a blank ``reason`` is a ``ValueError``, before anything is read;
         :meth:`MessageTemplate.send_refusal`; the render
@@ -789,7 +789,7 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
             raise ValueError("System mail requires a named reason.")
         if (refusal := row.send_refusal()) is not None:
             raise refusal
-        return self._render_and_record(row, reason=reason, to=to, values=values, kit=kit, must_print=must_print)
+        return self._render_and_record(row, reason=reason, to=to, values=values, kit=kit)
 
     @sensitive_variables()
     def send_test(
@@ -879,7 +879,7 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
 
     def _render_and_record(
         self, row: TemplateT, *, reason: str, to: str, values: Mapping[str, Any], kit: BrandKit | None,
-        subject_prefix: str = "", must_print: Iterable[str] = (),
+        subject_prefix: str = "",
     ) -> Message:
         """Render ``row`` as named system work and record it on the system channel: the one path of both sends.
 
@@ -888,7 +888,7 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
         """
 
         with system_context(reason=reason):
-            rendered = row.render(values, kit=kit, must_print=must_print)
+            rendered = row.render(values, kit=kit)
         return cast("Message", apps.get_model("messaging", "Message").objects.compose_as_system(
             reason=reason, to=[to], subject=subject_prefix + rendered.subject, text=rendered.plain_text,
             html=rendered.html,
@@ -1498,9 +1498,7 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         return TemplateWalker(saving=True).walk(self, rows.filter(is_baseline=True) if self.is_baseline else rows)
 
     @sensitive_variables("values")
-    def render(
-        self, values: Mapping[str, Any], *, kit: BrandKit | None = None, must_print: Iterable[str] = (),
-    ) -> RenderedMessage:
+    def render(self, values: Mapping[str, Any], *, kit: BrandKit | None = None) -> RenderedMessage:
         """Render this row with ``values``, in ``kit``'s name and colours (the default kit when ``None``).
 
         Walks the row first, so a row written past :meth:`clean` that would not
@@ -1516,22 +1514,20 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         ``subject_too_long``, ``no_brand_kit``, ``render_failed``) in ``error_list``
         (:class:`~angee.messaging_templates.walker.refusals_only`).
 
-        ``must_print`` is an iterable of the declared paths the mail is sent for
-        (a bare string is a ``TypeError``), held as
+        Every render is held to its key's requirement, the paths every mail of
+        the key must print (:attr:`key_must_print`, its shipped template's
+        ``must_print``), as
         :meth:`~angee.messaging_templates.walker.TemplateWalk.render` states: every
         path declared and printed by each body's text, a path the row no longer
         declares refused like one its text no longer prints, because an override
         may edit ``variables`` as well as the text; a path with no ``*`` also
         shown by each body of this mail, its value text that is not blank; a path
         through a list held to the text alone, so an empty list passes. Each
-        refusal is ``value_not_printed``, one item per path and body. The preview
-        warns of a declared value nothing reads, but it knows no caller's
-        requirement, so it stays a warning; the requirement is the sender's to
-        pass here.
+        refusal is ``value_not_printed``, one item per path and body.
         """
 
         walk = TemplateWalker().walk(self, type(self).objects)
-        return walk.render(values, kit=self._brand_kit(kit), must_print=must_print)
+        return walk.render(values, kit=self._brand_kit(kit), must_print=self.key_must_print)
 
     @sensitive_variables()
     def preview(self, *, kit: BrandKit | None = None, patch: Mapping[str, Any] | None = None) -> TemplatePreview:

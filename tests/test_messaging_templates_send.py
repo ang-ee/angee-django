@@ -374,16 +374,29 @@ UNLINKABLE_HOST = ("link is not a link this mail can carry: its host is neither 
 LINK = {"link": "https://app.example.test/sign-in/once"}
 
 
-def test_an_override_that_no_longer_prints_the_value_its_sender_needs_is_refused_with_nothing_sent(
+def _requiring(row: Any, paths: list[str]) -> Any:
+    """``row`` as the shipped template of its key, declaring ``paths``: what every mail of the key must print. A
+    row's flag is written once, so it is written again as the baseline a resource load would write."""
+
+    fields = {name: getattr(row, name) for name in ("kind", "key", "language", *MessageTemplate.edited_fields)}
+    with system_context(reason="tests.messaging_templates.send.requiring"):
+        row.delete()
+        shipped = MessageTemplate(**fields, is_baseline=True, must_print=paths)
+        shipped.save()
+    return shipped
+
+
+def test_an_override_that_no_longer_prints_what_its_key_requires_is_refused_with_nothing_sent(
     system_channel: Any, sent: list[str], django_capture_on_commit_callbacks: Any,
 ) -> None:
     """A deployment's override of a shipped sign-in mail that drops ``{{ link }}`` (and one that drops its
-    declaration too) is refused, in both bodies; the shipped text sends, and so does the override with no
-    requirement passed, as before."""
+    declaration too) is refused, in both bodies: whatever row renders is held to what its key's shipped row
+    declares. The shipped text sends, and so does a deployment's own key, which no shipped row declares."""
 
     del system_channel
-    _mail("Hello. [Sign in]({{ link }})", LINKED, key="tests.signin", is_baseline=True)
+    _mail("Hello. [Sign in]({{ link }})", LINKED, key="tests.signin", is_baseline=True, must_print=["link"])
     override = _mail("Hello, and welcome.", LINKED, key="tests.signin")
+    _mail("Hello. [Sign in]({{ link }})", LINKED, key="tests.signin_bare", is_baseline=True, must_print=["link"])
     undeclared = _mail("Hello, and welcome.", {}, key="tests.signin_bare")
     for row, expected in (
         (override, [f"The {body} body does not print link, which this mail is sent for."
@@ -391,13 +404,15 @@ def test_an_override_that_no_longer_prints_the_value_its_sender_needs_is_refused
         (undeclared, ["This message template does not declare link, so neither body prints it."]),
     ):
         with django_capture_on_commit_callbacks(execute=True) as callbacks, _refused(ValidationError) as refusal:
-            _send(row, LINK, must_print=["link"])
+            _send(row, LINK)
         assert [(item.code, item.message) for item in refusal.value.error_list] == [
             (VALUE_NOT_PRINTED, message) for message in expected], row.key
         assert (callbacks, sent) == ([], [])
-    assert "sign-in/once" not in _stored(_send(override, LINK))[1]
-    shipped = _mail("Hello. [Sign in]({{ link }})", LINKED, key="tests.signin_shipped")
-    subject, text, html = _stored(_send(shipped, LINK, must_print=["link"]))
+    own = _mail("Hello, and welcome.", LINKED, key="tests.own_signin")
+    assert "sign-in/once" not in _stored(_send(own, LINK))[1]
+    shipped = _mail("Hello. [Sign in]({{ link }})", LINKED, key="tests.signin_shipped", is_baseline=True,
+                    must_print=["link"])
+    subject, text, html = _stored(_send(shipped, LINK))
     assert "https://app.example.test/sign-in/once" in text and "https://app.example.test/sign-in/once" in html
 
 
@@ -425,14 +440,13 @@ def test_a_required_value_must_be_printed_by_each_body_through_any_include(
     system_channel: Any, make: Callable[[], Any], must_print: list[str], unprinted: list[str],
 ) -> None:
     del system_channel
-    row = make()
+    row = _requiring(make(), must_print)
     values = {"link": "https://app.example.test/sign-in/once", "person": {"first_name": "Ana"}}
     if not unprinted:
-        _send(row, {key: value for key, value in values.items() if key in {p.split(".")[0] for p in must_print}},
-              must_print=must_print)
+        _send(row, {key: value for key, value in values.items() if key in {p.split(".")[0] for p in must_print}})
         return
     with _refused(ValidationError) as refusal:
-        _send(row, {"link": values["link"]}, must_print=must_print)
+        _send(row, {"link": values["link"]})
     assert [(item.code, item.message) for item in refusal.value.error_list] == [
         (VALUE_NOT_PRINTED, f"The {body} body does not print {must_print[0]}, which this mail is sent for.")
         for body in unprinted]
@@ -478,42 +492,15 @@ def test_must_print_holds_a_plain_path_to_what_this_mail_shows_and_a_list_path_t
     refusals: list[str],
 ) -> None:
     del system_channel
-    row = make()
+    row = _requiring(make(), must_print)
     if not refusals:
-        _send(row, values, must_print=must_print)
+        _send(row, values)
         return
     with _refused(ValidationError) as refusal:
-        _send(row, values, must_print=must_print)
+        _send(row, values)
     assert [(item.code, item.message) for item in refusal.value.error_list] == [
         (VALUE_NOT_PRINTED, message) for message in refusals]
     assert sent == []
-
-
-def test_a_generator_of_paths_is_read_once_for_both_checks(system_channel: Any, sent: list[str]) -> None:
-    """The text check and the check of this mail both see the paths: a generator is not spent by the first."""
-
-    del system_channel
-    row = _mail("{% if first_name %}[Sign in]({{ link }}){% endif %}Hello.", GATED)
-    with _refused(ValidationError) as refusal:
-        _send(row, {"link": SIGN_IN, "first_name": ""}, must_print=(path for path in ["link"]))
-    assert [item.message for item in refusal.value.error_list] == [HTML_BODY, TEXT_BODY]
-    assert sent == []
-
-
-@pytest.mark.parametrize("entry", ["walk", "render", "send"])
-def test_must_print_is_an_iterable_of_paths_never_one_path(system_channel: Any, entry: str) -> None:
-    """Refused wherever a sender renders: the walk a batch caller renders itself, the row's render, the send."""
-
-    del system_channel
-    row = _mail("[Sign in]({{ link }})", LINKED)
-    with pytest.raises(TypeError, match="Pass must_print as an iterable of paths, not one path."):
-        if entry == "send":
-            _send(row, {"link": SIGN_IN}, must_print="link")
-        with system_context(reason="tests.messaging_templates.send.bare"):
-            if entry == "render":
-                row.render({"link": SIGN_IN}, must_print="link")
-            walk = TemplateWalker().walk(row, MessageTemplate.objects)
-            walk.render({"link": SIGN_IN}, kit=row._brand_kit(None), must_print="link")
 
 
 DECISION = "http://localhost:8000/decisions/dec_1"
@@ -525,7 +512,7 @@ def _decision(key: str = "tests.decision", **values: Any) -> Any:
     return _mail("[Open the decision]({{ link }})", LINKED, key=key, **values)
 
 
-@pytest.mark.parametrize("must_print", [[], ["link"]], ids=["no-requirement", "must-print"])
+@pytest.mark.parametrize("must_print", [[], ["link"]], ids=["no-requirement", "a-required-link"])
 def test_a_link_the_mail_cannot_carry_is_refused_before_anything_is_written_not_sent_empty(
     system_channel: Any, sent: list[str], settings: Any, django_capture_on_commit_callbacks: Any, must_print: list[str],
 ) -> None:
@@ -535,9 +522,9 @@ def test_a_link_the_mail_cannot_carry_is_refused_before_anything_is_written_not_
 
     del system_channel
     settings.ANGEE_PUBLIC_ORIGIN = "https://app.example.test"
-    row = _decision()
+    row = _decision(**({"is_baseline": True, "must_print": must_print} if must_print else {}))
     with django_capture_on_commit_callbacks(execute=True) as callbacks, _refused(ValidationError) as refusal:
-        _send(row, {"link": DECISION}, must_print=must_print)
+        _send(row, {"link": DECISION})
     assert [(item.code, item.message) for item in refusal.value.error_list] == [
         (VALUE_NOT_LINKABLE, UNLINKABLE_HOST),
     ]
@@ -643,17 +630,17 @@ def test_the_deployments_own_public_origin_is_linked_in_both_bodies_and_no_other
 
     del system_channel
     settings.ANGEE_PUBLIC_ORIGIN, settings.DEBUG = origin, debug
-    row = _decision(key="tests.decision_origin")
+    row = _decision(key="tests.decision_origin", is_baseline=True, must_print=["link"])
     if not linked:
         with pytest.raises(ValidationError) as checked:
             MessageTemplate.objects.clean_link(value)
         with _refused(ValidationError) as refusal:
-            _send(row, {"link": value}, must_print=["link"])
+            _send(row, {"link": value})
         assert refusal.value.error_list[0].message == checked.value.error_list[0].message
         assert [item.code for item in refusal.value.error_list] == [VALUE_NOT_LINKABLE]
         return
     link = MessageTemplate.objects.clean_link(value)
-    subject, text, html = _stored(_send(row, {"link": value}, must_print=["link"]))
+    subject, text, html = _stored(_send(row, {"link": value}))
     assert link.lower() == value.lower()
     assert f'href="{escape(link)}"' in html and f"Open the decision ({link})" in text
 
@@ -1166,9 +1153,10 @@ def test_no_refusal_quotes_a_value_and_each_names_its_source_through_every_calle
     del system_channel
     tester = create_platform_admin("messaging-templates-quoting")
     subject = "{{ name }}" if source == "Hi." else "A subject"
-    row = _mail(source, variables, key="tests.quoting", subject=subject)
+    row = _mail(source, variables, key="tests.quoting", subject=subject,
+                **({"is_baseline": True, "must_print": must_print} if must_print else {}))
     row.sample = values
-    callers = ["send_as_system"] + ([] if must_print else ["test send", "preview"])
+    callers = ["send_as_system", "test send"] + ([] if must_print else ["preview"])
     with failing_filter("upper", RuntimeError(f"failed near {MARK}")):
         for caller in callers:
             if caller == "preview":
@@ -1181,7 +1169,7 @@ def test_no_refusal_quotes_a_value_and_each_names_its_source_through_every_calle
                 if caller == "test send":
                     MessageTemplate.objects.send_test(row, actor=tester)
                 else:
-                    _send(row, values, must_print=must_print)
+                    _send(row, values)
             items = refusal.value.error_list
             assert {(item.code, (item.params or {})[REFUSAL_SOURCE]) for item in items} == expected, caller
             assert refusal_sources(refusal.value) == {source for _, source in expected}, caller

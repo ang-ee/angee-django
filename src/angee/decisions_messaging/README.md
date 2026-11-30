@@ -105,8 +105,8 @@ deployment needs a default brand kit for decision mail.
 
 The button links the question's page in the app: the deployment's public origin
 (`angee.base.origins.configured_public_origin`) joined with
-`Decision.get_absolute_url()`. Every send names it as what the mail must show
-(`send_as_system`'s `must_print`): `question.url` in an asked or reminder mail, and
+`Decision.get_absolute_url()`. Each shipped template declares it as what its mail must show
+(`must_print`): `question.url` in an asked or reminder mail, and
 `questions.*.url` in a digest, which lists a question only with its link and is not
 sent for an empty list. The person signs in if needed and decides there; no link in
 a mail decides anything, and none carries a token. The values a mail is written from

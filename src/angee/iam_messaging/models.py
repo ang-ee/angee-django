@@ -183,7 +183,7 @@ class SignInLinkManager[LinkT: SignInLink](AngeeManager[LinkT]):
         channel missing or paused among them) as they are, and the render's in
         this addon's words, as the deployment's fault: no default brand kit as
         ``brand_kit_missing``; a template whose bodies do not both show the link
-        (``must_print``) as ``link_not_shown`` and any other as
+        (the shipped rows' ``must_print: [link]``) as ``link_not_shown`` and any other as
         ``link_not_rendered``, each logged as a warning naming the row and the
         refusal's code. That send renders the template with the link,
         its expiry and the person's first name, and records it on messaging's system channel,
@@ -228,7 +228,7 @@ class SignInLinkManager[LinkT: SignInLink](AngeeManager[LinkT]):
         with transaction.atomic():
             try:
                 with actor_context(actor) if actor is not None else nullcontext():
-                    templates.send_as_system(template, reason=reason, to=address, values=values, must_print=["link"])
+                    templates.send_as_system(template, reason=reason, to=address, values=values)
             except ValidationError as refusal:
                 # The render refuses with a list of coded items (``MessageTemplate.render``); the system channel and
                 # compose refuse keyed by field, and those pass as they are. Django's own merge reads either shape.
