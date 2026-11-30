@@ -976,12 +976,15 @@ def test_a_batch_publishes_each_row_its_merge_wrote_once_through_its_own_gate(
 
     owner, stranger = create_user("duplicates-many-rows"), create_user("duplicates-many-rows-stranger")
     pair = _loser_with_many_rows(owner, 30)
-    handles = sorted(handle.public_id for handle in Handle._base_manager.filter(party=pair[1]))
+    losing_handles = list(Handle._base_manager.filter(party=pair[1]))
+    handles = sorted(handle.public_id for handle in losing_handles)
 
     with capture_broadcasts() as sent, django_capture_on_commit_callbacks(execute=True):
         outcomes = _merge(owner, pair)
 
-    assert [outcome for outcome, _survivor, _reason in outcomes] == ["merged"]
+    assert outcomes == [("merged", pair[0].pk, "")]
+    moved_handles = Handle._base_manager.filter(pk__in=[handle.pk for handle in losing_handles])
+    assert not moved_handles.exclude(party=pair[0]).exists()
     assert sorted(_sent_parties(sent)) == sorted(
         [("parties.Handle", public_id) for public_id in handles]
         + [("parties.Party", party.public_id) for party in pair]

@@ -193,10 +193,10 @@ def test_console_resource_metadata_declares_thread_and_channel_surfaces() -> Non
     assert channel.roots.update_name == "update_channels_by_pk"
     assert channel.update_fields == (
         "display_name",
-        "team",
         "intake_queue",
         "intake_field_map",
         "intake_requester_domains",
+        "team",
         "backend_class",
     )
     assert channel.roots.delete_name == "delete_channels_by_pk"

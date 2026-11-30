@@ -59,7 +59,7 @@ Channel = apps.get_model("messaging", "Channel")
 Feed = apps.get_model("posts", "Feed")
 Message = apps.get_model("messaging", "Message")
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[4]
 WEB = ROOT / "src/angee/messaging/web/src"
 FIXTURE = WEB / "compose.fixtures.recorded.json"
 RECORD = os.environ.get("ANGEE_RECORD_FIXTURES") == "1"

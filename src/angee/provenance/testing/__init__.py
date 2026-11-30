@@ -5,7 +5,7 @@ the ``provenance.Changeset`` table, just as it owns the resource testing ledger.
 Production settings and serving code must not depend on this composition.
 """
 
-from typing import Any
+from collections.abc import Mapping
 
 from django.apps import apps as django_apps
 from django.conf import settings
@@ -57,7 +57,7 @@ def load_statement_sources() -> None:
             resources.objects.load_addons((addon,), tiers=("install",))
 
 
-def relationship_snapshot() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+def relationship_snapshot() -> tuple[list[Mapping[str, object]], list[Mapping[str, object]]]:
     """Read both stores' relationship rows, excluding grants on attribution rows."""
     from rebac.models import Relationship, RelationshipRegistry
 

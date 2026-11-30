@@ -8,3 +8,4 @@ class ContactFixtureConfig(AppConfig):
 
     name = "angee.parties.testing"
     label = "parties_fixture"
+    requires_apps = ("angee.parties",)

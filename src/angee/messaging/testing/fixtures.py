@@ -36,8 +36,11 @@ def part_tree(db: None) -> tuple[Any, dict[str, Any]]:
     message_model = apps.get_model("messaging", "Message")
     part_model = apps.get_model("messaging", "Part")
     fragment_model = apps.get_model("messaging", "Fragment")
+    from angee.messaging.models import Part
+    from angee.parties.models import Handle
+
     with system_context(reason="messaging part tree setup"), mute_changes():
-        message = message_model.objects.create(platform="email")
+        message = message_model.objects.create(platform=Handle.Platform.EMAIL)
         parts: dict[str, Any] = {}
         for name, parent, position, media, text in (
             ("mixed", None, 0, "multipart/mixed", None),
@@ -58,8 +61,8 @@ def part_tree(db: None) -> tuple[Any, dict[str, Any]]:
                 parent=parts[parent] if parent is not None else None,
                 position=position,
                 type=media,
-                role="header" if name == "header" else "body",
-                disposition="attachment" if name == "attachment" else "inline",
+                role=Part.PartRole.HEADER if name == "header" else Part.PartRole.BODY,
+                disposition=Part.Disposition.ATTACHMENT if name == "attachment" else Part.Disposition.INLINE,
                 fragment=fragment_model.objects.upsert(text=text) if text is not None else None,
             )
     return message, parts

@@ -8,3 +8,4 @@ class PostsFixtureConfig(AppConfig):
 
     name = "angee.posts.tests"
     label = "posts_fixture"
+    requires_apps = ("angee.posts",)

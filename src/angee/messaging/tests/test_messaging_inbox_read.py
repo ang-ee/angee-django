@@ -23,10 +23,9 @@ from rebac.evaluator import evaluator_scope
 from rebac.models import SchemaOverride, SchemaPermission
 from rebac.schema import PermBinOp, PermRef, permission_sources
 
-from angee.base.build import extension_source_map, merged_schemas
-from angee.base.permissions import contextual_action_holds, purpose_read_holds
+from angee.base.build import extension_source_map
+from angee.base.permissions import contextual_action_holds, declared_rebac_schema, purpose_read_holds
 from angee.base.testing.permissions import bind_test_permissions as _apply_emitted_schema_paths
-from angee.base.testing.permissions import installed_field_owners
 from angee.base.testing.permissions import permission_addon as _addon
 from angee.base.testing.permissions import permissions_extension_addon as _contrib_addon
 from angee.iam.testing import create_platform_admin
@@ -72,9 +71,10 @@ def _pks(rows: Any) -> set[Any]:
     return set(rows.values_list("pk", flat=True))
 
 
-def _composed_messaging() -> Any:
-    configs = list(apps.get_app_configs())
-    return merged_schemas(configs, field_owners=installed_field_owners(configs))["angee.messaging"]
+def _composed_messaging():
+    schema = declared_rebac_schema(apps.get_app_config("messaging"))
+    assert schema is not None
+    return schema
 
 
 def _expression(schema: Any, resource_type: str, permission: str) -> Any:

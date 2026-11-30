@@ -1638,9 +1638,6 @@ def test_seed_vocabulary_matches_model_contract() -> None:
 
     seed_path = (
         Path(__file__).resolve().parent.parent
-        / "src"
-        / "angee"
-        / "parties"
         / "resources"
         / "master"
         / "010_parties.relationshipkind.yaml"

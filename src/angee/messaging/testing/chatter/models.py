@@ -31,7 +31,8 @@ from angee.messaging.models import ThreadedModelMixin
 from angee.provenance.contrib.angee.history import HistoryMixin
 
 
-class ChatterDoc(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):
+# Django materializes compatible managers on these concrete fixture classes.
+class ChatterDoc(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):  # type: ignore[misc]
     """A gated document that opts into record chatter with post-access divergence."""
 
     sqid_prefix = "cdc_"
@@ -58,7 +59,7 @@ class ChatterDoc(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeM
         return self.title
 
 
-class TrackedRecordParent(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):
+class TrackedRecordParent(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):  # type: ignore[misc]
     """Concrete threaded parent standing in for a materialized ``extends`` target.
 
     Keeps native history and guards ``status`` with a
@@ -109,7 +110,7 @@ class _AbstractTrackedRecordChild(models.Model):
         app_label = "chatterdemo"
 
 
-class TrackedRecordChild(_AbstractTrackedRecordChild, TrackedRecordParent):
+class TrackedRecordChild(_AbstractTrackedRecordChild, TrackedRecordParent):  # type: ignore[misc]
     """A narrow abstract child before its concrete threaded parent.
 
     Native Django MTI inherits the parent's framework columns. A transition save

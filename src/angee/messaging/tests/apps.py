@@ -8,3 +8,4 @@ class MessagingFixtureConfig(AppConfig):
 
     name = "angee.messaging.tests"
     label = "messaging_fixture"
+    requires_apps = ("angee.messaging", "angee.work")
