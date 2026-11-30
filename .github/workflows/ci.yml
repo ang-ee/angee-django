@@ -16,7 +16,33 @@ permissions:
   contents: read
 
 jobs:
+  reuse-pr-checks:
+    # Only the public repository's default hosted environment is comparable.
+    if: ${{ github.event_name == 'push' && vars.CI_RUNS_ON == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.lookup.outputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+        id: checkout
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - id: lookup
+        if: ${{ steps.checkout.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: python3 .github/ci/reuse_pr_checks.py
+
   checks:
+    needs: reuse-pr-checks
+    if: ${{ !cancelled() && needs.reuse-pr-checks.outputs.run == '' }}
     # Reusable-workflow callers cannot set timeout-minutes; each called job does.
     uses: ./.github/workflows/reusable-checks.yml
     secrets: inherit
