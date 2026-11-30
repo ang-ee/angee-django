@@ -24,7 +24,6 @@ from zoneinfo import ZoneInfo
 
 import httpx2
 import pytest
-from angee.integrate.testing.jwt import TOKEN_ENDPOINT, create_jwt_bearer, google_key_file, signing_key
 from django.apps import apps
 from django.core.cache import caches
 from django.core.exceptions import ValidationError
@@ -60,6 +59,7 @@ from angee.integrate.states import LOCAL_VERSION_LENGTH, ConflictKeep, LinkStatu
 from angee.integrate.streams import BridgeSyncError, LocalChange, push_candidates, push_stream, sync_bridge
 from angee.integrate.sync import sync_deadline_context
 from angee.integrate.testing.http import mock_transport, request_fields
+from angee.integrate.testing.jwt import TOKEN_ENDPOINT, create_jwt_bearer, google_key_file, signing_key
 from angee.jobs.celery import app as celery_app
 from angee.provenance.history import BASELINE_REASON
 

@@ -50,7 +50,7 @@ from angee.provenance.statements import (
 )
 from angee.tags.testing.models import Tag, TagAssignment
 from tests.conftest import create_platform_admin, current_stream, make_integration
-from tests.test_messaging import _grant
+from angee.messaging.tests.test_messaging import _grant
 
 User = get_user_model()
 

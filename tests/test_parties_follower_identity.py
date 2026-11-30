@@ -39,9 +39,9 @@ from angee.graphql.testing.documents import execute_schema, result_data
 from angee.messaging.testing.models import Handle, Organization, Party, Person, Thread, ThreadFollower
 from angee.nexus.testing.models import Cadence, Tie
 from angee.spaces.testing.models import Group, Membership
-from tests.test_messaging import ThreadedTicket
+from angee.messaging.tests.test_messaging import ThreadedTicket
 from tests.test_nexus import _schema as nexus_schema
-from tests.test_parties_graphql import parties_schema
+from angee.parties.tests.test_parties_graphql import parties_schema
 
 PARTY_PRIVATE: dict[str, Any] = {
     "notes": "Private notes",

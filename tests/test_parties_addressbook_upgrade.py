@@ -31,9 +31,9 @@ from angee.integrate.testing.models import RecordLink, SyncStream
 from angee.messaging.testing.models import Directory, Folder, Person, RelationshipKind
 from angee.parties.compose_migrations.parties import addressbook_links
 from angee.parties_integrate_carddav.backend import CardDavDirectoryBackend
+from angee.parties_integrate_carddav.tests.test_parties_carddav_sync import _BASE, _BOOK, FakeDav, _card
 from tests.conftest import current_stream, make_integration
 from tests.project_history import INITIAL, project_history
-from tests.test_parties_carddav_sync import _BASE, _BOOK, FakeDav, _card
 
 pytestmark = pytest.mark.django_db(transaction=True)
 

@@ -50,3 +50,11 @@ def image_drive(drive: Any) -> Any:
     row.alice = drive.alice
     row.assets = drive
     return row
+
+
+# A real 1x1 PNG, including the chunks media detection reads.
+PNG_BYTES = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
+    "0000000a49444154789c6360000002000100ffff03000006000557bfabd4000000"
+    "0049454e44ae426082"
+)

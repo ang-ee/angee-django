@@ -48,6 +48,7 @@ from angee.parties.backends import (
     ParsedAddressbook,
     ParsedContact,
 )
+from angee.parties.testing import existing_contact as _existing
 from angee.provenance.context import changeset
 from angee.provenance.evidence import EvidenceReference
 from tests.conftest import File, current_stream, make_integration
@@ -656,18 +657,6 @@ def test_contact_ingest_never_rebinds_a_link(pull: Pull) -> None:
     assert Party.objects.ingest_contact(
         _ADA, stream=pull.stream, link=pull.link("ada"), created_by_id=pull.directory.owner_id, target=ada
     ).pk == ada.pk
-
-
-def _existing(creator: Any, *, email: str = "ada@example.com", **fields: Any) -> tuple[Any, Any]:
-    """A person ``creator`` owns, holding ``email`` by a rule at full confidence, as another importer mints one."""
-
-    person = Person.objects.create(display_name="Ada (existing)", created_by=creator, **fields)
-    handle = Handle.objects.upsert(platform="email", value=email, created_by_id=creator.pk)
-    rule = Party.objects.rule_source("source_sender")
-    Party.objects.assert_handle(person, handle, asserted_by=rule, confidence=1.0)
-    handle.refresh_from_db()
-    assert handle.party_id == person.pk
-    return person, handle
 
 
 def _user(username: str) -> Any:

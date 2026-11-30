@@ -32,12 +32,12 @@ from rebac.models import active_relationship_model
 from rebac.testing import assert_decisions
 
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.messaging.tests.test_messaging import ThreadedTicket
 from tests.conftest import Page, addon_schema, create_platform_admin, vault_for
 from tests.decision_table import seat_cells
 from tests.iam_models import Group
 from tests.test_iam_account_actions import _manager
 from tests.test_iam_graphql import _schema
-from tests.test_messaging import ThreadedTicket
 
 User = get_user_model()
 knowledge_schema = importlib.import_module("angee.knowledge.schema")

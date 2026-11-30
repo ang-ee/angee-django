@@ -30,8 +30,8 @@ from angee.provenance.statements import Statement
 from tests.chatterdemo.models import ChatterDoc
 from tests.conftest import create_platform_admin, make_integration
 from tests.messaging_campaign import grant, make_user
-from tests.test_messaging import ThreadedTicket, _ingest, _parsed
-from tests.test_messaging import channel as channel
+from angee.messaging.tests.test_messaging import ThreadedTicket, _ingest, _parsed
+from angee.messaging.tests.test_messaging import channel as channel
 from tests.test_messaging_system_mail import LOCMEM, SENDER, SYSTEM, _install, _recorded
 from tests.test_nexus import _schema
 

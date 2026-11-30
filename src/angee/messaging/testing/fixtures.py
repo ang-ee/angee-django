@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -101,3 +102,31 @@ def refused_composition(
         if code is not None:
             assert refused.value.error_dict[key][0].code == code
 
+
+def attachment_drive(tmp_path: Path, *, owner: Any) -> Any:
+    """Create the default storage drive used by attachment tests."""
+
+    backend_model = apps.get_model("storage", "Backend")
+    mime_model = apps.get_model("storage", "MimeType")
+    drive_model = apps.get_model("storage", "Drive")
+    backend = backend_model._base_manager.create(
+        slug="local",
+        label="Local",
+        backend_class="local",
+        backend_config={"root": str(tmp_path), "base_url": "/media/"},
+    )
+    mime_model._base_manager.get_or_create(
+        mime_type="text/plain",
+        defaults={"category": "text", "label": "Text"},
+    )
+    mime_model._base_manager.get_or_create(
+        mime_type="application/octet-stream",
+        defaults={"category": "other", "label": "Binary file"},
+    )
+    return drive_model._base_manager.create(
+        backend=backend,
+        slug="assets",
+        name="Assets",
+        prefix="assets",
+        created_by=owner,
+    )

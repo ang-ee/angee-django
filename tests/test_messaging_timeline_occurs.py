@@ -7,7 +7,7 @@ from angee.messaging.testing.models import Message, ThreadAttachment
 from angee.messaging.timeline import CommentKind, ConversationKind
 from angee.projects.testing.models import Task
 from tests.messaging_campaign import comment_record as comment_record  # noqa: F401 -- shared fixture
-from tests.test_messaging_source_threads import sourced as sourced  # noqa: F401 -- shared fixture
+from angee.messaging.tests.test_messaging_source_threads import sourced as sourced  # noqa: F401 -- shared fixture
 from tests.test_timeline import timeline_entries
 from tests.test_timeline_occurs import assert_branch_omitted, assert_occurs
 

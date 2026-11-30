@@ -511,9 +511,8 @@ def _private_pair(owner: Any, viewer: Any) -> list[Any]:
 def _direct_read(viewer: Any, person: Any) -> dict[str, Any]:
     """What ``viewer`` reads of ``person`` through the schema's own record read."""
 
-    from tests.test_parties_graphql import _schema
-
     from angee.graphql.testing.documents import execute_schema, result_data
+    from angee.parties.tests.test_parties_graphql import _schema
 
     fields = " ".join(["given_name", *PRIVATE_FIELDS])
     query = f"query($id: String!) {{ people_by_pk(id: $id) {{ {fields} }} }}"
@@ -532,9 +531,8 @@ def test_a_party_editor_without_the_persons_gates_merges_without_seeing_their_va
     """
 
     del db
-    from tests.test_parties_graphql import _schema
-
     from angee.graphql.testing.documents import execute_schema, result_data
+    from angee.parties.tests.test_parties_graphql import _schema
 
     owner, editor = create_user("duplicates-gate-owner"), create_user("duplicates-gate-editor")
     pair = _private_pair(owner, editor)
@@ -568,9 +566,8 @@ def test_a_refused_set_discloses_no_value_of_its_members(db: None) -> None:
     """An identity reader may not merge these records, so the preview shows nothing of their values."""
 
     del db
-    from tests.test_parties_graphql import _schema
-
     from angee.graphql.testing.documents import execute_schema, result_data
+    from angee.parties.tests.test_parties_graphql import _schema
 
     owner, viewer = create_user("duplicates-refused-owner"), create_user("duplicates-refused-viewer")
     pair = _private_pair(owner, viewer)
@@ -638,9 +635,8 @@ def test_the_review_counts_say_how_many_pairs_and_how_many_certain_the_reader_ma
     """Totals for the Review page, scoped as its reads are: every reviewable pair, and the certain among them."""
 
     del db
-    from tests.test_parties_graphql import _schema
-
     from angee.graphql.testing.documents import execute_schema, result_data
+    from angee.parties.tests.test_parties_graphql import _schema
 
     owner, other = create_user("duplicates-counts"), create_user("duplicates-counts-other")
     for index in range(3):
@@ -866,9 +862,8 @@ def test_the_review_counts_stop_at_their_cap_and_say_so(db: None) -> None:
     """Exact in the rows' scope up to the cap, and say so past it; a reader who may not merge has no certain pair."""
 
     del db
-    from tests.test_parties_graphql import _schema
-
     from angee.graphql.testing.documents import execute_schema, result_data
+    from angee.parties.tests.test_parties_graphql import _schema
 
     owner, viewer = create_user("duplicates-counts-cap"), create_user("duplicates-counts-cap-viewer")
     parties = []

@@ -89,3 +89,10 @@ def seat_cells(actor: Callable[[str], Any], *rows: tuple[Any, str, str, str]) ->
         for names, allowed in zip(seats, (True, False), strict=True)
         for seat in names.split()
     ]
+
+
+@pytest.fixture
+def explicit_grants(db: None, settings: Any) -> None:
+    """Exercise declared role checks even when an operator is a superuser."""
+    del db
+    settings.REBAC_SUPERUSER_BYPASS = False
