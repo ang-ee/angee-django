@@ -55,7 +55,7 @@ from typing import Annotated, Any, cast
 import strawberry
 import strawberry_django
 from django.apps import apps
-from django.db.models import Prefetch
+from django.db.models import Prefetch, QuerySet
 from django.db.models.expressions import BaseExpression
 from strawberry import auto
 from strawberry.scalars import JSON
@@ -68,8 +68,8 @@ from angee.graphql.capabilities import PermissionsExtension, held_permissions, p
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, CreationClaim, hasura_model_resource
 from angee.graphql.ids import PublicID, require_instance_for_id
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
+from angee.messaging_templates.models import CONTENT_HASH_FIELDS, MessageTemplateQuerySet
 from angee.messaging_templates.models import MessageTemplate as MessageTemplateModel
-from angee.messaging_templates.models import MessageTemplateQuerySet
 from angee.messaging_templates.walker import (
     RenderedMessage,
     TemplatePreview,
@@ -86,6 +86,24 @@ MessageTemplateTextDirection = strawberry.enum(TextDirection, name="MessageTempl
 MessageTemplateWarningType = strawberry.type(TemplateWarning, name="MessageTemplateWarningType")
 RenderedMessageType = strawberry.type(RenderedMessage, name="RenderedMessageType")
 MessageTemplatePreviewType = strawberry.type(TemplatePreview, name="MessageTemplatePreviewType")
+
+
+_KEY_MUST_PRINT_ANNOTATION = MessageTemplateQuerySet.key_must_print_annotation(MessageTemplate._base_manager.all())
+"""What a list annotates for each row's ``key_must_print``, built by the model's queryset under its own name."""
+
+
+def _with_key_must_print(rows: QuerySet[Any]) -> QuerySet[Any]:
+    """A verb's row read with what every mail of its key must print, which the verb then asks (a preview, a test
+    send), so asking it costs no statement of its own."""
+
+    return cast("MessageTemplateQuerySet[Any]", rows).with_key_must_print()
+
+
+def _keep_prints_prefetch(info: strawberry.Info) -> Prefetch:
+    """Batch the keep gate's walks for the listed rows, through the reader's own scope."""
+
+    del info
+    return MessageTemplate.keep_prints_prefetch(MessageTemplate.objects.all())
 
 
 def _row_fact(name: str) -> BaseExpression:
@@ -133,6 +151,16 @@ class MessageTemplateType(AngeeNode):
         """Whether rows of this kind fill ``subject``, ``preheader`` and ``layout``; the others leave them empty."""
 
         return parent.handler.carries_message_fields
+
+    @strawberry_django.field(
+        only=["kind", "key"],
+        annotate=_KEY_MUST_PRINT_ANNOTATION,
+    )
+    def key_must_print(parent: strawberry.Parent[MessageTemplateModel]) -> list[str]:
+        """What every mail of this row's kind and key must print, whichever row it is: the union of its shipped
+        templates' declarations in every language, which no edit of a row drops; empty for a key none declares."""
+
+        return list(parent.key_must_print)
 
     @strawberry_django.field(
         only=["kind", "key"], prefetch_related=[_backlinks_prefetch], extensions=[PermissionsExtension(("preview",))],
@@ -187,12 +215,21 @@ class MessageTemplateType(AngeeNode):
         return parent.override_refusal() is None
 
     @strawberry_django.field(
-        only=["kind", "key", "language", "is_baseline"],
-        annotate={"_overrides_default": lambda info: _row_fact("overrides_default")},
+        # The row's columns its walk reads: what its content hash fingerprints, as the walker remembers its checks by
+        # it, and its key and language.
+        only=["key", "language", "is_baseline", *CONTENT_HASH_FIELDS],
+        annotate={
+            "_overrides_default": lambda info: _row_fact("overrides_default"),
+            **_KEY_MUST_PRINT_ANNOTATION,
+        },
+        prefetch_related=[_keep_prints_prefetch],
         extensions=[PermissionsExtension(("write",))],
     )
     def can_keep_override(parent: strawberry.Parent[MessageTemplateModel]) -> bool:
-        """Whether ``keep_message_template_override`` admits the reader on this row: what the verb asks first."""
+        """Whether ``keep_message_template_override`` admits the reader on this row: what the verb asks first.
+
+        For a list too: the walks of every listed override whose key must print a path are read in one batch.
+        """
 
         return parent.keep_override_refusal() is None
 
@@ -303,7 +340,7 @@ class MessageTemplateMutation:
         """Send the row with its sample to the caller's own address, on the system channel, in the named kit or the
         default one; a retry under the same ``idempotency_key`` answers with the message the first one sent."""
 
-        row = authorized_permission_target(info, MessageTemplate, template, "read")
+        row = authorized_permission_target(info, MessageTemplate, template, "read", shape=_with_key_must_print)
         kit = _named_brand_kit(info, brand_kit)
         message = MessageTemplate.objects.send_test(
             row, actor=session_user(info), kit=kit, idempotency_key=idempotency_key,
@@ -323,7 +360,10 @@ class MessageTemplatePreviewQuery:
         """Render the row with its sample, or as ``patch`` would save it, in the named kit or the default one, and
         say what it warns about."""
 
-        row = authorized_permission_target(info, MessageTemplate, template, "read")
+        row = authorized_permission_target(
+            info, MessageTemplate, template, "read",
+            shape=_with_key_must_print,
+        )
         return row.preview(
             kit=_named_brand_kit(info, brand_kit),
             patch=None if patch is None else _WRITE_BACKEND.patch_values(input_to_dict(patch)),

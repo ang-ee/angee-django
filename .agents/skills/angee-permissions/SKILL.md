@@ -133,7 +133,7 @@ into the test database, and each test requesting `db` rolls back over it.
 6. **Delegate from resolvers and verbs.** Resolve the target through the exact permission and let the owner act:
    ```python
    target = authorized_permission_target(info, model, target_id, "delete",
-                                         narrow=lambda rows: rows.trash_targets())
+                                         shape=lambda rows: rows.trash_targets())
    target.trash(reason=reason)                     # trash_target in src/angee/graphql/trash.py
    ```
    - Instance verbs: `self.require_access("write")`; unsaved rows: native `create` on `insert()`, or `candidate_relationships(instance, action).allows(subject, action)` (`permissions.py`) for a preflight on a row that is not the stored one.

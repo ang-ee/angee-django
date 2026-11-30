@@ -30,6 +30,8 @@ export const enMessagingTemplatesMessages: Record<string, string> = {
   "field.formatHint":
     "Markdown has no plain-text source of its own: switching to it removes the stored one when you save, and switching back to HTML before saving brings back the stored one, not an unsaved edit.",
   "field.variables": "Variables",
+  "field.keyMustPrint": "Every mail must print",
+  "field.keyMustPrintHint": "The variables every mail of this key must show, as its shipped template declares them; no edit of this row removes them.",
   "field.description": "Description",
   "field.sample": "Sample",
   "notice.shipped": "This is a shipped default.",

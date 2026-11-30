@@ -85,6 +85,7 @@ _TEMPLATES: dict[str, dict[str, Any]] = {
             "sign_in_url": "Where the person signs in.",
         },
         "sample": {"person": {"first_name": "Ana"}, "sign_in_url": "https://app.example.test/sign-in"},
+        "must_print": ["sign_in_url"],
     },
     "example.password_reset": {
         "name": "Password reset",
@@ -205,7 +206,7 @@ _INSERTS = (
 
 _ROW = (
     "id display_name kind key language name description format subject preheader source text_source layout "
-    "variables sample is_baseline created_at updated_at permissions carries_message_fields is_effective "
+    "variables sample is_baseline created_at updated_at permissions carries_message_fields key_must_print is_effective "
     "is_overridden overrides_default has_updated_default can_override can_keep_override redacted_fields"
 )
 """Every field a row's list or record read selects; the fixture serves one row shape to both."""
@@ -280,9 +281,10 @@ def _save(model: Any, **values: Any) -> Any:
 
 
 def _library(model: Any, kit_model: Any) -> None:
-    """The shipped library and kit, three shipped templates standing in for another addon's, two more shipped
-    layouts, the deployment's overrides (one current and one whose default changed, per kind), its own ``notice``
-    block and its own Arabic ``example.welcome``, and a second kit."""
+    """The shipped library and kit, three shipped templates standing in for another addon's (the welcome stating
+    what every mail of its key must print, as a resource row would), two more shipped layouts, the deployment's
+    overrides (one current and one whose default changed, per kind), its own ``notice`` block and its own Arabic
+    ``example.welcome``, and a second kit."""
 
     Resource.objects.load_addons((apps.get_app_config("brandkit"),), tiers=[Resource.Tier.INSTALL])
     Resource.objects.load_addons((apps.get_app_config("messaging_templates"),), tiers=[Resource.Tier.INSTALL])
