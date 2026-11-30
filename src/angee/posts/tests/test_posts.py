@@ -20,9 +20,7 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from django.conf import settings
 from django.db import connection
-from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from rebac import (
     RelationshipTuple,
@@ -35,12 +33,11 @@ from rebac import (
 
 from angee.iam.testing import create_platform_admin, create_user
 from angee.integrate import scheduler
-from angee.integrate.states import StreamDefinition
-from angee.integrate.streams import StreamPage
 from angee.integrate.testing.records import make_integration
 from angee.messaging.backends import ParsedHandle, ParsedMessage, ParsedPart
-from angee.posts.backends import FeedBackend, ParsedMetrics, ParsedPost, ParsedReaction
+from angee.posts.backends import ParsedMetrics, ParsedPost, ParsedReaction
 from angee.posts.models import ThreadPublic
+from angee.posts.tests.backends import StubFeedBackend
 from angee.provenance.statements import (
     SourceKind,
     StatementSourceMixin,
@@ -58,48 +55,6 @@ Quota = apps.get_model("posts", "Quota")
 Reaction = apps.get_model("messaging", "Reaction")
 Thread = apps.get_model("messaging", "Thread")
 
-class StubFeedBackend(FeedBackend):
-    """In-memory feed backend for tests; canned posts are queued per feed row.
-
-    Registered as the ``stub`` key in the test ``ANGEE_POSTS_FEED_BACKEND_CLASSES`` so
-    a ``Feed(feed_backend_class="stub")`` resolves to it. ``ParsedPost`` carries nested
-    dataclasses (not JSON), so a test queues the posts through :meth:`queue` keyed by
-    the feed row rather than riding them on the JSON ``config``; ``extract`` returns
-    what was queued for the bound feed.
-    """
-
-    key = "stub"
-    requires_connection_discovery = False
-    label = "Stub"
-    _posts: dict[Any, list[ParsedPost]] = {}
-
-    @classmethod
-    def queue(cls, feed: Any, posts: list[ParsedPost]) -> None:
-        """Queue the posts a subsequent ``feed.sync()`` should fetch."""
-
-        cls._posts[feed.pk] = list(posts)
-
-    @classmethod
-    def reset(cls) -> None:
-        """Drop every queued post (called on fixture teardown)."""
-
-        cls._posts.clear()
-
-    def streams(self, *, deadline=None):
-        """Expose the native independently committed feed partition."""
-
-        return (StreamDefinition(key="activity", partition=str(self.bridge.pk)),)
-
-    def extract(self, stream, page_bound, *, deadline=None):
-        """Return one bounded deterministic page through integrate's driver."""
-
-        posts = type(self)._posts.get(self.bridge.pk, [])
-        offset = stream.cursor.get("offset", 0)
-        end = offset + page_bound
-        exhausted = end >= len(posts)
-        return StreamPage(records=posts[offset:end], cursor={} if exhausted else {"offset": end}, exhausted=exhausted)
-
-
 _AT = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 
 
@@ -107,14 +62,10 @@ _AT = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
 def posts_tables() -> Iterator[None]:
     """Reset the feed backend after each test."""
 
-    mapping = {
-        **settings.ANGEE_POSTS_FEED_BACKEND_CLASSES, "stub": f"{StubFeedBackend.__module__}.StubFeedBackend",
-    }
-    with override_settings(ANGEE_POSTS_FEED_BACKEND_CLASSES=mapping):
-        try:
-            yield
-        finally:
-            StubFeedBackend.reset()
+    try:
+        yield
+    finally:
+        StubFeedBackend.reset()
 
 
 def _handle(value: str = "chan-1") -> Any:

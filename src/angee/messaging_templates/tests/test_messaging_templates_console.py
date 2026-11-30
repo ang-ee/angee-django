@@ -30,8 +30,10 @@ from rebac.schema.parser import parse_zed
 from rebac.testing import install_schema
 
 from angee.base.models.identity import public_id_of
+from angee.base.testing.permissions import grant_test_relation as grant
 from angee.graphql.testing.documents import GraphQLDocumentRead, execute_schema, measure_graphql_document, result_data
 from angee.iam.roles import subject_permitted
+from angee.iam.testing import create_platform_admin, create_user
 from angee.messaging_templates import schema as messaging_templates_schema
 from angee.messaging_templates.engine import MESSAGE_TEMPLATE_REFUSED, NOT_A_TEMPLATE, VALUE_NOT_PRINTED
 from angee.messaging_templates.models import (
@@ -41,19 +43,18 @@ from angee.messaging_templates.models import (
     MessageTemplateQuerySet,
 )
 from angee.messaging_templates.schema import MessageTemplateWriteBackend
-from angee.messaging_templates.testing.models import MessageTemplate
+from angee.messaging_templates.tests.test_messaging_templates import _UPDATE, _row, _schema
+from angee.messaging_templates.tests.test_messaging_templates_layout import library as library
+from angee.messaging_templates.tests.test_messaging_templates_render import TIMED, _mail, _recording, _text_read
+from angee.messaging_templates.tests.test_messaging_templates_render import kit as kit
+from angee.messaging_templates.tests.test_messaging_templates_render import plain as plain
+from angee.messaging_templates.tests.test_messaging_templates_send import installed as installed
+from angee.messaging_templates.tests.test_messaging_templates_send import mailing as mailing
+from angee.messaging_templates.tests.test_messaging_templates_send import sent as sent
 from angee.messaging_templates.walker import TemplateWalker, TextDirection
 from angee.provenance.context import changeset_model
-from tests.conftest import create_platform_admin, create_user
-from tests.messaging_campaign import grant
-from tests.test_messaging_templates import _UPDATE, _row, _schema
-from tests.test_messaging_templates_layout import library as library
-from tests.test_messaging_templates_render import TIMED, _mail, _recording, _text_read
-from tests.test_messaging_templates_render import kit as kit
-from tests.test_messaging_templates_render import plain as plain
-from tests.test_messaging_templates_send import installed as installed
-from tests.test_messaging_templates_send import mailing as mailing
-from tests.test_messaging_templates_send import sent as sent
+
+MessageTemplate = apps.get_model("messaging_templates", "MessageTemplate")
 
 _LAYOUT: dict[str, Any] = {
     "source": "<div>{% block content %}{% endblock %}</div>",

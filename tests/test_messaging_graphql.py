@@ -22,7 +22,6 @@ from rebac import (
 )
 from rebac.models import SchemaOverride, SchemaPermission
 
-import tests.test_agents_graphql  # noqa: F401 -- register related models before native database setup
 from angee.base.signals import mute_changes
 from angee.base.testing.queries import statement_body, statement_startswith
 from angee.graphql.deletion import DeletePreview

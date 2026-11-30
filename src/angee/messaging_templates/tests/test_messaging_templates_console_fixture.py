@@ -42,17 +42,18 @@ from rebac import system_context, to_object_ref, to_subject_ref
 from angee.base.models.identity import public_id_of
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.iam.testing import create_platform_admin, create_user
 from angee.messaging_templates.models import MessageTemplateKind
-from angee.resources.testing.models import Resource
-from tests.conftest import create_platform_admin, create_user
-from tests.test_messaging_templates_console import _narrowed
+from angee.messaging_templates.tests.test_messaging_templates_console import _narrowed
+
+Resource = apps.get_model("resources", "Resource")
 
 pytestmark = pytest.mark.skipif(connection.vendor != "sqlite", reason=(
     "fixtures.recorded.json is the SQLite test host's recording (docs/checks.md); "
     "a PostgreSQL host offers the similar and notSimilar filters on string fields."
 ))
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[4]
 FIXTURE = ROOT / "src/angee/messaging_templates/web/src/fixtures.recorded.json"
 RECORD = os.environ.get("ANGEE_RECORD_FIXTURES") == "1"
 

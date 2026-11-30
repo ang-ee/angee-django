@@ -40,7 +40,6 @@ from rebac import (
 )
 
 import angee.spaces.testing.models  # noqa: F401 -- register related models before native database setup
-import tests.test_integrate_vcs  # noqa: F401 -- register related models before native database setup
 from angee.agents.testing.models import Agent
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeModel

@@ -6,7 +6,6 @@ import asyncio
 import datetime
 import email
 import email.policy
-import functools
 import inspect
 import itertools
 import json
@@ -25,7 +24,6 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Any
 
-import html5lib
 import markdown_it
 import pytest
 import yaml
@@ -92,6 +90,7 @@ from angee.messaging_templates.html_checks import (
 from angee.messaging_templates.models import MessageTemplateQuerySet
 from angee.messaging_templates.rendering import MarkdownFormatHandler
 from angee.messaging_templates.testing.faults import failing_filter
+from angee.messaging_templates.testing.html import read_html as _reading
 from angee.messaging_templates.walker import (
     CONDITION_OPERATOR_LIMIT,
     ENCODED_WORD_OPENER,
@@ -1180,32 +1179,6 @@ def test_values_never_become_markdown(plain: Any, kit: Any) -> None:
 
 
 # ---------- values ----------
-
-
-@functools.lru_cache(maxsize=4_096)
-def _reading(html: str, *, scripting: bool) -> tuple[list[tuple[Any, ...]], list[str]]:
-    """What a browser reads of a rendered body, by html5lib's WHATWG tokeniser and tree construction.
-
-    The elements in document order with their attributes, and the comments; then the text of every ``style`` and
-    ``script`` element. ``scripting`` reads ``noscript`` as a browser with scripting on or off does. Independent of
-    the ``html.parser`` the HTML checks are built on, so a difference between the two is what it finds. The whole
-    document is read, what lies before and after its ``html`` element too, and from its bytes in the character set
-    it declares, as a browser reads a mail sent without one.
-    """
-
-    root = html5lib.HTMLParser(
-        tree=html5lib.getTreeBuilder("etree", fullTree=True), namespaceHTMLElements=False,
-    ).parse(html.encode(), scripting=scripting, likely_encoding="utf-8", useChardet=False)
-    markup: list[tuple[Any, ...]] = []
-    raw: list[str] = []
-    for element in root.iter():
-        if not isinstance(element.tag, str):
-            markup.append(("comment", element.text))
-        elif element.tag not in ("br", "wbr") or element.attrib:  # a bare <br> or <wbr> a markup filter writes
-            markup.append(("start", element.tag, tuple(element.attrib.items())))
-            if element.tag in ("style", "script"):
-                raw.append(element.text or "")
-    return markup, raw
 
 
 MARKER = "https://example.test/MARKER"

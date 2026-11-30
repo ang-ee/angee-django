@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.core import mail
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
@@ -38,13 +39,16 @@ from rebac.roles import revoke as revoke_role
 from rebac.schema.ast import PermBinOp, PermRef
 
 from angee.base.serialization import canonical_json_sha256
-from angee.brandkit.testing.models import BrandKit
+from angee.base.testing.permissions import grant_test_relation as grant
+from angee.iam.testing import create_platform_admin, create_user
 from angee.jobs.enqueue import celery_app
 from angee.messaging.backends import OutboundEmailChannelMissing, OutboundEmailNotConfigured, SystemChannelMissing
 from angee.messaging.constants import DELIVER_MESSAGE_TASK
 from angee.messaging.managers import ChannelManager, MessageManager
 from angee.messaging.tasks import deliver_message
-from angee.messaging.testing.models import Channel, Handle, Message, Part, Recipient
+from angee.messaging.testing.fixtures import LOCMEM, SENDER
+from angee.messaging.testing.fixtures import install_system_channel as _install
+from angee.messaging.testing.fixtures import refused_composition as _refused
 from angee.messaging_templates.engine import (
     INVALID_VALUES,
     MESSAGE_TEMPLATE_REFUSED,
@@ -66,19 +70,29 @@ from angee.messaging_templates.engine import (
 from angee.messaging_templates.models import CONTENT_HASH_FIELDS, MessageTemplateQuerySet
 from angee.messaging_templates.rendering import validate_must_print
 from angee.messaging_templates.testing.faults import failing_filter, failing_render
-from angee.messaging_templates.testing.models import MessageTemplate
+from angee.messaging_templates.tests.test_messaging_templates import _load
+from angee.messaging_templates.tests.test_messaging_templates_render import (
+    ANGEE,
+    _mail,
+    _recording,
+    _render,
+    _row,
+    _unsaved,
+)
+from angee.messaging_templates.tests.test_messaging_templates_render import kit as kit
+from angee.messaging_templates.tests.test_messaging_templates_render import plain as plain
 from angee.messaging_templates.walker import TemplateWalker, TemplateWarningCode
 from angee.provenance.context import changeset_model
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.resources.exceptions import ResourceLoadError
-from tests.conftest import create_platform_admin, create_user
-from tests.messaging_campaign import grant
-from tests.test_messaging_compose import _refused
-from tests.test_messaging_system_mail import LOCMEM, SENDER, _install
-from tests.test_messaging_templates import _load
-from tests.test_messaging_templates_render import ANGEE, _mail, _recording, _render, _row, _unsaved
-from tests.test_messaging_templates_render import kit as kit
-from tests.test_messaging_templates_render import plain as plain
+
+BrandKit = apps.get_model("brandkit", "BrandKit")
+Channel = apps.get_model("messaging", "Channel")
+Handle = apps.get_model("parties", "Handle")
+Message = apps.get_model("messaging", "Message")
+MessageTemplate = apps.get_model("messaging_templates", "MessageTemplate")
+Part = apps.get_model("messaging", "Part")
+Recipient = apps.get_model("messaging", "Recipient")
 
 ADDRESS = "reader@example.test"
 REASON = "tests.messaging_templates.send"

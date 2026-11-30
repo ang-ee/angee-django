@@ -6,8 +6,6 @@ import email.policy
 import logging
 import string
 import unicodedata
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from email import message_from_bytes
 from email.message import EmailMessage
@@ -45,6 +43,7 @@ from angee.messaging.managers import _Addressee, _preview
 from angee.messaging.tasks import deliver_message
 from angee.messaging.testing.fixtures import MAILERS as MAILERS
 from angee.messaging.testing.fixtures import NO_TRANSPORT as NO_TRANSPORT
+from angee.messaging.testing.fixtures import refused_composition as _refused
 from angee.messaging.testing.models import Channel, Handle, Message, Part, Party, Recipient, Thread
 from angee.messaging_integrate_imap.parser import parse_message
 from angee.provenance.context import changeset, changeset_model
@@ -102,35 +101,6 @@ def _file(owner: Any, content: bytes, name: str = "invoice.txt") -> Any:
 
 def _rows() -> tuple[int, int, int]:
     return Message._base_manager.count(), Part._base_manager.count(), Recipient._base_manager.count()
-
-
-@contextmanager
-def _refused(
-    expected: type[Exception] = ValidationError, *, key: str | None = None, code: str | None = None,
-) -> Iterator[pytest.ExceptionInfo[Any]]:
-    """Expect the call inside to be refused having written nothing, judged by what it executed.
-
-    A write the refusal's rollback undoes leaves no row behind, so the statements
-    the call ran are read instead: none may insert, update or delete anything but
-    a permission audit row, and none may touch a changeset. ``key`` and ``code``
-    name the refusal of a ``ValidationError``.
-    """
-
-    audit, changesets = "rebac_permissionauditevent", changeset_model()._meta.db_table
-    with CaptureQueriesContext(connection) as queries:
-        with pytest.raises(expected) as refused:
-            yield refused
-    writes = [
-        query["sql"] for query in queries
-        if changesets in query["sql"]
-        or (query["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) and audit not in query["sql"])
-    ]
-    assert writes == []
-    if key is not None:
-        assert isinstance(refused.value, ValidationError)
-        assert key in refused.value.error_dict, refused.value
-        if code is not None:
-            assert refused.value.error_dict[key][0].code == code
 
 
 def _wire(channel: Any, message: Any) -> Any:

@@ -45,26 +45,18 @@ from angee.messaging.constants import (
 )
 from angee.messaging.email import AnymailEmailChannelBackend, SystemChannelBackend, SystemMailer, require_carried
 from angee.messaging.tasks import deliver_message
+from angee.messaging.testing.fixtures import LOCMEM as LOCMEM
+from angee.messaging.testing.fixtures import SENDER as SENDER
+from angee.messaging.testing.fixtures import install_system_channel as _install
 from angee.messaging.testing.models import Channel, Handle, Message, Part, Recipient, Thread
 from angee.provenance.context import changeset, changeset_model
-from angee.resources.testing.models import Resource
-from tests.conftest import Vendor, create_platform_admin, make_integration
+from tests.conftest import create_platform_admin, make_integration
 from tests.messaging_campaign import make_user
 from tests.test_messaging_compose import PADDED_DOMAINS, _domain, _merge_as_contact_administrator
 
 pytestmark = pytest.mark.filterwarnings("error::django.utils.deprecation.RemovedInDjango2028Warning")
 
-LOCMEM = {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"}
 SYSTEM = {"BACKEND": SYSTEM_MAILER_BACKEND}
-SENDER = "Angee <noreply@example.test>"
-
-
-def _install() -> Any:
-    """Load messaging's shipped rows the system channel needs: its vendor, then the channel."""
-
-    with system_context(reason="tests.messaging.system_mail.install"):
-        Resource.objects.load_xref("messaging.email", model=Vendor)
-        return Resource.objects.load_xref("messaging.system_channel", model=Channel)
 
 
 @pytest.fixture

@@ -1,12 +1,18 @@
 """Native mailer settings and emitted MIME tree fixtures."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import pytest
 from django.apps import apps
+from django.core.exceptions import ValidationError
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from rebac import system_context
 
 from angee.base.signals import mute_changes
+from angee.provenance.context import changeset_model
 
 MAILERS = {
     "default": {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"},
@@ -14,7 +20,10 @@ MAILERS = {
     "smtp": {"BACKEND": "django.core.mail.backends.smtp.EmailBackend", "OPTIONS": {"host": "localhost"}},
 }
 """The test mailer is the transport and delivers; the SMTP one is only asked for the envelope it would send."""
-NO_TRANSPORT = {"default": MAILERS["default"]}
+LOCMEM = MAILERS["default"]
+SENDER = "Angee <noreply@example.test>"
+
+NO_TRANSPORT = {"default": LOCMEM}
 """Delivery not configured: no transport mailer is stated."""
 
 
@@ -53,3 +62,42 @@ def part_tree(db: None) -> tuple[Any, dict[str, Any]]:
                 fragment=fragment_model.objects.upsert(text=text) if text is not None else None,
             )
     return message, parts
+
+def install_system_channel() -> Any:
+    """Load the shipped vendor and system channel in dependency order."""
+    resource_model = apps.get_model("resources", "Resource")
+    vendor_model = apps.get_model("integrate", "Vendor")
+    channel_model = apps.get_model("messaging", "Channel")
+    with system_context(reason="tests.messaging.system_mail.install"):
+        resource_model.objects.load_xref("messaging.email", model=vendor_model)
+        return resource_model.objects.load_xref("messaging.system_channel", model=channel_model)
+
+
+@contextmanager
+def refused_composition(
+    expected: type[Exception] = ValidationError, *, key: str | None = None, code: str | None = None,
+) -> Iterator[pytest.ExceptionInfo[Any]]:
+    """Expect the call inside to be refused having written nothing, judged by what it executed.
+
+    A write the refusal's rollback undoes leaves no row behind, so the statements
+    the call ran are read instead: none may insert, update or delete anything but
+    a permission audit row, and none may touch a changeset. ``key`` and ``code``
+    name the refusal of a ``ValidationError``.
+    """
+
+    audit, changesets = "rebac_permissionauditevent", changeset_model()._meta.db_table
+    with CaptureQueriesContext(connection) as queries:
+        with pytest.raises(expected) as refused:
+            yield refused
+    writes = [
+        query["sql"] for query in queries
+        if changesets in query["sql"]
+        or (query["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) and audit not in query["sql"])
+    ]
+    assert writes == []
+    if key is not None:
+        assert isinstance(refused.value, ValidationError)
+        assert key in refused.value.error_dict, refused.value
+        if code is not None:
+            assert refused.value.error_dict[key][0].code == code
+
