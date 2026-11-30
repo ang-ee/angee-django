@@ -63,7 +63,7 @@ This skill authors tests; running them, their roots and CI coverage belong to `d
    @pytest.mark.parametrize(("stances", "declared", "outcome"), [
        pytest.param([("p", P, "P", {"confidence": 0.4}), ("s", SOR, "S", {})], {}, ("P", ["p"]), id="precedence"),
        pytest.param([("p", P, "", {"snak": "no_value", **_PREFERRED})], {}, ("", ["p"]), id="dismissal-clears"),
-   ])                                                    # tests/test_statement_records.py
+   ])                                                    # src/angee/provenance/tests/test_statement_records.py
    ```
 
    Where order, time or interleaved transitions matter, add a Hypothesis property or `RuleBasedStateMachine` against a plain-Python oracle: insertion order never changes a winner (`test_insertion_order_never_changes_the_survivor`), a cadence stays contiguous as the clock advances (`test_a_rolling_cadence_stays_contiguous_and_closes_exactly_the_ended_windows` in `src/angee/work/tests/test_work_cycles.py`). Each example rolls back its own rows; pin a known boundary with `@example`.
@@ -137,7 +137,7 @@ docs/frontend/e2e.md.
 Code: src/angee/base/testing/{fixtures,permissions}.py; src/angee/provenance/testing/fixtures.py (captured_changeset);
 src/angee/provenance/context.py (boundaries close on commit); src/angee/graphql/access.py (ChangeReadGate);
 src/angee/workflows/testing/__init__.py; src/angee/tags/testing/models.py; tests/settings.py; tests/conftest.py;
-tests/test_statement_records.py; src/angee/work/tests/test_work_cycles.py; src/angee/parties/tests/test_parties_circles.py; src/angee/parties/tests/test_parties_suggestions.py;
+src/angee/provenance/tests/test_statement_records.py; src/angee/work/tests/test_work_cycles.py; src/angee/parties/tests/test_parties_circles.py; src/angee/parties/tests/test_parties_suggestions.py;
 src/angee/tags/tests/test_tags.py; src/angee/messaging/tests/test_messaging_resources.py; tests/test_resource_fixtures.py; tests/composed_host.py;
 examples/src/example/notes/tests/{test_rebac,test_iam_graphql}.py; examples/e2e/; packages/e2e/src/;
 packages/app/src/testing.tsx; packages/app/config/vitest.ts; src/angee/vitest.shared.ts;
