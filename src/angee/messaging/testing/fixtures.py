@@ -1,6 +1,6 @@
 """Native mailer settings and emitted MIME tree fixtures."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -8,9 +8,12 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db import connection
+from django.core.mail.backends.base import BaseEmailBackend
+from django.db import DatabaseError, connection
+from django.template.defaultfilters import pprint
 from django.test.utils import CaptureQueriesContext
-from rebac import system_context
+from django.views.debug import ExceptionReporter
+from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.base.signals import mute_changes
 from angee.provenance.context import changeset_model
@@ -133,3 +136,92 @@ def attachment_drive(tmp_path: Path, *, owner: Any) -> Any:
         prefix="assets",
         created_by=owner,
     )
+
+
+UNNAMED = "A recipient of this message no longer names the address it was written for."
+
+
+def reported_secret(
+    error: BaseException, *, below: str | None = None, needle: str = "SECRET-7f3a",
+) -> list[tuple[str, str]]:
+    """Each ``(function, variable)`` of an error report that shows ``needle``, as Django's reporter renders it.
+
+    With ``below``, only the frames from that function's down.
+    """
+
+    frames = ExceptionReporter(None, type(error), error, error.__traceback__).get_traceback_frames()
+    if below is not None:
+        functions = [frame["function"] for frame in frames]
+        assert below in functions
+        frames = frames[functions.index(below):]
+    return sorted({
+        (frame["function"], name) for frame in frames for name, value in frame["vars"]
+        if needle in pprint(value)
+    })
+
+
+@contextmanager
+def fail_matching_statement(statement: Callable[[str, Any], bool]) -> Iterator[None]:
+    """Fail each statement ``statement`` matches with a database error, before the database runs it."""
+
+    def execute(run: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+        if statement(sql, params):
+            raise DatabaseError("The statement failed.")
+        return run(sql, params, many, context)
+
+    with connection.execute_wrapper(execute):
+        yield
+
+
+def message_insert_statement(sql: str, params: Any) -> bool:
+    table = apps.get_model("messaging", "Message")._meta.db_table
+    return sql.startswith(f'INSERT INTO "{table}" ')
+
+
+class FailingTransport(BaseEmailBackend):
+    """A transport that fails each send with the failure its options name."""
+
+    def __init__(self, *, failure: BaseException, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.failure = failure
+
+    def send_messages(self, email_messages: Any) -> int:
+        raise self.failure
+
+
+def delivery_messages(caplog: Any) -> list[str]:
+    return [record.getMessage() for record in caplog.records if record.name == "angee.messaging.delivery"]
+
+
+def exception_chain(error: BaseException | None) -> list[BaseException]:
+    """``error`` and every exception chained to it, suppressed context included."""
+
+    chain: list[BaseException] = []
+    while error is not None:
+        chain.append(error)
+        error = error.__cause__ or error.__context__
+    return chain
+
+
+@pytest.fixture
+def sourced(db: None) -> dict[str, Any]:
+    """A task owner, a task reader who also reads the conversation, and the conversation."""
+
+    del db
+    project_model = apps.get_model("projects", "Project")
+    task_model = apps.get_model("projects", "Task")
+    thread_model = apps.get_model("messaging", "Thread")
+    owner, reader, outsider = (create_user(name) for name in ("source-owner", "source-reader", "source-outsider"))
+    with actor_context(owner):
+        project = project_model.objects.create(title="Sourced")
+        task = task_model.objects.create(project=project, title="Captured")
+        project.grant_record_access("reader", reader)
+    with system_context(reason="test.source_threads.seed"):
+        thread = thread_model.objects.create()
+    # A thread reads its record relations through its attachments, so writing a
+    # source edge also takes write on the thread: the owner edits it, the others read.
+    write_relationships([
+        RelationshipTuple(to_object_ref(thread), relation, to_subject_ref(actor))
+        for actor, relation in ((owner, "editor"), (reader, "reader"), (outsider, "reader"))
+    ])
+    return {"owner": owner, "reader": reader, "outsider": outsider, "task": task, "thread": thread}

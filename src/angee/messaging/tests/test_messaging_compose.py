@@ -24,10 +24,8 @@ from hypothesis import settings as hypothesis_settings
 from hypothesis import strategies as st
 from rebac import PermissionDenied, actor_context, system_context
 from rebac.models import PermissionAuditEvent
-from rebac.roles import grant as grant_role
 
-from angee.base.models.identity import public_id_of
-from angee.iam.testing import create_platform_admin, create_user
+from angee.iam.testing import create_platform_admin
 from angee.integrate.errors import IntegrationError
 from angee.integrate.testing.records import make_integration
 from angee.jobs.enqueue import celery_app
@@ -51,6 +49,7 @@ from angee.messaging.testing.fixtures import NO_TRANSPORT as NO_TRANSPORT
 from angee.messaging.testing.fixtures import refused_composition as _refused
 from angee.messaging.tests.test_messaging import _storage_drive
 from angee.messaging_integrate_imap.parser import parse_message
+from angee.parties.testing.contacts import merge_as_contact_administrator as _merge_as_contact_administrator
 from angee.provenance.context import changeset, changeset_model
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 
@@ -1380,21 +1379,6 @@ def test_an_address_handed_and_inherited_in_one_role_is_one_row_recording_the_ha
         "first@example.test": "first@example.test", "Client@Example.test": "client@example.test",
     }
     assert _wire(desk, message)["Cc"] == "client@example.test"
-
-
-def _merge_as_contact_administrator(kept: Any, merged: Any) -> Any:
-    """Merge ``merged`` into ``kept`` through the handle owner's merge, as a contact administrator, who may merge two
-    different addresses; return the administrator."""
-
-    administrator = create_user(f"compose-contact-administrator-{merged.pk}")
-    with system_context(reason="tests.messaging.compose.merge"):
-        grant_role(actor=administrator, role="parties/role:contact_admin")
-        party = Party._base_manager.create(display_name="Client", created_by=administrator)
-        for handle in (kept, merged):
-            Party.objects.assert_handle(party, handle, asserted_by=administrator)
-    with actor_context(administrator):
-        Handle._base_manager.get(pk=kept.pk).with_actor(administrator).merge(records=[public_id_of(merged)])
-    return administrator
 
 
 def _rows_and_addresses(message: Any) -> list[tuple[Any, str]]:

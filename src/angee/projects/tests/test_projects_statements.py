@@ -22,12 +22,12 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
-from tests.chatterdemo.models import ChatterDoc
 
 from angee.graphql.deletion import DeletePreview
 from angee.integrate.states import StreamKind
 from angee.integrate.testing.records import current_stream, make_integration
 from angee.messaging.backends import ManualChannelBackend
+from angee.messaging.testing.chatter.models import ChatterDoc
 from angee.projects.events import project_status_changed
 from angee.provenance.context import changeset
 from angee.provenance.schema import RecordHistory

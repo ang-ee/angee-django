@@ -24,12 +24,10 @@ from django.core.mail import EmailMessage, EmailMultiAlternatives, send_mail
 from django.core.mail.backends.base import BaseEmailBackend
 from django.db import DatabaseError, connection, transaction
 from django.db.models.signals import post_save
-from django.template.defaultfilters import pprint
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.utils.log import AdminEmailHandler, configure_logging
-from django.views.debug import ExceptionReporter
 from kombu.exceptions import OperationalError
 from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
 from rebac.models import PermissionAuditEvent, active_relationship_model
@@ -50,8 +48,16 @@ from angee.messaging.tasks import deliver_message
 from angee.messaging.testing.campaign import make_user
 from angee.messaging.testing.fixtures import LOCMEM as LOCMEM
 from angee.messaging.testing.fixtures import SENDER as SENDER
+from angee.messaging.testing.fixtures import UNNAMED as UNNAMED
+from angee.messaging.testing.fixtures import FailingTransport as FailingTransport
+from angee.messaging.testing.fixtures import delivery_messages as _delivery_logged
+from angee.messaging.testing.fixtures import exception_chain as _chained
+from angee.messaging.testing.fixtures import fail_matching_statement as _failing
 from angee.messaging.testing.fixtures import install_system_channel as _install
-from angee.messaging.tests.test_messaging_compose import PADDED_DOMAINS, _domain, _merge_as_contact_administrator
+from angee.messaging.testing.fixtures import message_insert_statement as _message_insert
+from angee.messaging.testing.fixtures import reported_secret as _reported_secret
+from angee.messaging.tests.test_messaging_compose import PADDED_DOMAINS, _domain
+from angee.parties.testing.contacts import merge_as_contact_administrator as _merge_as_contact_administrator
 from angee.provenance.context import changeset, changeset_model
 
 Channel = apps.get_model("messaging", "Channel")
@@ -585,7 +591,6 @@ def test_a_queued_mail_whose_configured_sender_became_invalid_is_sent_from_its_r
     assert _deliver(message).from_email == "Ops <Ops@Example.test>"
 
 
-UNNAMED = "A recipient of this message no longer names the address it was written for."
 
 
 def _not_sent(message: Any) -> None:
@@ -1132,23 +1137,6 @@ SECRET = "https://example.test/sign-in#token=SECRET-7f3a"
 """A credential in a system mail's subject, text and HTML, as a sign-in link or a one-time code carries one."""
 
 
-def _reported_secret(
-    error: BaseException, *, below: str | None = None, needle: str = "SECRET-7f3a",
-) -> list[tuple[str, str]]:
-    """Each ``(function, variable)`` of an error report that shows ``needle``, as Django's reporter renders it.
-
-    With ``below``, only the frames from that function's down.
-    """
-
-    frames = ExceptionReporter(None, type(error), error, error.__traceback__).get_traceback_frames()
-    if below is not None:
-        functions = [frame["function"] for frame in frames]
-        assert below in functions
-        frames = frames[functions.index(below):]
-    return sorted({
-        (frame["function"], name) for frame in frames for name, value in frame["vars"]
-        if needle in pprint(value)
-    })
 
 
 def test_an_error_report_of_an_email_the_system_mailer_refuses_shows_none_of_its_body(
@@ -1219,17 +1207,6 @@ def _flat(params: Any) -> list[Any]:
     return [value for row in params for value in (row if isinstance(row, list | tuple) else (row,))] if params else []
 
 
-@contextmanager
-def _failing(statement: Callable[[str, Any], bool]) -> Iterator[None]:
-    """Fail each statement ``statement`` matches with a database error, before the database runs it."""
-
-    def execute(run: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
-        if statement(sql, params):
-            raise DatabaseError("The statement failed.")
-        return run(sql, params, many, context)
-
-    with connection.execute_wrapper(execute):
-        yield
 
 
 def _body_fragment_insert(sql: str, params: Any) -> bool:
@@ -1239,8 +1216,6 @@ def _body_fragment_insert(sql: str, params: Any) -> bool:
     )
 
 
-def _message_insert(sql: str, params: Any) -> bool:
-    return sql.startswith(f'INSERT INTO "{Message._meta.db_table}" ')
 
 
 def _delivery_reservation(sql: str, params: Any) -> bool:
@@ -1287,15 +1262,6 @@ def test_an_error_report_of_a_failing_compose_hides_every_frame_below_the_shared
 
 
 
-class FailingTransport(BaseEmailBackend):
-    """A transport that fails each send with the failure its options name."""
-
-    def __init__(self, *, failure: BaseException, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        self.failure = failure
-
-    def send_messages(self, email_messages: Any) -> int:
-        raise self.failure
 
 
 def _queued_system_mail(monkeypatch: pytest.MonkeyPatch) -> Any:
@@ -1315,18 +1281,8 @@ def _lost(message: Any) -> None:
         Message._base_manager.filter(pk=message.pk).update(delivery_lease_until=timezone.now() - timedelta(hours=1))
 
 
-def _delivery_logged(caplog: Any) -> list[str]:
-    return [record.getMessage() for record in caplog.records if record.name == "angee.messaging.delivery"]
 
 
-def _chained(error: BaseException | None) -> list[BaseException]:
-    """``error`` and every exception chained to it, suppressed context included."""
-
-    chain: list[BaseException] = []
-    while error is not None:
-        chain.append(error)
-        error = error.__cause__ or error.__context__
-    return chain
 
 
 def test_an_error_report_of_a_failing_transport_shows_none_of_the_system_mail(

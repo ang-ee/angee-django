@@ -1,4 +1,4 @@
-"""Shared pytest infrastructure for framework-core and source-addon tests."""
+"""Fixtures for the shared foundation, compiler and cross-addon contracts."""
 
 from __future__ import annotations
 
@@ -7,11 +7,9 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from django.db import models
 from rebac import ObjectRef, to_object_ref
 
 from angee.agents.testing import models as agents_models  # noqa: F401 -- register shared FK targets
-from angee.agents.testing.providers import StubInferenceBackend as StubInferenceBackend
 from angee.base.testing.fixtures import installed_app_registry as installed_app_registry
 from angee.base.testing.packages import addon_fixture_resources as addon_fixture_resources
 from angee.base.testing.packages import make_addon as make_addon
@@ -21,12 +19,11 @@ from angee.decisions.testing import models as decisions_models  # noqa: F401 -- 
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import assert_private_hasura_insert_access as assert_private_hasura_insert_access
 from angee.graphql.testing.schemas import addon_schema as addon_schema
+from angee.graphql.testing.schemas import schema_addon
 from angee.iam.testing import create_platform_admin as create_platform_admin
 from angee.iam.testing import create_user as create_user
-from angee.iam.testing.roster.models import Role
 from angee.iam_integrate_oidc.models import CredentialOidc as AbstractCredentialOidc
 from angee.iam_integrate_oidc.models import OAuthClientOidc as AbstractOAuthClientOidc
-from angee.iam_messaging.testing import models as iam_messaging_models  # noqa: F401 -- register sign-in links
 from angee.intake.models import Need as AbstractNeed
 from angee.integrate.models import Credential as AbstractCredential
 from angee.integrate.models import ExternalAccount as AbstractExternalAccount
@@ -40,7 +37,6 @@ from angee.integrate_vcs.models import Repository as AbstractRepository
 from angee.integrate_vcs.models import Source as AbstractSource
 from angee.integrate_vcs.models import Template as AbstractTemplate
 from angee.integrate_vcs.models import VcsBridge as AbstractVcsBridge
-from angee.integrate_vcs.testing import StubVCSBackend as StubVCSBackend
 from angee.knowledge.models import Link as AbstractLink
 from angee.knowledge.models import MarkdownPage as AbstractMarkdownPage
 from angee.knowledge.models import Page as AbstractPage
@@ -69,11 +65,9 @@ from angee.storage.models import FileAttachment as AbstractFileAttachment
 from angee.storage.models import Folder as AbstractFolder
 from angee.storage.models import MimeType as AbstractMimeType
 from angee.storage.models import StorageRole as AbstractStorageRole
-from angee.storage_integrate.models import Mount as AbstractMount
 from angee.workflows.triggers import RecordChangedOptIn, TriggerGrantTarget
 from tests import (
     extraction_models,  # noqa: F401 -- register shared FK targets before database setup
-    integrate_fixtures,  # noqa: F401 -- register discovery targets before database setup
 )
 from tests.workflow_steps import child_graph as child_graph
 from tests.workflow_steps import workflow_step_classes as workflow_step_classes
@@ -81,14 +75,6 @@ from tests.workflow_steps import workflow_step_classes as workflow_step_classes
 # Settings reloads in the suite compose through ProjectContract, which starts
 # Sentry for a configured DSN; a developer's exported DSN never receives test errors.
 os.environ.pop("SENTRY_DSN", None)
-
-
-def standalone_relation(source: type[models.Model], name: str) -> models.Field:
-    """Keep a test model's copied FK without claiming its source's reverse accessor."""
-
-    field = source._meta.get_field(name)
-    _, _, args, kwargs = field.deconstruct()
-    return type(field)(*args, **(kwargs | {"related_name": "+"}))
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -262,24 +248,6 @@ class VcsBridge(AbstractVcsBridge, Integration):
         rebac_resource_type = "integrate_vcs/vcs_bridge"
 
 
-class Mount(AbstractMount, Integration):
-    """Concrete storage Mount used by source-addon tests.
-
-    Like :class:`VcsBridge`, the concrete child must be registered before the
-    addon's schema module binds ``apps.get_model`` at import time.  Its REBAC
-    type follows the emitted runtime model so the ``integration_ptr`` relation
-    in ``storage_integrate/permissions.zed`` resolves through the parent row.
-    """
-
-    class Meta(AbstractMount.Meta):
-        """Django model options for the canonical test Mount."""
-
-        abstract = False
-        app_label = "storage_integrate"
-        db_table = "test_storage_integrate_mount"
-        rebac_resource_type = "storage_integrate/mount"
-
-
 class Repository(AbstractRepository):
     """Concrete repository used by source-addon tests."""
 
@@ -436,18 +404,6 @@ class StorageRole(AbstractStorageRole):
         rebac_resource_type = "storage/role"
 
 
-class ExtcontribRole(Role):
-    """Concrete tableless anchor for the source harness's extension example."""
-
-    class Meta(Role.Meta):
-        """Retain the example's REBAC namespace without creating a table."""
-
-        abstract = False
-        managed = False
-        app_label = "iam_roster_test"
-        rebac_resource_type = "extcontrib/role"
-
-
 # Register the projects concretes only after their storage FK targets above.
 # Proposal concretes depend on the project graph and register their role anchor.
 # Every installed backing needs its concrete model before native database setup.
@@ -574,6 +530,9 @@ class Quota(AbstractQuota):
         app_label = "posts"
         db_table = "test_posts_quota"
         rebac_resource_type = "posts/quota"
+
+
+SchemaAddon = schema_addon
 
 
 def catalogue_package(name: str, *, depends_on: tuple[str, ...] = (), description: str = "") -> dict[str, Any]:

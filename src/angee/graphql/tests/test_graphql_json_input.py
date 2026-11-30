@@ -12,7 +12,6 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import connections
 from django.test.utils import CaptureQueriesContext
-from graphql import build_schema, print_type
 from rebac import system_context
 from strawberry.scalars import JSON
 
@@ -23,6 +22,7 @@ from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema
 from angee.graphql.testing.schemas import addon_schema
 from angee.webforms import schema as webforms_schema
+from graphql import build_schema, print_type
 
 Form = apps.get_model("webforms", "Form")
 FormVersion = apps.get_model("webforms", "FormVersion")

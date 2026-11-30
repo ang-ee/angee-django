@@ -1423,6 +1423,8 @@ test("an own submit owner receives what nextSave reads of an edited, removed and
  * The rendered form whose lines carry a JSON column `column`, headed `header`, each line holding
  * `{ n: <its quantity> }` there. `panes` adds a saved-record tab beside the lines; `recordField`
  * gives the record a text field of the column's own name, labelled so; `save` answers its saves.
+ * It resolves once every line's cell shows its editor: the JSON editor loads lazily, behind a
+ * boundary in each cell, and one cell's editor can show before another's.
  */
 async function jsonLinesForm(column: string, header: string, options: {
   panes?: boolean; recordField?: string; save?: (variables: ResourceSaveVariables) => Promise<Row>;
@@ -1438,16 +1440,23 @@ async function jsonLinesForm(column: string, header: string, options: {
     ...(options.panes ? { recordTabs: [{ id: "evidence", label: "Evidence", render: () => <p>Evidence pane</p> }] } : {}),
     ...(options.recordField ? { groups: [{ label: "Main", fields: [{ name: column, label: options.recordField }], actions: [] }] } : {}),
   } });
-  await screen.findAllByRole("textbox", { name: header });
-  return { ...f, lines, cells: () => screen.getAllByRole("textbox", { name: header }) };
+  const cells = () => screen.getAllByRole("textbox", { name: header });
+  await waitFor(() => expect(cells().map((cell) => EditorView.findFromDOM(cell) !== null)).toEqual(lines.map(() => true)));
+  return { ...f, lines, cells };
 }
 
+/** The editor a JSON cell shows; it fails by name when there is no such cell or the cell shows no editor. */
+function editorOf(cell: HTMLElement | undefined): EditorView {
+  const editor = cell ? EditorView.findFromDOM(cell) : null;
+  if (!editor) throw new Error(cell ? "The JSON cell shows no editor." : "There is no JSON cell at this line.");
+  return editor;
+}
 /** Replace a JSON cell's whole draft, as typing it does. */
-function typeDraft(cell: HTMLElement, text: string) {
-  const editor = EditorView.findFromDOM(cell)!;
+function typeDraft(cell: HTMLElement | undefined, text: string) {
+  const editor = editorOf(cell);
   act(() => editor.dispatch({ changes: { from: 0, to: editor.state.doc.length, insert: text } }));
 }
-const draftOf = (cell: HTMLElement) => EditorView.findFromDOM(cell)!.state.doc.toString();
+const draftOf = (cell: HTMLElement | undefined) => editorOf(cell).state.doc.toString();
 /** Every path the form holds an error at: each line's cells, and the bare `column`. */
 const erroredPaths = (f: Fixture, column: string) => [
   ...formLines(f).flatMap((row, index) => Object.keys(row).map((key) => `lines.${index}.${key}`)), column,
@@ -1465,8 +1474,8 @@ function pressSave(): RecordedFocusCall[] {
 
 test("an invalid JSON draft in a line's cell stops Save at that cell: the lines' pane is selected, the cell takes focus and draws its danger border, nothing is sent; corrected, the draft goes out", async () => {
   const f = await jsonLinesForm("payload", "Payload", { panes: true });
-  typeDraft(f.cells()[1]!, '{"n": 21}');
-  typeDraft(f.cells()[1]!, '{"n": 2');
+  typeDraft(f.cells()[1], '{"n": 21}');
+  typeDraft(f.cells()[1], '{"n": 2');
   fireEvent.click(screen.getByRole("tab", { name: "Evidence" }));
   expect(await screen.findByText("Evidence pane")).toBeTruthy();
   const calls = pressSave();
@@ -1510,8 +1519,8 @@ const refusing = (validationErrors: Record<string, string[]>) => async (): Promi
 
 test("an invalid JSON draft in a line's cell, after Save: the cell is marked invalid, says the check's reason where a line's reasons show, and takes focus", async () => {
   const f = await jsonLinesForm("payload", "Payload");
-  typeDraft(f.cells()[1]!, '{"n": 21}');
-  typeDraft(f.cells()[1]!, '{"n": 2');
+  typeDraft(f.cells()[1], '{"n": 21}');
+  typeDraft(f.cells()[1], '{"n": 2');
   const calls = pressSave();
   await waitFor(() => expect(f.cells()[1]!.getAttribute("aria-invalid")).toBe("true"));
   await waitFor(() => expect(document.activeElement).toBe(f.cells()[1]));
@@ -1639,7 +1648,7 @@ test("one line's two cells, one refused by the server and one failing the form's
   const label = screen.getByDisplayValue("Bravo");
   await waitFor(() => expect(label.getAttribute("aria-invalid")).toBe("true"));
   // After the refused save the form checks a changed cell again, and leaves the label's reason in place.
-  typeDraft(f.cells()[1]!, '{"n": 99}');
+  typeDraft(f.cells()[1], '{"n": 99}');
   const payload = f.cells()[1]!;
   await waitFor(() => expect(payload.getAttribute("aria-invalid")).toBe("true"));
   expect({
@@ -1690,8 +1699,8 @@ test.fails("defect: a line's own reason (under `lines.1`, no cell) shows nowhere
 test("a line's JSON column named like a record field: the line's invalid draft stops Save at the line's cell, marked and named there, and the record field is neither marked nor focused", async () => {
   const f = await jsonLinesForm("note", "Line note", { recordField: "Note" });
   const note = screen.getByRole("textbox", { name: "Note" });
-  typeDraft(f.cells()[1]!, '{"n": 21}');
-  typeDraft(f.cells()[1]!, '{"n": 2');
+  typeDraft(f.cells()[1], '{"n": 21}');
+  typeDraft(f.cells()[1], '{"n": 2');
   const calls = pressSave();
   await waitFor(() => expect(document.activeElement).toBe(f.cells()[1]));
   await pastEveryTimer();
@@ -1712,12 +1721,12 @@ test.each([
   { operation: "moving it above the first line", operate: () => fireEvent.keyDown(screen.getAllByRole("button", { name: "Reorder row" })[1]!, { key: "ArrowUp", altKey: true }), at: 0 },
 ])("an invalid JSON draft in the second line's cell, refused by Save, then $operation: the line keeps its mark and its reason where it now sits, the line that took its old place shows none, and the next Save stops at it again", async ({ operate, at }) => {
   const f = await jsonLinesForm("payload", "Payload");
-  typeDraft(f.cells()[1]!, '{"n": 21}');
-  typeDraft(f.cells()[1]!, '{"n": 2');
+  typeDraft(f.cells()[1], '{"n": 21}');
+  typeDraft(f.cells()[1], '{"n": 2');
   pressSave();
   await waitFor(() => expect(f.cells()[1]!.getAttribute("aria-invalid")).toBe("true"));
   await act(async () => { operate(); });
-  expect(draftOf(f.cells()[at]!)).toBe('{"n": 2');
+  expect(draftOf(f.cells()[at])).toBe('{"n": 2');
   await waitFor(() => expect(f.cells()[at]!.getAttribute("aria-invalid")).toBe("true"));
   await pastEveryTimer();
   const marks = () => f.cells().map((cell) => [cell.getAttribute("aria-invalid"), occurrences(cellOf(cell), "Enter a valid value.")]);
