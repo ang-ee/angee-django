@@ -84,6 +84,23 @@ def test_bootstrap_admin_requires_password_for_new_user(db, monkeypatch) -> None
     assert not get_user_model()._base_manager.filter(username="missing").exists()
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_bootstrap_admin_refuses_a_padded_email_as_a_command_error(db, existing) -> None:
+    """The account owner refuses an email a non-ASCII space pads, for a new admin and for an existing one without an
+    email: the command says so and leaves the account as it was."""
+
+    User = get_user_model()
+    if existing:
+        User.objects.create_user("padded-admin", is_active=False)
+    with pytest.raises(CommandError, match="An email address has no space at either end."):
+        bootstrap_admin.Command().handle(username="padded-admin", email="admin@example.com\u3000", password="secret")
+    if existing:
+        user = User._base_manager.get(username="padded-admin")
+        assert (user.email, user.is_superuser) == ("", False)
+    else:
+        assert not User._base_manager.filter(username="padded-admin").exists()
+
+
 @pytest.mark.parametrize("field", ["username", "email", "password"])
 def test_bootstrap_admin_settings_precedence_and_literal_values(settings, monkeypatch, field) -> None:
     """Both callers read the same explicit values without altering a secret."""

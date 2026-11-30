@@ -789,18 +789,26 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
 
     def requester_address(self) -> str:
         """Return the requester's address as its source gives it: the claimed email, else an emailed request's
-        Reply-To as the header first spells it, else its sender as the handle stores it."""
+        Reply-To as the header first spells it, else its sender as the handle stores it, whom messaging answers it
+        at (``Message.reply_addressees``); none for a request whose Reply-To names no address, whose sender may be
+        a relay, and none for one with neither."""
 
         if self.claimed_email:
             return self.claimed_email
-        reply_to = self.reply_to_addresses()
-        if reply_to:
-            return reply_to[0]
         source = self.source_message
-        sender = source.sender if source is not None else None
-        if source is None or sender is None or source.platform != "email":
+        if source is None or source.platform != "email":
             return ""
-        return str(sender.canonical().value or "").strip()
+        with system_context(reason="intake.need.reply_to"):
+            try:
+                addressees = source.reply_addressees()
+            except ValidationError as refused:
+                if "reply_to" not in refused.error_dict:
+                    raise
+                return ""
+        if addressees.addresses:
+            return addressees.addresses[0][0]
+        # As the handle stores it: a value a non-ASCII space pads is an address of its own, never the plain one's.
+        return "" if addressees.handle is None else str(addressees.handle.canonical().value or "")
 
     def provide_requester_account(self, *, reason: str) -> Any:
         """Return the requester's account, giving a requester without one a passwordless person.
@@ -1187,13 +1195,16 @@ class TaskIntake(Composable, extends="projects.Task"):
 
     @staticmethod
     def _requester_key(need: Need) -> tuple[str, Any] | None:
-        """Identify a request's requester: its party, else their address, else the sender of its source message.
+        """Identify a request's requester: its party, else their address, else the sender of a source message on
+        another platform than email.
 
         The requests of one requester are given one account to await
         (``Need.provide_requester_account``), so an address is keyed as iam keys
         an account's email (``normalize_email``): two spellings iam keeps as two
         accounts are two requesters, and the task names the request to ask
-        rather than await an account the answer would not come from.
+        rather than await an account the answer would not come from. An emailed
+        request with no address (``Need.requester_address``: one whose Reply-To
+        names none) has no requester, never its sender, which may be a relay.
         """
 
         if need.party_id is not None:
@@ -1202,7 +1213,7 @@ class TaskIntake(Composable, extends="projects.Task"):
         if address:
             return ("address", get_user_model().objects.normalize_email(address))
         source = need.source_message
-        if source is not None and source.sender is not None:
+        if source is not None and source.sender is not None and source.platform != "email":
             return ("sender", source.sender.canonical().pk)
         return None
 

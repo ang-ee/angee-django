@@ -484,6 +484,32 @@ class NeedAccessDecisionTests(IntakeAccessCase):
                 self.assertEqual(need.access_verdict, None)
         self.assertFalse(self.User._base_manager.filter(email="unknown@example.com").exists())
 
+    def test_a_claimed_address_a_non_ascii_space_pads_is_refused_in_band_and_makes_no_account(self):
+        """Django's address rule refuses the leading space; the account owner refuses the trailing one, which that
+        rule reads as part of the domain: either way an in-band validation answer, and no account, party or verdict."""
+
+        accounts = self.User._base_manager.count()
+        for email, refusal in (("\u00a0alex@example.com", None), ("alex@example.com\u3000", "email")):
+            with self.subTest(email=email):
+                need = self.need(email=email)
+                result = self.graphql(
+                    """
+                    mutation($need: ID!) {
+                      decide_need_access(need: $need, action: INTAKE_APPROVE) { ok message validation_errors }
+                    }
+                """,
+                    {"need": need.sqid},
+                )["decide_need_access"]
+                self.assertFalse(result["ok"])
+                if refusal is None:
+                    self.assertEqual((result["message"], result["validation_errors"]),
+                                     ("Enter a valid email address.", None))
+                else:
+                    self.assertIn(refusal, result["validation_errors"])
+                need.refresh_from_db()
+                self.assertEqual((need.party_id, need.access_verdict), (None, None))
+        self.assertEqual(self.User._base_manager.count(), accounts)
+
     def test_existing_active_party_wins_over_a_different_or_unknown_claimed_email(self):
         for email in (self.writer.email, "unknown@example.com", "not-an-email"):
             with self.subTest(email=email):
