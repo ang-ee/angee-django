@@ -80,13 +80,17 @@ def test_legacy_template_readers_and_profile_references_survive(framework) -> No
     assert "tests/test_composed_intake.py" in shared.paths
 
 
-def test_addon_frontend_edit_reaches_its_python_reader(framework) -> None:
-    graph, paths, profiles = framework
+def test_addon_frontend_edit_reaches_its_python_reader() -> None:
+    graph = addon_graph(ROOT, ())
+    suites = isolated_suites(ROOT, graph.owners)
     action = Path("src/angee/messaging_integrate_imap/web/src/ImportImapSampleAction.tsx")
-    shared, _ = select(ROOT, [action], paths, graph, legacy=True, shared_tests=profiles)
-    assert shared.mode == "selected"
-    assert "tests/test_messaging_imap.py" in shared.paths
-    assert "tests/test_composed_examples.py" not in shared.paths
+    unrelated = Path("tests/test_composed_examples.py")
+    shared, hosts = select(ROOT, [action], [unrelated], graph, isolated=suites, legacy=True)
+    assert hosts.mode == "selected"
+    assert "angee.messaging_integrate_imap" in hosts.paths
+    assert "angee.uom" not in hosts.paths
+    assert shared.mode != "full"
+    assert unrelated.as_posix() not in shared.paths
 
 
 def test_calendar_change_reaches_global_composition_readers(framework) -> None:
