@@ -39,7 +39,7 @@
     "nuqs": "^2.10.1",
     "react": "^19.2.7",
     "react-dom": "^19.2.7",
-    "react-hook-form": "^7.81.0",
+    "react-hook-form": "^7.92.0",
     "date-fns": "^4.1.0"
   },
   "devDependencies": {
