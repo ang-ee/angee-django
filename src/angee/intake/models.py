@@ -808,7 +808,7 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
         if addressees.addresses:
             return addressees.addresses[0][0]
         # As the handle stores it: a value a non-ASCII space pads is an address of its own, never the plain one's.
-        return "" if addressees.sender is None else str(addressees.sender.canonical().value or "")
+        return "" if addressees.handle is None else str(addressees.handle.canonical().value or "")
 
     def provide_requester_account(self, *, reason: str) -> Any:
         """Return the requester's account, giving a requester without one a passwordless person.

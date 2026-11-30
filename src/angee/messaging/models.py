@@ -959,12 +959,12 @@ class ReplyAddressees:
     """Whom an answer to a message is addressed to (``Message.reply_addressees``), at the handle level.
 
     ``addresses`` are the ones its ``Reply-To`` names, each ``(address, display name)`` as the header first spells it;
-    with none, ``sender`` is its sender's handle, given only when it carries no ``Reply-To`` at all, and may be
-    ``None``. Each caller judges what it needs of them: whether the sender can be answered, its handle or its value.
+    with none, ``handle`` is its sender's handle, given only when it carries no ``Reply-To`` at all, and may be
+    ``None``. Each caller judges what it needs of them: whether that handle can be answered, its id or its value.
     """
 
     addresses: tuple[tuple[str, str], ...] = ()
-    sender: Any = None
+    handle: Handle | None = None
 
 
 def _reply_to_addresses(values: Iterable[str]) -> dict[str, str]:
@@ -1457,7 +1457,7 @@ class Message(
             raise ValidationError({"reply_to": ValidationError(
                 "The message's Reply-To names no address to answer.", code="reply_to_invalid",
             )})
-        return ReplyAddressees(sender=self.sender)
+        return ReplyAddressees(handle=self.sender)
 
     def require_reply(self, actor: Any) -> Channel:
         """Return the channel ``actor`` answers this message on, once they may read it and reply there.
@@ -1508,7 +1508,7 @@ class Message(
         addresses = addressees.addresses
         _require_at_most(MessageManager.recipient_limit(), "recipients",
                          (("reply_to", tuple(address for address, _name in addresses)),))
-        if not addresses and (addressees.sender is None or not Handle.is_email_address(addressees.sender.value)):
+        if not addresses and (addressees.handle is None or not Handle.is_email_address(addressees.handle.value)):
             # The sender an answer falls back to is checked as a Reply-To address is.
             raise ValidationError({"parent": ValidationError(
                 "An email answer needs a Reply-To or a sender to address.", code="reply_unaddressed",
@@ -1516,7 +1516,7 @@ class Message(
         title = normalize_subject(cast(Thread, self.thread).display_title)
         return ReplyEnvelope(
             addresses=addresses,
-            handle_id=None if addresses else addressees.sender.pk,
+            handle_id=None if addresses else addressees.handle.pk,
             subject=header_text(f"Re: {title}") if title else "",
             sender=sender,
         )
