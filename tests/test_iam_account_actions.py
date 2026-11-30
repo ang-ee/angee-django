@@ -37,11 +37,11 @@ from angee.graphql.testing.documents import execute_schema, graphql_request, res
 from angee.iam.checks import check_account_actions, check_account_disclosures
 from angee.iam.models import PROTECTED_ACCOUNT_MESSAGE, UserAccountAction
 from angee.iam.signals import DJANGO_LAST_LOGIN_UID, stamp_last_login
+from angee.iam_integrate_oidc.testing import account_schema as _schema
 from angee.spaces.testing.models import Group, Membership
 from tests.conftest import create_platform_admin
 from tests.iam_campaign import Person
 from tests.iam_campaign import iam_admin as iam_admin
-from tests.test_iam_graphql import _schema
 from tests.test_zed_extensions import _addon, _apply_emitted_schema_paths, _contrib_addon
 
 User = get_user_model()
