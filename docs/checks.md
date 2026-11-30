@@ -147,7 +147,7 @@ covers workflow definition, publication, execution,
 test-harness and composed-consumer contracts, plus decision
 [lifecycle](../src/angee/decisions/tests/test_decisions_lifecycle.py) and
 [concurrency](../src/angee/decisions/tests/test_decisions_concurrency.py), and the
-[checklist status rule](../tests/test_checklists.py), whose derived input has a
+[checklist status rule](../src/angee/checklists/tests/test_checklists.py), whose derived input has a
 PostgreSQL branch. This named file selection
 also covers [review waiters](../src/angee/workflows/tests/test_workflows_review.py), their
 [locking races](../src/angee/workflows/tests/test_workflows_review_concurrency.py),
@@ -196,8 +196,8 @@ expected failure would read as a skip;
 the PostgreSQL branches in `test_extraction_models.py`, the
 [resource ledger's](../src/angee/resources/tests/test_resource_ledger.py)
 concurrent upsert, a form's submission, delivery and publication
-[races](../tests/test_webforms_concurrency.py), and the composed profiles that carry PostgreSQL contracts also run by
-node. The selection also runs the [race of two forms](../tests/test_webforms_messaging_concurrency.py)
+[races](../src/angee/webforms/tests/test_webforms_concurrency.py), and the composed profiles that carry PostgreSQL contracts also run by
+node. The selection also runs the [race of two forms](../src/angee/webforms_messaging/tests/test_webforms_messaging_concurrency.py)
 saved on one channel and slug. Every other listed file runs whole, which keeps the SQLite
 floor tests out of the PostgreSQL zero-skip gate. Pytest-split assigns shared
 tests to up to six groups using `least_duration` and the
