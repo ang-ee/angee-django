@@ -65,6 +65,7 @@ from rebac.actors import is_sudo, to_subject_ref
 from rebac.field_visibility import redacted_fields
 from rebac.resources import model_resource_type
 
+from angee.base.email_addresses import ADDRESS_WHITESPACE, require_unpadded_address
 from angee.base.fields.identity import SqidField
 from angee.base.hooks import resolve_hooks
 from angee.base.identity import public_data_id_field
@@ -543,7 +544,8 @@ class HandleManager[HandleT: Handle](_HandleManagerBase[HandleT]):
 
         if user is None or user.pk is None:
             raise ValueError("Handle author is required.")
-        email = (user.email or "").replace("\x00", "").strip()
+        # The account owner stores the email trimmed and refuses one a non-ASCII space pads (``User.save``).
+        email = (user.email or "").replace("\x00", "")
         username = user.get_username().replace("\x00", "").strip()
         value = email or username or str(user.pk)
         display_name = user.get_full_name().replace("\x00", "").strip() or username or value
@@ -2200,7 +2202,10 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         reviewable ``PartyStatement``. Reusing a global Handle therefore requires
         read access and never refreshes its display fields. Repeating a dismissed
         Party association returns that durable anti-link unchanged; confirmation
-        remains the explicit human action.
+        remains the explicit human action. An email value is trimmed of ASCII
+        whitespace only; one a non-ASCII space still pads at either end is
+        refused on ``value``, as an account's email and a typed recipient are.
+        A phone value is trimmed of any whitespace and read by the phone rule.
         """
 
         actor = to_subject_ref(party.require_access("write", actor))
@@ -2211,11 +2216,16 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         }
         normalized_platform = str(platform or "").strip().lower()
         normalized_label = " ".join(str(label or "").split()).strip()
-        contact_value = str(value or "").strip()
         if normalized_platform not in allowed_platforms:
             raise ValidationError({"platform": "Choose email or phone."})
+        # An email address is trimmed of ASCII whitespace only, as its handle keys it; a phone number keeps its trim.
+        email = normalized_platform == str(handle_model.Platform.EMAIL)
+        contact_value = str(value or "").strip(ADDRESS_WHITESPACE if email else None)
         if not contact_value:
             raise ValidationError({"value": "Enter an email address or phone number."})
+        if email:
+            # Never trimmed onto the plain address, nor kept as a padded handle of its own from a paste.
+            require_unpadded_address(contact_value, key="value")
         candidate = handle_model(
             platform=normalized_platform,
             value=contact_value,
