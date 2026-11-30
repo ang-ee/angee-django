@@ -140,7 +140,11 @@ DATE_FORMAT_NAMES = frozenset({
 })
 NODE_LIMIT = 1_000
 OUTPUT_LIMIT = 300
-LOOP_DEPTH_LIMIT = 2
+LOOP_DEPTH_LIMIT = 4
+"""The most loops one tree nests, counted through includes. A table (rows, then cells) is two and a list of tables a
+third; the fourth comes from a listing row reaching a part that lists tables, since a part shared with a listing row is
+walked whole, even through a branch the values leave empty. The work stays bounded by the pass's ``RenderBudget``,
+which charges every iteration at every depth and each character of output once."""
 INCLUDE_DEPTH_LIMIT = 3
 TEXT_LIMIT = 200_000
 FORM_SPAN_LIMIT = 2 * 1_000
@@ -161,7 +165,16 @@ splitting the line on white space having dropped tab, line feed and return."""
 SUBJECT_WARNING_LENGTH = 60
 PREHEADER_WARNING_LENGTH = 100
 SIZE_WARNING_BYTES = 104_448
-"""Gmail clips a message's HTML past about 102 KB."""
+"""Gmail clips a message's HTML past about 102 KB, measured as :func:`html_size` measures it."""
+
+
+def html_size(html: str) -> int:
+    """The bytes a mail's HTML takes as it is sent: UTF-8, or its quoted-printable form when that is longer.
+
+    The one measure of a mail's size against :data:`SIZE_WARNING_BYTES`: the preview warns on it."""
+
+    raw = html.encode()
+    return max(len(raw), len(quopri.encodestring(raw)))
 
 FLOAT_FILTERS = frozenset({"floatformat", "pluralize"})
 """The filters that read their input as a float: a number no float holds raises in them, and nowhere else."""
@@ -840,8 +853,7 @@ class TemplateWalk:
                     ))
             if not rendered.plain_text.strip():
                 warnings.append(TemplateWarning(TemplateWarningCode.PLAIN_TEXT, "The plain-text body is empty."))
-            raw = rendered.html.encode()
-            size = max(len(raw), len(quopri.encodestring(raw)))
+            size = html_size(rendered.html)
             if size > SIZE_WARNING_BYTES:
                 warnings.append(TemplateWarning(TemplateWarningCode.SIZE, f"The HTML is {size} bytes."))
             return warnings
@@ -1256,14 +1268,14 @@ class _RowRules:
                     self.refuse(f"{name} takes a quoted argument, not {value!r}")
                 if name == "date" and str(value) not in DATE_FORMAT_NAMES and len(str(value)) > DATE_FORMAT_LIMIT:
                     self.refuse(f"a date format is a format name or at most {DATE_FORMAT_LIMIT} characters")
-                if name == "linebreaksbr":
-                    self.refuse("linebreaksbr takes no argument")
+                if name in MARKUP_FILTERS:
+                    self.refuse(f"{name} takes no argument")
             if name == "date" and position:
                 self.refuse(f"date is the first filter in {expression.token}")
             if name == "url" and (position != len(names) - 1 or set(names[:position]) - {"default"}):
                 self.refuse(f"url is the last filter, after default alone, in {expression.token}")
             if name in MARKUP_FILTERS and self.text_form:
-                self.refuse(f"{name} writes <br> into plain text")
+                self.refuse(f"{name} writes markup into plain text")
             elif name in MARKUP_FILTERS and (not printed or position != len(names) - 1):
                 self.refuse(f"{name} writes markup, so it is the last filter of a printed value, in {expression.token}")
 

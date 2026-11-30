@@ -16,8 +16,9 @@ import { tv } from "../lib/variants";
  */
 export const scrollAreaVariants = tv({
   slots: {
-    root: "relative min-h-0 overflow-hidden",
-    viewport: "h-full w-full overscroll-contain",
+    // The viewport takes keyboard focus only while it overflows; the ring sits on the root, which clips the viewport.
+    root: "relative min-h-0 overflow-hidden has-[>:focus-visible]:focus-ring",
+    viewport: "h-full w-full overscroll-contain outline-none",
     content: "min-w-full",
     scrollbar:
       "absolute flex touch-none select-none p-0.5 opacity-0 transition-opacity data-[hovering]:opacity-100 data-[scrolling]:opacity-100 data-[orientation=vertical]:right-0 data-[orientation=vertical]:top-0 data-[orientation=vertical]:h-full data-[orientation=vertical]:w-2.5 data-[orientation=horizontal]:bottom-0 data-[orientation=horizontal]:left-0 data-[orientation=horizontal]:h-2.5 data-[orientation=horizontal]:w-full",
@@ -169,6 +170,8 @@ export type ScrollAreaProps = Omit<ScrollAreaRootProps, "children"> &
     scrollbars?: ScrollAreaScrollbarPolicy;
     thumbClassName?: string;
     viewportClassName?: string;
+    /** Props for the viewport, the element that scrolls and takes focus: a `role` and an accessible name. */
+    viewportProps?: Omit<ScrollAreaViewportProps, "children" | "className">;
   };
 
 /**
@@ -185,6 +188,7 @@ export const ScrollArea = React.forwardRef<HTMLDivElement, ScrollAreaProps>(
       scrollbars = "vertical",
       thumbClassName,
       viewportClassName,
+      viewportProps,
       ...props
     },
     ref,
@@ -193,7 +197,7 @@ export const ScrollArea = React.forwardRef<HTMLDivElement, ScrollAreaProps>(
     const showHorizontal = scrollbars === "horizontal" || scrollbars === "both";
     return (
       <ScrollAreaRoot ref={ref} className={className} {...props}>
-        <ScrollAreaViewport className={viewportClassName}>
+        <ScrollAreaViewport {...viewportProps} className={viewportClassName}>
           <ScrollAreaContent className={contentClassName} style={contentStyle}>
             {children}
           </ScrollAreaContent>
