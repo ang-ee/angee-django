@@ -32,6 +32,7 @@ import tests.test_parties_circles  # noqa: F401 -- register the fixture model gr
 from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.models.identity import public_id_of
 from angee.messaging.testing.models import Channel, Handle, Message, Party, Person, Reaction, Recipient, Thread
+from angee.parties.management import KeyRepairIncomplete
 from angee.parties.managers import REPAIR_BATCH, EmailBasis, KeyRepair, ValueOwned
 from angee.provenance.context import ChangesetRequired, changeset
 from angee.resources.testing.models import Resource
@@ -456,20 +457,24 @@ def test_with_no_boundary_open_the_repair_stops_at_the_first_row_with_provenance
 
 
 def test_an_operator_sees_how_many_rows_could_not_be_saved(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Rows that failed are reported apart from rows a cap left: without a cap there is no cap line for them."""
+    """The rest of the backlog is saved and reported, then the command ends non-zero naming the rows it could not save;
+    without a cap there is no cap line for them."""
 
     monkeypatch.setattr("angee.parties.managers.REPAIR_BATCH", 2)
     stale = [_stored_with(owner, f"ada-{index}@xn--bcher-kva.example", "behind") for index in range(3)]
     output, errors = StringIO(), StringIO()
 
-    with _unsaveable(stale[1]):
+    with _unsaveable(stale[1]), pytest.raises(KeyRepairIncomplete) as incomplete:
         call_command("renormalize_handles", stdout=output, stderr=errors)
 
     assert output.getvalue().splitlines() == ["Saved the keys of 2 handle(s) again."]
-    assert errors.getvalue().splitlines() == [
+    assert errors.getvalue() == ""
+    assert (str(incomplete.value), incomplete.value.returncode) == (
         "The keys of 1 handle(s) could not be saved; the log has each error, "
         "and the next provision or renormalize_handles run tries them again.",
-    ]
+        1,
+    )
+    assert [_keyed(handle)[1] for handle in stale] == [Handle.NORMALIZATION_VERSION, 0, Handle.NORMALIZATION_VERSION]
 
 
 def test_every_provision_saves_the_whole_backlog(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -492,6 +497,43 @@ def test_every_provision_saves_the_whole_backlog(owner: Any, monkeypatch: pytest
         (f"ada-{index}@bücher.example", Handle.NORMALIZATION_VERSION) for index in range(5)
     ]
     assert "Saved the keys of 0 handle(s) again." in provision()
+
+
+def test_a_provision_with_a_row_it_cannot_save_writes_the_count_and_goes_on_to_its_other_repairs(
+    owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One row the database refuses never holds a deployment: the hook writes the key repair's message to the
+    provision's error output, the rest of the backlog is saved, and the repairs after it run."""
+
+    monkeypatch.setattr("angee.parties.managers.REPAIR_BATCH", 2)
+    stale = [_stored_with(owner, f"ada-{index}@xn--bcher-kva.example", "behind") for index in range(3)]
+    output, errors = StringIO(), StringIO()
+
+    with _unsaveable(stale[1]):
+        apps.get_app_config("parties").compose_provision(
+            ProvisionContext("default", OutputWrapper(output), OutputWrapper(errors)))
+
+    assert errors.getvalue().splitlines() == [
+        "The keys of 1 handle(s) could not be saved; the log has each error, "
+        "and the next provision or renormalize_handles run tries them again.",
+    ]
+    reported = output.getvalue().splitlines()
+    assert reported[0] == "Saved the keys of 2 handle(s) again."
+    assert [line.split(" ", 1)[0] for line in reported[1:]] == ["Saved", "Stated", "Granted", "Moved"]
+    assert [_keyed(handle)[1] for handle in stale] == [Handle.NORMALIZATION_VERSION, 0, Handle.NORMALIZATION_VERSION]
+
+
+def test_a_provision_stops_on_an_error_that_is_not_a_rows_own(owner: Any) -> None:
+    """Only a row's own data error is caught by the hook: any other error stops the key repair and the provision."""
+
+    _stored_with(owner, "ada@xn--bcher-kva.example", "behind")
+
+    def broken(row: Any) -> dict[str, Any]:
+        raise RuntimeError("Not the row's own error.")
+
+    with mock.patch.object(Handle, "derived_keys", broken), pytest.raises(RuntimeError, match="Not the row's own"):
+        apps.get_app_config("parties").compose_provision(
+            ProvisionContext("default", OutputWrapper(StringIO()), OutputWrapper(StringIO())))
 
 
 def test_the_keys_version_is_no_field_of_the_handle_a_reader_sees() -> None:

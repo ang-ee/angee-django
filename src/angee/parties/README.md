@@ -479,8 +479,10 @@ saved and the next one resumes. Every batch starts after the last key the run
 selected, so a run selects no row twice and ends: a row deleted or already
 saved by another process is passed, and a row whose write meets an error of
 its own data is rolled back alone, logged, counted ("The keys of N handle(s)
-could not be saved; ...") and left for the next run while the rest are saved;
-any other error stops the run. A live email handle
+could not be saved; ...") and left for the next run while the rest are saved,
+and the command then ends non-zero (`KeyRepairIncomplete`), which a provision
+writes to its error output before it goes on to its other repairs; any other
+error stops the run. A live email handle
 that spells the address of another live one (two rows an earlier rule kept
 apart) is deferred from its batch and, after the batch commits, folded in a
 transaction of its own: the two rows are locked in the identity order, the

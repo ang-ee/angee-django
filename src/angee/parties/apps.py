@@ -36,8 +36,11 @@ class PartiesConfig(AppConfig):
         batches of ``REPAIR_BATCH`` rows (``repair_keys``), each its own
         transaction, so an interrupted provision keeps what it saved and the next
         one resumes. A row whose write meets an error of its own data is logged,
-        counted and left for the next provision; any other error stops the repair,
-        and the provision with it. With no row behind, it costs one indexed query.
+        counted and left for the next provision: the repair saves the rest and
+        raises ``KeyRepairIncomplete``, which this hook writes to the provision's
+        error output before it goes on to the other repairs, so one such row never
+        holds a deployment. Any other error stops the repair, and the provision with
+        it. With no row behind, it costs one indexed query.
         ``renormalize_organization_domains`` writes again each organization's
         domain key that is not its domain under the domain-spelling rule
         (``OrganizationManager.renormalize_domains``), through the same
@@ -57,8 +60,13 @@ class PartiesConfig(AppConfig):
         deployment never depends on someone running them.
         """
 
-        context.call("renormalize_handles")
-        context.call("renormalize_organization_domains")
+        from angee.parties.management import KeyRepairIncomplete
+
+        for repair in ("renormalize_handles", "renormalize_organization_domains"):
+            try:
+                context.call(repair)
+            except KeyRepairIncomplete as incomplete:
+                context.stderr.write(str(incomplete))
         context.call("resolve_stale_owners")
         context.call("grant_directory_owner_contact_reads")
         context.call("backdate_parties_from_sources")
