@@ -10,6 +10,32 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- Addons require django-zed-rebac 0.39.0, which includes security fixes; versions
+  before it are excluded. The library's changelog lists its changes under 0.39.0.
+  The framework's own `REBAC_*` settings, relationship writes and permission
+  backings meet its new refusals, and its statement ceilings and planner budgets
+  measure as they did on 0.38.0.
+  **Upgrade:** relock (`uv lock`) and run the chain; its provision syncs the
+  policy. A host may meet three changes. A `REBAC_*` setting whose value is not
+  one the library accepts is named by `manage.py check` (`rebac.E028`, or the
+  setting's own check), and one with no safe reading raises
+  `ImproperlyConfigured` when it is read; `REBAC_TRACKED_MODELS` raises at
+  `django.setup()`. A value read from the environment is a string: convert it in
+  the settings module (`"False"` is not `False`). A relationship write whose
+  subject id is empty is refused, so write the subject's saved id;
+  `manage.py rebac unset-ids` lists stored rows and subjects whose id is empty.
+  A policy filter that names a database-generated column (`GeneratedField`) is
+  refused when the checks run (`rebac.E009`). A renamed or removed permission
+  backing no longer blocks `makemigrations` or `migrate` before `rebac sync`, so
+  the manual `--skip-checks` procedure for a blocking `rebac.E009` ends: across a
+  rename run `migrate`, then `rebac sync` (with `--prune-stale` to retire what no
+  app declares any more), then `check`. Between the first two the checks judge
+  what the apps declare and report `rebac.W016` for the relations the store still
+  holds, so `check --fail-level WARNING` fails until the sync has run. This covers
+  a backed relation whose managed record names that row and still holds what the
+  sync wrote; a relation an administrator edited stays `rebac.E009`, the error
+  for a backing that does not fit the models.
+
 - `angee.parties`: **A key repair that cannot save says so.** `repair_keys`, the walk `renormalize_handles` and
   `renormalize_domains` share, counts a row as failed only for an error of its own data, an `IntegrityError` or a
   `DataError` (`REPAIR_ROW_ERRORS`, the two errors after which Django keeps the connection usable); any other error

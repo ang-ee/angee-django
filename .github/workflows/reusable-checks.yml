@@ -723,8 +723,9 @@ jobs:
         working-directory: stack
         run: |
           .venv/bin/python manage.py migrate --noinput
-          # Populate the empty test database's permission schema before system checks.
-          .venv/bin/python manage.py rebac --skip-checks sync
+          # Populate the empty test database's permission schema before the smoke's system checks.
+          # Until it runs, the checks report the stored policy as behind the apps (rebac.W016).
+          .venv/bin/python manage.py rebac sync
       - name: Provision the composed stack
         if: ${{ matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode == 'full' }}
         working-directory: stack
