@@ -10,10 +10,8 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
-from django.apps import AppConfig
-from django.contrib.auth import get_user_model
 from django.db import models
-from rebac import ObjectRef, actor_context, system_context, to_object_ref
+from rebac import ObjectRef, system_context, to_object_ref
 
 from angee.agents.backends import InferenceBackend, InferenceModelSpec
 from angee.agents.testing import models as agents_models  # noqa: F401 -- register shared FK targets
@@ -23,15 +21,15 @@ from angee.base.testing.packages import make_addon as make_addon
 from angee.base.testing.packages import write_addon_package as write_addon_package
 from angee.checklists.testing import models as checklists_models  # noqa: F401 -- register checklist results
 from angee.decisions.testing import models as decisions_models  # noqa: F401 -- register shared FK targets
-from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
+from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.schemas import addon_schema as addon_schema
 from angee.iam.testing import create_platform_admin as create_platform_admin
 from angee.iam.testing import create_user as create_user
 from angee.iam_integrate_oidc.models import CredentialOidc as AbstractCredentialOidc
 from angee.iam_integrate_oidc.models import OAuthClientOidc as AbstractOAuthClientOidc
 from angee.iam_messaging.testing import models as iam_messaging_models  # noqa: F401 -- register sign-in links
 from angee.intake.models import Need as AbstractNeed
-from angee.integrate.credentials import CredentialKind
 from angee.integrate.models import Credential as AbstractCredential
 from angee.integrate.models import ExternalAccount as AbstractExternalAccount
 from angee.integrate.models import OAuthClient as AbstractOAuthClient
@@ -40,6 +38,8 @@ from angee.integrate.models import WebhookSubscription as AbstractWebhookSubscri
 from angee.integrate.states import StreamDefinition
 from angee.integrate.streams import StreamPage
 from angee.integrate.testing.integration import Integration
+from angee.integrate.testing.records import current_stream as current_stream
+from angee.integrate.testing.records import make_integration as make_integration
 from angee.integrate_vcs.backend import Checkout, RepoDescriptor, TreeEntry, VCSBackend
 from angee.integrate_vcs.models import Repository as AbstractRepository
 from angee.integrate_vcs.models import Source as AbstractSource
@@ -50,6 +50,7 @@ from angee.knowledge.models import MarkdownPage as AbstractMarkdownPage
 from angee.knowledge.models import Page as AbstractPage
 from angee.knowledge.models import RecordBinding as AbstractRecordBinding
 from angee.knowledge.models import Vault as AbstractVault
+from angee.knowledge.testing import vault_for as vault_for
 from angee.knowledge_graph_pgvector.models import PageIndexState, VaultEmbeddingModel, VaultGraphExtraction
 from angee.knowledge_graph_pgvector.testing import models as pgv_models  # noqa: F401 -- register passage test models
 from angee.knowledge_integrate_notion.models import NotionConnection as AbstractNotionConnection
@@ -335,58 +336,6 @@ class Template(AbstractTemplate):
         app_label = "integrate_vcs"
         db_table = "test_integrate_template"
         rebac_resource_type = "integrate_vcs/template"
-
-
-def make_integration(
-    slug: str,
-    *,
-    kind: Any = CredentialKind.STATIC_TOKEN,
-    material: dict[str, Any] | None = None,
-    backend_class: str | None = None,
-    model: type[Any] = Integration,
-    **attrs: Any,
-) -> Any:
-    """Create the iam credential chain and an integration model row for tests.
-
-    Builds owner → OAuth client → credential → vendor → model row. ``kind``/
-    ``material`` pick the credential kind (default a static token); pass
-    ``kind=CredentialKind.OAUTH`` for an OAuth-backed integration. ``model`` may
-    be a concrete MTI child such as ``VcsBridge``. Omitted ``backend_class``
-    values use the model field's default; parent-only integrations have no selector.
-    """
-
-    if material is None:
-        material = {"access_token": "token"} if kind == CredentialKind.OAUTH else {"api_key": "x"}
-    user_model = get_user_model()
-    with system_context(reason="test integrate integration setup"):
-        user = user_model.objects.create_user(username=f"{slug}-owner", email=f"{slug}-owner@example.com")
-        oauth_client = OAuthClient.objects.create(
-            slug=slug,
-            display_name=slug.title(),
-            client_id=f"{slug}-cid",
-            authorize_endpoint="https://provider.example/auth",
-            token_endpoint="https://provider.example/token",
-        )
-        credential = Credential.objects.upsert_for_user(user, oauth_client, kind, material)
-        vendor = Vendor.objects.create(slug=slug, display_name=slug.title())
-        values = {
-            "vendor": vendor,
-            "credential": credential,
-            "owner": user,
-            "lifecycle": "connected",
-            **attrs,
-        }
-        if backend_class is not None:
-            values["backend_class"] = backend_class
-        return model.objects.create(**values)
-
-
-def current_stream(bridge: Any, key: str, partition: str = "", **facts: Any) -> Any:
-    """Open a test stream through its declaration-owned manager contract."""
-
-    from angee.integrate.testing.models import SyncStream
-
-    return SyncStream.objects.current(bridge, StreamDefinition(key, partition, **facts))
 
 
 class StubVCSBackend(VCSBackend):
@@ -807,13 +756,6 @@ class Quota(AbstractQuota):
         rebac_resource_type = "posts/quota"
 
 
-def vault_for(owner: Any, *, name: str = "Research") -> Any:
-    """Create a vault owned by ``owner`` through the actor-scoped factory."""
-
-    with actor_context(owner):
-        return Vault.objects.create_for(owner, name=name)
-
-
 def catalogue_package(name: str, *, depends_on: tuple[str, ...] = (), description: str = "") -> dict[str, Any]:
     """One already-projected catalogue value for isolated marketplace tests."""
 
@@ -827,26 +769,6 @@ def catalogue_package(name: str, *, depends_on: tuple[str, ...] = (), descriptio
         "depends_on": depends_on,
         "requirements": tuple(dependency.replace(".", "-").replace("_", "-") for dependency in depends_on),
     }
-
-
-def SchemaAddon(schemas: dict[str, dict[str, tuple[object, ...]]]) -> AppConfig:  # noqa: N802 - kept for call sites
-    """Build a package-backed addon exposing the supplied executable schema objects."""
-
-    return make_addon(schemas=schemas)
-
-
-def addon_schema(schemas: dict[str, Any], name: str, *composed: dict[str, Any]) -> Any:
-    """Build one addon-only GraphQL schema from its raw ``schemas`` mapping.
-
-    ``composed`` mappings (another addon's ``schemas``, e.g. the shared record
-    verbs) contribute their same-named bucket parts after the addon's own.
-    """
-
-    parts = {
-        key: tuple(part for source in (schemas, *composed) for part in source.get(name, {}).get(key, ()))
-        for key in SCHEMA_PART_KEYS
-    }
-    return GraphQLSchemas([SchemaAddon({name: parts})]).build(name)
 
 
 def assert_private_hasura_insert_access(

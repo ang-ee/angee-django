@@ -13,16 +13,13 @@ from django.core.exceptions import ValidationError
 from rebac import (
     MissingActorError,
     PermissionDenied,
-    RelationshipTuple,
     actor_context,
     system_context,
-    to_object_ref,
-    to_subject_ref,
-    write_relationships,
 )
 
 from angee.base.models.locks import StaleRevisionError
 from angee.base.permissions import require_save_allowed
+from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.knowledge import models as knowledge_models
 from angee.knowledge import schema as knowledge_schema
@@ -482,20 +479,6 @@ def test_lexical_retrieval_matches_title_and_body_scoped_to_actor(db: None) -> N
 
     with actor_context(bob):
         assert list(vault.retrieval.search("paprika").hits) == []  # bob reads nothing here
-
-
-def _grant(resource: Any, relation: str, user: Any) -> None:
-    """Write one direct relationship tuple for ``user`` on ``resource``."""
-
-    write_relationships(
-        [
-            RelationshipTuple(
-                resource=to_object_ref(resource),
-                relation=relation,
-                subject=to_subject_ref(user),
-            )
-        ]
-    )
 
 
 def _rename(vault: Any, name: str) -> None:

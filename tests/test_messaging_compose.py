@@ -43,6 +43,8 @@ from angee.messaging.constants import DELIVER_MESSAGE_TASK
 from angee.messaging.email import header_text, require_carried
 from angee.messaging.managers import _Addressee, _preview
 from angee.messaging.tasks import deliver_message
+from angee.messaging.testing.fixtures import MAILERS as MAILERS
+from angee.messaging.testing.fixtures import NO_TRANSPORT as NO_TRANSPORT
 from angee.messaging.testing.models import Channel, Handle, Message, Part, Party, Recipient, Thread
 from angee.messaging_integrate_imap.parser import parse_message
 from angee.provenance.context import changeset, changeset_model
@@ -293,16 +295,6 @@ def test_a_reply_to_a_title_holding_an_encoded_word_is_written_on_one_line(desk:
     stored, wire, provided = _subjects(desk, reply)
     assert stored == wire == provided
     assert stored.startswith("Re: ") and _one_plain_line(stored)
-
-
-MAILERS = {
-    "default": {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"},
-    "transport": {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"},
-    "smtp": {"BACKEND": "django.core.mail.backends.smtp.EmailBackend", "OPTIONS": {"host": "localhost"}},
-}
-"""The test mailer is the transport and delivers; the SMTP one is only asked for the envelope it would send."""
-NO_TRANSPORT = {"default": MAILERS["default"]}
-"""Delivery not configured: no transport mailer is stated."""
 
 
 def _delivered(message: Any) -> EmailMessage:

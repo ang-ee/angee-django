@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import Any
 
 import pytest
 from django.apps import AppConfig, apps
 from django_compose.artifacts import atomic_write
+from rebac import RelationshipTuple, to_object_ref, to_subject_ref, write_relationships
 
 from angee.base.permissions import bind_rebac_schema, declared_schema_path, merged_schema_relpath
 
@@ -60,3 +62,17 @@ def composed_permissions(restore_composed_permission_bindings: None, tmp_path: P
     """
 
     emit_permissions(apps.get_app_configs(), tmp_path / "permissions")
+
+
+def grant_test_relation(resource: Any, relation: str, user: Any) -> None:
+    """Write one direct relationship tuple for ``user`` on ``resource``."""
+
+    write_relationships(
+        [
+            RelationshipTuple(
+                resource=to_object_ref(resource),
+                relation=relation,
+                subject=to_subject_ref(user),
+            )
+        ]
+    )

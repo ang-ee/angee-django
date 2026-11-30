@@ -54,6 +54,8 @@ from angee.storage import models as storage_models
 from angee.storage.checks import check_derived_permissions
 from angee.storage.models import FileManager, FileQuerySet, FolderQuerySet, UploadState
 from angee.storage.signals import file_finalized
+from angee.storage.testing import drive as drive
+from angee.storage.testing import image_drive as image_drive
 from angee.storage_integrate.backends import LocalFolderBackend
 from tests.conftest import (
     Backend,
@@ -281,44 +283,6 @@ def test_fallback_attachment_name_derives_extension_from_mime() -> None:
     # The oddity fixup is applied to the bare extension helper too.
     assert attachment_extension("image/jpeg") == ".jpg"
     assert attachment_extension("") == ".bin"
-
-
-@pytest.fixture
-def drive(tmp_path: Path, db: None) -> Any:
-    """Provide a local-backend drive owned by the ``alice`` test user."""
-
-    del db
-    alice = get_user_model().objects.create_user(username="storage-alice", email="alice@example.com")
-    with system_context(reason="test storage setup"):
-        backend = Backend._base_manager.create(
-            slug="local",
-            label="Local",
-            backend_class="local",
-            backend_config={"root": str(tmp_path), "base_url": "/media/"},
-        )
-        MimeType._base_manager.create(mime_type="image/png", category="image", label="PNG image")
-        MimeType._base_manager.create(mime_type="application/octet-stream", category="other", label="Binary file")
-        row = Drive._base_manager.create(
-            backend=backend,
-            slug="assets",
-            name="Assets",
-            prefix="assets",
-            created_by=alice,
-        )
-    row.alice = alice
-    return row
-
-
-@pytest.fixture
-def image_drive(drive: Any) -> Any:
-    """Provision storage's image drive beside the ``assets`` drive, as its first use does."""
-
-    with system_context(reason="test storage image drive"):
-        MimeType._base_manager.create(mime_type="image/gif", category="image", label="GIF image")
-        row = Drive.objects.image_drive()
-    row.alice = drive.alice
-    row.assets = drive
-    return row
 
 
 @pytest.mark.parametrize("cached_drive", [False, True])
