@@ -99,6 +99,7 @@ def seat_cells(actor: Callable[[str], Any], *rows: tuple[Any, str, str, str]) ->
     ]
 
 
+
 def bind_test_permissions(
     app_configs: Iterable[AppConfig], runtime_dir: Path, *, sources: Mapping[Path, str],
 ) -> None:
@@ -123,3 +124,10 @@ def permission_addon(tmp_path: Path, name: str, filename: str, text: str) -> Sim
 
 def permissions_extension_addon(tmp_path: Path, text: str, name: str = "contrib") -> SimpleNamespace:
     return permission_addon(tmp_path, name, "permissions.extends.zed", text)
+
+
+@pytest.fixture
+def explicit_grants(db: None, settings: Any) -> None:
+    """Exercise declared role checks even when an operator is a superuser."""
+    del db
+    settings.REBAC_SUPERUSER_BYPASS = False
