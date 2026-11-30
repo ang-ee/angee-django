@@ -19,10 +19,12 @@ from django.utils import timezone
 from rebac import actor_context, system_context
 from rebac.roles import grant as grant_role
 
+from angee.base.testing.implementations import assert_selector_repair
 from angee.calendar.models import UNEXPANDABLE_MESSAGE
 from angee.iam.testing import create_user
 from angee.integrate.models import IntegrationLifecycle
 from angee.integrate.states import StreamDirection, StreamKind
+from angee.integrate.testing.records import make_integration
 from angee.provenance.context import changeset
 
 Calendar = apps.get_model("calendar", "Calendar")
@@ -1109,3 +1111,10 @@ def test_clearing_a_masters_rule_detaches_the_override_of_its_first_instance(db:
 
     # A single row has no instances: its own start is no longer one the override may name.
     assert (first.series_id, first.original_start, first.title) == (None, None, "Moved first")
+
+
+def test_calendar_source_repairs_retired_backend_once(db: None) -> None:
+    source = make_integration(
+        "repair-calendar-source", model=apps.get_model("calendar", "CalendarSource"), backend_class="manual",
+    )
+    assert_selector_repair(source, "backend_class")

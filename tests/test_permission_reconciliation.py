@@ -187,14 +187,14 @@ def test_reconcile_directly_purges_stale_relations_from_active_store(db) -> None
         active_relationship_model,
     )
 
-    package = apps.get_app_config("nexus").name
-    definition = SchemaDefinition.objects.get(resource_type="nexus/tie")
+    package = apps.get_app_config("knowledge").name
+    definition = SchemaDefinition.objects.get(resource_type="knowledge/vault")
     stale_backed = _managed_relation_for_definition(
         package,
         definition,
-        "party",
-        backing=backing_to_dict(FieldBinding(path="party")),
-        subject_type="parties/party",
+        "old_owner",
+        backing=backing_to_dict(FieldBinding(path="old_owner")),
+        subject_type="auth/user",
     )
     stale_stored = _managed_relation_for_definition(
         package,
@@ -202,12 +202,12 @@ def test_reconcile_directly_purges_stale_relations_from_active_store(db) -> None
         "legacy_reader",
         backing=None,
     )
-    kept = definition.relations.get(name="party_a")
+    kept = definition.relations.get(name="owner")
 
     relationship_model = active_relationship_model()
     stale_tuple = relationship_model.objects.create(
-        resource_type="nexus/tie",
-        resource_id="old-tie",
+        resource_type="knowledge/vault",
+        resource_id="old-vault",
         relation="legacy_reader",
         subject_type="auth/user",
         subject_id="old-reader",
@@ -223,17 +223,17 @@ def test_reconcile_directly_purges_stale_relations_from_active_store(db) -> None
         resource_type="knowledge/role",
         resource_id="vault_viewer",
         relation="member",
-        subject_type="nexus/tie",
-        subject_id="old-tie",
+        subject_type="knowledge/vault",
+        subject_id="old-vault",
         optional_subject_relation="legacy_reader",
     )
     kept_userset = relationship_model.objects.create(
         resource_type="knowledge/role",
         resource_id="vault_viewer",
         relation="member",
-        subject_type="nexus/tie",
-        subject_id="old-tie",
-        optional_subject_relation="party_a",
+        subject_type="knowledge/vault",
+        subject_id="old-vault",
+        optional_subject_relation="owner",
     )
 
     call_command("rebac", "sync", "--prune-stale", "--yes", skip_checks=True, verbosity=0)
@@ -244,8 +244,8 @@ def test_reconcile_directly_purges_stale_relations_from_active_store(db) -> None
     assert not PackageManagedRecord.objects.filter(
         package=package,
         external_id__in=(
-            "relation:nexus/tie#party",
-            "relation:nexus/tie#legacy_reader",
+            "relation:knowledge/vault#old_owner",
+            "relation:knowledge/vault#legacy_reader",
         ),
     ).exists()
     assert not relationship_model.objects.filter(pk=stale_tuple.pk).exists()

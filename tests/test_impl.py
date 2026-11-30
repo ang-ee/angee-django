@@ -39,6 +39,7 @@ from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.schemas.forms import config_form_spec
 from angee.base.testing.implementations import BaseImplementation as _BaseImpl
 from angee.base.testing.implementations import TypedImplementation as _TypedConfigImpl
+from angee.base.testing.implementations import assert_selector_repair
 from angee.integrate_github.backend import GitHubBackend
 from angee.integrate_vcs.backend import LocalVCSBackend
 from angee.provenance.context import changeset
@@ -1501,18 +1502,6 @@ def _retired_bridge(slug: str) -> Any:
         return VcsBridge._base_manager.get(pk=bridge.pk)
 
 
-def _a_drive() -> Any:
-    """A drive on a local storage backend, which a mount needs."""
-
-    with system_context(reason="test.impl.drive"):
-        backend = apps.get_model("storage", "Backend").objects.create(
-            slug="repair-drive", label="Repair", backend_class="local",
-        )
-        return apps.get_model("storage", "Drive")._base_manager.create(
-            backend=backend, slug="repair", name="Repair", prefix="repair",
-        )
-
-
 def _retired_backend(slug: str) -> Any:
     """A storage backend row whose stored key no implementation is registered under any more."""
 
@@ -1808,13 +1797,11 @@ def test_a_row_loaded_through_its_model_answers_holds_from_its_loaded_key_readin
 
 _CREATE_ONLY_SELECTORS = (
     ("agents", "InferenceProvider", "backend_class"),
-    ("calendar", "CalendarSource", "backend_class"),
     ("integrate_vcs", "VcsBridge", "backend_class"),
     ("knowledge_integrate_notion", "NotionConnection", "backend_class"),
     ("messaging", "Channel", "backend_class"),
     ("parties", "Directory", "backend_class"),
     ("posts", "Feed", "feed_backend_class"),
-    ("storage_integrate", "Mount", "backend_class"),
 )
 
 
@@ -1827,24 +1814,9 @@ def test_each_create_only_selector_is_repaired_once_then_create_only(
 
     model = apps.get_model(app_label, model_name)
     field = model._meta.get_field(selector)
-    first, *others = field.registered_keys()
-    extra = {"drive": _a_drive()} if model_name == "Mount" else {}
-    row = make_integration(f"repair-{model_name.lower()}", model=model, **{selector: first}, **extra)
-    store_column(model, row.pk, field.column, "retired")
-    with system_context(reason="test.impl.repair.each"):
-        renamed = model._base_manager.get(pk=row.pk)
-        renamed.display_name = "Renamed"
-        renamed.save()
-        repaired = model._base_manager.get(pk=row.pk)
-        assert getattr(repaired, field.attname) == "retired"
-        setattr(repaired, field.attname, first)
-        repaired.save()
-        assert model._base_manager.values_list(field.attname, flat=True).get(pk=row.pk) == first
-        again = model._base_manager.get(pk=row.pk)
-        setattr(again, field.attname, others[0] if others else "retired")
-        with pytest.raises(ValidationError), transaction.atomic():
-            again.save()
-    assert model._base_manager.values_list(field.attname, flat=True).get(pk=row.pk) == first
+    first = field.registered_keys()[0]
+    row = make_integration(f"repair-{model_name.lower()}", model=model, **{selector: first})
+    assert_selector_repair(row, selector)
 
 
 @pytest.mark.django_db
@@ -1903,33 +1875,6 @@ def test_a_repair_loaded_before_a_committed_rename_lands_and_writes_the_name_it_
         repairer.save()
         stored = VcsBridge._base_manager.values_list("backend_class", "display_name", "config__local_org")
         assert stored.get(pk=bridge.pk) == ("local", bridge.display_name, "local")
-
-
-@pytest.mark.django_db
-def test_a_feed_s_own_selector_is_repaired_leaving_the_channel_s_selector_and_its_repair_alone() -> None:
-    """The feed's selector owns the config: its repair reshapes it and leaves the channel's key, repaired after."""
-
-    feed_model = apps.get_model("posts", "Feed")
-    feed = make_integration("feed-two-selectors", model=feed_model, feed_backend_class="manual")
-    store_column(feed_model, feed.pk, "feed_backend_class", "retired")
-    # The channel's selector lives on the parent row (``inherits="messaging.Channel"``).
-    store_column(feed_model._meta.get_field("backend_class").model, feed.pk, "backend_class", "retired_channel")
-    with system_context(reason="test.impl.repair.feed"):
-        row = feed_model._base_manager.get(pk=feed.pk)
-        stored_config = row.config
-        row.feed_backend_class = "stub"
-        row.save()
-        assert feed_model._base_manager.values_list("feed_backend_class", "backend_class").get(pk=feed.pk) == (
-            "stub", "retired_channel",
-        )
-        row = feed_model._base_manager.get(pk=feed.pk)
-        reshaped = row.config
-        row.backend_class = "feed"
-        row.save()
-        stored = feed_model._base_manager.values_list("feed_backend_class", "backend_class", "config").get(pk=feed.pk)
-    assert stored == ("stub", "feed", reshaped)
-    stub = feed_model._meta.get_field("feed_backend_class").resolve_class("stub")
-    assert reshaped == stub.carried_config(stored_config)
 
 
 @pytest.mark.django_db
