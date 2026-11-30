@@ -10,6 +10,17 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `@angee/app`: A host that installs no theme package passes its web typecheck.
+  `angee-web-codegen` emitted that host's installed theme list in
+  `runtime/web/app.ts` as an untyped `[]`, which TypeScript reads as `never[]`,
+  so the list's sort failed the host's typecheck. The list is now
+  `Array.of<ThemeDefinition<unknown>>(...)`, its type imported from
+  `@angee/ui/theme-runtime`, which a runtime module resolves as the generated
+  GraphQL modules resolve `@angee/ui`. With theme packages installed only that
+  line's spelling changes, and the export's type becomes
+  `ThemeDefinition<unknown>[]`. A host with no addon package no longer emits the
+  check of theme contributions, which had nothing to compare.
+
 - `angee.messaging_templates`: **A shipped template declares what every mail of its key must print.**
   `MessageTemplate.must_print`, a list of declared paths, is stated by a shipped
   template's resource row and held for every row of the key, an override or a deployment's
