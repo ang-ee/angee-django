@@ -67,8 +67,8 @@ from angee.integrate.testing.http import mock_transport, request_fields
 from angee.integrate.testing.oidc import KEY_ID, OidcProvider, signing_key
 from angee.messaging.testing.models import Handle as PartiesHandle
 from angee.messaging.testing.models import Party as PartiesParty
+from angee.messaging.testing.models import Person as PartiesPerson
 from tests.conftest import Credential, ExternalAccount, OAuthClient, SchemaAddon
-from tests.test_parties_graphql import Person as PartiesPerson
 
 # OIDC first login uses the same concrete Person and handle models as parties tests.
 
@@ -1842,7 +1842,7 @@ def _console_schema() -> Any:
 @pytest.mark.django_db
 def test_oidc_link_refines_the_grant_before_userinfo_and_credential_persistence() -> None:
     with override_settings(ANGEE_OAUTH_PROVIDER_TYPE_CLASSES={
-        "generic_oauth2": "tests.integrate_fixtures.RefiningProvider",
+        "generic_oauth2": "angee.integrate.testing.oauth.RefiningProvider",
     }), system_context(reason="test refined OIDC link"):
         user = get_user_model().objects.create_user(username="refined-link")
         client = _oauth_client("refined-link-client")
@@ -1946,7 +1946,7 @@ def test_oauth_completion_returns_typed_outage_for_refused_endpoint(flow_name: s
 @pytest.mark.django_db
 def test_oidc_login_verifies_code_exchange_when_refinement_omits_id_token() -> None:
     with override_settings(ANGEE_OAUTH_PROVIDER_TYPE_CLASSES={
-        "generic_oauth2": "tests.integrate_fixtures.RefiningProvider",
+        "generic_oauth2": "angee.integrate.testing.oauth.RefiningProvider",
     }), system_context(reason="test nonce proof survives refinement"):
         user = get_user_model().objects.create_user(username="refined-login")
         client = _oauth_client("refined-login-client")

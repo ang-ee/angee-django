@@ -14,7 +14,6 @@ from angee.integrate.discovery import ConnectionDiscovery, DerivedCredential
 from angee.integrate.errors import IntegrationError
 from angee.integrate.impl import BridgeImpl, LiveBridgeImpl
 from angee.integrate.models import Bridge
-from angee.integrate.oauth.providers import OAuthProviderType
 from angee.integrate.states import StreamDefinition, StreamKind
 from angee.integrate.streams import ApplyResult, RecordChange, StreamPage
 from angee.integrate.testing.integration import Integration
@@ -112,22 +111,3 @@ class ConnectionBridge(Bridge, Integration):
         app_label = "integrate"
         db_table = "test_integrate_connection_bridge"
         rebac_resource_type = "integrate/integration"
-
-
-class RefiningProvider(OAuthProviderType):
-    """An addon preset extending a grant through the existing Authlib owner."""
-
-    key = "generic_oauth2"
-    label = "Refining provider"
-
-    @classmethod
-    def userinfo_params(cls, protocol: Any, access_token: str) -> dict[str, str]:
-        return {"proof": access_token}
-
-    @classmethod
-    def refine_grant(cls, protocol: Any, tokens: dict[str, Any]) -> dict[str, Any]:
-        return protocol.exchange_grant("resource_grant", short_token=tokens["access_token"])
-
-
-class ContributedProvider(RefiningProvider):
-    key = "contributed"

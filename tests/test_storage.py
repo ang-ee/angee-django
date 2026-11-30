@@ -54,6 +54,7 @@ from angee.storage import models as storage_models
 from angee.storage.checks import check_derived_permissions
 from angee.storage.models import FileManager, FileQuerySet, FolderQuerySet, UploadState
 from angee.storage.signals import file_finalized
+from angee.storage.testing import PNG_BYTES as PNG_BYTES
 from angee.storage.testing import drive as drive
 from angee.storage.testing import image_drive as image_drive
 from angee.storage_integrate.backends import LocalFolderBackend
@@ -71,12 +72,6 @@ from tests.conftest import (
 from tests.mtidemo.models import MtiChild, MtiParent
 from tests.scopedemo.models import NativeAttachmentTarget
 
-# A real 1x1 PNG — libmagic classifies it as image/png; a fake signature would not.
-PNG_BYTES = bytes.fromhex(
-    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489"
-    "0000000a49444154789c6360000002000100ffff03000006000557bfabd4000000"
-    "0049454e44ae426082"
-)
 PNG_SHA256 = hashlib.sha256(PNG_BYTES).hexdigest()
 SVG_BYTES = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
 EVERYONE_VIEWS = DirectRecordAccess(relation="viewer", subject=SubjectRef.of("auth/user", "*"))

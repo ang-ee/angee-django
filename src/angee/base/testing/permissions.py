@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from django.apps import AppConfig, apps
 from django_compose.artifacts import atomic_write
 from rebac import RelationshipTuple, to_object_ref, to_subject_ref, write_relationships
+from rebac.schema import resolve_schema_path
 
 from angee.base.permissions import bind_rebac_schema, declared_schema_path, merged_schema_relpath
 
@@ -61,7 +63,13 @@ def composed_permissions(restore_composed_permission_bindings: None, tmp_path: P
     edit itself.
     """
 
-    emit_permissions(apps.get_app_configs(), tmp_path / "permissions")
+    configs = tuple(apps.get_app_configs())
+    sources = {
+        merged_schema_relpath(config.name): source.read_text(encoding="utf-8")
+        for config in configs
+        if (source := resolve_schema_path(config)) is not None
+    }
+    emit_permissions(configs, tmp_path / "permissions", sources=sources)
 
 
 def grant_test_relation(resource: Any, relation: str, user: Any) -> None:
@@ -89,3 +97,37 @@ def seat_cells(actor: Callable[[str], Any], *rows: tuple[Any, str, str, str]) ->
         for names, allowed in zip(seats, (True, False), strict=True)
         for seat in names.split()
     ]
+
+
+
+def bind_test_permissions(
+    app_configs: Iterable[AppConfig], runtime_dir: Path, *, sources: Mapping[Path, str],
+) -> None:
+    """Run real emitted wiring against these native app-config test stand-ins."""
+
+    from unittest.mock import patch
+
+    configs = tuple(app_configs)
+    by_label = {config.label: config for config in configs}
+    with patch.object(apps, "get_app_config", side_effect=by_label.__getitem__):
+        emit_permissions(configs, runtime_dir, sources=sources)
+
+
+def permission_addon(tmp_path: Path, name: str, filename: str, text: str) -> SimpleNamespace:
+    """Write a zed file into a fresh addon dir and return an app-config stand-in."""
+
+    directory = tmp_path / name
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / filename).write_text(text, encoding="utf-8")
+    return SimpleNamespace(name=name, label=name, path=str(directory))
+
+
+def permissions_extension_addon(tmp_path: Path, text: str, name: str = "contrib") -> SimpleNamespace:
+    return permission_addon(tmp_path, name, "permissions.extends.zed", text)
+
+
+@pytest.fixture
+def explicit_grants(db: None, settings: Any) -> None:
+    """Exercise declared role checks even when an operator is a superuser."""
+    del db
+    settings.REBAC_SUPERUSER_BYPASS = False

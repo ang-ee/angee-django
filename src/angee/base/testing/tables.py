@@ -2,6 +2,7 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Any
 
 from django.db import connection, models
 
@@ -39,7 +40,7 @@ def model_tables(test_models: tuple[type[models.Model], ...]) -> Iterator[None]:
                     editor.delete_model(model)
 
 
-def store_column(model: type[models.Model], pk: object, field_name: str, value: object) -> None:
+def store_column(model: type[models.Model], pk: Any, field_name: str, value: Any) -> None:
     """Write ``value`` into one row's column past its field, as an earlier release stored it.
 
     A test of what a field reads back from storage it would refuse to write now
@@ -47,9 +48,13 @@ def store_column(model: type[models.Model], pk: object, field_name: str, value: 
     """
 
     quote = connection.ops.quote_name
-    column = quote(model._meta.get_field(field_name).column)
+    field = model._meta.get_field(field_name)
+    primary_key = model._meta.pk
+    assert isinstance(field, models.Field) and field.column is not None
+    assert primary_key is not None and primary_key.column is not None
+    column = quote(field.column)
     with connection.cursor() as cursor:
         cursor.execute(
-            f"UPDATE {quote(model._meta.db_table)} SET {column} = %s WHERE {quote(model._meta.pk.column)} = %s",
+            f"UPDATE {quote(model._meta.db_table)} SET {column} = %s WHERE {quote(primary_key.column)} = %s",
             [value, pk],
         )

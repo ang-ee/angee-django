@@ -14,7 +14,7 @@ from rebac import actor_context, system_context
 
 from angee.knowledge.mcp_tools import register
 from angee.knowledge.retrieval import LexicalRetrievalBackend
-from tests.knowledge_retrieval import ReverseRetrieval
+from angee.knowledge.tests.retrieval import ReverseRetrieval
 
 Vault = apps.get_model("knowledge", "Vault")
 Page = apps.get_model("knowledge", "Page")

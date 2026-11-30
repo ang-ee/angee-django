@@ -114,7 +114,7 @@ def make_addon(
     tool: dict[str, Any] = {}
     if schemas is not None:
         schema_module = ModuleType(f"{name}.schema")
-        schema_module.schemas = schemas
+        vars(schema_module)["schemas"] = schemas
         monkeypatch.setitem(sys.modules, f"{name}.schema", schema_module)
         tool["graphql"] = {"schema": "schema.schemas"}
     if resources is not None:
