@@ -286,7 +286,10 @@ management jobs (see *Workers and jobs* below).
 **Where it applies.** Only the `default` database that a `DATABASE_URL` builds with one
 of the four PostgreSQL engines django-environ selects, PostGIS among them, as with
 `ANGEE_DB_POOL` and the [JIT rule](backend/guidelines.md#rules); a project-defined
-`DATABASES` and any other engine, a custom backend path included, are left alone. While
+`DATABASES` and any other engine, a custom backend path included, are left alone.
+Server-side binding is verified on the `postgresql` engine only, not on PostGIS or the
+django-prometheus engines, so a PostGIS host verifies its geometry reads and writes, and
+a django-prometheus host its reads and writes, before turning the switch on. While
 the setting is on, a `DATABASE_URL` that names `server_side_binding` or
 `prepare_threshold` stops the boot, as the pool refuses a URL's `CONN_MAX_AGE`, even where
 a project-defined `DATABASES` takes precedence. While it is off, the URL builds exactly
@@ -303,37 +306,28 @@ ASGI server applies the cap to every connection it opens, pooled or not, and sto
 boot on a value that is not a whole number of at least 1; Celery workers and management
 commands keep psycopg's 100. Statement text differs between actors with different grant
 profiles, so the working set grows with the number of such actors a connection serves.
-On the composed console host, one kept connection held:
 
-| Session on one connection | Cap | Prepared statements | Plan memory |
-|---|---|---|---|
-| A member's eight console documents (77 distinct statements) | 100 or 200 | 78 | 235 MiB |
-| The same documents as a member and as an administrator (145) | 100 | 37 | 46 MiB |
-| | 200 | 146 | 250 MiB |
-
-On that host's small seeded database about three quarters of the time of a member's
-documents was PostgreSQL planning, which is what the setting removes. With the cap
-holding the working set, the member's documents were served three to seven times faster
-once their statements ran on generic plans (from a statement's seventh execution on a
-connection), and the documents of both actors together 2.7 times faster, for about
-250 MiB of plans per connection. With the 145 statements of both actors against a cap of
-100, 1.6 times faster.
+What the setting saves is PostgreSQL parsing a repeated statement again and, once it
+runs on a generic plan, planning it again. It pays where that is a large share of a
+read's time: wide statements, as permission-scoped reads are, over data on which they
+execute quickly. Planning is saved only from the execution on which a statement takes
+its generic plan, and the gain is largest while the cap holds the connection's whole
+working set.
 
 **Generic plans can be slower.** PostgreSQL chooses a generic plan on estimated cost, not
 on the values of the request, and for skewed values (one very large tenant, one very
-active user) it can be much slower than a plan made for those values. The measurements
-here come from a small seeded database. If reads slow down with the setting on, turn it
-off.
+active user) it can be much slower than a plan made for those values. Compare the host's
+own reads with the setting on and off; if they slow down with it on, turn it off.
 
 **It costs PostgreSQL memory.** A prepared statement holds its query tree, and its
-generic plan once chosen, in the backend: typically 235 MiB for the member's 77
-statements above and 250 MiB for the 145 of two actors. Single statements measured up to
-9.3 MiB. The bound is **`serve_workers × db_pool_max_size × ANGEE_DB_PREPARED_STATEMENTS_MAX × statement size`**;
-with the stack templates' defaults (`serve_workers: 2`; `db_pool_max_size: 2`; the default
-cap) and the largest statement measured, the two web workers can hold 3.6 GiB, and the
-eight of an eight-CPU host under `serve_workers: 0` 14.6 GiB. A typical connection holds what
-its working set needs, about 250 MiB in the sessions above, so 1 GiB for two web workers
-and 4 GiB for eight. Raising the cap raises the bound in proportion.
+generic plan once chosen, in the backend process of its connection for as long as it
+stays prepared, so each connection holds the trees and plans of its working set, up to
+its cap. Both grow with the statement, and a permission-scoped read is wide. The bound is
+**`serve_workers × db_pool_max_size × ANGEE_DB_PREPARED_STATEMENTS_MAX × statement size`**:
+every pooled connection of every web worker can hold a cap's worth of statements, though
+a connection normally holds only what its working set needs. Raising the cap, the pool or
+the worker count raises the bound in proportion; measure the backends' memory on the host
+before raising any of them.
 
 **Schema changes need the operator's chained restart.** A migration that changes the
 type of a column a prepared statement returns (a `CharField`'s `max_length`, a

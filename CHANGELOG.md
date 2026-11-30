@@ -10,6 +10,31 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.base`, `angee.server`: **A web process can keep its repeated PostgreSQL
+  statements prepared, as a switch that is off by default.**
+  `ANGEE_DB_PREPARED_STATEMENTS`, an environment variable or a project setting,
+  sets Django's `server_side_binding` and `prepare_threshold` (1) on the
+  database a `DATABASE_URL` builds
+  (`angee.base.conf.enable_prepared_statements`), so psycopg prepares a statement
+  from its second execution on a connection. It applies where `ANGEE_DB_POOL`
+  applies: a URL of one of the four PostgreSQL engines django-environ selects,
+  never a project-defined `DATABASES`. While the switch is on, a `DATABASE_URL`
+  that names `server_side_binding` or `prepare_threshold` itself is refused
+  when settings load (`ImproperlyConfigured`), also where a project-defined
+  `DATABASES` takes precedence; while it is off, such a URL builds what it built
+  before. `ANGEE_DB_PREPARED_STATEMENTS_MAX` (100, psycopg's own bound) is the
+  number of statements a connection keeps prepared: `angee.server` applies it to
+  each connection the ASGI process opens that prepares statements, and the
+  process refuses to start on a value that is not a whole number of at least 1,
+  whether the switch is on or not. Celery workers and management commands keep
+  psycopg's bound. Keep the switch off behind a PgBouncer that cannot route named
+  prepared statements or `DEALLOCATE ALL`.
+  [Prepared statements](docs/stack.md#prepared-statements) names the PgBouncer
+  versions and says when the switch pays, what it costs in PostgreSQL memory for
+  each connection, how schema changes are applied while it is on, and that
+  server-side binding is verified on the `postgresql` engine only. **Upgrade:**
+  nothing; with the switch unset, the database options are what they were.
+
 - `angee.scheduling`: **Changed behaviour. An occurrence read near year 9999 answers where its whole answer
   lies within Python's dates.** A recurrence ends with Python's dates (years 1 to 9999) in the rule's zone.
   Stepping a weekly rule's last week of 9999, dateutil builds that week's days in year 10000 and Python
