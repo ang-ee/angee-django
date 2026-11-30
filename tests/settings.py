@@ -69,6 +69,7 @@ INSTALLED_APPS = [
     "angee.workflows.testing.apps.SharedWorkflowsTestingConfig",
     "tests.linesdemo",
     "angee.messaging.testing.chatter",
+    "angee.projects.testing.chatter",
     "tests.scopedemo",
     "tests.extcontrib.apps.ExtContribConfig",
     "tests.mtidemo",

@@ -1,9 +1,7 @@
 """AppConfig for the record-chatter REBAC demo (test-only installed app).
 
-Registered in ``tests.settings`` so pytest-django can build the demo table on
-demand and ``rebac sync`` discovers the adjacent ``permissions.zed`` (its
-``.path`` is this package). The app carries no addon entry point — it is a plain
-Django app, not an Angee addon, so the composer and schema discovery ignore it.
+The native addon hosts compose this test-only Django app alongside Messaging.
+REBAC discovers its adjacent schema and additive permission declarations.
 """
 
 from __future__ import annotations
