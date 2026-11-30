@@ -103,9 +103,8 @@ This skill authors tests; running them, their roots and CI coverage belong to `d
 
 ## Verify
 
-Commands and roots are in [Python contracts](../../../docs/checks.md#python-and-composition-contracts), [Frontend packages](../../../docs/checks.md#frontend-packages-and-addon-fragments) and [Browser verification](../../../docs/checks.md#browser-verification); the loop is `.agents/skills/slice/SKILL.md`.
+Select execution and reuse evidence under the [verification policy](../../../docs/checks.md#verification-policy). Commands and roots are in [Python contracts](../../../docs/checks.md#python-and-composition-contracts), [Frontend packages](../../../docs/checks.md#frontend-packages-and-addon-fragments) and [Browser verification](../../../docs/checks.md#browser-verification).
 
-- In a jj lane (no host, database or JS install): each changed Python module alone, then with the addon's other modules; ruff and mypy on touched files; the layering tests. Only on integrated `src`: composed-host runs, per-package `typecheck`, vitest per fragment, `catalog:check`, the browser suite, and codegen first after a schema change.
 - Done means: every transition, including each illegal one, and every verb outcome is asserted on its owner, with a property or state machine where order or time decides; a fixed defect ships a regression test that fails before the fix; the decision table passes and each enforcement point has its test; GraphQL covers the denied anonymous write and the 1/25-row budget; `expectValidBaseAddon` passes; a meaningful UI change was seen in the browser.
 - False greens: a broad run passing while the module alone fails (registry leak); a property whose sort keys tie, so the database's row order decides; the composed `web` typecheck passing while per-package `tsc` fails; stale `@angee/gql` until codegen reruns; PostgreSQL-only modules skipping silently on SQLite ([what CI runs](../../../docs/checks.md#what-ci-actually-runs)).
 
