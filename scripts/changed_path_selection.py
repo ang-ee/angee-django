@@ -1013,10 +1013,31 @@ def postgres_plan(
     return selected, splits, shard_matrix(splits, addon_entries, GROUPS)
 
 
+def framework_testpaths(root: Path) -> list[str]:
+    config = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]
+    return config["testpaths"]
+
+
+def validate_framework_suites(root: Path) -> None:
+    """An addon test directory must have a native host or be covered by shared pytest."""
+    undeclared = [
+        path.relative_to(root) for path in sorted(root.glob("src/angee/*/tests"))
+        if path.is_dir() and not (path.parent / "pytest.ini").is_file()
+    ]
+    if undeclared:
+        shared = tuple(map(Path, framework_testpaths(root)))
+        missing = [directory for directory in undeclared if not any(directory.is_relative_to(path) for path in shared)]
+        if missing:
+            locations = ", ".join(path.as_posix() for path in missing)
+            raise ValueError(f"addon suite requires a native pytest.ini: {locations}")
+
+
 def selection_plan(
     root: Path, base: str | None, head: str | None, *, framework: bool,
     apps: Sequence[str], extra: Sequence[str], donor: Path | None, pytest_args: Sequence[str],
 ) -> tuple[dict[str, Selection], dict]:
+    if framework:
+        validate_framework_suites(root)
     plan = inputs(root, base, head, apps=apps, extra=extra, donor=donor)
     packages, stack = web_plan(
         root, plan.changes, plan.graph, plan.suites, base=base, fallback=plan.comparison_fallback,
@@ -1055,8 +1076,7 @@ def selection_plan(
         host_limit = GROUPS
 
         if shared.mode == "full":
-            config = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["pytest"]["ini_options"]
-            roots = shared_targets(root, config["testpaths"], [root / path for path in plan.suites])
+            roots = shared_targets(root, framework_testpaths(root), [root / path for path in plan.suites])
             shared = Selection("full", shared.reason, tuple(roots))
             splits = GROUPS
         elif shared.mode == "selected":

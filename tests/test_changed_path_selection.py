@@ -310,6 +310,22 @@ def test_companion_root_change_does_not_collect_unrelated_shared_tests(addon_rep
     assert dispatch["sqlite"] == {"splits": 0, "matrix": [{"group": 1, "addons": {"fixture_addons.leaf": []}}]}
 
 
+def test_framework_rejects_an_addon_suite_stranded_by_its_removed_config(tmp_path) -> None:
+    suite = tmp_path / "src/angee/leaf/tests"
+    suite.mkdir(parents=True)
+    (suite / "test_contract.py").write_text("def test_contract(): pass\n")
+    config = tmp_path / "pyproject.toml"
+    config.write_text('[tool.pytest.ini_options]\ntestpaths = ["tests", "src/angee/leaf/tests"]\n')
+    changed_path_selection.validate_framework_suites(tmp_path)
+
+    config.write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
+    with pytest.raises(ValueError, match="addon suite requires a native pytest.ini: src/angee/leaf/tests"):
+        selection_plan(tmp_path, None, None, framework=True, apps=(), extra=(), donor=None, pytest_args=())
+
+    (suite.parent / "pytest.ini").write_text("[pytest]\ntestpaths = tests\n")
+    changed_path_selection.validate_framework_suites(tmp_path)
+
+
 @pytest.mark.parametrize("path", ["pytest.ini", "tests/settings.py", "settings.yaml"])
 def test_shared_runner_settings_keep_global_coverage(addon_repo, path) -> None:
     root, graph, paths = addon_repo
