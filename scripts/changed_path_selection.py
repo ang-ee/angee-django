@@ -31,7 +31,7 @@ EMPTY_SHARED = "no shared pytest targets after standalone exclusion"
 GRAPH_INPUTS = {
     "pyproject.toml", "uv.lock", "pytest.ini", "setup.cfg", "tox.ini",
     ".python-version", "settings.py", "settings.yaml",
-    ".test_durations", ".test_durations_postgres",
+    ".test_durations", ".test_durations_postgres", "tests/settings.py", "tests/settings.yaml",
 }
 APP_INPUTS = {"apps.py", "autoconfig.py", "permissions.zed", "permissions.extends.zed"}
 WORKSPACE_INPUTS = {Path("pyproject.toml"), Path("uv.lock")}
@@ -129,7 +129,7 @@ def python_input(path: Path) -> bool:
 
 def shared_input(path: Path) -> bool:
     return path.parts[0] != "templates" and (
-        path.name in GRAPH_INPUTS or path.parts[0] in {".github", "scripts"}
+        path.as_posix() in GRAPH_INPUTS or path.name == "pyproject.toml" or path.parts[0] in {".github", "scripts"}
     )
 
 
@@ -195,6 +195,16 @@ def reverse_addons(changed: set[str], dependencies: dict[str, list[str]]) -> set
 def isolated_suites(root: Path, owners: dict[Path, str]) -> dict[Path, str]:
     """An addon-local pytest.ini declares and configures a standalone composed suite."""
     return {directory: addon for directory, addon in owners.items() if (root / directory / "pytest.ini").is_file()}
+
+
+
+def suite_runner_inputs(suites: dict[Path, str]) -> dict[Path, str]:
+    """The addon-local pytest configuration and initial conftest govern only that suite."""
+    return {
+        directory / name: addon
+        for directory, addon in suites.items()
+        for name in ("pytest.ini", "conftest.py")
+    }
 
 
 def uv_export(root: Path, extra: Sequence[str], *, prune: Sequence[str] = ()) -> dict:
@@ -436,6 +446,11 @@ def select(
     fallback = fallback or shared_input_reason(changes)
     if fallback:
         return Selection("full", fallback), Selection("full", fallback, full_hosts)
+    config_owners = suite_runner_inputs(isolated)
+    owner_tests = {config_owners[path] for path in changes if path in config_owners}
+    changes = [path for path in changes if path not in config_owners]
+    if owner_tests and not changes and not added_apps:
+        return Selection.reached(()), Selection.reached(sorted(owner_tests))
     if not changes and not added_apps:
         # Consumer contract suites can read frontend declarations directly.
         paths = [path.as_posix() for path in shared_tests] if not legacy and any(
@@ -444,7 +459,6 @@ def select(
         return Selection.reached(paths), Selection.reached(())
 
     test_dirs = {directory: conventional_test_dir(root, directory) for directory in isolated}
-    owner_tests: set[str] = set()
     source_apps = set(added_apps)
     broad_shared = ""
     broad_hosts = "custom isolated test layout" if None in test_dirs.values() else ""
@@ -621,13 +635,14 @@ def web_plan(
     roots = {name for path, name in additions.items() if (root / path / "web/package.json").is_file()}
     source_apps = set()
     runtime_inputs = False
+    config_owners = suite_runner_inputs(isolated)
     for path in paths:
         if (
             path.parts[0] in {"templates", "scripts"}
-            or path.name in {"settings.py", "settings.yaml", ".python-version"}
+            or path.as_posix() in {"settings.py", "settings.yaml", ".python-version"}
         ):
             return packages, Selection("full", f"shared composition input: {path}")
-        if addon_at(path, additions) is not None or path in WORKSPACE_INPUTS:
+        if path in config_owners or addon_at(path, additions) is not None or path in WORKSPACE_INPUTS:
             continue
         owner = addon_at(path, graph.owners)
         if owner is None and path.parts[0] == "src":
@@ -897,7 +912,8 @@ def run_selected(
     try:
         plan = inputs(root, base, head, apps=apps, extra=extra, donor=donor)
         fallback = plan.fallback
-        if not fallback and all(map(metadata_input, plan.changes)):
+        configs = suite_runner_inputs(plan.suites)
+        if not fallback and all(path in configs or metadata_input(path) for path in plan.changes):
             print(json.dumps(asdict(Selection.reached(()))), flush=True)
             return 0
         args = shared_pytest_args(root, pytest_args, plan.suites)
@@ -944,7 +960,7 @@ def installed_graph(root: Path, apps: Sequence[str]) -> tuple[AppGraph, str]:
         return AppGraph({}, {}, {}), f"native app graph unavailable: {error}"
 
 
-def quality_plan(changes: Sequence[Path], fallback: str) -> Selection:
+def quality_plan(changes: Sequence[Path], fallback: str, suites: dict[Path, str]) -> Selection:
     if fallback:
         return Selection("full", fallback, ("python", "source"))
     substantive = [path for path in changes if not metadata_input(path)]
@@ -953,9 +969,13 @@ def quality_plan(changes: Sequence[Path], fallback: str) -> Selection:
         if any(path.parts[0] == "templates" for path in changes):
             tags.add("template-metadata")
         return Selection.reached(sorted(tags))
+    configs = suite_runner_inputs(suites)
     if any(
         path.suffix in {".py", ".pyi"}
-        or (python_input(path) and path not in JS_INPUTS | {STACK_LOCK} and path.parts[0] != "packages")
+        or (
+            path not in configs and python_input(path)
+            and path not in JS_INPUTS | {STACK_LOCK} and path.parts[0] != "packages"
+        )
         for path in substantive
     ):
         return Selection.reached(("python", "source"))
@@ -1010,7 +1030,8 @@ def selection_plan(
             if directory / "pyproject.toml" in plan.changes and absent_at(root, base, directory)
         }
         stack = Selection("full", stack.reason, tuple(sorted(new_roots | set(stack.paths))))
-    changed = any(selectable(path, plan.graph) for path in plan.python)
+    configs = suite_runner_inputs(plan.suites)
+    changed = any(path not in configs and selectable(path, plan.graph) for path in plan.python)
     tests = {}
     shared_tests = []
     shared_apps = None
@@ -1055,7 +1076,7 @@ def selection_plan(
         dispatch["postgres"] = {"tests": pg_tests, "splits": pg_splits, "matrix": pg_matrix}
     return {
         "shared": shared, "hosts": hosts, "packages": packages, "stack": stack,
-        "quality": quality_plan(plan.changes, plan.comparison_fallback),
+        "quality": quality_plan(plan.changes, plan.comparison_fallback, plan.suites),
     }, dispatch
 
 
