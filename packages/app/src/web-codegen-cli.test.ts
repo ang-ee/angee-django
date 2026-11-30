@@ -233,6 +233,32 @@ describe("angee-web-codegen", () => {
     );
     // Theme contributions are read from the addon packages, never the deployment layer.
     expect(appModule).toContain("const contributedThemeDefinitions = [addon0, addon1].flatMap((addon) =>");
+    // Neither addon exports ./themes: the installed list still carries its element type.
+    expect(appModule).toContain("export const composedThemeDefinitions = Array.of<ThemeDefinition<unknown>>().sort(");
+  });
+
+  it("types the theme list of a host with no addon or theme package", async () => {
+    const runtime = join(root, "runtime");
+    const web = join(root, "web");
+    await mkdir(join(runtime, "web"), { recursive: true });
+    await mkdir(web, { recursive: true });
+    await writeFile(
+      join(runtime, "web", "manifest.json"),
+      JSON.stringify({ schema: 1, addonPackages: [], codegen: [], documentRoots: [] }),
+    );
+
+    await run("node", [CODEGEN, "--runtime", runtime, "--web-root", web]);
+
+    const appModule = await readFile(join(runtime, "web", "app.ts"), "utf8");
+    // An untyped `[]` is `never[]`, whose callbacks fail the host's typecheck.
+    expect(appModule).not.toMatch(/\[\]\.\w+\(/);
+    expect(appModule).toContain('import type { ThemeDefinition } from "@angee/ui/theme-runtime";');
+    expect(appModule).toContain(
+      "export const composedThemeDefinitions = Array.of<ThemeDefinition<unknown>>()"
+      + ".sort((left, right) => left.id.localeCompare(right.id));",
+    );
+    // With no addon package there is no contribution to check against the installed list.
+    expect(appModule).not.toContain("contributedThemeDefinitions");
   });
 
   it("emits URL imports and a parallel schema metadata loader", async () => {
