@@ -17,8 +17,8 @@ ADDRESS_WHITESPACE = "".join(character for character in map(chr, range(128)) if 
 no other.
 
 A non-ASCII space (a no-break space, an ideographic space) is part of the address it pads, on either side of the
-``@``, so a value it pads is never the plain address: such a value keys apart from it, and a writer that would land
-it refuses it rather than trim it.
+``@``, so a value it pads is never the plain address: such a value keys apart from it and is never trimmed onto it.
+Whether an owner refuses such a value or keeps it as an address of its own is that owner's rule.
 """
 
 

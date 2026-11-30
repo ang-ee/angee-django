@@ -1358,9 +1358,10 @@ IAM stores the canonical person email:
 [`UserManager.normalize_email`](../../src/angee/iam/models.py) owns the rule
 and every save that writes `email` applies it, so lookups and the person-email
 unique constraint compare the stored column without SQL transforms. It trims
-and cases an address with the names a handle's spelling key reads
-([`angee.base.email_addresses`](../../src/angee/base/email_addresses.py)), and
-the save refuses an email a non-ASCII space pads.
+an address and cases its local part with the names a handle's spelling key reads
+([`angee.base.email_addresses`](../../src/angee/base/email_addresses.py)); its
+domain is lower-cased by iam's own rule, and the save refuses an email a
+non-ASCII space pads.
 
 [`ChecklistMixin`](../../src/angee/checklists/models.py) declares a model's checks:
 the `checklist()` classmethod lists ordered categories and items, which composed

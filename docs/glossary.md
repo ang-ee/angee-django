@@ -561,9 +561,9 @@ itself is the address. A live email handle is unique by it.
 
 **Person-matching key** — what groups the handles of probably one person
 (`Handle.normalize_value`), stored as a handle's `normalized_value`: derived from
-its value, trimmed and lower-cased on every platform, an email address's domain
-in one spelling with Gmail's dots and plus-tags dropped, a phone number in E.164
-(else its bare digits, a fallback that names no one number). It is read where a
+its value, for an email address its spelling key with Gmail's dots and plus-tags
+dropped, a phone number in E.164 (else its bare digits, a fallback that names no
+one number), and on any other platform the value trimmed and lower-cased. It is read where a
 person is looked up or suggested and decides which spellings or aliases a person
 may merge. Which handle an address lands on is the spelling key's, except at two
 sites still open for a ruling, where it picks the handle a provider's alias lands

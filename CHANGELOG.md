@@ -24,9 +24,12 @@ live in code docstrings.
     `str.lower` makes final keys otherwise (measured on synthetic handles: 71 of 844 rows, each of them such an
     address, and a second run writes nothing), and one whose new key a live handle already holds is folded into the
     older of the two, as the repair folds any two live handles of one address. A redirect an earlier rule folded
-    keeps its merge. **Upgrade:** nothing to run; the next provision writes every handle once, about 14 statements
-    a handle that folds nothing (400 such handles took 5,615 statements on SQLite and on PostgreSQL), more for one
-    it folds, and the provision after it writes nothing.
+    keeps its merge. A person's typed contact (`PartyManager.propose_manual_contact`) trims an email value of
+    ASCII whitespace only and refuses on `value` one a non-ASCII space still pads, where it trimmed it onto the plain
+    address's handle; a phone value keeps its trim. **Upgrade:** nothing to run. The next provision, while it holds
+    the services, writes every handle at version 2 once, even one whose keys do not move: about 14 statements a
+    handle that folds nothing (400 such handles took 5,615 statements on SQLite and on PostgreSQL), more for one it
+    folds. It happens once; the provision after it writes nothing.
   - **iam: changed behaviour.** `UserManager.normalize_email` trims ASCII whitespace only and cases the local part by
     `normalize_local_part`; the domain is still lower-cased, never read through IDNA as a handle's is. An address
     with the Kelvin sign is its own account, never `kate@`'s: with `link_on_email_match` on, a verified OIDC address
@@ -48,8 +51,9 @@ live in code docstrings.
     such a recipient. A stored handle value so padded, a handle of its own, fails delivery with the carry reason
     instead of going to another handle's mailbox. A lone Reply-To so padded, read from the transport's envelope, names
     no address, so the answer is refused (`reply_to_invalid`), or, when the domain rule reads the space as a letter,
-    goes to that address of its own and fails delivery; folding white space and comments are still removed by the
-    mail parser. New: `Message.carries_reply_to`, whether a message carries a Reply-To at all. The IMAP parser's
+    goes to that address of its own and fails delivery; a Reply-To that is only a non-ASCII space is carried and
+    names no address, so it is refused too. Folding white space and comments are still removed by the mail parser.
+    New: `Message.carries_reply_to`, whether a message carries a Reply-To at all. The IMAP parser's
     hashed form is unchanged. **Upgrade:** check `DEFAULT_FROM_EMAIL` and each email channel's `from_email` for a
     non-ASCII space at either end; and find the recipients of held or queued messages whose handle's value has one,
     which a contact administrator can re-address (`HandleManager.reidentify`) before upgrading:
@@ -57,7 +61,9 @@ live in code docstrings.
     if row.handle.value != row.handle.value.strip()]`.
   - **intake: changed behaviour.** `Need.requester_address` gives no address for an emailed request whose Reply-To
     names none (`Message.carries_reply_to`), and such a request has no requester to ask, where both fell back to its
-    sender, which may be a relay: the relay's From is neither asked nor given an account.
+    sender, which may be a relay: the relay's From is neither asked nor given an account. A sender's address is the
+    value its handle stores, no longer trimmed of Unicode whitespace, so a request from a handle a non-ASCII space pads
+    is never given the plain address's account.
 
 - `angee.decisions`: **Disclosure fix: GraphQL's `context` is the question's
   context as the reader is shown it.** It returned the stored context whole to every
@@ -1831,8 +1837,7 @@ live in code docstrings.
   address trimmed of ASCII whitespace, its local part lower-cased but for a
   non-ASCII character whose lower case would be ASCII or of another length,
   which is kept (`normalize_local_part` in `angee.base.email_addresses`), not case-folded, its domain in one
-  Unicode
-  spelling of those the email backend sends as one, so a punycode label and its Unicode,
+  Unicode spelling of those the email backend sends as one, so a punycode label and its Unicode,
   NFD and NFC, full-width letters and their ASCII, and `ß` and `ss` are one
   domain (`Handle.normalize_email_domain` takes each label through the
   standard library's IDNA 2003 codec and keeps one it cannot read, such as
@@ -1865,10 +1870,10 @@ live in code docstrings.
   numbers the rule reads only as their digits (`Handle.is_fallback_key`:
   `1-800-FLOWERS` and `1-800-COLLECT` are both `1800`) are two addresses, which
   only a contact administrator merges. `Handle.NORMALIZATION_VERSION` is 3: this rule,
-  with three amendments made before any release carries it, a domain whose spelling would
+  with three amendments made before any release carries it (a domain whose spelling would
   be longer than a domain name can be kept as typed, an email local part lower-cased
   but for a non-ASCII character whose lower case would be ASCII or of another length,
-  and an address and its domain trimmed of ASCII whitespace only, and version 3's
+  and an address and its domain trimmed of ASCII whitespace only), and version 3's
   final sigma (above). A consumer rule
   bound to an email handle now meets that handle for mail from every letter
   case and domain spelling of its address, and an account signing in with
