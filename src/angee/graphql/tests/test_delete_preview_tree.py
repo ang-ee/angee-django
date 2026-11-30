@@ -7,10 +7,10 @@ import strawberry
 import strawberry_django
 from django.db import models
 
+from angee.base.testing.tables import model_tables
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.testing.documents import execute_schema
-from tests.conftest import addon_schema
-from tests.tables import model_tables
+from angee.graphql.testing.schemas import addon_schema
 
 
 @pytest.mark.django_db(transaction=True)

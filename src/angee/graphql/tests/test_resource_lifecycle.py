@@ -5,19 +5,26 @@ import importlib
 import pytest
 import strawberry
 import strawberry_django
+from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
 from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 from rebac.schema import parse_zed
 from strawberry.types import get_object_definition
+from tests.scopedemo.models import Scope
 
 from angee.graphql import records
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.node import AngeeNode
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.messaging.testing.models import Organization, Party, Person
+from angee.graphql.testing.schemas import addon_schema
+from angee.iam.testing import create_user
 from angee.parties.managers import PartyQuerySet
-from tests.conftest import Backend, Drive, addon_schema, create_user
-from tests.scopedemo.models import Scope
+
+Organization = apps.get_model("parties", "Organization")
+Party = apps.get_model("parties", "Party")
+Person = apps.get_model("parties", "Person")
+Backend = apps.get_model("storage", "Backend")
+Drive = apps.get_model("storage", "Drive")
 
 
 @pytest.mark.parametrize(("addon", "labels"), [

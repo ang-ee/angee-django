@@ -4,17 +4,26 @@ from datetime import UTC, datetime
 from unittest.mock import patch
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, current_actor, system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.integrate.testing.records import make_integration
 from angee.messaging.managers import MessageQuerySet
-from angee.messaging.testing.models import Channel, Fragment, Handle, Message, Part, Party, Thread
+from angee.messaging.testing.campaign import grant
 from angee.messaging.tests.test_messaging_graphql import _platform_admin, _schema
-from tests.conftest import Vendor, make_integration
-from tests.messaging_campaign import grant
+
+Channel = apps.get_model("messaging", "Channel")
+Fragment = apps.get_model("messaging", "Fragment")
+Handle = apps.get_model("parties", "Handle")
+Message = apps.get_model("messaging", "Message")
+Part = apps.get_model("messaging", "Part")
+Party = apps.get_model("parties", "Party")
+Thread = apps.get_model("messaging", "Thread")
+Vendor = apps.get_model("integrate", "Vendor")
 
 pytestmark = pytest.mark.django_db
 

@@ -42,12 +42,16 @@ import angee.iam_messaging
 from angee.base.build import merged_schemas
 from angee.base.models.identity import public_id_of
 from angee.base.origins import PublicOriginUnavailable
-from angee.brandkit.testing.models import BrandKit
+from angee.base.testing.permissions import permission_addon as _addon
+from angee.base.testing.permissions import permissions_extension_addon as _contrib_addon
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
+from angee.graphql.testing.schemas import addon_schema
 from angee.iam import schema as iam_schema
 from angee.iam.auth import ONE_ATTEMPT_MESSAGE
 from angee.iam.autoconfig import SETTINGS as IAM_SETTINGS
+from angee.iam.testing import create_platform_admin
 from angee.iam.testing.fixtures import LOGIN
+from angee.iam.testing.fixtures import iam_admin as iam_admin
 from angee.iam.testing.fixtures import login_refusals as _refusals
 from angee.iam.testing.roster.fixtures import roster_manager as _manager
 from angee.iam_messaging import schema as iam_messaging_schema
@@ -66,30 +70,48 @@ from angee.iam_messaging.models import (
     SIGN_IN_LINK_TEMPLATE_MISSING_MESSAGE,
     SIGN_IN_LINK_UNAVAILABLE_MESSAGE,
 )
-from angee.iam_messaging.testing.models import SignInLink
 from angee.messaging.tasks import deliver_message
-from angee.messaging.testing.models import Fragment, Handle, Message, Person, Recipient
-from angee.messaging_templates.engine import INVALID_VALUES, VALUE_NOT_PRINTED
-from angee.messaging_templates.testing.faults import failing_render
-from angee.messaging_templates.testing.models import MessageTemplate
-from angee.resources.testing.models import Resource
-from tests.conftest import addon_schema, create_platform_admin
-from tests.iam_campaign import iam_admin as iam_admin
-from tests.test_messaging_compose import _merge_as_contact_administrator, _refused
-from tests.test_messaging_system_mail import (
+from angee.messaging.testing.fixtures import (
     LOCMEM,
     SENDER,
     UNNAMED,
     FailingTransport,
-    _chained,
-    _delivery_logged,
-    _failing,
-    _install,
-    _message_insert,
-    _reported_secret,
 )
-from tests.test_messaging_templates_render import _reading
-from tests.test_zed_extensions import _addon, _contrib_addon
+from angee.messaging.testing.fixtures import (
+    delivery_messages as _delivery_logged,
+)
+from angee.messaging.testing.fixtures import (
+    exception_chain as _chained,
+)
+from angee.messaging.testing.fixtures import (
+    fail_matching_statement as _failing,
+)
+from angee.messaging.testing.fixtures import (
+    install_system_channel as _install,
+)
+from angee.messaging.testing.fixtures import (
+    message_insert_statement as _message_insert,
+)
+from angee.messaging.testing.fixtures import (
+    refused_composition as _refused,
+)
+from angee.messaging.testing.fixtures import (
+    reported_secret as _reported_secret,
+)
+from angee.messaging_templates.engine import INVALID_VALUES, VALUE_NOT_PRINTED
+from angee.messaging_templates.testing.faults import failing_render
+from angee.messaging_templates.testing.html import read_html as _reading
+from angee.parties.testing.contacts import merge_as_contact_administrator as _merge_as_contact_administrator
+
+BrandKit = apps.get_model("brandkit", "BrandKit")
+SignInLink = apps.get_model("iam_messaging", "SignInLink")
+Fragment = apps.get_model("messaging", "Fragment")
+Handle = apps.get_model("parties", "Handle")
+Message = apps.get_model("messaging", "Message")
+Person = apps.get_model("parties", "Person")
+Recipient = apps.get_model("messaging", "Recipient")
+MessageTemplate = apps.get_model("messaging_templates", "MessageTemplate")
+Resource = apps.get_model("resources", "Resource")
 
 pytestmark = pytest.mark.filterwarnings("error::django.utils.deprecation.RemovedInDjango2028Warning")
 
@@ -109,7 +131,7 @@ ISSUE = "mutation($id: ID!) { issue_user_sign_in_link(id: $id) { ok message } }"
 REDEEM = "mutation($token: String!) { redeem_sign_in_link(token: $token) { ok user { username } } }"
 SPENT_MARK = "angee_iam_spent_credential"
 LIST = "{ users(limit: 100) { username account_actions } }"
-# The composed order, axes first: the bare harness authors ModelBackend ahead of it.
+# The composed order puts the lockout policy before the link and password backends.
 BACKENDS = [*IAM_SETTINGS["AUTHENTICATION_BACKENDS:append"], *LINK_SETTINGS["AUTHENTICATION_BACKENDS:append"]]
 
 

@@ -17,9 +17,9 @@ from rebac import (
     write_relationships,
 )
 
+from angee.messaging.testing.chatter.models import ChatterDoc
 from angee.messaging.testing.models import Person, ThreadFollower
 from angee.projects.testing.models import Project, Task
-from tests.chatterdemo.models import ChatterDoc
 
 
 def test_task_visibility_projects_its_audience_label() -> None:

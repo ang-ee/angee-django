@@ -1,12 +1,16 @@
 """Reading a record does not disclose an attached source conversation."""
 
+from django.apps import apps
 from rebac import actor_context, system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.messaging.testing.models import Thread, ThreadAttachment
+from angee.iam.testing import create_user
 from angee.messaging.tests.test_messaging_graphql import _schema
-from angee.projects.testing.models import Project, Task
-from tests.conftest import create_user
+
+Thread = apps.get_model("messaging", "Thread")
+ThreadAttachment = apps.get_model("messaging", "ThreadAttachment")
+Project = apps.get_model("projects", "Project")
+Task = apps.get_model("projects", "Task")
 
 
 def test_record_reader_needs_source_thread_read(db: None) -> None:

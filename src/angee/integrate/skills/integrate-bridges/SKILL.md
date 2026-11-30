@@ -8,7 +8,7 @@ description: "Adds a bridge or sync source on angee.integrate: a BridgeImpl adap
 Run `angee-design` first. Integrate owns connection intent, credentials, scheduling and the stream driver; a
 source addon contributes one adapter class, its registry key and its tests. Reference example throughout:
 `src/angee/messaging_integrate_imap` (a `ChannelBackend` over IMAPClient); the generic test adapters live in
-`tests/integrate_fixtures.py`.
+`src/angee/integrate/testing/adapters.py`.
 
 ## Use when
 
@@ -30,7 +30,7 @@ source addon contributes one adapter class, its registry key and its tests. Refe
 | `tasks.py`, `scheduler.py`, `constants.py` | Due-bridge and discovery dispatch, `run_bridge_session`, task names and tick constants; a manual request is `Bridge.request_sync` | `discover_connection`, `sync_bridge_now`, `sync_due_bridges`, `run_bridge_session`, `ensure_bridge_sessions` in `src/angee/integrate/tasks.py`; `enqueue_pending_discoveries`, `enqueue_due_bridges` in `src/angee/integrate/scheduler.py` |
 | `session.py`, `session_runner.py`, `session_process.py`, `live.py` | Worker-only loop, outcome handling, fresh-interpreter host, console-safe pairing facts | `LiveSession` in `src/angee/integrate/session.py`, `run_bridge_session_job` in `src/angee/integrate/session_runner.py`, `BridgeSessionProcess` in `src/angee/integrate/session_process.py`, `PairingState` and `session_store_path` in `src/angee/integrate/live.py` |
 | The capability's donor | The concrete bridge model a source extends (`messaging.Channel`, `parties.Directory`, `integrate_vcs.VcsBridge`) and its `ImplClassField` | `Channel` and its `backend_class` in `src/angee/messaging/models.py`, `ChannelBackend.registry_setting` in `src/angee/messaging/backends.py` |
-| `testing/`, `tests/integrate_fixtures.py`, `tests/conftest.py` | Concrete `Integration`, `SyncStream`, `RecordLink`; `ConnectionAdapter`/`LiveConnectionAdapter`; `make_integration`, `current_stream` | `Integration`, `SyncStream`, `RecordLink` in `src/angee/integrate/testing/`; `ConnectionAdapter`, `LiveConnectionAdapter`, `ConnectionBridge` in `tests/integrate_fixtures.py`; `tests/conftest.py` |
+| `testing/` and `tests/` | Native registry fixtures, scripted adapters and the test bridge contribution | `make_integration` and `current_stream` in `testing/records.py`; `ConnectionAdapter` and `LiveConnectionAdapter` in `testing/adapters.py`; `ConnectionBridge` in `tests/models.py` |
 
 ## Reuse first
 
@@ -138,7 +138,7 @@ source addon contributes one adapter class, its registry key and its tests. Refe
    `ConnectWithAccount` interface and `ConnectWithAccountAction` (`src/angee/integrate/README.md`), never a
    local picker. If the vendor needs an OAuth preset → subclass `OAuthProviderType` with a
    unique `key` and contribute
-   `"ANGEE_OAUTH_PROVIDER_TYPE_CLASSES.<key>"` (`src/angee/integrate/README.md`, `RefiningProvider` and `ContributedProvider` in `tests/integrate_fixtures.py`). If the
+   `"ANGEE_OAUTH_PROVIDER_TYPE_CLASSES.<key>"` (`src/angee/integrate/README.md`, `RefiningProvider` and `ContributedProvider` in `src/angee/integrate/testing/oauth.py`). If the
    connection must locate a remote resource first → `requires_connection_discovery = True` with
    `discover_connection`/`apply_discovery` (`IntegrationImpl` in `src/angee/integrate/impl.py`, `src/angee/integrate/README.md`).
    **Owner rule:** integrate persists credentials and the discovery fence; adapters return facts (`src/angee/integrate/README.md`).
@@ -146,7 +146,7 @@ source addon contributes one adapter class, its registry key and its tests. Refe
 5. **Live sessions (only for a long-lived connection).** Subclass `LiveBridgeImpl`: set `session_queue` (a
    dedicated queue; the stack runs it on the threads pool), `session_class` (a worker-only `LiveSession`
    subclass), and `session_isolation = "process"` when the vendor SDK can abort the interpreter
-   (`LiveBridgeImpl` in `src/angee/integrate/impl.py`; fixture: `LiveConnectionAdapter` in `tests/integrate_fixtures.py`). The capability's row
+   (`LiveBridgeImpl` in `src/angee/integrate/impl.py`; fixture: `LiveConnectionAdapter` in `src/angee/integrate/testing/adapters.py`). The capability's row
    sets `live_impl_field` to its selector (`src/angee/messaging/models.py`). `start_live` enqueues
    `integrate.run_bridge_session` with `expires` of one tick (`LiveBridgeImpl.start_live` in `src/angee/integrate/impl.py`); the
    reconciler `ensure_bridge_sessions` restarts healthy connected bridges (`src/angee/integrate/tasks.py`).

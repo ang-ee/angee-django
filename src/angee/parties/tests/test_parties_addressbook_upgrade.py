@@ -4,7 +4,7 @@ Today's rows carry ``Folder.source_href`` and its unique constraint: the test ad
 both to the folder table under a migration state derived from the installed
 models, so the template's callables run on historical models, never live ones. The
 drop guard judges a copy of the template in a project's own history
-(``tests.project_history``), as ``migrate`` and ``provision`` judge it.
+(``angee.base.testing.migrations``), as ``migrate`` and ``provision`` judge it.
 """
 
 from __future__ import annotations
@@ -24,16 +24,21 @@ from django.db.migrations.state import ProjectState
 from django.utils import timezone
 from rebac import system_context
 
+from angee.base.testing.migrations import INITIAL, project_history
 from angee.integrate.states import LinkStatus, StreamDirection, StreamKind, StreamState
 from angee.integrate.streams import advance_stream, sync_bridge
 from angee.integrate.testing.http import mock_transport
-from angee.integrate.testing.models import RecordLink, SyncStream
-from angee.messaging.testing.models import Directory, Folder, Person, RelationshipKind
+from angee.integrate.testing.records import current_stream, make_integration
 from angee.parties.compose_migrations.parties import addressbook_links
 from angee.parties_integrate_carddav.backend import CardDavDirectoryBackend
 from angee.parties_integrate_carddav.tests.test_parties_carddav_sync import _BASE, _BOOK, FakeDav, _card
-from tests.conftest import current_stream, make_integration
-from tests.project_history import INITIAL, project_history
+
+Directory = apps.get_model("parties", "Directory")
+Folder = apps.get_model("parties", "Folder")
+Person = apps.get_model("parties", "Person")
+RelationshipKind = apps.get_model("parties", "RelationshipKind")
+RecordLink = apps.get_model("integrate", "RecordLink")
+SyncStream = apps.get_model("integrate", "SyncStream")
 
 pytestmark = pytest.mark.django_db(transaction=True)
 

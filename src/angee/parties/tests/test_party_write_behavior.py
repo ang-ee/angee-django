@@ -5,12 +5,14 @@ from __future__ import annotations
 from io import StringIO
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from rebac import system_context
 
-import tests.test_parties_circles  # noqa: F401 -- register the fixture model graph before database setup
-from angee.messaging.testing.models import Address, Handle, Party
+Address = apps.get_model("parties", "Address")
+Handle = apps.get_model("parties", "Handle")
+Party = apps.get_model("parties", "Party")
 
 
 def test_handle_upsert_collision_refreshes_existing_row(db: None, monkeypatch: pytest.MonkeyPatch) -> None:

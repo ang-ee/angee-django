@@ -22,13 +22,13 @@ from rebac import (
 )
 from rebac.models import active_relationship_model
 from rebac.testing import assert_decisions
-from angee.iam.testing.roster.fixtures import roster_manager as _manager
 
 from angee.base.build import extension_source_map
 from angee.base.testing.permissions import bind_test_permissions as _apply_emitted_schema_paths
 from angee.base.testing.permissions import permission_addon as _addon
 from angee.base.testing.permissions import permissions_extension_addon as _contrib_addon
 from angee.iam.testing import create_platform_admin, create_user
+from angee.iam.testing.roster.fixtures import roster_manager as _manager
 from angee.integrate.testing.records import make_integration
 from angee.messaging.checks import check_messaging_seals
 from angee.messaging.testing.campaign import grant

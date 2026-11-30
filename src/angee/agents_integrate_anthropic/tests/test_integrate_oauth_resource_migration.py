@@ -11,7 +11,8 @@ from angee.agents_integrate_anthropic.compose_migrations.resources.rehome_anthro
     rehome,
     restore,
 )
-from angee.resources.testing.models import Resource
+
+Resource = apps.get_model("resources", "Resource")
 
 
 @pytest.mark.django_db
