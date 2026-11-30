@@ -1,4 +1,4 @@
-"""Foundation registry and permission fixtures requiring pytest and pytest-django."""
+"""Foundation registry, permission and test-database fixtures requiring pytest and pytest-django."""
 
 import gc
 import sys
@@ -153,6 +153,56 @@ def prime_content_types() -> None:
     content_types.get_for_models(*apps.get_models(), for_concrete_models=False)
 
 
+def post_migrate_senders() -> list[AppConfig]:
+    """The app configs a migrate or a flush sends ``post_migrate`` for, in sending order."""
+
+    return [config for config in apps.get_app_configs() if config.models_module is not None]
+
+
+def disable_autovacuum(*, sender: AppConfig, using: str, **kwargs: Any) -> None:
+    """Switch autovacuum off on every table of a PostgreSQL test database once migrate has built it.
+
+    A ``post_migrate`` receiver, connected by this plugin for every test database a
+    session migrates (each alias, each xdist worker's, a reused one) and by a host
+    running Django's test runner for its own. At the last app's turn, when every table
+    exists, it sets ``autovacuum_enabled`` and ``toast.autovacuum_enabled`` off, in one
+    transaction, on the tables the session's role owns that still lack them. The
+    setting survives a flush's ``TRUNCATE``, so a flush's signal costs one catalog
+    read. Other backends are left alone.
+
+    Tests roll back, and a test that rolls back more than 50 rows of a table makes
+    autovacuum due there. The vacuum lands during a later test, counts none of that
+    test's uncommitted rows and records the table as empty (``reltuples = 0``). Until
+    the next vacuum the planner estimates it at one row and plans every join over it as
+    a nested loop, so reads of seconds take minutes. A table never vacuumed is
+    estimated from its size instead.
+
+    With vacuum off, statistics a test records stand until the session ends. A test
+    that needs statistics ``ANALYZE``s the tables it filled, by name, inside its own
+    transaction, and never the whole database: that would record every table at the
+    rows it holds then, over the pages earlier tests left, and slow every later test.
+    """
+
+    connection = connections[using]
+    if connection.vendor != "postgresql" or sender is not post_migrate_senders()[-1]:
+        return
+    with transaction.atomic(using=using), connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+            " WHERE c.relkind = 'r' AND n.nspname = ANY(current_schemas(false))"
+            " AND pg_has_role(c.relowner, 'USAGE')"
+            " AND NOT coalesce(c.reloptions @> '{autovacuum_enabled=false}', false) ORDER BY 1"
+        )
+        for (table,) in cursor.fetchall():
+            cursor.execute(f"ALTER TABLE {table} SET (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
+
+
+def pytest_configure() -> None:
+    """Switch autovacuum off on each test database the session migrates (:func:`disable_autovacuum`)."""
+
+    post_migrate.connect(disable_autovacuum)
+
+
 def database_rows(connection: BaseDatabaseWrapper) -> Rows:
     """Return each table a flush clears that holds rows, with an ``INSERT`` statement and its parameters."""
 
@@ -227,7 +277,7 @@ def django_db_setup(
     Django's content-type cache and REBAC's process backend start again from them.
     """
 
-    configs = [config for config in apps.get_app_configs() if config.models_module is not None]
+    configs = post_migrate_senders()
     first, last = configs[0], configs[-1]
 
     def restore(*, sender: AppConfig, using: str, **kwargs: Any) -> None:
