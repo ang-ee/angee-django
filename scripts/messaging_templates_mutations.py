@@ -88,8 +88,7 @@ MUTATIONS: dict[str, tuple[bool, list[Edit]]] = {
         "outputs = None if name in OUTPUT_ATTRIBUTES else ENGINE_OUTPUT_ATTRIBUTES.get(name, frozenset())",
         "outputs = None if name in OUTPUT_ATTRIBUTES or name in ENGINE_OUTPUT_ATTRIBUTES else frozenset()")]),
     "M19 a link's host is its first character": (False, [(
-        "engine.py", 'LINK_HOST.fullmatch(re.split(r"[/?#]", rest[2:], maxsplit=1)[0])',
-        'rest[2:3] not in ("", "/", "?", "#")')]),
+        "engine.py", "LINK_HOST.fullmatch(authority)", 'authority[:1] not in ("", "/", "?", "#")')]),
     "M20 an end tag names any element": (False, [_END_TAGS]),
     "M21 a value keeps bidirectional overrides": (False, [(
         "walker.py", 'return UNPRINTED.sub("", value)', 'return re.sub(f"[{CONTROL_CHARACTERS}]", "", value)')]),

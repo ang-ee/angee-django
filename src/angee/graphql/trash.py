@@ -70,6 +70,6 @@ def trash_target(info: strawberry.Info, target_type: str, target_id: PublicID, *
             cast(Any, model.trash_model()),
             target_id,
             TRASH_PERMISSION,
-            narrow=lambda rows: cast(TrashQuerySet[Any], rows).trash_targets(),
+            shape=lambda rows: cast(TrashQuerySet[Any], rows).trash_targets(),
         ),
     )

@@ -358,15 +358,20 @@ function emitAppModule(runtimeDir, manifest, schemaNames, addonSources, installe
     "// Generated composed web runtime - do not edit by hand.",
     "// Vite dev/build regenerates this file; `manage.py compose` emits the manifest it reads.",
     "",
-    [...addonImports, ...themeImports, ...schemaImports].join("\n"),
+    // The runtime resolves `@angee/ui` types as its generated GraphQL modules do.
+    ['import type { ThemeDefinition } from "@angee/ui/theme-runtime";', ...addonImports, ...themeImports, ...schemaImports].join("\n"),
     "",
     `export const composedAddons = [${addonValues}] as const;`,
-    `export const composedThemeDefinitions = [${installedThemes.packages.map((_pkg, index) => `...canonicalThemes${index}`).join(", ")}].sort((left, right) => left.id.localeCompare(right.id));`,
-    // Only an addon package contributes themes; the deployment layer never does.
-    `const contributedThemeDefinitions = [${addonPackages.map((_pkg, index) => `addon${index}`).join(", ")}].flatMap((addon) => (addon.themes ?? []).map((entry) => "definition" in entry ? entry.definition : entry)).sort((left, right) => left.id.localeCompare(right.id));`,
-    "if (contributedThemeDefinitions.length !== composedThemeDefinitions.length || contributedThemeDefinitions.some((definition, index) => definition !== composedThemeDefinitions[index])) {",
-    "  throw new Error(\"Composed theme contributions must reference their package's canonical ./themes definitions in id order.\");",
-    "}",
+    // The list names its element type, which no spread supplies when no theme package is installed.
+    `export const composedThemeDefinitions = Array.of<ThemeDefinition<unknown>>(${installedThemes.packages.map((_pkg, index) => `...canonicalThemes${index}`).join(", ")}).sort((left, right) => left.id.localeCompare(right.id));`,
+    // Only an addon package contributes themes; the deployment layer never does. Every
+    // theme package is an addon package, so with none there is nothing to check.
+    ...(addonPackages.length === 0 ? [] : [
+      `const contributedThemeDefinitions = [${addonPackages.map((_pkg, index) => `addon${index}`).join(", ")}].flatMap((addon) => (addon.themes ?? []).map((entry) => "definition" in entry ? entry.definition : entry)).sort((left, right) => left.id.localeCompare(right.id));`,
+      "if (contributedThemeDefinitions.length !== composedThemeDefinitions.length || contributedThemeDefinitions.some((definition, index) => definition !== composedThemeDefinitions[index])) {",
+      "  throw new Error(\"Composed theme contributions must reference their package's canonical ./themes definitions in id order.\");",
+      "}",
+    ]),
     "",
     "async function fetchSchemaMetadata(url: string): Promise<unknown> {",
     "  const response = await fetch(url);",

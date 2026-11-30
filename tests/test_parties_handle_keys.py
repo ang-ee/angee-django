@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib
 import logging
 import re
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
@@ -28,6 +29,7 @@ from hypothesis import strategies as st
 from rebac import actor_context, system_context
 
 import tests.test_parties_circles  # noqa: F401 -- register the fixture model graph before database setup
+from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.models.identity import public_id_of
 from angee.messaging.testing.models import Channel, Handle, Message, Party, Person, Reaction, Recipient, Thread
 from angee.parties.managers import REPAIR_BATCH, EmailBasis, KeyRepair, ValueOwned
@@ -489,48 +491,69 @@ _PADDED_DOMAINS: dict[str, str] = {
     "example.test" + chr(0x2028): "example.test" + chr(0x2028),  # one IDNA 2003 prohibits keeps the label as typed
 }
 
+_VERSION_2: tuple[dict[Any, str], ...] = (
+    # The person-matching key: version 1's outputs, but for a domain with surrounding whitespace, which is now
+    # read through the domain-spelling rule before the Gmail check, the spellings IDNA 2003 sends as one domain,
+    # a name too long to be a domain, and the local part's case rule.
+    {
+        **_VERSION_1_VALUES,
+        ("email", "a.b@ gmail.com"): "ab@gmail.com",
+        **{("email", f"ada@{domain}"): f"ada@{one}" for domain, one in _IDNA_2003.items()},
+        **{("email", f"ada@{domain}"): f"ada@{one}" for domain, one in _LONGER_THAN_A_DOMAIN.items()},
+        **{("email", value): key for value, key in _LOCAL_PARTS.items()},
+        **{("email", f"Kate@{domain}"): f"kate@{key}" for domain, key in _PADDED_DOMAINS.items()},
+    },
+    {**_DOMAINS, **_IDNA_2003, **_LONGER_THAN_A_DOMAIN, **_PADDED_DOMAINS},
+    # The spelling key: letter case and domain spelling on email; none for what is no address, or off email.
+    {
+        ("email", "ada@example.test"): "ada@example.test",
+        ("email", "  Ada.Example@Example.TEST "): "ada.example@example.test",
+        ("email", "A.Lice+News@GMail.Com"): "a.lice+news@gmail.com",
+        ("email", "jörg@example.test"): "jörg@example.test",
+        ("email", "JÖRG@example.test"): "jörg@example.test",
+        ("email", "Ada@Bücher.example"): "ada@bücher.example",
+        ("email", "ada@XN--BCHER-KVA.example"): "ada@bücher.example",
+        ("email", "ada@xn--strae-oqa.example"): "ada@xn--strae-oqa.example",
+        ("email", "Straße@example.test"): "straße@example.test",
+        ("email", "STRASSE@example.test"): "strasse@example.test",
+        ("email", '"ADA EXAMPLE"@example.test'): '"ada example"@example.test',
+        ("email", "a.b@ gmail.com"): "a.b@gmail.com",
+        **{("email", f"Ada@{domain}"): f"ada@{one}" for domain, one in _IDNA_2003.items()},
+        **{("email", f"Ada@{domain}"): f"ada@{one}" for domain, one in _LONGER_THAN_A_DOMAIN.items()},
+        **{("email", value): key for value, key in _LOCAL_PARTS.items()},
+        **{("email", f"Kate@{domain}"): f"kate@{key}" for domain, key in _PADDED_DOMAINS.items()},
+        ("email", "n/a"): "",
+        ("imessage", "Ada@Example.test"): "",
+        ("phone", "+1 787 555 0100"): "",
+        ("whatsapp", "+420 777 123 456"): "",
+        **{(platform, "  Ada.Example "): "" for platform in (
+            "discord", "matrix", "signal", "slack", "telegram", "youtube", "facebook", "instagram", "linkedin",
+            "twitter", "other",
+        )},
+    },
+)
+
+# A capital sigma reads as the final sigma its word gives: the local part's runs are lower-cased whole.
+_FINAL_SIGMA: dict[str, str] = {
+    "\u039f\u0394\u039f\u03a3@example.test": "\u03bf\u03b4\u03bf\u03c2@example.test",
+    "\u03a3\u0391\u03a3@example.test": "\u03c3\u03b1\u03c2@example.test",
+    "\u039f\u0394\u039f\u03a3-\u03a7@example.test": "\u03bf\u03b4\u03bf\u03c2-\u03c7@example.test",
+    # A full stop is inside a word, so the sigma before it is no final one.
+    "\u039f\u0394\u039f\u03a3.\u03a7@example.test": "\u03bf\u03b4\u03bf\u03c3.\u03c7@example.test",
+    "\u03bf\u03b4\u03bf\u03c3@example.test": "\u03bf\u03b4\u03bf\u03c3@example.test",
+}
+
 NORMALIZATION_SAMPLE: dict[int, tuple[dict[Any, str], ...]] = {
     1: (_VERSION_1_VALUES, _DOMAINS),
-    2: (
-        # The person-matching key: version 1's outputs, but for a domain with surrounding whitespace, which is now
-        # read through the domain-spelling rule before the Gmail check, the spellings IDNA 2003 sends as one domain,
-        # a name too long to be a domain, and the local part's case rule.
+    2: _VERSION_2,
+    3: (
         {
-            **_VERSION_1_VALUES,
-            ("email", "a.b@ gmail.com"): "ab@gmail.com",
-            **{("email", f"ada@{domain}"): f"ada@{one}" for domain, one in _IDNA_2003.items()},
-            **{("email", f"ada@{domain}"): f"ada@{one}" for domain, one in _LONGER_THAN_A_DOMAIN.items()},
-            **{("email", value): key for value, key in _LOCAL_PARTS.items()},
-            **{("email", f"Kate@{domain}"): f"kate@{key}" for domain, key in _PADDED_DOMAINS.items()},
+            **_VERSION_2[0],
+            **{("email", value): key for value, key in _FINAL_SIGMA.items()},
+            ("imessage", "\u039f\u0394\u039f\u03a3@example.test"): "\u03bf\u03b4\u03bf\u03c2@example.test",
         },
-        {**_DOMAINS, **_IDNA_2003, **_LONGER_THAN_A_DOMAIN, **_PADDED_DOMAINS},
-        # The spelling key: letter case and domain spelling on email; none for what is no address, or off email.
-        {
-            ("email", "ada@example.test"): "ada@example.test",
-            ("email", "  Ada.Example@Example.TEST "): "ada.example@example.test",
-            ("email", "A.Lice+News@GMail.Com"): "a.lice+news@gmail.com",
-            ("email", "jörg@example.test"): "jörg@example.test",
-            ("email", "JÖRG@example.test"): "jörg@example.test",
-            ("email", "Ada@Bücher.example"): "ada@bücher.example",
-            ("email", "ada@XN--BCHER-KVA.example"): "ada@bücher.example",
-            ("email", "ada@xn--strae-oqa.example"): "ada@xn--strae-oqa.example",
-            ("email", "Straße@example.test"): "straße@example.test",
-            ("email", "STRASSE@example.test"): "strasse@example.test",
-            ("email", '"ADA EXAMPLE"@example.test'): '"ada example"@example.test',
-            ("email", "a.b@ gmail.com"): "a.b@gmail.com",
-            **{("email", f"Ada@{domain}"): f"ada@{one}" for domain, one in _IDNA_2003.items()},
-            **{("email", f"Ada@{domain}"): f"ada@{one}" for domain, one in _LONGER_THAN_A_DOMAIN.items()},
-            **{("email", value): key for value, key in _LOCAL_PARTS.items()},
-            **{("email", f"Kate@{domain}"): f"kate@{key}" for domain, key in _PADDED_DOMAINS.items()},
-            ("email", "n/a"): "",
-            ("imessage", "Ada@Example.test"): "",
-            ("phone", "+1 787 555 0100"): "",
-            ("whatsapp", "+420 777 123 456"): "",
-            **{(platform, "  Ada.Example "): "" for platform in (
-                "discord", "matrix", "signal", "slack", "telegram", "youtube", "facebook", "instagram", "linkedin",
-                "twitter", "other",
-            )},
-        },
+        _VERSION_2[1],
+        {**_VERSION_2[2], **{("email", value): key for value, key in _FINAL_SIGMA.items()}},
     ),
 }
 """What the normalization rule returns for a fixed sample, by ``Handle.NORMALIZATION_VERSION``.
@@ -541,12 +564,39 @@ the third is ``Handle.spelling_key_of`` by ``(platform, value)``, with every pla
 
 A released version's outputs never change: a host stores keys under its number, and only a
 new number makes provisioning write them again. A release is a tag (``v0.2.0`` the latest)
-and the changelog's dated section; no release carries the version yet, so versions 1 and 2
-are both unreleased. Version 1 is pinned as it was first stored; version 2, amended while
-unreleased (a name too long to be a domain kept as typed, the local part's case rule), is
-pinned as it will ship. Once a version is released, a change of the rule adds an entry under
-a new number and leaves the released ones as the record of what they returned.
+and the changelog's dated section; no release carries the version yet, so versions 1 to 3
+are unreleased. Version 1 is pinned as it was first stored; version 2, amended while
+unreleased (a name too long to be a domain kept as typed, the local part's case rule), as it
+was last stored. Version 3 (the local part's runs lower-cased whole, so a capital sigma reads
+as the final sigma its word gives) took a new number rather than amending 2, so a host that
+stored version 2's keys has them written again. Once a version is released, a change of the
+rule adds an entry under a new number and leaves the released ones as the record of what they
+returned.
 """
+
+
+NORMALIZATION_UNICODE: dict[int, str] = {3: "16.0.0"}
+"""The Unicode data (``unicodedata.unidata_version``) each version's outputs were pinned under.
+
+``str.lower``, and so the local part's case, the kept characters and the final sigma's context, read the interpreter's
+Unicode data: a newer one changes keys without a line of this code changing.
+"""
+
+
+def test_the_rule_was_pinned_under_the_unicode_data_this_interpreter_reads() -> None:
+    """An interpreter whose Unicode data differs is a change of the rule: check the sample under it, bump
+    ``Handle.NORMALIZATION_VERSION`` so provisioning keys stored handles again, and plan an iam data step for stored
+    account emails (``angee.base.email_addresses``)."""
+
+    version, unicode = Handle.NORMALIZATION_VERSION, unicodedata.unidata_version
+    pinned = NORMALIZATION_UNICODE.get(version)
+    assert pinned is not None, (
+        f"The handle rule's version {version} pins no Unicode data: once its sample is checked under this "
+        f"interpreter, add {version}: {unicode!r} to NORMALIZATION_UNICODE."
+    )
+    assert unicode == pinned, (
+        f"This interpreter reads Unicode {unicode}; the handle rule's version {version} was pinned under {pinned}."
+    )
 
 
 def test_the_rule_returns_what_its_version_pins_and_a_released_versions_outputs_never_change() -> None:
@@ -604,27 +654,55 @@ def test_a_value_padded_with_a_non_ascii_space_is_never_the_plain_address_and_as
             value, label = build(space), (position, f"U+{ord(space):04X}")
             spelling, person = keys_of(value)
             assert spelling != plain_keys[0] and person != plain_keys[1], label
-            domain = value.rpartition("@")[2].strip(Handle.ADDRESS_WHITESPACE)
+            domain = value.rpartition("@")[2].strip(ADDRESS_WHITESPACE)
             expected = position.startswith("domain") and bool(validate_email.validate_domain_part(domain))
             assert Handle.is_email_address(value) is expected, label
-    for space in Handle.ADDRESS_WHITESPACE:
+    for space in ADDRESS_WHITESPACE:
         for value in (space + plain, f"kate@{space}example.test", plain + space):
             assert keys_of(value) == plain_keys, f"U+{ord(space):04X}"
 
 
-def test_the_local_part_keeps_exactly_the_characters_whose_lower_case_would_be_ascii_or_of_another_length() -> None:
-    """The kept set is computed from ``str.lower``, never listed: today it is the Kelvin sign and ``İ``.
+def test_a_capital_sigma_keys_as_the_final_sigma_its_word_gives_so_both_greek_spellings_are_one_handle(
+    owner: Any,
+) -> None:
+    """``ΟΔΟΣ@`` is ``οδος@`` (the local part's runs are lower-cased whole), while ``οδοσ@`` stays an address of its
+    own; the Kelvin sign and ``İ`` stay as typed."""
 
-    A later Unicode version that widens or narrows the set fails here, where the change is seen.
-    """
+    def land(value: str) -> Any:
+        with system_context(reason="tests.parties.handle_keys.sigma"):
+            return Handle.objects.upsert(platform="email", value=value, created_by_id=owner.pk).pk
 
-    kept = {
-        character for character in map(chr, range(0x80, 0x110000))
-        if character.lower() != character and Handle.normalize_local_part(character) == character
-    }
-    assert kept == {"\u212a", "\u0130"}
-    assert Handle.normalize_local_part("\u212aATE") == "\u212aate"
-    assert Handle.normalize_local_part("\u212bNGSTR\u00d6M") == "\u00e5ngstr\u00f6m"
+    final = land("\u039f\u0394\u039f\u03a3@example.test")
+    assert land("\u03bf\u03b4\u03bf\u03c2@example.test") == final
+    assert land("\u03bf\u03b4\u03bf\u03c3@example.test") != final
+    assert Handle._base_manager.get(pk=final).spelling_key == "\u03bf\u03b4\u03bf\u03c2@example.test"
+    assert Handle.spelling_key_of("email", "\u212aATE@example.test") == "\u212aate@example.test"
+    assert Handle.spelling_key_of("email", "\u0130LKER@example.test") == "\u0130lker@example.test"
+
+
+def test_a_handle_keyed_before_the_final_sigma_rule_is_keyed_again_and_folded_into_the_handle_its_key_now_names(
+    owner: Any,
+) -> None:
+    """Version 2 keyed ``ΟΔΟΣ@`` as ``οδοσ@``, apart from a live ``οδος@``; the repair keys it as ``οδος@`` and folds
+    the two live handles of that address into the older, and a second run writes nothing."""
+
+    with system_context(reason="tests.parties.handle_keys.sigma"):
+        stale = Handle.objects.upsert(
+            platform="email", value="\u039f\u0394\u039f\u03a3@example.test", created_by_id=owner.pk,
+        )
+        # Version 2's keys for it: each character lower-cased alone, so the final sigma read as a medial one.
+        Handle._base_manager.filter(pk=stale.pk).update(
+            spelling_key="\u03bf\u03b4\u03bf\u03c3@example.test",
+            normalized_value="\u03bf\u03b4\u03bf\u03c3@example.test", normalized_version=2,
+        )
+        holder = Handle.objects.upsert(
+            platform="email", value="\u03bf\u03b4\u03bf\u03c2@example.test", created_by_id=owner.pk,
+        )
+    assert holder.pk != stale.pk
+    assert Handle.objects.renormalize_handles() == KeyRepair(saved=1, folded=1)
+    assert _live("\u03bf\u03b4\u03bf\u03c2@example.test") == [stale.pk]
+    assert Handle._base_manager.get(pk=holder.pk).merged_into_id == stale.pk
+    assert Handle.objects.renormalize_handles() == KeyRepair(saved=0)
 
 
 _OLD_ASCII_RULE_DOMAINS = ("example.test", "Example.TEST", "xn--bcher-kva.example", "gmail.com", " Bücher.Example ")

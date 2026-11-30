@@ -203,11 +203,11 @@ Each line names the ownership violation, the condition under which it is one, th
 
 ## Verify
 
-Validators: Django system checks over the built runtime (every `angee.E*` named above), composer drift detection, migration autodetection producing exactly the intended operations, the focused pytest module for the addon, lint, types on touched files and the layering tests. Their commands and roots are owned by `docs/checks.md#python-and-composition-contracts` (source root) and `docs/checks.md#composition-and-schema` (stack root). Build-review-verify loop: `.agents/skills/slice/SKILL.md#workflow`.
+Select validators under the [verification policy](../../../docs/checks.md#verification-policy): Django system checks over the built runtime (the affected `angee.E*` named above), composer drift detection, migration autodetection producing exactly the intended operations, the addon's focused tests, lint, types and layering checks. Commands and roots belong to [Python contracts](../../../docs/checks.md#python-and-composition-contracts) and [Composition and schema](../../../docs/checks.md#composition-and-schema).
 
 Done means: system checks are clean, the generated model module under `runtime/<app_label>/` shows the donors → source → parent bases you intended, a fresh migration adds only the declared columns/constraints, the resource's GraphQL enum (for `StateField`/`ImplClassField`) renders natively, and a focused test exercises the model verb and its queryset scope through the ambient actor.
 
-A jj workspace lane has no host, database or JS install: run the focused pytest module, lint, types on touched files and the layering tests there. Run the build, system checks, migration autodetection, permission sync, SDL and web codegen only on integrated `src`. False greens: the full suite runs with `--nomigrations` (`docs/checks.md#what-ci-actually-runs`), so a green suite says nothing about migration shape; a passing instance test does not cover cascade or queryset paths (`docs/backend/guidelines.md#rules`, "Never a database trigger or function").
+False greens: tests using `--nomigrations` do not prove migration shape ([CI coverage](../../../docs/checks.md#what-ci-actually-runs)); a passing instance test does not cover cascade or queryset paths (`docs/backend/guidelines.md#rules`, "Never a database trigger or function").
 
 ## Pitfalls
 

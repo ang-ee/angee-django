@@ -26,7 +26,6 @@ import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, replace
 from datetime import datetime
-from functools import cache
 from typing import Any, ClassVar, cast
 
 from django.apps import apps
@@ -55,6 +54,7 @@ from rebac import (
 )
 from rebac.mixins import RebacModelBase
 
+from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.fields.text import ColorField
@@ -105,18 +105,6 @@ from angee.tags.models import TaggedModel
 
 _HYPHENS_AS_SPACES = str.maketrans(dict.fromkeys("-\u2010\u2011", " "))
 """Hyphens a name may carry, read as the space they separate words with (``Party.comparable_name``)."""
-
-
-@cache
-def _local_part_character(character: str) -> str:
-    """One character of an email address's local part as :meth:`Handle.normalize_local_part` compares it.
-
-    Its lower case, unless it is a non-ASCII character whose lower case is ASCII or of another length: that one
-    is kept as it is. Computed from ``str.lower`` per character, so the set it keeps moves with Unicode.
-    """
-
-    lowered = character.lower()
-    return lowered if character.isascii() or (len(lowered) == 1 and not lowered.isascii()) else character
 
 
 class Party(
@@ -1099,11 +1087,12 @@ class Handle(
     ACCOUNT_PLATFORMS: ClassVar[tuple[str, ...]] = ("email", "phone")
     """Platforms whose value is itself an account's address: an email address, a phone number."""
 
-    NORMALIZATION_VERSION: ClassVar[int] = 2
+    NORMALIZATION_VERSION: ClassVar[int] = 3
     """The version of the normalization rule; bump it whenever the rule returns something else.
 
     The rule is :meth:`spelling_key_of`, :meth:`normalize_value` and
-    :meth:`normalize_email_domain`. ``spelling_key`` and ``normalized_value`` are
+    :meth:`normalize_email_domain`, with what they read from ``angee.base.email_addresses``
+    (the trim and the local part's case). ``spelling_key`` and ``normalized_value`` are
     stored, so a changed rule leaves stored keys behind. Each row carries the
     version its keys were computed under (:attr:`normalized_version`), and
     provisioning saves again the rows whose version is not this one
@@ -1155,52 +1144,28 @@ class Handle(
             return parsed.confidence >= 1.0
         return cls.identifies_account(parsed.platform, parsed.external_id)
 
-    ADDRESS_WHITESPACE: ClassVar[str] = "".join(character for character in map(chr, range(128)) if character.isspace())
-    """What an email address and its domain are trimmed of at either end: the ASCII characters ``str.isspace``
-    holds, and no other.
-
-    A non-ASCII space (a no-break space, an ideographic space) is kept, on either side of the ``@``, so a value it
-    pads never keys as the plain address and is a handle of its own. Before the ``@`` it is no address
-    (:meth:`is_email_address`: its name part holds a space). After it, it is one exactly when Django's domain rule
-    reads the space as a letter of the domain (it reads every character from U+00A1 to U+FFFF as one).
-    """
-
     @classmethod
     def spelling_key_of(cls, platform: str, value: str) -> str:
-        """Return what makes two spellings one email handle: the address trimmed of ASCII whitespace
-        (:attr:`ADDRESS_WHITESPACE`), its local part in one case (:meth:`normalize_local_part`) and its domain read by
-        :meth:`normalize_email_domain`; ``""`` on every other platform, where ``value`` itself is the address, and for
-        a value with no ``@``, which is no address and so has no other spelling.
+        """Return what makes two spellings one email handle: the address trimmed of ASCII whitespace only
+        (``angee.base.email_addresses.ADDRESS_WHITESPACE``), its local part in one case
+        (``angee.base.email_addresses.normalize_local_part``) and its domain read by :meth:`normalize_email_domain`;
+        ``""`` on every other platform, where ``value`` itself is the address, and for a value with no ``@``, which
+        is no address and so has no other spelling.
 
-        A provider's alias (a Gmail dot or plus-tag) is an address of its own,
-        which only the person-matching key (:meth:`normalize_value`) groups. A
-        live email handle is unique by it (``uq_handle_spelling_key``). The key is
-        stored: changing what this returns means bumping
-        :attr:`NORMALIZATION_VERSION`.
+        A non-ASCII space is part of the address it pads, on either side of the ``@``, so a value it pads never keys
+        as the plain address and is a handle of its own. Before the ``@`` it is no address (:meth:`is_email_address`:
+        its name part holds a space). After it, it is one exactly when Django's domain rule reads the space as a
+        letter of the domain (it reads every character from U+00A1 to U+FFFF as one). A provider's alias (a Gmail
+        dot or plus-tag) is an address of its own, which only the person-matching key (:meth:`normalize_value`)
+        groups. A live email handle is unique by it (``uq_handle_spelling_key``). The spelling key, and through it
+        the person-matching key and :meth:`is_spelling_of`, read a local part only through ``normalize_local_part``.
+        The key is stored: changing what this returns means bumping :attr:`NORMALIZATION_VERSION`.
         """
 
         if platform != cls.Platform.EMAIL:
             return ""
-        local, at, domain = (value or "").strip(cls.ADDRESS_WHITESPACE).rpartition("@")
-        return f"{cls.normalize_local_part(local)}@{cls.normalize_email_domain(domain)}" if at else ""
-
-    @staticmethod
-    def normalize_local_part(local: str) -> str:
-        """Return an email address's local part in the one case it compares by: no non-ASCII character may turn into
-        a different mailbox's ASCII letter.
-
-        Every character is lower-cased (``JOSÉ@`` and ``josé@``, ``MÜLLER@`` and ``müller@`` are one mailbox each)
-        but a non-ASCII character whose lower case would be ASCII or of another length, which is kept as typed: the
-        Kelvin sign (U+212A) would become ``k``, so the Kelvin sign followed by ``ate@`` would be ``kate@``'s handle,
-        and ``İ`` (U+0130) would become ``i`` and a combining dot. The kept characters are computed from ``str.lower``
-        per character, never listed, so a later Unicode version moves them with it; a test pins today's two. A sign
-        that lower-cases onto another letter outside ASCII still folds (the Angstrom sign onto ``å``, the Ohm sign onto
-        ``ω``). ``lower()``, not ``casefold()``: ``Straße@`` and ``STRASSE@`` stay two addresses. The spelling key
-        (:meth:`spelling_key_of`) and through it the person-matching key (:meth:`normalize_value`) and
-        :meth:`is_spelling_of` read a local part only through it.
-        """
-
-        return "".join(map(_local_part_character, local))
+        local, at, domain = (value or "").strip(ADDRESS_WHITESPACE).rpartition("@")
+        return f"{normalize_local_part(local)}@{cls.normalize_email_domain(domain)}" if at else ""
 
     @classmethod
     def domain_of(cls, platform: str, value: str) -> str:
@@ -1294,7 +1259,7 @@ class Handle(
         punycode, so such a name could not be sent as a domain, and a name of
         ligatures that each read as many letters (U+FDFA reads as 18) would
         otherwise outgrow the columns its keys are stored in. A domain is trimmed of
-        ASCII whitespace only (:attr:`ADDRESS_WHITESPACE`), as an address is: a non-ASCII
+        ASCII whitespace only (``ADDRESS_WHITESPACE``), as an address is: a non-ASCII
         space at either end stays in its label, which the codec reads as IDNA 2003 does
         (NFKC makes most such spaces an ASCII space; one it prohibits keeps the label as
         typed), so a padded domain never keys as the plain one.
@@ -1304,7 +1269,7 @@ class Handle(
         provision repair compares every row with this rule as it is.
         """
 
-        name = (domain or "").strip(Handle.ADDRESS_WHITESPACE).lower()
+        name = (domain or "").strip(ADDRESS_WHITESPACE).lower()
         labels = []
         for label in name.split("."):
             try:
@@ -1332,7 +1297,7 @@ class Handle(
         """Whether ``value`` can be an email address at all, read as :meth:`normalize_value` reads it.
 
         What cannot be an address is no address; anything else is one, however
-        unusual. Surrounding ASCII whitespace aside (:attr:`ADDRESS_WHITESPACE`), the value
+        unusual. Surrounding ASCII whitespace aside (``ADDRESS_WHITESPACE``), the value
         has exactly one ``@``, a non-empty name part in any script (``jörg@``, ``peña@``) with no
         whitespace, control or format character (Unicode categories ``Cc`` and
         ``Cf``: a zero-width space, a direction mark), and a domain that passes
@@ -1345,7 +1310,7 @@ class Handle(
 
         column = cls._meta.get_field("value")
         assert isinstance(column, models.Field) and column.max_length is not None
-        address = (value or "").strip(cls.ADDRESS_WHITESPACE)
+        address = (value or "").strip(ADDRESS_WHITESPACE)
         if not address or len(address) > min(cls.EMAIL_ADDRESS_LIMIT, column.max_length) or address.count("@") != 1:
             return False
         name, domain = address.split("@")

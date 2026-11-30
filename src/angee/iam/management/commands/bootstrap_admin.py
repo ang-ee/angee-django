@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from angee.iam.autoconfig import bootstrap_admin_settings
@@ -40,6 +41,9 @@ class Command(BaseCommand):
             )
         except ValueError as exc:
             raise CommandError(str(exc)) from exc
+        except ValidationError as exc:
+            # The account owner refuses the email (one a non-ASCII space pads): say so, as any other refused input.
+            raise CommandError(" ".join(exc.messages)) from exc
 
         action = "created" if created else "ensured"
         self.stdout.write(self.style.SUCCESS(f"bootstrap admin: {action} '{username}'"))

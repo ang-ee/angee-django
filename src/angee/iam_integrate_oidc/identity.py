@@ -270,6 +270,12 @@ class OidcIdentityResolver:
                 return manager.create_user_from_seed(
                     email or f"oidc-{sub}", fallback="oidc-user", email=email, **user_fields,
                 )
+        except ValidationError as error:
+            if "email" not in getattr(error, "error_dict", {}):
+                raise
+            # The account owner refuses the address (one a non-ASCII space pads): the sign-in fails as for any address
+            # the provider policy refuses.
+            raise IdentityFlowError(IDENTITY_RESOLUTION_FAILED, 403) from error
         except IntegrityError:
             user = self._find_by_email(email)
             if self.oauth_client.link_on_email_match and user is not None and can_authenticate_user(user):
