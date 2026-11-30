@@ -10,6 +10,22 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- Web packages require `react-hook-form` 7.92.0 and `@base-ui/react` 1.9.0. The declared
+  floors (`^7.80.0` or `^7.81.0`, and `^1.6.0`) admitted releases the framework's code does
+  not work with, so a host whose install resolved one met the older behaviour.
+  `react-hook-form` 7.92.0 replaces a field array's errors with its resolver's answer after a
+  row operation ([#14008](https://github.com/react-hook-form/react-hook-form/pull/14008)); on
+  7.91.0 a server's reasons under a record form's lines stayed marked on the cells after a
+  line was added, duplicated, removed or moved. `@base-ui/react` 1.9.0 accepts a readonly
+  array as a multiple combobox's value ([#5710](https://github.com/mui/base-ui/pull/5710)),
+  which the resource search box passes; on 1.8.0 and earlier `@angee/ui` does not typecheck
+  (TS4104 in `SearchBox.tsx`). `@angee/app`, `@angee/ui`, `@angee/storybook` and the
+  `decisions` and `messaging_integrate_imap` web fragments declare `^7.92.0`; `@angee/ui`
+  declares `^1.9.0`. **Upgrade:** a stack's `deps` job installs with `--frozen-lockfile`,
+  which refuses a lock that still records the old ranges, so relock once at the stack root
+  (`pnpm install --lockfile-only --no-frozen-lockfile`) and run the chain; its install then
+  picks up both floors.
+
 - `angee.scheduling`: **Changed behaviour. An occurrence read near year 9999 answers where its whole answer
   lies within Python's dates.** A recurrence ends with Python's dates (years 1 to 9999) in the rule's zone.
   Stepping a weekly rule's last week of 9999, dateutil builds that week's days in year 10000 and Python
