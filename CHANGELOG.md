@@ -13,25 +13,37 @@ live in code docstrings.
 - `angee.messaging_templates`: **A shipped template declares what every mail of its key must print.**
   `MessageTemplate.must_print`, a list of declared paths, is stated by a shipped
   template's resource row and held for every row of the key, an override or a
-  deployment's own row in any language (`key_must_print`, the union of the key's
-  baselines', shown read-only in the console under Variables). **Removed:** the
-  `must_print` argument of `send_as_system` and `MessageTemplate.render` (and its
-  bare-string `TypeError`): a sender's constant moves into its template's resource row
-  (`must_print: [link]`), as `iam_messaging`'s sign-in mail and `decisions_messaging`'s
-  three mails now do; their `must_print=` arguments and `QUESTION_LINK` and
-  `DIGEST_LINKS` are gone. **New behaviour:** the test send and both previews are held
-  to the key's requirement as the real send is, a refusal shown as any render refusal;
-  a save refuses a template whose text does not declare or print a required path
-  (`value_not_printed`), so a shipped row that does not print its own fails its load;
-  a requirement a reload adds logs each override that cannot print it, marks it
-  "default updated" and refuses "Keep override" for it. A later resource row that omits
-  `must_print` leaves the stored value: removing a requirement states `[]`. The content
-  hash fingerprints the column only when it states a requirement, so no existing row's
-  hash changes. **A host:** run `makemigrations` (the column, and the baseline
-  constraint `message_template_baseline_hash` replaced by
-  `message_template_baseline_columns`), reload the install tiers of `iam_messaging` and
-  `decisions_messaging`, and regenerate the SDL and `@angee/gql` (one read-only field,
-  `MessageTemplate.key_must_print`). No permission schema changes.
+  deployment's own row in any language: `MessageTemplate.key_must_print`, the union of
+  the key's baselines', which `MessageTemplateQuerySet` reads in the statement that reads
+  the row (`with_key_must_print()`; `effective_rows` does), and the console shows
+  read-only under Variables. **Removed:** the `must_print` argument of `send_as_system`
+  and `MessageTemplate.render` (and its bare-string `TypeError`): a sender's constant
+  moves into its template's resource row (`must_print: [link]`), as `iam_messaging`'s
+  sign-in mail and `decisions_messaging`'s three mails now do; their `must_print=`
+  arguments and `QUESTION_LINK` and `DIGEST_LINKS` are gone. **New behaviour:** the send,
+  the test send and the saved preview refuse a mail that does not print a path its key
+  must print (`value_not_printed`) as a render refusal, and the preview of unsaved edits
+  shows it as Save would refuse it (`SAVE_REFUSED`); a save refuses a template whose text
+  does not declare or print such a path. A resource load checks every stored baseline of
+  each key it loads, in every language, so a shipped row that cannot print what its key
+  must print fails the load whichever load came last, the refusal naming its template and
+  language; each other row of the key that cannot print it, or does not render, is logged.
+  "Keep override" refuses such an override: its gate (`can_keep_override`, whose walks a
+  list reads in one batch, the same statements at one row as at many) and the verb again
+  on the locked row for every caller, system work among them. A later resource row that
+  omits `must_print` leaves the stored value: a row that stops stating its paths states
+  `[]`. The content hash fingerprints the column only when it states a path, so only the
+  shipped rows that state one change hash. **A host:** run `makemigrations` (the column,
+  and the baseline constraint `message_template_baseline_hash` replaced by
+  `message_template_baseline_columns`), then run provision, which migrates and then
+  reloads the resources, before serving. Do not serve between a bare `migrate` and the
+  reload: until the reload no shipped row states a path, so an override that dropped the
+  sign-in link would be sent. The reload marks every existing override of the five
+  shipped rows (four keys) that now state paths "Default updated", not only those that
+  cannot print them, because those rows' hashes now fingerprint `must_print`. Regenerate
+  the SDL and `@angee/gql` (one read-only field, `MessageTemplateType.key_must_print`).
+  No permission schema changes: the field projects a fact of a row its reader already
+  reads, and only a resource load, as system work, writes the column.
 
 - `angee.resources`: **A post-load hook's refusal names its file.** A `ValidationError`
   raised by `ResourceLoadMixin.after_resource_load` arrives as `ResourceLoadError`

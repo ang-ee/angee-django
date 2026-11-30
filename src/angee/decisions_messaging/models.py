@@ -505,21 +505,19 @@ def _mail_one(
     render) is skipped as ``refused``, as is a refusal of the send keyed ``to``,
     which wrote nothing. ``values`` is read inside the transaction; ``None`` means
     nothing is left to mail (``skipped``); it is read in the language of ``user``'s
-    template row, so the text it gives reads in that language. What the mail must
-    show is its shipped template's to declare (``must_print``), which the send holds
-    every row of the key to. A send's refusal is classified by its sources
-    (``refusal_sources``), never its words: :func:`_refused_send` says what the run
-    does. The refusal is read inside the handler and what it comes to is raised after
-    it, so the run's error holds no reference to it (no cause, no context); only
-    messaging's channel refusals (:data:`RETRIED_REFUSALS`), fixed sentences the task
-    retries by their class, are raised as they are. The notice is written
-    after the send (:meth:`MailNoticeManager.record`), replacing the failed message
-    ``replacing`` when the person's notice holds one, so a send that raises writes
-    none and the next run mails the person; a notice another run wrote or replaced
-    first is ``already``, and this run's message rolls back with this notice. The
-    transaction is durable, never a savepoint: inside an outer transaction the
-    send's delivery would wait for it, and one person's failure would roll the
-    others back.
+    template row, so the text it gives reads in that language. A send's refusal is
+    classified by its sources (``refusal_sources``), never its words:
+    :func:`_refused_send` says what the run does. The refusal is read inside the
+    handler and what it comes to is raised after it, so the run's error holds no
+    reference to it (no cause, no context); only messaging's channel refusals
+    (:data:`RETRIED_REFUSALS`), fixed sentences the task retries by their class, are
+    raised as they are. The notice is written after the send
+    (:meth:`MailNoticeManager.record`), replacing the failed message ``replacing``
+    when the person's notice holds one, so a send that raises writes none and the
+    next run mails the person; a notice another run wrote or replaced first is
+    ``already``, and this run's message rolls back with this notice. The transaction
+    is durable, never a savepoint: inside an outer transaction the send's delivery
+    would wait for it, and one person's failure would roll the others back.
     """
 
     messages = apps.get_model("messaging", "Message").objects

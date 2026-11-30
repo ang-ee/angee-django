@@ -105,10 +105,10 @@ deployment needs a default brand kit for decision mail.
 
 The button links the question's page in the app: the deployment's public origin
 (`angee.base.origins.configured_public_origin`) joined with
-`Decision.get_absolute_url()`. Each shipped template declares it as what its mail
-must show (`must_print`): `question.url` in an asked or reminder mail, and
-`questions.*.url` in a digest, which lists a question only with its link and is not
-sent for an empty list. The person signs in if needed and decides there; no link in
+`Decision.get_absolute_url()`. Each shipped template declares the link as what
+every mail of its key must print (`must_print`, in
+[`resources/install/010_messaging_templates.messagetemplate.yaml`](resources/install/010_messaging_templates.messagetemplate.yaml));
+a digest lists a question only with its link and is not sent for an empty list. The person signs in if needed and decides there; no link in
 a mail decides anything, and none carries a token. The values a mail is written from
 are kept with its message, which administrators read, so they hold nothing secret.
 The frames that hold a link or an address hide every local from an error report
