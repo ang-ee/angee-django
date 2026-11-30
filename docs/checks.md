@@ -125,7 +125,7 @@ races](../tests/test_composed_messaging.py), and the
 [comment reply workflow and scheduling races](../tests/test_composed_workflows.py). The selection
 also runs every remaining PostgreSQL-only contract: row locks, hierarchy, IAM,
 [OIDC disconnect admission under the user lock](../tests/test_oidc.py),
-knowledge, [pgvector test-database readiness](../tests/test_postgresql_extensions.py),
+knowledge, [pgvector and autovacuum test-database readiness](../tests/test_postgresql_extensions.py),
 the test settings' [JIT-off sessions](../tests/test_postgresql_jit.py),
 messaging with its [channel owner](../tests/test_messaging_channel_concurrency.py) races,
 parties' [same-person pair](../tests/test_parties_same_as_concurrency.py) locks and
@@ -228,6 +228,11 @@ Existing databases do not inherit later changes to `template1`: recreate a
 reused test database with pytest's `--create-db`, or have a superuser enable
 `vector` in that database too. Enable it separately in an existing application
 database before migrating the pgvector addon with a non-superuser role.
+
+The [base test plugin](../src/angee/base/testing/fixtures.py) switches autovacuum off on
+every table of each PostgreSQL test database a run migrates, a composed host's included,
+because a vacuum landing while a test holds uncommitted rows records the table as empty
+and turns every later plan over it into nested loops.
 
 Local pytest remains serial and keeps its normal ordering: `addopts` disables
 pytest-randomly and does not select workers. An explicit `-p randomly` re-enables
