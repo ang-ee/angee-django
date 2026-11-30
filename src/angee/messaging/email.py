@@ -32,6 +32,7 @@ from requests.exceptions import ConnectionError as RequestsConnectionError
 from requests.exceptions import ConnectTimeout
 from urllib3.exceptions import MaxRetryError, NewConnectionError
 
+from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.serialization import strip_null_bytes
 from angee.integrate.errors import IntegrationError, is_transient_status
 from angee.messaging.backends import ChannelBackend, DeliveryOutcome, DeliveryUncertain, OutboundEmailNotConfigured
@@ -568,7 +569,7 @@ def _mailbox(name: str, address: str) -> str:
 
 
 def _address(name: Any, value: Any) -> str:
-    value = str(value or "").strip()
+    value = str(value or "").strip(ADDRESS_WHITESPACE)
     if "@" not in value:
         return ""
     return _mailbox(str(name or ""), value)
@@ -595,7 +596,7 @@ def _bare_address(address: str) -> str:
     """
 
     parsed = getaddresses([address])
-    bare = parsed[0][1].strip() if parsed else ""
+    bare = parsed[0][1] if parsed else ""
     handle_model = apps.get_model("parties", "Handle")
     return handle_model.spelling_key_of(handle_model.Platform.EMAIL, bare) or bare
 
