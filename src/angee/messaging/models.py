@@ -1505,10 +1505,10 @@ class Message(
             channel = cast(Channel, self.transport_channel(reason="messaging.reply_envelope"))
         sender = channel.outbound_sender()
         addressees = self.reply_addressees(actor=actor)
-        addresses = addressees.addresses
+        addresses, handle = addressees.addresses, addressees.handle
         _require_at_most(MessageManager.recipient_limit(), "recipients",
                          (("reply_to", tuple(address for address, _name in addresses)),))
-        if not addresses and (addressees.handle is None or not Handle.is_email_address(addressees.handle.value)):
+        if not addresses and (handle is None or not Handle.is_email_address(handle.value)):
             # The sender an answer falls back to is checked as a Reply-To address is.
             raise ValidationError({"parent": ValidationError(
                 "An email answer needs a Reply-To or a sender to address.", code="reply_unaddressed",
@@ -1516,7 +1516,7 @@ class Message(
         title = normalize_subject(cast(Thread, self.thread).display_title)
         return ReplyEnvelope(
             addresses=addresses,
-            handle_id=None if addresses else addressees.handle.pk,
+            handle_id=None if addresses or handle is None else handle.pk,
             subject=header_text(f"Re: {title}") if title else "",
             sender=sender,
         )
