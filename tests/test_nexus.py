@@ -36,13 +36,13 @@ from angee.messaging.testing.models import (
     Thread,
     ThreadFollower,
 )
+from angee.messaging.tests import test_messaging_graphql
+from angee.messaging.tests.test_messaging import ThreadedTicket
 from angee.nexus.models import Cadence as AbstractCadence
 from angee.nexus.models import Tie as AbstractTie
 from angee.nexus.testing.models import Cadence, Tie
 from angee.provenance.querysets import model_history
-from tests import test_messaging_graphql
 from tests.conftest import SchemaAddon, assert_private_hasura_insert_access
-from tests.test_messaging import ThreadedTicket
 
 nexus_schema = __import__("angee.nexus.schema", fromlist=["schemas"])
 User = get_user_model()

@@ -21,6 +21,7 @@ from angee.projects.timeline import TaskKind
 from angee.provenance.context import changeset
 from angee.provenance.timeline import ChangeKind
 from angee.timeline.reading import Timeline
+from angee.timeline.testing import assert_branch_omitted, assert_occurs
 from angee.workflows.states import RunStatus
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.models import WorkflowRun
@@ -30,36 +31,6 @@ from angee.workflows.testing.steps import document
 from angee.workflows.timeline import RunKind
 from tests.conftest import create_platform_admin, create_user, vault_for
 from tests.test_timeline_nexus import correspondence as correspondence  # noqa: F401 -- shared corpus
-
-
-def assert_occurs(kind, record, expected, actor):
-    """A warm record predicate costs one SELECT, even under an unrelated actor."""
-    kind.occurs(record)  # Warm native content-type identities.
-    with actor_context(actor or AnonymousUser()), CaptureQueriesContext(connection) as queries:
-        assert kind.occurs(record) is expected
-    assert len(queries) == 1, [query["sql"] for query in queries]
-    sql = queries[0]["sql"]
-    assert statement_startswith(sql, "SELECT 1 ") and "LIMIT 1" in sql
-    assert "rebac_" not in sql.lower()
-
-
-def assert_branch_omitted(kind, record, actor, source_model):
-    """Keep a history branch so absence is checked in an actual page statement."""
-    with system_context(reason="test.timeline.occurrence_history"), changeset(fresh=True):
-        record.save()
-
-    with override_settings(ANGEE_TIMELINE_KINDS=[
-        "angee.provenance.timeline.timeline_kinds", f"{type(kind).__module__}.timeline_kinds",
-    ]):
-        with CaptureQueriesContext(connection) as queries:
-            timeline = Timeline(record, actor)
-            page = timeline.page()
-        sql, = (query["sql"] for query in queries if '"timeline_source"' in query["sql"])
-        assert f'"{source_model._meta.db_table}"' not in sql
-        assert kind.id not in timeline.sources
-        assert next(summary.count for summary in page.kinds if summary.id == kind.id) == 0
-        assert all(entry.kind != kind.id and not entry.children for entry in page.entries)
-        assert page.needs_me == timeline.attention() == 0
 
 
 @pytest.mark.django_db(transaction=True)

@@ -7,13 +7,13 @@ from rebac import actor_context, system_context
 
 from angee.base.models.identity import public_id_of
 from angee.messaging.testing.models import Message, ThreadAttachment
+from angee.messaging.tests.test_messaging_source_threads import sourced as sourced  # noqa: F401 -- fixture
 from angee.messaging.timeline import CommentKind
 from angee.projects.testing.models import Task
 from tests.chatterdemo.models import ChatterDoc
 from tests.conftest import create_user
 from tests.messaging_campaign import comment_record as comment_record  # noqa: F401 -- fixture
 from tests.messaging_campaign import grant
-from tests.test_messaging_source_threads import sourced as sourced  # noqa: F401 -- fixture
 from tests.test_timeline import read_timeline, timeline_entries
 
 
