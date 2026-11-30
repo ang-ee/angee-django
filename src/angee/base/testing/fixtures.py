@@ -20,6 +20,7 @@ from pytest_django.plugin import DjangoDbBlocker
 from rebac.backends import reset_backend
 
 from angee.base.permissions import SCHEMA_BINDING
+from angee.base.testing.host import TEST_APPS_INI
 from angee.base.testing.permissions import composed_permissions as composed_permissions
 from angee.base.testing.permissions import emit_permissions
 
@@ -195,6 +196,12 @@ def disable_autovacuum(*, sender: AppConfig, using: str, **kwargs: Any) -> None:
         )
         for (table,) in cursor.fetchall():
             cursor.execute(f"ALTER TABLE {table} SET (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Recognize the addon's companion roots when pytest validates its configuration."""
+
+    parser.addini(TEST_APPS_INI, "Companion app roots composed by the addon test host.")
 
 
 def pytest_configure() -> None:

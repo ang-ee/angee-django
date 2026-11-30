@@ -30,6 +30,7 @@ from typing import Any
 from django.core.exceptions import ImproperlyConfigured
 
 SETTINGS_MODULE = "composed_test_settings"
+TEST_APPS_INI = "angee_test_apps"
 # Named for the host alone: a project's own ``runtime`` package elsewhere on the path must not shadow it.
 OUTPUT_MODULE = "composed_test_runtime"
 # The composer and Django read these; a host passes its own and nothing inherited.
@@ -178,6 +179,14 @@ def _check() -> None:
     call_command("check", databases=[])
 
 
+def test_apps(config: Path) -> tuple[str, ...]:
+    """Read the companion app roots declared in the addon's native pytest.ini."""
+
+    from iniconfig import IniConfig
+
+    return tuple(IniConfig(config).get("pytest", TEST_APPS_INI, default="").split())
+
+
 def run(
     addon: str, pytest_args: Sequence[str], *, hosts_dir: Path, apps: Sequence[str] = (), timeout: int = 1500,
 ) -> int:
@@ -195,7 +204,8 @@ def run(
     database = postgres_database(database_url, host_root) if database_url else sqlite_database(
         host_root / "test.sqlite3",
     )
-    write(host_root, [addon, *apps], database)
+    roots = tuple(dict.fromkeys((addon, *test_apps(config), *apps)))
+    write(host_root, roots, database)
     environ = host_environ(host_root, os.environ)
     compose(host_root, environ, if_stale=True, timeout=timeout)
     checks = subprocess.run([
@@ -204,8 +214,9 @@ def run(
     if checks.returncode:
         return checks.returncode
     return subprocess.run([
-        # The host owns the import path: pytest-django must not add an enclosing project's.
-        sys.executable, "-m", "pytest", "--ds", SETTINGS_MODULE, "-o", "django_find_project=false",
+        # The host owns the import path. The addon's cwd can shadow stdlib modules,
+        # and pytest-django must not add an enclosing project's path.
+        sys.executable, "-P", "-m", "pytest", "--ds", SETTINGS_MODULE, "-o", "django_find_project=false",
         "-c", str(config), "--confcutdir", str(package), "--nomigrations",
         "-o", f"cache_dir={host_root / '.pytest_cache'}",
         "-p", "django", "-p", "angee.base.testing.fixtures", *pytest_args,

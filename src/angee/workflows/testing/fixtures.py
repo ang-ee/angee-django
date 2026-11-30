@@ -11,21 +11,9 @@ from django.contrib.auth import get_user_model
 from rebac import system_context
 from rebac.roles import grant as grant_role
 
+from angee.jobs.testing import capture_tasks as capture_tasks
 from angee.workflows.steps import Step
 from angee.workflows.testing.drivers import RunFactory, register_steps
-from angee.workflows.testing.drivers import capture_tasks as capture_task_sends
-
-
-@pytest.fixture
-def capture_tasks() -> Iterator[list[tuple[str, dict[str, Any]]]]:
-    """Capture the test's task sends; a send happens when its transaction commits.
-
-    A transactional test captures each send at commit. A rollback test never commits:
-    wrap the action whose sends it asserts, absent ones included, in
-    ``django_capture_on_commit_callbacks(execute=True)``.
-    """
-    with capture_task_sends() as sent:
-        yield sent
 
 
 @pytest.fixture
