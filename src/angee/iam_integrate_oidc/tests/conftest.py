@@ -2,8 +2,6 @@
 
 import pytest
 
-from angee.base.testing.packages import addon_fixture_resources as addon_fixture_resources
-
 
 @pytest.fixture(autouse=True)
 def local_oauth_state(settings):

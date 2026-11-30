@@ -21,7 +21,6 @@ from angee.messaging.models import Thread as AbstractThread
 from angee.messaging.models import ThreadAttachment as AbstractThreadAttachment
 from angee.messaging.models import ThreadFollower as AbstractThreadFollower
 from angee.messaging.models import ThreadNotification as AbstractThreadNotification
-from angee.messaging_integrate_imap.models import ImapChannelSampling
 from angee.parties.models import Address as AbstractAddress
 from angee.parties.models import Circle as AbstractCircle
 from angee.parties.models import CircleMember as AbstractCircleMember
@@ -121,7 +120,7 @@ class Fragment(AbstractFragment):
         db_table = "test_messaging_fragment"
 
 
-class Channel(ChannelSpace, ImapChannelSampling, AbstractChannel, Integration):
+class Channel(ChannelSpace, AbstractChannel, Integration):
     """Concrete Integration child used to verify channel-owned message access."""
 
     rebac_grantable = AbstractChannel.rebac_grantable

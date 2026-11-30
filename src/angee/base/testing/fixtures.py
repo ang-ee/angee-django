@@ -24,6 +24,7 @@ from rebac.backends import reset_backend
 
 from angee.base.permissions import SCHEMA_BINDING
 from angee.base.testing.host import SETTINGS_MODULE, TEST_APPS_INI
+from angee.base.testing.packages import addon_fixture_resources as addon_fixture_resources
 from angee.base.testing.permissions import composed_permissions as composed_permissions
 from angee.base.testing.permissions import emit_permissions
 
