@@ -19,7 +19,7 @@
     "@angee/messaging": "workspace:*",
     "@angee/refine": "workspace:*",
     "@angee/ui": "workspace:*",
-    "react-hook-form": "^7.81.0"
+    "react-hook-form": "^7.92.0"
   },
   "peerDependencies": {
     "@tanstack/react-router": "^1",
