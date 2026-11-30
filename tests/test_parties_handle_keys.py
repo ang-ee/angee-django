@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib
 import logging
 import re
+import unicodedata
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
@@ -572,6 +573,25 @@ stored version 2's keys has them written again. Once a version is released, a ch
 rule adds an entry under a new number and leaves the released ones as the record of what they
 returned.
 """
+
+
+NORMALIZATION_UNICODE: dict[int, str] = {3: "16.0.0"}
+"""The Unicode data (``unicodedata.unidata_version``) each version's outputs were pinned under.
+
+``str.lower``, and so the local part's case, the kept characters and the final sigma's context, read the interpreter's
+Unicode data: a newer one changes keys without a line of this code changing.
+"""
+
+
+def test_the_rule_was_pinned_under_the_unicode_data_this_interpreter_reads() -> None:
+    """An interpreter whose Unicode data differs is a change of the rule: check the sample under it, bump
+    ``Handle.NORMALIZATION_VERSION`` so provisioning keys stored handles again, and plan an iam data step for stored
+    account emails (``angee.base.email_addresses``)."""
+
+    assert unicodedata.unidata_version == NORMALIZATION_UNICODE[Handle.NORMALIZATION_VERSION], (
+        f"This interpreter reads Unicode {unicodedata.unidata_version}; the handle rule's version "
+        f"{Handle.NORMALIZATION_VERSION} was pinned under {NORMALIZATION_UNICODE[Handle.NORMALIZATION_VERSION]}."
+    )
 
 
 def test_the_rule_returns_what_its_version_pins_and_a_released_versions_outputs_never_change() -> None:

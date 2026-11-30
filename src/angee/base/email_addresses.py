@@ -5,7 +5,9 @@ reads both and is versioned (``Handle.NORMALIZATION_VERSION``): a provision repa
 version moves. An account's email key (``UserManager.normalize_email`` in iam) reads both and is stored unversioned,
 so a change of what either returns needs an iam data step for the stored addresses; the fixed-point test of
 :func:`normalize_local_part` over every ``str.lower`` output is there to catch one. The domain is each owner's own:
-parties reads it through IDNA 2003, iam lower-cases it.
+parties reads it through IDNA 2003, iam lower-cases it. Both names read the interpreter's Unicode data
+(``str.isspace``, ``str.lower``): an interpreter upgrade that changes it is a change of the rule, for which parties
+bumps its version and iam needs a data step.
 """
 
 from __future__ import annotations
