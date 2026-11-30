@@ -14,7 +14,6 @@ from django.test.utils import CaptureQueriesContext
 from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.base.models.identity import public_id_of
-from angee.base.testing.packages import addon_fixture_resources as addon_fixture_resources
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon

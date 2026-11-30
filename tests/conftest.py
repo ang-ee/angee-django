@@ -10,7 +10,6 @@ from rebac import ObjectRef, to_object_ref
 
 from angee.agents.testing import models as agents_models  # noqa: F401 -- register shared FK targets
 from angee.base.testing.fixtures import installed_app_registry as installed_app_registry
-from angee.base.testing.packages import addon_fixture_resources as addon_fixture_resources
 from angee.base.testing.packages import make_addon as make_addon
 from angee.base.testing.packages import write_addon_package as write_addon_package
 from angee.decisions.testing import models as decisions_models  # noqa: F401 -- register shared FK targets

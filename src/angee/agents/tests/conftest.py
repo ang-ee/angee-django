@@ -9,7 +9,6 @@ from django.contrib.auth import get_user_model
 from rebac import actor_context, system_context
 
 from angee.agents.models import AgentLifecycle, RuntimeStatus
-from angee.base.testing.packages import addon_fixture_resources as addon_fixture_resources
 
 Agent = apps.get_model("agents", "Agent")
 AgentSession = apps.get_model("agents", "AgentSession")

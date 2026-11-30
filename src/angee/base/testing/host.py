@@ -226,6 +226,7 @@ def run(
         sys.executable, "-m", "pytest", "--ds", SETTINGS_MODULE, "-o", "django_find_project=false",
         "-c", str(config), "--confcutdir", str(package), "--nomigrations",
         "-o", f"cache_dir={host_root / '.pytest_cache'}",
+        "-o", "consider_namespace_packages=true",
         "-p", "django", "-p", "angee.base.testing.fixtures", *pytest_args,
     ], cwd=package, env=environ, check=False, timeout=timeout).returncode
 
