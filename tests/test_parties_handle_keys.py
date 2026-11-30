@@ -18,9 +18,9 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.core.management.base import OutputWrapper
+from django.core.management.base import CommandError, OutputWrapper
 from django.core.validators import validate_email
-from django.db import IntegrityError, connection, transaction
+from django.db import IntegrityError, OperationalError, connection, transaction
 from django.test.utils import CaptureQueriesContext, override_settings
 from django.utils import timezone
 from django_compose.provision import ProvisionContext
@@ -32,8 +32,9 @@ import tests.test_parties_circles  # noqa: F401 -- register the fixture model gr
 from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.models.identity import public_id_of
 from angee.messaging.testing.models import Channel, Handle, Message, Party, Person, Reaction, Recipient, Thread
+from angee.parties.management import KeyRepairIncomplete
 from angee.parties.managers import REPAIR_BATCH, EmailBasis, KeyRepair, ValueOwned
-from angee.provenance.context import changeset
+from angee.provenance.context import ChangesetRequired, changeset
 from angee.resources.testing.models import Resource
 from tests.conftest import create_platform_admin, create_user, make_integration
 
@@ -79,7 +80,8 @@ def _behind() -> int:
 
 @contextmanager
 def _unsaveable(handle: Any) -> Iterator[None]:
-    """While it lasts, writing ``handle``'s keys raises; a second attempt at it fails the test instead of spinning."""
+    """While it lasts, writing ``handle``'s keys meets an error of the row's own data (an integrity error); a second
+    attempt at it fails the test instead of spinning."""
 
     attempts: list[Any] = []
     derive = Handle.derived_keys
@@ -90,7 +92,7 @@ def _unsaveable(handle: Any) -> Iterator[None]:
         if attempts:
             pytest.fail("One run attempted the same row twice.")
         attempts.append(row.pk)
-        raise RuntimeError("This row cannot be saved.")
+        raise IntegrityError("This row cannot be saved.")
 
     with mock.patch.object(Handle, "derived_keys", refuse):
         yield
@@ -371,21 +373,139 @@ def test_without_a_cap_the_command_saves_every_batch_and_never_prints_the_cap_li
     assert _behind() == 0
 
 
+def test_a_key_write_the_database_refuses_is_counted_and_the_rest_of_its_batch_is_saved(
+    owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real unique-key violation (``uq_handle_spelling_key``) met by the key write is the row's own error: it is
+    counted and the batch goes on, on SQLite and on PostgreSQL alike. The history write rolls back its own savepoint;
+    the walk's own is the next test's."""
+
+    with system_context(reason="tests.parties.handle_keys.violation"):
+        live = Handle.objects.upsert(platform="email", value="ada@example.test", created_by_id=owner.pk)
+    zed, ada, amy = _spelled(owner, "zed@example.test", "ADA@example.test", "amy@example.test")
+    # The owner's question answered as if no live handle held the key, so the write itself meets the index.
+    monkeypatch.setattr(Handle, "value_owner", lambda self: None)
+
+    assert Handle.objects.renormalize_handles() == KeyRepair(saved=2, failed=1, remaining=1)
+
+    assert [_stored(row)[:2] for row in (zed, amy)] == [
+        ("zed@example.test", Handle.NORMALIZATION_VERSION), ("amy@example.test", Handle.NORMALIZATION_VERSION),
+    ]
+    assert _stored(ada) == ("", 1, None)
+    assert _stored(live) == ("ada@example.test", Handle.NORMALIZATION_VERSION, None)
+
+
+def test_a_row_the_database_refuses_part_way_is_rolled_back_to_the_walks_savepoint(
+    owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row's statements outside the history write, one written and the next refused, are rolled back together to
+    the walk's savepoint for the row, and the batch goes on with its next row, on SQLite and on PostgreSQL alike."""
+
+    with system_context(reason="tests.parties.handle_keys.violation"):
+        live = Handle.objects.upsert(platform="email", value="ada@example.test", created_by_id=owner.pk)
+    zed, ada, amy = _spelled(owner, "zed@example.test", "ADA@example.test", "amy@example.test")
+    table, key = connection.ops.quote_name(Handle._meta.db_table), connection.ops.quote_name(Handle._meta.pk.column)
+    owner_of = Handle.value_owner
+
+    def value_owner(self: Any) -> Any:
+        if self.pk == ada.pk:
+            with connection.cursor() as cursor:
+                cursor.execute(f"UPDATE {table} SET display_name = %s WHERE {key} = %s", ["part-way", self.pk])
+                cursor.execute(f"UPDATE {table} SET spelling_key = %s WHERE {key} = %s", [live.spelling_key, self.pk])
+        return owner_of(self)
+
+    monkeypatch.setattr(Handle, "value_owner", value_owner)
+
+    assert Handle.objects.renormalize_handles() == KeyRepair(saved=2, failed=1, remaining=1)
+
+    assert [_stored(row)[:2] for row in (zed, amy)] == [
+        ("zed@example.test", Handle.NORMALIZATION_VERSION), ("amy@example.test", Handle.NORMALIZATION_VERSION),
+    ]
+    assert (_stored(ada), Handle._base_manager.get(pk=ada.pk).display_name) == (("", 1, None), "")
+
+
+@pytest.mark.parametrize("error", [RuntimeError, OperationalError])
+def test_an_error_that_is_not_a_rows_own_stops_the_run_and_keeps_only_the_batches_before_it(
+    owner: Any, monkeypatch: pytest.MonkeyPatch, error: type[Exception],
+) -> None:
+    """Anything but a row's own data error stops the run at once: the batch in progress is rolled back, rows it had
+    saved included, and the batches committed before it stay saved; the next run resumes."""
+
+    monkeypatch.setattr("angee.parties.managers.REPAIR_BATCH", 2)
+    stale = [_stored_with(owner, f"ada-{index}@xn--bcher-kva.example", "behind") for index in range(5)]
+    derive = Handle.derived_keys
+
+    def broken(row: Any) -> dict[str, Any]:
+        if row.pk == stale[3].pk:
+            raise error("Not the row's own error.")
+        return derive(row)
+
+    with mock.patch.object(Handle, "derived_keys", broken), pytest.raises(error, match="Not the row's own"):
+        Handle.objects.renormalize_handles()
+
+    assert [_keyed(row)[1] for row in stale] == [Handle.NORMALIZATION_VERSION] * 2 + [0] * 3
+    assert Handle.objects.renormalize_handles() == KeyRepair(saved=3)
+
+
+@pytest.mark.parametrize(("error", "stops"), [(RuntimeError, True), (OperationalError, True), (IntegrityError, False)])
+def test_a_fold_that_raises_stops_the_run_unless_the_error_is_the_rows_own(
+    owner: Any, monkeypatch: pytest.MonkeyPatch, error: type[Exception], stops: bool,
+) -> None:
+    """The deferred fold is held to the same line: a row's own data error is counted and the row left behind, any
+    other error stops the run after the batch before it committed."""
+
+    older, newer = _spelled(owner, "fay@example.test", "Fay@Example.test")
+
+    def fold(self: Any, merged: Any, **options: Any) -> Any:
+        raise error("The fold cannot be written.")
+
+    monkeypatch.setattr(Handle, "fold", fold)
+    if stops:
+        with pytest.raises(error, match="The fold cannot be written."):
+            Handle.objects.renormalize_handles()
+    else:
+        assert Handle.objects.renormalize_handles() == KeyRepair(saved=1, failed=1, remaining=1)
+
+    assert _stored(older) == ("fay@example.test", Handle.NORMALIZATION_VERSION, None)
+    assert _stored(newer) == ("", 1, None)
+
+
+@pytest.mark.entrypoint_boundaries
+@pytest.mark.django_db
+def test_with_no_boundary_open_the_repair_stops_at_the_first_row_with_provenances_error() -> None:
+    """On a host with provenance in strict mode, a run outside the server entrypoint has no changeset boundary: the
+    repair raises provenance's ``ChangesetRequired`` at the first row and saves nothing, where it counted every row
+    as failed and returned."""
+
+    with changeset(fresh=True, change_reason="tests.parties.handle_keys.setup"):
+        owner = create_user("handle-keys-boundary-owner")
+        stale = [_stored_with(owner, f"ada-{index}@example.test", "behind") for index in range(3)]
+
+    with pytest.raises(ChangesetRequired):
+        call_command("renormalize_handles", stdout=StringIO(), stderr=StringIO())
+
+    assert [_keyed(row)[1] for row in stale] == [0, 0, 0]
+
+
 def test_an_operator_sees_how_many_rows_could_not_be_saved(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Rows that failed are reported apart from rows a cap left: without a cap there is no cap line for them."""
+    """The rest of the backlog is saved and reported, then the command ends non-zero naming the rows it could not save;
+    without a cap there is no cap line for them."""
 
     monkeypatch.setattr("angee.parties.managers.REPAIR_BATCH", 2)
     stale = [_stored_with(owner, f"ada-{index}@xn--bcher-kva.example", "behind") for index in range(3)]
     output, errors = StringIO(), StringIO()
 
-    with _unsaveable(stale[1]):
+    with _unsaveable(stale[1]), pytest.raises(KeyRepairIncomplete) as incomplete:
         call_command("renormalize_handles", stdout=output, stderr=errors)
 
     assert output.getvalue().splitlines() == ["Saved the keys of 2 handle(s) again."]
-    assert errors.getvalue().splitlines() == [
+    assert errors.getvalue() == ""
+    assert (str(incomplete.value), incomplete.value.returncode) == (
         "The keys of 1 handle(s) could not be saved; the log has each error, "
         "and the next provision or renormalize_handles run tries them again.",
-    ]
+        1,
+    )
+    assert [_keyed(handle)[1] for handle in stale] == [Handle.NORMALIZATION_VERSION, 0, Handle.NORMALIZATION_VERSION]
 
 
 def test_every_provision_saves_the_whole_backlog(owner: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -408,6 +528,45 @@ def test_every_provision_saves_the_whole_backlog(owner: Any, monkeypatch: pytest
         (f"ada-{index}@bücher.example", Handle.NORMALIZATION_VERSION) for index in range(5)
     ]
     assert "Saved the keys of 0 handle(s) again." in provision()
+
+
+def test_a_provision_with_a_row_it_cannot_save_writes_the_count_and_goes_on_to_its_other_repairs(
+    owner: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One row the database refuses never holds a deployment: the hook writes the key repair's message to the
+    provision's error output, the rest of the backlog is saved, and the repairs after it run."""
+
+    monkeypatch.setattr("angee.parties.managers.REPAIR_BATCH", 2)
+    stale = [_stored_with(owner, f"ada-{index}@xn--bcher-kva.example", "behind") for index in range(3)]
+    output, errors = StringIO(), StringIO()
+
+    with _unsaveable(stale[1]):
+        apps.get_app_config("parties").compose_provision(
+            ProvisionContext("default", OutputWrapper(output), OutputWrapper(errors)))
+
+    assert errors.getvalue().splitlines() == [
+        "The keys of 1 handle(s) could not be saved; the log has each error, "
+        "and the next provision or renormalize_handles run tries them again.",
+    ]
+    reported = output.getvalue().splitlines()
+    assert reported[0] == "Saved the keys of 2 handle(s) again."
+    assert [line.split(" ", 1)[0] for line in reported[1:]] == ["Saved", "Stated", "Granted", "Moved"]
+    assert [_keyed(handle)[1] for handle in stale] == [Handle.NORMALIZATION_VERSION, 0, Handle.NORMALIZATION_VERSION]
+
+
+@pytest.mark.parametrize("error", [RuntimeError, CommandError])
+def test_a_provision_stops_on_an_error_that_is_not_a_rows_own(owner: Any, error: type[Exception]) -> None:
+    """The hook catches the key repair's own report alone: any other error, another command error included, stops the
+    key repair and the provision."""
+
+    _stored_with(owner, "ada@xn--bcher-kva.example", "behind")
+
+    def broken(row: Any) -> dict[str, Any]:
+        raise error("Not the row's own error.")
+
+    with mock.patch.object(Handle, "derived_keys", broken), pytest.raises(error, match="Not the row's own"):
+        apps.get_app_config("parties").compose_provision(
+            ProvisionContext("default", OutputWrapper(StringIO()), OutputWrapper(StringIO())))
 
 
 def test_the_keys_version_is_no_field_of_the_handle_a_reader_sees() -> None:
