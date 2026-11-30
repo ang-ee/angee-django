@@ -1156,27 +1156,27 @@ def framework_testpaths(root: Path) -> list[str]:
     return config["testpaths"]
 
 
-def validate_framework_suites(root: Path) -> None:
+def validate_framework_suites(root: Path, suites: dict[Path, str]) -> None:
     """An addon test directory must have a native host or be covered by shared pytest."""
     undeclared = [
         path.relative_to(root) for path in sorted(root.glob("src/angee/*/tests"))
-        if path.is_dir() and not (path.parent / "pytest.ini").is_file()
+        if path.is_dir() and path.parent.relative_to(root) not in suites
     ]
     if undeclared:
         shared = tuple(map(Path, framework_testpaths(root)))
         missing = [directory for directory in undeclared if not any(directory.is_relative_to(path) for path in shared)]
         if missing:
             locations = ", ".join(path.as_posix() for path in missing)
-            raise ValueError(f"addon suite requires a native pytest.ini: {locations}")
+            raise ValueError(f"test suite requires native addon ownership or shared pytest testpaths: {locations}")
 
 
 def selection_plan(
     root: Path, base: str | None, head: str | None, *, framework: bool,
     apps: Sequence[str], extra: Sequence[str], donor: Path | None, pytest_args: Sequence[str],
 ) -> tuple[dict[str, Selection], dict]:
-    if framework:
-        validate_framework_suites(root)
     plan = inputs(root, base, head, apps=apps, extra=extra, donor=donor)
+    if framework and (plan.fallback or not all(map(metadata_input, plan.changes))):
+        validate_framework_suites(root, isolated_suites(root, plan.graph.owners))
     packages, stack = web_plan(
         root, plan.changes, plan.graph, plan.suites, base=base, fallback=plan.comparison_fallback,
         additions=plan.additions, graph_fallback=plan.graph_fallback, framework=framework,
