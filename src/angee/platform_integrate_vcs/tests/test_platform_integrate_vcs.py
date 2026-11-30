@@ -3,22 +3,31 @@
 from __future__ import annotations
 
 import sys
+from importlib.metadata import EntryPoint
 from pathlib import Path
 
 import pytest
+from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
 from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 from pydantic import BaseModel
 from rebac import system_context
 
-import tests.test_marketplace_graphql  # noqa: F401 -- register the source model graph before database setup
+from angee.base.testing.packages import make_addon
 from angee.base.testing.queries import statement_startswith
+from angee.integrate.testing.records import make_integration
 from angee.integrate_vcs.backend import RepoDescriptor, VCSBackend, source_path, tree_entries
+from angee.platform import models as platform_models
 from angee.platform.discovery import facts_from_distribution, installed_entry_points
+from angee.platform.testing import catalogue_package
 from angee.platform_integrate_vcs import catalog
-from tests.conftest import Addon, Repository, Source, VcsBridge, catalogue_package, make_integration
-from tests.wheel_fixtures import write_wheel
+from angee.platform_integrate_vcs.tests.wheel_fixtures import write_wheel
+
+Addon = apps.get_model("platform", "Addon")
+Repository = apps.get_model("integrate_vcs", "Repository")
+Source = apps.get_model("integrate_vcs", "Source")
+VcsBridge = apps.get_model("integrate_vcs", "VcsBridge")
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -55,7 +64,7 @@ class CatalogueBackend(VCSBackend):
 @pytest.fixture
 def catalog_source(db, tmp_path, settings):
     settings.ANGEE_VCS_BACKEND_CLASSES = {
-        **settings.ANGEE_VCS_BACKEND_CLASSES, "local": "tests.test_platform_integrate_vcs.CatalogueBackend",
+        **settings.ANGEE_VCS_BACKEND_CLASSES, "local": f"{__name__}.CatalogueBackend",
     }
     artifact = write_wheel(
         tmp_path / "addons/base/base.whl", requirements=("angee-iam", "catalog-remote-dependency"),
@@ -261,3 +270,124 @@ def test_catalogue_distribution_uniqueness_remains_database_enforced():
         Addon.objects.create(name="example.foo_bar", distribution="example-foo-bar")
         with pytest.raises(IntegrityError), transaction.atomic():
             Addon.objects.create(name="example.foo.bar", distribution="example-foo-bar")
+
+
+def test_reconciliation_projects_native_facts_and_preserves_catalogue_history(
+    db, tmp_path, monkeypatch
+) -> None:
+    """Direct dependencies survive every state; live counts and admission follow Django; a rerun writes only changes."""
+
+    with monkeypatch.context() as patch:
+        del db
+        addon = apps.get_model("platform", "Addon")
+        repository_model = apps.get_model("integrate_vcs", "Repository")
+        loaded = make_addon(name="fakeaddon.loaded", path=tmp_path / "loaded", depends_on=("django.contrib.auth",))
+        loaded.apps = apps
+        loaded.models = {"repository": repository_model}
+        installed_manifest = catalogue_package("fakeaddon.base", depends_on=(loaded.name,))
+        local_manifest = catalogue_package(name="example.unavailable", depends_on=("fakeaddon.base",))
+        available = {
+            loaded.name: (catalogue_package(loaded.name), Path(loaded.path)),
+            "fakeaddon.base": (
+                installed_manifest,
+                EntryPoint(name="fakeaddon.base", value="fakeaddon.base", group="angee.addons"),
+            ),
+            local_manifest["name"]: (local_manifest, tmp_path / "unavailable"),
+        }
+        def resource_counts():
+            return {loaded.name: 7, "fakeaddon.base": 99}
+
+        patch.setattr(platform_models, "available_addons", lambda **kwargs: available)
+        patch.setattr(platform_models.composed, "addons", lambda: [loaded])
+        patch.setattr(platform_models.composed, "root_app_aliases", lambda: {loaded.name: loaded.name})
+        patch.setattr(platform_models.composed, "resource_counts", resource_counts)
+        with system_context(reason="test.platform.reconcile-native-facts"):
+            addon.objects.create(
+                name="fakeaddon.base",
+                state=addon.AddonState.ENABLED,
+                forced=True,
+                pending=True,
+                model_count=9,
+                field_count=9,
+                resource_count=9,
+                model_labels=["stale.Model"],
+            )
+            historical = addon.objects.create(
+                name="example.gone",
+                source=addon.AddonSource.LOCAL,
+                state=addon.AddonState.ENABLED,
+                depends_on=["example.historical_dependency"],
+                forced=True,
+                pending=True,
+                model_count=9,
+            )
+            remote = addon.objects.create(
+                name="example.remote",
+                source=addon.AddonSource.REMOTE,
+                depends_on=["example.remote_dependency"],
+                vcs_path="addons/remote",
+            )
+            materialised = addon.objects.create(
+                name=local_manifest["name"],
+                source=addon.AddonSource.REMOTE,
+                vcs_path="addons/unavailable",
+            )
+
+            addon.objects.reconcile_from_registry(desired=frozenset({loaded.name}))
+
+            enabled = addon.objects.get(name=loaded.name)
+            disabled = addon.objects.get(name="fakeaddon.base")
+            historical.refresh_from_db()
+            remote.refresh_from_db()
+            materialised.refresh_from_db()
+        assert (enabled.state, enabled.source, enabled.kind) == (
+            addon.AddonState.ENABLED,
+            addon.AddonSource.INSTALLED,
+            addon.AddonKind.CONSUMER,
+        )
+        assert enabled.distribution == "fakeaddon-loaded"
+        assert enabled.requirements == []
+        assert enabled.depends_on == []
+        assert enabled.depended_by == ["fakeaddon.base"]
+        assert enabled.forced is False
+        assert enabled.pending is False
+        assert (enabled.model_count, enabled.resource_count) == (1, 7)
+        assert enabled.field_count == len(repository_model._meta.fields) + len(repository_model._meta.many_to_many)
+        assert enabled.model_labels == [repository_model._meta.label_lower]
+        assert (disabled.state, disabled.source, disabled.label) == (
+            addon.AddonState.DISABLED, addon.AddonSource.INSTALLED, ""
+        )
+        assert disabled.depends_on == [loaded.name]
+        assert disabled.depended_by == [local_manifest["name"]]
+        assert (disabled.model_count, disabled.field_count, disabled.resource_count) == (0, 0, 0)
+        assert disabled.model_labels == []
+        assert (disabled.forced, disabled.pending) == (False, False)
+        assert historical.state == addon.AddonState.REMOVED
+        assert historical.depends_on == ["example.historical_dependency"]
+        assert (historical.forced, historical.pending, historical.model_count) == (False, False, 0)
+        assert (remote.source, remote.state, remote.depends_on, remote.vcs_path) == (
+            addon.AddonSource.REMOTE,
+            addon.AddonState.DISABLED,
+            ["example.remote_dependency"],
+            "addons/remote",
+        )
+        assert (materialised.source, materialised.state, materialised.label) == (
+            addon.AddonSource.INSTALLED,
+            addon.AddonState.DISABLED,
+            "",
+        )
+        assert materialised.depends_on == ["fakeaddon.base"]
+        assert materialised.vcs_path == "addons/unavailable"
+        assert str(materialised) == local_manifest["name"]
+
+        table = connection.ops.quote_name(addon._meta.db_table)
+        installed_manifest["description"] = "Changed upstream"
+        for written in (1, 0):
+            with system_context(reason="test.platform.reconcile-diff"), CaptureQueriesContext(connection) as queries:
+                addon.objects.reconcile_from_registry(desired=frozenset({loaded.name}))
+                assert addon.objects.get(name="fakeaddon.base").description == "Changed upstream"
+            writes = [
+                query["sql"] for query in queries
+                if table in query["sql"] and statement_startswith(query["sql"], ("INSERT", "UPDATE", "DELETE"))
+            ]
+            assert len(writes) == written, writes

@@ -249,7 +249,7 @@ def test_installer_check_reports_every_backend_fault_with_distinct_ids(
 
     settings.ANGEE_ADDON_INSTALLER_BACKEND = "absent"
     settings.ANGEE_ADDON_INSTALLER_BACKEND_CLASSES = {
-        "missing": "tests.test_addon_installer.MissingBackend",
+        "missing": f"{__name__}.MissingBackend",
         "wrong_base": "builtins.str",
     }
 

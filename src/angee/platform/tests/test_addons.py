@@ -16,13 +16,11 @@ from django.test.utils import CaptureQueriesContext, isolate_apps
 from django_compose.components import enabled_apps
 from rebac import system_context
 
-import tests.test_platform_install  # noqa: F401 -- register fixture models before database setup
 from angee.base.testing.packages import write_addon_distribution
-from angee.base.testing.queries import statement_startswith
 from angee.platform import models as platform_models
 from angee.platform.discovery import available_addons
+from angee.platform.testing import catalogue_package
 from angee.resources.models import Resource as AbstractResource
-from tests.conftest import catalogue_package, make_addon
 
 
 @pytest.mark.parametrize("editable", [False, True])
@@ -87,127 +85,6 @@ def _installed_addon(root: Path, name: str, monkeypatch, *, depends_on=(), label
     monkeypatch.syspath_prepend(str(root))
     write_addon_distribution(package, name, depends_on=depends_on, label=label, metadata_root=root)
     return AppConfig.create(name)
-
-
-def test_reconciliation_projects_native_facts_and_preserves_catalogue_history(
-    db, tmp_path, monkeypatch
-) -> None:
-    """Direct dependencies survive every state; live counts and admission follow Django; a rerun writes only changes."""
-
-    with monkeypatch.context() as patch:
-        del db
-        addon = apps.get_model("platform", "Addon")
-        line = apps.get_model("linesdemo", "DocumentLine")
-        loaded = make_addon(name="fakeaddon.loaded", path=tmp_path / "loaded", depends_on=("django.contrib.auth",))
-        loaded.apps = apps
-        loaded.models = {"documentline": line}
-        installed_manifest = catalogue_package("fakeaddon.base", depends_on=(loaded.name,))
-        local_manifest = catalogue_package(name="example.unavailable", depends_on=("fakeaddon.base",))
-        available = {
-            loaded.name: (catalogue_package(loaded.name), Path(loaded.path)),
-            "fakeaddon.base": (
-                installed_manifest,
-                EntryPoint(name="fakeaddon.base", value="fakeaddon.base", group="angee.addons"),
-            ),
-            local_manifest["name"]: (local_manifest, tmp_path / "unavailable"),
-        }
-        def resource_counts():
-            return {loaded.name: 7, "fakeaddon.base": 99}
-
-        patch.setattr(platform_models, "available_addons", lambda **kwargs: available)
-        patch.setattr(platform_models.composed, "addons", lambda: [loaded])
-        patch.setattr(platform_models.composed, "root_app_aliases", lambda: {loaded.name: loaded.name})
-        patch.setattr(platform_models.composed, "resource_counts", resource_counts)
-        with system_context(reason="test.platform.reconcile-native-facts"):
-            addon.objects.create(
-                name="fakeaddon.base",
-                state=addon.AddonState.ENABLED,
-                forced=True,
-                pending=True,
-                model_count=9,
-                field_count=9,
-                resource_count=9,
-                model_labels=["stale.Model"],
-            )
-            historical = addon.objects.create(
-                name="example.gone",
-                source=addon.AddonSource.LOCAL,
-                state=addon.AddonState.ENABLED,
-                depends_on=["example.historical_dependency"],
-                forced=True,
-                pending=True,
-                model_count=9,
-            )
-            remote = addon.objects.create(
-                name="example.remote",
-                source=addon.AddonSource.REMOTE,
-                depends_on=["example.remote_dependency"],
-                vcs_path="addons/remote",
-            )
-            materialised = addon.objects.create(
-                name=local_manifest["name"],
-                source=addon.AddonSource.REMOTE,
-                vcs_path="addons/unavailable",
-            )
-
-            addon.objects.reconcile_from_registry(desired=frozenset({loaded.name}))
-
-            enabled = addon.objects.get(name=loaded.name)
-            disabled = addon.objects.get(name="fakeaddon.base")
-            historical.refresh_from_db()
-            remote.refresh_from_db()
-            materialised.refresh_from_db()
-        assert (enabled.state, enabled.source, enabled.kind) == (
-            addon.AddonState.ENABLED,
-            addon.AddonSource.INSTALLED,
-            addon.AddonKind.CONSUMER,
-        )
-        assert enabled.distribution == "fakeaddon-loaded"
-        assert enabled.requirements == []
-        assert enabled.depends_on == []
-        assert enabled.depended_by == ["fakeaddon.base"]
-        assert enabled.forced is False
-        assert enabled.pending is False
-        assert (enabled.model_count, enabled.resource_count) == (1, 7)
-        assert enabled.field_count == len(line._meta.fields) + len(line._meta.many_to_many)
-        assert enabled.model_labels == [line._meta.label_lower]
-        assert (disabled.state, disabled.source, disabled.label) == (
-            addon.AddonState.DISABLED, addon.AddonSource.INSTALLED, ""
-        )
-        assert disabled.depends_on == [loaded.name]
-        assert disabled.depended_by == [local_manifest["name"]]
-        assert (disabled.model_count, disabled.field_count, disabled.resource_count) == (0, 0, 0)
-        assert disabled.model_labels == []
-        assert (disabled.forced, disabled.pending) == (False, False)
-        assert historical.state == addon.AddonState.REMOVED
-        assert historical.depends_on == ["example.historical_dependency"]
-        assert (historical.forced, historical.pending, historical.model_count) == (False, False, 0)
-        assert (remote.source, remote.state, remote.depends_on, remote.vcs_path) == (
-            addon.AddonSource.REMOTE,
-            addon.AddonState.DISABLED,
-            ["example.remote_dependency"],
-            "addons/remote",
-        )
-        assert (materialised.source, materialised.state, materialised.label) == (
-            addon.AddonSource.INSTALLED,
-            addon.AddonState.DISABLED,
-            "",
-        )
-        assert materialised.depends_on == ["fakeaddon.base"]
-        assert materialised.vcs_path == "addons/unavailable"
-        assert str(materialised) == local_manifest["name"]
-
-        table = connection.ops.quote_name(addon._meta.db_table)
-        installed_manifest["description"] = "Changed upstream"
-        for written in (1, 0):
-            with system_context(reason="test.platform.reconcile-diff"), CaptureQueriesContext(connection) as queries:
-                addon.objects.reconcile_from_registry(desired=frozenset({loaded.name}))
-                assert addon.objects.get(name="fakeaddon.base").description == "Changed upstream"
-            writes = [
-                query["sql"] for query in queries
-                if table in query["sql"] and statement_startswith(query["sql"], ("INSERT", "UPDATE", "DELETE"))
-            ]
-            assert len(writes) == written, writes
 
 
 def test_enable_preview_refuses_an_unimportable_component(tmp_path, settings, monkeypatch) -> None:

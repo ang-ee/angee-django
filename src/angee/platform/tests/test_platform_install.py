@@ -29,11 +29,12 @@ from rebac import system_context, to_object_ref
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema
 from angee.graphql.testing.documents import result_data as _data
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.testing import create_platform_admin as _platform_admin
 from angee.platform import models as platform_models
 from angee.platform.installer import AddonInstallerBackend
 from angee.platform.models import _preview_revision
-from tests.conftest import SchemaAddon, catalogue_package
-from tests.conftest import create_platform_admin as _platform_admin
+from angee.platform.testing import catalogue_package
 
 User = get_user_model()
 platform_schema = importlib.import_module("angee.platform.schema")
@@ -412,7 +413,7 @@ def test_pending_changes_uses_configured_transport(
     settings.ANGEE_PROJECT_YAML_SETTINGS = frozenset({"INSTALLED_APPS"})
     settings.ANGEE_ADDON_INSTALLER_BACKEND = "remote"
     settings.ANGEE_ADDON_INSTALLER_BACKEND_CLASSES = {
-        "remote": "tests.test_platform_install._RemoteInstallerBackend",
+        "remote": f"{__name__}._RemoteInstallerBackend",
     }
     monkeypatch.setattr(platform_models.composed, "root_app_names", lambda: loaded)
 
