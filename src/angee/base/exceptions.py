@@ -21,14 +21,18 @@ class ErrorClassification:
 
 
 def validation_error(error: BaseException | None) -> ValidationError | None:
-    """Find an authored validation refusal in an exception chain."""
+    """Find an authored validation refusal in an exception chain.
+
+    The chain is Python's own: an explicit cause, else the context, unless the
+    raise suppressed it (``raise … from None``), as :func:`exception_text` reads it.
+    """
 
     seen: set[int] = set()
     while error is not None and id(error) not in seen:
         if isinstance(error, ValidationError):
             return error
         seen.add(id(error))
-        error = error.__cause__ or error.__context__
+        error = error.__cause__ or (error.__context__ if not error.__suppress_context__ else None)
     return None
 
 

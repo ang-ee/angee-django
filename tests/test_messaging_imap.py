@@ -674,10 +674,11 @@ class _BasicCredentialStub:
 
 
 class _OAuthCredentialStub:
-    """A refreshable OAuth credential without the database."""
+    """A refreshable OAuth credential, of no provider that declares IMAP access, without the database."""
 
     kind = CredentialKind.OAUTH
     external_account = None
+    oauth_client = None
 
     def __init__(self) -> None:
         self.freshened = 0

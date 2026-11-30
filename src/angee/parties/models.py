@@ -2350,17 +2350,6 @@ class Directory(Bridge, inherits="integrate.Integration"):
 
         return self.backend.test_connection()
 
-    def credential_blocker(self, credential: Any) -> str | None:
-        """Refuse a credential this directory's backend does not use (``DirectoryBackend.credential_blocker``).
-
-        Integrate raises it on every attachment (``Integration.admit_credential``),
-        so neither a connect, the console's credential patch nor a reconnect points
-        a directory at a credential its backend would send elsewhere; the connect
-        picker shows it beside each account.
-        """
-
-        return self.backend.credential_blocker(credential)
-
     def grant_owner_contact_read(self) -> bool:
         """Grant this directory's owner ``contact_reader``, the read of its contacts; return whether it was missing.
 

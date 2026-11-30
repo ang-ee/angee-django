@@ -56,16 +56,19 @@ from email.utils import parseaddr
 from functools import partial
 from hashlib import sha256
 from time import monotonic
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from django.core.exceptions import ValidationError
+from django.db import transaction
 from imapclient import IMAPClient
 from imapclient.exceptions import IMAPClientAbortError, IMAPClientError, LoginError
 from pydantic import BaseModel, ConfigDict
+from rebac import system_context
 
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.errors import IntegrationError
 from angee.integrate.net import is_unsafe_address, resolved_addresses
+from angee.integrate.oauth.providers import ImapAccess
 from angee.integrate.states import StreamDefinition
 from angee.integrate.streams import CursorInvalid, StreamPage
 from angee.integrate.sync import current_progress_bridge
@@ -73,6 +76,9 @@ from angee.messaging.backends import ParsedMessage
 from angee.messaging.email import AnymailEmailChannelBackend
 from angee.messaging_integrate_imap.parser import parse_message_or_fallback
 from angee.parties.models import Handle
+
+if TYPE_CHECKING:
+    from angee.integrate.models import Credential, OAuthClient
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +89,7 @@ _DEFAULT_BATCH_SIZE = 200
 _DEFAULT_MAX_MESSAGE_BYTES = 50_000_000
 _DEFAULT_MAX_BATCH_BYTES = 64_000_000
 _DEFAULT_TIMEOUT_SECONDS = 60
+_CREDENTIAL_NAME_MAX_LENGTH = 255
 _SEARCH_UID_WINDOW = 50_000
 """UIDs one SEARCH may span. A SEARCH answers in one response line, which imaplib
 refuses past 1,000,000 bytes; 50,000 UIDs of at most ten digits each stay under it."""
@@ -206,10 +213,11 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
     ``max_message_bytes``, ``max_batch_bytes``, ``timeout``.
 
     A mailbox signed in with a username and password keeps the ``imap`` vendor,
-    which names no OAuth client. One read with an OAuth account carries its
-    provider's vendor (``google``), whose client it connects through
-    (``BridgeImpl.oauth_client``), and that provider's IMAP server and scope
-    (``OAuthProviderType.imap_access``).
+    which names no OAuth client, and reads its typed server. One read with an
+    OAuth account carries its provider's vendor (``google``), whose client it
+    connects through (``BridgeImpl.oauth_client``), and reads that provider's
+    IMAP server with that provider's scope (:meth:`imap_access`); a typed host
+    stays in config, unread while the account signs in (:meth:`server`).
     """
 
     key = "imap"
@@ -220,35 +228,98 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
     client_class = IMAPClient
     """The protocol client factory — a seam so tests substitute an in-memory server."""
 
-    @classmethod
-    def oauth_scopes_for(cls, oauth_client: Any | None) -> tuple[str, ...] | None:
-        """Ask ``oauth_client``'s provider what its IMAP server takes a token with; ``None`` when it offers no IMAP.
+    @staticmethod
+    def imap_access(oauth_client: OAuthClient | None) -> ImapAccess | None:
+        """Return how ``oauth_client``'s provider serves its mailboxes over IMAP, or ``None`` when it does not.
 
-        The provider owns the scope (``OAuthProviderType.imap_access``): Gmail's
-        is ``https://mail.google.com/``. A token without it logs in nowhere, so a
-        client whose provider declares no IMAP access cannot serve a mailbox, and
-        neither can a sign-in with no OAuth client.
+        The one reader of the provider's IMAP facts (``OAuthProviderType.imap_access``):
+        the scope (:meth:`oauth_scopes_for`), the server an account signs in to
+        (:meth:`server`) and the connect verb (``connect_imap_account``) ask here.
         """
 
-        access = None if oauth_client is None else oauth_client.provider.imap_access
+        return None if oauth_client is None else oauth_client.provider.imap_access
+
+    @classmethod
+    def oauth_scopes_for(cls, oauth_client: OAuthClient | None) -> tuple[str, ...] | None:
+        """Ask ``oauth_client``'s provider what its IMAP server takes a token with; ``None`` when it offers no IMAP.
+
+        The provider owns the scope (:meth:`imap_access`): Gmail's is
+        ``https://mail.google.com/``. A token without it logs in nowhere, so a
+        client whose provider declares no IMAP access cannot serve a mailbox. A
+        password, issued by no client, needs no scope.
+        """
+
+        if oauth_client is None:
+            return ()
+        access = cls.imap_access(oauth_client)
         return None if access is None else access.scopes
 
-    def credential_blocker(self, credential: Any) -> str | None:
-        """Admit a username/password login, or an OAuth account this mailbox reads mail with.
+    def credential_blocker(self, credential: Credential) -> str | None:
+        """Return :meth:`credential_blockers`' answer for one credential."""
+
+        return self.credential_blockers([credential])[0]
+
+    def credential_blockers(self, credentials: Sequence[Credential]) -> list[str | None]:
+        """Admit a username/password login, or an OAuth account this mailbox reads with that no other channel reads.
 
         An OAuth account qualifies only as a grant of the client the channel's
         vendor names that holds its provider's IMAP scope
-        (``Integration.reads_with``), so a token is never sent to another
-        provider's server, nor one the server would refuse.
+        (``Integration.readable_credentials``), so a token is never sent to another
+        provider's server, nor one the server would refuse. One account is one
+        mailbox: an account (by its credential, or any credential of its external
+        account) another connected IMAP channel signs in with is "Already
+        connected", as a Google calendar's is. One pass answers every credential.
         """
 
-        if credential.kind == CredentialKind.BASIC_AUTH:
-            return None
-        if credential.kind != CredentialKind.OAUTH:
-            return f"IMAP cannot sign in with a {CredentialKind(credential.kind).label} credential."
-        if self.bridge.reads_with(credential):
-            return None
-        return "This account cannot read this mailbox; connect it again with mail access."
+        oauth = [credential for credential in credentials if credential.kind == CredentialKind.OAUTH]
+        readable = {id(credential) for credential in self.bridge.readable_credentials(oauth)} if oauth else set()
+        taken_credentials, taken_accounts = self._signed_in_elsewhere() if oauth else (set(), set())
+        reasons: list[str | None] = []
+        for credential in credentials:
+            if credential.kind == CredentialKind.BASIC_AUTH:
+                reasons.append(None)
+            elif credential.kind != CredentialKind.OAUTH:
+                reasons.append(f"IMAP cannot sign in with a {CredentialKind(credential.kind).label} credential.")
+            elif id(credential) not in readable:
+                reasons.append("This account cannot read this mailbox; connect it again with mail access.")
+            elif credential.pk in taken_credentials or credential.external_account_id in taken_accounts:
+                reasons.append("Already connected")
+            else:
+                reasons.append(None)
+        return reasons
+
+    def admit_credential(self, credential: Credential) -> None:
+        """Admit by :meth:`credential_blocker` under the credential's row lock, held to the caller's commit.
+
+        Integrate asks on every attachment, so one account is one mailbox on
+        every path: two racing attachments of one account serialize, and the
+        second is refused "Already connected".
+        """
+
+        with system_context(reason="messaging_integrate_imap.admit_credential"), transaction.atomic():
+            if credential.pk is not None:
+                type(credential).objects.lock_if_supported().get(pk=credential.pk)
+            super().admit_credential(credential)
+
+    def _signed_in_elsewhere(self) -> tuple[set[int], set[int]]:
+        """Return the credentials and accounts another connected IMAP channel signs in with, read structurally."""
+
+        channels = (
+            type(self.bridge)._base_manager.filter(backend_class=self.key)
+            .exclude(lifecycle=type(self.bridge).Lifecycle.DISCONNECTED)
+        )
+        if self.bridge.pk is not None:
+            channels = channels.exclude(pk=self.bridge.pk)
+        pairs = list(channels.values_list("credential_id", "account_id"))
+        return {pk for pk, _ in pairs if pk is not None}, {pk for _, pk in pairs if pk is not None}
+
+    @staticmethod
+    def login_credential_name(display_name: str, channel_id: str) -> str:
+        """Return the name of a channel's own username/password credential, unique to the channel."""
+
+        suffix = f" ({channel_id})"
+        prefix = f"IMAP - {display_name}"
+        return f"{prefix[: _CREDENTIAL_NAME_MAX_LENGTH - len(suffix)]}{suffix}"
 
     def __init__(self, integration: object) -> None:
         """Bind to the channel row and start with no in-run paging state."""
@@ -869,23 +940,40 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
         self._selected = ""
         return client
 
-    def _host(self) -> str:
-        """Return the configured IMAP host, or raise when the channel has none."""
+    def server(self, credential: Credential | None) -> tuple[str, int | None, str]:
+        """Return the ``(host, port, security)`` a sign-in with ``credential`` reads.
 
-        host = str(self.bridge.config.get("host") or "").strip()
+        An OAuth account whose provider declares IMAP access reads the provider's
+        server over implicit TLS on IMAP's TLS port (:meth:`imap_access`): the token
+        is the provider's, and so is the server it goes to, whatever the channel's
+        config holds. Any other sign-in reads the typed ``host``, ``port`` and
+        ``security``, and refuses a missing host or an unknown mode.
+        """
+
+        if (
+            credential is not None
+            and credential.kind == CredentialKind.OAUTH
+            and (access := self.imap_access(credential.oauth_client)) is not None
+        ):
+            return access.host, None, "ssl"
+        config = self.bridge.config
+        host = str(config.get("host") or "").strip()
         if not host:
             raise ImapError("An IMAP host is required.")
-        return host
-
-    def _open(self) -> IMAPClient:
-        """Dial and secure the transport from config; authentication is :meth:`_login`."""
-
-        config = self.bridge.config
-        host = self._host()
         security = str(config.get("security") or "ssl")
         if security not in ("ssl", "starttls", "plain"):
             raise ImapError(f"Unknown IMAP security mode {security!r}.")
-        port = int(config["port"]) if config.get("port") else None
+        return host, int(config["port"]) if config.get("port") else None, security
+
+    def _host(self) -> str:
+        """Return the host the loaded sign-in reads (:meth:`server`), for operator messages."""
+
+        return self.server(self._credential)[0]
+
+    def _open(self) -> IMAPClient:
+        """Dial and secure the transport the sign-in reads (:meth:`server`); authentication is :meth:`_login`."""
+
+        host, port, security = self.server(self._credential)
         self._check_host(host, port)
         context = ssl.create_default_context() if security in ("ssl", "starttls") else None
         try:
@@ -915,26 +1003,22 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
             raise
         return client
 
-    @staticmethod
-    def _check_host(host: str, port: int | None) -> None:
-        """Judge the operator-supplied host through the shared outbound-address owner.
+    def _check_host(self, host: str, port: int | None) -> None:
+        """Judge the host through the shared outbound-address owner, resolving it within the backend's timeout.
 
         ``integrate.net`` owns the policy; ``allow_private=True`` is its
         operator-configured-connection mode — self-hosted mail on a private
         network works, metadata/link-local escapes are still refused. The client
         then dials the hostname (TLS verification needs the name), so the
         resolve-then-connect gap stays open here, as it does for any non-HTTP
-        transport without an IP-pinning layer.
+        transport without an IP-pinning layer; that dial's own lookup is the
+        operating system's, unbounded by this timeout.
         """
 
         try:
-            addresses: tuple[Any, ...] | None = resolved_addresses(host, port)
+            addresses = resolved_addresses(host, port, timeout=self._timeout())
         except ValidationError:
-            # Refused past the handler: the GraphQL error owner reads the first
-            # validation refusal in an error's chain, which would replace this message.
-            addresses = None
-        if addresses is None:
-            raise ImapError(f"IMAP host {host!r} could not be resolved.")
+            raise ImapError(f"IMAP host {host!r} could not be resolved.") from None
         for address in addresses:
             if is_unsafe_address(address, allow_private=True):
                 raise ImapError(f"IMAP host {host!r} resolves to a forbidden address.")
@@ -966,21 +1050,33 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
         if credential is None:
             raise ImapError("An IMAP channel requires a credential.")
         if credential.kind == CredentialKind.BASIC_AUTH:
-            material = credential.reveal()
-            # The username stored beside the password outranks the connected
-            # account email — IMAP login names and mailbox addresses differ on
-            # plenty of self-hosted servers.
-            username = self._configured_username() or str(material.get("username", "")) or self._account_email()
-            self._authenticate(username, partial(client.login, username, str(material.get("password", ""))))
+            username = self.login_name(credential)
+            password = str(credential.reveal().get("password", ""))
+            self._authenticate(username, partial(client.login, username, password))
             return username
         if credential.kind == CredentialKind.OAUTH:
             credential.ensure_fresh()
-            username = self._configured_username() or self._account_email()
+            username = self.login_name(credential)
             if not username:
                 raise ImapError("An OAuth IMAP login needs a username (config or connected account email).")
             self._authenticate(username, partial(client.oauth2_login, username, credential.secret_value()))
             return username
         raise ImapError(f"IMAP cannot authenticate with a {credential.kind} credential.")
+
+    def login_name(self, credential: Credential) -> str:
+        """Return the name ``credential`` signs in as, the one owner of its precedence.
+
+        The configured ``username`` first; for a password, the username stored
+        beside it (IMAP login names and mailbox addresses differ on plenty of
+        self-hosted servers); then the connected account's email.
+        """
+
+        if configured := self._configured_username():
+            return configured
+        if credential.kind == CredentialKind.BASIC_AUTH and (stored := str(credential.reveal().get("username", ""))):
+            return stored
+        account = credential.external_account
+        return str(account.email or "").strip() if account is not None else ""
 
     def _authenticate(self, username: str, login: Callable[[], Any]) -> None:
         """Run one login call, translating the server's refusal to the operator message."""
@@ -998,28 +1094,27 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
 
         return str(self.bridge.config.get("username") or "").strip()
 
-    def _source_identity_digest(self) -> str:
-        """Return a non-secret binding for the mailbox account behind this cursor.
+    def source_identity(self, credential: Credential) -> str:
+        """Return a non-secret binding for the mailbox a sign-in with ``credential`` reads: its server and login name.
 
-        Password and OAuth material deliberately do not participate: rotating a
-        credential for the same login keeps the boundary. ``_login`` is the one
-        owner of username precedence; this method binds the exact authenticated
-        name without re-deriving or normalizing it. Host/login/transport changes
-        require the operator to establish a fresh boundary before sync.
+        Password and OAuth material do not participate: rotating a credential for
+        the same login keeps the boundary. :meth:`login_name` owns the name and
+        :meth:`server` the server, so a host, login or transport change asks the
+        operator to set the starting point again. A switch between a password and
+        an account reads the same mailbox under another binding, and the switch
+        rebinds a held boundary to it (``ImapChannelSampling``).
         """
 
-        if not self._login_name:
-            raise RuntimeError("The IMAP source identity requires an authenticated session.")
-        config = self.bridge.config
-        identity = "\0".join(
-            (
-                self._host().casefold(),
-                str(config.get("port") or ""),
-                str(config.get("security") or "ssl").casefold(),
-                self._login_name,
-            )
-        )
+        host, port, security = self.server(credential)
+        identity = "\0".join((host.casefold(), str(port or ""), security.casefold(), self.login_name(credential)))
         return sha256(identity.encode("utf-8")).hexdigest()
+
+    def _source_identity_digest(self) -> str:
+        """Return :meth:`source_identity` for the loaded sign-in."""
+
+        if self._credential is None:
+            raise ImapError("An IMAP channel requires a credential.")
+        return self.source_identity(self._credential)
 
     def _account_email(self) -> str:
         """Return the connected external account's email, or ``""``."""

@@ -7,36 +7,51 @@ import type { ConnectWithAccountAction } from "@angee/integrate";
 type ActionProps = ComponentProps<typeof ConnectWithAccountAction>;
 
 const mocks = vi.hoisted(() => ({
-  actions: [] as ActionProps[],
-  record: null as { recordId: string } | null,
-  mutate: vi.fn(async () => ({ connect_imap_account: { id: "int_mail" } })),
+  actions: new Map<string, ActionProps>(),
+  record: null as { recordId: string; record: Record<string, unknown> | null } | null,
+  create: vi.fn(async () => ({ connect_imap_account: { id: "int_new" } })),
+  update: vi.fn(async () => ({ update_imap_channel_account: { ok: true, message: "Signed in with ada." } })),
+  queried: vi.fn(),
   onConnected: vi.fn(),
   providers: [] as Array<Record<string, unknown>>,
 }));
 
-// Transport fixtures only: the generated documents of a host may lag this worktree.
+// Transport fixtures for this package's documents.
 vi.mock("./documents", () => ({
-  ImapAccountProviders: { kind: "Document", definitions: [] },
-  ConnectImapAccount: { kind: "Document", definitions: [] },
+  ImapAccountProviders: { kind: "Document", definitions: [], name: "ImapAccountProviders" },
+  ConnectImapAccount: { kind: "Document", definitions: [], name: "ConnectImapAccount" },
+  UpdateImapChannelAccount: { kind: "Document", definitions: [], name: "UpdateImapChannelAccount" },
 }));
 
 vi.mock("@angee/integrate", async (original) => ({
   ...await original<typeof import("@angee/integrate")>(),
-  ConnectWithAccountAction: (props: ActionProps) => { mocks.actions.push(props); return null; },
-  useConnectWithAccountQuery: () => ({
-    data: { imap_account_providers: mocks.providers },
-    onConnected: mocks.onConnected,
-  }),
+  // The last render's props, per provider: the action's own key.
+  ConnectWithAccountAction: (props: ActionProps) => {
+    mocks.actions.set((props.facts as { vendor: string }).vendor, props);
+    return null;
+  },
+  useConnectWithAccountQuery: (document: unknown) => {
+    mocks.queried(document);
+    return { data: { imap_account_providers: mocks.providers }, onConnected: mocks.onConnected };
+  },
 }));
 
 vi.mock("@angee/refine", async (original) => ({
   ...await original<typeof import("@angee/refine")>(),
-  useAuthoredMutation: () => [mocks.mutate, { fetching: false }],
+  useAuthoredMutation: (document: { name: string }) => [
+    document.name === "ConnectImapAccount" ? mocks.create : mocks.update,
+    { fetching: false },
+  ],
 }));
 
 vi.mock("@angee/ui", async (importOriginal) => {
   const { createUiTestModule } = await import("@angee/ui/testing");
-  return createUiTestModule(importOriginal, { useRecordChromeContextMaybe: () => mocks.record });
+  return createUiTestModule(importOriginal, {
+    useRecordChromeContext: () => {
+      if (mocks.record === null) throw new Error("outside a record");
+      return mocks.record;
+    },
+  });
 });
 
 vi.mock("@angee/messaging", () => ({
@@ -45,64 +60,102 @@ vi.mock("@angee/messaging", () => ({
     values?.provider ? `${key}:${String(values.provider)}` : key,
 }));
 
-import { ConnectImapAccountAction } from "./ConnectImapAccountAction";
+import { ConnectImapAccountAction, SwitchImapAccountAction } from "./ConnectImapAccountAction";
 
-const google = {
-  vendor: "google",
-  label: "Google",
-  oauth_client: "clt_google",
-  oauth_scopes: ["https://mail.google.com/"],
-  accounts: [
-    { id: "crd_ada", display_name: "ada@gmail.com", blocked_reason: null },
-    { id: "crd_grace", display_name: "grace@gmail.com", blocked_reason: null },
-  ],
-};
+function provider(vendor: string, label: string): Record<string, unknown> {
+  return {
+    vendor,
+    label,
+    oauth_client: `clt_${vendor}`,
+    oauth_scopes: [`https://${vendor}.example/mail`],
+    accounts: [{ id: `crd_${vendor}`, display_name: `ada@${vendor}.example`, blocked_reason: null }],
+  };
+}
+
+const google = provider("google", "Google");
+const microsoft = provider("microsoft", "Microsoft");
 
 describe("ConnectImapAccountAction", () => {
   beforeEach(() => {
-    mocks.actions = [];
+    mocks.actions.clear();
     mocks.record = null;
-    mocks.providers = [google];
-    mocks.mutate.mockClear();
+    mocks.providers = [google, microsoft];
+    mocks.create.mockClear();
+    mocks.update.mockClear();
+    mocks.queried.mockClear();
   });
   afterEach(cleanup);
 
-  test("offers one connect verb per provider, with its accounts and its mail scope", () => {
+  test("offers one create verb per provider, each with its own accounts and mail scope", () => {
     render(<ConnectImapAccountAction />);
 
-    expect(mocks.actions).toHaveLength(1);
-    expect(mocks.actions[0]).toMatchObject({
+    expect([...mocks.actions.keys()]).toEqual(["google", "microsoft"]);
+    expect(mocks.actions.get("google")).toMatchObject({
       facts: google,
       returnRoute: "messaging.channels",
       onConnected: mocks.onConnected,
       label: "channel.imap.account.button:Google",
       title: "channel.imap.account.title:Google",
     });
+    expect(mocks.actions.get("microsoft")).toMatchObject({ facts: microsoft, label: "channel.imap.account.button:Microsoft" });
   });
 
-  test("on the Channels toolbar the chosen account creates a channel", async () => {
+  test("the chosen account creates a channel", async () => {
     render(<ConnectImapAccountAction />);
 
-    await mocks.actions[0]!.connect({ credentialId: "crd_grace" }, {});
+    await mocks.actions.get("google")!.connect({ credentialId: "crd_google" }, {});
 
-    expect(mocks.mutate).toHaveBeenCalledWith({ credentialId: "crd_grace", id: null }, {});
-  });
-
-  test("on an IMAP channel the chosen account repoints that channel", async () => {
-    mocks.record = { recordId: "int_mail" };
-    render(<ConnectImapAccountAction />);
-
-    expect(mocks.actions[0]).toMatchObject({ title: "channel.imap.account.switchTitle:Google" });
-    await mocks.actions[0]!.connect({ credentialId: "crd_ada" }, {});
-
-    expect(mocks.mutate).toHaveBeenCalledWith({ credentialId: "crd_ada", id: "int_mail" }, {});
+    expect(mocks.create).toHaveBeenCalledExactlyOnceWith({ credentialId: "crd_google" }, {});
+    expect(mocks.update).not.toHaveBeenCalled();
   });
 
   test("renders nothing while no provider reads mail over IMAP", () => {
     mocks.providers = [];
     const { container } = render(<ConnectImapAccountAction />);
 
-    expect(mocks.actions).toHaveLength(0);
+    expect(mocks.actions.size).toBe(0);
     expect(container.innerHTML).toBe("");
+  });
+});
+
+describe("SwitchImapAccountAction", () => {
+  beforeEach(() => {
+    mocks.actions.clear();
+    mocks.providers = [google];
+    mocks.create.mockClear();
+    mocks.update.mockClear();
+    mocks.queried.mockClear();
+  });
+  afterEach(cleanup);
+
+  test("is hidden, and reads nothing, unless the server admits the person's choice of sign-in", () => {
+    for (const admitted of [false, undefined]) {
+      mocks.record = { recordId: "int_mail", record: { can_choose_credential: admitted } };
+      const { container } = render(<SwitchImapAccountAction />);
+      expect(container.innerHTML).toBe("");
+      cleanup();
+    }
+
+    expect(mocks.queried).not.toHaveBeenCalled();
+    expect(mocks.actions.size).toBe(0);
+  });
+
+  test("signs the channel in with the chosen account, returns to the channel, and says so", async () => {
+    mocks.record = { recordId: "int_mail", record: { can_choose_credential: true } };
+    render(<SwitchImapAccountAction />);
+
+    const action = mocks.actions.get("google")!;
+    expect(action).toMatchObject({
+      label: "channel.imap.account.switchButton:Google",
+      glyph: "auth",
+      title: "channel.imap.account.switchTitle:Google",
+      returnRoute: "messaging.channels.record",
+      returnParams: { id: "int_mail" },
+    });
+    const result = await action.connect({ credentialId: "crd_google" }, {});
+
+    expect(mocks.update).toHaveBeenCalledExactlyOnceWith({ credentialId: "crd_google", id: "int_mail" }, {});
+    expect(mocks.create).not.toHaveBeenCalled();
+    expect(action.successMessage?.(result)).toBe("Signed in with ada.");
   });
 });

@@ -7,37 +7,52 @@ OAuth accounts over XOAUTH2.
 
 **Connect IMAP** takes a host, a security mode, a port and a login. The
 [connect service](connect.py) runs the backend's connection test (resolve the
-host, dial, log in) before the channel is committed, so a host that does not
-resolve or a refused login fails the connect with the backend's own message and
-leaves nothing behind. **Update credential** re-enters the login in place.
+host within the backend's timeout, dial, log in) on an unsaved channel and
+credential, outside any transaction, before anything is saved: a host that does
+not resolve or a refused login fails the connect with the backend's own message
+and saves nothing.
 
-**Connect with Google account** reads a mailbox with an OAuth account. The
-provider owns the facts: its preset declares its IMAP server and the scope its
-server takes a token with (`OAuthProviderType.imap_access`; Google:
-`imap.gmail.com` and `https://mail.google.com/`), so nobody types a host. One
-action is offered per provider whose ready OAuth client declares IMAP access
-(`imap_account_providers`); a deployment with no such client shows none. The
-dialog lists the person's accounts of that provider that granted the scope, each by
-its email, and **Connect another account** runs the provider's flow with its
-account chooser, asking for the scope. Each account becomes its own channel,
-named by its email, with the provider's vendor, whose client it connects
-through; the login is the account's email unless the channel's config names one.
+**Connect with a Google account** creates a mailbox read with an OAuth account.
+The provider owns the facts: its preset declares its IMAP server and the scope its
+server takes a token with (`OAuthProviderType.imap_access`, read through
+`ImapChannelBackend.imap_access`; Google: `imap.gmail.com` and
+`https://mail.google.com/`), so nobody types a host. One verb is offered per
+provider whose ready OAuth client declares IMAP access (`imap_account_providers`);
+a deployment with no such client shows none. The dialog lists the person's
+accounts of that provider that granted the scope, each by its email, and
+**Connect another account** runs the provider's flow with its account chooser,
+asking for the scope. Each account becomes its own channel, named by its email,
+with the provider's vendor, whose client it connects through; the login is the
+account's email unless the channel's config names one. One account reads one
+mailbox: an account another channel already reads is listed and refused "Already
+connected" (`ImapChannelBackend.credential_blockers`, under the credential's lock).
 
-On an IMAP channel the same action points the channel at the chosen account in
-place, keeping its mailboxes and cursors: a channel signed in with a password
-switches to the account, its host replaced by the provider's. Integrate attaches
-the credential (`Integration.attach_credential`), admitted by its connect rule
-(the channel's owner, with write) and the channel's backend
-(`ImapChannelBackend.credential_blocker`: a username/password login, or an OAuth
-account of the channel's client that holds its provider's IMAP scope). A channel
-stays bound to the account it was first connected as. **Update credential** on a
-channel read with an account signs it in with a password again, re-entering the
-login it had before, and gives it back the `imap` vendor.
+A channel read with an account reads its provider's server at every sign-in
+(`ImapChannelBackend.server`); the server is never copied into the channel. A
+typed host stays in the config, unread while the account signs in.
 
-A channel connected through an account without the scope (before mailboxes asked
-for it) offers integrate's **Connect**, which asks for it, as a calendar does
-(`Integration.lacks_oauth_scopes`). A provider whose preset declares no IMAP access
-is refused at connect, never with a token the server would reject.
+Switching is the channel's own, one owner each way
+(`ImapChannelSampling.sign_in_with_account`, `sign_in_with_password`), and only
+its owner, holding `write`, switches it (`Integration.can_choose_credential`,
+projected as `can_choose_credential`, which the record verb waits for):
+
+- **Sign in with a Google account** on an IMAP channel points it at one of the
+  owner's own accounts in place; the username and password it replaces are
+  retired (`CredentialManager.retire_unattached`).
+- **Update credential** re-enters a password in place, or signs a channel read
+  with an account in with a new username and password, with the `imap` vendor
+  back; a channel that read its provider's server and typed none now types that
+  server, which a password needs. The account's own credential stays the account's.
+- Either way the mailboxes, cursors and a new-mail starting point stay: the
+  starting point is rebound to the new sign-in (`ImapChannelBackend.source_identity`).
+
+A channel stays bound to the account it was first connected as
+(`Integration.attach_connection`). A channel connected through an account without
+the scope (before mailboxes asked for it) offers integrate's **Connect**, which
+asks for it, as a calendar does (`Integration.lacks_oauth_scopes`); a channel
+signed in with a password lacks nothing and is not offered it. A provider whose
+preset declares no IMAP access is refused at connect, never with a token the
+server would reject.
 
 ## Historical imports
 

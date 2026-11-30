@@ -99,6 +99,19 @@ class MountBackend(BridgeImpl):
 
         raise NotImplementedError
 
+    def credential_blocker(self, credential: Any) -> str | None:
+        """Refuse an account this mount does not read with (``Mount.reads_with``).
+
+        Integrate admits by it on every attachment, so neither the console's
+        credential patch nor a re-attachment can point a Mount at a token of
+        another vendor or one that lacks the backend's scopes. One account reads
+        any number of mounts.
+        """
+
+        if self.bridge.reads_with(credential):
+            return None
+        return f"This account cannot read a {self.label}."
+
     @classmethod
     def already_mounted_message(cls) -> str:
         """Return the refusal for a root some Mount already uses, named by this backend's label."""

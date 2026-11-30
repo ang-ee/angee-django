@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
+import type * as React from "react";
 import type { DescriptorField, DescriptorFieldControlProps } from "@angee/ui";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -32,7 +33,9 @@ vi.mock("@angee/ui", async (importOriginal) => {
   const { createMutationDialogTestDouble } = await import("@angee/ui/testing");
   return {
     ...original,
-    useRouteHref: () => Object.assign((name: string) => `/routes/${name}`, {
+    useRouteHref: () => Object.assign((name: string, params?: { id?: string }) => (
+      params?.id ? `/routes/${name}/${params.id}` : `/routes/${name}`
+    ), {
       maybe: (name: string) => `/routes/${name}`,
     }),
     useRuntimeAuth: () => ({ hasRole: (role: string) => mocks.roles.includes(role) }),
@@ -130,6 +133,37 @@ describe("ConnectWithAccountAction", () => {
       label: "Connect another account",
       disabled: false,
     }));
+  });
+
+  test("connecting another account from a record returns to that record", () => {
+    render(
+      <ConnectWithAccountAction facts={FACTS} returnRoute="messaging.channels.record" returnParams={{ id: "int_mail" }}
+        label="Sign in with a Google account" glyph="auth" title="Read this mailbox" connect={vi.fn()} />,
+    );
+    render(accountField().control!(controlProps()));
+
+    expect(mocks.connectAnother).toHaveBeenCalledWith(expect.objectContaining({
+      next: "/routes/messaging.channels.record/int_mail",
+    }));
+  });
+
+  test("a record verb draws its own glyph and reports its own message; a create verb reports none", () => {
+    render(
+      <ConnectWithAccountAction facts={FACTS} returnRoute="messaging.channels.record" returnParams={{ id: "int_mail" }}
+        label="Sign in with a Google account" glyph="auth" title="Read this mailbox"
+        connect={vi.fn(async () => ({ message: "Signed in with ada." }))}
+        successMessage={(result) => result.message} />,
+    );
+
+    expect((mocks.dialogProps?.trigger as React.ReactElement<{ glyph?: string }>).props.glyph).toBe("auth");
+    const read = mocks.dialogProps?.mutationResult as (data: { message: string }) => unknown;
+    expect(read({ message: "Signed in with ada." })).toEqual({
+      status: "ok", data: { message: "Signed in with ada." }, message: "Signed in with ada.",
+    });
+
+    renderAction(FACTS);
+    expect((mocks.dialogProps?.trigger as React.ReactElement<{ glyph?: string }>).props.glyph).toBe("plus");
+    expect(mocks.dialogProps?.mutationResult).toBeUndefined();
   });
 
   test("lists an account the capability refuses with the server's reason, and never chooses it", () => {

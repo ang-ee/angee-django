@@ -20,6 +20,7 @@ import {
   type DescriptorField,
   type DescriptorFieldControlProps,
   type MutationDialogValues,
+  type RouteHrefParams,
 } from "@angee/ui";
 import * as React from "react";
 
@@ -70,6 +71,8 @@ export interface ConnectWithAccountFieldOptions {
   facts: ConnectWithAccountFacts | null | undefined;
   /** The consumer's route a redirect-back provider returns to once another account connected. */
   returnRoute: string;
+  /** That route's params, when it names one record (the channel a switch signs in). */
+  returnParams?: RouteHrefParams;
   /** Called once another account connected in place (a manual-code provider), so the consumer reloads its facts. */
   onConnected?: () => void;
 }
@@ -84,14 +87,16 @@ export interface ConnectWithAccountFieldOptions {
 export function useConnectWithAccountField({
   facts,
   returnRoute,
+  returnParams,
   onConnected,
 }: ConnectWithAccountFieldOptions): DescriptorField {
   const t = useIntegrateT();
   const control = React.useCallback(
     (props: DescriptorFieldControlProps) => (
-      <AccountPicker {...props} facts={facts} returnRoute={returnRoute} onConnected={onConnected} />
+      <AccountPicker {...props} facts={facts} returnRoute={returnRoute} returnParams={returnParams}
+        onConnected={onConnected} />
     ),
-    [facts, returnRoute, onConnected],
+    [facts, returnRoute, returnParams, onConnected],
   );
   return React.useMemo<DescriptorField>(
     () => ({
@@ -108,6 +113,8 @@ export function useConnectWithAccountField({
 export interface ConnectWithAccountActionProps<TResult> extends ConnectWithAccountFieldOptions {
   /** The toolbar button's label. */
   label: string;
+  /** The trigger's glyph: `plus` for a verb that adds a record, another for one that changes it. */
+  glyph?: string;
   title: string;
   description?: string;
   /** Shown when the connect fails without a message of its own. */
@@ -118,6 +125,8 @@ export interface ConnectWithAccountActionProps<TResult> extends ConnectWithAccou
    * refusal itself, so a failure is reported once.
    */
   connect: (variables: ConnectWithAccountVariables, options: AuthoredMutateOptions) => Promise<TResult | undefined>;
+  /** The notice a successful connect shows, read from its result (a record verb's own message); none by default. */
+  successMessage?: (result: TResult) => string | undefined;
 }
 
 /** The variables a connect-with-account mutation takes: the chosen account's credential. */
@@ -131,10 +140,12 @@ export type ConnectWithAccountVariables = { credentialId: string };
  */
 export function ConnectWithAccountAction<TResult>({
   label,
+  glyph = "plus",
   title,
   description,
   errorFallback,
   connect,
+  successMessage,
   ...field
 }: ConnectWithAccountActionProps<TResult>): React.ReactElement {
   const t = useIntegrateT();
@@ -143,7 +154,7 @@ export function ConnectWithAccountAction<TResult>({
 
   return (
     <MutationDialog
-      trigger={<ActionTrigger glyph="plus">{label}</ActionTrigger>}
+      trigger={<ActionTrigger glyph={glyph}>{label}</ActionTrigger>}
       title={title}
       description={description}
       fields={fields}
@@ -152,6 +163,9 @@ export function ConnectWithAccountAction<TResult>({
       errorFallback={errorFallback}
       parseValues={parseConnectWithAccountValues}
       mutation={connect}
+      {...(successMessage
+        ? { mutationResult: (data: TResult) => ({ status: "ok" as const, data, message: successMessage(data) }) }
+        : {})}
     />
   );
 }
@@ -178,6 +192,7 @@ type AccountPickerProps = DescriptorFieldControlProps & ConnectWithAccountFieldO
 function AccountPicker({
   facts,
   returnRoute,
+  returnParams,
   onConnected,
   readOnly,
   invalid,
@@ -228,7 +243,7 @@ function AccountPicker({
       {oauthClientId ? (
         <div>
           <ConnectAccountButton oauthClientId={oauthClientId} scopes={facts?.oauth_scopes ?? []}
-            next={routeHref(returnRoute)} label={t("connectWithAccount.connect")}
+            next={routeHref(returnRoute, returnParams)} label={t("connectWithAccount.connect")}
             onConnected={onConnected} disabled={readOnly} />
         </div>
       ) : null}

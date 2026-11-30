@@ -15,38 +15,59 @@ live in code docstrings.
   are read over IMAP (`OAuthProviderType.imap_access`: the server and the scope its token needs); Google's is
   `imap.gmail.com` with `https://mail.google.com/`. Integrate reads a capability's scopes through
   `Integration.oauth_scopes_for(oauth_client)` (`OAuthConnectIntent.oauth_scopes_for`), which defaults to the
-  static `oauth_scopes`; the IMAP backend answers its client's provider's IMAP scope, or `None` for a provider that
-  declares none, which connect refuses (`oauth_client_not_connectable`). **Connect with Google account** on
-  **Channels** lists the person's Google accounts that granted mail access, each by its email, and connects another
-  through Google's account chooser asking for the scope; each account becomes its own channel, with the `google`
-  vendor, whose client it connects through, and Gmail's server, nobody typing a host. On an IMAP channel the action
-  switches it to an account in place (`connect_imap_account` with `id`, through `Integration.attach_credential`), and
-  **Update credential** signs it in with a password again. An IMAP channel admits only a username/password login or
-  an OAuth grant of its client holding the scope (`ImapChannelBackend.credential_blocker`, which `Channel` now asks
-  through `ChannelBackend.credential_blocker`). A channel connected through an account without the scope offers
-  **Connect**, which asks for it. **Connect IMAP** with a typed host now runs the backend's connection test before the
-  channel is committed: a host that does not resolve or a refused login fails the connect with the backend's message
-  and saves nothing. **Changed contract:** the `Integration.connection_oauth_scopes` property is replaced by
-  `Integration.oauth_scopes_for(oauth_client)`, and `lacks_oauth_scopes` reads the attached grant's client.
+  static `oauth_scopes`; the IMAP backend answers its client's provider's IMAP scope, `()` for a password, or `None`
+  for a provider that declares none. `Integration.served_by` is the one predicate on that `None`: the readiness
+  projection offers no Connect and the connect gate admits none for such a client. **Connect with a Google
+  account** on **Channels** lists the person's Google accounts that granted mail access, each by its email, and
+  connects another through Google's account chooser asking for the scope; each account becomes its own channel,
+  with the `google` vendor, whose client it connects through. A channel read with an account reads its provider's
+  server at every sign-in (`ImapChannelBackend.server`); nothing is copied into its config, and a typed host stays
+  there unread. One account reads one mailbox: an account another IMAP channel reads is refused "Already connected"
+  under the credential's lock, as a Google calendar's is. **Sign in with a Google account** on an IMAP channel and
+  **Update credential** switch it between a password and an account, both on the channel
+  (`ImapChannelSampling.sign_in_with_account`, `sign_in_with_password`), both only by its owner holding `write`
+  (`Integration.can_choose_credential`, projected as `can_choose_credential`); the replaced username and password
+  are retired, and a new-mail starting point is rebound to the new sign-in. A credential admission rule now lives
+  on the capability's implementation alone (`OAuthConnectIntent.credential_blocker`, `credential_blockers`,
+  `admit_credential`), which `Integration` asks; the delegating copies on `CalendarSource`, `Directory` and their
+  backend defaults are gone, and `Mount`'s rule moved to `MountBackend`. The account picker reads the person's
+  accounts once and judges them in one pass (`Integration.readable_credentials`): a constant number of statements,
+  and no audit row per account. **Connect IMAP** with a typed host tests the
+  unsaved channel and login outside any transaction, resolving the host within the backend's timeout, before
+  anything is saved: a host that does not resolve or a refused login fails the connect with the backend's message.
+  `validation_error` honours `raise … from None`, as `exception_text` does, so a public refusal raised that way
+  keeps its words in GraphQL. Messaging's typed channel connects are `transient`. **Changed contract:** the
+  `Integration.connection_oauth_scopes` property is replaced by `Integration.oauth_scopes_for(oauth_client)`;
+  `Integration.connectable_credentials` returns a list ordered by id, not a queryset; `is_oauth_connectable` and
+  `can_connect` take `ready`, the registrations by slug
+  (`angee.integrate.oauth.registrations.operation_registrations`), for `ready_slugs`; `connect_imap_channel`
+  refuses to run inside a transaction; `ChannelManager.create_disconnected` takes `vendor`.
   **Upgrade:** regenerate the console SDL and `@angee/gql` (`imap_account_providers`, `connect_imap_account`,
-  `OAuthClientType.configuration_problem`); a channel connected through Google before this offers **Connect** to add
-  the mail scope. No Microsoft preset ships yet, so Outlook mailboxes still sign in with a password.
+  `update_imap_channel_account`, `can_choose_credential`, `OAuthClientType.client_credential_problem`); a channel
+  connected through Google before this offers **Connect** to add the mail scope. No Microsoft preset ships yet,
+  so Outlook mailboxes still sign in with a password.
 
 - `angee.integrate`: **An OAuth client's id and secret hold printable ASCII only.** RFC 6749 defines both as
-  `VSCHAR` (`%x20-7E`). Their columns (`OAuthClientIdField`, `OAuthClientSecretField`) store a value without the
-  whitespace around it and refuse a list bullet, a non-breaking or zero-width space, a line break or any other
-  character outside that range on every write (the console, `ANGEE_INTEGRATE_OAUTH_CLIENTS` through
-  `manage.py oauth_clients`, resource loads, `update()`), naming the character and its position and never the value.
-  Other secrets keep any character. A row written before holds what it held: a malformed client id reads
-  `needs_client`; a malformed secret is refused where a flow starts (`OAuthClient.require_configured`) and before
-  any token request (`OAuthClientProtocol`), so it never reaches the provider as `invalid_client`, and the console
-  form shows `configuration_problem`, which says which value to re-enter. Readiness still reads no secret.
-  **Upgrade:** nothing to run; a migration is not needed (the columns record their former field). Re-enter a secret
-  the form reports.
+  `VSCHAR` (`%x20-7E`); `client_credential_problem` is the one rule. Their columns (`OAuthClientIdField`,
+  `OAuthClientSecretField`) store a value written to them without the whitespace around it and refuse a list
+  bullet, a non-breaking or zero-width space, a line break or any other character outside that range, naming the
+  character and its position and never the value, on `full_clean` and on a save, an insert or `QuerySet.update`
+  that sets them (the console, `ANGEE_INTEGRATE_OAUTH_CLIENTS` through `manage.py oauth_clients`, resource loads);
+  an expression is refused. Other secrets keep any character. A row written before keeps what it held through
+  writes that leave it unchanged (disabling or renaming it, endpoint discovery, which now saves only the endpoints
+  it fills, a settings sync or resource load without a secret): a malformed client id reads `needs_client`; a
+  malformed secret is refused where a flow starts (`OAuthClient.require_configured`) and before any token request
+  (`OAuthClientProtocol`), so it never reaches the provider as `invalid_client`, and that refusal
+  (`client_not_configured`) marks no user's grant failed. The console form shows `client_credential_problem`,
+  which says which value to re-enter. Readiness still reads no secret.
+  **Upgrade:** nothing to run. The columns deconstruct to their former fields; `makemigrations --check` on the
+  AP stack reports no change. Re-enter a secret the form reports.
 
 - `@angee/ui`: **A password field can be shown.** `PasswordEdit` carries a labelled toggle button ("Show <label>",
-  its state in `aria-pressed`) that shows the value as typed, so a person can check what they pasted; every field
-  starts masked and keeps its autocomplete hint.
+  its state in `aria-pressed`) that shows the value as typed, so a person can check what they pasted. Every field
+  starts masked, is masked again before its form submits, keeps its autocomplete hint, and is never spell-checked,
+  autocorrected or capitalised; pressing the toggle keeps focus in the field. The Email, URL, Phone and Password
+  fallback labels are `ui` messages.
 
 - `angee.scheduling`: **Changed behaviour. An occurrence read near year 9999 answers where its whole answer
   lies within Python's dates.** A recurrence ends with Python's dates (years 1 to 9999) in the rule's zone.

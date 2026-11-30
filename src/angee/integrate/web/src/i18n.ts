@@ -102,7 +102,7 @@ export const enIntegrateMessages: Record<string, string> = {
   // Integrate owns outbound account connection; login copy belongs to its login addon.
   // OAuth providers page — form-section labels and actions.
   "providers.group.client": "Client",
-  "providers.configurationProblem": "Why this client cannot connect",
+  "providers.clientCredentialProblem": "Why this client cannot connect",
   "providers.group.endpoints": "Endpoints",
   "providers.group.behavior": "Behavior",
   "providers.group.scopes": "Scopes",

@@ -97,7 +97,7 @@ class GoogleCalendarClient:
     """One source's Google calendars, called with its credential for ``scopes``.
 
     Which credential a source may use is its backend's admission
-    (``CalendarBackend.admit_credential``); the client only calls with it.
+    (``OAuthConnectIntent.admit_credential``); the client only calls with it.
     """
 
     def __init__(self, credential: Any, scopes: Collection[str]) -> None:

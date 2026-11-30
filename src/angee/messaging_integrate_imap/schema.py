@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
-from typing import Annotated, cast
+from typing import Annotated, Any, cast
 
 import strawberry
 import strawberry.experimental.pydantic
@@ -17,17 +17,17 @@ from graphql import GraphQLError
 from angee.base.exceptions import exception_text
 from angee.graphql.actions import (
     ActionResult,
-    action_target,
     authorized_action_target,
     resolve_action_target,
     session_user,
 )
 from angee.graphql.ids import PublicID
 from angee.iam.permissions import ADMIN_PERMISSION_CLASSES
-from angee.integrate.oauth.errors import OAuthFlowError
+from angee.integrate.errors import IntegrationError
 from angee.integrate.schema import ConnectWithAccount
 from angee.messaging.schema import ChannelType
 from angee.messaging_integrate_imap.backend import (
+    ImapChannelBackend,
     ImapError,
     ImapSampleImport,
     ImapSampleMessage,
@@ -59,12 +59,16 @@ def _imap_errors() -> Iterator[None]:
 
 @contextmanager
 def _connect_errors() -> Iterator[None]:
-    """Expose a connect's safe failures: the IMAP ones, integrate's connect refusal and a missing vendor row."""
+    """Expose a connect's safe failures: the IMAP ones, any integration refusal's public text, a missing vendor row.
+
+    An integration refusal (integrate's connect refusal, a resolver failure that
+    left the host's existence unknown) reaches the operator as its public message.
+    """
 
     try:
         with _imap_errors():
             yield
-    except OAuthFlowError as error:
+    except IntegrationError as error:
         raise GraphQLError(error.public_message, extensions={"code": "BAD_USER_INPUT"}) from error
     except ImproperlyConfigured as error:
         raise GraphQLError("IMAP integration is not configured.", extensions={"code": "BAD_USER_INPUT"}) from error
@@ -114,7 +118,7 @@ class MessagingImapQuery:
         user = session_user(info)
         return [
             ImapAccountProviderType.of(
-                Channel.objects.build(backend_class="imap", vendor=vendor),
+                Channel.objects.build(backend_class=ImapChannelBackend.key, vendor=vendor),
                 user,
                 vendor=vendor.slug,
                 label=vendor.display_name,
@@ -232,47 +236,64 @@ class MessagingImapMutation:
         return cast(ChannelType, channel)
 
     @strawberry.mutation(permission_classes=ADMIN_PERMISSION_CLASSES)
-    def connect_imap_account(
-        self, info: strawberry.Info, credential_id: PublicID, id: PublicID | None = None,
-    ) -> ChannelType:
-        """Read a mailbox with one of the session user's OAuth accounts, through its provider.
+    def connect_imap_account(self, info: strawberry.Info, credential_id: PublicID) -> ChannelType:
+        """Create a mailbox channel read with one of the session user's OAuth accounts, through its provider.
 
-        Without ``id`` a channel is created for the account; with one, that IMAP
-        channel the user may write is pointed at the account in place
-        (``connect_imap_account``). The account is one of the session user's own
-        connected accounts: an unknown id and another user's fail alike. The
-        provider's server and scope are used; nothing is typed.
+        The account is one of the session user's own connected accounts: an
+        unknown id and another user's fail alike (``connect_imap_account`` checks
+        it again). The provider's server and scope are used; nothing is typed.
         """
 
         user = session_user(info)
-        credential = resolve_action_target(
-            Credential,
-            credential_id,
-            reason="messaging_integrate_imap.connect_account",
-            queryset=Credential.objects.connected_for(user),
-        )
-        channel = None if id is None else authorized_action_target(info, Channel, id, "write")
+        credential = _own_account(user, credential_id)
         with _connect_errors():
-            return cast(ChannelType, connect_imap_account(user, credential, channel=channel))
+            return cast(ChannelType, connect_imap_account(user, credential))
+
+    @strawberry.mutation(permission_classes=ADMIN_PERMISSION_CLASSES)
+    def update_imap_channel_account(self, info: strawberry.Info, id: PublicID, credential_id: PublicID) -> ActionResult:
+        """Sign an IMAP channel in with one of the session user's OAuth accounts instead (``sign_in_with_account``).
+
+        The record verb behind the channel's "Sign in with an account": its owner,
+        who may write it, points it at their own account, read at the account
+        provider's server. Its mailboxes and cursors stay.
+        """
+
+        user = session_user(info)
+        channel = authorized_action_target(info, Channel, id, "write")
+        credential = _own_account(user, credential_id)
+        with _connect_errors():
+            channel.sign_in_with_account(credential, actor=user)
+        return ActionResult(ok=True, message=f"Signed in with {credential.connected_display_name}.")
 
     @strawberry.mutation(permission_classes=ADMIN_PERMISSION_CLASSES)
     @sensitive_variables("password")
-    def update_imap_channel_credential(self, id: PublicID, username: str, password: str) -> ActionResult:
-        """Re-enter an IMAP channel's username/password without recreating the channel.
+    def update_imap_channel_credential(
+        self, info: strawberry.Info, id: PublicID, username: str, password: str,
+    ) -> ActionResult:
+        """Sign an IMAP channel in with a username and password (``sign_in_with_password``).
 
-        The record verb behind the channel page's "Update credential" form: a
-        channel signed in with a password keeps its credential and only the
-        encrypted material changes; one read with an OAuth account signs in with
-        this password again (``ImapChannelSampling.update_imap_credential``).
-        Follow it with "Test connection" to prove the new login.
+        The record verb behind the channel page's "Update credential" form: its
+        owner, who may write it, re-enters the login in place, or signs a channel
+        read with an account in with a password again. Follow it with "Test
+        connection" to prove the new login.
         """
 
-        with (
-            _imap_errors(),
-            action_target(Channel, id, reason="messaging_integrate_imap.graphql.update_credential") as channel,
-        ):
-            channel.update_imap_credential(username=username, password=password)
+        user = session_user(info)
+        channel = authorized_action_target(info, Channel, id, "write")
+        with _imap_errors():
+            channel.sign_in_with_password(username=username, password=password, actor=user)
         return ActionResult(ok=True, message="Credential updated.")
+
+
+def _own_account(user: object, credential_id: PublicID) -> Any:
+    """Find one of ``user``'s own connected accounts: an unknown id and another user's fail alike."""
+
+    return resolve_action_target(
+        Credential,
+        credential_id,
+        reason="messaging_integrate_imap.own_account",
+        queryset=Credential.objects.connected_for(user),
+    )
 
 
 schemas = {

@@ -42,13 +42,23 @@ export const ImapAccountProviders = graphql(`
   }
 `);
 
-/** Read a mailbox with one of the user's accounts: a new channel, or the channel `id` pointed at it. */
+/** Create a mailbox channel read with one of the user's accounts, through its provider. */
 export const ConnectImapAccount = graphql(`
-  mutation ConnectImapAccount($credentialId: ID!, $id: ID) {
-    connect_imap_account(credential_id: $credentialId, id: $id) {
+  mutation ConnectImapAccount($credentialId: ID!) {
+    connect_imap_account(credential_id: $credentialId) {
       id
       lifecycle
       runtime_status
+    }
+  }
+`);
+
+/** Sign the channel `id` in with one of the user's accounts instead of what it signs in with now. */
+export const UpdateImapChannelAccount = graphql(`
+  mutation UpdateImapChannelAccount($id: ID!, $credentialId: ID!) {
+    update_imap_channel_account(id: $id, credential_id: $credentialId) {
+      ok
+      message
     }
   }
 `);

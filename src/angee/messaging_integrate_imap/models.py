@@ -22,6 +22,7 @@ from angee.messaging_integrate_imap.backend import (
 )
 
 if TYPE_CHECKING:
+    from angee.integrate.models import Credential
     from angee.workflows.steps import NextPage
     from angee.workflows_integrate.archive_steps import ArchiveExecutionReporter
 
@@ -104,22 +105,23 @@ class ImapChannelSampling(Composable, extends="messaging.Channel"):
             if stream.cursor != cursor:
                 reset_stream(stream, cursor=cursor)
 
-    def update_imap_credential(self, *, username: str, password: str) -> None:
-        """Re-enter this IMAP channel's Basic-auth login in place, or sign it in with one again.
+    def sign_in_with_password(self, *, username: str, password: str, actor: Any) -> None:
+        """Sign this IMAP channel in with a username and password: re-entered in place, or switched to from an account.
 
-        A channel signed in with a password keeps its row, config, cursor and
-        credential identity; only the encrypted material is replaced, validated
-        by the credential's own kind handler. A channel read with an OAuth
-        account signs in with a password again: its owner's channel-scoped login
-        (the one it was connected with, re-entered by name) is attached through
-        integrate (``Integration.attach_credential``), and the channel takes the
-        ``imap`` vendor back, which names no OAuth client; it keeps its host. A
-        channel whose credential was detached has nothing to update and must be
-        connected again.
+        Its owner chooses, holding ``write`` (``Integration.require_choose_credential``),
+        in this direction as in the other (:meth:`sign_in_with_account`). A channel
+        signed in with a password keeps its row, config, cursor and credential
+        identity; only the encrypted material is replaced, validated by the
+        credential's own kind handler. A channel read with an OAuth account gets a
+        new login of its owner's (``ImapChannelBackend.login_credential_name``) and
+        the backend's vendor back (``ChannelManager.default_vendor``), which names no
+        OAuth client; a channel that read its provider's server and typed none now
+        types that server, which a password needs. The account's credential stays
+        the account's. A channel whose credential was detached has nothing to
+        update and must be connected again.
         """
 
-        from angee.messaging_integrate_imap.connect import credential_name
-
+        self.require_choose_credential(actor)
         credential = self.credential
         if credential is None:
             raise ValidationError("This channel has no credential; connect it again.")
@@ -127,18 +129,82 @@ class ImapChannelSampling(Composable, extends="messaging.Channel"):
         if credential.kind == CredentialKind.BASIC_AUTH:
             credential.replace_material(material)
             return
-        if self.owner is None:
-            raise ValidationError("This channel has no owner to hold its login.")
+        backend = self._require_imap()
         with system_context(reason="messaging_integrate_imap.sign_in_with_password"), transaction.atomic():
+            config = dict(self.config)
+            if not str(config.get("host") or "").strip():
+                host, port, security = backend.server(credential)
+                config.update({"host": host, "security": security}, **({"port": port} if port else {}))
             login = type(credential).objects.create_local_credential(
-                self.owner,
+                actor,
                 kind=CredentialKind.BASIC_AUTH,
-                name=credential_name(self.display_name or str(self.config.get("host") or ""), self.sqid),
+                name=ImapChannelBackend.login_credential_name(self.display_name or config["host"], self.sqid),
                 material=material,
             )
-            self.vendor = apps.get_model("integrate", "Vendor").objects.seeded(self.backend_class)
-            self.save(update_fields=["vendor", "updated_at"])
-            self.attach_credential(login)
+            self._switch_sign_in(login, vendor=type(self).objects.default_vendor(self.backend_class), config=config)
+
+    def sign_in_with_account(self, credential: Credential, *, actor: Any) -> None:
+        """Sign this IMAP channel in with one of its owner's OAuth accounts, read through the account's provider.
+
+        Its owner chooses, holding ``write`` (``Integration.require_choose_credential``),
+        and only one of their own connected accounts (``CredentialManager.connected_for``)
+        whose provider declares IMAP access (``ImapChannelBackend.imap_access``).
+        Integrate's attachment then applies the backend's admission under the
+        credential's lock (``ImapChannelBackend.credential_blockers``: the provider's
+        IMAP scope, one mailbox per account) and the account binding. The channel
+        takes the provider's vendor, whose OAuth client it connects through, and
+        reads the provider's server from then on (``ImapChannelBackend.server``); a
+        typed host stays in its config, unread. The username/password credential it
+        replaces is retired. Both switches keep a held new-mail starting point: the
+        same mailbox, its cursors, its boundary rebound to the new sign-in.
+        """
+
+        self.require_choose_credential(actor)
+        credential_model = apps.get_model("integrate", "Credential")
+        with system_context(reason="messaging_integrate_imap.sign_in_with_account"):
+            if not credential_model.objects.connected_for(actor).filter(pk=credential.pk).exists():
+                raise ValidationError({"credential": "Choose one of your connected accounts."})
+            oauth_client = credential.oauth_client if credential.kind == CredentialKind.OAUTH else None
+            if oauth_client is None or ImapChannelBackend.imap_access(oauth_client) is None:
+                label = "This account" if oauth_client is None else oauth_client.display_name or oauth_client.slug
+                raise ValidationError(
+                    {"credential": f"{label} offers no IMAP access. Choose an account of a provider that does."}
+                )
+            self._require_imap()
+            vendor = type(self).objects.default_vendor(self.backend_class, oauth_client.slug)
+            with transaction.atomic():
+                self._switch_sign_in(credential, vendor=vendor, config=dict(self.config))
+
+    def _require_imap(self) -> ImapChannelBackend:
+        """Return this channel's IMAP backend, refusing a channel of another protocol."""
+
+        backend = self.backend
+        if not isinstance(backend, ImapChannelBackend):
+            raise ValidationError("Only an IMAP channel signs in with a mailbox login or account.")
+        return backend
+
+    def _switch_sign_in(self, credential: Credential, *, vendor: Any, config: dict[str, Any]) -> None:
+        """Point the locked row at ``credential`` under ``vendor``, rebinding a held boundary; retire what it replaces.
+
+        Runs in the caller's transaction. The attachment is integrate's
+        (``Integration.attach_credential``); the credential it replaces goes
+        through its owner (``CredentialManager.retire_unattached``), which keeps one
+        anything else still holds, an account's among them.
+        """
+
+        row = type(self).objects.sudo(reason="messaging_integrate_imap.switch_sign_in").lock_if_supported(of=()).get(
+            pk=self.pk,
+        )
+        previous = row.credential
+        row.vendor = vendor
+        row.config = config
+        if row.imap_delivery_boundary():
+            row.config = {**config, "source_identity": ImapChannelBackend(row).source_identity(credential)}
+        row.save(update_fields=["vendor", "config", "updated_at"])
+        row.attach_credential(credential)
+        if previous is not None and previous.pk != credential.pk:
+            type(previous).objects.retire_unattached(previous)
+        self.refresh_from_db()
 
     def prepare_imap_new_mail(self, *, actor: Any) -> tuple[int, bool]:
         """Atomically exclude the selected mailboxes' current contents from live sync.

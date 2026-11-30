@@ -45,7 +45,6 @@ from jwt import PyJWKClient
 from jwt.exceptions import PyJWKClientConnectionError, PyJWKClientError, PyJWTError
 
 from angee.integrate.errors import IntegrationError, RequestNotSentError
-from angee.integrate.fields import client_credentials_problem
 from angee.integrate.http import HTTP_TIMEOUT_SECONDS, HttpClient
 from angee.integrate.net import AddressNotAllowedError
 from angee.integrate.oauth.errors import (
@@ -452,21 +451,21 @@ class OAuthClientProtocol:
         secrets retain the encrypted descriptor's fail-closed behavior.
         """
 
+        self._require_client_credentials()
         if self.oauth_client.is_public_client:
             return ""
-        return self._well_formed(str(self.oauth_client.client_secret or ""))
+        return str(self.oauth_client.client_secret or "")
 
-    def _well_formed(self, secret: str) -> str:
-        """Return ``secret`` once it and the client ID can authenticate (``client_credentials_problem``).
+    def _require_client_credentials(self) -> None:
+        """Refuse a client whose stored ID or secret no provider can take (``OAuthClient.client_credential_problem``).
 
         A refresh or an exchange through a client holding a pasted bullet fails
         here, permanently and without a request, instead of at the provider as
-        ``invalid_client`` on every try.
+        ``invalid_client`` on every try; the grant is not marked failed for it.
         """
 
-        if (problem := client_credentials_problem(str(self.oauth_client.client_id or ""), secret)) is not None:
+        if (problem := self.oauth_client.client_credential_problem()) is not None:
             raise OAuthFlowError(CLIENT_NOT_CONFIGURED, 400, problem)
-        return secret
 
     def confidential_client_secret(self) -> str:
         """Return confidential material for server-side request signing.
@@ -479,7 +478,8 @@ class OAuthClientProtocol:
 
         if self.oauth_client.is_public_client:
             raise IntegrationError("Public OAuth clients cannot sign requests with a client secret.")
-        secret = self._well_formed(str(self.oauth_client.client_secret or ""))
+        self._require_client_credentials()
+        secret = str(self.oauth_client.client_secret or "")
         if not secret:
             raise IntegrationError("The confidential OAuth client has no client secret.")
         return secret

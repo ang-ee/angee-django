@@ -225,17 +225,6 @@ class Channel(Bridge, inherits="integrate.Integration"):
 
         return self.backend.test_connection()
 
-    def credential_blocker(self, credential: Any) -> str | None:
-        """Refuse a credential this channel's protocol does not sign in with (``ChannelBackend.credential_blocker``).
-
-        Integrate raises it on every attachment (``Integration.admit_credential``),
-        so neither a connect, the console's credential patch nor a reconnect points
-        a channel at a credential its backend would refuse; the connect picker shows
-        it beside each account.
-        """
-
-        return self.backend.credential_blocker(credential)
-
     def purge_blockers(self) -> list[models.Model]:
         """Let model extensions contribute rows protecting this channel from purge.
 

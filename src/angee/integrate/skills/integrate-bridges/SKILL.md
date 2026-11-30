@@ -135,8 +135,10 @@ source addon contributes one adapter class, its registry key and its tests. Refe
    slug and declare the adapter's extra scopes in `oauth_scopes` (`OAuthConnectIntent` in
    `src/angee/integrate/impl.py`). If the scope is each provider's own (a protocol, such as IMAP over XOAUTH2) →
    keep the `{vendor}` client and override `oauth_scopes_for(oauth_client)` to read it from the client's provider
-   preset, answering `None` for a provider that declares none (`ImapChannelBackend.oauth_scopes_for` in
-   `src/angee/messaging_integrate_imap/backend.py` over `OAuthProviderType.imap_access`). If it reads with one of the user's accounts → its `credential_blocker` composes
+   preset, answering `None` for a provider that declares none and `()` for no client (`ImapChannelBackend.oauth_scopes_for` in
+   `src/angee/messaging_integrate_imap/backend.py` over `OAuthProviderType.imap_access`). The adapter's
+   `credential_blocker` (and `credential_blockers` for the picker's one pass) is the capability's admission rule
+   (`OAuthConnectIntent` in `src/angee/integrate/impl.py`); the model declares none. If it reads with one of the user's accounts → its `credential_blocker` composes
    `Integration.reads_with`, and its connect dialog offers `Integration.connectable_credentials` through the
    `ConnectWithAccount` interface and `ConnectWithAccountAction` (`src/angee/integrate/README.md`), never a
    local picker. If the vendor needs an OAuth preset → subclass `OAuthProviderType` with a

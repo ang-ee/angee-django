@@ -1,21 +1,28 @@
-"""An OAuth client's identifier and secret are RFC 6749 ``VSCHAR`` strings on every write path.
+"""An OAuth client's identifier and secret are RFC 6749 ``VSCHAR`` strings on every write that sets them.
 
 A value pasted from a console brings its surroundings: a list bullet, a non-breaking
 or zero-width space, a line break. The columns store a value without the whitespace
 around it and refuse any other character outside printable ASCII, naming the
-character and where it is, never the value (``OAuthClientCredentialField``). A row
-written before the rule never reaches the provider: its secret is refused where a
-flow starts and before any token request. Every secret here is synthetic.
+character and where it is, never the value (``OAuthClientCredentialMixin``). A row
+written before the rule keeps what it holds through writes that leave it as it is,
+and never reaches the provider: its secret is refused where a flow starts and before
+any token request, which marks no user's grant failed. Every secret here is synthetic.
 """
 
 from __future__ import annotations
 
+from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx2
 import pytest
-from django.core.exceptions import ValidationError
+import yaml
+from django.core.exceptions import FieldError, ValidationError
 from django.db import connection
+from django.db.models import F, Value
+from django.db.models.functions import Concat
+from django.utils import timezone
 from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema
@@ -24,7 +31,8 @@ from angee.integrate.credentials import CredentialKind
 from angee.integrate.oauth.client import OAuthClientProtocol
 from angee.integrate.oauth.errors import CLIENT_NOT_CONFIGURED, OAuthFlowError
 from angee.integrate.testing.http import mock_transport
-from tests.conftest import Credential, OAuthClient, create_user
+from angee.resources.testing.models import Resource
+from tests.conftest import Credential, ExternalAccount, OAuthClient, create_user, make_addon
 from tests.test_integrate_graphql import _platform_admin, _schema
 
 pytestmark = pytest.mark.django_db
@@ -166,11 +174,11 @@ def test_a_stored_secret_from_before_the_rule_is_refused_before_the_provider_is_
 
     listed = _data(execute_schema(
         _schema(),
-        "query($id: String!) { oauth_clients_by_pk(id: $id) { configuration_state configuration_problem } }",
+        "query($id: String!) { oauth_clients_by_pk(id: $id) { configuration_state client_credential_problem } }",
         {"id": str(client.sqid)},
         user=admin,
     ))["oauth_clients_by_pk"]
-    assert listed == {"configuration_state": "ready", "configuration_problem": problem}
+    assert listed == {"configuration_state": "ready", "client_credential_problem": problem}
 
 
 def test_a_stored_client_id_from_before_the_rule_reads_as_needing_its_client() -> None:
@@ -193,3 +201,142 @@ def test_other_secrets_keep_any_character() -> None:
     )
     with system_context(reason="tests.oauth_client_credentials.password"):
         assert Credential.objects.get(pk=credential.pk).reveal() == {"username": "ada", "password": password}
+
+
+def test_an_expression_never_writes_a_client_id_past_the_rule() -> None:
+    client = _client("expressions")
+    with system_context(reason="tests.oauth_client_credentials.expressions"):
+        for expression in (F("slug"), Concat(Value("\u2022"), F("slug")), Value("\u2022cid")):
+            with pytest.raises(FieldError):
+                OAuthClient.objects.filter(pk=client.pk).update(client_id=expression)
+        assert OAuthClient.objects.get(pk=client.pk).client_id == "cid"
+
+
+def _junk_row(slug: str) -> Any:
+    """A client whose stored secret holds a pasted bullet, as rows written before the rule may."""
+
+    client = _client(slug)
+    _store_raw(client, client_secret="\u2022 synthetic-secret")
+    with system_context(reason="tests.oauth_client_credentials.junk"):
+        return OAuthClient.objects.get(pk=client.pk)
+
+
+def _stored_secret(client: Any) -> str:
+    with system_context(reason="tests.oauth_client_credentials.stored_secret"):
+        return str(OAuthClient.objects.get(pk=client.pk).client_secret)
+
+
+def test_a_stored_bad_secret_survives_writes_that_do_not_set_it() -> None:
+    """Disabling, renaming, a full save and the settings sync without a secret all work; the secret stays as held."""
+
+    client = _junk_row("junk-writes")
+    with system_context(reason="tests.oauth_client_credentials.junk_writes"):
+        client.is_enabled = False
+        client.save(update_fields=["is_enabled", "updated_at"])
+        client.display_name = "Renamed"
+        client.full_clean()
+        client.save()
+    entry = {"slug": "junk-writes", "display_name": "From settings", "client_id": "cid", **_ENDPOINTS}
+    OAuthClient.objects.sync_from_settings([entry])
+
+    with system_context(reason="tests.oauth_client_credentials.junk_writes.verify"):
+        stored = OAuthClient.objects.get(pk=client.pk)
+        assert (stored.is_enabled, stored.display_name) == (False, "From settings")
+    assert _stored_secret(client) == "\u2022 synthetic-secret"
+    # Setting a new bad value is still refused.
+    with pytest.raises(ValidationError, match="U\\+2022 BULLET"):
+        OAuthClient.objects.sync_from_settings([{**entry, "client_secret": "\u2022 another-secret"}])
+
+
+def test_the_console_disables_a_client_holding_a_bad_secret() -> None:
+    admin = _platform_admin("oauth-credentials-disable-admin")
+    client = _junk_row("junk-console")
+
+    result = execute_schema(
+        _schema(),
+        """
+        mutation Disable($id: String!) {
+          update_oauth_clients_by_pk(pk_columns: {id: $id}, _set: {is_enabled: false}) { is_enabled }
+        }
+        """,
+        {"id": str(client.sqid)},
+        user=admin,
+    )
+
+    assert _data(result)["update_oauth_clients_by_pk"] == {"is_enabled": False}
+    assert _stored_secret(client) == "\u2022 synthetic-secret"
+
+
+def test_discovery_persists_only_the_endpoints_it_filled(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _junk_row("junk-discovery")
+    with system_context(reason="tests.oauth_client_credentials.discovery"):
+        OAuthClient.objects.filter(pk=client.pk).update(
+            discovery_url="https://issuer.example/.well-known/openid-configuration", userinfo_endpoint="",
+        )
+        client.refresh_from_db()
+        discovery = {"userinfo_endpoint": "https://issuer.example/userinfo", "issuer": "https://issuer.example"}
+        with mock_transport(lambda request: httpx2.Response(200, json=discovery)):
+            client.discover_endpoints(persist=True)
+        stored = OAuthClient.objects.get(pk=client.pk)
+    assert (stored.userinfo_endpoint, stored.issuer) == ("https://issuer.example/userinfo", "https://issuer.example")
+    assert _stored_secret(client) == "\u2022 synthetic-secret"
+
+
+def test_a_resource_load_adopting_a_client_with_a_bad_secret_works(tmp_path: Path) -> None:
+    client = _junk_row("junk-adopted")
+    (tmp_path / "resources").mkdir()
+    (tmp_path / "resources" / "010_integrate.oauthclient.yaml").write_text(
+        yaml.safe_dump([{"xref": "adopted", "slug": "junk-adopted", "environment": "prod", "display_name": "Adopted"}])
+    )
+    addon = make_addon(
+        name="tests.oauth_client_adoption", label="oauth_client_adoption", path=tmp_path,
+        resources={"install": [{"path": "010_integrate.oauthclient.yaml", "adopt": ["slug", "environment"]}]},
+    )
+
+    Resource.objects.load_addons((addon,), tiers=[Resource.Tier.INSTALL])
+
+    with system_context(reason="tests.oauth_client_credentials.adopted"):
+        assert OAuthClient.objects.get(pk=client.pk).display_name == "Adopted"
+    assert _stored_secret(client) == "\u2022 synthetic-secret"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_refresh_refused_for_the_clients_bad_secret_marks_no_users_grant_failed() -> None:
+    """The refusal is the deployment's: the grant stays healthy, and re-entering the secret heals it."""
+
+    client = _junk_row("junk-refresh")
+    user = create_user("oauth-credentials-refresh-owner")
+    with system_context(reason="tests.oauth_client_credentials.refresh"):
+        account = ExternalAccount.objects.connect_oauth(
+            client, user=user, external_id="refresh-subject",
+            tokens={"access_token": "synthetic-access", "refresh_token": "synthetic-refresh", "token_type": "Bearer"},
+            claims={"sub": "refresh-subject"},
+        )
+        credential = account.credential
+        Credential.objects.filter(pk=credential.pk).update(expires_at=timezone.now() - timedelta(minutes=5))
+        credential.refresh_from_db()
+
+    with mock_transport(lambda request: httpx2.Response(401, json={"error": "invalid_client"})) as requests:
+        with pytest.raises(OAuthFlowError) as refused:
+            credential.refresh_now()
+
+    assert refused.value.code == CLIENT_NOT_CONFIGURED
+    assert requests == []
+    with system_context(reason="tests.oauth_client_credentials.refresh.verify"):
+        stored = Credential.objects.get(pk=credential.pk)
+        assert stored.last_refresh_status != "failed"
+
+
+def test_a_public_clients_bad_id_is_refused_before_a_token_request() -> None:
+    """A public client has no secret to judge, but its client ID is judged as the model judges it."""
+
+    client = _client("junk-public", manual_redirect_uri="https://provider.example/code")
+    _store_raw(client, client_id="\u2022cid")
+    with system_context(reason="tests.oauth_client_credentials.public"):
+        stored = OAuthClient.objects.get(pk=client.pk)
+    with mock_transport(lambda request: httpx2.Response(200, json={"access_token": "synthetic"})) as requests:
+        with pytest.raises(OAuthFlowError) as refused:
+            OAuthClientProtocol(stored).refresh_token(refresh_token="synthetic-refresh")
+    assert refused.value.code == CLIENT_NOT_CONFIGURED
+    assert "client ID holds U+2022 BULLET" in str(refused.value)
+    assert requests == []

@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.utils.module_loading import import_string
 
 from angee.base.implementations import ImplBase
@@ -17,6 +17,7 @@ from angee.integrate.live import PairingProjection, SessionLoggedOut
 from angee.jobs.enqueue import enqueue_task
 
 if TYPE_CHECKING:
+    from angee.integrate.models import Credential, OAuthClient
     from angee.integrate.states import StreamDefinition
     from angee.integrate.streams import (
         ApplyResult,
@@ -32,32 +33,64 @@ class AdapterContractError(TypeError):
 
 
 class OAuthConnectIntent:
-    """How a capability's implementation connects: its OAuth client and the scopes it needs.
+    """How a capability's implementation connects: its OAuth client, the scopes it needs and the credentials it admits.
 
     ``oauth_client`` is the client slug (``{vendor}`` expands to the integration's
     vendor; blank means no OAuth connect). ``oauth_scopes`` are the scopes needed
     beyond that client's default scopes; each must be in its ``scopes_catalogue``
     (``OAuthClient.requested_scopes``). Every capability implementation base
     composes this one declaration; :meth:`oauth_scopes_for` is where integrate
-    reads it.
+    reads it, and :meth:`credential_blocker` is the admission rule
+    ``Integration.admit_credential`` asks on every attachment.
     """
 
     oauth_client: ClassVar[str] = ""
     oauth_scopes: ClassVar[tuple[str, ...]] = ()
 
     @classmethod
-    def oauth_scopes_for(cls, oauth_client: Any | None) -> tuple[str, ...] | None:
+    def oauth_scopes_for(cls, oauth_client: OAuthClient | None) -> tuple[str, ...] | None:
         """Return the scopes needed from ``oauth_client`` beyond its defaults, or ``None`` when it cannot serve.
 
-        :attr:`oauth_scopes`, whatever the client, by default. A protocol
-        capability whose scope is each provider's own (IMAP over XOAUTH2, which a
-        provider declares as ``OAuthProviderType.imap_access``) reads it from the
-        client's provider instead, and answers ``None`` for a client whose
-        provider offers none, or for no client at all.
+        :attr:`oauth_scopes`, whatever the client, by default; ``oauth_client`` is
+        ``None`` for a credential no OAuth client issued. A protocol capability whose
+        scope is each provider's own (IMAP over XOAUTH2, which a provider declares
+        as ``OAuthProviderType.imap_access``) reads it from the client's provider
+        instead, and answers ``None`` for a client whose provider offers none.
         """
 
         del oauth_client
         return cls.oauth_scopes
+
+    def credential_blocker(self, credential: Credential) -> str | None:
+        """Return a public-safe refusal to attach ``credential`` to this capability, or ``None`` when admitted.
+
+        The capability's one admission rule (``Integration.credential_blocker``):
+        integrate raises it on every attachment, and the connect picker shows it
+        beside each account the user could choose. The base admits any credential;
+        a capability whose reads need its OAuth client's grant refuses one it does
+        not read with (``Integration.reads_with``).
+        """
+
+        del credential
+        return None
+
+    def credential_blockers(self, credentials: Sequence[Credential]) -> list[str | None]:
+        """Return :meth:`credential_blocker` for each of ``credentials``, in order.
+
+        The connect picker asks once for all the user's accounts; a capability
+        whose rule reads rows answers them in one pass instead of one per account.
+        """
+
+        return [self.credential_blocker(credential) for credential in credentials]
+
+    def admit_credential(self, credential: Credential) -> None:
+        """Refuse ``credential`` before it attaches, raising :meth:`credential_blocker` as ``ValidationError``.
+
+        A capability overrides this only to hold a lock around its rule.
+        """
+
+        if (refusal := self.credential_blocker(credential)) is not None:
+            raise ValidationError({"credential": refusal})
 
 
 class IntegrationImpl(OAuthConnectIntent, ImplBase):

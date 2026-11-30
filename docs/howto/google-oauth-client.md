@@ -15,13 +15,14 @@ Google shows its account chooser on every connect.
 
 A Gmail mailbox asks for `https://mail.google.com/` when it connects: the Google
 preset declares Gmail's IMAP server and that scope (`GoogleType.imap_access`), and
-the IMAP channel asks for them. On **Messaging > Channels**, **Connect with Google
+the IMAP channel asks for them. On **Messaging > Channels**, **Connect with a Google
 account** lists your Google accounts that already granted mail access, each by its
 email, and **Connect another account** opens Google's account chooser asking for
 it; each mailbox becomes its own channel, reading `imap.gmail.com` with its own
-account. The same action on an IMAP channel signed in with a password switches it
-to the account. A channel connected before it asked for mail access offers
-**Connect** to add the scope, as a calendar does.
+account, and an account already reading a mailbox is listed as already connected.
+**Sign in with a Google account** on an IMAP channel signed in with a password
+switches it to the account, keeping its mailboxes. A channel connected before it
+asked for mail access offers **Connect** to add the scope, as a calendar does.
 
 ## Create the client
 
@@ -67,8 +68,10 @@ the secret to see what you pasted. Surrounding spaces are dropped on save; any o
 such character is refused, naming the character and its position, never the value.
 The row reads `needs_client` until a well-formed client id is set, and `ready`
 afterwards; readiness never reads the secret, so paste both before anyone connects. A
-row that holds such a character from before says on its form which value to re-enter,
-and every connect and token refresh through it is refused before Google is asked. A host that keeps secrets in its environment declares the client in
+row that holds such a character from before still saves its other fields, says on its
+form which value to re-enter, and every connect and token refresh through it is
+refused before Google is asked, without marking anyone's account as needing to
+reconnect. A host that keeps secrets in its environment declares the client in
 `ANGEE_INTEGRATE_OAUTH_CLIENTS` instead and syncs it with `manage.py oauth_clients`;
 the sync refuses such a value the same way.
 

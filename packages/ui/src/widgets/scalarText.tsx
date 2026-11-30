@@ -1,4 +1,5 @@
-import { useState, type ReactElement } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { flushSync } from "react-dom";
 
 import { Glyph } from "../chrome/Glyph";
 import { useUiT } from "../i18n";
@@ -20,6 +21,7 @@ function EmailEdit({
   readOnly,
   controlRef,
 }: WidgetRenderProps<string>): ReactElement {
+  const t = useUiT();
   return (
     <Input
       ref={controlRef}
@@ -27,7 +29,7 @@ function EmailEdit({
       type="email"
       value={value ?? ""}
       readOnly={readOnly}
-      aria-label={widgetLabel(field, "Email")}
+      aria-label={widgetLabel(field, t("widget.email"))}
       placeholder={fieldPlaceholder(field)}
       onChange={(event) => onChange?.(event.currentTarget.value)}
       onBlur={onCommit}
@@ -49,6 +51,7 @@ function UrlEdit({
   readOnly,
   controlRef,
 }: WidgetRenderProps<string>): ReactElement {
+  const t = useUiT();
   return (
     <Input
       ref={controlRef}
@@ -56,7 +59,7 @@ function UrlEdit({
       type="url"
       value={value ?? ""}
       readOnly={readOnly}
-      aria-label={widgetLabel(field, "URL")}
+      aria-label={widgetLabel(field, t("widget.url"))}
       placeholder={fieldPlaceholder(field)}
       onChange={(event) => onChange?.(event.currentTarget.value)}
       onBlur={onCommit}
@@ -89,6 +92,7 @@ function PhoneEdit({
   readOnly,
   controlRef,
 }: WidgetRenderProps<string>): ReactElement {
+  const t = useUiT();
   return (
     <Input
       ref={controlRef}
@@ -96,7 +100,7 @@ function PhoneEdit({
       type="tel"
       value={value ?? ""}
       readOnly={readOnly}
-      aria-label={widgetLabel(field, "Phone")}
+      aria-label={widgetLabel(field, t("widget.phone"))}
       placeholder={fieldPlaceholder(field)}
       onChange={(event) => onChange?.(event.currentTarget.value)}
       onBlur={onCommit}
@@ -121,14 +125,32 @@ function PasswordEdit({
   const t = useUiT();
   // Masked until the person asks to see what they typed or pasted (a list bullet, a stray space).
   const [shown, setShown] = useState(false);
-  const label = widgetLabel(field, "Password");
+  const label = widgetLabel(field, t("widget.password"));
+  const input = useRef<HTMLInputElement | null>(null);
+  const setInput = useCallback((element: HTMLInputElement | null) => {
+    input.current = element;
+    controlRef?.(element);
+  }, [controlRef]);
+  // A shown value is masked again before its form submits, so the browser never submits it as text.
+  useEffect(() => {
+    const form = input.current?.form;
+    if (!shown || !form) return undefined;
+    const mask = (): void => flushSync(() => setShown(false));
+    form.addEventListener("submit", mask, { capture: true });
+    return () => form.removeEventListener("submit", mask, { capture: true });
+  }, [shown]);
   return (
     <div className="flex w-full min-w-0 items-center gap-1">
       <Input
-        ref={controlRef}
+        ref={setInput}
         {...field?.controlProps}
         className="min-w-0 flex-1"
         type={shown ? "text" : "password"}
+        // A shown secret is plain text to the browser: no spell check (which can send it to a service), no
+        // autocorrect, capitals or keyboard learning.
+        spellCheck={false}
+        autoCapitalize="none"
+        autoCorrect="off"
         autoComplete={field?.autoComplete ?? "new-password"}
         value={value ?? ""}
         readOnly={readOnly}
@@ -143,6 +165,8 @@ function PasswordEdit({
         size="iconMd"
         pressed={shown}
         aria-label={t("password.show", { label })}
+        // Pointer activation keeps focus (and the caret) in the field, so showing it neither commits nor blurs it.
+        onMouseDown={(event) => event.preventDefault()}
         onClick={() => setShown((current) => !current)}
       >
         <Glyph name="eye" />
@@ -183,8 +207,10 @@ export const phoneWidget = {
  * standard hint that keeps a browser from filling the person's saved sign-in into
  * it, when the field declares none. Beside it a toggle button ("Show <label>",
  * its state in `aria-pressed`) shows the value as typed, so a person can check
- * what they pasted; each control starts masked. The read form masks a value and
- * shows nothing for none.
+ * what they pasted; each control starts masked, is masked again before its form
+ * submits, and is never spell-checked, autocorrected or capitalised. Showing it
+ * keeps the field's focus and does not commit it. The read form masks a value
+ * and shows nothing for none.
  */
 export const passwordWidget = {
   edit: PasswordEdit,

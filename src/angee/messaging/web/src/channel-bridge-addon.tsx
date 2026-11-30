@@ -29,6 +29,15 @@ export interface ChannelRecordAction {
   requiredFields?: readonly string[];
 }
 
+/** One more vendor-owned connect verb on the Channels toolbar, its own child so others can order or narrow it. */
+export interface ChannelConnectAction {
+  /** Child id in the vendor addon's namespace (`<addon id>.<verb>`). */
+  id: string;
+  /** Order on the toolbar, beside the vendor's main connect verb. */
+  sequence: number;
+  content: ReactNode;
+}
+
 export interface ChannelPollBridgeAddonOptions {
   /** Stable addon id; also owns the connect contribution id. */
   id: string;
@@ -38,6 +47,8 @@ export interface ChannelPollBridgeAddonOptions {
   sequence: number;
   /** Vendor-owned channel creation action. */
   connectAction: ReactNode;
+  /** Further vendor-owned creation verbs, each a toolbar child of its own (a mailbox read with an account). */
+  connectActions?: readonly ChannelConnectAction[];
   /** Explicit messaging-namespace contribution. */
   i18n: { messaging: Record<string, string> };
   /** Vendor-owned record verbs, rendered only on this backend's channel rows. */
@@ -106,13 +117,14 @@ export function defineChannelPollBridgeAddon({
   key,
   sequence,
   connectAction,
+  connectActions = [],
   i18n,
   recordActions = [],
 }: ChannelPollBridgeAddonOptions) {
   return defineBaseAddon({
     id,
     i18n,
-    containers: channelContainers(id, sequence, connectAction, key, recordActions),
+    containers: channelContainers(id, sequence, connectAction, key, recordActions, {}, {}, connectActions),
   });
 }
 
@@ -130,10 +142,12 @@ function channelContainers(
   recordActions: readonly ChannelRecordAction[],
   toolbar: ChannelActionChildren = {},
   menu: ChannelActionChildren = {},
+  connectActions: readonly ChannelConnectAction[] = [],
 ): ContainersDeclaration {
   const vendorVerbs = Object.fromEntries(recordActions.map(({ id: verb, sequence: order, content, requiredFields }) => [verb, { impl: key, sequence: order, content, ...(requiredFields ? { requiredFields } : {}) }]));
+  const connectVerbs = Object.fromEntries(connectActions.map(({ id: verb, sequence: order, content }) => [verb, { sequence: order, content }]));
   return {
-    "messaging.channels#toolbar": { [`${id}.connect`]: { sequence, content: connectAction } },
+    "messaging.channels#toolbar": { [`${id}.connect`]: { sequence, content: connectAction }, ...connectVerbs },
     ...(Object.keys(toolbar).length ? { [`${CHANNEL_MODEL}#actions`]: toolbar } : {}),
     [`${CHANNEL_MODEL}#actions-menu`]: { ...menu, ...vendorVerbs },
   } as ContainersDeclaration;

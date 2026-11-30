@@ -10,24 +10,28 @@ from __future__ import annotations
 
 import importlib
 import socket
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from django.core.exceptions import ValidationError
+from django.db import connection, transaction
 from imapclient.exceptions import LoginError
-from rebac import actor_context, system_context
+from rebac import PermissionDenied, actor_context, system_context
+from rebac.models import PermissionAuditEvent
 
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
-from angee.graphql.testing.documents import execute_schema, graphql_request
+from angee.graphql.testing.documents import execute_schema, graphql_request, measure_graphql_document
 from angee.graphql.testing.documents import result_data as _data
 from angee.integrate import connect as integrate_connect
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.oauth import flow
-from angee.integrate.oauth.errors import OAUTH_CLIENT_NOT_CONNECTABLE, OAuthFlowError
 from angee.integrate.streams import CursorInvalid, advance_stream
 from angee.integrate_google.providers import GMAIL, GoogleType
+from angee.messaging_integrate_imap.backend import ImapChannelBackend
+from angee.messaging_integrate_imap.connect import connect_imap_account, connect_imap_channel
 from angee.messaging_integrate_imap.testing.server import ImapServer, mailbox
 from angee.messaging_integrate_imap.testing.server import imap_server as imap_server
 from tests.conftest import (
@@ -39,6 +43,7 @@ from tests.conftest import (
     create_user,
     current_stream,
 )
+from tests.lock_waits import submit, wait_for_lock
 from tests.test_messaging_graphql import (
     Channel,
     _platform_admin,
@@ -51,8 +56,11 @@ from tests.test_messaging_imap import _eml
 
 pytest_plugins = ("tests.test_messaging_graphql",)
 
+# Connecting a mailbox tests it outside any transaction (``connect_imap_channel`` refuses to run inside one).
+pytestmark = pytest.mark.django_db(transaction=True)
 
-def test_connect_imap_channel_creates_basic_auth_channel(db: None, imap_server: ImapServer) -> None:
+
+def test_connect_imap_channel_creates_basic_auth_channel(imap_server: ImapServer) -> None:
     """The IMAP addon creates the credential and channel together, once the server took the login."""
 
     admin = _platform_admin("msg-imap-connect-admin")
@@ -104,7 +112,7 @@ def test_connect_imap_channel_creates_basic_auth_channel(db: None, imap_server: 
     assert imap_server.logouts == 1
 
 
-def test_connect_imap_channel_reuses_no_credentials_by_label(db: None, imap_server: ImapServer) -> None:
+def test_connect_imap_channel_reuses_no_credentials_by_label(imap_server: ImapServer) -> None:
     """Two channels with the same display name keep separate Basic-auth secrets."""
 
     admin = _platform_admin("msg-imap-repeat-admin")
@@ -151,7 +159,7 @@ def test_connect_imap_channel_reuses_no_credentials_by_label(db: None, imap_serv
         }
 
 
-def test_connect_imap_channel_requires_seeded_vendor(db: None) -> None:
+def test_connect_imap_channel_requires_seeded_vendor() -> None:
     """The mutation reads the addon-owned vendor catalogue row; it never creates it."""
 
     admin = _platform_admin("msg-imap-missing-vendor-admin")
@@ -190,9 +198,7 @@ def _schema() -> Any:
     return GraphQLSchemas(addons).build("console")
 
 
-def test_update_imap_channel_credential_replaces_the_login_in_place(
-    db: None, imap_server: ImapServer,
-) -> None:
+def test_update_imap_channel_credential_replaces_the_login_in_place(imap_server: ImapServer) -> None:
     """The record verb rotates the Basic-auth material; channel and credential rows stay."""
 
     admin = _platform_admin("msg-imap-rotate-admin")
@@ -218,7 +224,7 @@ def test_update_imap_channel_credential_replaces_the_login_in_place(
         assert saved.credential.reveal() == {"username": "ada.lovelace@example.com", "password": "rotated"}
 
 
-def test_update_imap_channel_credential_refuses_blank_material(db: None, imap_server: ImapServer) -> None:
+def test_update_imap_channel_credential_refuses_blank_material(imap_server: ImapServer) -> None:
     """The shared credential handler identifies the missing field without rotating the secret."""
 
     admin = _platform_admin("msg-imap-rotate-blank-admin")
@@ -243,9 +249,7 @@ def test_update_imap_channel_credential_refuses_blank_material(db: None, imap_se
         assert saved.credential.reveal()["password"] == "mail-password"
 
 
-def test_update_imap_channel_credential_refuses_a_detached_credential(
-    db: None, imap_server: ImapServer,
-) -> None:
+def test_update_imap_channel_credential_refuses_a_detached_credential(imap_server: ImapServer) -> None:
     """The channel row refuses a rotation when its credential was detached."""
 
     admin = _platform_admin("msg-imap-rotate-detached-admin")
@@ -269,9 +273,7 @@ def test_update_imap_channel_credential_refuses_a_detached_credential(
     }
 
 
-def test_sample_preview_is_a_paged_query_with_no_mutation_or_dead_output(
-    db: None, imap_server: ImapServer,
-) -> None:
+def test_sample_preview_is_a_paged_query_with_no_mutation_or_dead_output(imap_server: ImapServer) -> None:
     admin, channel = _paused_sample_channel(imap_server)
     schema = _schema()
     first = _data(execute_schema(schema, _PREVIEW_QUERY, {"id": channel["id"]}, user=admin))[
@@ -296,9 +298,7 @@ def test_sample_preview_is_a_paged_query_with_no_mutation_or_dead_output(
         assert stream.cursor == {"uidvalidity": 100, "last_uid": 1}
 
 
-def test_sample_preview_denies_non_admin_before_mailbox_probe(
-    db: None, imap_server: ImapServer,
-) -> None:
+def test_sample_preview_denies_non_admin_before_mailbox_probe(imap_server: ImapServer) -> None:
     _, channel = _paused_sample_channel(imap_server)
     reader = create_user("imap-sample-reader")
 
@@ -310,9 +310,7 @@ def test_sample_preview_denies_non_admin_before_mailbox_probe(
 
 
 @pytest.mark.parametrize("operation", ["preview", "import", "prepare"])
-def test_imap_resolvers_preserve_safe_transport_errors(
-    db: None, imap_server: ImapServer, operation: str,
-) -> None:
+def test_imap_resolvers_preserve_safe_transport_errors(imap_server: ImapServer, operation: str) -> None:
     admin, channel = _paused_sample_channel(imap_server)
     imap_server.refuse("login", LoginError("vendor payload mail-password"))
     document = {
@@ -411,7 +409,7 @@ def test_prepare_imap_new_mail_is_future_only_idempotent_and_epoch_safe(
             backend.close()
 
 
-def test_test_connection_logs_in_through_the_imap_backend(db: None, imap_server: ImapServer) -> None:
+def test_test_connection_logs_in_through_the_imap_backend(imap_server: ImapServer) -> None:
     """The generic integration verb reaches the channel backend's real login."""
 
     admin = _platform_admin("msg-imap-test-admin")
@@ -429,7 +427,7 @@ def test_test_connection_logs_in_through_the_imap_backend(db: None, imap_server:
     assert imap_server.logouts == 2
 
 
-def test_test_connection_reports_the_imap_refusal(db: None, imap_server: ImapServer) -> None:
+def test_test_connection_reports_the_imap_refusal(imap_server: ImapServer) -> None:
     """A rejected login reaches the operator with the account and host named."""
 
     admin = _platform_admin("msg-imap-test-refused-admin")
@@ -531,7 +529,7 @@ mutation TestConnection($id: ID!) {
 
 
 def test_connect_imap_channel_refuses_a_host_that_does_not_resolve_and_keeps_nothing(
-    db: None, imap_server: ImapServer, monkeypatch: pytest.MonkeyPatch,
+    imap_server: ImapServer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A mistyped host fails the connect with the backend's own message instead of a channel that never syncs."""
 
@@ -553,7 +551,7 @@ def test_connect_imap_channel_refuses_a_host_that_does_not_resolve_and_keeps_not
         assert not Credential.objects.filter(user=admin).exists()
 
 
-def test_connect_imap_channel_refuses_a_rejected_login_and_keeps_nothing(db: None, imap_server: ImapServer) -> None:
+def test_connect_imap_channel_refuses_a_rejected_login_and_keeps_nothing(imap_server: ImapServer) -> None:
     admin = _platform_admin("msg-imap-refused-login-admin")
     _seed_imap_vendor()
     imap_server.refuse("login", LoginError("[AUTHENTICATIONFAILED] vendor payload mail-password"))
@@ -566,6 +564,7 @@ def test_connect_imap_channel_refuses_a_rejected_login_and_keeps_nothing(db: Non
     )
     with system_context(reason="test.messaging.imap.refused_login.verify"):
         assert not Channel.objects.exists()
+        assert not Credential.objects.filter(user=admin).exists()
 
 
 @dataclass
@@ -588,15 +587,22 @@ class _Google:
             )
             return account.credential
 
-    def connect(self, credential: Any, channel: dict[str, Any] | None = None) -> Any:
-        """Run the IMAP account connect verb as the admin; return the GraphQL result."""
+    def connect(self, credential: Any) -> Any:
+        """Create a mailbox channel with the account connect verb as the admin; return the GraphQL result."""
 
-        variables = {"credentialId": str(credential.public_id), "id": None if channel is None else channel["id"]}
-        return execute_schema(_schema(), _CONNECT_ACCOUNT_MUTATION, variables, user=self.admin)
+        return execute_schema(
+            _schema(), _CONNECT_ACCOUNT_MUTATION, {"credentialId": str(credential.public_id)}, user=self.admin,
+        )
+
+    def switch(self, channel: dict[str, Any], credential: Any, *, user: Any = None) -> Any:
+        """Sign an existing channel in with an account as ``user`` (the admin by default); return the GraphQL result."""
+
+        variables = {"id": channel["id"], "credentialId": str(credential.public_id)}
+        return execute_schema(_schema(), _SWITCH_ACCOUNT_MUTATION, variables, user=user or self.admin)
 
 
 @pytest.fixture
-def google(db: None) -> _Google:
+def google() -> _Google:
     admin = _platform_admin("msg-imap-google-admin")
     _seed_imap_vendor()
     with system_context(reason="test.messaging.imap.google.setup"):
@@ -607,6 +613,16 @@ def google(db: None) -> _Google:
     return _Google(admin, client)
 
 
+def _gmail_resolves(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Answer Gmail's name with a documentation address, as a resolver would, without the network."""
+
+    def gmail(host: str, port: int | None, **kwargs: Any) -> list[Any]:
+        assert host == "imap.gmail.com"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.25", 993))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", gmail)
+
+
 def test_googles_preset_declares_gmails_imap_server_and_scope() -> None:
     assert GoogleType.imap_access is not None
     assert (GoogleType.imap_access.host, GoogleType.imap_access.scopes) == ("imap.gmail.com", (GMAIL,))
@@ -614,14 +630,16 @@ def test_googles_preset_declares_gmails_imap_server_and_scope() -> None:
 
 
 def test_an_imap_mailbox_asks_its_clients_provider_for_the_imap_scope(google: _Google) -> None:
-    """The scope is the provider's; a provider without IMAP, or no client at all, serves no mailbox."""
+    """The scope is the provider's; a provider without IMAP serves no mailbox, and a password needs no scope."""
 
     with system_context(reason="test.messaging.imap.google.scopes"):
         github = OAuthClient.objects.create(slug="github", display_name="GitHub", client_id="github-cid")
         mailbox_channel = Channel.objects.build(backend_class="imap", vendor=Vendor.objects.get(slug="google"))
         assert mailbox_channel.oauth_scopes_for(google.client) == (GMAIL,)
+        assert mailbox_channel.served_by(google.client)
         assert mailbox_channel.oauth_scopes_for(github) is None
-        assert mailbox_channel.oauth_scopes_for(None) is None
+        assert not mailbox_channel.served_by(github)
+        assert mailbox_channel.oauth_scopes_for(None) == ()
         assert mailbox_channel.ready_oauth_client() == google.client
 
 
@@ -650,6 +668,34 @@ def test_the_console_lists_each_providers_accounts_with_mail_access_by_email(goo
     }]
 
 
+@pytest.mark.parametrize("accounts", [1, 6])
+def test_listing_the_accounts_costs_the_same_and_writes_no_audit_row_per_account(
+    google: _Google, accounts: int,
+) -> None:
+    """The picker's read is batched: its statements and audit rows do not grow with the person's accounts."""
+
+    for index in range(accounts):
+        google.account(f"person-{index}")
+    schema = _schema()
+    execute_schema(schema, _ACCOUNT_PROVIDERS_QUERY, user=google.admin)  # warm the content-type caches
+    audited = PermissionAuditEvent.objects.count()
+
+    read = measure_graphql_document(schema, _ACCOUNT_PROVIDERS_QUERY, {}, actor=google.admin)
+
+    assert len(read.data["imap_account_providers"][0]["accounts"]) == accounts
+    read.assert_ceiling(statements=_ACCOUNT_LISTING_STATEMENTS, repeated=_ACCOUNT_LISTING_REPEATED)
+    assert PermissionAuditEvent.objects.count() - audited == _READINESS_AUDIT_ROWS
+
+
+_ACCOUNT_LISTING_STATEMENTS = 12
+_ACCOUNT_LISTING_REPEATED = 1
+"""The picker's measured statements, the same at one account and at six; its one repeated text is the second
+readiness audit row below."""
+_READINESS_AUDIT_ROWS = 2
+"""The audit rows of integrate's one readiness snapshot per operation (``operation_registrations``: its elevation
+and the environment preference inside it), which every integration list's projection writes too; none per account."""
+
+
 def test_two_google_accounts_connect_two_mailboxes_each_with_its_own_account(google: _Google) -> None:
     ada, grace = google.account("ada"), google.account("grace")
 
@@ -662,20 +708,57 @@ def test_two_google_accounts_connect_two_mailboxes_each_with_its_own_account(goo
         for credential, email in ((ada, "ada@gmail.example"), (grace, "grace@gmail.example")):
             channel = channels[credential.pk]
             assert (channel.display_name, channel.vendor.slug, channel.backend_class) == (email, "google", "imap")
-            assert channel.config == {"host": "imap.gmail.com", "security": "ssl"}
+            # The provider's server is read at sign-in, not copied into the channel.
+            assert channel.config == {}
+            assert ImapChannelBackend(channel).server(channel.credential) == ("imap.gmail.com", None, "ssl")
             assert channel.lifecycle == "connected"
             assert channel.account_id == credential.external_account_id
             assert channel.owner_id == google.admin.pk
 
 
+def test_one_account_reads_one_mailbox(google: _Google) -> None:
+    """An account another channel reads is listed and refused "Already connected", as a Google calendar's is."""
+
+    ada = google.account("ada")
+    _data(google.connect(ada))
+
+    listed = _data(execute_schema(_schema(), _ACCOUNT_PROVIDERS_QUERY, user=google.admin))["imap_account_providers"]
+    assert listed[0]["accounts"] == [
+        {"id": str(ada.public_id), "display_name": "Google (ada@gmail.example)", "blocked_reason": "Already connected"},
+    ]
+    refused = google.connect(ada)
+    assert refused.errors
+    assert refused.errors[0].extensions["validationErrors"] == {"credential": ["Already connected"]}
+    with system_context(reason="test.messaging.imap.one_account.verify"):
+        assert Channel.objects.filter(backend_class="imap").count() == 1
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="Real PostgreSQL row locks are required.")
+def test_two_racing_connects_of_one_account_make_one_mailbox(google: _Google) -> None:
+    """The account's row lock serializes two connects of it; the second is refused "Already connected"."""
+
+    ada = google.account("ada")
+
+    def contend() -> Any:
+        return connect_imap_account(google.admin, ada)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            # The first connect holds the account's credential row until this block commits.
+            connect_imap_account(google.admin, ada)
+            contender, pid = submit(pool, contend)
+            wait_for_lock(pid, contender)
+        with pytest.raises(ValidationError, match="Already connected"):
+            contender.result(timeout=10)
+
+    with system_context(reason="test.messaging.imap.race.verify"):
+        assert Channel.objects.filter(backend_class="imap", credential=ada).count() == 1
+
+
 def test_a_connected_mailbox_logs_in_over_xoauth2_as_its_accounts_email(
     google: _Google, imap_server: ImapServer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def gmail(host: str, port: int | None, **kwargs: Any) -> list[Any]:
-        assert host == "imap.gmail.com"
-        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.25", 993))]
-
-    monkeypatch.setattr(socket, "getaddrinfo", gmail)
+    _gmail_resolves(monkeypatch)
     channel = _data(google.connect(google.account("ada")))["connect_imap_account"]
 
     result = _data(
@@ -738,6 +821,17 @@ def test_a_mailbox_connected_without_mail_access_offers_connect_which_asks_for_i
     assert query["login_hint"] == ["ada@gmail.example"]
 
 
+def test_a_password_channel_offers_no_oauth_connect(google: _Google, imap_server: ImapServer) -> None:
+    """``lacks_oauth_scopes`` is about grants: a password lacks nothing, so integrate's Connect is not the switch."""
+
+    channel = _connect(google.admin, _CONNECT_VARIABLES)
+    with system_context(reason="test.messaging.imap.password.connect"):
+        saved = Channel.objects.get(sqid=channel["id"])
+        assert not saved.lacks_oauth_scopes
+        assert not saved.can_connect(google.admin)
+        assert saved.can_choose_credential(google.admin)
+
+
 def test_a_provider_without_imap_is_refused_at_connect(google: _Google) -> None:
     with system_context(reason="test.messaging.imap.no_imap_provider"):
         Vendor.objects.create(slug="github", display_name="GitHub")
@@ -755,40 +849,46 @@ def test_a_provider_without_imap_is_refused_at_connect(google: _Google) -> None:
 
     refused = google.connect(account)
     assert refused.errors
-    assert refused.errors[0].message == "GitHub offers no IMAP access. Choose an account of a provider that does."
-    with actor_context(google.admin), pytest.raises(OAuthFlowError) as not_connectable:
-        integrate_connect.connect_integration_target(
-            channel, github, user=google.admin, request=graphql_request(google.admin, session=True),
-            redirect_uri="https://console.example/integrate/oauth/callback", next_path="/",
-        )
-    assert (not_connectable.value.code, str(not_connectable.value)) == (
-        OAUTH_CLIENT_NOT_CONNECTABLE, "GitHub cannot connect this channel.",
-    )
+    assert refused.errors[0].extensions["validationErrors"] == {
+        "credential": ["GitHub offers no IMAP access. Choose an account of a provider that does."],
+    }
+    # The projection and the gate read one predicate (``Integration.served_by``): no Connect is offered or admitted.
+    with actor_context(google.admin):
+        assert not channel.is_oauth_connectable()
+        with pytest.raises(PermissionDenied):
+            integrate_connect.connect_integration_target(
+                channel, github, user=google.admin, request=graphql_request(google.admin, session=True),
+                redirect_uri="https://console.example/integrate/oauth/callback", next_path="/",
+            )
 
 
-def test_a_password_channel_switches_to_a_google_account_and_back(google: _Google, imap_server: ImapServer) -> None:
-    """The channel is repointed through integrate; its typed host gives way to Gmail's; a password signs it in again."""
+def test_a_password_channel_switches_to_a_google_account_and_back(
+    google: _Google, imap_server: ImapServer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One owner switches both ways; the typed host stays, unread while the account signs in; the login is retired."""
 
     channel = _connect(google.admin, {**_CONNECT_VARIABLES, "mailboxes": ["INBOX"]})
+    typed = {"host": "imap.google.com", "port": 993, "security": "ssl", "mailboxes": ["INBOX"]}
     with system_context(reason="test.messaging.imap.switch.before"):
-        Channel._base_manager.filter(sqid=channel["id"]).update(
-            config={"host": "imap.google.com", "port": 993, "security": "ssl", "mailboxes": ["INBOX"]},
-        )
+        Channel._base_manager.filter(sqid=channel["id"]).update(config=typed)
         login = Channel.objects.get(sqid=channel["id"]).credential
-        assert not Channel.objects.get(sqid=channel["id"]).can_connect(google.admin)
     ada = google.account("ada")
 
-    switched = _data(google.connect(ada, channel))["connect_imap_account"]
+    switched = _data(google.switch(channel, ada))["update_imap_channel_account"]
 
-    assert switched["id"] == channel["id"]
+    assert switched == {"ok": True, "message": "Signed in with Google (ada@gmail.example)."}
     with system_context(reason="test.messaging.imap.switch.to_account"):
         saved = Channel.objects.get(sqid=channel["id"])
         assert (saved.credential_id, saved.account_id, saved.vendor.slug) == (ada.pk, ada.external_account_id, "google")
-        assert saved.config == {"host": "imap.gmail.com", "security": "ssl", "mailboxes": ["INBOX"]}
+        assert saved.config == typed
+        assert ImapChannelBackend(saved).server(saved.credential) == ("imap.gmail.com", None, "ssl")
         assert saved.lifecycle == "connected"
-        # Integrate keeps a credential it replaces: the login stays the owner's.
-        assert Credential.objects.filter(pk=login.pk).exists()
+        # The replaced login is retired through its owner; nothing else held it.
+        assert not Credential.objects.filter(pk=login.pk).exists()
         assert not saved.lacks_oauth_scopes
+    _gmail_resolves(monkeypatch)
+    tested = _data(execute_schema(_schema(), _TEST_CONNECTION_MUTATION, {"id": channel["id"]}, user=google.admin))
+    assert tested["test_connection"]["message"] == "Signed in to imap.gmail.com as ada@gmail.example."
 
     back = _data(execute_schema(
         _schema(), _UPDATE_CREDENTIAL_MUTATION,
@@ -798,10 +898,98 @@ def test_a_password_channel_switches_to_a_google_account_and_back(google: _Googl
     assert back == {"ok": True, "message": "Credential updated."}
     with system_context(reason="test.messaging.imap.switch.back"):
         saved = Channel.objects.get(sqid=channel["id"])
-        assert (saved.credential_id, saved.vendor.slug) == (login.pk, "imap")
+        assert saved.vendor.slug == "imap"
+        assert saved.credential.kind == CredentialKind.BASIC_AUTH
+        assert saved.credential.user_id == google.admin.pk
         assert saved.credential.reveal() == {"username": "ada@gmail.example", "password": "app-password"}
-        assert saved.config["host"] == "imap.gmail.com"
+        assert saved.config == typed
+        # The account's own credential stays the account's.
+        assert Credential.objects.filter(pk=ada.pk).exists()
         assert not saved.can_connect(google.admin)
+
+
+def test_a_mailbox_read_through_its_provider_types_that_server_when_it_signs_in_with_a_password(
+    google: _Google,
+) -> None:
+    channel = _data(google.connect(google.account("ada")))["connect_imap_account"]
+
+    _data(execute_schema(
+        _schema(), _UPDATE_CREDENTIAL_MUTATION,
+        {"id": channel["id"], "username": "ada@gmail.example", "password": "app-password"}, user=google.admin,
+    ))
+
+    with system_context(reason="test.messaging.imap.provider_server.typed"):
+        saved = Channel.objects.get(sqid=channel["id"])
+        assert saved.config == {"host": "imap.gmail.com", "security": "ssl"}
+        assert ImapChannelBackend(saved).server(saved.credential) == ("imap.gmail.com", None, "ssl")
+
+
+def test_only_the_channels_owner_switches_how_it_signs_in(google: _Google, imap_server: ImapServer) -> None:
+    """Another administrator may neither set a password nor an account as the owner's sign-in."""
+
+    channel = _data(google.connect(google.account("ada")))["connect_imap_account"]
+    other = _platform_admin("msg-imap-google-other-admin")
+    other_google = _Google(other, google.client)
+
+    password = execute_schema(
+        _schema(), _UPDATE_CREDENTIAL_MUTATION,
+        {"id": channel["id"], "username": "mallory@example.com", "password": "chosen"}, user=other,
+    )
+    account = other_google.switch(channel, other_google.account("mallory"))
+
+    for refused in (password, account):
+        assert refused.errors
+        assert refused.errors[0].extensions["code"] == "PERMISSION_DENIED"
+    with system_context(reason="test.messaging.imap.owner_only.verify"):
+        saved = Channel.objects.get(sqid=channel["id"])
+        assert saved.credential.kind == CredentialKind.OAUTH
+        assert saved.credential.user_id == google.admin.pk
+
+
+def test_a_switch_keeps_the_new_mail_starting_point(google: _Google, imap_server: ImapServer) -> None:
+    """Same mailbox, same cursors: the boundary is rebound to the new sign-in, so the next sync keeps it."""
+
+    channel = _connect(google.admin, {**_CONNECT_VARIABLES, "mailboxes": ["INBOX"]})
+    imap_server.folders["INBOX"] = mailbox(*(_eml(subject=str(uid)) for uid in range(1, 4)))
+    with system_context(reason="test.messaging.imap.boundary.pause"):
+        Channel.objects.get(sqid=channel["id"]).pause()
+    _data(execute_schema(_schema(), _PREPARE_NEW_MAIL_MUTATION, {"id": channel["id"]}, user=google.admin))
+    with system_context(reason="test.messaging.imap.boundary.before"):
+        before = Channel.objects.get(sqid=channel["id"])
+        boundary = before.imap_delivery_boundary()
+        cursor = current_stream(before, "messages", "INBOX").cursor
+
+    _data(google.switch(channel, google.account("ada")))
+
+    with system_context(reason="test.messaging.imap.boundary.after"):
+        after = Channel.objects.get(sqid=channel["id"])
+        kept = after.imap_delivery_boundary()
+        assert kept["mailbox_selection"] == boundary["mailbox_selection"]
+        assert kept["source_identity"] != boundary["source_identity"]
+        assert kept["source_identity"] == ImapChannelBackend(after).source_identity(after.credential)
+        assert current_stream(after, "messages", "INBOX").cursor == cursor
+        assert after.lifecycle == "paused"
+
+
+def test_connecting_a_typed_mailbox_tests_it_outside_any_transaction(
+    imap_server: ImapServer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    admin = _platform_admin("msg-imap-no-transaction-admin")
+    _seed_imap_vendor()
+    dialled: list[bool] = []
+    dial = ImapChannelBackend.client_class
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        dialled.append(connection.in_atomic_block)
+        return dial(*args, **kwargs)
+
+    monkeypatch.setattr(ImapChannelBackend, "client_class", staticmethod(recording))
+
+    _connect(admin, _CONNECT_VARIABLES)
+
+    assert dialled == [False]
+    with transaction.atomic(), pytest.raises(RuntimeError, match="outside any transaction"):
+        connect_imap_channel(admin, name="Mail", host="10.0.0.4", username="a", password="b")
 
 
 def test_another_users_account_is_never_attached(google: _Google) -> None:
@@ -810,7 +998,15 @@ def test_another_users_account_is_never_attached(google: _Google) -> None:
     refused = google.connect(foreign)
 
     assert refused.errors
+    # Another user's account is not found, as an unknown id is.
+    assert refused.errors[0].message == f"Credential '{foreign.public_id}' was not found."
     with system_context(reason="test.messaging.imap.foreign.verify"):
+        assert not Channel.objects.exists()
+    # The service checks it too, not only the resolver.
+    with system_context(reason="test.messaging.imap.foreign.service"), pytest.raises(ValidationError) as raised:
+        connect_imap_account(google.admin, foreign)
+    assert raised.value.message_dict == {"credential": ["Choose one of your connected accounts."]}
+    with system_context(reason="test.messaging.imap.foreign.service.verify"):
         assert not Channel.objects.exists()
 
 
@@ -838,10 +1034,23 @@ query {
 """
 
 _CONNECT_ACCOUNT_MUTATION = """
-mutation ConnectImapAccount($credentialId: ID!, $id: ID) {
-  connect_imap_account(credential_id: $credentialId, id: $id) {
+mutation ConnectImapAccount($credentialId: ID!) {
+  connect_imap_account(credential_id: $credentialId) {
     id
     lifecycle
   }
 }
+"""
+
+_SWITCH_ACCOUNT_MUTATION = """
+mutation UpdateImapChannelAccount($id: ID!, $credentialId: ID!) {
+  update_imap_channel_account(id: $id, credential_id: $credentialId) {
+    ok
+    message
+  }
+}
+"""
+
+_PREPARE_NEW_MAIL_MUTATION = """
+mutation PrepareImapNewMail($id: ID!) { prepare_imap_new_mail(id: $id) { ok message } }
 """

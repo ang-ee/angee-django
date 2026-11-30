@@ -29,7 +29,6 @@ from angee.integrate.oauth.errors import (
     CONSENT_REQUIRED,
     EXTERNAL_ACCOUNT_RESOLUTION_FAILED,
     INVALID_STATE,
-    OAUTH_CLIENT_NOT_CONNECTABLE,
     REDIRECT_URI_REQUIRED,
     ConsentRequired,
     OAuthFlowError,
@@ -56,7 +55,9 @@ def connect_integration_target(
     reused, and only when it holds the scopes the capability needs from
     ``oauth_client`` (``Integration.oauth_scopes_for``); that account hints the
     flow, whose scopes keep what its grant already holds. A client that cannot
-    serve the capability is refused before any flow starts. An integration not
+    serve the capability is refused by the connect rule itself
+    (``Integration.require_connect`` reads ``Integration.served_by``), as its
+    projection offers no Connect. An integration not
     yet connected as an account always starts the flow. None means attachment
     completed. OAuthStart is the existing native browser flow contract;
     transports own authentication/exposure and result projection.
@@ -64,13 +65,8 @@ def connect_integration_target(
 
     integration.require_connect(user)
     oauth_client.require_configured()
-    oauth_scopes = integration.oauth_scopes_for(oauth_client)
-    if oauth_scopes is None:
-        raise OAuthFlowError(
-            OAUTH_CLIENT_NOT_CONNECTABLE,
-            400,
-            f"{oauth_client.display_name or oauth_client.slug} cannot connect this {integration._meta.verbose_name}.",
-        )
+    # ``require_connect`` admitted only a registration that serves the capability (``Integration.served_by``).
+    oauth_scopes = integration.oauth_scopes_for(oauth_client) or ()
     account = integration.bound_account(oauth_client.pk)
     granted: tuple[str, ...] = ()
     if account is not None:

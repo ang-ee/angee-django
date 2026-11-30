@@ -222,6 +222,23 @@ describe("defineChannelPollBridgeAddon poll bridges", () => {
     expect(channelVerbs(manifest, "imap").menu.map((child) => child.id)).not.toContain(`${VENDOR}.credential`);
   });
 
+  test("gives each further connect verb a toolbar child of its own, beside the main one", () => {
+    const manifest = defineChannelPollBridgeAddon({
+      id: VENDOR,
+      key: "example",
+      sequence: 22,
+      connectAction: <span>Connect example</span>,
+      connectActions: [{ id: `${VENDOR}.connect-account`, sequence: 23, content: <span>Connect with an account</span> }],
+      i18n: { messaging: {} },
+    });
+    expect(() => expectValidChannelBridgeAddon(manifest)).not.toThrow();
+
+    expect(channelToolbar(manifest)).toEqual([
+      { id: `${VENDOR}.connect`, sequence: 22 },
+      { id: `${VENDOR}.connect-account`, sequence: 23 },
+    ]);
+  });
+
   test("keeps poll bridges free of live pairing record verbs", () => {
     const manifest = pollBridge();
     expect(() => expectValidChannelBridgeAddon(manifest)).not.toThrow();
