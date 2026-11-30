@@ -1176,7 +1176,7 @@ def selection_plan(
 ) -> tuple[dict[str, Selection], dict]:
     plan = inputs(root, base, head, apps=apps, extra=extra, donor=donor)
     if framework and (plan.fallback or not all(map(metadata_input, plan.changes))):
-        validate_framework_suites(root, isolated_suites(root, plan.graph.owners))
+        validate_framework_suites(root, plan.suites)
     packages, stack = web_plan(
         root, plan.changes, plan.graph, plan.suites, base=base, fallback=plan.comparison_fallback,
         additions=plan.additions, graph_fallback=plan.graph_fallback, framework=framework,
