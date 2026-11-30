@@ -700,9 +700,8 @@ class TemplateWalk:
         """
 
         with refusals_only(self.root) as guard:
-            unprinted = self._unprinted(must_print)
-            if unprinted:
-                raise _refused(VALUE_NOT_PRINTED, (unprinted, RefusalSource.TEMPLATE))
+            if (refusal := self.print_refusal(must_print)) is not None:
+                raise refusal
             language = self.language
             with translation.override(language):
                 prepared = self.prepare(values)
@@ -742,6 +741,16 @@ class TemplateWalk:
                 raise _refused(VALUE_NOT_PRINTED, (blank, RefusalSource.VALUES), (hidden, RefusalSource.TEMPLATE))
             return rendered
         raise guard.refused()
+
+    def print_refusal(self, must_print: Iterable[str]) -> ValidationError | None:
+        """What refuses a mail of this walk that must print ``must_print``, before anything renders: one
+        ``value_not_printed`` item (source ``template``) for each path the root row does not declare, and for each
+        body that has no output of a path; ``None`` when nothing does. Asked by :meth:`render`, by a save of the row
+        (``MessageTemplate.validate_source``) and by the keep gate of an override
+        (``MessageTemplate.keep_override_refusal``); what a body shows for some values only a render can tell."""
+
+        unprinted = self._unprinted(tuple(must_print))
+        return _refused(VALUE_NOT_PRINTED, (unprinted, RefusalSource.TEMPLATE)) if unprinted else None
 
     def _unprinted(self, must_print: tuple[str, ...]) -> list[str]:
         """Why the walked text cannot print each of ``must_print`` in both bodies, before anything renders."""

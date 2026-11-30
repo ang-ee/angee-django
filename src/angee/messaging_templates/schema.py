@@ -69,7 +69,7 @@ from angee.graphql.data.hasura import AngeeHasuraWriteBackend, CreationClaim, ha
 from angee.graphql.ids import PublicID, require_instance_for_id
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
 from angee.messaging_templates.models import MessageTemplate as MessageTemplateModel
-from angee.messaging_templates.models import MessageTemplateQuerySet
+from angee.messaging_templates.models import MessageTemplateQuerySet, key_requirements
 from angee.messaging_templates.walker import (
     RenderedMessage,
     TemplatePreview,
@@ -188,7 +188,10 @@ class MessageTemplateType(AngeeNode):
 
     @strawberry_django.field(
         only=["kind", "key", "language", "is_baseline"],
-        annotate={"_overrides_default": lambda info: _row_fact("overrides_default")},
+        annotate={
+            "_overrides_default": lambda info: _row_fact("overrides_default"),
+            "_key_requirements": lambda info: key_requirements(MessageTemplate._base_manager.all()),
+        },
         extensions=[PermissionsExtension(("write",))],
     )
     def can_keep_override(parent: strawberry.Parent[MessageTemplateModel]) -> bool:
@@ -323,7 +326,11 @@ class MessageTemplatePreviewQuery:
         """Render the row with its sample, or as ``patch`` would save it, in the named kit or the default one, and
         say what it warns about."""
 
-        row = authorized_permission_target(info, MessageTemplate, template, "read")
+        row = authorized_permission_target(
+            info, MessageTemplate, template, "read",
+            # What every mail of the row's key must print, which the preview applies, read with the row.
+            shape=lambda rows: rows.annotate(_key_requirements=key_requirements(rows)),
+        )
         return row.preview(
             kit=_named_brand_kit(info, brand_kit),
             patch=None if patch is None else _WRITE_BACKEND.patch_values(input_to_dict(patch)),

@@ -66,6 +66,7 @@ from django.db.models.functions import Cast, Length
 from django.views.decorators.debug import sensitive_variables
 from rebac import PermissionDenied, actor_context, current_actor, system_context, to_object_ref, to_subject_ref
 
+from angee.base.expressions import JSONArraySubquery
 from angee.base.fields.state import StateField
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.locks import ImmutableFieldsMixin
@@ -121,8 +122,12 @@ def _fallback_order(language: str) -> tuple[bool, str]:
     return language != FALLBACK_LANGUAGE, language
 
 
-CONTENT_HASH_FIELDS = ("kind", "format", "subject", "preheader", "source", "text_source", "layout", "variables")
-"""The columns ``content_hash`` fingerprints: what a row is and renders, not what it is called."""
+CONTENT_HASH_FIELDS = (
+    "kind", "format", "subject", "preheader", "source", "text_source", "layout", "variables", "must_print",
+)
+"""The columns ``content_hash`` fingerprints: what a row is and renders, not what it is called. ``must_print`` is
+fingerprinted only when it states a requirement, so no row that states none hashes otherwise than before it was a
+column, and a requirement a reload adds marks the key's overrides "default updated"."""
 
 TEXT_COLUMNS = ("subject", "preheader", "source", "text_source")
 """The columns a row's text is written in, whose line endings :meth:`MessageTemplate.clean` makes newlines."""
@@ -427,6 +432,17 @@ _KIND_HANDLERS: Mapping[MessageTemplateKind, MessageTemplateKindHandler] = {
 }
 
 _MESSAGE_KINDS = [str(kind) for kind in MessageTemplateKind if kind.handler.carries_message_fields]
+
+
+def key_requirements(rows: models.QuerySet[Any]) -> JSONArraySubquery:
+    """Each outer row's key's baselines' ``must_print``, every language, as one JSON array of theirs, read unscoped:
+    a list annotates it as ``_key_requirements`` and :attr:`MessageTemplate.key_must_print` takes their union."""
+
+    return JSONArraySubquery(
+        rows.model._base_manager.filter(
+            is_baseline=True, kind=models.OuterRef("kind"), key=models.OuterRef("key"),
+        ).order_by("language").values(_item=models.F("must_print")),
+    )
 
 
 def _key_must_print(declared: Iterable[list[str]]) -> tuple[str, ...]:
@@ -1242,10 +1258,15 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
     def key_must_print(self) -> tuple[str, ...]:
         """The paths every mail of this row's kind and key must print, whichever row it is: the union of the key's
         baselines' :attr:`must_print` (:meth:`MessageTemplateQuerySet.key_must_print`). Set by
-        :meth:`MessageTemplateQuerySet.effective_rows` on the row it chooses, else read once and kept on the row."""
+        :meth:`MessageTemplateQuerySet.effective_rows` on the row it chooses, or from a list's
+        ``_key_requirements`` annotation (:func:`key_requirements`), else read once and kept on the row."""
 
         if (known := self.__dict__.get("_key_must_print")) is None:
-            known = self.__dict__["_key_must_print"] = type(self).objects.key_must_print(self.kind, self.key)
+            listed = self.__dict__.get("_key_requirements")
+            known = self.__dict__["_key_must_print"] = (
+                _key_must_print(listed) if listed is not None
+                else type(self).objects.key_must_print(self.kind, self.key)
+            )
         return known
 
     @property
@@ -1298,15 +1319,21 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         ``PermissionDenied`` when the reader may not write this row
         (:func:`~angee.graphql.capabilities.held_permissions`, the list's own
         projection when it carries one); else ``no_baseline`` when the row
-        overrides no shipped default (:attr:`overrides_default`); ``None`` when
-        nothing does. The verb asks it first, and the console projects
-        ``can_keep_override`` from it.
+        overrides no shipped default (:attr:`overrides_default`); else
+        ``value_not_printed`` when its text cannot print what every mail of its
+        key must print (:attr:`key_must_print`), so an override a reload made
+        unsendable is never kept as if it were sound; ``None`` when nothing does.
+        The verb asks it first, and the console projects ``can_keep_override``
+        from it; only an override whose key states a requirement is walked.
         """
 
         if (refused := _lacking(self, "write")) is not None:
             return refused
         if not self.overrides_default:
             return ValidationError(NO_BASELINE_MESSAGE, code="no_baseline")
+        if required := self.key_must_print:
+            walk = TemplateWalker(saving=True).judge(self, type(self).objects)
+            return walk.print_refusal(required)
         return None
 
     def send_test_refusal(self) -> Exception | None:
@@ -1492,10 +1519,21 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         which only a resource load writes, reaches only shipped rows, so a
         deployment's row never refuses a load. A layout, block or part saved walks
         what it reaches; templates including it are judged when they render.
+
+        Then a template that must print a path is refused, ``value_not_printed``,
+        when its text does not declare the path or a body does not print it
+        (:meth:`~angee.messaging_templates.walker.TemplateWalk.print_refusal`): a
+        baseline against its own :attr:`must_print`, any other row against its
+        key's (:attr:`key_must_print`). What a body shows for some values, and a
+        block or layout edited after, only a render can tell.
         """
 
         rows = type(self).objects
-        return TemplateWalker(saving=True).walk(self, rows.filter(is_baseline=True) if self.is_baseline else rows)
+        walk = TemplateWalker(saving=True).walk(self, rows.filter(is_baseline=True) if self.is_baseline else rows)
+        required = tuple(self.must_print) if self.is_baseline else self.key_must_print
+        if (refusal := walk.print_refusal(required)) is not None:
+            raise refusal
+        return walk
 
     @sensitive_variables("values")
     def render(self, values: Mapping[str, Any], *, kit: BrandKit | None = None) -> RenderedMessage:
@@ -1573,7 +1611,9 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         try:
             if walk is None:
                 walk = TemplateWalker().walk(row, type(row).objects)
-            rendered = walk.render(row.sample, kit=self._brand_kit(kit), frame=row.handler.preview_frame)
+            rendered = walk.render(
+                row.sample, kit=self._brand_kit(kit), frame=row.handler.preview_frame, must_print=row.key_must_print,
+            )
             warnings = walk.preview_warnings(rendered, row.sample)
         except ValidationError as error:
             return TemplatePreview(rendered=None, warnings=_refusals(error, TemplateWarningCode.RENDER_ERROR))
@@ -1628,13 +1668,23 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         or is laid out by) is logged as a warning naming both rows and the
         refusal, the load completes, and the shipped row refuses at render until
         the deployment fixes its row.
+
+        Once every row is written, each loaded baseline must print what its key
+        requires in every language (:attr:`key_must_print`, the union of the
+        key's baselines'), or the load fails; and each of the key's other rows,
+        an override or a deployment's own row, that cannot print it is logged as
+        a warning naming the row and why: every send of it refuses until the
+        deployment fixes it, and "Keep override" refuses it meanwhile.
         """
 
         loaded = tuple(instances)
         walker = TemplateWalker(saving=True)
         rows = cls.objects
+        required = {(row.kind, row.key): rows.key_must_print(row.kind, row.key) for row in loaded}
         for instance in loaded:
-            walker.walk(instance, rows.filter(is_baseline=True))
+            if (refusal := walker.walk(instance, rows.filter(is_baseline=True)).print_refusal(
+                    required[instance.kind, instance.key])) is not None:
+                raise refusal
             try:
                 walk = walker.judge(instance, rows)
             except ValidationError as error:  # a failure nobody foresaw, logged where it happened
@@ -1650,6 +1700,14 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
                     instance.handler.template_name(instance.key), instance.language, deployment,
                     "; ".join(dict.fromkeys(refusals)),
                 )
+        for (kind, key), paths in sorted(required.items()):
+            for row in rows.filter(kind=kind, key=key, is_baseline=False).order_by("language") if paths else ():
+                if (refusal := walker.judge(row, rows).print_refusal(paths)) is not None:
+                    logger.warning(
+                        "The deployment's message template %s (%s) cannot print what every mail of its key must print, "
+                        "so every send of it refuses until it is fixed: %s",
+                        row.handler.template_name(row.key), row.language, " ".join(refusal.messages),
+                    )
         super().after_resource_load(loaded, tier=tier, source=source)
 
     def delete_blocker(self, *, cascaded: bool = False) -> str | None:
@@ -1686,10 +1744,13 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         :data:`CONTENT_HASH_FIELDS`, which :meth:`save` stores as ``content_hash``; ``stored`` gives the stored value of
         a column the instance's own value stands in for."""
 
-        return "sha256:" + canonical_json_sha256({
+        content = {
             field.name: (stored or {}).get(field.name, field.value_from_object(self))
             for field in self._meta.concrete_fields if field.name in CONTENT_HASH_FIELDS
-        })
+        }
+        if not content.get("must_print"):
+            del content["must_print"]
+        return "sha256:" + canonical_json_sha256(content)
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Save the row, deriving ``content_hash`` and stamping a new override's ``baseline_hash``.

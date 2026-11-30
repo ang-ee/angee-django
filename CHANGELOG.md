@@ -28,6 +28,11 @@ live in code docstrings.
   names a record they may not read: its relation value shows without that record's
   stored label.
 
+- `angee.graphql`: **`authorized_permission_target`'s `narrow` keyword is `shape`.** It
+  shapes the lookup's queryset: keep rows another verb owns out (a row shaped away reads
+  as not found), or read what the verb needs of the row in the same statement (an
+  annotation). A caller passing `narrow=` passes `shape=`; the trash verb's caller moved.
+
 - `angee.decisions`, `angee.decisions_messaging`: **Open decisions are mailed to
   the people they can be put to.**
   - **New in decisions.** `decision_asked` (`angee.decisions.signals`) fires once
