@@ -66,6 +66,18 @@ row's own declaration holds at most about 60,400 characters as JSON, under the w
 _VARIABLE_PATH = re.compile(r"[a-z][a-z0-9_]*(?:\.(?:[a-z][a-z0-9_]*|\*))*")
 
 
+def validate_must_print(paths: Any) -> None:
+    """Refuse ``paths`` that are not a list of distinct, non-empty strings, the declared paths every mail of a key
+    must print (``MessageTemplate.must_print``): one string is refused, never read one character at a time. Whether
+    each is a path the row declares and both its bodies print is the walk's own check
+    (``TemplateWalk.print_refusal``)."""
+
+    if not isinstance(paths, list) or not all(isinstance(path, str) and path for path in paths):
+        raise ValidationError("Give the paths every mail must print as a list of names.", code="invalid_must_print")
+    if len(set(paths)) != len(paths):
+        raise ValidationError("Name each path every mail must print once.", code="invalid_must_print")
+
+
 def validate_variables(variables: Any, *, max_paths: int = 50, lengths: bool = True) -> None:
     """Refuse ``variables`` that are not an object of declared paths to their descriptions.
 

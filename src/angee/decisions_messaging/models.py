@@ -167,12 +167,6 @@ When every question waiting on a person was mailed to them this recently, they g
 DIGEST_TEMPLATE_KEY = "decisions_messaging.decision_digest"
 """The shipped message template the daily digest is written from."""
 
-QUESTION_LINK = ("question.url",)
-"""What an asked or reminder mail must show (``send_as_system``'s ``must_print``): its question's link."""
-
-DIGEST_LINKS = ("questions.*.url",)
-"""What a digest must be able to print for every question it lists: each one's link."""
-
 SET_A_DEFAULT_KIT = "no brand kit is the default; set a default brand kit"
 """What an administrator does when no brand kit is the default (``NO_BRAND_KIT``)."""
 
@@ -360,7 +354,7 @@ def unsendable_questions(
     with system_context(reason=mail_reason(DIGEST_TEMPLATE_KEY)), translation.override(template.language):
         for row in shown:
             try:
-                template.render(mail_values(user, digest_values(user, [row], [row], shared)), must_print=DIGEST_LINKS)
+                template.render(mail_values(user, digest_values(user, [row], [row], shared)))
             except ValidationError as refusal:
                 if refusal_sources(refusal) == {RefusalSource.VALUES}:
                     faulty[row.pk] = refusal_codes(refusal)
@@ -620,7 +614,7 @@ def _refused(user: Any, key: str, codes: frozenset[str]) -> Mailed:
 
 @sensitive_variables()
 def _mail_one(
-    ledger: MailNoticeManager[Any], user: Any, *, key: str, run: _Run, must_print: Iterable[str],
+    ledger: MailNoticeManager[Any], user: Any, *, key: str, run: _Run,
     values: Callable[[], dict[str, Any] | None], replacing: Any = None, **identity: Any,
 ) -> Mailed:
     """Mail ``user`` the template ``key`` once for ``identity`` in ``ledger``, in a transaction of its own.
@@ -630,20 +624,19 @@ def _mail_one(
     render) is skipped as ``refused``, as is a refusal of the send keyed ``to``,
     which wrote nothing. ``values`` is read inside the transaction; ``None`` means
     nothing is left to mail (``skipped``); it is read in the language of ``user``'s
-    template row, so the text it gives reads in that language. The send names what
-    the mail must show (``must_print``). A send's refusal is classified by its sources
-    (``refusal_sources``), never its words: :func:`_refused_send` says what the run
-    does. The refusal is read inside the handler and what it comes to is raised after
-    it, so the run's error holds no reference to it (no cause, no context); only
-    messaging's channel refusals (:data:`RETRIED_REFUSALS`), fixed sentences the task
-    retries by their class, are raised as they are. The notice is written
-    after the send (:meth:`MailNoticeManager.record`), replacing the failed message
-    ``replacing`` when the person's notice holds one, so a send that raises writes
-    none and the next run mails the person; a notice another run wrote or replaced
-    first is ``already``, and this run's message rolls back with this notice. The
-    transaction is durable, never a savepoint: inside an outer transaction the
-    send's delivery would wait for it, and one person's failure would roll the
-    others back.
+    template row, so the text it gives reads in that language. A send's refusal is
+    classified by its sources (``refusal_sources``), never its words:
+    :func:`_refused_send` says what the run does. The refusal is read inside the
+    handler and what it comes to is raised after it, so the run's error holds no
+    reference to it (no cause, no context); only messaging's channel refusals
+    (:data:`RETRIED_REFUSALS`), fixed sentences the task retries by their class, are
+    raised as they are. The notice is written after the send
+    (:meth:`MailNoticeManager.record`), replacing the failed message ``replacing``
+    when the person's notice holds one, so a send that raises writes none and the
+    next run mails the person; a notice another run wrote or replaced first is
+    ``already``, and this run's message rolls back with this notice. The transaction
+    is durable, never a savepoint: inside an outer transaction the send's delivery
+    would wait for it, and one person's failure would roll the others back.
     """
 
     messages = apps.get_model("messaging", "Message").objects
@@ -661,7 +654,7 @@ def _mail_one(
             if content is None:
                 return "skipped"
             message = templates.send_as_system(
-                row, reason=mail_reason(key), to=address, must_print=must_print, values=mail_values(user, content),
+                row, reason=mail_reason(key), to=address, values=mail_values(user, content),
             )
             if not ledger.record(user=user, message=message, replacing=replacing, **identity):
                 transaction.set_rollback(True)
@@ -958,7 +951,7 @@ class DecisionNoticeManager[NoticeT: DecisionNotice](
         def mail(user: Any) -> Mailed:
             try:
                 return _mail_one(
-                    self, user, key=key, run=run, must_print=QUESTION_LINK, values=lambda: values_for(user),
+                    self, user, key=key, run=run, values=lambda: values_for(user),
                     replacing=failed.get(user.pk), decision=decision, occasion=occasion,
                 )
             except QuestionUnsendable as fault:
@@ -1047,7 +1040,7 @@ class DigestNoticeManager[NoticeT: DigestNotice](MailNoticeManager[NoticeT], _Di
                         shared[row.pk] = shared_values(row, origin=run.origin, choice_limit=DIGEST_CHOICE_LIMIT)
                 try:
                     return _mail_one(
-                        self, user, key=DIGEST_TEMPLATE_KEY, run=run, must_print=DIGEST_LINKS,
+                        self, user, key=DIGEST_TEMPLATE_KEY, run=run,
                         replacing=failed.get(user.pk), day=day,
                         values=lambda: digest_values(user, listed, shown, shared),
                     )

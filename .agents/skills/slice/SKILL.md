@@ -24,8 +24,9 @@ commits, publication, new features, or a change to the user's chosen scope.
    Resolve verified HIGH/MED findings before calling the slice complete; explain
    dismissed findings. If no independent reviewer is available, perform a fresh
    review pass and report that independence could not be established.
-4. **Verify the changed behavior.** Use `docs/checks.md` to select commands and
-   their execution roots. Meaningful UI changes require browser verification;
+4. **Verify the changed behavior.** Apply the
+   [verification policy](../../../docs/checks.md#verification-policy) and its
+   command roots. Meaningful UI changes require browser verification;
    backend or tooling changes need evidence at their affected boundary. For
    explorer navigation, use the pending-transition checks in
    [Explorer navigation continuity](../../../docs/frontend/guidelines.md#explorer-navigation-continuity).

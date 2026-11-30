@@ -763,7 +763,7 @@ def test_a_mail_declares_one_character_set(kit: Any) -> None:
     utf8 = PLAIN_LAYOUT.replace("<head>", '<head><meta charset="UTF-8">')
     walk = TemplateWalker(saving=True).walk(
         template, _Rows(template, _unsaved("layout", "jp", source=utf8, text_source=PLAIN_TEXT)))
-    html = walk.render({"a": "\x1b$B", "e": "\x1b(B", "d": "x src=x onerror=alert(1) y"}, kit=kit).html
+    html = walk.render({"a": "\x1b$B", "e": "\x1b(B", "d": "x src=x onerror=alert(1) y"}, kit=kit, must_print=()).html
     assert "\x1b" not in html and 'alt="$B"' in html
 
 
@@ -1469,11 +1469,11 @@ def test_a_value_never_becomes_markup(
         event("refused")
         return  # a refused row never renders
     event("admitted")
-    hostile = _unless_unlinkable(lambda: walk.render({"v": value}, kit=kit).html, value)
+    hostile = _unless_unlinkable(lambda: walk.render({"v": value}, kit=kit, must_print=()).html, value)
     if hostile is None:
         event("refused as a link")
         return
-    _assert_value_stays_text(walk.render({"v": _harmless(value)}, kit=kit).html, hostile, value)
+    _assert_value_stays_text(walk.render({"v": _harmless(value)}, kit=kit, must_print=()).html, hostile, value)
 
 
 _MARKDOWN = st.lists(st.sampled_from([
@@ -1499,9 +1499,9 @@ def test_a_value_never_becomes_markup_through_markdown(kit: Any, source: str, he
         walk = TemplateWalker(saving=True).walk(template, rows)
     except ValidationError:
         return
-    hostile = _unless_unlinkable(lambda: walk.render({"v": value}, kit=kit).html, value)
+    hostile = _unless_unlinkable(lambda: walk.render({"v": value}, kit=kit, must_print=()).html, value)
     if hostile is not None:
-        _assert_value_stays_text(walk.render({"v": _harmless(value)}, kit=kit).html, hostile, value)
+        _assert_value_stays_text(walk.render({"v": _harmless(value)}, kit=kit, must_print=()).html, hostile, value)
 
 
 PROPERTY_SOURCE = (
@@ -1617,10 +1617,12 @@ def test_no_chain_of_filters_lets_a_value_become_markup(kit: Any, longest: int) 
                 admitted += 1
                 for message in CHAIN_MESSAGES:
                     try:
-                        marker = walk.render({"m": message, "s": _harmless(TRUNCATING_SENDER)}, kit=kit).html
+                        marker = walk.render(
+                            {"m": message, "s": _harmless(TRUNCATING_SENDER)}, kit=kit, must_print=(),
+                        ).html
                     except ValidationError:
                         continue  # floatformat or pluralize refuses a message no float holds
-                    hostile = walk.render({"m": message, "s": TRUNCATING_SENDER}, kit=kit).html
+                    hostile = walk.render({"m": message, "s": TRUNCATING_SENDER}, kit=kit, must_print=()).html
                     _assert_value_stays_text(marker, hostile, TRUNCATING_SENDER, scriptings=(False,))
                     compared += 1
     assert admitted and compared
@@ -3103,7 +3105,7 @@ def test_the_costliest_pass_does_bounded_work(plain: Any, kit: Any, work: dict[s
     del plain
     walk, values = _pass_case(name)
     with system_context(reason="tests.messaging_templates.render.work"):
-        walk.render(values, kit=kit)
+        walk.render(values, kit=kit, must_print=())
     trees, charges = PASS_WORK[name]
     assert work["trees"] == trees and _charges(work["passes"]) == charges
     # The charges are counted against the budget's own limits: the costliest cases reach them.
@@ -3199,7 +3201,7 @@ def test_pass_time(plain: Any, kit: Any, name: str) -> None:
     walk, values = _pass_case(name)
     started = time.process_time()
     with system_context(reason="tests.messaging_templates.render.timed"):
-        walk.render(values, kit=kit)
+        walk.render(values, kit=kit, must_print=())
     spent = time.process_time() - started
     print(f"pass CPU {name} {spent:.3f}s load {os.getloadavg()[0]:.0f}")  # noqa: T201 -- the report quotes it
     assert spent < _scaled(1.0), (spent, _scaled(1.0))

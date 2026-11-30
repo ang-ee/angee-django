@@ -50,9 +50,9 @@ instructions should settle routine choices without another approval ritual.
 
 Implement through the established owners and the relevant
 [backend](backend/guidelines.md) or [frontend](frontend/guidelines.md) rules.
-Use the [checks guide](checks.md) for working directories, prerequisites, and
-verification commands. Do not silently expand scope or weaken a contract to
-make a failing check pass.
+Use the [verification policy](checks.md#verification-policy) to select checks and
+reuse evidence; the same guide owns commands and prerequisites. Do not silently
+expand scope or weaken a contract to make a failing check pass.
 
 ### 6. Stop
 

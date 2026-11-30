@@ -914,7 +914,8 @@ def test_the_fullest_digest_of_many_choices_renders_naming_the_first_and_countin
 
 
 def test_a_template_that_does_not_show_the_link_refuses_the_run_once(world: Any) -> None:
-    """``must_print`` refuses a body without the question's link: the deployment's row is at fault, not a person."""
+    """What the key must print (its shipped rows' ``must_print``) refuses a body without the question's link: the
+    deployment's row is at fault, not a person."""
 
     with system_context(reason="tests.decisions_messaging.linkless_row"):
         MessageTemplate(
