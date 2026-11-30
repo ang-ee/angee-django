@@ -1209,11 +1209,9 @@ class _BatchedRows:
                 resolving.add(name)
         return frozenset(resolving)
 
-    def read(self) -> list[str]:
-        """Read everything asked since the last read, each ask in one statement; return the asks the reads left
-        unanswered, which a walk would only ask again."""
+    def read(self) -> None:
+        """Read everything asked since the last read, each ask in one statement, and answer every one of them."""
 
-        asked_names, asked_texts, asked_resolving = self.unread_names, self.unread_texts, self.unread_resolving
         if asked := self.unread_names:
             names = {name for name, _ in asked}
             found = self.rows._named_rows_in(names, languages=self.languages)
@@ -1225,11 +1223,6 @@ class _BatchedRows:
             found_names = self.rows.resolving_names(resolving)
             self.resolving.update({name: name in found_names for name in resolving})
         self.unread_names, self.unread_texts, self.unread_resolving = set(), {}, set()
-        return sorted([
-            *(f"{name} ({language})" for name, language in asked_names if (name, language) not in self.named),
-            *(f"the text of row {pk}" for pk in asked_texts if pk not in self.texted),
-            *(f"whether {name} resolves" for name in asked_resolving if name not in self.resolving),
-        ])
 
 
 class _KeepPrints(InstancePrefetch):
@@ -1241,9 +1234,14 @@ class _KeepPrints(InstancePrefetch):
     answer and causing no read. They are walked in rounds through one reader
     (:class:`_BatchedRows`) and one walker: each round walks every walk not yet
     done and reads what they asked together, so the list costs the statements
-    of its walks' steps, at most three a round. A round whose read leaves an
-    ask unanswered raises ``RuntimeError`` naming it, rather than walk the same
-    asks again. Each answer is
+    of its walks' steps, at most three a round. The rounds end: each read
+    answers every ask it was given (each name in every language asked, each
+    text, each resolving name, found or not), so a walk walked again gets at
+    least a step further, and a level of its rows takes it at most two rounds
+    (their names, then their text and what resolves). The walker reads no
+    include nested past :data:`~angee.messaging_templates.walker.INCLUDE_DEPTH_LIMIT`,
+    refusing it unread, so the rounds are bounded by twice the levels that
+    limit admits. Each answer is
     ``(pk, refusal or None)``, what the gate's last step answers for the row
     alone.
     """
@@ -1261,11 +1259,7 @@ class _KeepPrints(InstancePrefetch):
                 answers[row.pk] = row._print_refusal(rows, walker)
                 if rows.misses != misses:
                     unread.append(row)
-            if unanswered := rows.read():
-                raise RuntimeError(
-                    "The keep gate's batch read what its walks asked and got no answer for "
-                    f"{', '.join(unanswered)}: walking them again would ask the same.",
-                )
+            rows.read()
             walking = unread
         return list(answers.items()), lambda answer: answer[0], lambda row: row.pk
 

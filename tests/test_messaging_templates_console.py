@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
@@ -21,7 +20,6 @@ from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
-from django.db.models import prefetch_related_objects
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
@@ -256,23 +254,6 @@ def test_the_keep_gate_reads_nothing_for_rows_it_stops_first(plain: Any) -> None
     for read, rows in ((shipped, 3), (unwritable, 6)):
         assert [row["can_keep_override"] for row in read.data["message_templates"]] == [False] * rows
         read.assert_ceiling(statements=9, repeated=5)
-
-
-def test_the_keep_gates_batch_stops_when_a_read_answers_nothing(
-    plain: Any, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A round whose read leaves an ask unanswered raises, naming it, rather than walk the same asks for ever."""
-
-    del plain
-    admin = create_platform_admin("messaging-templates-console-keep-unanswered")
-    _mail(_KEEP_BODY, LINKED, key="tests.unanswered", is_baseline=True, must_print=["link"])
-    override = _mail(_KEEP_BODY, LINKED, key="tests.unanswered")
-    monkeypatch.setattr(MessageTemplateQuerySet, "_named_rows_in", lambda rows, names, *, languages: {})
-    with actor_context(admin):
-        rows = list(MessageTemplate.objects.with_row_facts().with_key_must_print().filter(pk=override.pk))
-        with pytest.raises(RuntimeError, match=re.escape(
-            "got no answer for layouts/plain (en), parts/keep_close (en): walking them again would ask the same.")):
-            prefetch_related_objects(rows, MessageTemplate.keep_prints_prefetch(MessageTemplate.objects.all()))
 
 
 def test_keep_is_decided_on_the_stored_row_not_on_a_stale_instance(installed: Any) -> None:

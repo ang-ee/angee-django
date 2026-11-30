@@ -393,7 +393,7 @@ def _shipped_layout() -> Any:
     return _row("layout", "tests_shipped", is_baseline=True)
 
 
-def test_a_save_refuses_a_template_that_cannot_print_what_its_key_requires(plain: Any) -> None:
+def test_a_save_refuses_a_template_that_cannot_print_a_path_its_key_must_print(plain: Any) -> None:
     """The static part, at save, as ``value_not_printed`` (never ``message_template_refused``): a shipped row against
     its own declaration, any other row of the key against the key's; a row that prints it saves, and so does an edit
     of only its name, which walks nothing."""
@@ -681,7 +681,7 @@ def _as_shipped(row: Any, paths: list[str]) -> Any:
     return shipped
 
 
-def test_an_override_that_no_longer_prints_what_its_key_requires_is_refused_with_nothing_sent(
+def test_an_override_that_no_longer_prints_a_path_its_key_must_print_is_refused_with_nothing_sent(
     system_channel: Any, sent: list[str], django_capture_on_commit_callbacks: Any,
 ) -> None:
     """A deployment's override of a shipped sign-in mail that drops ``{{ link }}`` (and one that drops its
