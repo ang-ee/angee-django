@@ -141,10 +141,8 @@ def test_a_flush_restores_the_recorded_session_baseline(pytestconfig: pytest.Con
     )
     assert restored == baseline
     with system_context(reason="tests.testing.baseline"):
-        assert all(
-            model._base_manager.exists()
-            for model in (SchemaDefinition, apps.get_model("provenance", "Rule"), apps.get_model("platform", "Addon"))
-        )
+        models = (SchemaDefinition, apps.get_model("provenance", "Rule"), apps.get_model("resources", "Resource"))
+        assert all(model._base_manager.exists() for model in models)
     with CaptureQueriesContext(connection) as queries:
         ContentType.objects.get_for_model(Workflow)
     assert not queries

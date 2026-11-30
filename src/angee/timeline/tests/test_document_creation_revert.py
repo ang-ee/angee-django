@@ -10,10 +10,11 @@ from rebac import actor_context
 
 from angee.base.models.identity import public_id_of
 from angee.graphql.testing.documents import execute_schema
+from angee.graphql.testing.schemas import addon_schema
+from angee.iam.testing import create_user
 from angee.provenance.context import changeset
 from angee.timeline import schema as timeline_schema
 from angee.timeline.testing import QUERY, read_timeline
-from tests.conftest import addon_schema, create_user
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
