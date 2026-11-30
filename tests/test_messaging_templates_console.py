@@ -32,6 +32,7 @@ from rebac.testing import install_schema
 from angee.base.models.identity import public_id_of
 from angee.graphql.testing.documents import GraphQLDocumentRead, execute_schema, measure_graphql_document, result_data
 from angee.iam.roles import subject_permitted
+from angee.messaging_templates import schema as messaging_templates_schema
 from angee.messaging_templates.engine import NOT_A_TEMPLATE
 from angee.messaging_templates.models import (
     BASE_LAYOUT,
@@ -156,6 +157,14 @@ def test_every_row_of_a_key_reads_its_requirement_and_an_override_that_cannot_pr
         ("en", False, ["link"], False), ("en", True, ["link"], False),
         ("es", False, ["link"], True), ("es", True, ["link"], False),
     ]
+
+
+def test_the_keys_requirement_is_read_on_the_console_schema_alone() -> None:
+    """``key_must_print`` is a field of the template type, which this addon contributes to the console schema alone;
+    no other schema carries the type, so the public schema has no field of it."""
+
+    assert set(messaging_templates_schema.schemas) == {"console"}
+    assert "key_must_print: [String!]!" in _schema().as_str()
 
 
 def test_the_keep_gate_reads_a_lists_requirements_in_its_one_statement(db: None) -> None:

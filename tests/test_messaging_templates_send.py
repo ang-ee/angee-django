@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import email.policy
 import logging
+import re
 import traceback
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -235,6 +236,13 @@ def test_rendered_output_is_never_compiled_again(system_channel: Any, kit: Any) 
 # ---------- what every mail of a key must print ----------
 
 
+BASELINE_COLUMNS = (
+    "Only an override holds the hash of the shipped default it overrides (baseline_hash), and only a shipped "
+    "template states what every mail of its key must print (must_print)."
+)
+"""The baseline columns' one constraint, in words that name both columns by the row's role."""
+
+
 def test_only_a_shipped_template_states_what_every_mail_of_its_key_must_print(db: None) -> None:
     """The column is a list of distinct names, a bare string refused rather than read one character at a time; one
     check constraint keeps it empty on every row but a shipped template: an override, a deployment's own row, and a
@@ -247,7 +255,7 @@ def test_only_a_shipped_template_states_what_every_mail_of_its_key_must_print(db
     for kind, is_baseline in (("template", False), ("block", True)):
         row = _unsaved(kind, key="tests.must_print", is_baseline=is_baseline, must_print=["link"])
         with system_context(reason="tests.messaging_templates.send.must_print"):
-            with pytest.raises(ValidationError, match="only a shipped template states what every mail of its key"):
+            with pytest.raises(ValidationError, match=re.escape(BASELINE_COLUMNS)):
                 row.validate_constraints()
             with pytest.raises(IntegrityError), transaction.atomic():
                 row.save()

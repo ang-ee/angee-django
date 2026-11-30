@@ -434,15 +434,21 @@ _KIND_HANDLERS: Mapping[MessageTemplateKind, MessageTemplateKindHandler] = {
 _MESSAGE_KINDS = [str(kind) for kind in MessageTemplateKind if kind.handler.carries_message_fields]
 
 
-def key_requirements(rows: models.QuerySet[Any]) -> JSONArraySubquery:
-    """Each outer row's key's baselines' ``must_print``, every language, as one JSON array of theirs, read unscoped:
-    a list annotates it as ``_key_requirements`` and :attr:`MessageTemplate.key_must_print` takes their union."""
+_KEY_REQUIREMENTS = "_key_requirements"
+"""The annotation :attr:`MessageTemplate.key_must_print` reads, which :func:`key_requirements` alone spells for a
+read of many rows."""
 
-    return JSONArraySubquery(
+
+def key_requirements(rows: models.QuerySet[Any]) -> dict[str, JSONArraySubquery]:
+    """The annotation a read of many rows carries so each row's :attr:`MessageTemplate.key_must_print` costs no
+    statement: each outer row's key's baselines' ``must_print``, every language, as one JSON array of theirs, read
+    unscoped, under the one name that property reads. ``rows`` names the model."""
+
+    return {_KEY_REQUIREMENTS: JSONArraySubquery(
         rows.model._base_manager.filter(
             is_baseline=True, kind=models.OuterRef("kind"), key=models.OuterRef("key"),
         ).order_by("language").values(_item=models.F("must_print")),
-    )
+    )}
 
 
 def _key_must_print(declared: Iterable[list[str]]) -> tuple[str, ...]:
@@ -1229,16 +1235,17 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
                 violation_error_message="An HTML message template has a plain-text form; a Markdown one has none.",
             ),
             models.CheckConstraint(
-                # One constraint, so ``full_clean`` checks both rules in one statement: a deployment's row states no
-                # requirement, and a shipped default overrides nothing and states one only as a template.
+                # Which columns a row carries by its role, one rule in one statement of ``full_clean``: a deployment's
+                # row states no requirement; a shipped default holds no baseline hash, and states one only as a
+                # template.
                 condition=models.Q(is_baseline=False, must_print=[]) | (
                     models.Q(is_baseline=True, baseline_hash="")
                     & (models.Q(must_print=[]) | models.Q(kind__in=_MESSAGE_KINDS))
                 ),
                 name="%(app_label)s_message_template_baseline_columns",
                 violation_error_message=(
-                    "A shipped default overrides nothing, and only a shipped template states what every mail of its "
-                    "key must print."
+                    "Only an override holds the hash of the shipped default it overrides (baseline_hash), and only a "
+                    "shipped template states what every mail of its key must print (must_print)."
                 ),
             ),
         )
@@ -1259,10 +1266,10 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         """The paths every mail of this row's kind and key must print, whichever row it is: the union of the key's
         baselines' :attr:`must_print` (:meth:`MessageTemplateQuerySet.key_must_print`). Set by
         :meth:`MessageTemplateQuerySet.effective_rows` on the row it chooses, or from a list's
-        ``_key_requirements`` annotation (:func:`key_requirements`), else read once and kept on the row."""
+        annotation (:func:`key_requirements`), else read once and kept on the row."""
 
         if (known := self.__dict__.get("_key_must_print")) is None:
-            listed = self.__dict__.get("_key_requirements")
+            listed = self.__dict__.get(_KEY_REQUIREMENTS)
             known = self.__dict__["_key_must_print"] = (
                 _key_must_print(listed) if listed is not None
                 else type(self).objects.key_must_print(self.kind, self.key)

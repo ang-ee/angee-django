@@ -88,6 +88,10 @@ RenderedMessageType = strawberry.type(RenderedMessage, name="RenderedMessageType
 MessageTemplatePreviewType = strawberry.type(TemplatePreview, name="MessageTemplatePreviewType")
 
 
+_KEY_REQUIREMENTS = key_requirements(MessageTemplate._base_manager.all())
+"""What a read of many rows annotates for each row's key's requirement, under the model's own name for it."""
+
+
 def _row_fact(name: str) -> BaseExpression:
     """Build one row fact for the list's annotation, from the queryset's one mapping of them."""
 
@@ -136,7 +140,7 @@ class MessageTemplateType(AngeeNode):
 
     @strawberry_django.field(
         only=["kind", "key"],
-        annotate={"_key_requirements": lambda info: key_requirements(MessageTemplate._base_manager.all())},
+        annotate=_KEY_REQUIREMENTS,
     )
     def key_must_print(parent: strawberry.Parent[MessageTemplateModel]) -> list[str]:
         """What every mail of this row's kind and key must print, whichever row it is: the union of its shipped
@@ -200,7 +204,7 @@ class MessageTemplateType(AngeeNode):
         only=["kind", "key", "language", "is_baseline"],
         annotate={
             "_overrides_default": lambda info: _row_fact("overrides_default"),
-            "_key_requirements": lambda info: key_requirements(MessageTemplate._base_manager.all()),
+            **_KEY_REQUIREMENTS,
         },
         extensions=[PermissionsExtension(("write",))],
     )
@@ -339,7 +343,7 @@ class MessageTemplatePreviewQuery:
         row = authorized_permission_target(
             info, MessageTemplate, template, "read",
             # What every mail of the row's key must print, which the preview applies, read with the row.
-            shape=lambda rows: rows.annotate(_key_requirements=key_requirements(rows)),
+            shape=lambda rows: rows.annotate(**_KEY_REQUIREMENTS),
         )
         return row.preview(
             kit=_named_brand_kit(info, brand_kit),
