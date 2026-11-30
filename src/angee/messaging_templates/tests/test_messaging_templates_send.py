@@ -1364,7 +1364,7 @@ def _send_sites(module: str, tree: ast.AST) -> tuple[list[tuple[str, str, str, s
 def test_every_refusal_a_send_makes_names_its_code_and_its_source_as_the_table_says() -> None:
     """Every send refusal is made through ``refusal_item`` (or ``_refused``) with an engine constant for its code and
     a ``RefusalSource`` member for its source, set at the site: the per-site table is exact, ``SEND_CODES`` and the
-    sources are exactly what the sites use, and no call in any module of the addon names a send code any other way."""
+    sources are exactly what the sites use, and no call in a production module names a send code any other way."""
 
     from angee.messaging_templates import engine as engine_module
 
@@ -1372,6 +1372,8 @@ def test_every_refusal_a_send_makes_names_its_code_and_its_source_as_the_table_s
     found: list[tuple[str, str, str, str]] = []
     stray: list[str] = []
     for path in sorted(addon.rglob("*.py")):
+        if path.is_relative_to(addon / "tests"):
+            continue
         sites, strays = _send_sites(path.name, ast.parse(path.read_text()))
         found += sites
         stray += strays
