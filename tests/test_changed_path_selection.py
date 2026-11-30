@@ -367,20 +367,28 @@ def test_standalone_assertion_edits_keep_lint_without_production_typing() -> Non
     assert checks([assertion], "unavailable base", suites, framework=True).paths == ("lint", "python", "source")
 
 
-def test_framework_rejects_an_addon_suite_stranded_by_its_removed_config(tmp_path) -> None:
-    suite = tmp_path / "src/angee/leaf/tests"
+def test_framework_requires_native_or_shared_suite_enrollment(tmp_path, monkeypatch) -> None:
+    library = Path("src/angee/leaf")
+    suite = tmp_path / library / "tests"
     suite.mkdir(parents=True)
     (suite / "test_contract.py").write_text("def test_contract(): pass\n")
     config = tmp_path / "pyproject.toml"
     config.write_text('[tool.pytest.ini_options]\ntestpaths = ["tests", "src/angee/leaf/tests"]\n')
-    changed_path_selection.validate_framework_suites(tmp_path)
+    changed_path_selection.validate_framework_suites(tmp_path, {})
 
     config.write_text('[tool.pytest.ini_options]\ntestpaths = ["tests"]\n')
-    with pytest.raises(ValueError, match="addon suite requires a native pytest.ini: src/angee/leaf/tests"):
+    (suite.parent / "pytest.ini").write_text("[pytest]\ntestpaths = tests\n")
+    monkeypatch.setattr(
+        changed_path_selection, "installed_graph", lambda root, apps: (AppGraph({}, {}, {}), ""),
+    )
+    with pytest.raises(ValueError, match="native addon ownership or shared pytest testpaths: src/angee/leaf/tests"):
         selection_plan(tmp_path, None, None, framework=True, apps=(), extra=(), donor=None, pytest_args=())
 
-    (suite.parent / "pytest.ini").write_text("[pytest]\ntestpaths = tests\n")
-    changed_path_selection.validate_framework_suites(tmp_path)
+    native = isolated_suites(tmp_path, {library: "angee.leaf"})
+    changed_path_selection.validate_framework_suites(tmp_path, native)
+    (suite.parent / "pytest.ini").unlink()
+    with pytest.raises(ValueError, match="src/angee/leaf/tests"):
+        changed_path_selection.validate_framework_suites(tmp_path, isolated_suites(tmp_path, {library: "angee.leaf"}))
 
 
 @pytest.mark.parametrize("path", ["pytest.ini", "tests/settings.py", "settings.yaml"])
