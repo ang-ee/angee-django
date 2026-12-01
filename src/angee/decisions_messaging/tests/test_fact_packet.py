@@ -63,6 +63,7 @@ def test_thousands_of_facts_cannot_create_thousands_of_render_attempts() -> None
     assert len(packet.tables[0]["rows"]) + packet.omitted_facts == len(facts)
     assert len(packet.tables[0]["rows"]) == 20
 
+
 def test_packet_normalizes_only_rows_within_the_native_item_capacity() -> None:
     facts = (_fact("long", [[str(index)] for index in range(10_000)], columns=("Line",)),)
     normalized = []
@@ -91,6 +92,7 @@ def test_nonmonotonic_template_still_has_a_verified_mandatory_packet() -> None:
     assert attempts[:2] == [8, 0]
     assert fitted["units"] in {0, 6}
 
+
 def test_omitted_named_tail_counts_rows_without_normalizing_captions_or_cells() -> None:
     first = _fact("first", [["value"]] * VALUE_ITEMS_LIMIT, columns=("Line",))
     caption = "a very long caption " * 1000
@@ -98,8 +100,12 @@ def test_omitted_named_tail_counts_rows_without_normalizing_captions_or_cells() 
         pointer="/omitted", label=caption, value=[["a", "b"], ["c", "d"]],
         columns=("A", "B"), authority=FactAuthority.SOURCE,
     )
-    with patch.object(decision_mail, "_fact_table", wraps=decision_mail._fact_table) as normalized:
+    with (
+        patch.object(DecisionFact, "text_rows", autospec=True, side_effect=DecisionFact.text_rows) as text_rows,
+        patch.object(decision_mail, "cut", wraps=decision_mail.cut) as cut_text,
+    ):
         packet = fact_packet((first, *([tail] * 10_000)), (), values=_values, render=lambda _values: None)["packet"]
 
-    assert normalized.call_count == 1
+    text_rows.assert_called_once_with(first)
+    assert all(call.args[0] != caption for call in cut_text.call_args_list)
     assert (packet.omitted_facts, packet.omitted_rows, packet.omitted_cells) == (10_000, 20_000, 40_000)

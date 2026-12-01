@@ -22,6 +22,7 @@ from django.core.checks import Tags, run_checks
 from django.core.exceptions import ValidationError
 from django.core.mail import EmailMessage, EmailMultiAlternatives, send_mail
 from django.core.mail.backends.base import BaseEmailBackend
+from django.core.mail.backends.locmem import EmailBackend as LocmemEmailBackend
 from django.db import DatabaseError, connection, transaction
 from django.db.models.signals import post_save
 from django.test import override_settings
@@ -1625,8 +1626,15 @@ def test_the_guard_is_evaluated_after_transport_discovery(guarded_mail, monkeypa
     assert message.delivery_claim is None
 
 
+class OpeningTransport(LocmemEmailBackend):
+    opened = False
+
+    def open(self) -> None:
+        self.opened = True
+
+
 @pytest.mark.parametrize("possible_prior", [False, True], ids=["fresh", "operator-retry"])
-def test_guarded_smtp_rechecks_access_after_open(guarded_mail, monkeypatch, possible_prior):
+def test_guarded_smtp_rechecks_access_after_open(guarded_mail, settings, mailoutbox, monkeypatch, possible_prior):
     _, send = guarded_mail
     message = send("readable")
     if possible_prior:
@@ -1647,22 +1655,16 @@ def test_guarded_smtp_rechecks_access_after_open(guarded_mail, monkeypatch, poss
         message.retry_delivery(actor=desk.owner, expected_revision=message.revision)
         message.refresh_from_db()
         assert message.status == message.MessageStatus.QUEUED and message.delivery_needs_reconciliation
-    opened = []
-    sent = []
+    settings.MAILERS = {"transport": {"BACKEND": f"{__name__}.OpeningTransport"}}
+    transport = mail.mailers["transport"]
 
-    def open_transport(_connection):
-        opened.append(True)
-
-    def revoke_in_open(cls, candidate, context):
-        if opened:
+    def refuse_after_open(cls, candidate, context):
+        if transport.opened:
             raise PermissionDenied("Access was revoked while opening SMTP.")
 
-    transport = type(mail.mailers["transport"])
-    monkeypatch.setattr(transport, "open", open_transport)
-    monkeypatch.setattr(transport, "send_messages", lambda _connection, messages: sent.extend(messages))
-    monkeypatch.setattr(ReportDeliveryAdmission, "admit", classmethod(revoke_in_open))
+    monkeypatch.setattr(ReportDeliveryAdmission, "admit", classmethod(refuse_after_open))
     outcome = deliver_message(message._meta.label_lower, message.pk, message.external_id)
-    assert opened and not sent and not outcome["delivered"]
+    assert transport.opened and not mailoutbox and not outcome["delivered"]
     message.refresh_from_db()
     expected = message.MessageStatus.UNCERTAIN if possible_prior else message.MessageStatus.FAILED
     assert message.delivery_superseded and message.status == expected
