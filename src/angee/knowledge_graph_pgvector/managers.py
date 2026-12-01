@@ -9,9 +9,12 @@ from itertools import batched
 from typing import TYPE_CHECKING, Any, Self, cast
 
 from django.apps import apps
+from django.contrib.contenttypes.models import ContentType
 from django.contrib.postgres.lookups import TrigramSimilar
 from django.contrib.postgres.search import TrigramSimilarity
-from django.db import connection, models, transaction
+from django.core.exceptions import PermissionDenied
+from django.db import connections, models, transaction
+from django.db.models.functions import Coalesce, JSONArray
 from django.utils import timezone
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from rebac import system_context
@@ -22,11 +25,12 @@ from angee.base.managers import AngeeManager
 from angee.base.querysets import AngeeQuerySet
 from angee.base.search import search_vector
 from angee.jobs.enqueue import enqueue_task
+from angee.knowledge_graph_pgvector.checks import require_database
 from angee.knowledge_graph_pgvector.constants import (
     CHUNK_FILL_DIVISOR,
     CHUNK_OVERLAP_DIVISOR,
     EMBED_BATCH,
-    EMBED_PAGE_TASK,
+    EMBED_SOURCE_TASK,
     EMBEDDING_ROLE,
     EXTRACT_PASSAGE_TASK,
     MIN_CHUNK_BYTES,
@@ -45,349 +49,519 @@ from angee.knowledge_graph_pgvector.extraction import (
     request_graph_output,
 )
 from angee.knowledge_graph_pgvector.options import GraphOptions
-from angee.knowledge_graph_pgvector.retrieval import PgvectorRetrievalBackend
+from angee.knowledge_graph_pgvector.sources import (
+    GraphSourceMixin,
+    SourceKey,
+    SourceSnapshot,
+    admitted_deployments,
+    snapshots_for,
+    source_models,
+)
 
 if TYPE_CHECKING:
     from angee.knowledge_graph_pgvector.models import Entity, EntityEdge, Passage, PassageEmbedding
 
 
+def _namespace_fields(namespace: SourceKey, using: str) -> dict[str, int]:
+    return {"namespace_content_type_id": namespace.content_type(using).pk, "namespace_id": namespace.pk}
+
+
+def _source_fields(source: SourceSnapshot, using: str) -> dict[str, Any]:
+    return {
+        "source_content_type_id": SourceKey(source.citation_model, source.key.pk).content_type(using).pk,
+        "source_id": source.key.pk,
+        **_namespace_fields(source.namespace, using),
+        "source_body_hash": source.body_hash,
+        "source_title": source.title,
+        "embedding_model_id": source.embedding_model_id,
+        "embedding_deployment": source.embedding_deployment,
+        "extraction_model_id": source.extraction_model_id,
+        "extraction_deployment": source.extraction_deployment,
+        "entity_kinds": list(source.kinds),
+    }
+
+
+def _deployment_expression(selection: str, deployments: dict[int, Any]) -> models.Case:
+    # Fence the ORM projection against a catalogue edit concurrent with SQL
+    # compilation. Backend defaults are resolved by deployment_identity().
+    def condition(model: Any) -> dict[str, Any]:
+        return {
+            f"{selection}_id": model.pk,
+            f"{selection}__name": model.name,
+            f"{selection}__config": model.config,
+            f"{selection}__provider_id": model.provider_id,
+            f"{selection}__provider__backend_class": model.provider.backend_class,
+            f"{selection}__provider__base_url": model.provider.base_url,
+        }
+
+    return models.Case(
+        models.When(**{f"{selection}_id__isnull": True}, then=models.Value("")),
+        *(
+            models.When(**condition(model), then=models.Value(fingerprint))
+            for model, fingerprint in deployments.values()
+        ),
+        output_field=models.CharField(),
+    )
+
+
+def _source_projection(
+    source: type[GraphSourceMixin],
+    rows: AngeeQuerySet[Any],
+) -> AngeeQuerySet[Any]:
+    selected = list(
+        source.graph_config(rows).order_by().values_list("_graph_embedding", "_graph_extraction").distinct()
+    )
+    embedding = admitted_deployments(
+        (embedding for embedding, _ in selected if embedding is not None),
+        using=rows.db,
+        role=EMBEDDING_ROLE,
+        admit=False,
+    )
+    extraction = admitted_deployments(
+        (extraction for _, extraction in selected if extraction is not None),
+        using=rows.db,
+        role=EXTRACTION_ROLE,
+        admit=False,
+    )
+    return source.graph_queryset(rows).annotate(
+        _graph_embedding_deployment=_deployment_expression(
+            f"{source.graph_selection_prefix}embedding_model", embedding
+        ),
+        _graph_extraction_deployment=_deployment_expression(
+            f"{source.graph_selection_prefix}extraction_model", extraction
+        ),
+    )
+
+
+# The optionals are compared with sentinels only inside SQL. Storage retains NULL.
+_MODEL_SELECTIONS = (
+    ("embedding_model_id", "_graph_embedding"),
+    ("extraction_model_id", "_graph_extraction"),
+)
+_SOURCE_REVISION = (
+    ("source_body_hash", "_graph_body_hash"),
+    ("source_title", "_graph_title"),
+    ("namespace_id", "_graph_namespace"),
+    ("embedding_deployment", "_graph_embedding_deployment"),
+    ("extraction_deployment", "_graph_extraction_deployment"),
+    ("entity_kinds", "_graph_kinds"),
+)
+
+
 class PassageQuerySet[T: Passage](AngeeQuerySet[T]):
-    """Read only evidence whose offsets still describe the current page body."""
+    """Read revision-matched evidence through source permissions before ranking."""
 
-    def indexed(self) -> Self:
-        """Evidence in live pages selecting this backend."""
+    def current_readable(self, *, source_models=(), vault_ids=()) -> Self:
+        """Fix actor scope on each source before elevating the derived table read."""
 
-        return self.filter(
-            page__vault__retrieval_class=PgvectorRetrievalBackend.key,
-            page__vault__is_trashed=False, page__is_trashed=False,
-        )
-
-    def current(self) -> Self:
-        return self.filter(
-            source_body_hash=models.F("page__markdown__body_hash"),
-            source_title=models.F("page__title"), source_vault_id=models.F("page__vault_id"),
+        predicates = models.Q(pk__in=[])
+        for source in graph_source_models(source_models):
+            if vault_ids and source.graph_namespace_model != "knowledge.vault":
+                continue
+            rows = source.graph_rows(using=self.db)
+            if vault_ids:
+                rows = rows.filter(**{f"{source.graph_namespace_field}__in": vault_ids})
+            live = _source_projection(source, rows).filter(pk=models.OuterRef("source_id")).order_by()
+            comparisons = {annotation: models.OuterRef(field) for field, annotation in _SOURCE_REVISION}
+            for stored, annotation in _MODEL_SELECTIONS:
+                live = live.alias(
+                    **{
+                        f"{annotation}_pk": Coalesce(
+                            annotation, models.Value(-1), output_field=models.BigIntegerField()
+                        )
+                    }
+                )
+                comparisons[f"{annotation}_pk"] = models.OuterRef(f"{stored}_or_absent")
+            citation = SourceKey(source.graph_source.citation_model, 0)
+            namespace = SourceKey(source.graph_namespace_model, 0)
+            predicates |= models.Q(
+                models.Exists(live.filter(**comparisons)),
+                source_content_type_id=citation.content_type(self.db).pk,
+                namespace_content_type_id=namespace.content_type(self.db).pk,
+            )
+        return (
+            self.system_context(reason="knowledge_graph_pgvector.current_evidence")
+            .alias(
+                **{
+                    f"{stored}_or_absent": Coalesce(stored, models.Value(-1), output_field=models.BigIntegerField())
+                    for stored, _ in _MODEL_SELECTIONS
+                },
+                _current_graph_source=models.Value(True),
+            )
+            .filter(predicates)
         )
 
     def graph_current(self) -> Self:
-        """Only completed evidence for the vault's currently selected extraction."""
+        """Reach completed evidence for the current approved extraction deployment."""
 
-        return self.indexed().current().filter(
-            graph_model__isnull=False,
-            graph_model_id=models.F("page__vault__extraction_model_id"),
-            graph_kinds=models.F("page__vault__graph_entity_kinds"),
+        rows = self if "_current_graph_source" in self.query.annotations else self.current_readable()
+        return rows.exclude(extraction_deployment="").filter(
+            graph_model_id=models.F("extraction_model_id"),
+            graph_deployment=models.F("extraction_deployment"),
+            graph_kinds=models.F("entity_kinds"),
         )
 
-    def graph_stale(self) -> Self:
-        """Debounce extraction, including empty results and model/vocabulary changes."""
-
-        cutoff = timezone.now() - timedelta(minutes=GraphOptions.from_settings().idle_minutes)
+    def _extraction_pending(self) -> Self:
         return (
-            self.indexed().current()
+            self.exclude(extraction_deployment="")
             .filter(
-                page__vault__extraction_model__isnull=False,
-                page__updated_at__lte=cutoff,
+                self.model.index_due(
+                    text_hash=models.F("text_hash"),
+                    deployment=models.F("extraction_deployment"),
+                    kinds=models.F("entity_kinds"),
+                )
             )
-            .filter(self.model.index_due(
-                text_hash=models.F("text_hash"), model=models.F("page__vault__extraction_model_id"),
-                kinds=models.F("page__vault__graph_entity_kinds"), vault=models.F("page__vault_id"),
-            ))
-            .filter(
-                models.Q(graph_model__isnull=True)
-                | ~models.Q(graph_model_id=models.F("page__vault__extraction_model_id"))
-                | ~models.Q(graph_kinds=models.F("page__vault__graph_entity_kinds"))
+            .exclude(
+                graph_model_id=models.F("extraction_model_id"),
+                graph_deployment=models.F("extraction_deployment"),
+                graph_kinds=models.F("entity_kinds"),
             )
         )
+
+
+def graph_source_models(labels: tuple[str, ...] = ()) -> tuple[type[GraphSourceMixin], ...]:
+    return tuple(
+        source
+        for label, source in source_models().items()
+        if not labels or label in labels or source.graph_source.citation_model in labels
+    )
 
 
 _PassageManager = AngeeManager.from_queryset(PassageQuerySet)
 
 
 class PassageManager[T: Passage](_PassageManager[T]):
-    """Own chunking, identity-preserving diffs and bounded reconciliation."""
+    """Own contextual chunking, identity-preserving diffs and bounded indexing."""
 
-    def passages(self, markdown: Any, *, max_input_tokens: int | None = None) -> list[T]:
-        """Split outline sections with native MarkdownSplitter character offsets.
-
-        Without a tokenizer in the model contract, UTF-8 bytes conservatively
-        budget input tokens, including the contextual prefix. PASSAGE_BYTES owns
-        the default. A model change retains existing passages and their evidence.
-        """
-
+    def passages(self, source: SourceSnapshot, *, max_input_tokens: int | None = None) -> list[T]:
         budget = min(PASSAGE_BYTES, max_input_tokens) if max_input_tokens else PASSAGE_BYTES
         rows: list[T] = []
-        source = {
-            "source_body_hash": markdown.body_hash, "source_title": markdown.title,
-            "source_vault_id": markdown.vault_id,
-        }
-        for section in markdown.sections(markdown.body):
-            start, end, heading_path = section.start, section.end, section.heading_path
-            prefix = " › ".join((markdown.title, *heading_path))
+        metadata = _source_fields(source, self.db)
+        for section in source.sections:
+            prefix = " › ".join((source.title, *section.heading_path))
             capacity = budget - len((prefix + "\n").encode("utf-8"))
             if capacity < MIN_CHUNK_BYTES:
-                raise ValueError("The embedding input budget cannot hold this page's title and heading path.")
+                raise ValueError("The embedding input budget cannot hold the source title and heading path.")
             splitter = MarkdownSplitter.from_callback(
                 lambda text: len(text.encode("utf-8")),
                 (max(1, capacity // CHUNK_FILL_DIVISOR), capacity),
                 overlap=min(PASSAGE_OVERLAP, capacity // CHUNK_OVERLAP_DIVISOR),
             )
-            for offset, chunk in splitter.chunk_indices(markdown.body[start:end]):
-                row = self.model(
-                    page_id=markdown.pk,
-                    ordinal=len(rows),
-                    heading_path=list(heading_path),
-                    start=start + offset,
-                    end=start + offset + len(chunk),
-                    **source,
+            for offset, chunk in splitter.chunk_indices(source.body[section.start : section.end]):
+                rows.append(
+                    self.model(
+                        ordinal=len(rows),
+                        field=section.field,
+                        heading_path=list(section.heading_path),
+                        start=section.start + offset,
+                        end=section.start + offset + len(chunk),
+                        **metadata,
+                    )
                 )
-                row.text_hash = hashlib.sha256(row.embedding_text(markdown).encode("utf-8")).hexdigest()
-                rows.append(row)
         if not rows:
-            row = self.model(page_id=markdown.pk, ordinal=0, heading_path=[], start=0, end=0, **source)
-            row.text_hash = hashlib.sha256(row.embedding_text(markdown).encode("utf-8")).hexdigest()
-            rows.append(row)
+            source_class = source_models()[source.key.model]
+            rows.append(
+                self.model(
+                    ordinal=0,
+                    field=source_class.graph_source.fields[0],
+                    heading_path=[],
+                    start=0,
+                    end=0,
+                    **metadata,
+                )
+            )
+        for row in rows:
+            row.text_hash = hashlib.sha256(row.embedding_text(source).encode("utf-8")).hexdigest()
         return rows
 
-    def rebuild_for(self, markdown: Any, *, max_input_tokens: int | None = None) -> list[Any]:
-        """Diff one snapshot under the page lock; stale writers leave no changes.
+    def rebuild_for(self, source: SourceSnapshot, *, max_input_tokens: int | None = None) -> list[T]:
+        """Keep surviving offsets, embeddings and evidence with their existing IDs."""
 
-        Match repeated hashes by their old ordinal. Move old ordinals out of the
-        new range before assigning survivors, so reordering preserves the unique
-        constraint and every surviving vector or graph-evidence FK.
-        """
-
-        page_model = apps.get_model("knowledge", "Page")
-        markdown_model = apps.get_model("knowledge", "MarkdownPage")
-        with system_context(reason="knowledge_graph_pgvector.passages"), transaction.atomic():
-            if page_model.objects.filter(pk=markdown.pk).lock_if_supported(no_key=True).first() is None:
+        cls = source_models()[source.key.model]
+        fields = _source_fields(source, self.db)
+        with system_context(reason="knowledge_graph_pgvector.passages"), transaction.atomic(using=self.db):
+            cls.graph_lock(source.key, source.namespace, using=self.db)
+            current = snapshots_for((source.key,), using=self.db).get(source.key)
+            if current is None or current.index_input() != source.index_input():
                 return []
-            current = markdown_model.objects.filter(pk=markdown.pk).lock_if_supported(no_key=True).first()
-            if current is None or (current.body_hash, current.title, current.vault_id) != (
-                markdown.body_hash, markdown.title, markdown.vault_id,
-            ):
-                return []
-            existing = list(self.filter(page_id=markdown.pk).order_by("ordinal"))
+            rows = self.filter(
+                source_content_type_id=fields["source_content_type_id"],
+                source_id=source.key.pk,
+            )
+            existing = list(rows.select_related("source_content_type").order_by("ordinal"))
             if existing and all(row.matches_source(current) for row in existing):
                 return existing
             desired = self.passages(current, max_input_tokens=max_input_tokens)
-            by_hash: dict[str, deque[Any]] = defaultdict(deque)
+            by_hash: dict[tuple[str, str], deque[T]] = defaultdict(deque)
             for row in existing:
-                if row.source_vault_id == current.vault_id:
-                    by_hash[row.text_hash].append(row)
+                if row.namespace_content_type_id == fields["namespace_content_type_id"] and (
+                    row.namespace_id == current.namespace.pk
+                ):
+                    by_hash[row.field, row.text_hash].append(row)
             shift = max((row.ordinal for row in existing), default=0) + len(desired) + 1
-            self.filter(page_id=markdown.pk).update(ordinal=models.F("ordinal") + shift)
+            rows.update(ordinal=models.F("ordinal") + shift)
             retained, kept, added = [], [], []
-            fields = ("ordinal", "start", "end", "heading_path", "source_body_hash", "source_title", "source_vault_id")
+            updated = ("ordinal", "start", "end", "heading_path", *fields)
             for candidate in desired:
-                if by_hash[candidate.text_hash]:
-                    row = by_hash[candidate.text_hash].popleft()
-                    for field in fields:
+                matches = by_hash[candidate.field, candidate.text_hash]
+                if matches:
+                    row = matches.popleft()
+                    for field in updated:
                         setattr(row, field, getattr(candidate, field))
                     kept.append(row)
                 else:
                     row = candidate
-                    if connection.vendor == "postgresql":
+                    if connections[self.db].vendor == "postgresql":
                         row.search = search_vector(row.embedding_text(current))
                     added.append(row)
                 retained.append(row)
-            self.bulk_update(kept, fields)
+            self.bulk_update(kept, updated)
             self.bulk_create(added)
-            self.filter(page_id=markdown.pk).exclude(pk__in=[row.pk for row in retained]).delete()
+            rows.exclude(pk__in=[row.pk for row in retained]).delete()
             return retained
 
-    def stale_pages(self, *, vault_id: int | None = None) -> Any:
-        """Find missed saves, raw clones, bulk edits and current-model backfills."""
-
-        markdown_model = apps.get_model("knowledge", "MarkdownPage")
-        embeddings = apps.get_model("knowledge_graph_pgvector", "PassageEmbedding")
-        fresh = self.filter(
-            page_id=models.OuterRef("pk"),
-            source_body_hash=models.OuterRef("body_hash"),
-            source_title=models.OuterRef("title"), source_vault_id=models.OuterRef("vault_id"),
+    def _stale_sources(self, cls: type[GraphSourceMixin], *, vault_id: int | None = None) -> AngeeQuerySet[Any]:
+        rows = cls.graph_rows(using=self.db)
+        if vault_id is not None:
+            rows = rows.filter(**{cls.graph_namespace_field: vault_id})
+        live = _source_projection(cls, rows)
+        pointers = self.filter(
+            source_content_type_id=SourceKey(cls.graph_source.citation_model, 0).content_type(self.db).pk,
+            source_id=models.OuterRef("pk"),
+            namespace_content_type_id=SourceKey(cls.graph_namespace_model, 0).content_type(self.db).pk,
         )
-        missing = self.filter(page_id=models.OuterRef("pk")).exclude(
-            models.Exists(
+        current = pointers.filter(**{field: models.OuterRef(annotation) for field, annotation in _SOURCE_REVISION})
+        for field, annotation in _MODEL_SELECTIONS:
+            sentinel = models.Value(-1)
+            live = live.alias(
+                **{f"{annotation}_pk": Coalesce(annotation, sentinel, output_field=models.BigIntegerField())}
+            )
+            current = current.alias(
+                **{f"{field}_pk": Coalesce(field, sentinel, output_field=models.BigIntegerField())}
+            ).filter(
+                **{f"{field}_pk": models.OuterRef(f"{annotation}_pk")},
+            )
+        embeddings = apps.get_model("knowledge_graph_pgvector", "PassageEmbedding")
+        pending = current.filter(
+            ~models.Exists(
                 embeddings.objects.filter(
                     passage_id=models.OuterRef("pk"),
-                    model_id=models.OuterRef("page__vault__embedding_model_id"),
+                    model_id=models.OuterRef("embedding_model_id"),
+                    deployment=models.OuterRef("embedding_deployment"),
                 )
             )
         )
-        pages = (
-            markdown_model.objects.filter(
-                vault__retrieval_class=PgvectorRetrievalBackend.key,
-                vault__is_trashed=False,
+        return live.filter(
+            cls.index_due(
+                body_hash=models.F("_graph_body_hash"),
+                title=models.F("_graph_title"),
+                namespace=JSONArray(models.Value(cls.graph_namespace_model), models.F("_graph_namespace")),
+                embedding_model=models.F("_graph_embedding"),
+                embedding_deployment=models.F("_graph_embedding_deployment"),
+                extraction_model=models.F("_graph_extraction"),
+                extraction_deployment=models.F("_graph_extraction_deployment"),
+                kinds=models.F("_graph_kinds"),
             )
-            .untrashed()
-            .filter(markdown_model.index_due(
-                body_hash=models.F("body_hash"), title=models.F("title"), vault=models.F("vault_id"),
-                model=models.F("vault__embedding_model_id"),
-            ))
-            .filter(~models.Exists(fresh) | (models.Q(vault__embedding_model__isnull=False) & models.Exists(missing)))
+        ).filter(~models.Exists(current) | (models.Q(_graph_embedding_deployment__gt="") & models.Exists(pending)))
+
+    def _idle_extractions(self, cls: type[GraphSourceMixin], *, vault_id: int | None = None) -> Self:
+        rows = self.current_readable(
+            source_models=(cls._meta.label_lower,),
+            vault_ids=(vault_id,) if vault_id is not None else (),
         )
-        return pages if vault_id is None else pages.filter(vault_id=vault_id)
+        cutoff = timezone.now() - timedelta(minutes=GraphOptions.from_settings().idle_minutes)
+        ids = cls.graph_rows(using=self.db).filter(updated_at__lte=cutoff).order_by().values("pk")
+        return rows.filter(source_id__in=ids)._extraction_pending()
 
-    def reconcile(self, *, vault_id: int | None = None) -> int:
-        """Dispatch one bounded tick; oldest updates first, with deterministic ties."""
+    def graph_stale(self) -> Self:
+        """Current passages whose existing extraction is incomplete and due."""
 
+        ids = models.Q(pk__in=[])
+        for cls in graph_source_models():
+            pending = self._idle_extractions(cls).order_by().values("pk")
+            ids |= models.Q(pk__in=pending)
+        return self.get_queryset().system_context(reason="knowledge_graph_pgvector.pending_extraction").filter(ids)
+
+    def reconcile(self, *, vault_id: int | None = None, namespace: SourceKey | None = None) -> int:
+        """Recheck bounded batches of live sources and current extraction evidence."""
+
+        count = 0
         with system_context(reason="knowledge_graph_pgvector.reconcile"):
-            ids = list(
-                self.stale_pages(vault_id=vault_id)
-                .order_by("updated_at", "pk")
-                .values_list("pk", flat=True)[:RECONCILE_BATCH]
-            )
-        for pk in ids:
-            enqueue_task(EMBED_PAGE_TASK, kwargs={"pk": pk}, expires=RECONCILE_SECONDS, robust=True)
-        with system_context(reason="knowledge_graph_pgvector.graph_reconcile"):
-            pending = self.graph_stale()
-            if vault_id is not None:
-                pending = pending.filter(page__vault_id=vault_id)
-            passage_ids = list(
-                pending.order_by("page__updated_at", "page_id", "ordinal", "pk").values_list("pk", flat=True)[
-                    :RECONCILE_BATCH
-                ]
-            )
+            for cls in graph_source_models():
+                if vault_id is not None and cls.graph_namespace_model != "knowledge.vault":
+                    continue
+                if namespace is not None and cls.graph_namespace_model != namespace.model:
+                    continue
+                stale = self._stale_sources(cls, vault_id=vault_id)
+                pending = self._idle_extractions(cls, vault_id=vault_id)
+                if namespace is not None:
+                    stale = stale.filter(**{cls.graph_namespace_field: namespace.pk})
+                    pending = pending.filter(namespace_id=namespace.pk)
+                ids = stale.order_by("updated_at", "pk").values_list("pk", flat=True)[:RECONCILE_BATCH]
+                for pk in ids:
+                    enqueue_task(
+                        EMBED_SOURCE_TASK,
+                        kwargs={"model": cls._meta.label_lower, "pk": pk},
+                        expires=RECONCILE_SECONDS,
+                        robust=True,
+                    )
+                    count += 1
+                for pk in pending.order_by("pk").values_list("pk", flat=True)[:RECONCILE_BATCH]:
+                    enqueue_task(EXTRACT_PASSAGE_TASK, kwargs={"pk": pk}, expires=RECONCILE_SECONDS, robust=True)
+                    count += 1
             apps.get_model("knowledge_graph_pgvector", "Entity").objects.collect_orphans(vault_id=vault_id)
             apps.get_model("knowledge_graph_pgvector", "PassageEmbedding").objects.collect_unused()
-        for pk in passage_ids:
-            enqueue_task(EXTRACT_PASSAGE_TASK, kwargs={"pk": pk}, expires=RECONCILE_SECONDS, robust=True)
-        return len(ids) + len(passage_ids)
+        return count
 
     def extract_passage(self, pk: int) -> int:
-        """Infer outside transactions, then publish under source and selection locks.
+        """Compute provider output outside transactions and publish under owner locks."""
 
-        Successful empty graphs are completed work. Unchanged passage hashes
-        retain that completion and their evidence through ordinary page edits.
-        """
-
-        vault_model = apps.get_model("knowledge", "Vault")
-        page_model = apps.get_model("knowledge", "Page")
-        markdown_model = apps.get_model("knowledge", "MarkdownPage")
-        entity_model = apps.get_model("knowledge_graph_pgvector", "Entity")
-        mention_model = apps.get_model("knowledge_graph_pgvector", "EntityMention")
-        edge_model = cast("type[EntityEdge]", apps.get_model("knowledge_graph_pgvector", "EntityEdge"))
         options = GraphOptions.from_settings()
         with system_context(reason="knowledge_graph_pgvector.extract_passage"):
-            passage = self.graph_stale().filter(pk=pk).first()
+            passage = self.filter(pk=pk).select_related("source_content_type")._extraction_pending().first()
             if passage is None:
                 return 0
-            PgvectorRetrievalBackend.require_database()
-            markdown = markdown_model.objects.filter(pk=passage.page_id).first()
-            if markdown is None:
+            source = snapshots_for((passage.source_key,), using=self.db).get(passage.source_key)
+            if source is None or not passage.matches_source(source):
                 return 0
-            vault = vault_model.objects.filter(pk=markdown.vault_id).first()
-            if vault is None:
+            cutoff = timezone.now() - timedelta(minutes=options.idle_minutes)
+            if source.updated_at > cutoff:
                 return 0
-            model = vault.extraction_model
-            kinds = list(vault.graph_entity_kinds)
-            # Recheck the snapshot before document egress as well as at publication.
-            if not passage.matches_source(markdown) or model is None:
+            require_database(self.db)
+            model, fingerprint = admitted_deployments(
+                (source.extraction_model_id,),
+                using=self.db,
+                role=EXTRACTION_ROLE,
+            ).get(source.extraction_model_id, (None, ""))
+            if model is not None and fingerprint != source.extraction_deployment:
                 return 0
-            if (
-                not self.graph_stale()
-                .filter(
-                    pk=pk,
-                    source_body_hash=passage.source_body_hash, source_title=passage.source_title,
-                    page__vault_id=vault.pk,
-                    page__vault__extraction_model_id=model.pk,
-                )
-                .exists()
-            ):
-                return 0
-            snapshot = {"text_hash": passage.text_hash, "model": model.pk, "kinds": kinds, "vault": vault.pk}
+            failure = {
+                "text_hash": passage.text_hash,
+                "deployment": source.extraction_deployment,
+                "kinds": list(source.kinds),
+            }
+            entities = apps.get_model("knowledge_graph_pgvector", "Entity").objects.db_manager(self.db)
             try:
-                graph = PassageGraph.extract(model, passage.embedding_text(markdown), kinds=kinds, options=options)
-                candidates = entity_model.objects.resolution_candidates(
-                    vault.pk, graph.entities, model=model, options=options,
+                if model is None:
+                    raise PermissionDenied("The selected extraction deployment is unavailable or not approved.")
+                graph = PassageGraph.extract(
+                    model, passage.embedding_text(source), kinds=list(source.kinds), options=options
                 )
-                with transaction.atomic():
-                    selected = vault_model.objects.filter(pk=vault.pk).lock_if_supported(no_key=True).first()
-                    page_model.objects.filter(pk=passage.page_id).lock_if_supported(no_key=True).first()
-                    current = markdown_model.objects.filter(pk=passage.page_id).lock_if_supported(no_key=True).first()
-                    pending = self.graph_stale().filter(pk=pk).lock_if_supported(no_key=True).first()
+                candidates = entities.resolution_candidates(
+                    source.namespace, graph.entities, model=model, options=options
+                )
+                with transaction.atomic(using=self.db):
+                    cls = source_models()[source.key.model]
+                    cls.graph_lock(source.key, source.namespace, using=self.db)
+                    locked = admitted_deployments(
+                        (model.pk,),
+                        using=self.db,
+                        role=EXTRACTION_ROLE,
+                        lock=True,
+                        admit=False,
+                    )
+                    if model.pk not in locked or locked[model.pk][1] != fingerprint:
+                        return 0
+                    locked[model.pk][0].require_approved(EXTRACTION_ROLE)
+                    locked[model.pk][0].require_capability({InferenceModelUse.CHAT})
+                    current = snapshots_for((source.key,), using=self.db).get(source.key)
+                    pending = self.filter(pk=pk, text_hash=passage.text_hash).select_for_update().first()
+                    if current is None or pending is None or not pending.matches_source(current):
+                        return 0
                     if (
-                        selected is None
-                        or selected.is_trashed
-                        or selected.retrieval_class != PgvectorRetrievalBackend.key
-                        or selected.extraction_model_id != model.pk
-                        or selected.graph_entity_kinds != kinds
-                        or current is None
-                        or current.is_trashed
-                        or current.vault_id != vault.pk
-                        or pending is None
-                        or pending.text_hash != passage.text_hash
-                        or not passage.matches_source(current)
+                        current.updated_at > cutoff
+                        or current.index_input() != source.index_input()
+                        or (pending.graph_deployment == fingerprint and pending.graph_kinds == list(source.kinds))
                     ):
                         return 0
-                    admitted = type(model).objects.get(pk=model.pk)
-                    admitted.require_approved(EXTRACTION_ROLE)
-                    admitted.require_capability({InferenceModelUse.CHAT})
-                    resolved = [
-                        entity_model.objects.resolve_in(vault.pk, item.name, item.kind, candidate_id=candidate)
-                        for item, candidate in zip(graph.entities, candidates, strict=True)
-                    ]
-                    descriptions: dict[int, list[str]] = defaultdict(list)
-                    names: dict[int, str] = {}
-                    for item, entity in zip(graph.entities, resolved, strict=True):
-                        names.setdefault(entity.pk, item.name)
-                        if item.description not in descriptions[entity.pk]:
-                            descriptions[entity.pk].append(item.description)
-                    edges: dict[tuple[int, str, int], EntityEdge] = {}
-                    for edge in graph.edges:
-                        subject, target = resolved[edge.subject], resolved[edge.object]
-                        if subject.pk == target.pk:
-                            continue
-                        key = (subject.pk, edge.predicate, target.pk)
-                        if key not in edges or edges[key].weight < edge.strength:
-                            edges[key] = edge_model(
-                                passage_id=pk,
-                                subject=subject,
-                                predicate=edge.predicate,
-                                object=target,
-                                description=edge.description,
-                                weight=edge.strength,
-                            )
-                    edge_model.objects.filter(passage_id=pk).delete()
-                    mention_model.objects.filter(passage_id=pk).delete()
-                    mention_model.objects.bulk_create(
-                        [
-                            mention_model(
-                                passage_id=pk, entity_id=entity_id, name=names[entity_id], description="\n".join(parts),
-                            )
-                            for entity_id, parts in descriptions.items()
-                        ]
-                    )
-                    edge_model.objects.bulk_create(list(edges.values()))
-                    self.filter(pk=pk).update(
-                        graph_model_id=model.pk, graph_kinds=kinds, **self.model.cleared_index_failure(),
-                    )
+                    self._publish_graph(pending, source, graph, candidates)
                 return 1
             except Exception as error:
-                passage.record_index_failure(snapshot, error)
+                passage.record_index_failure(failure, error)
                 raise
+
+    def _publish_graph(
+        self, passage: T, source: SourceSnapshot, graph: PassageGraph, candidates: list[int | None]
+    ) -> None:
+        entities = apps.get_model("knowledge_graph_pgvector", "Entity").objects.db_manager(self.db)
+        mentions = apps.get_model("knowledge_graph_pgvector", "EntityMention").objects
+        edge_model = cast("type[EntityEdge]", apps.get_model("knowledge_graph_pgvector", "EntityEdge"))
+        resolved = [
+            entities.resolve_in(source.namespace, item.name, item.kind, candidate_id=candidate)
+            for item, candidate in zip(graph.entities, candidates, strict=True)
+        ]
+        descriptions: dict[int, list[str]] = defaultdict(list)
+        names: dict[int, str] = {}
+        for item, entity in zip(graph.entities, resolved, strict=True):
+            names.setdefault(entity.pk, item.name)
+            if item.description not in descriptions[entity.pk]:
+                descriptions[entity.pk].append(item.description)
+        edges: dict[tuple[int, str, int], EntityEdge] = {}
+        for edge in graph.edges:
+            subject, target = resolved[edge.subject], resolved[edge.object]
+            if subject.pk == target.pk:
+                continue
+            key = (subject.pk, edge.predicate, target.pk)
+            if key not in edges or edges[key].weight < edge.strength:
+                edges[key] = edge_model(
+                    passage_id=passage.pk,
+                    subject=subject,
+                    predicate=edge.predicate,
+                    object=target,
+                    description=edge.description,
+                    weight=edge.strength,
+                )
+        edge_model.objects.using(self.db).filter(passage_id=passage.pk).delete()
+        mentions.using(self.db).filter(passage_id=passage.pk).delete()
+        mentions.using(self.db).bulk_create(
+            [
+                mentions.model(
+                    passage_id=passage.pk,
+                    entity_id=entity_id,
+                    name=names[entity_id],
+                    name_key=entity_key(names[entity_id]),
+                    description="\n".join(parts),
+                )
+                for entity_id, parts in descriptions.items()
+            ]
+        )
+        edge_model.objects.using(self.db).bulk_create(list(edges.values()))
+        self.filter(pk=passage.pk).update(
+            graph_model_id=source.extraction_model_id,
+            graph_kinds=list(source.kinds),
+            graph_deployment=source.extraction_deployment,
+            **self.model.cleared_index_failure(),
+        )
 
 
 class EntityManager[T: Entity](AngeeManager[T]):
-    """Resolve within a vault and collect identities after their last mention dies."""
+    """Resolve within a namespace and collect identities after their last mention dies."""
 
     def resolution_candidates(
-        self, vault_id: int, entities: list[Any], *, model: Any, options: GraphOptions,
+        self,
+        namespace: SourceKey,
+        entities: list[Any],
+        *,
+        model: Any,
+        options: GraphOptions,
     ) -> list[int | None]:
         """Batch exact identities before doing indexed fuzzy lookups for misses."""
 
         identities = [(entity_key(item.name), item.kind) for item in entities]
         exact = {
             (row.key, row.kind): row.pk
-            for row in self.filter(vault_id=vault_id, key__in=[key for key, _ in identities])
+            for row in self.filter(**_namespace_fields(namespace, self.db), key__in=[key for key, _ in identities])
         }
         return [
-            exact[(key, kind)] if (key, kind) in exact
-            else self._fuzzy_candidate(vault_id, key, kind, model=model, options=options)
+            exact[(key, kind)]
+            if (key, kind) in exact
+            else self._fuzzy_candidate(namespace, key, kind, model=model, options=options)
             for key, kind in identities
         ]
 
     def _fuzzy_candidate(
         self,
-        vault_id: int,
+        namespace: SourceKey,
         key: str,
         kind: str,
         *,
@@ -396,12 +570,13 @@ class EntityManager[T: Entity](AngeeManager[T]):
     ) -> int | None:
         """Use indexed same-kind pg_trgm; ambiguous fuzzy pairs default to distinct."""
 
-        rows = self.filter(vault_id=vault_id, kind=kind)
+        rows = self.filter(**_namespace_fields(namespace, self.db), kind=kind)
         # A transaction-local threshold makes the indexed % prefilter agree
         # with this deployment's calibrated cutoff. No provider I/O occurs here.
-        with transaction.atomic(), connection.cursor() as cursor:
+        with transaction.atomic(using=self.db), connections[self.db].cursor() as cursor:
             cursor.execute(
-                "SELECT set_config('pg_trgm.similarity_threshold', %s, true)", [str(options.trigram_threshold)],
+                "SELECT set_config('pg_trgm.similarity_threshold', %s, true)",
+                [str(options.trigram_threshold)],
             )
             candidates = list(
                 rows.filter(TrigramSimilar(models.F("key"), models.Value(key)))
@@ -428,11 +603,11 @@ class EntityManager[T: Entity](AngeeManager[T]):
             raise UnexpectedModelBehavior("Entity adjudication selected an unknown candidate.")
         return result.candidate
 
-    def resolve_in(self, vault_id: int, name: str, kind: str, *, candidate_id: int | None) -> Any:
-        """Publish a resolution under the caller's vault lock, rechecking live identity."""
+    def resolve_in(self, namespace: SourceKey, name: str, kind: str, *, candidate_id: int | None) -> Any:
+        """Publish a resolution under the caller's namespace lock, rechecking live identity."""
 
         key = entity_key(name)
-        rows = self.filter(vault_id=vault_id, kind=kind)
+        rows = self.filter(**_namespace_fields(namespace, self.db), kind=kind)
         exact = rows.filter(key=key).first()
         if exact is not None:
             return exact
@@ -440,105 +615,122 @@ class EntityManager[T: Entity](AngeeManager[T]):
             candidate = rows.filter(pk=candidate_id).first()
             if candidate is not None:
                 return candidate
-        return self.create(vault_id=vault_id, key=key, kind=kind)
+        return self.create(**_namespace_fields(namespace, self.db), key=key, kind=kind)
 
     def collect_orphans(self, *, vault_id: int | None = None) -> int:
-        """Bound deletions and share the publisher's vault lock to protect new mentions."""
+        """Collect a bounded batch under the same namespace lock as publication."""
 
         mentions = apps.get_model("knowledge_graph_pgvector", "EntityMention")
         orphans = self.filter(~models.Exists(mentions.objects.filter(entity_id=models.OuterRef("pk"))))
         if vault_id is not None:
-            orphans = orphans.filter(vault_id=vault_id)
-        candidates = list(orphans.order_by("vault_id", "pk").values_list("pk", "vault_id")[:RECONCILE_BATCH])
-        grouped: dict[int, list[int]] = defaultdict(list)
-        for pk, owner in candidates:
-            grouped[owner].append(pk)
+            orphans = orphans.filter(**_namespace_fields(SourceKey("knowledge.vault", vault_id), self.db))
+        candidates = orphans.order_by("pk").values_list("pk", "namespace_content_type_id", "namespace_id")
+        grouped: dict[tuple[int, int], list[int]] = defaultdict(list)
+        for pk, content_type_id, owner_id in candidates[:RECONCILE_BATCH]:
+            grouped[content_type_id, owner_id].append(pk)
         deleted = 0
-        for owner, ids in grouped.items():
-            with transaction.atomic():
-                apps.get_model("knowledge", "Vault").objects.filter(pk=owner).lock_if_supported(no_key=True).first()
+        for (content_type_id, owner_id), ids in sorted(grouped.items()):
+            with transaction.atomic(using=self.db):
+                owner = ContentType.objects.db_manager(self.db).get_for_id(content_type_id).model_class()
+                if owner is not None:
+                    list(owner._base_manager.using(self.db).filter(pk=owner_id).order_by().select_for_update())
                 _, counts = orphans.filter(pk__in=ids).delete()
                 deleted += counts.get(self.model._meta.label, 0)
         return deleted
 
 
 class PassageEmbeddingManager[T: PassageEmbedding](AngeeManager[T]):
-    """Call providers outside transactions and fence publication against live sources."""
+    """Build source passages and fence each embedding batch at publication."""
 
     def collect_unused(self) -> int:
-        """Remove a bounded batch of vector spaces no pgvector vault selects."""
-
-        selected = apps.get_model("knowledge", "Vault").objects.filter(
-            retrieval_class=PgvectorRetrievalBackend.key, embedding_model__isnull=False,
-        ).values("embedding_model_id")
-        rows = self.exclude(model_id__in=selected)
+        rows = self.exclude(
+            model_id=models.F("passage__embedding_model_id"),
+            deployment=models.F("passage__embedding_deployment"),
+        )
         ids = list(rows.order_by("pk").values_list("pk", flat=True)[:RECONCILE_BATCH])
         return rows.filter(pk__in=ids).delete()[0]
 
-    def embed_page(self, pk: int) -> int:
-        """Rebuild before admission; persist failed inputs so they cannot starve a tick."""
-
-        markdown_model = apps.get_model("knowledge", "MarkdownPage")
-        page_model = apps.get_model("knowledge", "Page")
-        vault_model = apps.get_model("knowledge", "Vault")
-        passage_model = apps.get_model("knowledge_graph_pgvector", "Passage")
-        with system_context(reason="knowledge_graph_pgvector.embed_page"):
-            markdown = markdown_model.objects.filter(
-                pk=pk, vault__retrieval_class=PgvectorRetrievalBackend.key, vault__is_trashed=False,
-            ).untrashed().first()
-            if markdown is None:
+    def embed_source(self, key: SourceKey) -> int:
+        with system_context(reason="knowledge_graph_pgvector.embed_source"):
+            source = snapshots_for((key,), using=self.db).get(key)
+            if source is None:
                 return 0
-            PgvectorRetrievalBackend.require_database()
-            vault = markdown.vault
-            model = vault.embedding_model
-            snapshot = {"body_hash": markdown.body_hash, "title": markdown.title, "vault": vault.pk,
-                        "model": model.pk if model else None}
-            if not markdown_model.objects.filter(pk=pk).filter(markdown_model.index_due(
-                **{key: models.Value(value, output_field=models.JSONField()) for key, value in snapshot.items()}
-            )).exists():
+            require_database(self.db)
+            cls = source_models()[key.model]
+            owner = cls._default_manager.using(self.db).filter(pk=key.pk).first()
+            if owner is None:
                 return 0
+            failure = source.index_input()
+            if (
+                owner.index_attempts
+                and owner.index_failure == failure
+                and (owner.index_retry_at is None or owner.index_retry_at > timezone.now())
+            ):
+                return 0
+            passage_manager = apps.get_model("knowledge_graph_pgvector", "Passage").objects.db_manager(self.db)
+            model, fingerprint = admitted_deployments(
+                (source.embedding_model_id,) if source.embedding_model_id else (),
+                using=self.db,
+                role=EMBEDDING_ROLE,
+            ).get(source.embedding_model_id, (None, ""))
             try:
-                passages = passage_model.objects.rebuild_for(
-                    markdown, max_input_tokens=model.max_input_tokens() if model else None,
+                passages = passage_manager.rebuild_for(
+                    source, max_input_tokens=model.max_input_tokens() if model else None
                 )
-                if model is None or not passages:
+                if not passages:
                     return 0
-                embedded = set(self.filter(passage__in=passages, model=model).values_list("passage_id", flat=True))
-                pending = [passage for passage in passages if passage.pk not in embedded]
+                if source.embedding_model_id is not None and model is None:
+                    raise PermissionDenied("The selected embedding deployment is unavailable or unapproved.")
+                if fingerprint != source.embedding_deployment:
+                    return 0
                 count = 0
-                for batch in batched(pending, EMBED_BATCH):
-                    vectors = model.embed(
-                        [passage.embedding_text(markdown) for passage in batch],
-                        input_type="document", role=EMBEDDING_ROLE,
+                if model is not None:
+                    embedded = set(
+                        self.filter(
+                            passage__in=passages,
+                            model_id=model.pk,
+                            deployment=fingerprint,
+                        ).values_list("passage_id", flat=True)
                     )
-                    with transaction.atomic():
-                        selected = vault_model.objects.filter(pk=vault.pk).lock_if_supported(no_key=True).first()
-                        page_model.objects.filter(pk=pk).lock_if_supported(no_key=True).first()
-                        current = markdown_model.objects.filter(pk=pk).lock_if_supported(no_key=True).first()
-                        if (
-                            selected is None or selected.is_trashed
-                            or selected.retrieval_class != PgvectorRetrievalBackend.key
-                            or selected.embedding_model_id != model.pk
-                            or current is None or current.is_trashed or not passages[0].matches_source(current)
-                            or passage_model.objects.current().filter(
-                                pk__in=[row.pk for row in batch],
-                            ).count() != len(batch)
-                        ):
-                            enqueue_task(EMBED_PAGE_TASK, kwargs={"pk": pk}, robust=True)
-                            return count
-                        admitted = type(model).objects.get(pk=model.pk)
-                        admitted.require_approved(EMBEDDING_ROLE)
-                        admitted.require_capability({InferenceModelUse.EMBEDDING})
-                        self.bulk_create([
-                            self.model(passage_id=passage.pk, model_id=model.pk, embedding=vector)
-                            for passage, vector in zip(batch, vectors, strict=True)
-                        ], ignore_conflicts=True)
-                        count += len(batch)
-                page_model.objects.filter(pk=pk).update(**page_model.cleared_index_failure())
+                    for batch in batched((row for row in passages if row.pk not in embedded), EMBED_BATCH):
+                        vectors = model.embed(
+                            [row.embedding_text(source) for row in batch],
+                            input_type="document",
+                            role=EMBEDDING_ROLE,
+                        )
+                        with transaction.atomic(using=self.db):
+                            cls.graph_lock(key, source.namespace, using=self.db)
+                            locked = admitted_deployments(
+                                (model.pk,),
+                                using=self.db,
+                                role=EMBEDDING_ROLE,
+                                lock=True,
+                                admit=False,
+                            )
+                            current = snapshots_for((key,), using=self.db).get(key)
+                            if (
+                                current is None
+                                or current.index_input() != failure
+                                or (model.pk not in locked or locked[model.pk][1] != fingerprint)
+                            ):
+                                enqueue_task(EMBED_SOURCE_TASK, kwargs={"model": key.model, "pk": key.pk}, robust=True)
+                                return count
+                            locked[model.pk][0].require_approved(EMBEDDING_ROLE)
+                            locked[model.pk][0].require_capability({InferenceModelUse.EMBEDDING})
+                            self.bulk_create(
+                                [
+                                    self.model(
+                                        passage_id=row.pk, model_id=model.pk, embedding=vector, deployment=fingerprint
+                                    )
+                                    for row, vector in zip(batch, vectors, strict=True)
+                                ],
+                                update_conflicts=True,
+                                unique_fields=("passage", "model"),
+                                update_fields=("deployment", "embedding"),
+                            )
+                            count += len(batch)
+                cls._default_manager.using(self.db).filter(pk=key.pk).update(**owner.cleared_index_failure())
                 return count
             except Exception as error:
-                # Page, not its MTI body, owns the marker and the no-key lock.
-                page = page_model.objects.filter(pk=pk).first()
-                if page is not None:
-                    page.record_index_failure(snapshot, error)
+                owner.record_index_failure(failure, error)
                 raise
