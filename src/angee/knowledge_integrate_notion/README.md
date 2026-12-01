@@ -113,8 +113,9 @@ Lower sequence numbers run first. Put the data sources that other records
 reference before the records that reference them. The sequence and destination
 mapping are fixed for an existing source partition. Field bindings and
 translator settings can be updated and replay using the same native record
-links. Set `enabled` to false or remove the binding to withdraw that mapping's
-source assertions. The native model and its local assertions are retained.
+links. If a sync is running, retry the mapping change after it finishes. Set
+`enabled` to false or remove the binding to withdraw that mapping's source
+assertions. The native model and its local assertions are retained.
 When a link is pinned or held by a conflict, resolve the hold to complete
 withdrawal. Reenable the matching binding to resume imports into those same records.
 

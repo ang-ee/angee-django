@@ -13,6 +13,7 @@ from uuid import UUID
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, ValidationError
+from django.db import transaction
 from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from rebac import actor_context
@@ -401,6 +402,10 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
     def streams(self, *, deadline: float | None = None) -> Iterable[StreamDefinition]:
         """Keep Knowledge's page namespace and declare independent mapped data sources."""
         self.bridge.require_sync_vault()
+        # A workflow can resolve its bridge before taking the advisory lock.
+        # Read configuration behind a concurrent save's row lock.
+        with transaction.atomic():
+            self.bridge.config = self.bridge.lock_capability().config
         yield StreamDefinition("pages", kind=StreamKind.RECORD_REPLICA, mapping_version=self.mapping_version)
         retained, bindings = self._validated_bindings()
         for partition, binding in bindings.items():

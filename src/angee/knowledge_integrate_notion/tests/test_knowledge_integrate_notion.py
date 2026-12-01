@@ -1127,3 +1127,35 @@ def test_mapped_page_prepares_applications_and_withdrawals_through_mapper(bridge
     NotionFixtureMapping.prepared.clear()
     sync_bridge(bridge)
     assert [(second, None)] in NotionFixtureMapping.prepared
+
+
+def test_mapping_edit_cannot_race_the_first_stream_declaration(bridge, api, source_binding):
+    binding, save = source_binding
+    add_mapped_row(api, binding, 81, "First")
+    backend = NotionBackend(bridge)
+    with bridge.sync_lock() as acquired:
+        assert acquired
+        definition = next(item for item in backend.streams() if item.partition == binding["data_source_id"])
+        assert not bridge.sync_streams.current_for_bridge(bridge).exists()
+        with pytest.raises(ValidationError, match="Retry the mapping change after synchronization finishes"):
+            save({**binding, "sequence": 20})
+        bridge.refresh_from_db()
+        assert bridge.config["mappings"][0]["sequence"] == 10
+        bridge.config["sync_page_bound"] = 2
+        bridge.save(update_fields=["config"])
+        stream = open_stream(bridge, definition.key, definition.partition, backend, definition=definition)
+        assert stream.key == "mapped:0010"
+
+    assert sync_bridge(bridge) == 1
+    assert selected_stream(bridge, binding).pk == stream.pk
+
+
+def test_first_stream_declaration_reads_committed_config_for_an_earlier_loaded_bridge(bridge, source_binding):
+    binding, save = source_binding
+    earlier = NotionConnection.objects.get(pk=bridge.pk)
+    save({**binding, "sequence": 20})
+    with earlier.sync_lock() as acquired:
+        assert acquired
+        backend = NotionBackend(earlier)
+        definition = next(item for item in backend.streams() if item.partition == binding["data_source_id"])
+    assert definition.key == "mapped:0020"

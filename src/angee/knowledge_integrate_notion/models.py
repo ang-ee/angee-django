@@ -5,11 +5,12 @@ from __future__ import annotations
 from typing import Any, ClassVar, cast
 
 from django.apps import apps
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, transaction
 from rebac import actor_context
 
 from angee.base.fields.implementation import ImplClassField
+from angee.base.serialization import json_equal
 from angee.integrate.models import Bridge, IntegrationCreateMode
 from angee.integrate.sync import SyncDispatch
 from angee.knowledge_integrate_notion.backend import NotionBackend
@@ -72,9 +73,20 @@ class NotionConnection(Bridge, inherits="integrate.Integration"):
             return
         with transaction.atomic(using=kwargs.get("using") or self._state.db):
             retained = self.lock_capability()
-            if retained.config != self.config:
-                backend = cast(NotionBackend, self.capability_impl)
-                backend.validate_mapping_identities()
+            if isinstance(self.config, dict) and not json_equal(
+                retained.config.get("mappings", []), self.config.get("mappings", []),
+            ):
+                # The worker reads config under this same row lock. The advisory
+                # lock also refuses edits while a worker holds a declaration.
+                with self.sync_lock() as acquired:
+                    if not acquired:
+                        raise ValidationError({
+                            "config": "Notion is busy. Retry the mapping change after synchronization finishes.",
+                        })
+                    backend = cast(NotionBackend, self.capability_impl)
+                    backend.validate_mapping_identities()
+                    super().save(*args, **kwargs)
+                return
             super().save(*args, **kwargs)
 
     def sync(self) -> int | SyncDispatch:
