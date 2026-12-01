@@ -41,7 +41,7 @@ def _add_vectors(passages, model, vector=(1, 0)):
                 passage=passage,
                 model=model,
                 deployment=deployment_fingerprint(model),
-                embedding=vector,
+                embedding=list(vector),
             )
 
 
