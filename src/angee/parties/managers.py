@@ -4861,7 +4861,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             parties = apps.get_model("parties", "Party")._base_manager.in_bulk(
                 sorted({link.party for links in rivals_by_address.values() for link in links})
             )
-            handles = handle_model._base_manager.in_bulk(
+            rival_handles = handle_model._base_manager.in_bulk(
                 sorted({link.handle for links in rivals_by_address.values() for link in links})
             )
             lapsed = self.lapsed_holders(phone, {value for platform, value in unheld if platform == phone})
@@ -4871,7 +4871,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 if linked_others or address in claimed or (platform == phone and lapsed.get(value)):
                     claims.add(address)
                 for relation in linked_others:
-                    others.setdefault(relation.party, (parties[relation.party], handles[relation.handle]))
+                    others.setdefault(relation.party, (parties[relation.party], rival_handles[relation.handle]))
         return claims, list(others.values())
 
     def ingest_contact(
@@ -5176,7 +5176,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 )
             else:
                 organization.statements.withdraw_unsupported(source, [], aspect="legal_identity", link=link)
-            claims = set()
+            claims: set[tuple[str, str]] = set()
             if link.stream.direction == StreamDirection.PULL:
                 lookup = self.lookup_emails(value for value, _label, _preferred in parsed.emails)
                 claims, _ = self._contested_addresses(parent, parsed, source=source, lookup=lookup)
