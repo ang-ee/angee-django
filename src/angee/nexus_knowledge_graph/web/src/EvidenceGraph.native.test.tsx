@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { useState } from "react";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { ChatterTabsTestHost, ShellPageTestProviders, expectValidBaseAddon } from "@angee/app/testing";
@@ -69,8 +70,8 @@ function EvidenceTestView() {
   );
 }
 
-function search() {
-  fireEvent.change(screen.getByRole("searchbox", { name: "Search evidence" }), { target: { value: " migration " } });
+function search(query = " migration ") {
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search evidence" }), { target: { value: query } });
   fireEvent.click(screen.getByRole("button", { name: "Search" }));
 }
 
@@ -81,9 +82,9 @@ test("Evidence contributes through the Nexus addon contract", () => {
 test("search preserves rank, provider status, and the source record carried by selected evidence", async () => {
   state.read.mockReturnValue({ data: evidence });
   render(<EvidenceTestView />);
-  expect(state.read).not.toHaveBeenCalled();
+  expect(state.read).toHaveBeenLastCalledWith(expect.anything(), { query: "" }, expect.objectContaining({ enabled: false }));
   search();
-  expect(state.read.mock.calls[0]?.[1]).toEqual({ query: "migration" });
+  expect(state.read).toHaveBeenLastCalledWith(expect.anything(), { query: "migration" }, expect.objectContaining({ enabled: true }));
 
   const rows = within(await screen.findByRole("list", { name: "Ranked evidence" })).getAllByRole("button");
   expect(rows).toHaveLength(2);
@@ -126,4 +127,34 @@ test("loading, a failed read, and a completed search without evidence have disti
   view.rerender(<EvidenceTestView />);
   expect(await screen.findByText("No evidence found")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("resubmitting the same trimmed search refreshes empty degraded results", async () => {
+  const empty: NexusGraphEvidenceSearchQuery = {
+    graph_search: { hits: [], nodes: [], edges: [], truncated: false, failures: [{ arm: "vector" }] },
+  };
+  const recovered: NexusGraphEvidenceSearchQuery = {
+    graph_search: { ...evidence.graph_search, truncated: false, failures: [] },
+  };
+  state.read.mockImplementation(function useEvidenceRead() {
+    const [data, setData] = useState(empty);
+    return {
+      data,
+      refetch: () => {
+        state.refetch();
+        setData(recovered);
+      },
+    };
+  });
+  render(<EvidenceTestView />);
+  search("migration");
+  expect(await screen.findByText("No evidence found")).toBeTruthy();
+  expect(screen.getByText("Some search providers failed")).toBeTruthy();
+  expect(state.refetch).not.toHaveBeenCalled();
+
+  search("  migration  ");
+  expect(state.refetch).toHaveBeenCalledTimes(1);
+  expect(await screen.findByRole("list", { name: "Ranked evidence" })).toBeTruthy();
+  expect(screen.queryByText("No evidence found")).toBeNull();
+  expect(screen.queryByText("Some search providers failed")).toBeNull();
 });
