@@ -109,6 +109,7 @@ test("explains a relation without selectable subject types while keeping relatio
     targetIds={["1"]}
     grantable={[{
       relation: "viewer",
+      label: "Viewer",
       permission: "view",
       subjects: [{ type: "auth/user", relation: null, resource: null }],
     }]}
@@ -135,6 +136,7 @@ test("keeps recipient resources distinct when they share a REBAC subject type", 
     targetIds={["1"]}
     grantable={[{
       relation: "viewer",
+      label: "Viewer",
       permission: "view",
       subjects: [
         { type: "auth/user", relation: null, resource: "iam.User" },
@@ -178,7 +180,7 @@ test("shows reader roles and adds a person through the offered role", async () =
 
 test("an app that admits no direct share offers no direct add verb", () => {
   render(<ManageAccessDialog open onOpenChange={vi.fn()} targetIds={["one"]}
-    grantable={[{ relation: "reader", permission: "share", subjects: [{ type: "auth/user", relation: null, resource: "iam.User" }] }]}
+    grantable={[{ relation: "reader", label: "Reader", permission: "share", subjects: [{ type: "auth/user", relation: null, resource: "iam.User" }] }]}
     directShare={false} entries={[]} fetching={false} error={null} onRetry={vi.fn()}
     onGrant={vi.fn()} onRevoke={vi.fn()} people={[]}
   />);

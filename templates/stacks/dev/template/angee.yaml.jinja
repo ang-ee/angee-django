@@ -2,13 +2,12 @@
 {# variables, then include the one shared manifest body. The include path resolves #}
 {# from the template root that holds copier.yml, as Copier resolves includes. #}
 {% set stack_flavor = "framework" %}
-{% set stack_template = "stacks/dev" %}
 {# Storybook and the Playwright services belong to framework development. #}
 {% set dev_tools = "true" %}
 {# A fresh host gets a first administrator at provision, as staging's does. #}
 {% set bootstrap_admin = "true" %}
-{# A new host's first chain authors its initial migration history; later model changes are authored and reviewed by hand. #}
-{% set author_history = "initial" %}
+{# Every chain authors the project history (and adopts a database whose history has no files); review and commit what it wrote. #}
+{% set author_history = "true" %}
 {# Its host runs with DEBUG (settings.yaml), so in process mode its localhost UI address is its public origin for request-less links. #}
 {% set localhost_public_origin = "true" %}
 {% set container_project_dir = "/app" %}

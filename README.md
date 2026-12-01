@@ -70,7 +70,7 @@ are.*
 
 - **Python ≥ 3.14** and [uv](https://docs.astral.sh/uv/)
 - **Node ≥ 22.13** and [pnpm](https://pnpm.io/)
-- The **`angee` CLI** — `brew install ang-ee/tap/angee`, or use the release
+- The **`angee` CLI ≥ 0.29** — `brew install ang-ee/tap/angee`, or use the release
   installer below
 - **Docker** (container Services), **process-compose** (local Services), and
   **git** (git Sources)

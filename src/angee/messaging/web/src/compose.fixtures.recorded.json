@@ -1447,6 +1447,7 @@
    ],
    "grantable": [
     {
+     "label": "Annotator",
      "permission": "write",
      "relation": "annotator",
      "subjects": [
@@ -1463,6 +1464,7 @@
      ]
     },
     {
+     "label": "Reader",
      "permission": "write",
      "relation": "reader",
      "subjects": [
@@ -1479,6 +1481,7 @@
      ]
     },
     {
+     "label": "Replier",
      "permission": "write",
      "relation": "replier",
      "subjects": [
@@ -3900,6 +3903,7 @@
    ],
    "grantable": [
     {
+     "label": "Reader",
      "permission": "write",
      "relation": "reader",
      "subjects": [

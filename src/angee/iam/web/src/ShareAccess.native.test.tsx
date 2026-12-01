@@ -9,7 +9,7 @@ import { RoutedRuntimeFixture, RuntimeFixture, storySchema, testDataResource, ty
 
 import { ShareAccessDialog, ShareListChrome, ShareRecordChrome, useAccessRole } from "./ShareAccess";
 
-const reader = { relation: "reader", permission: "share", subjects: [{ type: "auth/user", relation: null, resource: "iam.User" }] };
+const reader = { relation: "reader", label: "Reader", permission: "share", subjects: [{ type: "auth/user", relation: null, resource: "iam.User" }] };
 const note = (grantable: DataResourceMetadata["grantable"] = [reader]) => testDataResource("notes.Note", {
   resourceType: "notes/note", recordRepresentation: "title", grantable,
 });

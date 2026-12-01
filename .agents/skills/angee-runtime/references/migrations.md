@@ -48,6 +48,12 @@ Commands live in [Composition and schema](../../../../docs/checks.md#composition
   under strict mode). A fresh-DB `migrate` never executes a row-dependent
   backfill body: prove backfills against a database that has rows (the agents
   service-user backfill failed only on live dev DBs for this reason).
+- **`makemigrations --adopt` refuses a database that differs from the history it
+  would adopt, and lists each difference** by table and column (for example
+  `catalog_item.rank: null_ok False, expected True`). Nothing was written or
+  recorded: migrate or restore that database, restore the label's committed files,
+  or point the stack at a database without that history. Indexes it authors build
+  non-concurrently, so a large table is locked while one builds.
 - **A restricted `makemigrations` invocation must cover every changed concrete
   app.** Derive labels from the composed model registry instead of copying an
   old example's label list. Missing a changed app's migrations can leave its

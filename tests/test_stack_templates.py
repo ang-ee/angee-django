@@ -484,7 +484,6 @@ def _render_local_stack(
     """Render the docker-mode local stack enough for YAML contract tests."""
 
     variables = {
-        "_src_path": "https://github.com/ang-ee/angee-django/tree/main/templates/stacks/local",
         "caddy_image": "caddy:2.9-alpine",
         "celery_queues": celery_queues,
         "celery_concurrency": "2",
@@ -828,6 +827,7 @@ def test_every_stack_renders_from_one_shared_body() -> None:
 
     for stack in (_render_dev_stack(), _render_dev_docker_stack(), _render_local_stack(), _render_staging_stack()):
         assert SHARED_SERVICES <= set(stack["services"])
+        assert "template" not in stack  # The operator records it after rendering.
 
 
 def test_every_stack_renders_shared_root_agent_instructions() -> None:
@@ -942,8 +942,6 @@ def test_local_stack_renders_single_caddy_frontend_ingress() -> None:
     assert set(stack["jobs"]) == {"py-sync", "compose", "provision", "operator-schema", "frontend-build"}
     assert "frontend-build" not in stack["services"]
     assert "caddy" in stack["services"]
-    assert stack["template"]["active"].endswith("/templates/stacks/local")
-    assert stack["template"]["active"] != "stacks/local"
     assert "ports" not in stack["services"]["django"]
     assert stack["services"]["django"]["env"]["ANGEE_BUILTIN_MCP_URL"] == "http://django:8000/mcp"
     assert stack["persist"]["pgdata"]["subpath"] == "./data/pgdata"
@@ -1464,7 +1462,7 @@ def test_dev_stack_has_explicit_lifecycle_job_graph() -> None:
     for render in (_render_dev_stack, _render_dev_docker_stack):
         stack = render(celery_queues="reports")
         jobs = stack["jobs"]
-        assert set(jobs) == {"deps", "py-sync", "compose", "initial-history", "provision", "operator-schema"}
+        assert set(jobs) == {"deps", "py-sync", "compose", "makemigrations", "provision", "operator-schema"}
         assert jobs["py-sync"]["holds"] == ["django", "celery-worker", "celery-queues"]
         assert jobs["compose"]["holds"] == ["django", "celery-worker", "celery-queues"]
         assert jobs["py-sync"]["depends_on"] == ["deps"]
@@ -1474,8 +1472,8 @@ def test_dev_stack_has_explicit_lifecycle_job_graph() -> None:
             "uv", "run", "--no-sync", "python", "manage.py", "provision", "--wait-db", "60",
         ]
         assert jobs["provision"]["depends_on"] == (
-            ["compose", "initial-history", "postgres"] if jobs["provision"]["runtime"] == "container"
-            else ["compose", "initial-history"]
+            ["compose", "makemigrations", "postgres"] if jobs["provision"]["runtime"] == "container"
+            else ["compose", "makemigrations"]
         )
         assert jobs["operator-schema"]["depends_on"] == ["operator", "compose"]
         assert "--frozen-lockfile" in " ".join(jobs["deps"]["command"])
@@ -1522,7 +1520,7 @@ def test_dev_stack_external_postgres_uses_server_without_stack_resources(
     assert "pgdata" not in stack["persist"]
     assert stack["secrets"]["db-password"] == {"required": True}
     assert "${ports.postgres}" not in json.dumps(stack)
-    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "initial-history"]
+    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations"]
     assert stack["services"]["redis"] == bundled["services"]["redis"]
     assert stack["ports"].get("redis") == bundled["ports"].get("redis")
 
@@ -1960,7 +1958,7 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
     assert stack["sources"]["framework"]["path"] == "workspaces/src/angee"
     assert stack["workspaces"]["src"] == {"template": "workspaces/src"}
 
-    assert set(stack["jobs"]) == {"deps", "py-sync", "compose", "initial-history", "provision", "operator-schema"}
+    assert set(stack["jobs"]) == {"deps", "py-sync", "compose", "makemigrations", "provision", "operator-schema"}
     operator_svc = stack["services"]["operator"]
     assert operator_svc["runtime"] == "container"
     assert operator_svc["image"] == "ghcr.io/ang-ee/angee-operator:latest"
@@ -1975,7 +1973,7 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
     assert "python manage.py runserver 0.0.0.0:8000" in django_command
     assert "angee provision" not in django_command
     assert "operator_schema" not in django_command
-    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "initial-history", "postgres"]
+    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations", "postgres"]
     assert stack["jobs"]["operator-schema"]["depends_on"] == ["operator", "compose"]
     assert "codegen" not in stack["jobs"]
     assert django["env"]["DATABASE_URL"] == "postgres://angee:${secret.db-password}@postgres:5432/angee"
@@ -2581,11 +2579,10 @@ def test_dev_stack_keeps_absolute_source_paths_verbatim() -> None:
 
 
 def test_dev_stack_keeps_stack_answers_separate_from_workspace_answers() -> None:
-    manifest = yaml.safe_load(DEV_COPIER.read_text(encoding="utf-8"))
-
-    assert manifest["_answers_file"] == ".copier-answers.stack.yml"
-    for stack in (_render_dev_stack(), _render_dev_docker_stack()):
-        assert stack["template"]["answers_file"] == ".copier-answers.stack.yml"
+    for path in (DEV_COPIER, STAGING_COPIER, LOCAL_COPIER):
+        assert yaml.safe_load(path.read_text(encoding="utf-8"))["_answers_file"] == ".copier-answers.stack.yml"
+    for path in (PROJECT_COPIER, SRC_WORKSPACE_COPIER):
+        assert yaml.safe_load(path.read_text(encoding="utf-8"))["_answers_file"] == ".copier-answers.yml"
 
 
 def test_dev_stack_prunes_dead_playwright_inputs() -> None:
@@ -2601,8 +2598,6 @@ def test_dev_stack_prunes_dead_playwright_inputs() -> None:
 def test_stack_answer_files_are_ignored_where_stacks_overlay_project_roots() -> None:
     for path in (ROOT_GITIGNORE, PROJECT_GITIGNORE, LOCAL_STACK_GITIGNORE, DEV_STACK_GITIGNORE):
         assert "/.copier-answers.stack.yml" in path.read_text(encoding="utf-8")
-    for stack in (_render_dev_stack(), _render_dev_docker_stack(), _render_local_stack()):
-        assert stack["template"]["answers_file"] == ".copier-answers.stack.yml"
 
 
 def test_dev_stack_local_processes_do_not_depend_on_container_services() -> None:
@@ -2948,8 +2943,6 @@ def test_staging_stack_is_the_containerized_dev_shape_with_production_serving() 
     """One wrapper sets what a deployment does not choose; the body renders the rest."""
 
     stack = _render_staging_stack()
-    assert stack["template"] == {"active": "stacks/staging", "answers_file": ".copier-answers.stack.yml"}
-    assert _render_dev_stack()["template"]["active"] == "stacks/dev"
     assert set(stack["sources"]) == {"app", "framework", "angee"}
     assert stack["workspaces"]["src"] == {"template": "workspaces/src"}
     assert "vcs" not in stack
@@ -3011,36 +3004,29 @@ def test_first_admin_and_authored_history_follow_their_wrapper_flags() -> None:
     dev = _render_dev_stack()
     assert {name for name, env in _env_nodes(dev, "YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_PASSWORD").items()} == {"provision"}
 
-    # A host with no repository of its own authors the history provision then checks.
-    history = staging["jobs"]["makemigrations"]
-    assert history["command"] == ["uv", "run", "--no-sync", "python", "manage.py", "makemigrations", "--noinput"]
-    assert history["depends_on"] == ["compose"]
-    assert history["holds"] == ["django", "celery-worker"]
-    assert history["env"] == staging["jobs"]["compose"]["env"]
-    assert staging["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations", "postgres"]
+    # Dev and staging author the history provision then checks with one job, after compose and
+    # before provision: it adopts a database whose history has no files, then writes every pending
+    # migration. Like provision it waits for the database, and in Docker on the bundled server.
+    # The local stack carries reviewed history and authors none.
     assert "makemigrations" not in local["jobs"]
     assert "makemigrations" not in local["jobs"]["provision"]["depends_on"]
-    assert "initial-history" not in staging["jobs"] and "initial-history" not in local["jobs"]
-
-    # Dev runs its history job at the same place in the chain, after compose and before provision,
-    # named after its own command.
-    # Its command asks the composed host (angee.base's initial_history); like provision it
-    # waits for the database, and in Docker it waits on the bundled server.
-    for dev, depends_on in (
+    for stack, depends_on in (
+        (staging, ["compose", "postgres"]),
         (_render_dev_stack(), ["compose"]),
         (_render_dev_docker_stack(), ["compose", "postgres"]),
         (_render_dev_stack(_runtime_mode="docker", postgres_mode="external"), ["compose"]),
     ):
-        job = dev["jobs"]["initial-history"]
-        assert "makemigrations" not in dev["jobs"]
+        job = stack["jobs"]["makemigrations"]
+        assert "initial-history" not in stack["jobs"]
         assert job["command"] == [
-            "uv", "run", "--no-sync", "python", "manage.py", "initial_history", "--wait-db", "60",
+            "uv", "run", "--no-sync", "python", "manage.py",
+            "makemigrations", "--adopt", "--no-header", "--wait-db", "60",
         ]
         assert job["depends_on"] == depends_on
-        assert job["holds"] == history["holds"]
-        assert job["env"] == dev["jobs"]["compose"]["env"]
-        assert dev["jobs"]["provision"]["depends_on"][:2] == ["compose", "initial-history"]
-        assert dev["jobs"]["provision"]["command"][-2:] == job["command"][-2:]
+        assert job["holds"] == stack["jobs"]["compose"]["holds"]
+        assert job["env"] == stack["jobs"]["compose"]["env"]
+        assert stack["jobs"]["provision"]["depends_on"][:2] == ["compose", "makemigrations"]
+        assert stack["jobs"]["provision"]["command"][-2:] == job["command"][-2:]
 
 
 def test_dev_public_origin_is_its_localhost_ui_address_in_process_mode() -> None:

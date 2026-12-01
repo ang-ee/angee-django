@@ -16,6 +16,7 @@ import yaml
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
 from django.db import OperationalError, models
+from django.utils.translation import gettext_lazy, gettext_noop
 from django_compose.components import enabled_apps
 from django_compose.declarations import model_declaration
 from django_compose.model_composition import ModelComposition
@@ -27,6 +28,7 @@ from graphql import concat_ast, specified_rules, validate
 from angee.base.build import PermissionIntegration, composed_grants
 from angee.base.models.base import AngeeModel
 from angee.base.models.roles import role_anchor
+from angee.base.permissions import RecordGrant
 from angee.base.testing.host import render_project_entrypoint
 from angee.base.testing.packages import write_addon_distribution
 from angee.graphql.schema import GraphQLSchemas
@@ -114,7 +116,7 @@ def test_runtime_composes_additive_grants_without_parent_authority(monkeypatch) 
         {"tests": (parent, child)}, {"tests.grantparent": (donor,)}, model_owners={donor: module.__name__},
     )
 
-    assert composed_grants(composition, parent) == {"viewer": "share", "reviewer": "write"}
+    assert composed_grants(composition, parent) == {"viewer": RecordGrant("share"), "reviewer": RecordGrant("write")}
     assert composed_grants(composition, child) == {}
     rendered = render_models(composition, "tests", declarations={
         model: model_declaration(composition, model, (PermissionIntegration(),))
@@ -144,7 +146,56 @@ def test_runtime_rejects_conflicting_donor_grant_authority(monkeypatch) -> None:
         model_declaration(composition, source, (PermissionIntegration(),))
 
 
-@pytest.mark.parametrize("invalid", [None, [], {"": "write"}, {"reviewer": 42}])
+def test_runtime_composes_each_donors_grant_labels_as_untranslated_messages(monkeypatch) -> None:
+    """Each addon labels the relations it declares; the concrete model keeps the messages, not a translation."""
+
+    module = ModuleType("tests.grant_labels")
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    source = _source_model(module, "LabelledGrants", "tests", concrete=True, rebac_grantable={
+        "reader": "share", "reviewer": RecordGrant("admin", gettext_noop("Reviewer")),
+    })
+    donor = _source_model(module, "LabelledDonor", "tests", extends="tests.LabelledGrants", rebac_grantable={
+        "editor": RecordGrant("share", gettext_noop("Can edit")),
+    })
+    composition = ModelComposition(
+        {"tests": (source,)}, {"tests.labelledgrants": (donor,)}, model_owners={donor: module.__name__},
+    )
+
+    assert composed_grants(composition, source) == {
+        "reader": RecordGrant("share"),
+        "reviewer": RecordGrant("admin", "Reviewer"),
+        "editor": RecordGrant("share", "Can edit"),
+    }
+    rendered = render_models(composition, "tests", declarations={
+        model: model_declaration(composition, model, (PermissionIntegration(),))
+        for model in composition.ordered_models
+    })
+    assert ("rebac_grantable = {'editor': ('share', 'Can edit'), 'reader': 'share', "
+            "'reviewer': ('admin', 'Reviewer')}") in rendered
+
+
+def test_runtime_rejects_a_donor_relabelling_another_owners_grant(monkeypatch) -> None:
+    """A relation keeps the one label its declaring addons agree on."""
+
+    module = ModuleType("tests.grant_relabel")
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    source = _source_model(module, "RelabelSource", "tests", concrete=True, rebac_grantable={
+        "reviewer": RecordGrant("admin", gettext_noop("Reviewer")),
+    })
+    donor = _source_model(module, "RelabelDonor", "tests", extends="tests.RelabelSource", rebac_grantable={
+        "reviewer": RecordGrant("admin", gettext_noop("Checker")),
+    })
+    composition = ModelComposition(
+        {"tests": (source,)}, {"tests.relabelsource": (donor,)}, model_owners={donor: module.__name__},
+    )
+    with pytest.raises(ImproperlyConfigured, match="conflicting rebac_grantable"):
+        model_declaration(composition, source, (PermissionIntegration(),))
+
+
+@pytest.mark.parametrize("invalid", [
+    None, [], {"": "write"}, {"reviewer": 42}, {"reviewer": ("write",)}, {"reviewer": ("write", "")},
+    {"reviewer": ("write", gettext_lazy("Reviewer"))}, {"reviewer": ("write", "Reviewer", "extra")},
+])
 def test_runtime_validates_donor_grants_with_model_owner(invalid: Any, monkeypatch) -> None:
     """Malformed addon declarations retain the model's configuration error contract."""
 

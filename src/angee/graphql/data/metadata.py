@@ -818,6 +818,7 @@ def _grantable_relations(
         result.append(
             data_contract.GrantableRelationMetadata(
                 relation=relation_name,
+                label=model.record_access_label(relation_name),
                 permission=permission,
                 subjects=tuple(subjects),
             )
