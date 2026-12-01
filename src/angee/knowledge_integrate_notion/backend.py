@@ -845,14 +845,14 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
         except NotionResponseError as error:
             if error.refusal.status not in {403, 404}:
                 raise
-            failure = _page_unavailable()
+            unavailable = _page_unavailable()
             if previous is None:
                 return RecordChange(
                     link.external_key, link.source_payload, link.source_hash,
-                    remote_version=link.remote_version, failure=failure,
+                    remote_version=link.remote_version, failure=unavailable,
                 )
             snapshot = previous.model_copy(update={"inventory_started_at": None})
-            return self._mapped_change(snapshot, binding, link, failure=failure)
+            return self._mapped_change(snapshot, binding, link, failure=unavailable)
         if node.is_trashed or not node.belongs_to(stream.partition):
             return self._mapped_change(NotionMappedSnapshot.from_node(node), binding, link, tombstone=True)
         snapshot, failure = self._mapped_snapshot(node, binding, previous=previous)
