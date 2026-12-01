@@ -14,7 +14,7 @@ from django_compose.models import Composable
 from pgvector.django import VectorField
 from rebac import current_actor, system_context
 
-from angee.agents.models import InferenceModelUse
+from angee.agents.models import TEXT_INFERENCE_MODEL_USES, InferenceModelUse
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.refs import RecordRefMixin
@@ -51,7 +51,7 @@ class GraphSelection(models.Model):
         blank=True,
         on_delete=models.PROTECT,
         related_name="+",
-        limit_choices_to={"model_use": InferenceModelUse.CHAT},
+        limit_choices_to={"model_use__in": sorted(TEXT_INFERENCE_MODEL_USES)},
     )
     graph_entity_kinds = models.JSONField(default=default_entity_kinds)
     hasura_filterable_fields: ClassVar[tuple[str, ...]] = ("embedding_model", "extraction_model")
@@ -72,10 +72,10 @@ class GraphSelection(models.Model):
         self.graph_entity_kinds = sorted(kinds)
         actor = current_actor()
         selections = (
-            ("embedding_model", EMBEDDING_ROLE, InferenceModelUse.EMBEDDING),
-            ("extraction_model", EXTRACTION_ROLE, InferenceModelUse.CHAT),
+            ("embedding_model", EMBEDDING_ROLE, {InferenceModelUse.EMBEDDING}),
+            ("extraction_model", EXTRACTION_ROLE, TEXT_INFERENCE_MODEL_USES),
         )
-        for field, role, use in selections:
+        for field, role, uses in selections:
             pk = getattr(self, f"{field}_id")
             if pk is None:
                 continue
@@ -85,7 +85,7 @@ class GraphSelection(models.Model):
                 continue
             with system_context(reason="knowledge_graph_pgvector.selection_admission"):
                 model = apps.get_model("agents", "InferenceModel").objects.get(pk=pk)
-            model.require_usable(actor, role, uses={use})
+            model.require_usable(actor, role, uses=uses)
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         kinds = sorted(self.graph_entity_kinds)

@@ -20,7 +20,7 @@ from pydantic_ai.exceptions import UnexpectedModelBehavior
 from rebac import system_context
 from semantic_text_splitter import MarkdownSplitter
 
-from angee.agents.models import InferenceModelUse
+from angee.agents.models import TEXT_INFERENCE_MODEL_USES, InferenceModelUse
 from angee.base.managers import AngeeManager
 from angee.base.querysets import AngeeQuerySet
 from angee.base.search import search_vector
@@ -528,7 +528,7 @@ class PassageManager[T: Passage](_PassageManager[T]):
                     if model.pk not in locked or locked[model.pk][1] != fingerprint:
                         return 0
                     locked[model.pk][0].require_approved(EXTRACTION_ROLE)
-                    locked[model.pk][0].require_capability({InferenceModelUse.CHAT})
+                    locked[model.pk][0].require_capability(TEXT_INFERENCE_MODEL_USES)
                     current = snapshots_for((source.key,), using=self.db).get(source.key)
                     pending = (
                         self.filter(pk=pk, text_hash=passage.text_hash)
