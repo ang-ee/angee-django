@@ -4953,6 +4953,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         link: RecordLink,
         created_by_id: Any,
         employer: Organization | None = None,
+        contact_bound: bool = True,
     ) -> Party:
         """Land a pull replica on its own Party, keeping its bound subtype through withdrawal.
 
@@ -4960,7 +4961,9 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         It may mint a contact and assert handles through the shared claim policy.
         Only this link's own target can receive its source assertions. A
         resolved employer is the employment owner’s tracked counterparty,
-        taking precedence over the parsed fallback name.
+        taking precedence over the parsed fallback name. A person replica
+        without contact coverage withdraws its own contact claim instead of
+        asserting blank notes or avatar.
         """
         stream = link.stream
         if stream.direction != StreamDirection.PULL or stream.kind != StreamKind.RECORD_REPLICA:
@@ -4973,7 +4976,8 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             )
         target = self.contact_person(link)
         return self._ingest_contact(
-            parsed, link=link, created_by_id=created_by_id, target=target, employer=employer
+            parsed, link=link, created_by_id=created_by_id, target=target, employer=employer,
+            contact_bound=contact_bound,
         )
 
     def _ingest_contact(
@@ -4988,6 +4992,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         lookup: EmailLookup | None = None,
         adopts: bool = False,
         employer: Organization | None = None,
+        contact_bound: bool = True,
     ) -> Person:
         parsed = self.prepare_contact(parsed)
         people = apps.get_model("parties", "Person").objects
@@ -5042,6 +5047,9 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 ),
                 (person, "dates", {"birthday": parsed.birthday, "anniversary": parsed.anniversary}, []),
             ):
+                if aspect == "contact" and not contact_bound:
+                    subject.statements.withdraw_unsupported(source, [], aspect=aspect, link=link)
+                    continue
                 subject.statements.set(
                     aspect=aspect,
                     values=values,
