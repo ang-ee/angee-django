@@ -107,8 +107,8 @@ test("enter/exit reset observed reads, remove inactive data and mutations, and s
   } finally { act(() => root.unmount()); host.remove(); client?.clear(); }
 });
 
-/** Mount a console page whose people read waits on `people`, recording each operation the app sends. */
-function mountConsole(session: { signedIn: boolean; people?: Promise<void> }) {
+/** Mount a console page whose people read waits on `people`, or fails, recording each operation the app sends. */
+function mountConsole(session: { signedIn: boolean; people?: Promise<void>; peopleFail?: boolean }) {
   const operations: string[] = [];
   let preview!: RuntimeViewAs;
   const fetch: typeof globalThis.fetch = async (_input, init) => {
@@ -117,6 +117,7 @@ function mountConsole(session: { signedIn: boolean; people?: Promise<void> }) {
     operations.push(operation);
     if (operation === "AngeeViewablePeople") {
       await session.people;
+      if (session.peopleFail) return Response.json({ errors: [{ message: "Cannot query field \"viewable_people\"." }] });
       return Response.json({ data: { viewable_people: [{ id: "person", name: "Person" }] } });
     }
     return Response.json({ data: { current_user: session.signedIn ? person("real") : null, real_user: null } });
@@ -166,5 +167,18 @@ test("signed out, the app sends the console identity read alone", async () => {
     await waitFor(() => expect(mounted.operations).toContain("AngeeViewAsIdentity"));
     expect(mounted.operations.every((operation) => operation === "AngeeViewAsIdentity")).toBe(true);
     expect(mounted.preview().viewablePeople).toEqual([]);
+  } finally { mounted.unmount(); }
+});
+
+test("a people read that fails leaves the page and the picker's absence, and reports nothing", async () => {
+  const errors = vi.spyOn(console, "error");
+  const mounted = mountConsole({ signedIn: true, peopleFail: true });
+  try {
+    await screen.findByText("Page body");
+    await waitFor(() => expect(mounted.operations).toContain("AngeeViewablePeople"));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+    expect(mounted.preview().viewablePeople).toEqual([]);
+    expect(screen.getByText("Page body")).toBeTruthy();
+    expect(errors).not.toHaveBeenCalled();
   } finally { mounted.unmount(); }
 });
