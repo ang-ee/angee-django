@@ -45,7 +45,7 @@ describe("UsersPage", () => {
   test("renders its columns from iam.users#columns, so contributed seat columns sit among IAM's", () => {
     const { list } = declarations();
     expect(parsePageColumns(list.children).map((column) => column.field)).toEqual([
-      "username", "email", "seat", "is_staff", "is_active", "last_login",
+      "username", "full_name", "email", "seat", "is_staff", "is_active", "last_login",
     ]);
     expect(list.presetIds).toEqual(["iam.users.active", "iam.users.deactivated"]);
   });
