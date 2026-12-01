@@ -17,7 +17,7 @@ from angee.integrate.testing.records import make_integration
 from angee.knowledge.testing import vault_for
 from angee.knowledge_graph_pgvector import tasks
 from angee.knowledge_graph_pgvector.constants import EMBED_SOURCE_TASK, RECONCILE_BATCH
-from angee.knowledge_graph_pgvector.sources import SourceKey, deployment_fingerprint, snapshots_for
+from angee.knowledge_graph_pgvector.sources import IndexRetry, SourceKey, deployment_fingerprint, snapshots_for
 
 Channel = apps.get_model("messaging", "Channel")
 InferenceModel = apps.get_model("agents", "InferenceModel")
@@ -201,7 +201,9 @@ def test_embedding_retry_uses_persisted_deadline_and_original_delivery(
             index_failure=snapshot.index_input(),
             index_retry_at=now,
         )
+    sdk_timeout = TimeoutError("SDK request timed out")
     failure = TransientInferenceError("provider timeout")
+    failure.__cause__ = sdk_timeout
     monkeypatch.setattr(InferenceModel, "embed", Mock(side_effect=failure))
     publish = Mock()
     monkeypatch.setattr(task, "apply_async", publish)
@@ -215,7 +217,7 @@ def test_embedding_retry_uses_persisted_deadline_and_original_delivery(
         delivery_info={"queue": "graph-worker"},
     )
     try:
-        with pytest.raises(Retry if attempts == retries == 0 else TransientInferenceError):
+        with pytest.raises(Retry if attempts == retries == 0 else TransientInferenceError) as raised:
             task.run(*args)
     finally:
         task.pop_request()
@@ -225,6 +227,9 @@ def test_embedding_retry_uses_persisted_deadline_and_original_delivery(
     assert page.index_retry_at == now + timedelta(minutes=2**attempts)
     assert page.index_error == "TransientInferenceError"
     if attempts == retries == 0:
+        assert isinstance(raised.value, Retry)
+        assert isinstance(raised.value.exc, IndexRetry)
+        assert raised.value.exc.retry_at == page.index_retry_at
         publish.assert_called_once()
         assert publish.call_args.args[0] == args
         assert publish.call_args.kwargs["task_id"] == "original-embed"
@@ -234,6 +239,13 @@ def test_embedding_retry_uses_persisted_deadline_and_original_delivery(
         assert publish.call_args.kwargs["retries"] == 1
     else:
         publish.assert_not_called()
+        if retries == 3:
+            assert isinstance(raised.value, IndexRetry)
+            assert raised.value.__cause__ is failure
+        else:
+            assert raised.value is failure
+        assert failure.__cause__ is sdk_timeout
+        assert sdk_timeout.__cause__ is None
 
 
 @pytest.mark.parametrize("outcome", ["stale", "deleted", "nontransient"])

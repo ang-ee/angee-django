@@ -23,10 +23,8 @@ def _retry_index_failure(task: Task) -> Iterator[None]:
     try:
         yield
     except IndexRetry as retry:
-        scheduled = retry
-    else:
-        return
-    raise task.retry(eta=scheduled.retry_at, exc=scheduled.error, expires=None)
+        # Passing the active exception makes Celery preserve its cause on exhaustion.
+        raise task.retry(eta=retry.retry_at, exc=retry, expires=None)
 
 
 def _embed_source(task: Task, key: SourceKey) -> int:
