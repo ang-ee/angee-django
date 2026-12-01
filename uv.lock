@@ -3303,15 +3303,15 @@ wheels = [
 
 [[package]]
 name = "django-zed-rebac"
-version = "0.39.2"
+version = "0.39.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
     { name = "django-cte" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d6/a4/511e940410fa32cd8c382c5a92ed94bb2fbb01ae33053ca119051b4b85ef/django_zed_rebac-0.39.2.tar.gz", hash = "sha256:1fc2ac4c92821964c42f7f8f083c8a8b2b4f907615b9dfe4ebbf9f721b004875", size = 904216, upload-time = "2026-12-01T01:41:27.028Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d3/b5/2000bc947bc545ec1efa5f33beee883239e1320436fe1786424d35cc5f3a/django_zed_rebac-0.39.3.tar.gz", hash = "sha256:57e61ee4d393f844fe328410884c0a562f0f86a15c26c5fab41089ddc51a4549", size = 905459, upload-time = "2026-12-01T03:08:58.624Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d8/37/4d5b3361206fca8449d0ceaaa91271ae9d1c342d1cef8eee4de257c5647e/django_zed_rebac-0.39.2-py3-none-any.whl", hash = "sha256:14e86dd9c102ea3c877b11f68ada871f8f0b6e383b9eaa8e5809a00fa311348e", size = 413358, upload-time = "2026-12-01T01:41:25.752Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/83/ca4c6460f7e80663850ec4c1b097b2be9b775754777b50600cbbac72996b/django_zed_rebac-0.39.3-py3-none-any.whl", hash = "sha256:e267f468517fc9ca7764bac8e8cdca1da9a59f4673d6b9309e0c5f8a4ed80006", size = 413607, upload-time = "2026-12-01T03:08:57.14Z" },
 ]
 
 [package.optional-dependencies]

@@ -10,6 +10,8 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- Addons lock django-zed-rebac 0.39.3, a patch under the existing pin.
+
 - `angee.iam`, `angee.pm`, `angee.proposals`, `angee.resources`: **Demo accounts are
   identified by the resource ledger, never adopted by username.** The demo user files
   no longer declare `adopt = "username"`; they list every seeded account field under
