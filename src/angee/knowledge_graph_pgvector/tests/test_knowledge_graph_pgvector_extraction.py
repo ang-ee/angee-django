@@ -204,13 +204,15 @@ def test_late_extraction_cannot_publish_after_source_selection_or_approval_chang
 
 def test_gleaning_is_one_optional_pass_and_rechecks_role(graph_records, monkeypatch, settings):
     settings.ANGEE_KNOWLEDGE_GRAPH = {"gleaning_passes": 1}
-    calls = provider(monkeypatch)
-    approved = Mock()
+    events = []
+    calls = provider(monkeypatch, during=lambda: events.append("infer"))
+    approved = Mock(side_effect=lambda role: events.append("approve"))
     monkeypatch.setattr(InferenceModel, "require_approved", approved)
     assert tasks.extract_passage(graph_records.passages[0].pk) == 1
     assert len(calls) == 2
     assert all(call.args == ("knowledge_graph_extraction",) for call in approved.call_args_list)
-    assert approved.call_count == 4  # Initial admission, both calls, locked publication.
+    assert events[0] == events[-1] == "approve"
+    assert all(events[index - 1] == "approve" for index, event in enumerate(events) if event == "infer")
     assert "previous_extraction" in calls[1][0].parts[1].content
     with pytest.raises(ValidationError):
         GraphOptions(gleaning_passes=2)
@@ -300,7 +302,7 @@ def test_graph_transient_failure_waits_with_doubling_backoff(graph_records, monk
     infer = Mock(side_effect=TransientInferenceError("retry later"))
     monkeypatch.setattr(InferenceModel, "infer", infer)
     now = timezone.now()
-    monkeypatch.setattr("angee.knowledge_graph_pgvector.models.timezone.now", lambda: now)
+    monkeypatch.setattr("angee.knowledge_graph_pgvector.sources.timezone.now", lambda: now)
     pk = records.passages[0].pk
     with pytest.raises(TransientInferenceError):
         Passage.objects.extract_passage(pk)
