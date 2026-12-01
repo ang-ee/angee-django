@@ -5575,7 +5575,12 @@ class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
                         target_field = relation.target_field
                         kwargs[argument] = models.Case(*[
                             models.When(
-                                pk=row["pk"], then=models.Value(row[f"proof_{name}"], output_field=target_field),
+                                pk=row["pk"],
+                                then=models.Value({
+                                    "message": row["proof_message"],
+                                    "parent": row["proof_parent"],
+                                    "file": row["proof_file"],
+                                }[name], output_field=target_field),
                             )
                             for row in selected
                         ], output_field=target_field)
