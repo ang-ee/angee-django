@@ -42,7 +42,7 @@ def test_rrf_keeps_colliding_primary_keys_from_different_models():
     assert {row.key for row in reciprocal_rank_fusion([page, party], first=2)} == {page.key, party.key}
 
 
-def test_link_arm_scopes_both_ends_and_stops_after_one_hop(passage_records, monkeypatch):
+def test_link_arm_skips_trashed_pages_and_stops_after_one_hop(passage_records, monkeypatch):
     monkeypatch.setattr(PgvectorRetrievalBackend, "require_database", staticmethod(lambda: None))
     records = passage_records
     reader = create_user("link-reader")
@@ -50,9 +50,8 @@ def test_link_arm_scopes_both_ends_and_stops_after_one_hop(passage_records, monk
         visible = Page.objects.create_in(records.vault, title="Visible", body="[[Guide]]")
         hidden = Page.objects.create_in(records.vault, title="Hidden", body="[[Guide]]")
         second_hop = Page.objects.create_in(records.vault, title="Two hops", body="[[Visible]]")
-    _grant(records.page, "viewer", reader)
-    _grant(visible, "viewer", reader)
-    _grant(second_hop, "viewer", reader)
+        hidden.trash()
+        records.vault.grant_record_access("viewer", reader)
     with actor_context(reader):
         hits = PgvectorRetrievalBackend.related_to(records.page, first=10)
         assert [hit.page.pk for hit in hits] == [visible.pk]
@@ -62,3 +61,21 @@ def test_link_arm_scopes_both_ends_and_stops_after_one_hop(passage_records, monk
         visible.trash()
     with actor_context(reader):
         assert PgvectorRetrievalBackend.related_to(records.page, first=10) == []
+
+
+def test_related_to_requires_vault_read_even_with_direct_grants_on_both_pages(passage_records, monkeypatch):
+    records = passage_records
+    reader = create_user("related-direct-page-reader")
+    with actor_context(records.owner):
+        neighbour = Page.objects.create_in(records.vault, title="Linked page", body="[[Guide]]")
+    for page in (records.page, neighbour):
+        _grant(page, "viewer", reader)
+
+    def require_database():
+        pytest.fail("Related pages must check vault access before querying evidence")
+
+    monkeypatch.setattr(PgvectorRetrievalBackend, "require_database", staticmethod(require_database))
+    with actor_context(reader):
+        assert Page.objects.filter(pk__in=[records.page.pk, neighbour.pk]).count() == 2
+        assert not records.vault.with_actor(reader).has_access("read")
+        assert PgvectorRetrievalBackend.related_to(records.page) == []

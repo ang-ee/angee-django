@@ -31,14 +31,22 @@ Passage = apps.get_model("knowledge_graph_pgvector", "Passage")
 Vault = apps.get_model("knowledge", "Vault")
 
 
+def _source_snapshot(key):
+    with system_context(reason="test.pgvector.source_snapshot"):
+        return snapshots_for([key])[key]
+
+
+def page_snapshot(page):
+    return _source_snapshot(SourceKey("knowledge.markdownpage", page.pk))
+
+
 def rebuild_source(record):
     key = SourceKey(record._meta.label_lower, record.pk)
-    with system_context(reason="test.pgvector.rebuild_source"):
-        return Passage.objects.rebuild_for(snapshots_for([key])[key])
+    return Passage.objects.rebuild_for(_source_snapshot(key))
 
 
 def rebuild_page(page):
-    return rebuild_source(MarkdownPage(pk=page.pk))
+    return Passage.objects.rebuild_for(page_snapshot(page))
 
 
 @pytest.fixture
@@ -94,6 +102,7 @@ def graph_records(passage_records):
         )
         Page.objects.filter(pk=records.page.pk).update(updated_at=timezone.now() - timedelta(minutes=10))
     records.vault.refresh_from_db()
+    records.passages = rebuild_page(records.page)
     return records
 
 

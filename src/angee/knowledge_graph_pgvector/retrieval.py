@@ -116,6 +116,16 @@ def _links(pages: Any, seeds: Sequence[int]) -> Any:
     )
 
 
+def _readable_passages(*, source_models: tuple[str, ...], vault_ids: tuple[int, ...]) -> Any:
+    """Bind caller scope first, then allow internal reads of the derived rows."""
+
+    passages = apps.get_model("knowledge_graph_pgvector", "Passage").objects.current_readable(
+        source_models=source_models,
+        vault_ids=vault_ids,
+    )
+    return passages.system_context(reason="knowledge_graph_pgvector.retrieve_passages")
+
+
 def _passage_rows(passages: Any, ids: Iterable[int]) -> list[Any]:
     ids = list(ids)
     rows = passages.select_related("source_content_type").in_bulk(ids)
@@ -287,10 +297,7 @@ def _rankings(
     vault_ids: tuple[int, ...],
     page_fallback: bool = False,
 ) -> tuple[dict[str, list[RankedEvidence]], EvidenceGraph, Any, list[RetrievalFailure], bool]:
-    passages = apps.get_model("knowledge_graph_pgvector", "Passage").objects.current_readable(
-        source_models=source_models,
-        vault_ids=vault_ids,
-    )
+    passages = _readable_passages(source_models=source_models, vault_ids=vault_ids)
     pages = _pages(vault_ids)
     if source_models and not {PAGE_SOURCE, PAGE_CITATION}.intersection(source_models):
         pages = pages.none()
@@ -416,10 +423,7 @@ def search(
             )
         )
         hit_sources[hit.key] = snapshot
-    passages = apps.get_model("knowledge_graph_pgvector", "Passage").objects.current_readable(
-        source_models=source_models,
-        vault_ids=vault_ids,
-    )
+    passages = _readable_passages(source_models=source_models, vault_ids=vault_ids)
     links, link_evidence, link_truncated = _link_evidence(pages, passages, hit_sources, options=graph.options)
     graph_sources = graph.matching_sources(snapshots) | hit_sources
     linked_sources = snapshots_for({row.source_key for row in link_evidence})
@@ -524,15 +528,20 @@ class PgvectorRetrievalBackend(RetrievalBackend):
         limit = max(0, min(first, MAX_SEARCH_PAGE_SIZE))
         if not limit:
             return []
-        pages = _pages((page.vault_id,))
-        source = pages.filter(pk=page.pk).first()
+        source = apps.get_model("knowledge", "Page").objects.untrashed().filter(pk=page.pk).first()
         if source is None:
             return []
-        cls.require_database()
-        passages = apps.get_model("knowledge_graph_pgvector", "Passage").objects.current_readable(
-            source_models=(PAGE_SOURCE,),
-            vault_ids=(source.vault_id,),
+        vault = (
+            apps.get_model("knowledge", "Vault")
+            .objects.untrashed()
+            .filter(pk=source.vault_id, retrieval_class=cls.key)
+            .first()
         )
+        if vault is None:
+            return []
+        cls.require_database()
+        pages = _pages((vault.pk,))
+        passages = _readable_passages(source_models=(PAGE_SOURCE,), vault_ids=(vault.pk,))
         candidates = min(MAX_SEARCH_PAGE_SIZE, limit * CANDIDATE_MULTIPLIER)
         vectors = []
         embeddings = _embeddings(passages.filter(source_id=source.pk))
