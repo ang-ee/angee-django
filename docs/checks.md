@@ -76,6 +76,12 @@ clone of the repository, never in a stack slot, and confirm
 `pnpm install --frozen-lockfile --lockfile-only` accepts it there before
 handing the change over.
 
+To lock a newer release that a requirement already admits, run
+`uv lock --refresh --upgrade-package <pkg>`; `--refresh-package <pkg>` refreshes
+uv's cache but keeps a locked version the requirement still accepts. Right after
+an upload, uv may not see the new release for a few minutes; retry, or add
+`--no-cache`.
+
 Commands below using `python -m` invoke the selected environment's modules; this
 is a portable convention, not a claim that ordinary tool entrypoints are broken.
 The pnpm examples disable automatic dependency installation during scripts.
@@ -104,6 +110,10 @@ locked dependencies from `pyproject.toml`/`uv.lock`:
 | Python import boundaries | `uv run --locked lint-imports` |
 | Python types | `PYTHONPATH=src uv run --locked python -m mypy src` |
 | Dead-code review | `uv run --locked python -m vulture` |
+
+The selector plans from the installed addon graph, so run it through the
+environment of the checkout it compares: a different checkout's environment
+installs its own editable code and gives false verdicts.
 
 Mypy loads native compiler and addon-owned plugins through the declared Python
 installation and its configured source roots. `mypy_path` controls static
@@ -651,7 +661,8 @@ A merge can reuse successful checks from a same-repository pull request on the
 default GitHub-hosted runner when its comparison base and checked head trees
 match. The framework's history guards still run. Use **Run workflow** for a
 fresh full check in the same workflow. The framework's
-`guards` job scans history with gitleaks and rejects tracked `.work/` paths.
+`guards` job scans history with gitleaks, including the changes a merge commit
+makes itself, and rejects tracked `.work/` paths at any depth.
 
 The [selector](../scripts/changed_path_selection.py) provides the shared pytest,
 addon host, package, stack and static selections. Each reports `full`, `selected` or
@@ -669,6 +680,11 @@ reach tests that reference those files, including the SQLite recorder
 comparisons. Changes and removals of prose and
 known agent adapters reach the documentation and methodology contracts. A native additive lock proof can keep a new addon
 local even when adding its workspace membership changes the manifests.
+Any other package manifest (`pyproject.toml`) or `uv.lock` change is a graph or
+runner input, so a dependency floor or relock makes the shared, addon host and
+stack plans `full` even when no resolved package moves; the selector compares
+declarations and lock text, not the resolved environment. Land such a change as
+its own pull request, so feature changes keep a narrow plan.
 
 The reusable workflow's `runs-on` input accepts the `CI_RUNS_ON` JSON value.
 The framework defaults to `ubuntu-latest`, and forks use GitHub-hosted runners.
@@ -704,8 +720,10 @@ selection. The two aggregate checks wait for their workers.
   runs serially within its assigned shard. Native addon hosts use `--nomigrations`.
   Consumers with a declared `consumer-path` use PostgreSQL 17 with `vector` and
   `pg_trgm` in `template1`; framework and bridge hosts use SQLite. Shared consumer
-  checks retain up to five pytest-split shards. A preflight selection that defers
-  collection keeps all five because its workload is not yet known. Each suite
+  checks retain up to five pytest-split shards. Preflight can cap that count when
+  pytest has explicit file targets and omit the shared job when every target
+  belongs to a standalone suite. Recursive or unknown targets keep all five.
+  Each suite
   runs once, including a new consumer addon outside the legacy project's
   activation roots. Framework hosts reuse generated artifacts when the
   compiler's native `compose --if-stale` verification accepts them.

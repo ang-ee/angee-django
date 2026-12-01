@@ -39,7 +39,7 @@ its jj recipes.
   facebook, meta). Present only under the full profile.
 - **`angee-arp/`** — arpee, the ARP product: the clean-room Odoo port as
   `arp.*` consumer addons. Present only when the stack opts in
-  (`include_arp` — the repo is private).
+  (`include_arp`).
 - **`<repository>/`** — one slot for each repository the stack was given with
   `angee init --repository` or `--extra-source`, named after it and governed
   by its own `AGENTS.md`.

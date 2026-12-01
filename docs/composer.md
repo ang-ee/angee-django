@@ -313,7 +313,8 @@ After Django setup, it serves
 Django's `ASGIHandler` with the `http_mounts` and `lifespans` contributions and
 the `protocols()` mapping of enabled addons' `asgi` modules, rejects mount and
 protocol collisions, and owns async lifespan teardown. GraphQL contributes its Channels
-WebSocket protocol; MCP contributes its HTTP mount and fresh native lifespan.
+WebSocket protocol and a lifespan that warms the console's REBAC read scopes; MCP
+contributes its HTTP mount and fresh native lifespan.
 The rendered `manage.py` calls [`angee.server.management.execute`](../src/angee/server/management/__init__.py),
 which passes a `ManagementUtility` subclass to django-compose's launcher. It
 enters the `ANGEE_SERVER_COMMAND_CONTEXT` factories IAM and provenance contribute

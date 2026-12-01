@@ -201,9 +201,9 @@ when someone signs in.
 `current_user { permitted(refs: [String!]!) }` answers which
 `<app_label.ModelName>#<permission>` refs the identity (the viewed one in a
 preview) holds at type level: the engine's create-path evaluation of a
-candidate row with no proposed relationships, batched, so role- and
-const-backed arms and the administrator set decide and a row-dependent arm is
-false. An unknown model or permission is an error; anonymous sessions have no
+candidate row with no proposed relationships, once per ref inside one evaluator
+scope, so role- and const-backed arms and the administrator set decide and a
+row-dependent arm is false. An unknown model or permission is an error; anonymous sessions have no
 identity and hold none. The web shell asks once per identity load for every
 `requires` its menus and container children declare and leaves out what the
 identity lacks; the server still decides data, row verbs and field values. The
@@ -211,3 +211,16 @@ users list's last sign-in column (`iam.last-login`) requires
 `iam.User#read__last_login`, so it shows to people managers; its `self` arm is
 row-dependent and holds at no type level. The users menu entry requires
 `iam.User#list`.
+
+## Demo accounts
+
+Demo resources use predictable credentials for disposable development and test
+hosts. The resource ledger identifies accounts created by the demo. If a
+username or person email is already in use by an unrelated account, the demo
+load fails and rolls back. A reload preserves existing credentials, profiles,
+and account flags for its recorded accounts. Deleting an account through
+Django detaches its demo ledger target so a later account at the same primary
+key cannot receive demo grants through that ledger. Review the existing
+account and ledger links when upgrading databases previously loaded with
+username adoption or restored with reused account IDs. Database restores
+bypass Django's deletion receivers.

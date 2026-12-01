@@ -8,8 +8,8 @@ from typing import Any
 
 from django.apps import apps
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
-from django.db import models
-from rebac import ObjectRef, SubjectRef, current_actor
+from django.db import models, router
+from rebac import ObjectRef, SubjectRef, current_actor, evaluator_scope
 from rebac.backends import backend
 from rebac.field_visibility import check_field_access, gated_read_fields, visible_id_sets
 from rebac.resources import model_resource_type
@@ -17,8 +17,32 @@ from rebac.schema import Definition
 from rebac.schema.walker import field_gated_actions
 
 from angee.base.models.identity import instance_from_public_id
-from angee.base.permissions import effective_rebac_definition, require_rebac_queryset
+from angee.base.permissions import effective_rebac_definition, require_rebac_queryset, user_subject_ref
+from angee.graphql.data.contracts import DataResourceMetadata
 from angee.graphql.events import ChangeEvent, ChangePayload
+
+
+def warm_read_scopes(resources: Iterable[DataResourceMetadata]) -> None:
+    """Compile each REBAC resource's read scope for a signed-in user, so no request pays the first compile.
+
+    REBAC compiles a whole permission to learn whether its constant arms hold
+    outright, once per policy and actor shape, and keeps the answer on the policy;
+    every signed-in user, admin or member, has one shape, so the first signed-in
+    read of each model in a process pays for it (about half a second for a person).
+    Each scope is compiled here through the backend's ``queryset_filter``, inside
+    one evaluator scope as a request compiles it, on the model's read database,
+    for a user subject whose placeholder id 0 is canonical for the integer key and
+    names no row a sequence assigns. The scopes are never run: compiling them only
+    reads the policy and the grants that name the placeholder. A newly published
+    policy (``rebac sync`` on a running stack) starts without the answers, and the
+    statements compiled for each grant profile stay first-use.
+    """
+
+    actor = user_subject_ref(user_id=0)
+    scoped = dict.fromkeys(resource.model for resource in resources if resource.model and resource.resource_type)
+    with evaluator_scope():
+        for model in scoped:
+            backend().queryset_filter(model=model, subject=actor, action="read", using=router.db_for_read(model))
 
 
 def actor_can_read(resource: ObjectRef) -> bool:

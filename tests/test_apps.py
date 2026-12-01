@@ -195,7 +195,10 @@ def test_iam_config_owns_shared_demo_users() -> None:
     manifest = resource_manifest_for(config)
 
     assert manifest["demo"] == (
-        {"path": "resources/demo/010_iam.user.yaml", "adopt": "username"},
+        {
+            "path": "resources/demo/010_iam.user.yaml",
+            "create_only": ("username", "email", "password", "is_staff", "is_superuser", "is_active"),
+        },
         {
             "path": "resources/demo/030_iam.admin_grant.yaml",
             "kind": "grants",

@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
+import { useAuthoredQuery } from "@angee/refine";
 import type { RuntimeViewAs } from "@angee/ui/runtime";
+import { AngeeViewablePeopleDocument } from "./documents.console";
 
 interface ViewAsSnapshot {
   viewAs: RuntimeViewAs["viewAs"];
@@ -61,4 +63,20 @@ export type ViewAsProvider = ReturnType<typeof createViewAsProvider>;
 
 export function useViewAsState(provider: ViewAsProvider) {
   return useSyncExternalStore(provider.subscribe, provider.getSnapshot, provider.getSnapshot);
+}
+
+const NO_PEOPLE: RuntimeViewAs["viewablePeople"] = [];
+
+/**
+ * The people the real user may preview, for the view-as picker. A read of its own on
+ * `schema`, the one that answers view-as, sent once someone is signed in: the identity
+ * every route waits on never carries it, and the picker shows once it arrives.
+ */
+export function useViewablePeople(schema: string | undefined, signedIn: boolean): RuntimeViewAs["viewablePeople"] {
+  const people = useAuthoredQuery(AngeeViewablePeopleDocument, {}, {
+    dataProviderName: schema,
+    enabled: schema !== undefined && signedIn,
+    errorNotification: false,
+  });
+  return people.data?.viewable_people ?? NO_PEOPLE;
 }
