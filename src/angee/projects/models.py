@@ -1917,6 +1917,50 @@ class Task(
                 raise ValidationError({"task_order": "The task moved; reload it before changing order."})
             yield rows.filter(pk__in=observed)
 
+    @classmethod
+    @contextmanager
+    def replica_ordering_write(
+        cls, records: Iterable[tuple[Self | None, Mapping[str, Any] | None]],
+    ) -> Iterator[None]:
+        """Fence a replica batch before any statement locks its task.
+
+        Survivorship can restore another source's structure when the imported
+        stance changes or leaves. The native ordering owner takes persisted,
+        proposed and retained scopes together, in the same order as board
+        writes. A batch uses one lock set since those scopes last until its
+        transaction commits.
+        """
+        keys = set()
+        projects = set()
+        parents = set()
+        for task, structure in records:
+            proposed = structure or {}
+            projects.add(proposed.get("project"))
+            parents.add(proposed.get("parent"))
+            if task is None:
+                projects.add(None)
+            else:
+                keys.add(task.pk)
+        if not projects:
+            yield
+            return
+        rows = cls.system_queryset().filter(pk__in=keys)
+        statements = cls.statements
+        retained = statements.current().filter(
+            subject_id__in=keys,
+            aspect="structure",
+            status=statements.model.StatementStatus.ASSERTED,
+            snak=statements.model.StatementSnak.VALUE,
+        )
+        destinations = retained.values_list("project_id", "parent_id")
+        for project_id, parent_id in destinations.all():
+            projects.add(project_id)
+            parents.add(parent_id)
+        with cls.ordering_write(rows=rows, project_ids=projects, parent_ids=parents):
+            if any(project not in projects or parent not in parents for project, parent in destinations.all()):
+                raise ValidationError({"task_order": "A task's proposed order changed. Reload it before writing."})
+            yield
+
     def _default_root_subrank(self) -> None:
         """An omitted root subrank is inert, independent of other root rows."""
 

@@ -550,6 +550,7 @@ def test_pull_mapping_resolves_optional_relations_and_preserves_local_statements
             "archive": {"done_if_completed": True},
         },
         "priority_map": {"important": "high"},
+        "date_only_zone": "America/Puerto_Rico",
         "project_source": {"key": "projects", "partition": "staff-projects"},
         "parent_source": {"key": "tasks", "partition": "staff-tasks"},
     })
@@ -575,7 +576,7 @@ def test_pull_mapping_resolves_optional_relations_and_preserves_local_statements
             "title": "Imported task",
             "status": {"id": "archive"},
             "priority": {"id": "important"},
-            "completed": {"start": "2026-02-10T08:30:00.123456", "time_zone": "America/Puerto_Rico"},
+            "completed": {"start": "2026-02-10"},
             "project": ["project", "another-project"],
             "parent": ["parent"],
             "assignee": ["external-account"],
@@ -598,7 +599,12 @@ def test_pull_mapping_resolves_optional_relations_and_preserves_local_statements
         source_url.refresh_from_db()
         assert (source_url.title, source_url.metadata) == ("My source", {"local": True})
         assert task.status == Task.TaskStatus.DONE
-        assert task.done_at.isoformat() == "2026-02-10T12:30:00.123456+00:00"
+        assert task.done_at.isoformat() == "2026-02-10T04:00:00+00:00"
+        timed = task_mapper.project(
+            {**row, "completed": {"start": "2026-02-10T08:30:00.123456+01:00"}},
+            integration=channel, external_key="child", config=task_config,
+        )
+        assert timed.values["aspects"]["lifecycle"]["done_at"] == "2026-02-10T08:30:00.123456+01:00"
         assert task.assignee_id is None
         assert initial.values["people"]["assignee"] == ["external-account"]
         assert task.parent_id is None

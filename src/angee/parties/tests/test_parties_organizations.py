@@ -616,3 +616,37 @@ def test_linked_company_relation_replaces_its_own_fallback_on_reference_pass(
         edge = Relationship._base_manager.get(party_id=contact.pk, other_party_id=company.pk)
         assert edge.statements.current().get(link=link).status == "asserted"
         assert fallback.statements.current().get(link=link).status == "withdrawn"
+
+
+def test_linked_organization_replays_stale_claims_below_the_competing_holds(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig(default_kind="organization")
+    with system_context(reason="tests.stale_party_holders"):
+        channel = make_integration("stale-party-holder", model=Channel)
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        holder_link = RecordLink.objects.observe(stream, "holder")
+        claimant_link = RecordLink.objects.observe(stream, "claimant")
+        holder_points = {"email": "replica+holder@gmail.com", "phone": "+15035550100"}
+        claim_points = {"email": "replica+claimant@gmail.com", "phone": "+1 (503) 555-0100"}
+        holder = mapper.project(
+            {"display_name": "Real holder", **holder_points}, integration=channel, external_key="holder", config=config
+        )
+        claimant = mapper.project(
+            {"display_name": "Claimant", **claim_points}, integration=channel, external_key="claimant", config=config
+        )
+        first = mapper.apply_record(holder.values, link=holder_link, owner=channel.owner, config=config)
+        second = mapper.apply_record(claimant.values, link=claimant_link, owner=channel.owner, config=config)
+        claims = Party.statements.model._base_manager.filter(link=claimant_link, aspect="handle")
+        assert list(claims.values_list("confidence", flat=True)) == [Party.CLAIM_CONFIDENCE] * 2
+
+        # Simulate an old cached holder pointer left behind after those claims lost.
+        cached = Handle._base_manager.filter(value__in=claim_points.values())
+        assert cached.update(party_id=second.pk) == 2
+
+        mapper.apply_record(claimant.values, link=claimant_link, owner=channel.owner, config=config)
+        assert list(claims.values_list("confidence", flat=True)) == [Party.CLAIM_CONFIDENCE] * 2
+        resolved = Handle._base_manager.filter(value__in=holder_points.values())
+        assert list(resolved.values_list("party_id", flat=True)) == [first.pk, first.pk]

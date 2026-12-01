@@ -19,7 +19,9 @@
 The registered `project` and `task` mappings write native source statements.
 Status and priority translations use stable source option IDs. Task lifecycle
 rules can choose Done when a completion date is present and apply a different
-set of tags. Retained owner, member, assignee, and requestor inputs are source
+set of tags. Date-only completion starts at midnight in the mapping's
+`date_only_zone`, or the project's time zone when blank. Retained owner, member,
+assignee, and requestor inputs are source
 evidence. The mappings leave account assignment to a verified local decision.
 
 Task project and parent references resolve within the configured stream key and

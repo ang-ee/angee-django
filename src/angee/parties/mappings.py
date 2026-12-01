@@ -126,7 +126,7 @@ class PartyFieldMapping(FieldMapping):
         values: Mapping[str, Any], platform: str, slots: tuple[str, ...],
     ) -> tuple[tuple[str, str, bool], ...]:
         handle = apps.get_model("parties", "Handle")
-        by_spelling = {}
+        by_spelling: dict[str, tuple[str, str, bool]] = {}
         for slot in slots:
             value = values.get(slot)
             if value is None:
@@ -146,6 +146,7 @@ class PartyFieldMapping(FieldMapping):
         name = values.get("display_name") or ""
         emails = self._contact_points(values, "email", ("work_email", "personal_email", "email"))
         phones = self._contact_points(values, "phone", ("work_phone", "personal_phone", "phone"))
+        parsed: ParsedContact | ParsedOrganization
         if values["kind"] == "organization":
             parsed = ParsedOrganization(
                 display_name=name, legal_name=values.get("legal_name") or "",
@@ -172,6 +173,7 @@ class PartyFieldMapping(FieldMapping):
         )
         party = manager.ingest_linked_party(parsed, link=link, created_by_id=owner.pk, employer=employer)
         target = link.target
+        assert target is not None
         source = link.asserting_source()
         if isinstance(parsed, ParsedOrganization):
             if "notes" in values:
@@ -191,5 +193,7 @@ class PartyFieldMapping(FieldMapping):
                 party.statements.withdraw_unsupported(source, [], aspect="occupation", link=link)
         if values["tags"]:
             tags = apps.get_model("tags", "TagAssignment").objects
-            tags.attach(model_resource_type(type(target)), str(target.sqid), values["tags"])
+            resource_type = model_resource_type(type(target))
+            assert resource_type is not None
+            tags.attach(resource_type, str(target.sqid), values["tags"])
         return target

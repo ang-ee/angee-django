@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import InvalidOperation
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -19,7 +19,7 @@ from angee.base.serialization import canonical_json
 if TYPE_CHECKING:
     from django.db.models import Model
 
-    from angee.integrate.models import Integration, RecordLink
+    from angee.integrate.models import Integration, RecordLink, SyncStream
 
 
 _PROJECTION_ADAPTER = TypeAdapter(dict[str, Any], config=ConfigDict(ser_json_inf_nan="constants"))
@@ -141,6 +141,17 @@ class FieldMapping(ImplBase):
         # The adapter retains nonfinite numbers for canonical JSON to refuse.
         canonical_json(values)
         return MappingProjection(values)
+
+    def prepare_records(
+        self, stream: SyncStream, records: Iterable[tuple[RecordLink | None, Mapping[str, Any] | None]],
+    ) -> None:
+        """Prepare native aggregate writes before any record in the application transaction.
+
+        Each pair carries the partition's existing link and the incoming
+        projection. A missing link is a new identity. No projection means
+        withdrawal. Providers may pass an iterator, and the default needs
+        no preparation.
+        """
 
     def apply_record(
         self, values: Mapping[str, Any], *, link: RecordLink, owner: Any, config: BaseModel | None,

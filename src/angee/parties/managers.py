@@ -4814,34 +4814,37 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         }
         if not addresses:
             return set(), []
-        held = set(
-            handle_model._base_manager.filter(
-                platform__in=(email, phone),
-                normalized_value__in=sorted({value for _platform, value in addresses}),
-                party_id=party.pk,
-            ).values_list("platform", "normalized_value")
+        handles = handle_model.objects.filter(
+            merged_into__isnull=True,
+            platform__in=(email, phone),
+            normalized_value__in=sorted({value for _platform, value in addresses}),
+            party_id=party.pk,
         )
+        statements = self.handle_statements()
+        applied = statements.applied().filter(
+            subject_id=party.pk, handle_id=OuterRef("pk"), confidence__gte=self.model.REVIEW_CONFIDENCE,
+        )
+        held = set(handles.stored_holders().values_list("platform", "normalized_value"))
+        held.update(handles.filter(Exists(applied)).values_list("platform", "normalized_value"))
         claimed = set(
-            self.handle_statements()
-            .filter(
+            statements.filter(
                 subject_id=party.pk,
                 asserted_by=str(to_subject_ref(source)),
-                status=self.handle_statements().model.StatementStatus.ASSERTED,
+                status=statements.model.StatementStatus.ASSERTED,
                 confidence__lt=self.model.REVIEW_CONFIDENCE,
                 handle__platform__in=(email, phone),
-            )
-            .values_list("handle__platform", "handle__normalized_value")
+            ).values_list("handle__platform", "handle__normalized_value")
         )
         claims: set[tuple[str, str]] = set()
         others: dict[Any, tuple[Any, Handle | None]] = {}
         for value, _label, _preferred in parsed.emails:
             normalized = handle_model.normalize_value(email, value)
             found = lookup.named(value)
-            if (email, normalized) in held or any(
-                holder.basis == EmailBasis.HELD and holder.person.pk == party.pk for holder in found
-            ):
+            if (email, normalized) in held:
                 continue
-            rivals = [holder for holder in found if holder.person.pk != party.pk]
+            # Address lookup also names cached person pointers. Settled holders
+            # come from the live applied/stored evidence below.
+            rivals = [holder for holder in found if holder.basis != EmailBasis.HELD and holder.person.pk != party.pk]
             account = normalized in lookup.sign_in and not any(
                 holder.basis == EmailBasis.ACCOUNT and holder.person.pk == party.pk for holder in found
             )

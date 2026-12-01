@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from datetime import date, datetime, time, timezone
+from collections.abc import Iterable, Mapping
+from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, cast, override
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.apps import apps
 from import_export.fields import Field
@@ -15,11 +14,13 @@ from rebac.resources import model_resource_type
 
 from angee.base.serialization import canonical_json_sha256
 from angee.integrate.mappings import FieldMapping, MappingProjection, ReplicaPartition
+from angee.scheduling.zones import ZoneName, get_zone_info
 
 if TYPE_CHECKING:
     from django.db.models import Model
 
-    from angee.integrate.models import Integration, RecordLink
+    from angee.integrate.models import Integration, RecordLink, SyncStream
+    from angee.projects.models import Task
 
 
 class ProjectMappingConfig(BaseModel):
@@ -56,6 +57,7 @@ class TaskMappingConfig(BaseModel):
 
     status_map: dict[str, TaskLifecycleRule] = ConfigField(default_factory=dict)
     priority_map: dict[str, Literal["none", "low", "medium", "high", "urgent"]] = ConfigField(default_factory=dict)
+    date_only_zone: ZoneName = ""
     project_source: ReplicaPartition | None = None
     parent_source: ReplicaPartition | None = None
     tags: list[str] = ConfigField(default_factory=list)
@@ -73,21 +75,18 @@ def _source_date(value: Any, bound: Literal["start", "end"] = "start") -> date |
     return date.fromisoformat(stamp[:10]) if stamp else None
 
 
-def _completion(value: Any) -> str | None:
+def _completion(value: Any, *, date_only_zone: str) -> str | None:
     if (day := _source_date(value)) is None:
         return None
     stamp = value["start"]
     if len(stamp) == 10:
-        return datetime.combine(day, time.min, timezone.utc).isoformat()
+        return datetime.combine(day, time.min, get_zone_info(date_only_zone)).isoformat()
     instant = datetime.fromisoformat(stamp)
     if instant.tzinfo is None:
         zone = value.get("time_zone")
-        if not isinstance(zone, str):
+        if not isinstance(zone, str) or not zone:
             raise ValueError("A timed completion requires an explicit offset or time zone.")
-        try:
-            instant = instant.replace(tzinfo=ZoneInfo(zone))
-        except ZoneInfoNotFoundError as error:
-            raise ValueError("A timed completion specifies an unknown time zone.") from error
+        instant = instant.replace(tzinfo=get_zone_info(zone))
     return instant.isoformat()
 
 
@@ -148,9 +147,10 @@ class _ProjectRecordMapping(FieldMapping):
         for url in urls:
             links.upsert(target=target, url=url, preserve_existing=True, created_by=owner)
         if values["tags"]:
-            apps.get_model("tags", "TagAssignment").objects.attach(
-                model_resource_type(model), str(target.sqid), values["tags"]
-            )
+            tags = apps.get_model("tags", "TagAssignment").objects
+            resource_type = model_resource_type(model)
+            assert resource_type is not None
+            tags.attach(resource_type, str(target.sqid), values["tags"])
         return target
 
 
@@ -209,6 +209,33 @@ class TaskFieldMapping(_ProjectRecordMapping):
         )
     }
 
+    @override
+    def prepare_records(
+        self, stream: SyncStream, records: Iterable[tuple[RecordLink | None, Mapping[str, Any] | None]],
+    ) -> None:
+        task = apps.get_model(self.target_model)
+        proposals = (
+            (link.target if link is not None else None, values["aspects"].get("structure") if values else None)
+            for link, values in records
+            if link is not None or values is not None
+        )
+        with task.replica_ordering_write(proposals):
+            pass  # PostgreSQL holds the prepared ordering scopes until the page commits.
+
+    @override
+    def apply_record(
+        self, values: Mapping[str, Any], *, link: RecordLink, owner: Any, config: BaseModel | None,
+    ) -> Model:
+        task = apps.get_model(self.target_model)
+        with task.replica_ordering_write(((link.target, values["aspects"].get("structure")),)):
+            return super().apply_record(values, link=link, owner=owner, config=config)
+
+    @override
+    def withdraw_record(self, link: RecordLink) -> None:
+        task = apps.get_model(self.target_model)
+        with task.replica_ordering_write(((link.target, None),)):
+            super().withdraw_record(link)
+
     @staticmethod
     def _target(
         integration: Integration, scope: ReplicaPartition | None, external_key: str, target_label: str,
@@ -234,8 +261,9 @@ class TaskFieldMapping(_ProjectRecordMapping):
             if target is not None:
                 if slot != "parent":
                     return target.pk
-                own = self._target(integration, scope, external_key, self.target_model)
-                if own is None or not type(own).objects.subtree_of(own).filter(pk=target.pk).exists():
+                own = cast("Task | None", self._target(integration, scope, external_key, self.target_model))
+                tasks = apps.get_model("projects", "Task").objects
+                if own is None or not tasks.subtree_of(own).filter(pk=target.pk).exists():
                     return target.pk
                 reason = "cycle"
         review.append({"field": slot, "reason": reason, "source_keys": keys})
@@ -249,7 +277,7 @@ class TaskFieldMapping(_ProjectRecordMapping):
         aspects: dict[str, dict[str, Any]] = {"identity": self._identity(row)}
         tags = set(config.tags)
         if "status" in row:
-            completed = _completion(row.get("completed"))
+            completed = _completion(row.get("completed"), date_only_zone=config.date_only_zone)
             rule = _choice(row["status"], config.status_map, TaskLifecycleRule())
             use_completed = rule.done_if_completed and completed is not None
             status = "done" if use_completed else rule.status
@@ -265,7 +293,7 @@ class TaskFieldMapping(_ProjectRecordMapping):
         if "due" in row:
             due = _source_date(row["due"])
             aspects["schedule"] = {"due_date": due.isoformat() if due is not None else None}
-        review = []
+        review: list[dict[str, Any]] = []
         dependency_digest = ""
         if "project" in row or "parent" in row:
             structure = {
