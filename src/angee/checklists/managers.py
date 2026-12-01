@@ -19,7 +19,7 @@ evidence and time, chosen by the statuses the SQL returned.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -47,7 +47,6 @@ from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_for
 from angee.base.permissions import _arrows, candidate_relationships, effective_rebac_definition, require_rebac_queryset
-from angee.base.prefetch import InstancePrefetch
 from angee.base.querysets import AngeeQuerySet, row_lock_queryset
 from angee.checklists.contracts import (
     ATTENTION_STATUSES,
@@ -743,27 +742,6 @@ def assessment(
         groups=groups,
         items=tuple(items),
     )
-
-
-class ChecklistAssessments(InstancePrefetch):
-    """Assess only the records Django actually materialized on the page."""
-
-    def related(
-        self,
-        instances: list[Any],
-        queryset: models.QuerySet[Any],
-    ) -> tuple[
-        Iterable[tuple[Any, ChecklistAssessment]],
-        Callable[[tuple[Any, ChecklistAssessment]], object],
-        Callable[[Any], object],
-    ]:
-        rows = (
-            _result_model().objects.assess_page(
-                type(instances[0]), [instance.pk for instance in instances], actor=self.reader(queryset),
-            )
-            if instances else {}
-        )
-        return rows.items(), lambda entry: entry[0], lambda instance: instance.pk
 
 
 class ChecklistResultQuerySet[ResultT: ChecklistResult](AppendOnlyQuerySet[ResultT], AngeeQuerySet[ResultT]):

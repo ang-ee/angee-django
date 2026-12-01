@@ -166,10 +166,7 @@ class ChecklistNode:
     def checklist(self) -> ChecklistType:
         """Return the row's checklist: its summary, categories and items, as the reader sees them."""
 
-        row = cast(Any, self)
-        prefetched = getattr(row, _ASSESSMENT_ATTR, None)
-        # A hand-resolved row may not have received the list optimizer's hint.
-        return _project(row.checklist_assessment() if prefetched is None else prefetched[1])
+        return _project(cast(ChecklistMixin, self)._checklist_projection())
 
 
 def resource_filters(model: type[models.Model]) -> dict[str, Any]:

@@ -27,15 +27,16 @@ while it is a risk, a conflict or unresolved.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from operator import attrgetter
-from typing import Any
+from typing import Any, Self
 
 from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core import checks
 from django.db import models
+from rebac import current_actor
 from rebac.field_backing import canonical_model
 from rebac.resources import model_resource_type
 
@@ -48,14 +49,16 @@ from angee.base.models.derived import DerivedFrom
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.refs import RecordRefMixin
 from angee.base.permissions import declared_rebac_definition
+from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.refs import RecordRef, record_view_refs
 from angee.checklists.contracts import Checklist, ChecklistFinding, ChecklistStatus
 from angee.checklists.managers import (
     ChecklistAssessment,
-    ChecklistAssessments,
     ChecklistEvidenceManager,
     ChecklistResultManager,
 )
+
+_READER = ReaderMemo("_checklist_reader_answers")
 
 
 class ChecklistMixin(models.Model):
@@ -75,7 +78,7 @@ class ChecklistMixin(models.Model):
         object_id_field="object_id",
     )
     """The row's results, for queries; deleting the row deletes them through their owner's teardown."""
-    _checklist_page = ChecklistAssessments()
+    _checklist_page = ReaderBatch("_remember_checklist_page")
     """Each listed row's assessed status and latest readable evidence."""
 
     class Meta:
@@ -123,9 +126,20 @@ class ChecklistMixin(models.Model):
         return _result_model().objects.record_batch(self, revision=revision, results=results)
 
     def checklist_assessment(self) -> ChecklistAssessment:
-        """Assess this row's checklist for the ambient actor, as its list cells and filters do."""
-
+        """Read the current checklist for the ambient actor."""
         return _result_model().objects.assess(self)
+
+    def _checklist_projection(self) -> ChecklistAssessment:
+        """Reuse a page's assessment only for its GraphQL reader."""
+        remembered = _READER.get(self, "assessment", current_actor())
+        return remembered if isinstance(remembered, ChecklistAssessment) else self.checklist_assessment()
+
+    @classmethod
+    def _remember_checklist_page(cls, records: Sequence[Self], reader: Any) -> None:
+        """Read this page coherently and remember each answer only for its reader."""
+        assessments = _result_model().objects.assess_page(cls, [record.pk for record in records], actor=reader)
+        for record in records:
+            _READER.remember(record, "assessment", reader, assessments[record.pk])
 
 
 def _result_model() -> type[ChecklistResult]:

@@ -600,6 +600,49 @@ def test_the_node_projection_reads_the_rule_with_readable_evidence(world: Any) -
     assert (items["signature"]["status"], items["signature"]["evidence"]) == ("not_checked", [])
 
 
+def test_prefetched_assessment_rechecks_when_a_reused_row_changes_reader(world: Any) -> None:
+    _record(world, "owner", "passed", "Visible to the auditor.", evidence=(world.report,))
+    _record(world, "signature", "risk", "Private result.", evidence=(world.hidden,))
+    [row] = Inspection.objects.with_actor(world.auditor).filter(pk=world.inspection.pk).prefetch_related(
+        models.Prefetch(
+            "_checklist_page", queryset=ChecklistResult.objects.with_actor(world.auditor), to_attr="page_read",
+        ),
+    )
+
+    @strawberry.type
+    class HandResolvedQuery:
+        @strawberry.field
+        def inspections(self) -> list[InspectionType]:
+            return [cast(InspectionType, row)]
+
+    schema = addon_schema({"console": {"query": [HandResolvedQuery], "types": [InspectionType]}}, "console")
+
+    def items(actor):
+        [returned] = result_data(execute_schema(schema, _DOCUMENT, user=actor))["inspections"]
+        return {item["key"]: item for item in returned["checklist"]["items"]}
+
+    with actor_context(world.auditor), CaptureQueriesContext(connection) as captured:
+        loaded = row._checklist_projection()
+    assert not captured
+    assert {item.key: item.status for item in loaded.items}["owner"] == "passed"
+    auditor = items(world.auditor)
+    assert auditor["owner"]["status"] == "passed" and auditor["owner"]["evidence"]
+    assert auditor["signature"]["status"] == "not_checked"
+    reader = items(world.reader)
+    assert reader["owner"]["status"] == "not_checked" and not reader["owner"]["evidence"]
+    assert reader["owner"]["detail"] != "Visible to the auditor."
+
+    with system_context(reason="tests.checklists.reused_elevated"):
+        elevated = {item.key: item for item in row._checklist_projection().items}
+    assert (elevated["signature"].status, elevated["signature"].detail) == ("risk", "Private result.")
+    assert items(world.auditor) == auditor
+
+    _record(world, "owner", "risk", "New finding.", evidence=(world.report,))
+    with actor_context(world.auditor):
+        fresh = {item.key: item for item in row.checklist_assessment().items}
+    assert (fresh["owner"].status, fresh["owner"].detail) == ("risk", "New finding.")
+
+
 def test_empty_checklist_page_executes_only_the_root_read(world: Any) -> None:
     _record(world, "owner", "passed")
     schema = _schema()
@@ -668,9 +711,9 @@ def test_a_child_declares_items_on_the_rows_its_canonical_parent_carries(world: 
             "_checklist_page", queryset=ChecklistResult.objects.with_actor(world.writer), to_attr="page_assessment"
         ),
     )
-    key, projected = row.page_assessment
-    assert key == crane.pk
-    assert projected == assessed
+    with actor_context(world.writer), CaptureQueriesContext(connection) as captured:
+        assert row._checklist_projection() == assessed
+    assert not captured
     with pytest.raises(ValidationError):
         with actor_context(world.writer):
             world.inspection.checklist_record("load", "passed")
