@@ -20,6 +20,7 @@ from django.apps import apps
 from django.core import mail
 from django.core.exceptions import ValidationError
 from django.db import connection, connections, transaction
+from django.db.models.signals import pre_save
 from django.test.utils import CaptureQueriesContext, override_settings
 from django.utils import timezone
 from hypothesis import example, given
@@ -226,6 +227,64 @@ def test_ordinary_message_writes_cannot_forge_proof_with_rebac_disabled(desk: An
             manager.bulk_update([message], fields=("original_author",))
     message.refresh_from_db()
     assert message.original_author_id is None
+
+
+def test_public_thread_post_cannot_accept_a_raw_author_id(desk: Any) -> None:
+    message = Message.objects.compose(channel=desk, to=["reader@example.test"], actor=desk.owner, text="Thread root.")
+    with system_context(reason="tests.messaging.unattested_thread"):
+        with pytest.raises(TypeError, match="original_author_id"):
+            Message.objects.post_to_thread(message.thread, body="Forged", original_author_id=desk.owner_id)
+        post = Message.objects.post_to_thread(message.thread, body="Imported", created_by_id=desk.owner_id)
+    assert post.original_author_id is None
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("deferred", [False, True], ids=["full", "deferred"])
+def test_ordinary_save_cannot_restore_proof_invalidated_during_save(desk: Any, deferred: bool) -> None:
+    message = Message.objects.compose(
+        channel=desk, to=["reader@example.test"], actor=desk.owner, authored_user=desk.owner, text="Original body.",
+    )
+    assert message.original_author_id == desk.owner_id
+    saving, release = Event(), Event()
+
+    def pause_save(sender: Any, instance: Any, **kwargs: Any) -> None:
+        if instance.pk == message.pk and instance.preview == "Ordinary update":
+            saving.set()
+            assert release.wait(10)
+
+    def save_preview() -> None:
+        try:
+            with system_context(reason="tests.messaging.concurrent_ordinary_save"):
+                rows = Message._base_manager
+                if deferred:
+                    rows = rows.only("preview", "original_author")
+                stale = rows.get(pk=message.pk)
+                assert stale.original_author_id == desk.owner_id
+                stale.preview = "Ordinary update"
+                stale.save()
+        finally:
+            connections.close_all()
+
+    pre_save.connect(pause_save, sender=Message)
+    try:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(save_preview)
+            try:
+                assert saving.wait(10)
+                with system_context(reason="tests.messaging.concurrent_content_change"):
+                    Part.objects.create(message=message, role="header", name="Added content")
+            finally:
+                release.set()
+            pending.result(timeout=10)
+    finally:
+        pre_save.disconnect(pause_save, sender=Message)
+
+    message.refresh_from_db()
+    assert message.preview == "Ordinary update"
+    assert message.original_author_id is None
+    with system_context(reason="tests.messaging.explicit_authorship_assignment"):
+        with pytest.raises(PermissionDenied, match="Original author proof"):
+            message.save(update_fields=("original_author",))
 
 
 @pytest.mark.parametrize(

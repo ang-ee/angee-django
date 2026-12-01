@@ -685,7 +685,7 @@ class ThreadedModelMixin(models.Model):
         """Run the elevated system-post write; split out for readability only."""
 
         record = attachment.require_threaded_target()
-        return message_model.objects.post_to_thread(
+        return message_model.objects._post_to_thread(
             attachment.thread,
             body=body,
             created_by_id=_actor_user_id(self),

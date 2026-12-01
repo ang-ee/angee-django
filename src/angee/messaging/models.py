@@ -1167,12 +1167,25 @@ class Message(
     unscoped_objects = MessageUnscopedManager()
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        writes_proof = (
-            (self._state.adding and self.original_author_id is not None)
-            or "original_author_id" in self._allowed_immutable_fields
-        )
-        if writes_proof and current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON:
-            raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
+        if current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON:
+            fields = kwargs.get("update_fields")
+            if fields is not None:
+                fields = frozenset(fields)
+                kwargs["update_fields"] = fields
+            if (
+                (self._state.adding and self.original_author_id is not None)
+                or "original_author_id" in self._allowed_immutable_fields
+                or (fields is not None and {"original_author", "original_author_id"}.intersection(fields))
+            ):
+                raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
+            if not self._state.adding and fields is None:
+                # Preserve Django's deferred-field behavior without including a
+                # stale proof value when another transaction has invalidated it.
+                kwargs["update_fields"] = {
+                    field.attname for field in self._meta.concrete_fields
+                    if not field.primary_key and not field.generated and field.attname in self.__dict__
+                    and field.attname != "original_author_id"
+                }
         super().save(*args, **kwargs)
 
     def _record_original_author(self, author_id: Any) -> None:
