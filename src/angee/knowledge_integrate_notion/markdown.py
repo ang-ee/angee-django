@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import json
 import re
+from bisect import bisect_right
 from collections.abc import Mapping
 from html.parser import HTMLParser
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import SplitResult, parse_qs, urlsplit
 from uuid import UUID
 
 from markdown_it import MarkdownIt
@@ -59,13 +60,78 @@ class NotionMarkdownConverter(HTMLParser):
         self.table_tag = False
         self.table_columns = 0
         self.table_rows = 0
+        self.unknown_spans: dict[UUID, list[tuple[int, int]]] | None = None
+        self.span_end = 0
 
     def convert(self, source: str) -> str:
         """Adapt vendor markup and page destinations without reserializing Markdown."""
-        source = self.source = self._unnest(source)
+        source = self._unnest(source)
+        self._parse(source)
+        if self.stack:
+            raise ValueError("Unclosed Notion markup")
+        if not self.edits:
+            return source
+        return self._apply_edits(source, self.edits).strip()
+
+    def splice_unknowns(self, source: str, subtrees: Mapping[UUID, str]) -> tuple[str, set[UUID]]:
+        """Replace unique, real Notion placeholders while preserving raw indentation."""
+        if not subtrees:
+            return source, set()
+        unknown_spans: dict[UUID, list[tuple[int, int]]] = {}
+        self.unknown_spans = unknown_spans
+        try:
+            offsets = self._parse(self._unnest(source))
+        finally:
+            self.unknown_spans = None
+        raw_offsets = self._line_offsets(source)
+        edits = []
+        placed = set()
+        for block_id, subtree in subtrees.items():
+            spans = unknown_spans.get(block_id, [])
+            if len(spans) != 1:
+                continue
+            start, end = spans[0]
+            line = bisect_right(offsets, start) - 1
+            if end > offsets[line + 1]:
+                continue
+            # Unnest removes only leading tabs on each line.
+            shift = raw_offsets[line + 1] - offsets[line + 1]
+            start, end = start + shift, end + shift
+            prefix, suffix = source[raw_offsets[line]:start], source[end:raw_offsets[line + 1]]
+            replacement = self._place_subtree(subtree, prefix, suffix)
+            if replacement is None:
+                continue
+            edits.append((start, end, replacement))
+            placed.add(block_id)
+        return self._apply_edits(source, edits), placed
+
+    @classmethod
+    def _place_subtree(cls, subtree: str, prefix: str, suffix: str) -> str | None:
+        replacement = subtree.strip("\r\n")
+        if "\n" not in replacement:
+            return replacement
+        if suffix.strip():
+            return None
+        if not prefix.strip():
+            indent = prefix
+        else:
+            prefix_body = prefix.lstrip(" \t")
+            if not cls._LIST_ITEM.fullmatch(prefix_body.rstrip()):
+                return None
+            indent = prefix[:len(prefix) - len(prefix_body)] + " " * len(prefix_body)
+        return "\n".join(line if i == 0 or not line.strip() else indent + line
+                         for i, line in enumerate(replacement.split("\n")))
+
+    @staticmethod
+    def _line_offsets(source: str) -> list[int]:
         offsets = [0]
         for line in source.splitlines(keepends=True):
             offsets.append(offsets[-1] + len(line))
+        return offsets
+
+    def _parse(self, source: str) -> list[int]:
+        self.source = source
+        offsets = self._line_offsets(source)
         blocks: list[Token] = []
         environment: dict[str, Any] = {}
         self.parser.block.parse(source, self.parser, environment, blocks)
@@ -78,17 +144,17 @@ class NotionMarkdownConverter(HTMLParser):
             for reference in environment.get("references", {}).values()
         )
         self.parser.inline.parse(source, self.parser, environment, [])
-        if self.stack:
-            raise ValueError("Unclosed Notion markup")
-        if not self.edits:
-            return source
+        return offsets
+
+    @staticmethod
+    def _apply_edits(source: str, edits: list[tuple[int, int, str]]) -> str:
         chunks: list[str] = []
         offset = 0
-        for start, end, replacement in sorted(self.edits):
+        for start, end, replacement in sorted(edits):
             chunks.extend((source[offset:start], replacement))
             offset = end
         chunks.append(source[offset:])
-        return "".join(chunks).strip()
+        return "".join(chunks)
 
     def _unnest(self, source: str) -> str:
         """Remove the nesting tabs CommonMark would misread as indented code.
@@ -141,15 +207,8 @@ class NotionMarkdownConverter(HTMLParser):
     def _url(self, url: str) -> str:
         """Resolve only whole Notion page identities; block anchors remain at source."""
 
-        try:
-            parsed = urlsplit(url)
-        except ValueError:
-            return url
-        host = parsed.hostname or ""
-        if parsed.scheme not in {"http", "https"} or parsed.fragment or not (
-            host in {"notion.so", "notion.site", "app.notion.com"}
-            or host.endswith((".notion.so", ".notion.site"))
-        ):
+        parsed = self._notion_url(url)
+        if parsed is None or parsed.fragment:
             return url
         candidate = parse_qs(parsed.query).get("p", [parsed.path.rsplit("/", 1)[-1]])[0]
         match = self._PAGE_ID.search(candidate)
@@ -159,11 +218,25 @@ class NotionMarkdownConverter(HTMLParser):
         self.page_ids.add(key)
         return self.page_links.get(key, url)
 
+    @staticmethod
+    def _notion_url(url: str) -> SplitResult | None:
+        try:
+            parsed = urlsplit(url)
+        except ValueError:
+            return None
+        host = parsed.hostname or ""
+        if parsed.scheme in {"http", "https"} and (
+            host in {"notion.so", "notion.site", "app.notion.com"}
+            or host.endswith((".notion.so", ".notion.site"))
+        ):
+            return parsed
+        return None
+
     def _link(self, state: StateInline, silent: bool) -> bool:
         start, count = state.pos, len(state.tokens)
         if not link(state, silent):
             return False
-        if not silent and state.src is self.source:
+        if not silent and state.src is self.source and self.unknown_spans is None:
             opening = next(token for token in state.tokens[count:] if token.type == "link_open")
             original = str(opening.attrGet("href") or "")
             rewritten = self._url(original)
@@ -178,7 +251,7 @@ class NotionMarkdownConverter(HTMLParser):
         start, count = state.pos, len(state.tokens)
         if not autolink(state, silent):
             return False
-        if not silent and state.src is self.source:
+        if not silent and state.src is self.source and self.unknown_spans is None:
             opening = next(token for token in state.tokens[count:] if token.type == "link_open")
             original = str(opening.attrGet("href") or "")
             rewritten = self._url(original)
@@ -206,6 +279,12 @@ class NotionMarkdownConverter(HTMLParser):
         if not html_inline(state, silent):
             return False
         if not silent:
+            if self.unknown_spans is not None:
+                markup = state.src[start:state.pos]
+                if markup.startswith("<unknown") and markup.endswith("/>"):
+                    self.position, self.span_end = start, state.pos
+                    self.feed(markup)
+                return True
             self.position, self.output = start, ""
             self.table_tag = False
             self.feed(state.src[start:state.pos])
@@ -273,6 +352,13 @@ class NotionMarkdownConverter(HTMLParser):
         self._close(tag, empty=self.opened and self.tag_end == self.position)
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.unknown_spans is not None:
+            if tag == "unknown":
+                parsed = self._notion_url(dict(attrs).get("url") or "")
+                if parsed is not None and self._PAGE_ID.fullmatch(parsed.fragment):
+                    block_id = UUID(parsed.fragment)
+                    self.unknown_spans.setdefault(block_id, []).append((self.position, self.span_end))
+            return
         depth = len(self.stack)
         self.handle_starttag(tag, attrs)
         prefix = self.output

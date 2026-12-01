@@ -885,3 +885,11 @@ A configured `company_relation` resolves the tracked employer from the exact
 Organization when present and the mapped company name as a fallback. The source
 retains unresolved keys, and a later reference pass can resolve the same
 contact's employer.
+
+A Party mapping can supply `notes` directly, or compose its explicit
+`location`, `website`, `working_hours`, `work_preferences`, and
+`active_provider` inputs into the existing Notes field.
+`organization_description` contributes only to Organization notes.
+Location and website remain source text, and a false active-provider flag
+is recorded explicitly. An unbound contact aspect withdraws only that
+link's assertion. Local contact statements retain their native precedence.
