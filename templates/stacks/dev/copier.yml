@@ -14,24 +14,25 @@ _message_after_copy: |
   - process (default): Django, Celery, Vite, and Storybook run as local processes;
     {% if postgres_mode == "external" or redis_mode == "external" %}bundled Postgres and Redis run as containers with published ports; external ones are servers this stack does not run.{% else %}Postgres and Redis run as containers with published ports.{% endif %}
   - docker: Django, Celery, Vite, Storybook, Playwright{% if postgres_mode == "external" %}{% else %}, Postgres{% endif %}{% if redis_mode == "external" %}{% else %}, and Redis{% endif %} run as
-    containers; the operator daemon remains host-local and orchestrates Docker.{% if postgres_mode == "external" %} PostgreSQL: {{ postgres_host }}:{{ postgres_port }}/{{ postgres_db }} as {{ postgres_user }} (set db-password to that role's password).{% endif %}{% if redis_mode == "external" %} Redis: {{ redis_host }}:{{ redis_port }} (databases {{ redis_db }} and {{ redis_broker_db }}).{% endif %}
+    containers; the operator daemon remains host-local and orchestrates Docker.{% if postgres_mode == "external" %} PostgreSQL: {{ postgres_host }}:{{ postgres_port }}/{{ postgres_db }} as {{ postgres_user }} (before the first start, set its password: angee secret set db-password --stdin).{% endif %}{% if redis_mode == "external" %} Redis: {{ redis_host }}:{{ redis_port }} (databases {{ redis_db }} and {{ redis_broker_db }}).{% endif %}
 
-  1. Prepare tracked migration history before first provisioning.
-     In process mode, run each prerequisite explicitly:
-       angee job run deps
-       angee job run py-sync
-       angee job run compose
-       uv run --no-sync python manage.py makemigrations
-     Review and commit runtime/*/migrations. Container deployments consume this
-     same project history authored in the development host.
-     Then provision and start the stack (also the normal command on later starts):
+  1. Bring the stack up (also the command for every later start):
        angee dev
+     On a host with no migration history yet, its initial-history job
+     (manage.py initial_history) authors the initial history before provision
+     applies it, and refuses a database that already records history. Review
+     and commit runtime/*/migrations: container deployments consume this same
+     project history. After a model change, author its migrations yourself with
+       uv run --no-sync python manage.py makemigrations
+     and review them; the job leaves a host that has history as it is.
   2. Point an external CLI shell at the tokenized local operator (run from this
      root; `angee secret reveal` reads the stack's secrets backend):
        export ANGEE_OPERATOR_URL=http://127.0.0.1:{{ operator_port }}
        export ANGEE_OPERATOR_TOKEN="$(angee secret reveal operator-token)"
 
   App (process): http://localhost:{{ ui_port }}
+  Sign in as {{ admin_username }}, created at the first provision; its password:
+    angee secret reveal admin-password
   {% if ingress_domain == "localhost" %}
   App (docker):  http://<host>:{{ ui_port }}
   Playwright MCP (docker): http://localhost:{{ edge_port }}/playwright-mcp/mcp
@@ -60,10 +61,16 @@ _angee:
     process- or Docker-mode manifest against the framework source slot and the
     optional external slots its `src` workspace materializes under
     workspaces/src/. `angee dev` owns the whole bring-up: caches, the src
-    workspace cut, dependency installation, provision, and frontend boot.
+    workspace cut, dependency installation, a new host's initial migration
+    history, provision, and frontend boot.
     PostgreSQL and Redis are bundled as per-stack containers by default;
     `postgres_mode: external` and `redis_mode: external` point the stack at
-    servers it does not run.
+    servers it does not run. As with stacks/staging, `angee init --repository`
+    adds an addon repository the host installs, `--extra-source` one that is
+    only checked out, `roots` names the root apps to enable, and
+    `settings_file` names a product's settings layer; each repository gets a
+    src slot, and its web fragments and e2e package join the host's JS
+    workspace.
   inputs:
     operator_image:
       type: str
@@ -142,6 +149,9 @@ _angee:
         include_operator_installer: true
         addons_profile: "${inputs.addons_profile}"
         include_arp: "${inputs.include_arp}"
+        repositories: "${inputs.repositories}"
+        roots: "${inputs.roots}"
+        settings_file: "${inputs.settings_file}"
         framework_workspace: true
         appearance_theme_id: "${inputs.appearance_theme_id}"
         appearance_color_scheme: "${inputs.appearance_color_scheme}"
@@ -415,6 +425,57 @@ arp_repo:
   default: "https://github.com/ang-ee/angee-arp.git"
   when: "{{ include_arp }}"
   help: Clone URL of the ARP source; set an SSH remote when fetching with a deploy key.
+
+# The inputs below (repositories, extra_sources, roots, settings_file, admin_username,
+# admin_email) are copies of stacks/staging's, held equal by a test. Blocked debt: copier-go's
+# `!include` cannot read outside this template's directory, so _shared cannot own
+# them; include-root support for copier.yml in copier-go or the operator removes them.
+#
+# A consumer product's repositories, as stacks/staging takes them: `angee init
+# --repository <repo>[@<ref>]`, repeatable, canonicalized by the operator to
+# `{name, ref, repo, ssh}` entries. Each is cloned into its cache (sources_home),
+# gets a src slot under workspaces/src/<name> in slot_mode, and is installed
+# through the distribution named after the repository. Its web fragments and its
+# e2e package join the JS workspace. A dev stack asks for no deploy keys: git
+# reaches every repository with the stack owner's own SSH identity.
+repositories:
+  type: json
+  default: "[]"
+  help: Addon repositories the host installs from their workspaces/src/<name> slots (`--repository`).
+
+# Repositories that are only checked out: `angee init --extra-source <repo>[@<ref>]`.
+# A product's addons resolve the repositories they require from the sibling slot.
+extra_sources:
+  type: json
+  default: "[]"
+  help: Repositories cloned into workspaces/src/<name> and not installed by the host (`--extra-source`).
+
+# Root apps appended to INSTALLED_APPS after the addons_profile roster, so a
+# product's host enables its own apps without an edit to settings.yaml.
+roots:
+  type: str
+  default: ""
+  help: Comma-separated root apps appended to INSTALLED_APPS (e.g. "shop.catalog,shop.checkout"); everything they require is enabled with them.
+
+# A product's own settings, kept in its repository instead of an edit to the
+# rendered settings.yaml. The host's settings.py declares the file, so every
+# entrypoint, a hand-run manage.py included, loads it after the host's
+# settings.yaml. The roster stays in settings.yaml, so name roots with `roots`.
+settings_file:
+  type: str
+  default: ""
+  validator: '{% if settings_file and settings_file|first == "/" %}settings_file is a path relative to the stack root, e.g. workspaces/src/<repository>/deploy/settings.yaml.{% endif %}'
+  help: Settings file loaded after the host's settings.yaml, relative to the stack root (e.g. workspaces/src/angee-shop/deploy/settings.yaml); empty loads none.
+
+admin_username:
+  type: str
+  default: admin
+  help: Username of the first administrator, created at provision with the generated admin-password secret.
+
+admin_email:
+  type: str
+  default: admin@example.com
+  help: Email of the first administrator.
 
 
 django_port:

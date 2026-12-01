@@ -13,6 +13,18 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def _repository_operator() -> str:
+    """Return the installed Angee CLI, skipping without one that takes `--repository` (0.28.0)."""
+
+    operator = shutil.which("angee")
+    if operator is None:
+        pytest.skip("Native stack rendering requires the Angee operator CLI.")
+    usage = subprocess.run([operator, "init", "--help"], capture_output=True, text=True, timeout=30)
+    if "--repository" not in usage.stdout + usage.stderr:
+        pytest.skip("Rendering repositories needs an operator with --repository.")
+    return operator
+
+
 @pytest.mark.parametrize("framework", ["source", "baked", None])
 def test_native_project_render_resolves_framework_source_inputs(tmp_path: Path, framework: str | None) -> None:
     """A local stack supplies its mode; a standalone project needs no stack input."""
@@ -70,12 +82,7 @@ def test_native_project_render_resolves_framework_source_inputs(tmp_path: Path, 
 def test_native_staging_render_wires_repositories_and_their_deploy_keys(tmp_path: Path) -> None:
     """The operator renders a staging host from repositories alone, with no file edited after."""
 
-    operator = shutil.which("angee")
-    if operator is None:
-        pytest.skip("Native stack rendering requires the Angee operator CLI.")
-    usage = subprocess.run([operator, "init", "--help"], capture_output=True, text=True, timeout=30)
-    if "--repository" not in usage.stdout + usage.stderr:
-        pytest.skip("stacks/staging needs an operator with --repository.")
+    operator = _repository_operator()
     target = tmp_path / "staging"
     result = subprocess.run(
         [
@@ -119,7 +126,9 @@ def test_native_staging_render_wires_repositories_and_their_deploy_keys(tmp_path
     assert "storybook" not in stack["services"]
     django_env = stack["services"]["django"]["env"]
     assert django_env["YAMLCONF_DEBUG"] == "false"
-    assert django_env["YAMLCONF_CONFFILE"] == "/app/workspaces/src/angee-shop/deploy/settings.yaml"
+    assert "YAMLCONF_CONFFILE" not in django_env
+    # The host's settings.py declares the product layer, so every entrypoint loads it.
+    assert 'settings_file="workspaces/src/angee-shop/deploy/settings.yaml"' in (target / "settings.py").read_text()
 
     # The host installs the addon repository from its slot and enables the named roots.
     project = tomllib.loads((target / "pyproject.toml").read_text())
@@ -140,3 +149,75 @@ def test_native_staging_render_wires_repositories_and_their_deploy_keys(tmp_path
     assert listed.returncode == 0, listed.stdout + listed.stderr
     assert "deploy-key-angee-shop" in listed.stdout
     assert "deploy-key-angee-catalog" not in listed.stdout
+
+
+SETTINGS_FILE = "workspaces/src/angee-shop/deploy/settings.yaml"
+
+
+def test_native_dev_render_replays_its_recorded_repositories(tmp_path: Path) -> None:
+    """A dev stack rendered from repositories re-renders unchanged from the answers it recorded.
+
+    `stack update --template` re-renders the recorded `template.active` (`stacks/dev`), which
+    the operator looks up in the stack's own `.templates` first. A render-only stack has no
+    framework slot yet, so its `templates` link resolves nothing and the update would replay
+    the template registry's `stacks/dev`; the copy pins this checkout's.
+    """
+
+    operator = _repository_operator()
+    target = tmp_path / "dev"
+    result = subprocess.run(
+        [
+            operator, "init", str(target), "--yes",
+            "--template", str(ROOT / "templates/stacks/dev"),
+            "--input", "project_name=shop", "--input", "addon_namespace=shop",
+            "--input", "sources_home=/srv/sources",
+            "--input", "roots=shop.storefront,shop.checkout",
+            "--input", f"settings_file={SETTINGS_FILE}",
+            "--input", "postgres_mode=external", "--input", "postgres_db=shop", "--input", "postgres_user=shop",
+            "--repository", "git@github.com:acme/angee-shop.git",
+            "--extra-source", "acme/angee-catalog@release/1",
+        ],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    stack = yaml.safe_load((target / "angee.yaml").read_text())
+    # A dev stack fetches with its owner's SSH identity: a slot, and no deploy key.
+    assert stack["sources"]["angee-shop"] == {
+        "kind": "git",
+        "repo": "git@github.com:acme/angee-shop.git",
+        "default_ref": "main",
+        "cache_path": "/srv/sources/angee-shop",
+        "slot": True,
+    }
+    assert stack["sources"]["angee-catalog"]["default_ref"] == "release/1"
+    assert not any(name.startswith("deploy-key-") for name in stack["secrets"])
+    # External PostgreSQL: the password is set once with `angee secret set`; no import by default.
+    assert stack["secrets"]["db-password"] == {"required": True}
+    assert f'settings_file="{SETTINGS_FILE}"' in (target / "settings.py").read_text()
+    project = tomllib.loads((target / "pyproject.toml").read_text())
+    assert project["tool"]["uv"]["sources"]["angee-shop"] == {"path": "workspaces/src/angee-shop", "editable": True}
+    settings = yaml.safe_load((target / "settings.yaml").read_text())
+    assert settings["INSTALLED_APPS"][-2:] == ["shop.storefront", "shop.checkout"]
+    workspace = yaml.safe_load((target / "pnpm-workspace.yaml").read_text())
+    assert "workspaces/src/angee-shop/e2e" in workspace["packages"]
+    answers = yaml.safe_load((target / ".copier-answers.stack.yml").read_text())
+    assert [entry["name"] for entry in answers["repositories"]] == ["angee-shop"]
+    assert [entry["name"] for entry in answers["extra_sources"]] == ["angee-catalog"]
+
+    shutil.copytree(ROOT / "templates", target / ".templates", symlinks=True)
+    replay = subprocess.run(
+        [operator, "--root", str(target), "stack", "update", "--template", "--dry-run"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    assert replay.returncode == 0, replay.stdout + replay.stderr
+    assert "stack template up to date" in replay.stdout, replay.stdout
+    # `--repository` on the update replaces the recorded list: the render changes.
+    replaced = subprocess.run(
+        [operator, "--root", str(target), "stack", "update", "--template", "--dry-run",
+         "--repository", "git@github.com:acme/angee-store.git"],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    assert replaced.returncode == 0, replaced.stdout + replaced.stderr
+    assert "stack template up to date" not in replaced.stdout, replaced.stdout
+    assert "pyproject.toml" in replaced.stdout, replaced.stdout

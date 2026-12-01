@@ -10,6 +10,70 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- A fresh `stacks/dev` stack has a user to sign in with: like staging, its first
+  provision creates an administrator from the new `admin_username` (default
+  `admin`) and `admin_email` inputs, with the generated `admin-password` secret;
+  `angee secret reveal admin-password` prints it. Later provisions keep the
+  account's password and email. Before, the only account was iam's demo `admin`,
+  loaded only with `ANGEE_RESOURCE_INCLUDE_DEMO`. **Upgrade:** an existing dev
+  stack gets the secret and the bootstrap with its next
+  `angee stack update --template`; a host that already has an `admin` keeps its
+  password.
+
+- `stacks/dev` takes `repositories`, `extra_sources`, `roots` and `settings_file`
+  as `stacks/staging` does, so a consumer product's dev stack renders from its
+  repositories: `angee init <dir> --repository <repo> --input roots=<apps>`.
+  Each repository gets a source with a `src` slot; the host requires its
+  distribution from that slot, and its JS workspace reaches the repository's web
+  fragments and, in dev, its `e2e` package. The JS workspace body moved to
+  `stacks/_shared/pnpm-workspace.yaml.jinja`. A stack rendered without these
+  inputs renders the same files as before; its stack answers record the new
+  inputs. It needs angee 0.28.0 or later.
+  [Templates](templates/README.md#develop-a-consumer-product-in-one-command).
+  **Upgrade:** a dev stack that wired a repository by hand renders it once with
+  `angee stack update --template --repository <repo> --input roots=<apps>`;
+  preview with `--dry-run`, and replace the hand-edited files with `--overwrite`.
+  Until `angee dev` cuts the framework slot, a render-only stack updates from the
+  template registry's `main`.
+
+- `angee.base.conf.configure(globals(), settings_file=...)` loads a YAML layer the
+  host's settings module declares, relative to the deployment directory, after
+  `settings.yaml` and before an explicit `YAMLCONF_CONFFILE`. `projects/web`
+  renders it into `settings.py` from its new `settings_file` input, which both
+  framework stacks pass, so every entrypoint, a hand-run `manage.py` included,
+  loads a product's settings file; a declared file that does not exist is
+  refused. The stacks no longer set `YAMLCONF_CONFFILE` on their processes.
+  **Upgrade:** a staging host re-renders `settings.py` with its next
+  `stack update --template`. If the update stops on a `settings.py` conflict,
+  replace the file with `--overwrite`, or add `settings_file="<path>"` to your
+  own `configure(...)` call: keeping your file with `--skip` and no such
+  argument leaves the product's settings unloaded.
+
+- A fresh `stacks/dev` stack comes up with one `angee dev`. Its chain runs an
+  `initial-history` job at the place of staging's `makemigrations`, between
+  `compose` and `provision`. It runs `angee.base`'s new
+  `manage.py initial_history`, which asks the composed host for
+  its history labels and their `MIGRATION_MODULES` packages, authors the history
+  only when none of them holds a migration, and refuses a host whose database
+  already records applied migrations for them. Later model changes are authored
+  and reviewed by hand. [Project migration history](docs/composer.md#project-migration-history).
+  The command's home is interim: initial authoring belongs to django-compose,
+  beside `check_migrations`, `retire_history` and `reset_migration_history`;
+  once django-compose has an initial-only authoring mode, the job calls it and
+  the command is deleted.
+  **Upgrade:** an existing dev stack gets the job with its next
+  `angee stack update --template`; it changes nothing on a host that has history.
+
+- A process-mode `stacks/dev` stack on localhost sets `ANGEE_PUBLIC_ORIGIN` to
+  `http://localhost:<ui_port>`, valid under its host's `DEBUG`, for links built
+  without a request. Docker, staging and local stacks on localhost set none;
+  the public-host production settings still follow a public `ingress_domain`.
+
+- `stacks/dev` with `postgres_mode: external` requires `db-password`, set once
+  with `angee secret set db-password --stdin` before the first `angee dev`;
+  automation pipes it from a secrets tool into the same command.
+  [Templates](templates/README.md#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers).
+
 - `angee.integrate`, `angee.integrate_google`, `angee.messaging_integrate_imap`: **An IMAP mailbox connects
   with an OAuth account and asks its provider for the mail scope.** A provider preset declares how its mailboxes
   are read over IMAP (`OAuthProviderType.imap_access`: the server and the scope its token needs); Google's is

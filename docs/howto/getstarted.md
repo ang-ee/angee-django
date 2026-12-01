@@ -191,19 +191,24 @@ materializes its framework sources and boots the complete stack.
    ```sh
    angee init myproject   # dev is the default template; add -y for non-interactive use
    cd myproject
-   angee job run deps     # materialize sources and install JS dependencies
-   angee job run py-sync  # install Python dependencies
-   angee job run compose  # generate runtime models and artifacts
-   uv run --no-sync python manage.py makemigrations
-   # Review and commit runtime/*/migrations before first provisioning.
-   angee dev              # apply tracked history and boot services
+   angee dev              # install, compose, author a new host's history, provision, boot
+   # Review and commit runtime/*/migrations.
+   angee secret reveal admin-password   # sign in as admin with this password
    ```
 
-   Those first three jobs are explicit and ordered: a job checks its
-   prerequisites but does not start them. Do not use `--chained-restart` during
-   initial history authoring: it would advance into provisioning. On later
-   starts, the project already owns its migration history and `angee dev` is
-   sufficient. Provisioning validates and applies history; it never authors it.
+   The first `angee dev` runs the whole chain: `deps` and `py-sync` install,
+   `compose` generates the runtime, `initial-history` authors the initial
+   migration history because the host has none yet, and `provision` applies it.
+   Review and commit `runtime/*/migrations`; container deployments consume that
+   history. A host that already has history is left as it is, so after a model
+   change author its migrations with
+   `uv run --no-sync python manage.py makemigrations`, review and commit them,
+   and restart. A host with no history files whose database already records
+   applied migrations is refused rather than given a new initial history
+   ([project migration history](../composer.md#project-migration-history)).
+   The first provision also creates the administrator you sign in as:
+   `admin_username` (`admin` by default) with the generated `admin-password`
+   secret.
 
    There is no `--dev` flag: `dev` is the default value of `-t/--template`.
    `angee dev` is the supported bring-up command for the whole local stack;
@@ -219,14 +224,49 @@ For a host without `angee.jobs`, or one using separately managed workers, set
 the stack template input `enable_celery=false`. This omits worker services and
 their dependency holds; app activation still belongs to `INSTALLED_APPS`.
 
+### A consumer product's dev stack in one command
+
+When a product's addons live in their own repositories, give those
+repositories to `angee init` and name the apps to enable:
+
+```sh
+angee init shop-dev --yes \
+  --input project_name=shop --input addon_namespace=shop \
+  --input sources_home="$HOME/Work/sources" \
+  --input roots=shop.storefront,shop.checkout \
+  --repository acme/angee-shop
+cd shop-dev && angee dev
+```
+
+The first `angee dev` brings it up as in step 2.
+[Templates](../../templates/README.md#develop-a-consumer-product-in-one-command)
+says what each repository becomes, and how `settings_file` adds the product's
+own settings.
+
+For a database on a PostgreSQL server the stack does not run, pass its database
+and role, then store the role's password once before the first start:
+
+```sh
+angee init shop-dev --yes … --input postgres_mode=external \
+  --input postgres_db=<db> --input postgres_user=<role>
+cd shop-dev
+angee secret set db-password --stdin
+angee dev
+```
+
+[Connect to shared servers](../../templates/README.md#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers)
+covers the host, the port and Redis. For automation, pipe the password from a
+secrets tool into the same command:
+`<secrets tool> | angee --root <root> secret set db-password --stdin`.
+
 ### Containerized mode and remote hosts
 
-Author and commit initial project migration history in the development host
-before deploying its container stack. The container lifecycle consumes that
-tracked history; it does not silently create it on the first start. A brand-new
-project therefore uses the authoring steps above before switching to Docker mode.
-The exception is a [staging host](#a-staging-host-in-one-command), which authors
-its own history and treats its data as disposable.
+Commit the project's migration history from its development host before
+deploying it to a container stack such as `stacks/local`, which consumes that
+tracked history and never creates it. A dev stack authors a brand-new host's
+initial history on its first start in either runtime, Docker mode included. The
+exception is a [staging host](#a-staging-host-in-one-command), which authors
+its own history on every start and treats its data as disposable.
 
 `runtime_mode` is a template input (a recorded answer, so one stack can switch
 later): the default `process` runs Django, Celery, Vite, and Storybook as local
@@ -338,13 +378,13 @@ the https default.
 `init` renders from the published template registry in seconds; `angee up`
 pulls the images, cuts the `workspaces/src` framework workspace, starts every
 container (operator and edge included), and runs the first provision —
-migrations, permissions, demo seeds. First boot is **5–10 minutes**; follow it
-with `docker compose logs -f django`. Then open `https://dev.example.com`,
-sign in as `admin` / `admin`, and change that password immediately — this is a
-public host:
+migrations, permissions, starting data and the first administrator. Demo data
+loads only when `ANGEE_RESOURCE_INCLUDE_DEMO` is set. First boot is
+**5–10 minutes**; follow it with `docker compose logs -f django`. Then open
+`https://dev.example.com` and sign in as `admin` with the generated password:
 
 ```sh
-docker compose exec django python manage.py changepassword admin
+angee secret reveal admin-password
 ```
 
 `addons_profile=full` composes the whole platform, including the Agents suite.

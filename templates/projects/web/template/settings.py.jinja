@@ -1,0 +1,3 @@
+from angee.base.conf import configure
+
+configure(globals(){% if settings_file %}, settings_file="{{ settings_file }}"{% endif %})

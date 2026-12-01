@@ -36,7 +36,9 @@ package or stack profile. Addon-local declarations belong to `angee-addon`.
 3. Declare root apps in `INSTALLED_APPS`. Requirements activate their required
    addon providers; foreign Django app edges come from `AppConfig.requires_apps`.
    Keep `COMPOSE_OUTPUT_DIR` and `COMPOSE_OUTPUT_MODULE` authored and importable.
-4. The rendered `settings.py` calls `angee.base.conf.configure(globals())`.
+4. The rendered `settings.py` calls `angee.base.conf.configure(globals())`, with
+   `settings_file=` when the host declares a product's settings layer, so every
+   entrypoint loads it after `settings.yaml`.
    `manage.py` selects that authored settings module and calls the native launcher.
    Addon `autoconfig` contributes settings, not a second project bootstrap.
 5. Deployment URLs and secrets belong in the stack's environment or explicit
