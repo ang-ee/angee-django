@@ -60,7 +60,9 @@ EXPECTED_VERBS = {
     "workflows.Trigger.queryset": "bulk_create update",
     "workflows.TriggerEvent.manager": "prune record_change record_changes record_occurrences skip_pending_occurrences",
     "workflows.TriggerEvent.queryset": "pending",
-    "workflows.Workflow.manager": "authoring_outcomes install_definition publish save_draft save_identity",
+    "workflows.Workflow.manager": (
+        "authoring_outcomes install_definition publish published_step_config save_draft save_identity"
+    ),
     "workflows.WorkflowRun.manager": (
         "cancel cancel_abandoned prune reap_interrupted reprocess start"
     ),

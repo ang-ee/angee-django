@@ -28,7 +28,7 @@ def check_approved_deployments(app_configs: Any = None, **kwargs: Any) -> list[c
         )
     except ValidationError as error:
         issue = error.errors(include_url=False, include_input=False)[0]
-        location = ".".join(str(part) for part in issue["loc"][1:])
+        location = ".".join(str(part) for part in issue["loc"])
         return [checks.Error(
             f"{SETTING} is invalid at {location or 'its root'}: {issue['msg']}. Each role maps to a list of "
             "entries naming backend, native_model and endpoint, with optional model and provider pins.",

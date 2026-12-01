@@ -159,6 +159,24 @@ def test_saving_and_publishing_admit_config_values_for_the_actor(execution, regi
     assert Workflow.objects.publish(workflow, expected_revision=saved.revision, actor=actor).version
 
 
+def test_published_step_config_reads_the_published_node_only(execution, register_step):
+    """Absent, unpublished and stepless workflows answer None; a published node its parsed config."""
+    actor, _ = execution
+    register_step(AdmittedEcho)
+    draft = document("entry", step="admitted_echo")
+    draft["nodes"]["entry"]["config"] = {"target": "admitted"}
+    assert Workflow.objects.published_step_config("step_config", "admitted_echo") is None
+    workflow = load_workflow(draft, key="step_config", actor=actor, publish=False)
+    assert Workflow.objects.published_step_config("step_config", "admitted_echo") is None
+    Workflow.objects.publish(
+        workflow, expected_revision=Workflow.system_queryset().values_list("draft_revision", flat=True).get(
+            pk=workflow.pk,
+        ), actor=actor,
+    )
+    assert Workflow.objects.published_step_config("step_config", "admitted_echo") == AdmittedConfig(target="admitted")
+    assert Workflow.objects.published_step_config("step_config", "echo") is None
+
+
 @pytest.mark.parametrize("outcome", ["done", "left", "right", "error"])
 def test_publication_rejects_empty_target_lists(execution, outcome):
     """Every next entry declares an edge; ending a branch requires omission."""

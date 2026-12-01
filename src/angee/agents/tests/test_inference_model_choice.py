@@ -229,6 +229,19 @@ def test_the_system_check_refuses_a_malformed_lock_at_startup(settings: Any, pol
     assert error.id == "agents.E001" and "ANGEE_INFERENCE_APPROVED_DEPLOYMENTS is invalid" in error.msg
 
 
+@pytest.mark.parametrize("policy, location", [
+    ({"mapping": [{"backend": "ollama", "native_model": "x", "endpoint": "", "natve_model": "x"}]},
+     "mapping.0.natve_model"),
+    ({"mapping": [{"native_model": "x", "endpoint": ""}]}, "mapping.0.backend"),
+    ({"mapping": None}, "mapping:"),
+    ([], "its root"),
+])
+def test_the_system_check_names_the_role_and_entry_it_refuses(settings: Any, policy: Any, location: str) -> None:
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = policy
+    (error,) = check_approved_deployments()
+    assert f"is invalid at {location}" in error.msg
+
+
 @pytest.mark.parametrize("policy", [None, {}, lock("ordinary"), {"mapping": [], "classification": ()}])
 def test_the_system_check_accepts_a_well_formed_lock(settings: Any, policy: Any) -> None:
     settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = policy

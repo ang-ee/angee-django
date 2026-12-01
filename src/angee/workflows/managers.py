@@ -201,6 +201,17 @@ class WorkflowManager[T: Workflow](AngeeHistoryManager[T]):
                 )
         return issues
 
+    def published_step_config(self, key: str, step: str) -> Any:
+        """Return the parsed config of ``step`` in workflow ``key``'s published version, or ``None``.
+
+        ``None`` also when the workflow is absent or unpublished. The read is a
+        system read: a published graph's configuration is deployment metadata, which
+        callers compose into an actor-scoped decision of their own.
+        """
+        workflow = self.model.system_queryset().filter(key=key).select_related("published").first()
+        published = workflow.published if workflow is not None else None
+        return published.definition.step_config(step) if published is not None else None
+
     def _resolve_awaits(self, declarations: list[tuple[str, Body, list[str | int]]], actor: Any) -> list[Issue]:
         """Resolve all awaited contracts in one read-scoped query, with per-node failures."""
         issues: list[Issue] = []

@@ -523,6 +523,12 @@ class InferenceModelManager[ModelT: InferenceModel](AngeeHistoryManager[ModelT])
         model is the choice, or ``None`` when the catalogue offers none.
         ``catalogue_default=False`` keeps an empty choice empty, for a caller whose
         retained evidence names the model it was given.
+
+        A given id the actor cannot read is refused apart from one that no longer
+        exists, on purpose: the person who configured the step must know whether
+        to ask for access or pick another model. The difference reaches only the
+        actor who named that id: a run's starter or a step's configurer, through
+        the run's failure or the draft's ``config_reference`` issue.
         """
 
         if selected := model or configured:

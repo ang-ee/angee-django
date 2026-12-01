@@ -36,14 +36,17 @@ live in code docstrings.
     admits its configured model for that person; a refusal is a
     `config_reference` issue. `DecisionProposal`'s validator now resolves
     actions only for a context that names `records`, so a decision node's config
-    validates under that context too.
+    validates under that context too. `Workflow.objects.published_step_config(key,
+    step)` (over `Definition.step_config(step)`) answers a published step's parsed
+    config, or `None`, for consumers that follow a step's configuration elsewhere.
   - `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS` entries are
     `InferenceDeploymentApproval` (`angee.agents.constants`): `backend`,
     `native_model` and `endpoint` are required, and `model` and `provider`
     optionally pin catalogue rows; pin `provider` to bind one account. An entry
     matches when each of its keys equals the deployment's identity, with the
     endpoint in its canonical form. Unset still leaves every role unrestricted.
-    The `agents.E001` system check refuses a malformed lock at startup.
+    The `agents.E001` system check refuses a malformed lock at startup, naming
+    the role and entry it refuses (`mapping.0.native_model`).
   - `workflows_extraction`'s steps admit their models through
     `choose(..., catalogue_default=False)`, replacing the private `_model`
     loader. The models stay run input from the composing workflow, so the
