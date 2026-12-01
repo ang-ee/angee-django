@@ -28,6 +28,7 @@ from tempfile import NamedTemporaryFile, TemporaryDirectory
 from typing import Any
 
 from django.core.exceptions import ImproperlyConfigured
+from django.template import Context, Engine
 
 SETTINGS_MODULE = "composed_test_settings"
 TEST_APPS_INI = "angee_test_apps"
@@ -98,6 +99,13 @@ def scrubbed(environ: Mapping[str, str]) -> dict[str, str]:
         name: value for name, value in environ.items()
         if not name.startswith(SCRUBBED_PREFIXES) and name not in SCRUBBED_NAMES
     }
+
+
+def render_project_entrypoint(source_root: Path, filename: str, **inputs: str) -> str:
+    """Render the project scaffold's Python fixtures, which use Django-compatible syntax."""
+
+    engine = Engine(dirs=[str(source_root / "templates/projects/web/template")])
+    return engine.get_template(f"{filename}.jinja").render(Context(inputs, autoescape=False))
 
 
 def write(

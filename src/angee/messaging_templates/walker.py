@@ -73,6 +73,7 @@ from angee.messaging_templates.engine import (
     MESSAGE_TEMPLATE_REFUSED,
     RENDER_FAILED,
     SUBJECT_TOO_LONG,
+    VALUE_BUDGET_REFUSAL,
     VALUE_ITEMS_LIMIT,
     VALUE_NOT_LINKABLE,
     VALUE_NOT_PRINTED,
@@ -640,9 +641,15 @@ class TemplateWalk:
                     "The values hold a character no mail can encode, a lone surrogate.", INVALID_VALUES,
                     RefusalSource.VALUES,
                 )
-            errors = _value_errors(data, self.declared)
+            errors, items = _value_errors(data, self.declared)
             if errors:
                 raise _refused(INVALID_VALUES, (errors, RefusalSource.VALUES))
+            if items > VALUE_ITEMS_LIMIT:
+                raise refusal_item(
+                    "The values hold %(count)d list items, over %(limit)d.",
+                    INVALID_VALUES, RefusalSource.VALUES,
+                    params={"count": items, "limit": VALUE_ITEMS_LIMIT, VALUE_BUDGET_REFUSAL: True},
+                )
             tree = _tree(self.declared)
             shaped = {key: _shaped(data[key], subtree, (key,), errors) for key, subtree in tree.items() if key in data}
             lacking = [  # the row's text reads these unguarded
@@ -891,9 +898,9 @@ def _plain(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip() + "\n"
 
 
-def _value_errors(data: Any, declared: Iterable[str]) -> list[str]:
+def _value_errors(data: Any, declared: Iterable[str]) -> tuple[list[str], int]:
     """What is wrong with ``data`` as a whole, read before undeclared keys are dropped: a path is named only when it
-    is a prefix the row declares; a caller's own key, which may be its data, is not."""
+    is a prefix the row declares. Also return the count of nested list items."""
 
     named = {".".join(prefix) for prefix in _prefixes(tuple(path.split(".")) for path in declared)}
     errors: list[str] = []
@@ -908,11 +915,9 @@ def _value_errors(data: Any, declared: Iterable[str]) -> list[str]:
             pending.extend((f"{path}.*", item) for item in value)
         elif isinstance(value, dict):
             pending.extend((f"{path}.{key}" if path else str(key), item) for key, item in value.items())
-    if items > VALUE_ITEMS_LIMIT:
-        errors.append(f"The values hold {items} list items, over {VALUE_ITEMS_LIMIT}.")
     reserved = sorted(RESERVED_VARIABLE_ROOTS & set(data)) if isinstance(data, dict) else []
     errors.extend(f"{name} is a name the mail supplies, not a value." for name in reserved)
-    return errors
+    return errors, items
 
 
 def _tree(declared: Iterable[str]) -> dict[str, Any]:

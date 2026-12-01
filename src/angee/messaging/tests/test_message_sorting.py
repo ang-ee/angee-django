@@ -124,14 +124,14 @@ def test_sender_projection_matches_visible_identity_and_regates_elevated_parents
     other = get_user_model().objects.create_user(username="sender-name-other")
     expected = {}
     with system_context(reason="test.messaging.sender_names.seed"):
-        party = Party.objects.create(created_by=owner, display_name="Curated name")
+        party = Party.objects.create(created_by=owner, display_name="curated name")
         blank_party = Party.objects.create(created_by=owner, display_name="")
         hidden_party = Party.objects.create(created_by=other, display_name="Hidden curated name")
         cases = [
-            (party, True, "Envelope", owner, "Curated name"),
-            (party, False, "Envelope", owner, "Envelope"),
-            (blank_party, True, "Envelope", owner, "Envelope"),
-            (hidden_party, True, "Visible envelope", owner, "Visible envelope"),
+            (party, True, "envelope", owner, "curated name"),
+            (party, False, "envelope", owner, "envelope"),
+            (blank_party, True, "envelope", owner, "envelope"),
+            (hidden_party, True, "visible envelope", owner, "visible envelope"),
             (None, False, "", owner, "sender-4@example.com"),
             (party, True, "Hidden envelope", other, ""),
         ]

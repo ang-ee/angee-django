@@ -38,6 +38,7 @@ from angee.base.fields.relations import RetainedGenericRelation
 from angee.base.models.identity import instance_from_public_id
 from angee.base.permissions import actor_user_id
 from angee.base.refs import generic_pointer_model
+from angee.messaging.evidence import authenticated_author_id
 
 if TYPE_CHECKING:
     from django.contrib.auth.base_user import AbstractBaseUser
@@ -345,6 +346,7 @@ class ThreadedModelMixin(models.Model):
         self,
         body: str,
         *,
+        authored_user: Any = None,
         attachments: tuple[models.Model, ...] = (),
         recipient_user_ids: tuple[Any, ...] = (),
         autofollow_recipients: bool = False,
@@ -372,6 +374,7 @@ class ThreadedModelMixin(models.Model):
             subtype_key=subtype_key,
             parent=parent,
             autofollow_author=self.thread_autofollow_author,
+            authored_user=authored_user,
             idempotency_key=idempotency_key,
             idempotency_actor=idempotency_actor,
         )
@@ -559,19 +562,29 @@ class ThreadedModelMixin(models.Model):
         recipient_user_ids: tuple[Any, ...],
         autofollow_recipients: bool,
         autofollow_author: bool,
+        authored_user: Any = None,
         idempotency_key: str | None = None,
         idempotency_actor: SubjectRef | None = None,
     ) -> Message:
         """Post one user-authored chatter message after enforcing this row's post policy.
 
         User posts ride the actor's :attr:`thread_post_access`; the message itself is
-        written by the shared system-write owner (:meth:`message_system_post`), so the
+        written by the shared system-write owner (:meth:`_write_thread_post`), so the
         post gate lives in exactly one place and the automatic-log path can reuse that
         write without it.
         """
 
         self.require_post()
-        return self.message_system_post(
+        author_id = None
+        if authored_user is not None:
+            if is_sudo():
+                raise PermissionDenied("Original authorship requires an ordinary user post.")
+            actor = self.actor() if isinstance(self, RebacMixin) else None
+            author_id = authenticated_author_id(
+                authored_user, actor=actor if actor is not None else current_actor(),
+            )
+        return self._write_thread_post(
+            original_author_id=author_id,
             body=body,
             attachments=attachments,
             message_type=message_type,
@@ -609,6 +622,20 @@ class ThreadedModelMixin(models.Model):
         through :meth:`_message_post`, which adds the post gate and autofollow policy.
         """
 
+        return self._write_thread_post(
+            body=body, attachments=attachments, message_type=message_type, subtype_key=subtype_key,
+            parent=parent, recipient_user_ids=recipient_user_ids, autofollow_author=autofollow_author,
+            autofollow_recipients=autofollow_recipients, idempotency_key=idempotency_key,
+            idempotency_actor=idempotency_actor, original_author_id=None,
+        )
+
+    def _write_thread_post(
+        self, *, body: str, attachments: tuple[models.Model, ...], message_type: Message.MessageKind | None,
+        subtype_key: str, parent: Message | None, recipient_user_ids: tuple[Any, ...],
+        autofollow_author: bool, autofollow_recipients: bool, idempotency_key: str | None,
+        idempotency_actor: SubjectRef | None, original_author_id: Any,
+    ) -> Message:
+        """Share the chatter write after the caller established its author or system intent."""
         with transaction.atomic():
             bound_actor = self.actor() if isinstance(self, RebacMixin) else None
             scope_actor = idempotency_actor or bound_actor or current_actor()
@@ -635,6 +662,7 @@ class ThreadedModelMixin(models.Model):
                     autofollow_recipients=autofollow_recipients,
                     idempotency_key=idempotency_key,
                     idempotency_actor=scope_actor,
+                    original_author_id=original_author_id,
                 )
 
     def _system_post_pipeline(
@@ -652,14 +680,16 @@ class ThreadedModelMixin(models.Model):
         autofollow_recipients: bool,
         idempotency_key: str | None,
         idempotency_actor: SubjectRef | None,
+        original_author_id: Any,
     ) -> Message:
         """Run the elevated system-post write; split out for readability only."""
 
         record = attachment.require_threaded_target()
-        return message_model.objects.post_to_thread(
+        return message_model.objects._post_to_thread(
             attachment.thread,
             body=body,
             created_by_id=_actor_user_id(self),
+            original_author_id=original_author_id,
             attachment=attachment,
             record=record,
             attachments=attachments,

@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import replace
+from hashlib import sha256
 from threading import Barrier
 from traceback import format_exception
 from types import SimpleNamespace
@@ -195,6 +196,21 @@ def test_a_carrier_a_retained_revision_holds_is_never_purged(evidence):
         assert File.objects.filter(pk=carrier.pk).exists()
 
 
+def _replace_external_source(source):
+    """Publish changed bytes at the test drive's indexed source key."""
+    content = b"Revised note at the same source key.\n"
+    with system_context(reason="test extraction external source change"):
+        path = source.local_path()
+        assert path is not None
+        path.write_bytes(content)
+        digest = sha256(content).hexdigest()
+        updated = File.objects.index_external(
+            drive=source.drive, storage_path=source.storage_path, filename=source.filename,
+            content_hash=digest, size_bytes=len(content), mime_type="text/plain",
+        )
+    assert updated.pk == source.pk and updated.content_hash == digest != source.content_hash
+
+
 def test_allocation_rechecks_the_source_identity_after_carrier_preparation(evidence, monkeypatch):
     retain, values = evidence
     read = PartCarrier.read
@@ -203,7 +219,7 @@ def test_allocation_rechecks_the_source_identity_after_carrier_preparation(evide
 
     def change_source(self, file):
         part = read(self, file)
-        File._base_manager.filter(pk=values["target"].pk).update(content_hash="b" * 64)
+        _replace_external_source(values["target"])
         return part
 
     monkeypatch.setattr(PartCarrier, "read", change_source)
@@ -348,7 +364,7 @@ def test_retention_waits_for_a_held_file_and_refuses_its_committed_change(eviden
                 if change == "carrier purge":
                     locked.purge()
                 else:
-                    File._base_manager.filter(pk=held.pk).update(content_hash="b" * 64)
+                    _replace_external_source(locked)
         expected = "carrier changed before retention" if change == "carrier purge" else "source changed"
         with pytest.raises(ValidationError, match=expected):
             future.result(timeout=10)
@@ -524,6 +540,27 @@ def test_read_only_target_access_cannot_retain_or_advance_lineage(evidence, exis
     assert Extraction.objects.count() == int(existing)
     if base is not None:
         assert ExtractionLineage.objects.get(pk=base.lineage_id).head_id == base.pk
+
+
+def test_profile_can_admit_derived_capture_without_admitting_correspondence(evidence, monkeypatch):
+    retain, values = evidence
+    owner = values["actor"]
+    target = values["target"]
+    reader = get_user_model().objects.create_user(username="derived-capture-reader")
+    target.with_actor(owner).grant_record_access("viewer", reader)
+    default = NotesProfile.require_retention
+
+    def derived_capture(cls, source, *, actor, correspondence):
+        if correspondence:
+            default(source, actor=actor, correspondence=True)
+        else:
+            source.require_access("read", actor=actor)
+
+    monkeypatch.setattr(NotesProfile, "require_retention", classmethod(derived_capture))
+    retained = retain(actor=reader)
+    assert retained.created_by_id == reader.pk
+    with pytest.raises(PermissionDenied, match="Write access"):
+        retain(actor=reader, request_key="replace-identities", identity_mapping={"/documents/0": "new"})
 
 
 def test_actor_scoped_carrier_reads_do_not_join_guarded_sources_around_an_elevated_base_copy(evidence):

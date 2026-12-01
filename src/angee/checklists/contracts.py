@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
 from django.db import models
@@ -34,6 +34,16 @@ RESERVED_CATEGORY_KEYS = frozenset({"status", "next_blocking"})
 
 
 @dataclass(frozen=True)
+class ChecklistFinding:
+    """An evaluated item and the exact readable records supporting it."""
+
+    key: str
+    status: str
+    detail: str = ""
+    evidence: Iterable[models.Model] = ()
+
+
+@dataclass(frozen=True)
 class ChecklistCategory:
     """One labelled group of items; a checklist's categories are ordered as declared."""
 
@@ -61,6 +71,7 @@ class Checklist:
 
     categories: tuple[ChecklistCategory, ...] = ()
     items: tuple[ChecklistItem, ...] = ()
+    supersessions: Mapping[str, tuple[str, ...]] = field(default_factory=dict, hash=False)
     _index: dict[str, ChecklistItem] = field(init=False, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
@@ -73,10 +84,19 @@ class Checklist:
         *,
         categories: Iterable[ChecklistCategory] = (),
         items: Iterable[ChecklistItem] = (),
+        supersessions: Mapping[str, tuple[str, ...]] | None = None,
     ) -> Checklist:
-        """Return this checklist with ``categories`` and ``items`` appended in order."""
+        """Append declarations and name the findings that replace retired attention.
 
-        return Checklist(categories=(*self.categories, *categories), items=(*self.items, *items))
+        Superseded attention remains visible until every replacement has a
+        readable result on the current revision.
+        """
+        if supersessions is not None and self.supersessions.keys() & supersessions.keys():
+            raise ValueError("A retired checklist key has more than one supersession declaration.")
+        return Checklist(
+            categories=(*self.categories, *categories), items=(*self.items, *items),
+            supersessions={**self.supersessions, **(supersessions or {})},
+        )
 
     @property
     def keys(self) -> tuple[str, ...]:
@@ -109,4 +129,11 @@ class Checklist:
         for item in self.items:
             if item.category is not None and item.category not in category_keys:
                 problems.append(f"item {item.key!r} names the undeclared category {item.category!r}")
+        for key, replacements in sorted(self.supersessions.items()):
+            if key in item_keys:
+                problems.append(f"superseded item {key!r} is still declared")
+            if not replacements or len(set(replacements)) != len(replacements):
+                problems.append(f"superseded item {key!r} requires distinct replacement keys")
+            if missing := set(replacements) - set(item_keys):
+                problems.append(f"superseded item {key!r} names undeclared replacements {sorted(missing)!r}")
         return problems

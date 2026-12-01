@@ -169,11 +169,22 @@ Run admission stores its origin and exactly one protected cause in the same
 insert: a parent step, a prior run, or a trigger event. Manual runs have no cause.
 A subject model may implement [`RunSubject`](subjects.py) to own admission and
 settlement of root runs about its records. The engine locks the run, then the
-declared subject, and calls `admit_run(run)` after insertion and before retry
-replanning. A refusal raises `ValidationError` and rolls back admission or retry.
+declared subject through its existing `PersistenceMixin.lock_subject()` owner.
+Plain Django subjects use a row lock. The engine calls `admit_run(run)` after
+insertion and before retry replanning. A refusal raises `ValidationError` and rolls back admission or retry.
 The single terminal writer calls `settle_run(run, status)` in the same transaction
 as the first terminal transition; the callback sees the persisted terminal output.
-Children and repeated terminal operations do not invoke these hooks. Hooks must
+Children and repeated terminal operations do not invoke these hooks.
+Consumers can observe admission and status changes through
+[`run_state_changed`](signals.py). It wakes consumers after commit with the run ID
+and transition facts. Use current queries to decide readiness. Terminal cleanup
+remains in the writer's transaction through `run_stopping`.
+`WorkflowRunQuerySet.with_ancestors()` and `with_descendants()` follow both owned
+and continuation relationships. An admission that must freeze contributing work locks the run forest with
+`lock_run_tree` as named system work, then locks its subject and rereads root membership and inputs.
+Register contributing roots and obligations in the owning write transaction, before
+relying on committed wakes or dispatch.
+Hooks must
 perform database work only, with settlement kept to a small compare-and-set.
 Deleting a subject does not prevent terminal settlement of its retained run;
 there is no subject row to notify. Admission and reopening require it to exist.
