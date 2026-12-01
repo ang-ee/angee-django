@@ -14,7 +14,7 @@ _message_after_copy: |
   - process (default): Django, Celery, Vite, and Storybook run as local processes;
     {% if postgres_mode == "external" or redis_mode == "external" %}bundled Postgres and Redis run as containers with published ports; external ones are servers this stack does not run.{% else %}Postgres and Redis run as containers with published ports.{% endif %}
   - docker: Django, Celery, Vite, Storybook, Playwright{% if postgres_mode == "external" %}{% else %}, Postgres{% endif %}{% if redis_mode == "external" %}{% else %}, and Redis{% endif %} run as
-    containers; the operator daemon remains host-local and orchestrates Docker.{% if postgres_mode == "external" %} PostgreSQL: {{ postgres_host }}:{{ postgres_port }}/{{ postgres_db }} as {{ postgres_user }} (set db-password to that role's password).{% endif %}{% if redis_mode == "external" %} Redis: {{ redis_host }}:{{ redis_port }} (databases {{ redis_db }} and {{ redis_broker_db }}).{% endif %}
+    containers; the operator daemon remains host-local and orchestrates Docker.{% if postgres_mode == "external" %} PostgreSQL: {{ postgres_host }}:{{ postgres_port }}/{{ postgres_db }} as {{ postgres_user }} ({% if postgres_password_env %}export {{ postgres_password_env }} with that role's password for the first bring-up, or {% endif %}set db-password to it).{% endif %}{% if redis_mode == "external" %} Redis: {{ redis_host }}:{{ redis_port }} (databases {{ redis_db }} and {{ redis_broker_db }}).{% endif %}
 
   1. Prepare tracked migration history before first provisioning.
      In process mode, run each prerequisite explicitly:
@@ -65,9 +65,10 @@ _angee:
     `postgres_mode: external` and `redis_mode: external` point the stack at
     servers it does not run. As with stacks/staging, `angee init --repository`
     adds an addon repository the host installs, `--extra-source` one that is
-    only checked out, and `roots` names the root apps to enable; each
-    repository gets a src slot, and its web fragments and e2e package join the
-    host's JS workspace.
+    only checked out, `roots` names the root apps to enable, and
+    `settings_file` names a product's settings layer; each repository gets a
+    src slot, and its web fragments and e2e package join the host's JS
+    workspace.
   inputs:
     operator_image:
       type: str
@@ -247,6 +248,16 @@ postgres_user:
   type: str
   default: angee
   help: Role name; the db-password secret is this role's password.
+
+# External mode imports db-password from this environment variable at the first
+# bring-up; the operator keeps the value in the stack's secrets backend and never
+# writes it to angee.yaml. A set secret wins, so `angee secret set db-password`
+# still works, and an empty name declares the secret without an import. The
+# default avoids the ANGEE_SECRET_* names the env-file backend stores its keys under.
+postgres_password_env:
+  type: str
+  default: PG_PASSWORD
+  help: External only; environment variable the db-password secret is imported from at the first bring-up (empty = set it with `angee secret set db-password`).
 
 # Redis: `bundled` runs a Redis container per stack; `external` points the stack
 # at a server it does not run (no redis service or port lease). Stacks sharing one
@@ -447,6 +458,16 @@ roots:
   type: str
   default: ""
   help: Comma-separated root apps appended to INSTALLED_APPS (e.g. "shop.catalog,shop.checkout"); everything they require is enabled with them.
+
+# A product's own settings, kept in its repository instead of an edit to the
+# rendered settings.yaml: every Python service and job loads the file as
+# YAMLCONF_CONFFILE, the final layer after the host's settings.yaml. The roster
+# stays in settings.yaml, so name roots with `roots`, not in this file.
+settings_file:
+  type: str
+  default: ""
+  validator: '{% if settings_file and settings_file|first == "/" %}settings_file is a path relative to the stack root, e.g. workspaces/src/<repository>/deploy/settings.yaml.{% endif %}'
+  help: Settings file loaded after the host's settings.yaml, relative to the stack root (e.g. workspaces/src/angee-shop/deploy/settings.yaml); empty loads none.
 
 
 django_port:

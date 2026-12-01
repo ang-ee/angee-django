@@ -13,7 +13,7 @@
 {# Wrapper-provided variables: stack_flavor, runtime_mode, postgres_user/_db/_address and redis_address/_db/_broker_db #}
 {# (the body composes database_url, redis_url, and celery_broker_url from them), operator_url, #}
 {# mcp_url, operator_bind, pgdata_mount, (process only) app_source; framework_source — plus the dev #}
-{# copier inputs postgres_mode and redis_mode (unset for local), addons_profile, work_state_source, vcs, slot_mode, the dev and staging inputs repositories / extra_sources (deploy_keys is staging's alone), and (both templates) sentry_dsn / sentry_web_dsn. #}
+{# copier inputs postgres_mode and redis_mode (unset for local), addons_profile, work_state_source, vcs, slot_mode, the dev and staging inputs repositories / extra_sources / settings_file (deploy_keys is staging's alone, postgres_password_env dev's), and (both templates) sentry_dsn / sentry_web_dsn. #}
 {# Three more wrapper-set flags, each empty unless a wrapper sets it: bootstrap_admin (with admin_username and #}
 {# admin_email) renders the first-admin secret and its provision values; dev_tools renders Storybook and the #}
 {# Playwright services of a containerized framework stack; author_history renders the makemigrations job. #}
@@ -94,7 +94,8 @@ secrets:
   admin-password: { generated: true, length: 32 }
 {% endif %}
 {% if postgres_mode == "external" %}  # Must equal the external server's password for the postgres_user role ({{ postgres_user }}).
-  db-password: { required: true }
+{% if postgres_password_env %}  # Imported from the environment variable {{ postgres_password_env }} at the first bring-up, then kept in the secrets backend.
+{% endif %}  db-password: { required: true{% if postgres_password_env %}, import: "env:{{ postgres_password_env }}"{% endif %} }
 {% else %}  # The Postgres superuser password. Generated base64url (URL-safe, so it embeds in
   # the DATABASE_URL userinfo with no percent-encoding) and shared by the postgres
   # service and the django DATABASE_URL.

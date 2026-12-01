@@ -100,7 +100,12 @@ angee init shop-dev --yes \
   package out.
 - `roots` appends the named apps to `INSTALLED_APPS` after the profile's roster.
   The repository's other apps stay off.
-- A product built on arpee adds `--input include_arp=true`.
+- `settings_file` names a settings file in a repository, relative to the stack
+  root, as in [staging](#deploy-a-staging-host-in-one-command); every Python
+  service and job loads it after the host's `settings.yaml`.
+- A product built on arpee adds `--input include_arp=true`; one on a shared
+  PostgreSQL server adds the
+  [external inputs](#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers).
 - A dev stack asks for no deploy keys: git fetches every repository with your
   own SSH identity.
 
@@ -192,17 +197,25 @@ and a database owned by that role. Stacks on one server share its
 `max_connections`; size it with the connection budget in
 [the stack guide](../docs/stack.md#stack-serve-mode) summed over every stack.
 
-For a new stack, render it with the external inputs, store the role's password
-as the `db-password` secret, then bring it up:
+For a new stack, put the role's password in `PG_PASSWORD`, render the stack with
+the external inputs, then run the stack's first command from the same shell
+(`angee dev`, or the jobs that author a new host's history first):
 
 ```sh
+read -rs PG_PASSWORD; export PG_PASSWORD
 angee stack init <template> <root> --input postgres_mode=external \
   --input postgres_host=127.0.0.1 --input postgres_port=5433 \
   --input postgres_db=app_db --input postgres_user=app_role
-angee --root <root> secret set db-password --stdin
+angee --root <root> dev
 ```
 
-`db-password: { required: true }` fails only when the secret is absent.
+External mode declares `db-password: { required: true, import: "env:PG_PASSWORD" }`.
+The first command that resolves the stack's secrets reads the variable, stores
+the value in the stack's secrets backend and reads the variable no more; the
+password is never written to `angee.yaml`. An unset variable stops that command
+with the operator's own message. A secret already set wins, so `angee --root <root> secret set
+db-password --stdin` works instead. `postgres_password_env` names another
+variable, and an empty name declares the secret without an import.
 
 To convert an existing bundled stack:
 

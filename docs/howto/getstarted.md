@@ -236,10 +236,27 @@ cd shop-dev
 Then continue with the jobs of step 2. Each repository is cloned into
 `sources_home` and gets a slot under `workspaces/src/`; the host installs it,
 adds its web fragments and its `e2e` package to the JS workspace, and enables
-only the apps `roots` names. No file is edited by hand, and
+only the apps `roots` names. `--input settings_file=<path>` adds a settings
+file the product keeps in its repository. No file is edited by hand, and
 `angee stack update --template` keeps the repositories and the roots.
 [Templates](../../templates/README.md#develop-a-consumer-product-in-one-command)
 has the details.
+
+To use a database on a PostgreSQL server the stack does not run, pass its
+database and role, and give the role's password in `PG_PASSWORD` to the shell
+that runs the stack's first command:
+
+```sh
+read -rs PG_PASSWORD; export PG_PASSWORD
+angee init shop-dev --yes … --input postgres_mode=external \
+  --input postgres_db=<db> --input postgres_user=<role>
+cd shop-dev   # then the jobs of step 2 and `angee dev`, from this shell
+```
+
+The stack's first command stores the password in its secrets, never in
+`angee.yaml`; later commands do not read the variable.
+[Connect to shared servers](../../templates/README.md#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers)
+covers the host, the port and Redis.
 
 ### Containerized mode and remote hosts
 

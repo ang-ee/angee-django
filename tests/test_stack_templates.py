@@ -537,6 +537,7 @@ def _render_dev_stack(
     postgres_db: str = "angee",
     postgres_user: str = "angee",
     postgres_port: int = 5433,
+    postgres_password_env: str = "PG_PASSWORD",
     redis_mode: str = "bundled",
     redis_host: str = "127.0.0.1",
     redis_port: int = 6379,
@@ -544,6 +545,7 @@ def _render_dev_stack(
     redis_broker_db: int = 1,
     sentry_dsn: str = "",
     sentry_web_dsn: str = "",
+    settings_file: str = "",
     serve_mode: str = "development",
     serve_workers: int = 2,
     db_pool_max_size: int = 2,
@@ -588,6 +590,7 @@ def _render_dev_stack(
         "postgres_db": postgres_db,
         "postgres_user": postgres_user,
         "postgres_port": str(postgres_port),
+        "postgres_password_env": postgres_password_env,
         "process_compose_port": "8080",
         "project_name": "app",
         "project_path": project_path,
@@ -599,6 +602,7 @@ def _render_dev_stack(
         "repositories": json.dumps(list(repositories)),
         "sentry_dsn": sentry_dsn,
         "sentry_web_dsn": sentry_web_dsn,
+        "settings_file": settings_file,
         "runtime_mode": _runtime_mode,
         "serve_mode": serve_mode,
         "serve_workers": str(serve_workers),
@@ -1511,7 +1515,7 @@ def test_dev_stack_external_postgres_uses_server_without_stack_resources(
     assert "postgres" not in stack["services"]
     assert "postgres" not in stack["ports"]
     assert "pgdata" not in stack["persist"]
-    assert stack["secrets"]["db-password"] == {"required": True}
+    assert stack["secrets"]["db-password"] == {"required": True, "import": "env:PG_PASSWORD"}
     assert "${ports.postgres}" not in json.dumps(stack)
     assert stack["jobs"]["provision"]["depends_on"] == (
         ["compose"]
@@ -3086,13 +3090,13 @@ SHOP_SSH = _repository("git@github.com:acme/angee-shop.git", ref="feature/x")
 CATALOG = _repository("https://github.com/acme/angee-catalog.git")
 
 
-def test_dev_stack_takes_repositories_and_roots_as_staging_does() -> None:
-    """One grammar for both framework stacks; dev chains both lists' installs and the roots into the host."""
+def test_dev_stack_takes_a_products_inputs_as_staging_does() -> None:
+    """One grammar for both framework stacks; dev chains the installed repositories and the roots into the host."""
 
     dev = yaml.safe_load(DEV_COPIER.read_text(encoding="utf-8"))
     staging = yaml.safe_load(STAGING_COPIER.read_text(encoding="utf-8"))
     project = yaml.safe_load(PROJECT_COPIER.read_text(encoding="utf-8"))
-    for name in ("repositories", "extra_sources", "roots"):
+    for name in ("repositories", "extra_sources", "roots", "settings_file"):
         assert dev[name] == staging[name]
     assert (dev["repositories"]["type"], dev["repositories"]["default"]) == ("json", "[]")
     # A developer's own SSH identity reaches every repository: dev asks for no deploy keys.
@@ -3201,6 +3205,77 @@ def test_dev_chain_installs_each_repository_and_enables_only_the_named_roots() -
     assert _render_project_settings(**host, roots=project["roots"])["INSTALLED_APPS"] == [
         *roster, "shop.storefront", "shop.checkout",
     ]
+
+
+def _python_nodes(stack: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Return every job and service that runs the host's Python environment."""
+
+    return {
+        name: node
+        for section in ("jobs", "services")
+        for name, node in stack[section].items()
+        if "UV_PROJECT_ENVIRONMENT" in (node.get("env") or {})
+    }
+
+
+def test_dev_host_settings_carry_the_products_settings_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dev stack's settings_file is the final layer of the rendered host's settings, in either runtime."""
+
+    # Imported here: CI imports this module for its metadata nodes with Django's plugin off.
+    from angee.base.conf import configure
+
+    product = "workspaces/src/angee-shop/deploy/settings.yaml"
+    process = _render_dev_stack(settings_file=product)
+    docker = _render_dev_stack(_runtime_mode="docker", settings_file=product)
+    for stack, path in ((process, product), (docker, f"/app/{product}")):
+        nodes = _python_nodes(stack)
+        assert {"py-sync", "compose", "provision", "operator-schema", "django", "celery-worker"} <= set(nodes)
+        assert {node["env"]["YAMLCONF_CONFFILE"] for node in nodes.values()} == {path}
+    assert not any("YAMLCONF_CONFFILE" in node["env"] for node in _python_nodes(_render_dev_stack()).values())
+
+    # Load the rendered host's settings the way its Django process does: from the node's
+    # working directory (the stack root), with the node's own environment entries.
+    django = process["services"]["django"]
+    assert django["workdir"] == "source://app"
+    host = tmp_path / "host"
+    (host / product).parent.mkdir(parents=True)
+    settings = _render_project_settings(addon_installer_backend="operator", include_operator_installer=True)
+    (host / "settings.yaml").write_text(yaml.safe_dump(settings))
+    (host / product).write_text("SESSION_COOKIE_NAME: shop_session\nDEFAULT_FROM_EMAIL: Shop <shop@example.com>\n")
+    monkeypatch.chdir(host)
+    monkeypatch.setenv("DJANGO_COMPOSE_MODE", "write")
+    for name in ("ANGEE_PROJECT_DIR", "YAMLCONF_CONFFILE"):
+        monkeypatch.setenv(name, django["env"][name])
+    namespace: dict[str, Any] = {"__name__": "settings", "__file__": str(host / "settings.py")}
+    configure(namespace)
+    assert namespace["SESSION_COOKIE_NAME"] == "shop_session" != settings["SESSION_COOKIE_NAME"]
+    assert namespace["DEFAULT_FROM_EMAIL"] == "Shop <shop@example.com>"
+
+
+def test_external_postgres_imports_its_password_from_the_named_environment_variable() -> None:
+    """External mode reads db-password once from the environment; bundled mode keeps generating it."""
+
+    external = {"postgres_mode": "external", "postgres_user": "shop", "postgres_db": "shop"}
+    assert _render_dev_stack(**external)["secrets"]["db-password"] == {"required": True, "import": "env:PG_PASSWORD"}
+    named = _render_dev_stack(**external, postgres_password_env="SHOP_DB_PASSWORD")
+    assert named["secrets"]["db-password"] == {"required": True, "import": "env:SHOP_DB_PASSWORD"}
+    # An empty name declares the secret without an import: `angee secret set db-password` sets it.
+    assert _render_dev_stack(**external, postgres_password_env="")["secrets"]["db-password"] == {"required": True}
+
+    for stack in (
+        _render_dev_stack(),
+        _render_dev_stack(postgres_password_env="SHOP_DB_PASSWORD"),
+        _render_dev_docker_stack(),
+        _render_staging_stack(),
+        _render_local_stack(),
+    ):
+        assert stack["secrets"]["db-password"] == {"generated": True, "length": 32}
+
+    question = yaml.safe_load(DEV_COPIER.read_text(encoding="utf-8"))["postgres_password_env"]
+    assert (question["type"], question["default"]) == ("str", "PG_PASSWORD")
+    # Not a name the env-file backend stores its own keys under (`ANGEE_SECRET_<NAME>`),
+    # nor one the host reads as a setting (`ANGEE_*`, `YAMLCONF_*`).
+    assert not question["default"].startswith(("ANGEE_", "YAMLCONF_"))
 
 
 def test_project_installs_each_repository_from_its_slot_and_appends_named_roots() -> None:

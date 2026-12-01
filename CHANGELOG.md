@@ -10,15 +10,17 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
-- `stacks/dev` takes `repositories`, `extra_sources` and `roots` as
-  `stacks/staging` does, so a consumer product's dev stack renders from its
-  repositories in one command:
+- `stacks/dev` takes `repositories`, `extra_sources`, `roots` and
+  `settings_file` as `stacks/staging` does, so a consumer product's dev stack
+  renders from its repositories in one command:
   `angee init <dir> --repository <repo> --input roots=<apps>`. Each repository is
   a git source cached under `sources_home` with a `src` slot cut in `slot_mode`.
   The host requires the distribution named after the repository from that slot
   and enables only the named roots. The JS workspace reaches the repository's
-  web fragments and, in a dev stack, its `e2e` package. A dev stack asks for no
-  deploy keys. `angee stack update --template` replays the recorded lists. The
+  web fragments and, in a dev stack, its `e2e` package. `settings_file` is a
+  repository's settings layer, loaded by every Python service and job after the
+  host's `settings.yaml`. A dev stack asks for no deploy keys.
+  `angee stack update --template` replays the recorded lists. The
   JS workspace body moved to `stacks/_shared/pnpm-workspace.yaml.jinja`, which
   `stacks/staging` includes instead of the dev template's file; every stack
   rendered without repositories renders as before, byte for byte. It needs
@@ -27,7 +29,23 @@ live in code docstrings.
   **Upgrade:** a dev stack that wired a repository by hand renders it once with
   `angee stack update --template --repository <repo> --input roots=<apps>`,
   which records both. Preview it with `--dry-run`: the files edited by hand for
-  the repository are conflicts that `--overwrite` replaces.
+  the repository are conflicts that `--overwrite` replaces. Until `angee dev`
+  cuts the framework slot, `stacks/dev` resolves from the template registry, so
+  a render-only stack updates from the registry's `main`.
+
+- `stacks/dev` with `postgres_mode: external` imports `db-password` from the
+  environment: it declares `{ required: true, import: "env:PG_PASSWORD" }`, and
+  the stack's first command reads `PG_PASSWORD` once and keeps the value in the
+  stack's secrets backend, never in `angee.yaml`. A new stack on a shared server
+  needs no separate secret step:
+  `read -rs PG_PASSWORD; export PG_PASSWORD`, then
+  `angee init <dir> --input postgres_mode=external --input postgres_db=<db> --input postgres_user=<role>`
+  and `angee dev`. `postgres_password_env` names another variable; an empty one
+  declares the secret without an import. A set secret wins, so
+  `angee secret set db-password` still works. Bundled mode still generates the
+  password. **Upgrade:** none; an existing external stack already holds its
+  secret, and its next `stack update --template` only adds the `import`.
+  [Templates](templates/README.md#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers).
 
 - Addons lock django-zed-rebac 0.39.2, a patch under the existing pin: the first
   read of a broad actor in a process no longer recompiles every constant arm.
