@@ -2,10 +2,17 @@
 
 from collections.abc import Mapping
 from typing import Any
+from unittest.mock import patch
 
 from angee.decisions.contracts import DecisionFact
 from angee.decisions_messaging.models import FactPacket, fact_packet
-from angee.messaging_templates.engine import RENDER_BUDGET_EXCEEDED, VALUE_ITEMS_LIMIT, RefusalSource, refusal_item
+from angee.messaging_templates.engine import (
+    RENDER_BUDGET_EXCEEDED,
+    VALUE_ITEMS_LIMIT,
+    RefusalSource,
+    fit_template_values,
+    refusal_item,
+)
 from angee.provenance.evidence import FactAuthority
 
 
@@ -51,6 +58,34 @@ def test_thousands_of_facts_cannot_create_thousands_of_render_attempts() -> None
 
     packet = fact_packet(facts, (), values=_values, render=render)["packet"]
     assert attempts[0] == VALUE_ITEMS_LIMIT
-    assert len(attempts) <= VALUE_ITEMS_LIMIT.bit_length() + 1
+    assert len(attempts) <= VALUE_ITEMS_LIMIT.bit_length() + 2
     assert len(packet.tables[0]["rows"]) + packet.omitted_facts == len(facts)
     assert len(packet.tables[0]["rows"]) == 20
+
+def test_packet_normalizes_only_rows_within_the_native_item_capacity() -> None:
+    facts = (_fact("long", [[str(index)] for index in range(10_000)], columns=("Line",)),)
+    normalized = []
+    original = DecisionFact.text_rows
+
+    def rows(fact: DecisionFact) -> list[list[str]]:
+        normalized.append(len(fact.value))
+        return original(fact)
+
+    with patch.object(DecisionFact, "text_rows", rows):
+        packet = fact_packet(facts, (), values=_values, render=lambda _values: None)["packet"]
+    assert normalized == [VALUE_ITEMS_LIMIT]
+    assert packet.omitted_rows == packet.omitted_cells == 10_000 - VALUE_ITEMS_LIMIT
+
+
+def test_nonmonotonic_template_still_has_a_verified_mandatory_packet() -> None:
+    attempts = []
+
+    def render(values: Mapping[str, Any]) -> None:
+        size = values["units"]
+        attempts.append(size)
+        if size not in {0, 6}:
+            raise refusal_item("Over the native render budget.", RENDER_BUDGET_EXCEEDED, RefusalSource.VALUES)
+
+    fitted = fit_template_values(render, lambda size: {"units": size}, units=8)
+    assert attempts[:2] == [8, 0]
+    assert fitted["units"] in {0, 6}

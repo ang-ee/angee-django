@@ -194,8 +194,10 @@ def fit_template_values[ValuesT: Mapping[str, Any]](
 
     The caller supplies the complete payload, including fixed values and
     omission notices. Removing units must not increase its optional content.
-    Only native size and render-work refusals permit shrinking. Invalid values,
-    links, template structure and unrelated failures propagate normally. Every
+    The mandatory envelope must render on its own. Only native size and
+    render-work refusals permit shrinking. Errors raised for the mandatory
+    envelope or any attempted prefix propagate if they are unrelated to size.
+    Optional content never reached by native rendering is not validated here. Every
     returned candidate has rendered successfully. Conditional template branches
     can change the cost of a prefix, so maximal retention is not guaranteed.
     """
@@ -223,8 +225,12 @@ def fit_template_values[ValuesT: Mapping[str, Any]](
     values = values_for_prefix(units)
     if (failure := try_render(values)) is None:
         return values
-    first, last = 0, units - 1
-    fitted = None
+    if not units:
+        raise failure
+    fitted = values_for_prefix(0)
+    if (minimum_failure := try_render(fitted)) is not None:
+        raise minimum_failure
+    first, last = 1, units - 1
     while first <= last:
         size = (first + last) // 2
         candidate = values_for_prefix(size)
@@ -233,8 +239,6 @@ def fit_template_values[ValuesT: Mapping[str, Any]](
             first = size + 1
         else:
             last = size - 1
-    if fitted is None:
-        raise failure
     return fitted
 
 

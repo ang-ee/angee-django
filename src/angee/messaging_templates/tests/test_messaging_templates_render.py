@@ -74,10 +74,10 @@ from angee.messaging_templates.engine import (
     RenderBudget,
     RenderBudgetExceeded,
     breakable,
+    fit_template_values,
     register,
     url,
     wbr,
-    fit_template_values,
 )
 from angee.messaging_templates.html_checks import (
     LINK_ATTRIBUTES,
@@ -3723,12 +3723,12 @@ def test_fit_uses_native_nested_item_limit_and_does_not_hide_bad_links(plain: An
     result = fit_template_values(render, lambda size: {"items": ["a"] * size, "link": url}, units=1000)
     assert result["link"] == url
     assert len(result["items"]) <= 500
-    assert len(attempts) <= 12
+    assert len(attempts) <= 13
     assert "Record" in render(result).plain_text
     attempts.clear()
     with pytest.raises(ValidationError) as refusal:
         fit_template_values(
-            render, lambda size: {"items": ["a"] * size, "link": "not a link"}, units=4,
+            render, lambda size: {"items": ["a"] * size, "link": "not a link"}, units=1000,
         )
     assert {item.code for item in refusal.value.error_list} == {VALUE_NOT_LINKABLE}
-    assert attempts == [4]
+    assert attempts == [1000, 0]

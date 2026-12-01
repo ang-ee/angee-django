@@ -199,10 +199,12 @@ emphasis runs, each opening on one `![`. It previews at 1.09 to 1.10 times the r
 
 For a sender with an ordered optional prefix, `fit_template_values` uses the
 chosen template's actual render to fit the complete payload and its omission
-notices. Only native JSON or item-size refusals and render-work limits permit
-reducing the prefix. Invalid data, malformed links and template problems
-surface to the caller. Every accepted prefix rendered successfully. A
-conditional template can change work across prefixes, so retention need not
+notices. The mandatory envelope must render on its own. Only native size and
+render-work refusals permit reducing the prefix. Other errors in any attempted
+render surface to the caller. Content outside the attempted prefix is not
+validated by fitting. Callers validate any supplemental links they require to
+be well-formed even when omitted. Every accepted prefix rendered successfully.
+Conditional rendering can change work across prefixes, so retention need not
 be maximal.
 
 ## Rendering

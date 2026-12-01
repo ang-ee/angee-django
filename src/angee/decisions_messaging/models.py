@@ -477,6 +477,7 @@ class _FactTable:
     caption: str
     columns: list[str]
     rows: list[list[str]]
+    row_count: int
     scalar_shortened: tuple[int, ...] = ()
 
     @property
@@ -486,20 +487,29 @@ class _FactTable:
     def values(self, shown: int) -> dict[str, Any]:
         return {
             "caption": self.caption, "columns": self.columns, "rows": self.rows[:shown],
-            "more_rows": 0 if self.scalar else len(self.rows) - shown,
+            "more_rows": 0 if self.scalar else self.row_count - shown,
         }
 
 
-def _fact_table(run: DecisionFact | list[DecisionFact], *, text_limit: int) -> _FactTable:
+def _fact_table(
+    run: DecisionFact | list[DecisionFact], *, text_limit: int, max_rows: int | None = None,
+) -> _FactTable:
     if isinstance(run, list):
         rows, shortened = [], []
-        for fact in run:
+        for fact in run[:max_rows]:
             label = cut(fact.label, text_limit)
             value, value_shortened = _limited_fact_text(fact, text_limit)
             rows.append([label, value])
             shortened.append(int(label != fact.label) + int(value_shortened))
-        return _FactTable("", [], rows, tuple(shortened))
-    return _FactTable(cut(run.label, text_limit) + authority_note(run), list(run.columns or ()), run.text_rows())
+        return _FactTable("", [], rows, len(run), tuple(shortened))
+
+    # DecisionFact validates a table's value as a list of rows. Normalize only
+    # the rows that have a chance of fitting, through the same text API.
+    assert isinstance(run.value, list)
+    count = len(run.value)
+    if max_rows is not None and max_rows < count:
+        run = run.model_copy(update={"value": run.value[:max_rows]})
+    return _FactTable(cut(run.label, text_limit) + authority_note(run), list(run.columns or ()), run.text_rows(), count)
 
 
 def fact_tables(facts: Sequence[DecisionFact], *, text_limit: int) -> tuple[list[dict[str, Any]], int]:
@@ -575,17 +585,22 @@ def fact_packet[SupplementT](
 
     Native list limits bound the prefix search even if there are thousands of
     facts. The template's real rendering enforces JSON size, iteration, filter,
-    and output limits. Other template refusals surface to the sender.
+    and output limits. Other refusals from attempted renders surface to the sender.
     """
 
-    tables = [_fact_table(run, text_limit=text_limit) for run in fact_runs(facts)]
-    capacity = min(VALUE_ITEMS_LIMIT, sum(max(1, len(table.rows)) for table in tables) + len(supplements))
+    tables = []
+    available = VALUE_ITEMS_LIMIT
+    for run in fact_runs(facts):
+        table = _fact_table(run, text_limit=text_limit, max_rows=available)
+        available = max(0, available - max(1, table.row_count))
+        tables.append(table)
+    capacity = min(VALUE_ITEMS_LIMIT, VALUE_ITEMS_LIMIT - available + len(supplements))
 
     def prefix(units: int) -> dict[str, Any]:
         shown_tables = []
         omitted_facts = omitted_rows = omitted_cells = shortened_cells = 0
         for table in tables:
-            rows = len(table.rows)
+            rows = table.row_count
             shown = min(units, rows)
             if table.scalar:
                 omitted_facts += rows - shown
