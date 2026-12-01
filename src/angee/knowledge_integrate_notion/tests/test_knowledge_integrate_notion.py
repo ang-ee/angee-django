@@ -796,7 +796,15 @@ class NotionFixtureMapping(FieldMapping):
 @pytest.fixture
 def source_binding(bridge, api, settings):
     settings.ANGEE_FIELD_MAPPING_CLASSES = {"notion_fixture": f"{__name__}.NotionFixtureMapping"}
-    source = api.add(node(80, "Mapped data source", source=True), searchable=False)
+    data_source = node(80, "Mapped data source", source=True)
+    data_source["properties"] = {
+        "Title": {"id": "title", "type": "title"},
+        "Parent": {"id": "prnt", "type": "relation"},
+        "New title": {"id": "other", "type": "rich_text"},
+        "Value": {"id": "%3Fab", "type": "email"},
+        "Unbound": {"id": "private", "type": "email"},
+    }
+    source = api.add(data_source, searchable=False)
     api.sources[source] = []
     binding = {
         "data_source_id": source,
@@ -833,7 +841,10 @@ def selected_stream(bridge, binding):
 def test_mapping_import_reuses_identity_and_resolves_forward_reference(bridge, api, source_binding):
     binding, save = source_binding
     parent_id = str(UUID(int=82))
-    child_id = add_mapped_row(api, binding, 81, "Child", parent=parent_id, searchable=True)
+    child_id = add_mapped_row(
+        api, binding, 81, "Child", parent=parent_id, searchable=True,
+        properties={"Unbound": {"id": "private", "type": "email", "email": "private@example.net"}},
+    )
     assert add_mapped_row(api, binding, 82, "Parent") == parent_id
     api.refusals[f"pages/{child_id}/markdown"] = httpx2.Response(403)
     assert sync_bridge(bridge) == 3
@@ -842,6 +853,8 @@ def test_mapping_import_reuses_identity_and_resolves_forward_reference(bridge, a
     child = mapped.links.get(external_key=child_id)
     parent = mapped.links.get(external_key=parent_id)
     assert child.target.parent_id == parent.target.pk
+    assert child.source_payload["values"] == {"title": "Child", "prnt": [parent_id]}
+    assert "node" not in child.source_payload and "private@example.net" not in json.dumps(child.source_payload)
     assert child.source_label == "Child"
     assert child.source_url == f"https://www.notion.so/{UUID(child_id).hex}"
     assert api.requests.count(("POST", f"data_sources/{binding['data_source_id']}/query")) == 2
@@ -1006,3 +1019,80 @@ def test_empty_mapping_inventory_requires_exact_identity_confirmation(bridge, ap
     assert links.get(external_key=inaccessible).status == LinkStatus.FAILED
     conflict = links.get(external_key=contradictory).failures(open_only=True)[0]
     assert conflict.code == "notion_inconsistent_inventory"
+
+
+def test_mapping_schema_preflight_refuses_unknown_property_before_listing(bridge, api, source_binding):
+    binding, save = source_binding
+    add_mapped_row(api, binding, 81, "Row")
+    save({**binding, "field_map": {**binding["field_map"], "parent": "invalid"}})
+    with pytest.raises(IntegrationError, match="missing mapped properties for parent"):
+        sync_bridge(bridge)
+    assert not selected_stream(bridge, binding).links.exists()
+    assert ("POST", f"data_sources/{binding['data_source_id']}/query") not in api.requests
+
+
+def test_mapping_save_refuses_changed_identity_without_breaking_next_sync(bridge, api, source_binding):
+    binding, save = source_binding
+    add_mapped_row(api, binding, 81, "First")
+    sync_bridge(bridge)
+    stream = selected_stream(bridge, binding)
+    with pytest.raises(ValidationError, match="cannot change its order or target"):
+        save({**binding, "sequence": 20})
+    bridge.refresh_from_db()
+    assert bridge.config["mappings"][0]["sequence"] == 10
+    add_mapped_row(api, binding, 82, "Second")
+    assert sync_bridge(bridge) == 1
+    assert selected_stream(bridge, binding).pk == stream.pk
+
+
+def test_disabled_mapping_preserves_link_hold_and_resumes_withdrawal(bridge, api, source_binding):
+    binding, save = source_binding
+    key = add_mapped_row(api, binding, 81, "Held")
+    sync_bridge(bridge)
+    link = selected_stream(bridge, binding).links.get(external_key=key)
+    link.pin()
+    save({**binding, "enabled": False})
+    with pytest.raises(IntegrationError, match="Unpin or resolve held links"):
+        sync_bridge(bridge)
+    stream = selected_stream(bridge, binding)
+    assert stream.state == StreamState.OPEN and stream.cursor == {}
+    link.refresh_from_db()
+    assert link.pinned and link.status == LinkStatus.CURRENT
+    link.unpin()
+    assert sync_bridge(bridge) == 1
+    link.refresh_from_db()
+    assert link.status == LinkStatus.TOMBSTONE and link.target is not None
+
+
+def test_failed_mapped_identity_withdraws_only_when_exact_read_confirms_move(bridge, api, source_binding):
+    binding, _save = source_binding
+    moved = add_mapped_row(api, binding, 81, "Moved")
+    denied = add_mapped_row(api, binding, 82, "Denied")
+    neighbor = add_mapped_row(api, binding, 83, "Neighbor")
+    sync_bridge(bridge)
+    for key in (moved, denied):
+        del api.nodes[key]["properties"]["Parent"]
+    sync_bridge(bridge)
+    stream = selected_stream(bridge, binding)
+    assert stream.links.filter(status=LinkStatus.FAILED).count() == 2
+    api.sources[binding["data_source_id"]] = [neighbor]
+    api.nodes[moved]["parent"] = {"type": "page_id", "page_id": str(UUID(int=200))}
+    api.refusals[f"pages/{denied}"] = httpx2.Response(404)
+    sync_bridge(bridge)
+    assert stream.links.get(external_key=moved).status == LinkStatus.TOMBSTONE
+    denied_link = stream.links.get(external_key=denied)
+    assert denied_link.status == LinkStatus.FAILED and denied_link.target is not None
+    assert {"notion_page_unavailable"} & {failure.code for failure in denied_link.failures(open_only=True)}
+
+
+def test_body_mapping_reuses_unchanged_export_without_retaining_a_second_copy(bridge, api, source_binding):
+    binding, save = source_binding
+    binding = {**binding, "field_map": {**binding["field_map"], "value": "$body"}}
+    save(binding)
+    key = add_mapped_row(api, binding, 81, "Body")
+    assert sync_bridge(bridge) == 1
+    link = selected_stream(bridge, binding).links.get(external_key=key)
+    assert link.source_payload["values"]["$body"] == "Knowledge content"
+    assert "content" not in link.source_payload
+    assert sync_bridge(bridge) == 0
+    assert api.requests.count(("GET", f"pages/{key}/markdown")) == 1

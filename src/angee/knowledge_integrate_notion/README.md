@@ -115,10 +115,12 @@ mapping are fixed for an existing source partition. Field bindings and
 translator settings can be updated and replay using the same native record
 links. Set `enabled` to false or remove the binding to withdraw that mapping's
 source assertions. The native model and its local assertions are retained.
-Reenable the matching binding to resume imports into those same records.
+When a link is pinned or held by a conflict, resolve the hold to complete
+withdrawal. Reenable the matching binding to resume imports into those same records.
 
-Mapped streams query their selected data source directly. They use the current
-Notion property values, retaining option IDs and relation UUIDs for the
+Mapped streams check the selected data source's property IDs on the first run
+and whenever the binding changes. They query the data source directly and retain
+only selected values, including option IDs and relation UUIDs, for the
 destination translator. A present null differs from a missing property.
 Bind an input slot to `$body` only when it needs Notion's Markdown export.
 An incomplete or inaccessible export blocks that mapped row only when the

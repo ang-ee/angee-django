@@ -17,7 +17,7 @@ from angee.provenance.statements import SourceKind
 
 
 class NotionConnection(Bridge, inherits="integrate.Integration"):
-    """A Notion source whose replicas live in one owner-authorized knowledge vault."""
+    """A Notion connection with a private Knowledge vault and optional model mappings."""
 
     integration_create_mode: ClassVar[IntegrationCreateMode | None] = IntegrationCreateMode.FORM
     backend_class = ImplClassField(NotionBackend, default="notion", create_only=True)
@@ -60,6 +60,22 @@ class NotionConnection(Bridge, inherits="integrate.Integration"):
     def source_kind(self) -> SourceKind:
         """Mapped Notion assertions are import evidence."""
         return cast(SourceKind, SourceKind.IMPORT)
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Validate config against persisted streams in their capability lock order."""
+        update_fields = kwargs.get("update_fields")
+        writes_config = "config" in update_fields if update_fields is not None else (
+            "config" not in self.get_deferred_fields()
+        )
+        if self._state.adding or not writes_config:
+            super().save(*args, **kwargs)
+            return
+        with transaction.atomic(using=kwargs.get("using") or self._state.db):
+            retained = self.lock_capability()
+            if retained.config != self.config:
+                backend = cast(NotionBackend, self.capability_impl)
+                backend.validate_mapping_identities()
+            super().save(*args, **kwargs)
 
     def sync(self) -> int | SyncDispatch:
         """Prepare the vault for previously discovered connections before opening streams."""
