@@ -38,7 +38,12 @@ from angee.iam.testing import create_platform_admin
 from angee.integrate.errors import IntegrationError
 from angee.integrate.testing.records import make_integration
 from angee.jobs.enqueue import celery_app
-from angee.messaging.backends import OutboundEmailChannelMissing, OutboundEmailNotConfigured, SystemChannelMissing
+from angee.messaging.backends import (
+    DeliveryUncertain,
+    OutboundEmailChannelMissing,
+    OutboundEmailNotConfigured,
+    SystemChannelMissing,
+)
 from angee.messaging.constants import (
     DELIVER_MESSAGE_TASK,
     DELIVERY_TASK_EXPIRES,
@@ -1619,9 +1624,21 @@ def test_the_guard_is_evaluated_after_transport_discovery(guarded_mail, monkeypa
     assert message.delivery_claim is None
 
 
-def test_guarded_smtp_rechecks_access_after_open(guarded_mail, monkeypatch):
+@pytest.mark.parametrize("possible_prior", [False, True], ids=["fresh", "operator-retry"])
+def test_guarded_smtp_rechecks_access_after_open(guarded_mail, monkeypatch, possible_prior):
     _, send = guarded_mail
     message = send("readable")
+    if possible_prior:
+        claimed = Message.objects.claim_delivery(message.pk, token=message.external_id)
+        assert Message.objects.record_delivery(
+            message.pk, token=message.external_id, claim=claimed.delivery_claim,
+            error=DeliveryUncertain("The earlier SMTP outcome is unknown."),
+        ) == "uncertain"
+        message.refresh_from_db()
+        operator = create_platform_admin("guarded-retry-operator")
+        message.retry_delivery(actor=operator, expected_revision=message.revision)
+        message.refresh_from_db()
+        assert message.status == message.MessageStatus.QUEUED and message.delivery_needs_reconciliation
     opened = []
     sent = []
 
@@ -1639,5 +1656,6 @@ def test_guarded_smtp_rechecks_access_after_open(guarded_mail, monkeypatch):
     outcome = deliver_message(message._meta.label_lower, message.pk, message.external_id)
     assert opened and not sent and not outcome["delivered"]
     message.refresh_from_db()
-    assert message.delivery_superseded and message.status == message.MessageStatus.FAILED
-    assert not message.delivery_needs_reconciliation
+    expected = message.MessageStatus.UNCERTAIN if possible_prior else message.MessageStatus.FAILED
+    assert message.delivery_superseded and message.status == expected
+    assert message.delivery_needs_reconciliation is possible_prior

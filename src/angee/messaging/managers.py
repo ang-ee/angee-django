@@ -4022,8 +4022,12 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     or row.external_id != message.external_id):
                 stopped = "stale-delivery-token"
             elif row.delivery_superseded or refusal == "denied":
-                self._cancel_delivery_row(row, supersede=True, known_absent=True)
-                stopped = "failed"
+                # This attempt has not called the provider. It proves nothing
+                # about an earlier effect an operator explicitly retried.
+                self._cancel_delivery_row(
+                    row, supersede=True, known_absent=not message.delivery_needs_reconciliation,
+                )
+                stopped = str(row.status)
             elif row.status != "queued":
                 stopped = "stale-delivery-token"
             elif refusal == "deferred":
