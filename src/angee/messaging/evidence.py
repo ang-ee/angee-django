@@ -28,7 +28,7 @@ def authenticated_author_id(user: Any, *, actor: Any) -> Any:
     author_id = actor_user_id(reference)
     if reference is None or reference.optional_relation or author_id != user.pk or user.pk is None:
         raise PermissionDenied("Original authorship requires the same concrete user actor.")
-    return author_id if user.kind == "person" else None
+    return author_id if user.is_person else None
 
 
 def shared_senders() -> Iterable[Any]:
