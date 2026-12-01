@@ -10,6 +10,9 @@ on:
       - "templates/stacks/**"
       - "templates/projects/**"
       - "templates/workspaces/**"
+      - "!templates/**/*.md"
+      - "!templates/**/AGENTS.md.jinja"
+      - "!templates/**/CLAUDE.md.jinja"
       - "Dockerfile"
       - ".dockerignore"
       - "docker/**"
@@ -54,9 +57,9 @@ jobs:
             docker build --target final -t angee-base:ci .
             echo "django-image=angee-base:ci" >> "$GITHUB_OUTPUT"
           fi
-      # The registry gives `-t staging` and the src workspace template the first
-      # `up` cuts the framework slot with from this commit. The operator container
-      # mounts ~/.ssh read-only, so it must exist; every repository here is public.
+      # Read both stack and workspace templates from this commit. The
+      # operator container mounts ~/.ssh read-only, so it must exist.
+      # Every repository here is public.
       - name: Render the staging stack from this commit's templates
         env:
           ANGEE_TEMPLATE_REGISTRY: ${{ github.workspace }}
@@ -70,15 +73,19 @@ jobs:
             --input deploy_keys=false \
             --input "ui_port=$UI_PORT" --input operator_port=9000 --input edge_port=8080 \
             ${DJANGO_IMAGE:+--input "django_image=$DJANGO_IMAGE"}
-      # A slot is cut from the cache's local main, which the bring-up's fetch leaves
-      # where it is, so the framework slot starts at this commit.
-      - name: Seed the framework source with this commit
+      # Supply the exact checkout to the src template. The upstream main
+      # branch may move while this pull request's smoke test is running.
+      - name: Create the framework workspace at this commit
+        env:
+          ANGEE_TEMPLATE_REGISTRY: ${{ github.workspace }}
         run: |
+          head=$(git rev-parse HEAD)
           cache="$STAGING_ROOT/sources/angee"
           git -c advice.detachedHead=false clone --quiet "$GITHUB_WORKSPACE" "$cache"
-          git -C "$cache" fetch --quiet "$GITHUB_WORKSPACE" HEAD
-          git -C "$cache" checkout --quiet -B main FETCH_HEAD
+          git -C "$cache" fetch --quiet "$GITHUB_WORKSPACE" "$head"
           git -C "$cache" remote set-url origin https://github.com/ang-ee/angee-django.git
+          angee --root "$STAGING_ROOT" workspace create src --template src --yes --input "angee_ref=$head"
+          test "$(git -C "$STAGING_ROOT/workspaces/src/angee" rev-parse HEAD)" = "$head"
       - name: Bring the stack up
         env:
           ANGEE_TEMPLATE_REGISTRY: ${{ github.workspace }}

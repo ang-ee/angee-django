@@ -1,4 +1,4 @@
-"""Bare Django source-model host with native addon settings contributions."""
+"""Shared Django settings for framework and cross-addon contracts."""
 
 from __future__ import annotations
 
@@ -38,83 +38,45 @@ INSTALLED_APPS = [
     "angee.jobs",
     "angee.resources",
     "tests.iam_app.TestIAMConfig",
-    "angee.iam_messaging",
     "angee.integrate",
     "angee.integrate_vcs",
-    "angee.integrate_google",
     "angee.iam_integrate_oidc",
     "angee.agents",
-    "angee.agents_integrate_anthropic",
-    "angee.agents_integrate_openai",
-    "angee.agents_integrate_ollama",
-    "angee.agents_runtime_pydantic",
     "angee.workflows",
     "angee.decisions",
     "angee.extraction",
-    "angee.workflows_extraction",
-    "angee.workflows_integrate",
     "angee.knowledge",
-    "angee.knowledge_graph_pgvector",
     "angee.knowledge_integrate_notion",
     "angee.mcp",
     "angee.storage",
-    "angee.storage_integrate",
-    "angee.storage_integrate_google_drive",
-    "angee.storage_integrate_iphone",
     "angee.parties",
-    "angee.parties_integrate_hubspot",
     "angee.money",
-    "angee.scheduling",
     "angee.sequence",
     "angee.tags",
     "angee.brandkit",
     "angee.messaging_templates",
-    "angee.checklists",
     "angee.messaging",
-    "angee.calendar",
     "angee.projects",
     "angee.portfolio",
     "angee.proposals",
-    "angee.messaging_integrate_slack",
     "angee.spaces",
     "angee.work",
-    "angee.intake",
-    "angee.webforms",
-    "angee.webforms_messaging",
-    "angee.decisions_messaging",
-    "angee.nexus",
     "angee.posts",
-    "angee.platform",
-    "angee.platform_integrate_vcs",
-    # Every remaining source addon that declares models. Django resolves an
-    # abstract model's app_label from the registry when the class is created, so
-    # an addon whose models a test imports while its app is absent gets
-    # app_label=None — permanently, for the process, whichever test imported it
-    # first. `test_resource_fixtures` composes every addon's sources and needs
-    # them all labelled; installing them here is what makes that independent of
-    # test order. They contribute abstract sources only (bare test settings run
-    # no composer), which is why this is a registry fact, not a model change.
     "angee.integrate_github",
-    "angee.messaging_integrate_imap",
-    "angee.operator",
-    "angee.parties_integrate_carddav",
-    "angee.calendar_integrate_google",
-    "angee.calendar_integrate_ics",
-    "angee.platform_integrate_operator",
     "angee.resources.testing",
     "angee.provenance.testing",
     "angee.integrate.testing",
-    "angee.workflows.testing",
-    "angee.calendar.testing",
+    "angee.workflows.testing.apps.SharedWorkflowsTestingConfig",
     "tests.linesdemo",
-    "tests.chatterdemo",
+    "angee.messaging.testing.chatter",
+    "angee.projects.testing.chatter",
     "tests.scopedemo",
     "tests.extcontrib.apps.ExtContribConfig",
     "tests.mtidemo",
+    "angee.storage.tests",
+    "angee.knowledge.tests",
     "tests.hierdemo",
     "tests.recordrefdemo",
-    "tests.checklistdemo",
-    "tests.webformsdemo",
     "tests",
 ]
 # Checkout-local and stable, so `--reuse-db` keeps it between runs; pytest-django
@@ -134,6 +96,7 @@ else:
 # must use a shared cache; tests opt in explicitly so the state guard remains loud.
 ANGEE_INTEGRATE_ALLOW_LOCAL_OAUTH_STATE_CACHE = True
 ANGEE_GRAPHQL_ALLOW_INMEMORY_CHANNEL_LAYER = True
+ANGEE_GRAPHQL_WARM_READ_SCOPES = False
 CHANNEL_LAYERS = {"default": {"BACKEND": "channels.layers.InMemoryChannelLayer"}}
 
 # These are ordinary Django source-fixture inputs. Composed-host tests exercise

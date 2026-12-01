@@ -44,6 +44,7 @@ from angee.base.models.merge import MergeableMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.permissions import actor_user_id, candidate_relationships, require_save_allowed
 from angee.base.querysets import MergeableQuerySet
@@ -960,13 +961,16 @@ class LinkManager[LinkT: Link](AngeeHistoryManager[LinkT]):
         url: str,
         title: str = "",
         metadata: Mapping[str, Any] | None = None,
+        preserve_existing: bool = False,
         **fields: Any,
     ) -> LinkT:
         """Create or update one link per canonical target and URL.
 
         The link's create requires write on the target through the relation
         its type declares; a target type without one is refused under an actor,
-        and ValueError names an unsaved or untyped target.
+        and ValueError names an unsaved or untyped target. An importer supplies
+        ``preserve_existing`` to add the URL without changing title or metadata
+        a person already set.
         """
 
         key = generic_target(target).lookups(self.model, "target")
@@ -976,7 +980,16 @@ class LinkManager[LinkT: Link](AngeeHistoryManager[LinkT]):
             if link is None:
                 link = self.model(url=url, **key, **values)
                 link.full_clean(validate_unique=False, validate_constraints=False)
-                return self.insert(link)
+                try:
+                    with transaction.atomic():
+                        return self.insert(link)
+                except IntegrityError:
+                    # A concurrent writer can create the same canonical URL after the read.
+                    link = self.filter(url=url, **key).first()
+                    if link is None:
+                        raise
+            if preserve_existing:
+                return link
             for name, value in values.items():
                 setattr(link, name, value)
             link.save(update_fields=(*values, "updated_at"))
@@ -1905,6 +1918,50 @@ class Task(
                 raise ValidationError({"task_order": "The task moved; reload it before changing order."})
             yield rows.filter(pk__in=observed)
 
+    @classmethod
+    @contextmanager
+    def replica_ordering_write(
+        cls, records: Iterable[tuple[Self | None, Mapping[str, Any] | None]],
+    ) -> Iterator[None]:
+        """Fence a replica batch before any statement locks its task.
+
+        Survivorship can restore another source's structure when the imported
+        stance changes or leaves. The native ordering owner takes persisted,
+        proposed and retained scopes together, in the same order as board
+        writes. A batch uses one lock set since those scopes last until its
+        transaction commits.
+        """
+        keys = set()
+        projects = set()
+        parents = set()
+        for task, structure in records:
+            proposed = structure or {}
+            projects.add(proposed.get("project"))
+            parents.add(proposed.get("parent"))
+            if task is None:
+                projects.add(None)
+            else:
+                keys.add(task.pk)
+        if not projects:
+            yield
+            return
+        rows = cls.system_queryset().filter(pk__in=keys)
+        statements = cls.statements
+        retained = statements.current().filter(
+            subject_id__in=keys,
+            aspect="structure",
+            status=statements.model.StatementStatus.ASSERTED,
+            snak=statements.model.StatementSnak.VALUE,
+        )
+        destinations = retained.values_list("project_id", "parent_id")
+        for project_id, parent_id in destinations.all():
+            projects.add(project_id)
+            parents.add(parent_id)
+        with cls.ordering_write(rows=rows, project_ids=projects, parent_ids=parents):
+            if any(project not in projects or parent not in parents for project, parent in destinations.all()):
+                raise ValidationError({"task_order": "A task's proposed order changed. Reload it before writing."})
+            yield
+
     def _default_root_subrank(self) -> None:
         """An omitted root subrank is inert, independent of other root rows."""
 
@@ -2123,6 +2180,34 @@ class Task(
             setattr(self, stamp, values[stamp])
             self.save(update_fields=(stamp, "updated_at"))
 
+    def apply_structure(self, *, member: Mapping[str, Any], values: Mapping[str, Any], statement: Any | None) -> None:
+        """Apply surviving structure and append in each changed ordering context.
+
+        A rank names a position within its project or sibling group. Moving
+        to another group cannot reuse the old rank. Omit that rank so the
+        native field allocates it under the task's ordering write lock.
+        """
+        del member
+        if statement is None or statement.snak == statement.StatementSnak.SOME_VALUE:
+            return
+        changed = set()
+        for name in ("project", "milestone", "parent"):
+            field = type(self)._meta.get_field(name)
+            assert isinstance(field, models.ForeignKey)
+            column = field.attname
+            if getattr(self, column) != values[name]:
+                setattr(self, column, values[name])
+                changed.add(name)
+        for scope, rank in (("project", "sort_order"), ("parent", "sub_sort_order")):
+            if scope in changed:
+                setattr(self, rank, None)
+                changed.add(rank)
+        if changed:
+            self.save(
+                update_fields=update_fields_with_auto_now(self, changed),
+                expected_revision=self.statement_revision,
+            )
+
     statements = StatementRecords(
         link="integrate.RecordLink",
         aspects={
@@ -2135,7 +2220,9 @@ class Task(
             "schedule": Aspect(fields=("due_date",), precedence=STATED_BY, apply=RuleDatedMixin.apply_schedule),
             "priority": Aspect(fields=("priority",), precedence=STATED_BY),
             "assignment": Aspect(fields=("assignee",), precedence=STATED_BY),
-            "structure": Aspect(fields=("project", "milestone", "parent"), precedence=STATED_BY),
+            "structure": Aspect(
+                fields=("project", "milestone", "parent"), precedence=STATED_BY, apply=apply_structure,
+            ),
         },
         sqid_prefix="tks_",
     )

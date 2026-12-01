@@ -45,6 +45,7 @@ vi.mock("./IntegrationsPage", async (importOriginal) => ({
 }));
 
 import integrate from "../index";
+import { IntegrationRecordRedirectDocument } from "../documents";
 import provenance from "@angee/provenance";
 import timeline from "@angee/timeline";
 import { concreteIntegrationHref } from "./IntegrationsPage";
@@ -130,7 +131,8 @@ test("collection links, concrete inventory row links, and other models keep thei
   await waitFor(() => expect(app.router.state.location.pathname).toBe("/notes/note-1"));
   await app.router.navigate({ href: "/integrate" });
   expect(await screen.findByText("Integration inventory")).toBeTruthy();
-  expect(read.query).not.toHaveBeenCalled();
+  // The app's own reads (the view-as picker's people) use the hook too; the redirect read never ran.
+  expect(read.query.mock.calls.filter(([document]) => document === IntegrationRecordRedirectDocument)).toEqual([]);
 });
 
 test.each(["UNAVAILABLE", "AMBIGUOUS"])("a %s child target stays unavailable", async (state) => {

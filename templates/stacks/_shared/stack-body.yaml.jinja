@@ -12,15 +12,14 @@
 {#   Its docker runtime uses jobs over the compose network, with Caddy serving the SPA. #}
 {# Wrapper-provided variables: stack_flavor, runtime_mode, postgres_user/_db/_address and redis_address/_db/_broker_db #}
 {# (the body composes database_url, redis_url, and celery_broker_url from them), operator_url, #}
-{# mcp_url, operator_bind, pgdata_mount, (process only) app_source; framework_source — plus the dev #}
-{# copier inputs postgres_mode and redis_mode (unset for local), addons_profile, work_state_source, vcs, slot_mode, and (both templates) sentry_dsn / sentry_web_dsn. #}
-{# Three more wrapper-set flags, each empty unless a wrapper sets it: bootstrap_admin (with admin_username and #}
-{# admin_email) renders the first-admin secret and its provision values; dev_tools renders Storybook and the #}
-{# Playwright services of a containerized framework stack; author_history renders the makemigrations job. #}
-{# stack_template is the ref a framework-flavored wrapper records as template.active. #}
+{# mcp_url, operator_bind, pgdata_mount, (process only) app_source; framework_source — plus each #}
+{# wrapper's own copier inputs, which its copier.yml declares; an input a template does not declare reads as unset here. #}
+{# Four more wrapper-set flags, each empty unless a wrapper sets it: bootstrap_admin (with admin_username and admin_email) renders the first-admin secret and its provision values; #}
+{# dev_tools renders Storybook and the Playwright services of a containerized framework stack; author_history renders the makemigrations job, which adopts a database whose history has no files and then authors every pending migration on every run; #}
+{# localhost_public_origin makes a process-mode stack's localhost UI origin its ANGEE_PUBLIC_ORIGIN (http is valid under DEBUG only). #}
 {# Process mode always renders development, even if a caller bypasses the Copier validator. #}
 {% set effective_serve_mode = "development" %}{% if runtime_mode == "docker" %}{% set effective_serve_mode = serve_mode %}{% endif %}{% set database_url = "postgres://"|add:postgres_user|add:":${secret.db-password}@"|add:postgres_address|add:"/"|add:postgres_db %}{% set redis_url = "redis://"|add:redis_address|add:"/"|add:redis_db %}{% set celery_broker_url = "redis://"|add:redis_address|add:"/"|add:redis_broker_db %}
-{% set public_origin = "" %}{% if ingress_domain_value == "localhost" %}{% else %}{% set public_origin = "https://"|add:ingress_domain_value %}{% endif %}
+{% set localhost_origin = "http://localhost:"|add:ui_port %}{% set public_origin = "" %}{% if ingress_domain_value == "localhost" %}{% if localhost_public_origin %}{% if runtime_mode == "process" %}{% set public_origin = localhost_origin %}{% endif %}{% endif %}{% else %}{% set public_origin = "https://"|add:ingress_domain_value %}{% endif %}
 version: 1
 kind: stack
 {% if stack_flavor == "framework" %}
@@ -29,18 +28,6 @@ name: {{ project_name }}
 {% if stack_flavor == "instance" %}
 name: {{ instance_name }}
 {% endif %}
-
-template:
-{% if stack_flavor == "framework" %}
-  active: {{ stack_template }}
-{% endif %}
-{% if stack_flavor == "instance" %}
-  active: {{ _src_path }}
-{% endif %}
-  # The PROJECT owns the canonical .copier-answers.yml (dev is chained under a
-  # workspace, local under the projects/web host); the stack keeps its OWN answers
-  # file so it never clobbers the project's.
-  answers_file: .copier-answers.stack.yml
 
 {% if stack_flavor == "framework" %}
 # Edge ingress. The operator's central Caddy fronts every service that declares a
@@ -117,6 +104,10 @@ ports:
 {# stack's `angee down` then tears down its neighbor's local processes. #}
   # The operator reads process_compose for the process-compose control port.
   process_compose: { value: {{ process_compose_port }}, export_env: PROCESS_COMPOSE_PORT }
+{% if mailpit_smtp_url %}
+  mailpit_smtp: { value: {{ mailpit_smtp_port }} }
+  mailpit_ui: { value: {{ mailpit_ui_port }} }
+{% endif %}
 {% if runtime_mode == "process" %}
 {% if postgres_mode == "external" %}{% else %}  postgres: { value: {{ postgres_port }}, export_env: POSTGRES_PORT }
 {% endif %}{% if redis_mode == "external" %}{% else %}  redis: { value: {{ redis_port }}, export_env: REDIS_PORT }{# Optional entries share the outer endif line so disabled output stays byte-identical. #}
@@ -182,7 +173,7 @@ sources:
     cache_path: {% if sources_home %}{{ sources_home }}/angee-messaging-bridges{% else %}sources/angee-messaging-bridges{% endif %}
 {% endif %}
 {% if include_arp %}
-  # arpee, the ARP product (arp.* consumer addons; PRIVATE repo — opt-in).
+  # arpee, the ARP product (opt-in arp.* consumer addons).
   angee-arp:
     kind: git
     repo: {{ arp_repo }}
@@ -215,6 +206,11 @@ workspace_defaults:
   workspaces/src:
     inputs:
       branch_prefix: {{ project_name }}
+{% if angee_ref %}
+      angee_ref: {{ angee_ref|to_json }}
+{% endif %}{% if angee_arp_ref %}
+      angee_arp_ref: {{ angee_arp_ref|to_json }}
+{% endif %}
 {% if work_state_source %}
       work_state_source: {{ work_state_source }}
 {% endif %}{% if slot_mode == "jj" %}
@@ -307,14 +303,14 @@ jobs:
     depends_on: [py-sync]
 
 {% if author_history %}
-  # This host has no repository of its own to carry reviewed migrations, so it authors
-  # the project history itself before provision checks it. Its data is disposable: a
-  # change that needs a reviewed data step, or drops a populated table, stops here.
+  # Provision refuses composed models without history, so every run authors the project's
+  # history first: it adopts a database whose recorded history the files lack, once its tables
+  # match, then writes every pending migration. A difference, or a drop of stored data, stops here.
   makemigrations:
 {% include "../_shared/python-runtime.yaml.jinja" with pool_for_django="" %}
-    command: ["uv", "run", "--no-sync", "python", "manage.py", "makemigrations", "--noinput"]
+    command: ["uv", "run", "--no-sync", "python", "manage.py", "makemigrations", "--adopt", "--no-header", "--wait-db", "60"]
     holds: *python-consumers
-    depends_on: [compose]
+    depends_on: [compose{% if runtime_mode == "docker" %}{% if postgres_mode == "external" %}{% else %}, postgres{% endif %}{% endif %}]
 {% endif %}
   provision:
 {% include "../_shared/python-runtime.yaml.jinja" with pool_for_django="" %}
@@ -389,7 +385,7 @@ services:
 {# the same path, so git over SSH resolves keys, aliases and known_hosts as on the host. #}
     runtime: container
     image: {{ operator_image }}
-    command: ["--root", "${stack.root}", "--bind", "0.0.0.0", "--port", "9000", "--token", "${secret.operator-token}"{% if effective_serve_mode == "production" %}, "--allowed-origin", "{% if public_origin %}{{ public_origin }}{% else %}http://localhost:{{ ui_port }}{% endif %}"{% endif %}]
+    command: ["--root", "${stack.root}", "--bind", "0.0.0.0", "--port", "9000", "--token", "${secret.operator-token}"{% if effective_serve_mode == "production" %}, "--allowed-origin", "{% if public_origin %}{{ public_origin }}{% else %}{{ localhost_origin }}{% endif %}"{% endif %}]
     mounts:
       - "bind://.:${stack.root}"
       - "bind:///var/run/docker.sock:/var/run/docker.sock"
@@ -445,6 +441,14 @@ services:
     ports:
       - "${ports.ollama}:11434"
 {% endif %}{% endif %}
+{% if mailpit_smtp_url %}
+  mailpit:
+    runtime: container
+    image: axllent/mailpit:v1.33.1
+    ports:
+      - "127.0.0.1:${ports.mailpit_smtp}:{{ mailpit_smtp_target }}"
+      - "127.0.0.1:${ports.mailpit_ui}:8025"
+{% endif %}
   # Python jobs and consumers use the environment prepared once by py-sync.
   django:
 {% include "../_shared/python-runtime.yaml.jinja" with pool_for_django="true" %}

@@ -200,6 +200,12 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
         )
         return str(public_id_of(target))
 
+    def detach_demo_target(self, instance: models.Model) -> None:
+        """Keep the demo ledger history without binding it to a deleted target's public ID."""
+
+        with system_context(reason="resources.detach_demo_target"):
+            self.seeding(instance).filter(tier=self.model.Tier.DEMO).update(target_id="")
+
     def upsert_target(
         self,
         *,

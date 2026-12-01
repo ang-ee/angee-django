@@ -4,6 +4,7 @@ import strawberry
 import strawberry_django
 from django.apps import apps
 from strawberry import auto
+from strawberry.scalars import JSON
 
 from angee.graphql.actions import ActionResult, action_guard, authorized_action_target
 from angee.graphql.data.hasura import hasura_model_resource
@@ -29,6 +30,7 @@ class NotionConnectionType(BridgeTypeMixin, AngeeNode):
     vendor: VendorType
     credential: CredentialType | None
     vault: VaultType | None
+    config: JSON
     rewrite_page_links: auto
     last_error: auto
 
@@ -40,8 +42,8 @@ _CONNECTION_RESOURCE = hasura_model_resource(
     filterable=["id", "display_name", "lifecycle", "runtime_status"],
     sortable=["display_name", "lifecycle", "runtime_status", "created_at", "updated_at"],
     aggregatable=["id"],
-    insertable=["display_name", "credential", "rewrite_page_links"],
-    updatable=["display_name", "credential", "rewrite_page_links"],
+    insertable=["display_name", "credential", "rewrite_page_links", "config"],
+    updatable=["display_name", "credential", "rewrite_page_links", "config"],
     delete=True,
     write_backend=IntegrationWriteBackend(NotionConnection, public_id_fields=("credential", "owner")),
 )

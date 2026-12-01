@@ -11,15 +11,16 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
-TESTS = Path(__file__).parent
+ROOT = Path(__file__).resolve().parents[1]
+TEST_ROOTS = (ROOT / "tests", *sorted((ROOT / "src/angee").glob("*/tests")))
 RUNNER_MODULES = ("angee.workflows.runner",)
 ALLOWED = {
     # The ACP adapter's sync-to-async persistence boundary: one test fails a
     # follower read there, one measures each follower read's queries per thread.
-    ("test_agents_acp.py", "SessionAgent", "_db"),
+    ("src/angee/agents_runtime_pydantic/tests/test_agents_acp.py", "SessionAgent", "_db"),
     # The adopt race: another agent records the workspace between the conflict
     # check and the record; nothing public can interleave that window on SQLite.
-    ("test_agents_graphql.py", "type(agent)", "conflicting_instance_blocker"),
+    ("src/angee/agents/tests/test_agents_graphql.py", "type(agent)", "conflicting_instance_blocker"),
 }
 
 
@@ -82,7 +83,8 @@ def _type_aliases(tree: ast.Module) -> list[tuple[int, int, str]]:
 
 def test_tests_patch_no_internals() -> None:
     offences = []
-    for path in sorted(TESTS.rglob("*.py")):
+    for path in sorted(path for root in TEST_ROOTS for path in root.rglob("*.py")):
+        relative = path.relative_to(ROOT).as_posix()
         tree = ast.parse(path.read_text(encoding="utf-8"))
         runner, typed = _runner_aliases(tree), _type_aliases(tree)
         for line, target, attribute in _patches(tree):
@@ -91,6 +93,6 @@ def test_tests_patch_no_internals() -> None:
             aliased = any(first <= line <= last and root == name for first, last, name in typed)
             by_type = target.startswith("type(") or aliased
             engine = root in runner or target.startswith(RUNNER_MODULES)
-            if (internal or by_type or engine) and (path.name, target, attribute) not in ALLOWED:
-                offences.append(f"{path.relative_to(TESTS)}:{line} {target}.{attribute}")
+            if (internal or by_type or engine) and (relative, target, attribute) not in ALLOWED:
+                offences.append(f"{relative}:{line} {target}.{attribute}")
     assert not offences, "Patch the owner's public seam or fake instead:\n" + "\n".join(offences)

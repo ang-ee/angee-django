@@ -16,7 +16,33 @@ permissions:
   contents: read
 
 jobs:
+  reuse-pr-checks:
+    # Only the public repository's default hosted environment is comparable.
+    if: ${{ github.event_name == 'push' && vars.CI_RUNS_ON == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.lookup.outputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+        id: checkout
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - id: lookup
+        if: ${{ steps.checkout.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: python3 .github/ci/reuse_pr_checks.py
+
   checks:
+    needs: reuse-pr-checks
+    if: ${{ !cancelled() && needs.reuse-pr-checks.outputs.run == '' }}
     # Reusable-workflow callers cannot set timeout-minutes; each called job does.
     uses: ./.github/workflows/reusable-checks.yml
     secrets: inherit
@@ -28,7 +54,7 @@ jobs:
       framework-repository: ${{ github.repository }}
       framework-ref: ${{ github.sha }}
       # Match the bridge dependency artifacts to this framework's manifests.
-      bridges-ref: "18a4ed4d22472aa4d3615f9b396bc8ee259e863e"
+      bridges-ref: "37ccdc28e1943c5e7976921083f167c0f6a23a22"
       # CI_RUNS_ON (a JSON runs-on value) moves every job to self-hosted runners; a
       # pull request from a fork always runs on GitHub-hosted ones. This public
       # repository leaves it unset (docs/checks.md#what-ci-actually-runs).
@@ -43,15 +69,23 @@ jobs:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0
+          persist-credentials: false
       # The gitleaks CLI is MIT and license-free; gitleaks-action@v2 demands a
-      # paid org license secret. Run the binary directly.
+      # paid org license secret. Run the binary directly, outside the checkout.
       - name: Scan for secrets
         run: |
-          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz | tar -xz gitleaks
-          ./gitleaks git --no-banner --redact --exit-code 1 .
+          scanner_dir=$(mktemp -d)
+          trap 'rm -rf "$scanner_dir"' EXIT
+          curl -sSfL https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz \
+            | tar -xz -C "$scanner_dir" gitleaks
+          # Git's default patch log omits changes made only in a merge commit.
+          "$scanner_dir/gitleaks" git --no-banner --redact=100 --exit-code 1 \
+            --log-opts="--all --full-history --diff-merges=first-parent" .
       - name: Reject tracked .work/ paths
         run: |
-          if git ls-files | grep -E '^\.work(/|$)'; then
+          tracked=$(git ls-files -- ':(glob)**/.work' ':(glob)**/.work/**')
+          if [ -n "$tracked" ]; then
+            printf '%s\n' "$tracked"
             echo "::error::Private .work/ content must never be committed to the public repo."
             exit 1
           fi

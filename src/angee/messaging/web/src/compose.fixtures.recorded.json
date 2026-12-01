@@ -88,7 +88,7 @@
         "role": "TO"
        }
       ],
-      "revision": 6,
+      "revision": 7,
       "scheduled_at": null,
       "sender": null,
       "sent_at": null,
@@ -172,7 +172,7 @@
         "role": "TO"
        }
       ],
-      "revision": 4,
+      "revision": 5,
       "scheduled_at": null,
       "sender": null,
       "sent_at": null,
@@ -272,7 +272,7 @@
         "role": "TO"
        }
       ],
-      "revision": 6,
+      "revision": 7,
       "scheduled_at": null,
       "sender": null,
       "sent_at": null,
@@ -371,7 +371,7 @@
         "role": "TO"
        }
       ],
-      "revision": 4,
+      "revision": 5,
       "scheduled_at": null,
       "sender": null,
       "sent_at": null,
@@ -499,6 +499,25 @@
      "currencyField": null,
      "kind": "scalar",
      "name": "can_connect",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "Boolean",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "can_choose_credential",
      "readable": true,
      "relationModelLabel": null,
      "relationObject": false,
@@ -707,6 +726,261 @@
      "createOnly": false,
      "currencyField": null,
      "kind": "scalar",
+     "name": "last_sync_completed_at",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "DateTime",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": "datetime"
+    },
+    {
+     "aggregatable": true,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "last_sync_items",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "Int",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": "integer"
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "last_sync_summary",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "JSON",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": "json"
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "sync_error",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "String",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "sync_progress",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "JSON",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": "json"
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "enum",
+     "name": "sync_status",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": null,
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [
+      {
+       "description": "Disconnected",
+       "value": "DISCONNECTED"
+      },
+      {
+       "description": "Paused",
+       "value": "PAUSED"
+      },
+      {
+       "description": "Sync queued",
+       "value": "QUEUED"
+      },
+      {
+       "description": "Sync run active",
+       "value": "RUN_ACTIVE"
+      },
+      {
+       "description": "Syncing",
+       "value": "SYNCING"
+      },
+      {
+       "description": "Initial import in progress",
+       "value": "IMPORTING"
+      },
+      {
+       "description": "Syncing changes",
+       "value": "SYNCING_CHANGES"
+      },
+      {
+       "description": "Sync failed",
+       "value": "FAILED"
+      },
+      {
+       "description": "Initial import waiting to resume",
+       "value": "WAITING_TO_RESUME_IMPORT"
+      },
+      {
+       "description": "Waiting to resume",
+       "value": "WAITING_TO_RESUME"
+      },
+      {
+       "description": "Initial import incomplete",
+       "value": "IMPORT_INCOMPLETE"
+      },
+      {
+       "description": "Sync incomplete",
+       "value": "SYNC_INCOMPLETE"
+      },
+      {
+       "description": "Caught up",
+       "value": "CAUGHT_UP"
+      },
+      {
+       "description": "Completed with issues",
+       "value": "COMPLETE_WITH_ISSUES"
+      },
+      {
+       "description": "Last sync complete",
+       "value": "COMPLETE"
+      },
+      {
+       "description": "Sync not started",
+       "value": "NOT_STARTED"
+      }
+     ],
+     "widget": "select"
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "sync_observed_count",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "Int",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "sync_record_count",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "Int",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "sync_activity",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "String",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "scheduled_sync_at",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "DateTime",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
      "name": "open_failure_count",
      "readable": true,
      "relationModelLabel": null,
@@ -839,16 +1113,8 @@
        "value": "MANUAL"
       },
       {
-       "description": "Slack",
-       "value": "SLACK"
-      },
-      {
        "description": "System mail",
        "value": "SYSTEM"
-      },
-      {
-       "description": "Public Webform",
-       "value": "WEBFORM"
       }
      ],
      "widget": "select"
@@ -925,101 +1191,6 @@
      "currencyField": null,
      "kind": "scalar",
      "name": "config",
-     "readable": true,
-     "relationModelLabel": null,
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": "JSON",
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": false,
-     "values": [],
-     "widget": "json"
-    },
-    {
-     "aggregatable": false,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "scalar",
-     "name": "last_sync_completed_at",
-     "readable": true,
-     "relationModelLabel": null,
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": "DateTime",
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": false,
-     "values": [],
-     "widget": "datetime"
-    },
-    {
-     "aggregatable": true,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "scalar",
-     "name": "last_sync_items",
-     "readable": true,
-     "relationModelLabel": null,
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": "Int",
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": false,
-     "values": [],
-     "widget": "integer"
-    },
-    {
-     "aggregatable": false,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "scalar",
-     "name": "last_sync_summary",
-     "readable": true,
-     "relationModelLabel": null,
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": "JSON",
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": false,
-     "values": [],
-     "widget": "json"
-    },
-    {
-     "aggregatable": false,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "scalar",
-     "name": "sync_error",
-     "readable": true,
-     "relationModelLabel": null,
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": "String",
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": false,
-     "values": [],
-     "widget": null
-    },
-    {
-     "aggregatable": false,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "scalar",
-     "name": "sync_progress",
      "readable": true,
      "relationModelLabel": null,
      "relationObject": false,
@@ -1204,25 +1375,6 @@
      "createOnly": false,
      "currencyField": null,
      "kind": "relation",
-     "name": "team",
-     "readable": false,
-     "relationModelLabel": "spaces.Group",
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": null,
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": true,
-     "values": [],
-     "widget": "many2one"
-    },
-    {
-     "aggregatable": false,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "relation",
      "name": "intake_queue",
      "readable": false,
      "relationModelLabel": "work.Queue",
@@ -1272,10 +1424,30 @@
      "updatable": true,
      "values": [],
      "widget": "json"
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "relation",
+     "name": "team",
+     "readable": false,
+     "relationModelLabel": "spaces.Group",
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": null,
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": true,
+     "values": [],
+     "widget": "many2one"
     }
    ],
    "grantable": [
     {
+     "label": "Annotator",
      "permission": "write",
      "relation": "annotator",
      "subjects": [
@@ -1292,6 +1464,7 @@
      ]
     },
     {
+     "label": "Reader",
      "permission": "write",
      "relation": "reader",
      "subjects": [
@@ -1308,6 +1481,7 @@
      ]
     },
     {
+     "label": "Replier",
      "permission": "write",
      "relation": "replier",
      "subjects": [
@@ -1364,16 +1538,8 @@
          "to": "manual"
         },
         {
-         "from": "SLACK",
-         "to": "slack"
-        },
-        {
          "from": "SYSTEM",
          "to": "system"
-        },
-        {
-         "from": "WEBFORM",
-         "to": "webform"
         }
        ],
        "valueTransform": null
@@ -1601,16 +1767,8 @@
          "to": "manual"
         },
         {
-         "from": "SLACK",
-         "to": "slack"
-        },
-        {
          "from": "SYSTEM",
          "to": "system"
-        },
-        {
-         "from": "WEBFORM",
-         "to": "webform"
         }
        ],
        "values": []
@@ -1650,18 +1808,25 @@
         "value": "MANUAL"
        },
        {
-        "description": "Slack",
-        "value": "SLACK"
-       },
-       {
         "description": "System mail",
         "value": "SYSTEM"
-       },
-       {
-        "description": "Public Webform",
-        "value": "WEBFORM"
        }
       ]
+     },
+     "can_choose_credential": {
+      "filter": null,
+      "kind": "scalar",
+      "nullable": false,
+      "relation": null,
+      "row": {
+       "path": "can_choose_credential",
+       "paths": [
+        "can_choose_credential"
+       ]
+      },
+      "scalar": "Boolean",
+      "sort": null,
+      "values": []
      },
      "can_connect": {
       "filter": null,
@@ -2312,6 +2477,21 @@
        }
       ]
      },
+     "scheduled_sync_at": {
+      "filter": null,
+      "kind": "scalar",
+      "nullable": true,
+      "relation": null,
+      "row": {
+       "path": "scheduled_sync_at",
+       "paths": [
+        "scheduled_sync_at"
+       ]
+      },
+      "scalar": "DateTime",
+      "sort": null,
+      "values": []
+     },
      "sendable": {
       "filter": {
        "field": "sendable",
@@ -2346,6 +2526,21 @@
       "sort": null,
       "values": []
      },
+     "sync_activity": {
+      "filter": null,
+      "kind": "scalar",
+      "nullable": true,
+      "relation": null,
+      "row": {
+       "path": "sync_activity",
+       "paths": [
+        "sync_activity"
+       ]
+      },
+      "scalar": "String",
+      "sort": null,
+      "values": []
+     },
      "sync_error": {
       "filter": null,
       "kind": "scalar",
@@ -2361,6 +2556,21 @@
       "sort": null,
       "values": []
      },
+     "sync_observed_count": {
+      "filter": null,
+      "kind": "scalar",
+      "nullable": true,
+      "relation": null,
+      "row": {
+       "path": "sync_observed_count",
+       "paths": [
+        "sync_observed_count"
+       ]
+      },
+      "scalar": "Int",
+      "sort": null,
+      "values": []
+     },
      "sync_progress": {
       "filter": null,
       "kind": "json",
@@ -2373,6 +2583,21 @@
        ]
       },
       "scalar": "JSON",
+      "sort": null,
+      "values": []
+     },
+     "sync_record_count": {
+      "filter": null,
+      "kind": "scalar",
+      "nullable": true,
+      "relation": null,
+      "row": {
+       "path": "sync_record_count",
+       "paths": [
+        "sync_record_count"
+       ]
+      },
+      "scalar": "Int",
       "sort": null,
       "values": []
      },
@@ -2465,6 +2690,86 @@
        {
         "description": "Failed",
         "value": "FAILED"
+       }
+      ]
+     },
+     "sync_status": {
+      "filter": null,
+      "kind": "enum",
+      "nullable": false,
+      "relation": null,
+      "row": {
+       "path": "sync_status",
+       "paths": [
+        "sync_status"
+       ]
+      },
+      "scalar": null,
+      "sort": null,
+      "values": [
+       {
+        "description": "Disconnected",
+        "value": "DISCONNECTED"
+       },
+       {
+        "description": "Paused",
+        "value": "PAUSED"
+       },
+       {
+        "description": "Sync queued",
+        "value": "QUEUED"
+       },
+       {
+        "description": "Sync run active",
+        "value": "RUN_ACTIVE"
+       },
+       {
+        "description": "Syncing",
+        "value": "SYNCING"
+       },
+       {
+        "description": "Initial import in progress",
+        "value": "IMPORTING"
+       },
+       {
+        "description": "Syncing changes",
+        "value": "SYNCING_CHANGES"
+       },
+       {
+        "description": "Sync failed",
+        "value": "FAILED"
+       },
+       {
+        "description": "Initial import waiting to resume",
+        "value": "WAITING_TO_RESUME_IMPORT"
+       },
+       {
+        "description": "Waiting to resume",
+        "value": "WAITING_TO_RESUME"
+       },
+       {
+        "description": "Initial import incomplete",
+        "value": "IMPORT_INCOMPLETE"
+       },
+       {
+        "description": "Sync incomplete",
+        "value": "SYNC_INCOMPLETE"
+       },
+       {
+        "description": "Caught up",
+        "value": "CAUGHT_UP"
+       },
+       {
+        "description": "Completed with issues",
+        "value": "COMPLETE_WITH_ISSUES"
+       },
+       {
+        "description": "Last sync complete",
+        "value": "COMPLETE"
+       },
+       {
+        "description": "Sync not started",
+        "value": "NOT_STARTED"
        }
       ]
      },
@@ -2585,10 +2890,10 @@
    "updateArguments": [],
    "updateFields": [
     "display_name",
-    "team",
     "intake_queue",
     "intake_field_map",
     "intake_requester_domains",
+    "team",
     "backend_class"
    ]
   },
@@ -3598,6 +3903,7 @@
    ],
    "grantable": [
     {
+     "label": "Reader",
      "permission": "write",
      "relation": "reader",
      "subjects": [
@@ -5430,8 +5736,7 @@
    },
    "recordEdges": [
     "integrate.RecordLink",
-    "tags.TagAssignment",
-    "webforms.ResponseRecord"
+    "tags.TagAssignment"
    ],
    "recordRepresentation": "title",
    "recordSearchFields": [],

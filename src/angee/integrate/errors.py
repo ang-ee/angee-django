@@ -25,6 +25,9 @@ from django.db import DataError, OperationalError
 INTEGRATION_FAILURE_MESSAGE = "Integration operation failed."
 """The bounded message every unclassified integration failure projects to."""
 
+MAPPING_REFUSED = "mapping_refused"
+"""The source record could not be translated by its registered mapping."""
+
 BACKOFF_EXPONENT_CAP = 11
 """Doubling stops after 2**11 minutes so the delay arithmetic stays bounded."""
 

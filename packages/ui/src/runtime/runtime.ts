@@ -226,6 +226,7 @@ export interface RuntimeViewAs {
   viewAs: { userId: string } | null;
   currentUser: RuntimeAuthUser | null;
   realUser: RuntimeAuthUser | null;
+  /** The people the real user may preview: a read of their own, empty until it answers. */
   viewablePeople: readonly RuntimeAuthUser[];
   enter: (userId: string) => void;
   exit: () => void;

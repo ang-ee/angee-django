@@ -10,6 +10,336 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.base`, `angee.graphql`, `@angee/metadata`, `@angee/app`, `@angee/ui`: **A share
+  relation is labelled beside its grant.** A `rebac_grantable` value may be a
+  `RecordGrant(permission, gettext_noop("Label"))` (`angee.base.permissions`); a bare
+  permission still declares an unlabelled relation, which is named after itself
+  (`free_busy` is "Free busy"). Each donor labels the relations it declares, and the
+  composer refuses two different labels for one relation as it refuses two
+  permissions. The label is the source-language message: the concrete model keeps it
+  as declared, `AngeeModel.record_access_label(relation)` returns it, and the resource
+  metadata's `grantable` entries carry it as `label`, which Share shows. Nothing
+  translates it at composition, so the metadata is the same in every language. The app
+  vocabulary's `relations`, which relabelled a relation for one app and let only one
+  addon do it, is removed. **Upgrade:** a consumer that labelled relations through an
+  app vocabulary's `relations` declares the labels in `rebac_grantable` instead, then
+  recomposes and regenerates SDL and codegen.
+
+- `angee.agents`, `angee.workflows`, `angee.workflows_extraction`,
+  `angee.decisions`: **A workflow step chooses its inference model with a
+  picker, and the approval setting is an optional lock written without row
+  ids.**
+  - A consumer states each inference role once, as an `InferenceRole`: a
+    `StrEnum` member whose `accepted_model_uses` names the catalogue uses that
+    may serve it, as `ExtractionRole` already does.
+  - `inference_model_field(role)` declares a step's model for that role, in its
+    config or its run input. The Studio and the start form render it as a
+    picker of the catalogue models of the role's uses that are neither
+    deprecated nor retired.
+  - `InferenceModel.objects.choose(actor, role, model=..., configured=...)`
+    decides in one order: the run's model, the step's configured model, then the
+    catalogue default. A model given but unusable is refused with the
+    `require_usable` reason, or as missing when it no longer exists, and is never
+    replaced by the next choice; `choose` returns `None` when nothing is given and
+    the catalogue has no model. `catalogue_default=False` keeps an empty choice
+    empty. It reads two statements whatever the catalogue size.
+  - `objects.usable(actor, role)` now takes the role and yields lazily: one
+    actor-scoped read admits read access, uses and lifecycle, and the role's lock
+    is validated once per call.
+  - A person's workflow draft save and publication validate each node's config
+    with `{"actor": actor}` as Pydantic validation context, so the picker field
+    admits its configured model for that person; a refusal is a
+    `config_reference` issue. `DecisionProposal`'s validator now resolves
+    actions only for a context that names `records`, so a decision node's config
+    validates under that context too. `Workflow.objects.published_step_config(key,
+    step)` (over `Definition.step_config(step)`) answers a published step's parsed
+    config, or `None`, for consumers that follow a step's configuration elsewhere.
+  - `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS` entries are
+    `InferenceDeploymentApproval` (`angee.agents.constants`): `backend`,
+    `native_model` and `endpoint` are required, and `model` and `provider`
+    optionally pin catalogue rows; pin `provider` to bind one account. An entry
+    matches when each of its keys equals the deployment's identity, with the
+    endpoint in its canonical form. Unset still leaves every role unrestricted.
+    The `agents.E001` system check refuses a malformed lock at startup, naming
+    the role and entry it refuses (`mapping.0.native_model`).
+  - `workflows_extraction`'s steps admit their models through
+    `choose(..., catalogue_default=False)`, replacing the private `_model`
+    loader. The models stay run input from the composing workflow, so the
+    recorded evidence names the model the pages were recognized with; the input
+    fields now carry the picker.
+
+  **Upgrade:** entries carrying all five keys match as before; drop `model` and
+  `provider` to approve a deployment by name. An entry with a key outside the
+  grammar now invalidates its role at run time and fails `agents.E001` at
+  startup. Code that took `objects.usable(...)[0]` composes `objects.choose`, and
+  `usable` callers pass a role and iterate its result.
+
+- Dev and staging stacks author their project history in one job,
+  `manage.py makemigrations --adopt --no-header --wait-db 60` (django-compose
+  0.1.0.dev15), between `compose` and `provision`. It writes every migration the
+  composition needs: a fresh host's history, an installed addon's migrations,
+  including those on the models it extends (such as `iam_integrate_oidc`,
+  `workflows_messaging` or `webforms_messaging`), and model changes. A drop of
+  stored data still stops it, with the drop guard's remedy. A database whose
+  recorded history has no migration files is adopted once the tables its
+  migrations create match it, compared through Django's introspection, and refused
+  with each difference otherwise. `manage.py initial_history` and the dev
+  `initial-history` job are deleted; staging's job gains `--adopt` and now waits for
+  its bundled PostgreSQL. Addons require django-compose 0.1.0.dev15, the first
+  release with `--adopt`. There is no compiler revision change, so hosts do not
+  re-provision for it.
+  **Upgrade:** on a stack rendered from v0.3.0 the chain stops first at `py-sync`,
+  where `uv sync --locked` reports that the lockfile needs updating, since the
+  framework's requirement moved past the locked django-compose; and once relocked,
+  its `initial-history` job would fail on a command that is gone. Keep the operator
+  running and, from the stack root:
+
+  ```sh
+  # angee.yaml: template.active: ang-ee/angee-django//templates/stacks/dev@<ref with the makemigrations job>
+  angee --root "$ANGEE_ROOT" stack update --template
+  angee --root "$ANGEE_ROOT" stop django celery-worker   # the services py-sync holds; no-op if already stopped
+  uv lock                                                # never uv sync
+  angee --root "$ANGEE_ROOT" job run deps --chained-restart
+  ```
+
+  For a full shutdown instead: `angee down`, then `uv lock`, then `angee dev`; `job
+  run` cannot follow `down` in process mode
+  ([dependency changes](docs/howto/getstarted.md#restart-the-running-stack)).
+  [Project migration history](docs/composer.md#project-migration-history).
+
+- Dev stacks render a loopback-only Mailpit inbox for outbound email at
+  <http://localhost:8025>. The host uses Django's SMTP transport in both
+  process and Docker modes. [Stack templates](templates/README.md#view-outbound-mail-in-development).
+
+- A fresh `stacks/dev` stack has a user to sign in with: like staging, its first
+  provision creates an administrator from the new `admin_username` (default
+  `admin`) and `admin_email` inputs, with the generated `admin-password` secret;
+  `angee secret reveal admin-password` prints it. Later provisions keep the
+  account's password and email. Before, the only account was iam's demo `admin`,
+  loaded only with `ANGEE_RESOURCE_INCLUDE_DEMO`. **Upgrade:** an existing dev
+  stack gets the secret and the bootstrap with its next
+  `angee stack update --template`; a host that already has an `admin` keeps its
+  password.
+
+- Rendering and updating the framework stack templates now requires Angee 0.29
+  or later. The operator records the selected stack template and its answers
+  file in the manifest. A render-only stack initialized from an explicit
+  template path or pinned repository ref replays that template on update,
+  including before its framework workspace exists.
+  [Stack templates](templates/README.md#stacks-framework-dev-vs-local-instance).
+
+- `stacks/dev` takes `repositories`, `extra_sources`, `roots` and `settings_file`
+  as `stacks/staging` does, so a consumer product's dev stack renders from its
+  repositories: `angee init <dir> --repository <repo> --input roots=<apps>`.
+  Each repository gets a source with a `src` slot; the host requires its
+  distribution from that slot, and its JS workspace reaches the repository's web
+  fragments and, in dev, its `e2e` package. The JS workspace body moved to
+  `stacks/_shared/pnpm-workspace.yaml.jinja`. A stack rendered without these
+  inputs renders the same files as before; its stack answers record the new
+  inputs.
+  [Templates](templates/README.md#develop-a-consumer-product-in-one-command).
+  **Upgrade:** a dev stack that wired a repository by hand renders it once with
+  `angee stack update --template --repository <repo> --input roots=<apps>`;
+  preview with `--dry-run`, and replace the hand-edited files with `--overwrite`.
+
+- `angee.base.conf.configure(globals(), settings_file=...)` loads a YAML layer the
+  host's settings module declares, relative to the deployment directory, after
+  `settings.yaml` and before an explicit `YAMLCONF_CONFFILE`. `projects/web`
+  renders it into `settings.py` from its new `settings_file` input, which both
+  framework stacks pass, so every entrypoint, a hand-run `manage.py` included,
+  loads a product's settings file; a declared file that does not exist is
+  refused. The stacks no longer set `YAMLCONF_CONFFILE` on their processes.
+  **Upgrade:** a staging host re-renders `settings.py` with its next
+  `stack update --template`. If the update stops on a `settings.py` conflict,
+  replace the file with `--overwrite`, or add `settings_file="<path>"` to your
+  own `configure(...)` call: keeping your file with `--skip` and no such
+  argument leaves the product's settings unloaded.
+
+- A fresh `stacks/dev` stack comes up with one `angee dev`. Its chain runs an
+  `initial-history` job at the place of staging's `makemigrations`, between
+  `compose` and `provision`. It runs `angee.base`'s new
+  `manage.py initial_history`, which asks the composed host for
+  its history labels and their `MIGRATION_MODULES` packages, authors the history
+  only when none of them holds a migration, and refuses a host whose database
+  already records applied migrations for them. Later model changes are authored
+  and reviewed by hand. [Project migration history](docs/composer.md#project-migration-history).
+  The command's home is interim: initial authoring belongs to django-compose,
+  beside `check_migrations`, `retire_history` and `reset_migration_history`;
+  once django-compose has an initial-only authoring mode, the job calls it and
+  the command is deleted.
+  **Upgrade:** an existing dev stack gets the job with its next
+  `angee stack update --template`; it changes nothing on a host that has history.
+
+- A process-mode `stacks/dev` stack on localhost sets `ANGEE_PUBLIC_ORIGIN` to
+  `http://localhost:<ui_port>`, valid under its host's `DEBUG`, for links built
+  without a request. Docker, staging and local stacks on localhost set none;
+  the public-host production settings still follow a public `ingress_domain`.
+
+- `stacks/dev` with `postgres_mode: external` requires `db-password`, set once
+  with `angee secret set db-password --stdin` before the first `angee dev`;
+  automation pipes it from a secrets tool into the same command.
+  [Templates](templates/README.md#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers).
+
+- `angee.integrate`, `angee.integrate_google`, `angee.messaging_integrate_imap`: **An IMAP mailbox connects
+  with an OAuth account and asks its provider for the mail scope.** A provider preset declares how its mailboxes
+  are read over IMAP (`OAuthProviderType.imap_access`: the server and the scope its token needs); Google's is
+  `imap.gmail.com` with `https://mail.google.com/`. Integrate reads a capability's scopes through
+  `Integration.oauth_scopes_for(oauth_client)` (`OAuthConnectIntent.oauth_scopes_for`), which defaults to the
+  static `oauth_scopes`; the IMAP backend answers its client's provider's IMAP scope, `()` for a password, or `None`
+  for a provider that declares none. `Integration.served_by` is the one predicate on that `None`: the readiness
+  projection offers no Connect and the connect gate admits none for such a client. **Connect with a Google
+  account** on **Channels** lists the person's Google accounts that granted mail access, each by its email, and
+  connects another through Google's account chooser asking for the scope; each account becomes its own channel,
+  with the `google` vendor, whose client it connects through. A channel read with an account reads its provider's
+  server at every sign-in (`ImapChannelBackend.server`); nothing is copied into its config, and a typed host stays
+  there unread. One account reads one mailbox: an account another IMAP channel reads is refused "Already connected"
+  under the credential's lock, by the rule a Google calendar source now shares
+  (`IntegrationImpl.one_integration_per_account`, one read of the rows naming the credentials or accounts asked
+  about, and one lock, which both backends declare; their copies are gone). **Sign in with a Google
+  account** on an IMAP channel and **Update credential** switch it between a password and an account, both on the
+  channel (`ImapChannel`, formerly `ImapChannelSampling`: `sign_in_with_account`, `sign_in_with_password`), on the
+  row read under its lock, both only by its owner holding `write` (`Integration.can_choose_credential`, projected as
+  `can_choose_credential`, which both record verbs wait for, and judged again on the locked row by
+  `Integration.lock_for_credential_choice`, as OAuth Connect's reuse and completion now are through
+  `attach_connection(chooser=)`, so an ownership transfer committed meanwhile stands and a person attaches only
+  their own credential); the replaced username and password are retired. A
+  new-mail starting point is rebound to the new sign-in when it reads the same mailbox (the same host and login
+  name, `ImapChannelBackend.mailbox`); a switch to another mailbox stops the next sync until a new starting point is
+  set. The switch's dialog lists the channel's own accounts (`imap_account_providers(id:)`), each one it cannot take
+  with why: a channel stays bound to the account it was first connected as (`Integration.account_binding_blocker`,
+  also after it signs in with a password, so that account stays its own; the bound identity is read narrowly,
+  `Integration.bound_identity` over `ExternalAccount.identity_from`, never with its client's secret). A credential
+  admission rule now lives on the capability's implementation alone (`OAuthConnectIntent.credential_blocker`, its
+  own refusals, and `credential_blockers`, the batch answer), which `Integration` asks, the row's account binding first
+  (`Integration.credential_blockers`, which the single `credential_blocker` derives from); the delegating copies on
+  `CalendarSource`, `Directory` and `Channel` and their backend defaults are gone, and `Mount`'s rule moved to
+  `MountBackend` (`Mount.reads_with` is gone). The account picker reads the person's accounts once, without their
+  tokens or a client secret, and judges them in one pass (`Integration.readable_credentials`): a constant number of
+  statements, and no audit row per account, for a mailbox and a calendar source alike. **Connect IMAP** with a
+  typed host tests the
+  unsaved channel and login outside any transaction, resolving the host within the backend's timeout, before
+  anything is saved: a host that does not resolve or a refused login fails the connect with the backend's message.
+  A name lookup that fails for now or outlasts the timeout is reported in IMAP's words. `validation_error` honours
+  `raise … from None`, as `exception_text` does (one chain walk), so a public refusal raised that way keeps its
+  words in GraphQL. `connect_integration_target` refuses a client handed to it that cannot serve the capability
+  (`oauth_client_not_connectable`). Messaging's channel connects, typed and pairing, are `transient`; a further
+  connect verb on the Channels toolbar is a child of its own (`connectActions`, on poll and live bridges alike; a
+  colliding id fails). **Changed contract:** the
+  `Integration.connection_oauth_scopes` property is replaced by `Integration.oauth_scopes_for(oauth_client)`;
+  `Integration.connectable_credentials` returns a list ordered by id, not a queryset; `is_oauth_connectable` and
+  `can_connect` take `ready`, the registrations by slug
+  (`angee.integrate.oauth.registrations.operation_registrations`), for `ready_slugs`; `connect_imap_channel`
+  refuses to run inside a transaction; `ChannelManager.create_disconnected` takes `vendor`; an implementation's
+  `credential_blocker` is its own refusal, and a model-level override of `Integration.credential_blocker` is no
+  longer consulted; `@angee/integrate`'s `ConnectWithAccountAction` and `useConnectWithAccountField` drop
+  `returnRoute` (another account connects back to the page the connect started on, `useConnectReturnHref`), and
+  `useConnectWithAccountQuery` takes `{ models }`.
+  **Upgrade:** regenerate the console SDL and `@angee/gql` (`imap_account_providers(id:)`, `connect_imap_account`,
+  `update_imap_channel_account`, `can_choose_credential`, `OAuthClientType.client_credential_problem`); a channel
+  connected through Google before this offers **Connect** to add the mail scope. An OAuth-read channel that held a
+  new-mail starting point under a typed port or a security mode other than `ssl` now binds it to its provider's
+  server (`imap.gmail.com`, implicit TLS), so its next sync asks for the starting point again. No Microsoft preset
+  ships yet, so Outlook mailboxes still sign in with a password.
+
+- `angee.integrate`: **An OAuth client's id and secret hold printable ASCII only.** RFC 6749 defines both as
+  `VSCHAR` (`%x20-7E`); `client_credential_problem` is the one rule. Their columns (`OAuthClientIdField`,
+  `OAuthClientSecretField`) store a value written to them without the whitespace around it and refuse a list
+  bullet, a non-breaking or zero-width space, a line break or any other character outside that range, naming the
+  character and its position and never the value, on `full_clean` and on a save, an insert or `QuerySet.update`
+  that sets them (the console, `ANGEE_INTEGRATE_OAUTH_CLIENTS` through `manage.py oauth_clients`, resource loads);
+  an expression is refused. Other secrets keep any character. A row written before keeps what it held through
+  writes that leave it unchanged (disabling or renaming it, endpoint discovery, which now saves only the endpoints
+  it fills, a settings sync or resource load without a secret): a malformed client id reads `needs_client`; a
+  malformed secret is refused where a flow starts (`OAuthClient.require_configured`) and before any token request
+  (`OAuthClientProtocol`), so it never reaches the provider as `invalid_client`, and that refusal
+  (`client_not_configured`) marks no user's grant failed. The console form shows `client_credential_problem`,
+  which says which value to re-enter. Readiness still reads no secret.
+  A write that leaves a value as loaded writes the column as itself: a settings sync without a secret neither
+  re-encrypts nor audits it. The held-value mechanism is `ImplClassField`'s, lifted into `angee.base.fields`
+  (`HeldValueMixin`, with its loaded-value memo, `ImplDefaultsMixin.loaded_value`, formerly `loaded_impl_key`) and
+  composed by both columns; its stored-value read is structural, writing no audit row.
+  **Upgrade:** nothing to run. The columns deconstruct to their former fields, so no migration is needed. Re-enter a
+  secret the form reports.
+
+- `@angee/ui`: **A password field can be shown.** `PasswordEdit` carries a labelled toggle button ("Show <label>",
+  its state in `aria-pressed`) that shows the value as typed, so a person can check what they pasted. Every field
+  starts masked, is masked again before a dialog form submits (a record form's Save sends no submit event, so a
+  value shown there stays shown), keeps its autocomplete hint, and is never spell-checked,
+  autocorrected or capitalised; pressing the toggle keeps focus in the field. The Email, URL, Phone and Password
+  fallback labels are `ui` messages.
+
+- Addons lock django-zed-rebac 0.39.4, a patch under the existing pin.
+
+- `angee.iam`, `angee.pm`, `angee.proposals`, `angee.resources`: **Demo accounts are
+  identified by the resource ledger, never adopted by username.** The demo user files
+  no longer declare `adopt = "username"`; they list every seeded account field under
+  `create_only`. A demo load refuses, and rolls back, when an unrelated account
+  already holds a demo username or person email, instead of taking that account over
+  with the demo's published password and flags; a reload keeps a recorded account's
+  credentials, profile and flags. Deleting an account through Django, one instance or
+  a queryset, unbinds its demo ledger rows in the same transaction
+  (`ResourceManager.detach_demo_target`, which IAM connects to the user model's
+  `post_delete`), so an account that later reuses the primary key never receives the
+  demo's grants; the next demo load creates the account again.
+  `move_seed_ledger(..., allow_same_target=True)` keeps both ledger rows of an xref
+  that both addons already ledger to the same nonempty target instead of refusing
+  the move; any other clash is still refused before anything moves.
+  **Upgrade:** on a database that loaded the demo with username adoption, the ledger
+  still names every account it adopted, including one that existed before the demo:
+  review those `resources.Resource` rows and delete the ones that name a real
+  account. Rename or remove an unrelated account that holds a demo username or email
+  before loading the demo tier. A database restore bypasses the deletion receiver, so
+  review demo ledger rows after restoring with reused account IDs.
+
+- `@angee/app`, `angee.iam`: **No console route waits on the view-as picker's
+  people.** The identity read every route gate waits on, `AngeeViewAsIdentity`,
+  now asks only for the session or previewed user and the real user;
+  `viewable_people`, whose admission statement cost about 23 ms of PostgreSQL
+  planning on each load, is `AngeeViewablePeople`, a read of its own that the
+  app sends once someone is signed in and that fills `RuntimeViewAs.viewablePeople`
+  when it answers, so `ViewAsPicker` shows once its people arrive. With a console
+  schema the app sends that console read alone: the public `AngeeCurrentUser`
+  read it sent first only to learn whether a session existed is gone, because
+  `viewable_people` now answers an empty list without a session, as `real_user`
+  answers null. `AuthIdentity.viewablePeople` is removed. The console document
+  budgets pin `AngeeViewAsIdentity` with one `requires` ref and with six: each
+  ref is its own create-path check, which a batched check in django-zed-rebac
+  would fold. **Upgrade:** nothing for an app built with `createApp`; code that
+  read `viewablePeople` from the identity reads it from `useRuntimeViewAs()`.
+
+- `angee.graphql`: **Each serving worker warms the console's REBAC read scopes at
+  startup, so the first signed-in read of a resource no longer pays REBAC's first
+  compile.** REBAC compiles a whole permission once per policy and actor shape to
+  learn whether its constant arms hold outright; every signed-in user has one
+  shape, so the first signed-in People read in each worker cost about half a
+  second. GraphQL now contributes a `lifespans` entry to `angee.server.asgi`: a
+  daemon thread compiles the read scope of every resource the console schema
+  exposes through the backend's public `queryset_filter`, for a placeholder user
+  subject (`angee.graphql.access.warm_read_scopes`), never running them, writing
+  nothing and reading only the policy and the grants that name the placeholder,
+  while the worker reports ready and serves. A failure is logged and leaves each
+  read to compile its own scope; the thread closes its database connections when
+  it ends. A policy published to a running stack (`rebac sync`) starts without
+  the warm answers, and the statements compiled for each grant profile stay
+  first-use. `ANGEE_GRAPHQL_WARM_READ_SCOPES` (on) switches it off; commands and
+  Celery never enter the lifespan, and the test hosts set it off. It relies on
+  django-zed-rebac 0.39.2, which keeps the constant arms for every grant profile
+  of a shape, so the root, base and graphql manifests require it. **Upgrade:**
+  relock (`uv lock --upgrade-package django-zed-rebac`) and run the chain.
+
+- Addons lock django-zed-rebac 0.39.2, a patch under the existing pin: the first
+  read of a broad actor in a process no longer recompiles every constant arm.
+  **Upgrade:** relock (`uv lock --refresh --upgrade-package django-zed-rebac`)
+  and run the chain.
+
+- Addons lock django-zed-rebac 0.39.1, a patch under the existing pin.
+  **Upgrade:** relock (`uv lock --refresh --upgrade-package django-zed-rebac`)
+  and run the chain. `manage.py check` now warns `rebac.W017` for a `REBAC_*`
+  setting the library does not read, including the five 0.39.1 removed
+  (`REBAC_RELATIONSHIP_MODEL`, `REBAC_DEFAULT_CONSISTENCY`, `REBAC_CACHE_ALIAS`,
+  `REBAC_LOOKUP_CACHE_TTL` and `REBAC_GC_INTERVAL_SECONDS`), which never had an
+  effect.
+
 - `angee.base`, `angee.server`: **A web process can keep its repeated PostgreSQL
   statements prepared, as a switch that is off by default.**
   `ANGEE_DB_PREPARED_STATEMENTS`, an environment variable or a project setting,

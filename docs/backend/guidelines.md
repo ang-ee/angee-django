@@ -1187,7 +1187,7 @@ data through REBAC, never a queryset bypass.
   natural denormalized names; instance attributes (`row.subject_id`) are
   portable too (the registry manager eager-joins them). The suite runs `registry`;
   a read shape beyond that API is verified in both modes in the one cross-storage
-  module, [`tests/test_iam_permission_hub_graphql.py`](../../tests/test_iam_permission_hub_graphql.py),
+  module, [`src/angee/iam/tests/test_iam_permission_hub_graphql.py`](../../src/angee/iam/tests/test_iam_permission_hub_graphql.py),
   by parametrizing `REBAC_LOCAL_BACKEND_STORAGE` over `registry` and `denormalized`.
 - Derive operator/edge token scope from `<ns>/role:<id>#effective_member` (folds
   in role-hierarchy `includes`), never `roles_of`/`roleRefs` (a direct-grants UX
@@ -1794,7 +1794,10 @@ retains its native routing contract.
 
 - **Each project owns durable native Django migration history.** After compose,
   native `makemigrations` compares composed models with retained history.
-  Review and commit the result. `compose --check` checks generated artifacts;
+  Review and commit the result. Dev and staging hosts author it in their chain
+  with `makemigrations --adopt`
+  ([project migration history](../composer.md#project-migration-history)); on dev,
+  review and commit what it wrote. `compose --check` checks generated artifacts;
   `check_migrations` checks native history. Packaging creates archives and
   provisioning applies history without authoring it. Released names and bodies
   are immutable; corrections use forward migrations and retain the original
@@ -2100,7 +2103,7 @@ open fresh evaluator scopes for authorization and change-feed reads.
   boundary; extend that owner rather than re-walking selections in Angee.
 - **A read's order is a list.** `order_by` takes a list of single-key objects
   and applies them in the list's order, on a list read and on a group's page of
-  rows ([contract test](../../tests/test_hasura_order_contract.py)). One object
+  rows ([contract test](../../src/angee/graphql/tests/test_hasura_order_contract.py)). One object
   of several keys carries no priority: GraphQL keeps no key order of an input
   object, and the server reads its fields in the order type's own field order,
   the resource's `sortable` order, so a client never sends one.
@@ -2339,7 +2342,13 @@ for such a row. Compose `ThreadedModelMixin` and reverse `GenericRelation`s on
 the same canonical ancestor either way.
 
 Models opt into direct sharing with `rebac_grantable`, mapping each relation to
-the permission required to manage it. The model remains the policy owner:
+the permission required to manage it, and optionally to the label people see
+where it is granted: a [`RecordGrant`](../../src/angee/base/permissions.py)
+whose label is a message marked with `gettext_noop`. The label is the
+source-language message: the composer renders it and the resource metadata
+emits it as declared, never translated at composition (`record_access_label`).
+Each donor labels the relations it declares; an unlabelled relation is named
+after itself. The model remains the policy owner:
 `direct_record_access(relations=...)` lists only the caller-authorized declared
 subset, and `validate_record_access_target()` enforces model-specific target
 rules for listing, options, grants, and revocations. For example, Workflow

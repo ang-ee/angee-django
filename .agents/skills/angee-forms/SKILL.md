@@ -220,7 +220,7 @@ emitted metadata carries `widget` (and `currencyField`); in the browser the form
 reports a conflict, and a `ValidationError` lands under its field.
 
 - Lane (jj workspace: no host, database or JS install): focused pytest on the field class and projection
-  (`tests/test_resource_widgets.py`, `tests/test_impl.py` shapes), ruff and mypy on touched files, layering
+  (`src/angee/resources/tests/test_resource_widgets.py`, `tests/test_impl.py` shapes), ruff and mypy on touched files, layering
   tests — [Python contracts](../../../docs/checks.md#python-and-composition-contracts).
 - Integrated `src` only: `check`, `schema --check`, codegen, the addon package's vitest and typecheck, the
   composed `web` typecheck, the guardrail test (raw `<input>`/`<form>` fail there) — [composition](../../../docs/checks.md#composition-and-schema),

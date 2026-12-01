@@ -835,11 +835,11 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   owners. Small size does not excuse duplication. Pages do not own table
   mechanics, duplicate route params, cache state, bespoke loading/error surfaces,
   or local copies of shared resource-view state.
-- **A list selects only declared fields.** The selection owner
-  (`requestedFieldPaths`) fetches the paths its columns declare plus the
-  `ListView fields={[…]}` extras and shared resource requirements, including the
-  archive and trash flags used by generic actions. A render callback reads only
-  its declared fields.
+- **A list selects only declared fields.** Native server tables fetch the visible
+  columns and their sublines. [`requestedFieldPaths`](../../packages/ui/src/views/resource/resource-view-codecs.ts)
+  also selects `ListView fields={[…]}` extras and shared resource requirements,
+  including the archive and trash flags used by generic actions. Declare fields
+  a row action or custom renderer needs even when their columns are hidden.
 - A row verb is a `rowActions` declaration on `ListView`/`RowsListView`, never a
   hand-rolled trailing column with local `useConfirm`/`toast.danger` ceremony.
   Declare `presentation="icon"`, `"label"`, or `"both"`; labelled text is the default
@@ -1542,7 +1542,7 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
 - **Share is shared record chrome.** IAM contributes the generic
   [ManageAccessDialog](../../packages/ui/src/views/access/ManageAccessDialog.tsx)
   as a `form#chrome` child and a `resource#utilities` child. Models declare `rebac_grantable`; pages inherit
-  Share from their resource metadata. Saved custom record surfaces compose
+  Share from their resource metadata, which carries each relation's declared label. Saved custom record surfaces compose
   `RecordChrome`, as forms do. List actions use the enclosing saved record when
   present, otherwise the collection owner's selected ids. Subject pickers read
   the resource's declared `subjectField`; never construct a subject from a

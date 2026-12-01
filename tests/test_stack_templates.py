@@ -30,6 +30,8 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from uvicorn._types import ASGIReceiveCallable, ASGISendCallable, ASGISendEvent, HTTPRequestEvent, HTTPScope, Scope
 
+from angee.base.testing.host import render_project_entrypoint
+
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_GITIGNORE = ROOT / ".gitignore"
 LOCAL_COPIER = ROOT / "templates" / "stacks" / "local" / "copier.yml"
@@ -54,6 +56,7 @@ STAGING_STACK_GITIGNORE = STAGING_TEMPLATE.with_name(".gitignore.jinja")
 STAGING_PACKAGE_TEMPLATE = STAGING_TEMPLATE.with_name("package.json.jinja")
 STAGING_TEMPLATES_SYMLINK = STAGING_TEMPLATE.with_name("templates")
 SHARED_BODY = ROOT / "templates" / "stacks" / "_shared" / "stack-body.yaml.jinja"
+SHARED_PNPM_WORKSPACE = SHARED_BODY.with_name("pnpm-workspace.yaml.jinja")
 SRC_WORKSPACE_COPIER = ROOT / "templates" / "workspaces" / "src" / "copier.yml"
 SHARED_AGENTS = ROOT / "templates" / "stacks" / "_shared" / "AGENTS.md.jinja"
 PROJECT_COPIER = ROOT / "templates" / "projects" / "web" / "copier.yml"
@@ -248,7 +251,8 @@ def _render_jinja_set_tags(text: str, variables: dict[str, str]) -> str:
     Handles both the plain ``{% set x = "v" %}`` line and the single-line
     ``{% if … %}{% set x = … %}{% elif … %}…{% else %}…{% endif %}`` source-path
     conditionals, so the mode, the address strings, and the derived source paths /
-    ``uv_project`` flag all come straight from the template's own expressions.
+    ``uv_project`` flag all come straight from the template's own expressions. Text
+    after a line's tags stays: a one-line wrapper sets a flag and includes its body there.
     """
 
     output: list[str] = []
@@ -256,6 +260,8 @@ def _render_jinja_set_tags(text: str, variables: dict[str, str]) -> str:
         stripped = line.strip()
         if stripped.startswith("{%") and "{% set " in stripped:
             _apply_set_line(stripped, variables)
+            if (rest := _JINJA_TAG.sub("", line)).strip():
+                output.append(rest)
             continue
         output.append(line)
     return "\n".join(output)
@@ -478,7 +484,6 @@ def _render_local_stack(
     """Render the docker-mode local stack enough for YAML contract tests."""
 
     variables = {
-        "_src_path": "https://github.com/ang-ee/angee-django/tree/main/templates/stacks/local",
         "caddy_image": "caddy:2.9-alpine",
         "celery_queues": celery_queues,
         "celery_concurrency": "2",
@@ -509,6 +514,7 @@ def _render_dev_stack(
     *,
     project_path: str = ".",
     django_port: int = 8000,
+    ui_port: int = 5173,
     framework_path: str = "workspaces/src/angee",
     addons_profile: str = "base",
     include_arp: bool = False,
@@ -517,6 +523,8 @@ def _render_dev_stack(
     work_state_repo: str = "",
     work_state_ref: str = "main",
     sources_home: str = "",
+    repositories: tuple[dict[str, Any], ...] = (),
+    extra_sources: tuple[dict[str, Any], ...] = (),
     vcs: str = "git",
     slot_mode: str = "worktree",
     celery_queues: str = "",
@@ -525,6 +533,8 @@ def _render_dev_stack(
     ollama_port: str = "11434",
     ingress_domain: str = "localhost",
     ingress_aliases: str = "",
+    admin_username: str = "admin",
+    admin_email: str = "admin@example.com",
     _runtime_mode: str = "process",
     postgres_mode: str = "bundled",
     postgres_host: str = "127.0.0.1",
@@ -556,6 +566,8 @@ def _render_dev_stack(
 
     variables = {
         "addons_profile": addons_profile,
+        "admin_email": admin_email,
+        "admin_username": admin_username,
         "include_arp": "true" if include_arp else "",
         "arp_repo": arp_repo,
         "celery_queues": celery_queues,
@@ -566,9 +578,12 @@ def _render_dev_stack(
         "django_port": str(django_port),
         "edge_port": "80",
         "enable_ollama": "true" if enable_ollama else "",
+        "extra_sources": json.dumps(list(extra_sources)),
         "framework_path": framework_path,
         "ingress_domain": ingress_domain,
         "ingress_aliases": ingress_aliases,
+        "mailpit_smtp_port": "1025",
+        "mailpit_ui_port": "8025",
         "node_image": "node:22-bookworm-slim",
         "ollama_port": ollama_port,
         "operator_home": operator_home,
@@ -589,6 +604,7 @@ def _render_dev_stack(
         "redis_port": str(redis_port),
         "redis_db": str(redis_db),
         "redis_broker_db": str(redis_broker_db),
+        "repositories": json.dumps(list(repositories)),
         "sentry_dsn": sentry_dsn,
         "sentry_web_dsn": sentry_web_dsn,
         "runtime_mode": _runtime_mode,
@@ -599,7 +615,7 @@ def _render_dev_stack(
         "sources_home": sources_home,
         "slot_mode": slot_mode,
         "storybook_port": "6006",
-        "ui_port": "5173",
+        "ui_port": str(ui_port),
         "vcs": vcs,
         "web_path": "web",
         "work_state_source": work_state_source,
@@ -645,7 +661,6 @@ def _render_staging_stack(
     repositories: tuple[dict[str, Any], ...] = (),
     extra_sources: tuple[dict[str, Any], ...] = (),
     deploy_keys: bool = True,
-    settings_file: str = "",
     ingress_domain: str = "staging.example.com",
     ingress_aliases: str = "",
     celery_queues: str = "",
@@ -659,6 +674,8 @@ def _render_staging_stack(
     variables = {
         "admin_email": "admin@example.com",
         "admin_username": "admin",
+        "angee_ref": "",
+        "angee_arp_ref": "",
         "caddy_image": "caddy:2.9-alpine",
         "celery_queues": celery_queues,
         "celery_concurrency": "2",
@@ -682,14 +699,16 @@ def _render_staging_stack(
         "sentry_dsn": "",
         "sentry_web_dsn": sentry_web_dsn,
         "serve_workers": str(serve_workers),
-        "settings_file": settings_file,
         "ui_port": "5173",
         "web_path": "web",
     }
     declared = yaml.safe_load(STAGING_COPIER.read_text(encoding="utf-8"))
     questions = {name for name in declared if not name.startswith("_")}
     # Inputs the chained project consumes and the stack body never reads.
-    project_only = {"addon_namespace", "roots", "appearance_theme_id", "appearance_color_scheme", "appearance_options"}
+    project_only = {
+        "addon_namespace", "roots", "settings_file", "appearance_theme_id", "appearance_color_scheme",
+        "appearance_options",
+    }
     assert set(variables) == questions - project_only
     return _render_stack_manifest(STAGING_TEMPLATE, variables)
 
@@ -812,6 +831,7 @@ def test_every_stack_renders_from_one_shared_body() -> None:
 
     for stack in (_render_dev_stack(), _render_dev_docker_stack(), _render_local_stack(), _render_staging_stack()):
         assert SHARED_SERVICES <= set(stack["services"])
+        assert "template" not in stack  # The operator records it after rendering.
 
 
 def test_every_stack_renders_shared_root_agent_instructions() -> None:
@@ -926,8 +946,6 @@ def test_local_stack_renders_single_caddy_frontend_ingress() -> None:
     assert set(stack["jobs"]) == {"py-sync", "compose", "provision", "operator-schema", "frontend-build"}
     assert "frontend-build" not in stack["services"]
     assert "caddy" in stack["services"]
-    assert stack["template"]["active"].endswith("/templates/stacks/local")
-    assert stack["template"]["active"] != "stacks/local"
     assert "ports" not in stack["services"]["django"]
     assert stack["services"]["django"]["env"]["ANGEE_BUILTIN_MCP_URL"] == "http://django:8000/mcp"
     assert stack["persist"]["pgdata"]["subpath"] == "./data/pgdata"
@@ -1412,7 +1430,7 @@ def _run_probe_command(tmp_path: Path, manage_source: str) -> subprocess.Complet
 def test_rendered_management_command_closes_its_changeset(tmp_path: Path) -> None:
     """A real one-shot command attributes its captured write through rendered manage.py."""
 
-    rendered = (PROJECT_SETTINGS_TEMPLATE.parent / "manage.py.jinja").read_text().replace("{{ project_name }}", "probe")
+    rendered = render_project_entrypoint(ROOT, "manage.py", project_name="probe")
     assert "from angee.server.management import execute" in rendered
     result = _run_probe_command(tmp_path, rendered)
     assert result.returncode == 0, f"rendered management command failed:\n{result.stdout}\n{result.stderr}"
@@ -1448,7 +1466,7 @@ def test_dev_stack_has_explicit_lifecycle_job_graph() -> None:
     for render in (_render_dev_stack, _render_dev_docker_stack):
         stack = render(celery_queues="reports")
         jobs = stack["jobs"]
-        assert set(jobs) == {"deps", "py-sync", "compose", "provision", "operator-schema"}
+        assert set(jobs) == {"deps", "py-sync", "compose", "makemigrations", "provision", "operator-schema"}
         assert jobs["py-sync"]["holds"] == ["django", "celery-worker", "celery-queues"]
         assert jobs["compose"]["holds"] == ["django", "celery-worker", "celery-queues"]
         assert jobs["py-sync"]["depends_on"] == ["deps"]
@@ -1458,7 +1476,8 @@ def test_dev_stack_has_explicit_lifecycle_job_graph() -> None:
             "uv", "run", "--no-sync", "python", "manage.py", "provision", "--wait-db", "60",
         ]
         assert jobs["provision"]["depends_on"] == (
-            ["compose", "postgres"] if jobs["provision"]["runtime"] == "container" else ["compose"]
+            ["compose", "makemigrations", "postgres"] if jobs["provision"]["runtime"] == "container"
+            else ["compose", "makemigrations"]
         )
         assert jobs["operator-schema"]["depends_on"] == ["operator", "compose"]
         assert "--frozen-lockfile" in " ".join(jobs["deps"]["command"])
@@ -1505,9 +1524,7 @@ def test_dev_stack_external_postgres_uses_server_without_stack_resources(
     assert "pgdata" not in stack["persist"]
     assert stack["secrets"]["db-password"] == {"required": True}
     assert "${ports.postgres}" not in json.dumps(stack)
-    assert stack["jobs"]["provision"]["depends_on"] == (
-        ["compose"]
-    )
+    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations"]
     assert stack["services"]["redis"] == bundled["services"]["redis"]
     assert stack["ports"].get("redis") == bundled["ports"].get("redis")
 
@@ -1753,13 +1770,13 @@ def test_dev_stack_declares_the_framework_sources_and_the_src_workspace() -> Non
         "cache_path": "sources/angee-messaging-bridges",
     }
 
-    # arpee is its own opt-in (a private product repo): absent from base AND
+    # arpee is its own opt-in (a separate product repo): absent from base AND
     # full profiles, declared only by include_arp.
     arp = _render_dev_stack(include_arp=True)
     assert set(arp["sources"]) == {"app", "framework", "angee", "angee-arp"}
     assert arp["sources"]["angee-arp"]["repo"] == "https://github.com/ang-ee/angee-arp.git"
     assert arp["sources"]["angee-arp"]["cache_path"] == "sources/angee-arp"
-    # The private repo's clone URL is an answer, so a deployment's SSH remote
+    # The ARP clone URL is an answer, so a deployment's SSH remote
     # survives a stack update instead of reverting to the https default.
     ssh = _render_dev_stack(include_arp=True, arp_repo="git@github-example:org/repo.git")
     assert ssh["sources"]["angee-arp"]["repo"] == "git@github-example:org/repo.git"
@@ -1945,7 +1962,7 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
     assert stack["sources"]["framework"]["path"] == "workspaces/src/angee"
     assert stack["workspaces"]["src"] == {"template": "workspaces/src"}
 
-    assert set(stack["jobs"]) == {"deps", "py-sync", "compose", "provision", "operator-schema"}
+    assert set(stack["jobs"]) == {"deps", "py-sync", "compose", "makemigrations", "provision", "operator-schema"}
     operator_svc = stack["services"]["operator"]
     assert operator_svc["runtime"] == "container"
     assert operator_svc["image"] == "ghcr.io/ang-ee/angee-operator:latest"
@@ -1960,7 +1977,7 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
     assert "python manage.py runserver 0.0.0.0:8000" in django_command
     assert "angee provision" not in django_command
     assert "operator_schema" not in django_command
-    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "postgres"]
+    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations", "postgres"]
     assert stack["jobs"]["operator-schema"]["depends_on"] == ["operator", "compose"]
     assert "codegen" not in stack["jobs"]
     assert django["env"]["DATABASE_URL"] == "postgres://angee:${secret.db-password}@postgres:5432/angee"
@@ -2003,7 +2020,8 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
         "port": 80,
         "verify": "operator:9000",
     }
-    assert "admin-password" not in stack["secrets"]
+    # Like staging, a dev stack bootstraps its first administrator from a generated secret.
+    assert stack["secrets"]["admin-password"] == {"generated": True, "length": 32}
     assert "ports" not in stack["services"]["postgres"]
     assert "ports" not in stack["services"]["redis"]
     assert stack["ports"]["ui"] == {"value": 5173, "export_env": "ANGEE_UI_PORT"}
@@ -2140,7 +2158,7 @@ def test_dev_stack_docker_mode_playwright_services_are_edge_routed() -> None:
         "scope": "stack",
     }
 
-    workspace = DEV_PNPM_WORKSPACE.read_text(encoding="utf-8")
+    workspace = _inline_includes(DEV_PNPM_WORKSPACE)
     framework_globs = (
         '  - "workspaces/src/angee/packages/*"',
         '  - "workspaces/src/angee/src/angee/*/web"',
@@ -2565,11 +2583,10 @@ def test_dev_stack_keeps_absolute_source_paths_verbatim() -> None:
 
 
 def test_dev_stack_keeps_stack_answers_separate_from_workspace_answers() -> None:
-    manifest = yaml.safe_load(DEV_COPIER.read_text(encoding="utf-8"))
-
-    assert manifest["_answers_file"] == ".copier-answers.stack.yml"
-    for stack in (_render_dev_stack(), _render_dev_docker_stack()):
-        assert stack["template"]["answers_file"] == ".copier-answers.stack.yml"
+    for path in (DEV_COPIER, STAGING_COPIER, LOCAL_COPIER):
+        assert yaml.safe_load(path.read_text(encoding="utf-8"))["_answers_file"] == ".copier-answers.stack.yml"
+    for path in (PROJECT_COPIER, SRC_WORKSPACE_COPIER):
+        assert yaml.safe_load(path.read_text(encoding="utf-8"))["_answers_file"] == ".copier-answers.yml"
 
 
 def test_dev_stack_prunes_dead_playwright_inputs() -> None:
@@ -2585,8 +2602,6 @@ def test_dev_stack_prunes_dead_playwright_inputs() -> None:
 def test_stack_answer_files_are_ignored_where_stacks_overlay_project_roots() -> None:
     for path in (ROOT_GITIGNORE, PROJECT_GITIGNORE, LOCAL_STACK_GITIGNORE, DEV_STACK_GITIGNORE):
         assert "/.copier-answers.stack.yml" in path.read_text(encoding="utf-8")
-    for stack in (_render_dev_stack(), _render_dev_docker_stack(), _render_local_stack()):
-        assert stack["template"]["answers_file"] == ".copier-answers.stack.yml"
 
 
 def test_dev_stack_local_processes_do_not_depend_on_container_services() -> None:
@@ -2683,13 +2698,16 @@ def test_empty_sentry_dsns_render_no_error_reporting(stack: Any) -> None:
 
 
 _PUBLIC_INGRESS = "site.example.test"
+_LOCALHOST_ORIGIN = "http://localhost:5173"
 
 
 @pytest.mark.parametrize("sentry", ["", _WEB_DSN])
 @pytest.mark.parametrize(
     ("render", "section", "service", "origin"),
     [
-        pytest.param(lambda **inputs: _render_dev_stack(**inputs), "services", "frontend", None, id="dev-process"),
+        pytest.param(
+            lambda **inputs: _render_dev_stack(**inputs), "services", "frontend", _LOCALHOST_ORIGIN, id="dev-process",
+        ),
         pytest.param(
             lambda **inputs: _render_dev_stack(ingress_domain=_PUBLIC_INGRESS, **inputs),
             "services", "frontend", f"https://{_PUBLIC_INGRESS}", id="dev-process-public",
@@ -2705,6 +2723,11 @@ _PUBLIC_INGRESS = "site.example.test"
         pytest.param(
             lambda **inputs: _render_dev_stack(_runtime_mode="docker", serve_mode="production", **inputs),
             "jobs", "frontend-build", None, id="framework-build",
+        ),
+        # Staging on localhost may serve without DEBUG, where an http origin is refused (angee.E051).
+        pytest.param(
+            lambda **inputs: _render_staging_stack(ingress_domain="localhost", **inputs),
+            "jobs", "frontend-build", None, id="framework-build-staging-localhost",
         ),
         pytest.param(
             lambda **inputs: _render_staging_stack(ingress_domain=_PUBLIC_INGRESS, **inputs),
@@ -2770,7 +2793,7 @@ def test_each_sentry_dsn_is_independent() -> None:
 def test_stack_install_roots_compose_the_shared_pnpm_policy() -> None:
     workspace = yaml.safe_load((ROOT / "pnpm-workspace.yaml").read_text())
     assert workspace["globalPnpmfile"] == "packages/scripts/pnpm-policy.cjs"
-    template = DEV_PNPM_WORKSPACE.read_text()
+    template = _inline_includes(DEV_PNPM_WORKSPACE)
     assert "globalPnpmfile: workspaces/src/angee/packages/scripts/pnpm-policy.cjs" in template
     dockerfile = (ROOT / "Dockerfile").read_text()
     assert "COPY packages ./packages" in dockerfile
@@ -2838,12 +2861,12 @@ def test_py_sync_cold_bootstrap_needs_only_native_uv(tmp_path: Path) -> None:
 
 
 def test_project_template_delegates_native_bootstrap() -> None:
-    directory = PROJECT_SETTINGS_TEMPLATE.parent
-    launcher = (directory / "manage.py.jinja").read_text()
+    launcher = render_project_entrypoint(ROOT, "manage.py", project_name="host-probe")
     assert "from angee.server.management import execute" in launcher
     assert 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "settings")' in launcher
     assert 'angee.management' not in launcher
-    assert (directory / "settings.py").read_text() == "from angee.base.conf import configure\n\nconfigure(globals())\n"
+    settings_module = render_project_entrypoint(ROOT, "settings.py")
+    assert settings_module == "from angee.base.conf import configure\n\nconfigure(globals())\n"
 
 
 def test_python_jobs_and_services_share_the_selected_platform_environment() -> None:
@@ -2924,8 +2947,6 @@ def test_staging_stack_is_the_containerized_dev_shape_with_production_serving() 
     """One wrapper sets what a deployment does not choose; the body renders the rest."""
 
     stack = _render_staging_stack()
-    assert stack["template"] == {"active": "stacks/staging", "answers_file": ".copier-answers.stack.yml"}
-    assert _render_dev_stack()["template"]["active"] == "stacks/dev"
     assert set(stack["sources"]) == {"app", "framework", "angee"}
     assert stack["workspaces"]["src"] == {"template": "workspaces/src"}
     assert "vcs" not in stack
@@ -2964,34 +2985,84 @@ def test_dev_tools_render_only_for_framework_development() -> None:
     for stack in (_render_staging_stack(), _render_local_stack()):
         assert not dev_tools & set(stack["services"])
         assert "storybook" not in stack["ports"]
+        assert "mailpit" not in stack["services"]
+        assert {"mailpit_smtp", "mailpit_ui"}.isdisjoint(stack["ports"])
+        assert "ANGEE_MAILPIT_SMTP_URL" not in stack["services"]["django"]["env"]
         assert "playwright-profile" not in stack["persist"]
 
 
 def test_first_admin_and_authored_history_follow_their_wrapper_flags() -> None:
-    """Local and staging bootstrap an administrator; only staging authors its own history."""
+    """Every stack bootstraps a first administrator; staging always authors its history, dev only a new host's."""
 
     staging = _render_staging_stack()
     local = _render_local_stack()
-    for stack in (staging, local):
+    # Dev declares the same generated secret and hands provision the same values as staging,
+    # so a fresh dev stack has a user to sign in with without demo data.
+    for stack in (staging, local, _render_dev_stack(), _render_dev_docker_stack()):
         assert stack["secrets"]["admin-password"] == {"generated": True, "length": 32}
         env = stack["jobs"]["provision"]["env"]
         assert env["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_USERNAME"] == "admin"
         assert env["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_EMAIL"] == "admin@example.com"
         assert env["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_PASSWORD"] == "${secret.admin-password}"
-    for stack in (_render_dev_stack(), _render_dev_docker_stack()):
-        assert "admin-password" not in stack["secrets"]
-        assert not any("BOOTSTRAP_ADMIN" in key for key in stack["jobs"]["provision"]["env"])
+    renamed = _render_dev_stack(admin_username="root", admin_email="root@example.test")["jobs"]["provision"]["env"]
+    assert renamed["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_USERNAME"] == "root"
+    assert renamed["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_EMAIL"] == "root@example.test"
+    # Only provision receives the bootstrap values.
+    dev = _render_dev_stack()
+    assert {name for name, env in _env_nodes(dev, "YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_PASSWORD").items()} == {"provision"}
 
-    # A host with no repository of its own authors the history provision then checks.
-    history = staging["jobs"]["makemigrations"]
-    assert history["command"] == ["uv", "run", "--no-sync", "python", "manage.py", "makemigrations", "--noinput"]
-    assert history["depends_on"] == ["compose"]
-    assert history["holds"] == ["django", "celery-worker"]
-    assert history["env"] == staging["jobs"]["compose"]["env"]
-    assert staging["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations", "postgres"]
-    for stack in (_render_dev_stack(), _render_dev_docker_stack(), local):
-        assert "makemigrations" not in stack["jobs"]
-        assert "makemigrations" not in stack["jobs"]["provision"]["depends_on"]
+    # Dev and staging author the history provision then checks with one job, after compose and
+    # before provision: it adopts a database whose history has no files, then writes every pending
+    # migration. Like provision it waits for the database, and in Docker on the bundled server.
+    # The local stack carries reviewed history and authors none.
+    assert "makemigrations" not in local["jobs"]
+    assert "makemigrations" not in local["jobs"]["provision"]["depends_on"]
+    for stack, depends_on in (
+        (staging, ["compose", "postgres"]),
+        (_render_dev_stack(), ["compose"]),
+        (_render_dev_docker_stack(), ["compose", "postgres"]),
+        (_render_dev_stack(_runtime_mode="docker", postgres_mode="external"), ["compose"]),
+    ):
+        job = stack["jobs"]["makemigrations"]
+        assert "initial-history" not in stack["jobs"]
+        assert job["command"] == [
+            "uv", "run", "--no-sync", "python", "manage.py",
+            "makemigrations", "--adopt", "--no-header", "--wait-db", "60",
+        ]
+        assert job["depends_on"] == depends_on
+        assert job["holds"] == stack["jobs"]["compose"]["holds"]
+        assert job["env"] == stack["jobs"]["compose"]["env"]
+        assert stack["jobs"]["provision"]["depends_on"][:2] == ["compose", "makemigrations"]
+        assert stack["jobs"]["provision"]["command"][-2:] == job["command"][-2:]
+
+
+def test_dev_public_origin_is_its_localhost_ui_address_in_process_mode() -> None:
+    """A process-mode dev host's request-less links use its UI address; Docker or a public domain decide otherwise."""
+
+    from angee.base.origins import public_origin
+
+    for stack, origin in (
+        (_render_dev_stack(), "http://localhost:5173"),
+        (_render_dev_stack(ui_port=6173), "http://localhost:6173"),
+        (_render_dev_stack(ingress_domain="dev.example.com"), "https://dev.example.com"),
+    ):
+        assert {env["ANGEE_PUBLIC_ORIGIN"] for env in _env_nodes(stack, "DATABASE_URL").values()} == {origin}
+    # The host's settings.yaml keeps DEBUG on, the only mode an http origin is valid in.
+    assert _render_project_settings()["DEBUG"] is True
+    assert public_origin("http://localhost:5173", debug=True) == "http://localhost:5173"
+    assert public_origin("http://localhost:5173", debug=False) is None
+    # A Docker stack on localhost may be reached by another host name, so it claims none;
+    # its operator still allows the localhost UI address for a production SPA.
+    for stack in (
+        _render_dev_docker_stack(),
+        _render_dev_stack(_runtime_mode="docker", serve_mode="production"),
+        _render_staging_stack(ingress_domain="localhost"),
+        _render_local_stack(serve_mode="production"),
+    ):
+        assert not _env_nodes(stack, "ANGEE_PUBLIC_ORIGIN")
+    production = _render_dev_stack(_runtime_mode="docker", serve_mode="production")
+    allowed = production["services"]["operator"]["command"]
+    assert allowed[allowed.index("--allowed-origin") + 1] == "http://localhost:5173"
 
 
 def test_repositories_become_sources_with_a_slot_and_their_own_deploy_key() -> None:
@@ -3032,11 +3103,21 @@ def test_repositories_become_sources_with_a_slot_and_their_own_deploy_key() -> N
     assert not any(name.startswith("deploy-key-") for name in ambient["secrets"])
 
 
-def test_staging_js_workspace_is_the_dev_one_plus_a_glob_per_repository() -> None:
-    """Staging renders the dev stack's root files through one include each."""
+def _render_js_workspace(template: Path, **inputs: str) -> dict[str, Any]:
+    """Render a stack's ``pnpm-workspace.yaml``: its wrapper's flags, then the shared body."""
+
+    variables = {"web_path": "web", **inputs}
+    text = _render_jinja_set_tags(_strip_jinja_comments(_inline_includes(template)), variables)
+    text = _render_conditionals(_render_item_loops(text, variables), variables)
+    rendered = yaml.safe_load(text.replace("{{ web_path }}", variables["web_path"]))
+    assert isinstance(rendered, dict)
+    return rendered
+
+
+def test_staging_root_files_are_the_dev_ones_without_the_development_tools() -> None:
+    """Staging renders the dev stack's root files through one include each; its JS workspace has no e2e."""
 
     for staging_file, dev_file in (
-        (STAGING_PNPM_WORKSPACE, DEV_PNPM_WORKSPACE),
         (STAGING_PACKAGE_TEMPLATE, DEV_PACKAGE_TEMPLATE),
         (STAGING_STACK_GITIGNORE, DEV_STACK_GITIGNORE),
     ):
@@ -3044,11 +3125,12 @@ def test_staging_js_workspace_is_the_dev_one_plus_a_glob_per_repository() -> Non
         assert staging_file.read_text(encoding="utf-8").strip() == include
         assert _inline_includes(staging_file).strip() == dev_file.read_text(encoding="utf-8").strip()
 
-    variables = {
-        "web_path": "web", "repositories": json.dumps([OMELAS]), "extra_sources": json.dumps([ARP]),
-    }
-    text = _render_conditionals(_render_item_loops(_inline_includes(STAGING_PNPM_WORKSPACE), variables), variables)
-    workspace = yaml.safe_load(text.replace("{{ web_path }}", "web"))
+    # The JS workspace body is shared; staging includes it as it is, setting no flag.
+    include = '{% include "../_shared/pnpm-workspace.yaml.jinja" %}\n'
+    assert STAGING_PNPM_WORKSPACE.read_text(encoding="utf-8") == include
+    workspace = _render_js_workspace(
+        STAGING_PNPM_WORKSPACE, repositories=json.dumps([OMELAS]), extra_sources=json.dumps([ARP]),
+    )
     assert workspace["packages"] == [
         "web",
         "src/*/*/web",
@@ -3058,6 +3140,188 @@ def test_staging_js_workspace_is_the_dev_one_plus_a_glob_per_repository() -> Non
         "workspaces/src/angee-arp/src/*/*/web",
     ]
     assert workspace["globalPnpmfile"] == "workspaces/src/angee/packages/scripts/pnpm-policy.cjs"
+
+
+# --- a consumer product's repositories in the dev stack -----------------------
+
+SHOP = _repository("https://github.com/acme/angee-shop.git")
+SHOP_SSH = _repository("git@github.com:acme/angee-shop.git", ref="feature/x")
+CATALOG = _repository("https://github.com/acme/angee-catalog.git")
+
+
+def test_dev_stack_takes_a_products_inputs_as_staging_does() -> None:
+    """One grammar for both framework stacks, held equal while copier-go cannot include a shared copy.
+
+    copier-go reads `!include` in `copier.yml` only inside the template's own directory, so `_shared` cannot
+    own the questions; this test keeps the copies equal until include-root support removes them.
+    """
+
+    dev = yaml.safe_load(DEV_COPIER.read_text(encoding="utf-8"))
+    staging = yaml.safe_load(STAGING_COPIER.read_text(encoding="utf-8"))
+    project = yaml.safe_load(PROJECT_COPIER.read_text(encoding="utf-8"))
+    for name in ("repositories", "extra_sources", "roots", "settings_file", "admin_username", "admin_email"):
+        assert dev[name] == staging[name]
+    assert (dev["repositories"]["type"], dev["repositories"]["default"]) == ("json", "[]")
+    # A developer's own SSH identity reaches every repository: dev asks for no deploy keys.
+    assert "deploy_keys" not in dev
+
+    (chain,) = dev["_angee"]["chain"]
+    (staging_chain,) = staging["_angee"]["chain"]
+    for name in ("repositories", "roots", "settings_file"):
+        assert chain["inputs"][name] == staging_chain["inputs"][name] == f"${{inputs.{name}}}"
+        assert project[name]["type"] == dev[name]["type"]
+    # Extra sources are only checked out: neither stack hands them to the host.
+    assert "extra_sources" not in chain["inputs"]
+    assert "extra_sources" not in staging_chain["inputs"]
+
+
+def test_dev_stack_renders_each_repository_as_a_slotted_source_in_the_shared_cache() -> None:
+    """A repository is a git source the src workspace cuts a slot for, cached under sources_home."""
+
+    stack = _render_dev_stack(
+        sources_home="/home/dev/sources", include_arp=True, slot_mode="jj",
+        repositories=(SHOP,), extra_sources=(CATALOG,),
+    )
+    assert stack["sources"]["angee-shop"] == {
+        "kind": "git",
+        "repo": "https://github.com/acme/angee-shop.git",
+        "default_ref": "main",
+        "cache_path": "/home/dev/sources/angee-shop",
+        "slot": True,
+    }
+    assert stack["sources"]["angee-catalog"]["slot"] is True
+    assert stack["sources"]["angee-catalog"]["cache_path"] == "/home/dev/sources/angee-catalog"
+    assert stack["sources"]["angee-arp"]["cache_path"] == "/home/dev/sources/angee-arp"
+    # The workspace stays declared once: the src template's source_slot cuts one slot per
+    # marked source, in the slot_mode workspace_defaults gives every src workspace.
+    assert stack["workspaces"]["src"] == {"template": "workspaces/src"}
+    assert stack["workspace_defaults"]["workspaces/src"]["inputs"]["slot_mode"] == "jj"
+    src = yaml.safe_load(SRC_WORKSPACE_COPIER.read_text(encoding="utf-8"))
+    assert src["_angee"]["source_slot"]["mode"] == "${inputs.slot_mode}"
+
+    # An SSH repository keeps its ref and is fetched with the owner's identity: no key.
+    ssh = _render_dev_stack(repositories=(SHOP_SSH,))
+    assert ssh["sources"]["angee-shop"] == {
+        "kind": "git",
+        "repo": "git@github.com:acme/angee-shop.git",
+        "default_ref": "feature/x",
+        "cache_path": "sources/angee-shop",
+        "slot": True,
+    }
+    assert not any(name.startswith("deploy-key-") for name in ssh["secrets"])
+
+
+def test_dev_js_workspace_adds_each_repository_web_fragments_and_e2e() -> None:
+    """The dev wrapper is the shared body with dev_tools set: each repository's e2e package joins."""
+
+    # One line and no newline: with no repository, dev renders the shared body byte for byte.
+    assert _strip_jinja_comments(_inline_includes(DEV_PNPM_WORKSPACE)) == _strip_jinja_comments(
+        '{% set dev_tools = "true" %}' + SHARED_PNPM_WORKSPACE.read_text(encoding="utf-8")
+    )
+    workspace = _render_js_workspace(
+        DEV_PNPM_WORKSPACE, include_arp="true", repositories=json.dumps([SHOP]), extra_sources=json.dumps([CATALOG]),
+    )
+    assert workspace["packages"] == [
+        "web",
+        "src/*/*/web",
+        "workspaces/src/angee/packages/*",
+        "workspaces/src/angee/src/angee/*/web",
+        "workspaces/src/angee-arp/src/arp/*/web",
+        "workspaces/src/angee-shop/src/*/*/web",
+        # A consumer's e2e package lives at its repository root (docs/frontend/e2e.md);
+        # a repository without one leaves the glob matching nothing.
+        "workspaces/src/angee-shop/e2e",
+        "workspaces/src/angee-catalog/src/*/*/web",
+    ]
+
+
+def test_dev_chain_installs_each_repository_and_enables_only_the_named_roots() -> None:
+    """With dev's fixed chain values and the inputs it passes through, the host requires each repository
+    and enables exactly the roots. The pass-through itself is pinned by
+    `test_dev_stack_takes_a_products_inputs_as_staging_does`."""
+
+    (chain,) = yaml.safe_load(DEV_COPIER.read_text(encoding="utf-8"))["_angee"]["chain"]
+    fixed = chain["inputs"]
+    assert (fixed["framework_workspace"], fixed["addon_installer_backend"], fixed["include_operator_installer"]) == (
+        True, "operator", True,
+    )
+    _text, pyproject = _render_project_pyproject(
+        framework_source_path="workspaces/src/angee",
+        framework_workspace=fixed["framework_workspace"],
+        include_arp=True,
+        repositories=(SHOP,),
+    )
+    assert pyproject["project"]["dependencies"] == ["angee[postgres]>=3,<4", "arp>=1,<2", "angee-shop"]
+    assert pyproject["tool"]["uv"]["sources"]["angee-shop"] == {"path": "workspaces/src/angee-shop", "editable": True}
+
+    host = {
+        "addon_installer_backend": fixed["addon_installer_backend"],
+        "include_operator_installer": fixed["include_operator_installer"],
+    }
+    roster = _render_project_settings(**host)["INSTALLED_APPS"]
+    # The roots follow the profile's roster; nothing else the repository ships is enabled.
+    assert _render_project_settings(**host, roots="shop.storefront, shop.checkout")["INSTALLED_APPS"] == [
+        *roster, "shop.storefront", "shop.checkout",
+    ]
+
+
+def _python_nodes(stack: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Return every job and service that runs the host's Python environment."""
+
+    return {
+        name: node
+        for section in ("jobs", "services")
+        for name, node in stack[section].items()
+        if "UV_PROJECT_ENVIRONMENT" in (node.get("env") or {})
+    }
+
+
+def test_a_hand_run_entrypoint_loads_the_products_settings_file(tmp_path: Path) -> None:
+    """The host's settings.py declares settings_file, so a process without the operator's environment loads it."""
+
+    product = "workspaces/src/angee-shop/deploy/settings.yaml"
+    settings_module = render_project_entrypoint(ROOT, "settings.py", settings_file=product)
+    assert settings_module == (
+        f'from angee.base.conf import configure\n\nconfigure(globals(), settings_file="{product}")\n'
+    )
+    # The stacks no longer carry the layer in their processes' environment.
+    for stack in (_render_dev_stack(), _render_dev_docker_stack(), _render_staging_stack()):
+        assert "YAMLCONF_CONFFILE" not in json.dumps(stack)
+
+    host = tmp_path / "host"
+    (host / product).parent.mkdir(parents=True)
+    settings = _render_project_settings(addon_installer_backend="operator", include_operator_installer=True)
+    (host / "settings.yaml").write_text(yaml.safe_dump(settings))
+    (host / "settings.py").write_text(settings_module)
+    (host / product).write_text("SESSION_COOKIE_NAME: shop_session\nDEFAULT_FROM_EMAIL: Shop <shop@example.com>\n")
+    # As `uv run python manage.py <command>` from the stack root loads settings: none of the operator's
+    # variables; configure-time loading needs only the build-mode marker, not a composed runtime.
+    environment = {
+        name: value for name, value in os.environ.items()
+        if not name.startswith(("ANGEE_", "YAMLCONF_"))
+        and name not in {"DATABASE_URL", "DJANGO_SETTINGS_MODULE", "PYTHONPATH", "DJANGO_COMPOSE_MODE"}
+    }
+    environment.update(DJANGO_SETTINGS_MODULE="settings", DJANGO_COMPOSE_MODE="write", PYTHONPATH=str(host))
+    result = subprocess.run(
+        [sys.executable, "-c", "from django.conf import settings\nprint(settings.SESSION_COOKIE_NAME)\n"
+         "print(settings.DEFAULT_FROM_EMAIL)\n"],
+        cwd=host, env=environment, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.splitlines()[-2:] == ["shop_session", "Shop <shop@example.com>"]
+    assert settings["SESSION_COOKIE_NAME"] != "shop_session"
+
+
+def test_external_postgres_requires_its_password_as_a_set_secret() -> None:
+    """External mode requires db-password, set once with `angee secret set db-password --stdin`;
+    no environment variable is imported, since one would reach every process the stack starts."""
+
+    external = _render_dev_stack(postgres_mode="external", postgres_user="shop", postgres_db="shop")
+    assert external["secrets"]["db-password"] == {"required": True}
+    assert "import" not in json.dumps(external["secrets"])
+    assert "postgres_password_env" not in yaml.safe_load(DEV_COPIER.read_text(encoding="utf-8"))
+    for stack in (_render_dev_stack(), _render_dev_docker_stack(), _render_staging_stack(), _render_local_stack()):
+        assert stack["secrets"]["db-password"] == {"generated": True, "length": 32}
 
 
 def test_project_installs_each_repository_from_its_slot_and_appends_named_roots() -> None:
@@ -3118,24 +3382,13 @@ def test_py_sync_authors_a_missing_python_lock_once() -> None:
         assert command.index("if [ ! -f uv.lock ]; then uv lock || exit; fi;") < command.index("exec uv sync --locked")
 
 
-def test_a_product_settings_file_is_the_final_settings_layer_of_every_python_node() -> None:
-    """Staging names a repository's settings file once; every Python node loads it last."""
+def test_a_product_settings_file_is_a_relative_layer_the_host_declares() -> None:
+    """Each template takes settings_file as a path relative to the root; the project's settings.py declares it."""
 
-    plain = _render_staging_stack()
-    product = _render_staging_stack(settings_file="workspaces/src/angee-shop/deploy/settings.yaml")
-    python_nodes = [
-        *(product["jobs"][name] for name in ("py-sync", "compose", "makemigrations", "provision", "operator-schema")),
-        product["services"]["django"],
-        product["services"]["celery-worker"],
-    ]
-    for node in python_nodes:
-        assert node["env"]["YAMLCONF_CONFFILE"] == "/app/workspaces/src/angee-shop/deploy/settings.yaml"
-    for stack in (plain, _render_dev_stack(), _render_dev_docker_stack(), _render_local_stack()):
-        assert not any("YAMLCONF_CONFFILE" in node.get("env", {}) for node in stack["services"].values())
-
-    manifest = yaml.safe_load(STAGING_COPIER.read_text(encoding="utf-8"))
-    assert manifest["settings_file"]["default"] == ""
-    assert "relative to the stack root" in manifest["settings_file"]["validator"]
+    for path in (STAGING_COPIER, DEV_COPIER, PROJECT_COPIER):
+        question = yaml.safe_load(path.read_text(encoding="utf-8"))["settings_file"]
+        assert question["default"] == ""
+        assert 'settings_file|first == "/"' in question["validator"]
 
 
 @pytest.mark.parametrize(

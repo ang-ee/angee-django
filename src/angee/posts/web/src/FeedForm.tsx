@@ -22,9 +22,7 @@ function FeedForm({ resource: _resource, ...props }: RegisteredFormProps): React
       <Field name="config" label={t("feed.config")} readOnly />
       {IntegrationSyncFields({
         label: t("feed.sync"),
-        fields: ["sync_stage", "last_sync_completed_at", "last_sync_items", "sync_progress", "sync_error"],
         labels: {
-          sync_stage: t("feed.sync"),
           last_sync_completed_at: t("feed.syncedAt"),
           last_sync_items: t("feed.items"),
           sync_progress: t("feed.progress"),

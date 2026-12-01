@@ -404,15 +404,18 @@ def test_capability_owners_ignore_unbound_conventional_annotations(
 
 
 
-def test_bare_settings_use_addon_owned_defaults(settings, tmp_path: Path):
-    """Source tests share production policy and provider defaults with fixture additions."""
+def test_composed_settings_use_addon_owned_defaults(tmp_path: Path):
+    """A composed host gets policy and provider defaults from the installed addons."""
 
-    assert settings.REBAC_LOCAL_BACKEND_STORAGE == "registry"
-    assert settings.REBAC_STRICT_MODE is True
-    production = {"INSTALLED_APPS": ("example.notes", "angee.workflows_extraction")}
+    production = {"INSTALLED_APPS": (
+        "example.notes", "angee.workflows_extraction", "angee.agents_runtime_pydantic",
+        "angee.agents_integrate_openai", "angee.agents_integrate_ollama", "angee.webforms_messaging",
+    )}
     _configure(production, tmp_path)
+    assert production["REBAC_LOCAL_BACKEND_STORAGE"] == "registry"
+    assert production["REBAC_STRICT_MODE"] is True
     assert production["CELERY_WORKER_PREFETCH_MULTIPLIER"] == 1
-    steps = settings.ANGEE_WORKFLOW_STEP_CLASSES
+    steps = production["ANGEE_WORKFLOW_STEP_CLASSES"]
     assert steps["ask_decision"] == "angee.workflows.decision_steps.AskDecision"
     assert steps["map"] == "angee.workflows.maps.Map"
     assert steps["await_run"] == "angee.workflows.awaits.AwaitRun"
@@ -424,14 +427,11 @@ def test_bare_settings_use_addon_owned_defaults(settings, tmp_path: Path):
         "process_evidence",
         "infer_evidence",
     } <= production["ANGEE_WORKFLOW_STEP_CLASSES"].keys()
-    assert {"none", "retention_notes", "step_text"} <= settings.ANGEE_EXTRACTION_PROFILE_CLASSES.keys()
-    assert not hasattr(settings, "ANGEE_EXTRACTION_BACKEND_CLASSES")
-    assert {"email", "webform", "manual", "fake_live"} <= settings.ANGEE_CHANNEL_BACKEND_CLASSES.keys()
-    assert {"anthropic", "openai", "ollama", "stub_inference"} <= settings.ANGEE_INFERENCE_BACKEND_CLASSES.keys()
-    assert "pydantic" in settings.ANGEE_AGENT_RUNTIME_CLASSES
-    assert "stub" in settings.ANGEE_VCS_BACKEND_CLASSES
-    assert "stub" in settings.ANGEE_POSTS_FEED_BACKEND_CLASSES
-
+    assert "none" in production["ANGEE_EXTRACTION_PROFILE_CLASSES"]
+    assert "ANGEE_EXTRACTION_BACKEND_CLASSES" not in production
+    assert {"email", "webform", "manual"} <= production["ANGEE_CHANNEL_BACKEND_CLASSES"].keys()
+    assert {"anthropic", "openai", "ollama"} <= production["ANGEE_INFERENCE_BACKEND_CLASSES"].keys()
+    assert "pydantic" in production["ANGEE_AGENT_RUNTIME_CLASSES"]
 
 
 @pytest.mark.parametrize("include_messaging", [False, True])

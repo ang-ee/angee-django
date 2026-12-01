@@ -31,6 +31,7 @@ from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.settings import ModelSettings
 
+from angee.agents.constants import normalize_endpoint
 from angee.base.implementations import ImplBase
 from angee.integrate.errors import IntegrationError, is_transient_status
 from angee.integrate.impl import OAuthConnectIntent
@@ -127,7 +128,7 @@ class InferenceBackend(OAuthConnectIntent, ImplBase):
     def endpoint(self) -> str:
         """Return the canonical configured endpoint; blank delegates to the SDK."""
 
-        return str(self.provider.base_url or self.default_base_url).strip().rstrip("/")
+        return normalize_endpoint(str(self.provider.base_url or self.default_base_url))
 
     TRANSIENT_MODEL_ERRORS: ClassVar[tuple[type[ModelAPIError], ...]] = (
         ModelConnectionError,

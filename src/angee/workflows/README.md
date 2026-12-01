@@ -17,6 +17,13 @@ contract in the node config; execution uses that frozen contract. A child outcom
 outside it fails the await step. Publishing returns the version and the readable
 published parent workflow keys that should be republished to adopt a changed child
 contract.
+A person's draft save and publication also validate each node's config with
+`{"actor": actor}` as Pydantic validation context, so a typed config field can
+admit its value for that person (`inference_model_field` admits a configured
+model through the agents chooser); a refusal is a `config_reference` issue. Runs
+and system installs validate config without that context. Code outside a run that
+follows a step's configuration asks `Workflow.objects.published_step_config(key,
+step)` rather than walking the published graph.
 Native run fallbacks include `done`, `error`, `canceled` and `interrupted`, each
 allowing an empty output. Parents must route every frozen child outcome. Older
 publications missing a native outcome retain that contract; author the missing
@@ -162,11 +169,22 @@ Run admission stores its origin and exactly one protected cause in the same
 insert: a parent step, a prior run, or a trigger event. Manual runs have no cause.
 A subject model may implement [`RunSubject`](subjects.py) to own admission and
 settlement of root runs about its records. The engine locks the run, then the
-declared subject, and calls `admit_run(run)` after insertion and before retry
-replanning. A refusal raises `ValidationError` and rolls back admission or retry.
+declared subject through its existing `PersistenceMixin.lock_subject()` owner.
+Plain Django subjects use a row lock. The engine calls `admit_run(run)` after
+insertion and before retry replanning. A refusal raises `ValidationError` and rolls back admission or retry.
 The single terminal writer calls `settle_run(run, status)` in the same transaction
 as the first terminal transition; the callback sees the persisted terminal output.
-Children and repeated terminal operations do not invoke these hooks. Hooks must
+Children and repeated terminal operations do not invoke these hooks.
+Consumers can observe admission and status changes through
+[`run_state_changed`](signals.py). It wakes consumers after commit with the run ID
+and transition facts. Use current queries to decide readiness. Terminal cleanup
+remains in the writer's transaction through `run_stopping`.
+`WorkflowRunQuerySet.with_ancestors()` and `with_descendants()` follow both owned
+and continuation relationships. An admission that must freeze contributing work locks the run forest with
+`lock_run_tree` as named system work, then locks its subject and rereads root membership and inputs.
+Register contributing roots and obligations in the owning write transaction, before
+relying on committed wakes or dispatch.
+Hooks must
 perform database work only, with settlement kept to a small compare-and-set.
 Deleting a subject does not prevent terminal settlement of its retained run;
 there is no subject row to notify. Admission and reopening require it to exist.

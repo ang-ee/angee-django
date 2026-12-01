@@ -86,8 +86,10 @@ describe("ConnectChannelAction", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "channel.demo.button" }));
 
+    // The typed secret stays out of the mutation cache.
     expect(actionMocks.authoredOptions).toEqual({
       invalidateModels: ["messaging.Channel"],
+      transient: true,
     });
     expect(actionMocks.dialogProps).toMatchObject({
       title: "channel.demo.title",

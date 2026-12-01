@@ -31,6 +31,41 @@ export const ConnectImapChannel = graphql(`
   }
 `);
 
+/**
+ * The session user's accounts of each provider whose server reads mail over IMAP, and how another one connects:
+ * a new channel's, or, given `id`, that channel's, each account with the channel's own refusal of it.
+ */
+export const ImapAccountProviders = graphql(`
+  query ImapAccountProviders($id: ID) {
+    imap_account_providers(id: $id) {
+      vendor
+      label
+      ...ConnectWithAccountFields
+    }
+  }
+`);
+
+/** Create a mailbox channel read with one of the user's accounts, through its provider. */
+export const ConnectImapAccount = graphql(`
+  mutation ConnectImapAccount($credentialId: ID!) {
+    connect_imap_account(credential_id: $credentialId) {
+      id
+      lifecycle
+      runtime_status
+    }
+  }
+`);
+
+/** Sign the channel `id` in with one of the user's accounts instead of what it signs in with now. */
+export const UpdateImapChannelAccount = graphql(`
+  mutation UpdateImapChannelAccount($id: ID!, $credentialId: ID!) {
+    update_imap_channel_account(id: $id, credential_id: $credentialId) {
+      ok
+      message
+    }
+  }
+`);
+
 export const PreviewImapSample = graphql(`
   query PreviewImapSample(
     $id: ID!

@@ -536,9 +536,9 @@ describe("createApp presence", () => {
       // Container children follow the same refs.
       await mounted.app.router.navigate({ to: "/people" });
       await waitFor(() => expect(mounted.host.textContent).toContain("people.directory page [people.print]"));
-      // The console read, which yields the identity, asks about every composed ref; the public read about none.
+      // The console read, the only identity read, asks about every composed ref.
       expect(mounted.asked).toContainEqual(ALL_REFS);
-      expect(mounted.asked).toContainEqual([]);
+      expect(mounted.asked).not.toContainEqual([]);
     } finally {
       mounted.cleanup();
     }

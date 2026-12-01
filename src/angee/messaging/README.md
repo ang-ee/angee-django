@@ -445,6 +445,24 @@ LOGGING:
       propagate: false
 ```
 
+## Original authorship
+
+`Message.original_author` records the concrete user who submitted the
+content through the authenticated native compose or chatter action. Python
+callers supplying explicit authenticated intent pass `authored_user` and
+the same user actor. Service accounts and ambient actors retain attribution only. Read
+`original_author_id` under the ordinary Message read policy. A null value
+means Messaging has no original-author proof for the current content, including
+historical imports and messages with only sender headers. Quoted text and
+copied headers carry no authorship proof.
+
+Native compose and chatter stamp proof after assembling their content. Each
+attachment must be ready to retain proof. The Part owner invalidates proof for
+affected Messages when parts are replaced, moved, or removed. Removing a file
+or fragment, or replacing an indexed file's bytes, also clears proof. A comment
+edit retains its previous author alongside the prior content hashes. Delivery
+retries preserve the unchanged message and its proof.
+
 ## System mail
 
 The system channel is messaging's install row `messaging.system_channel`
@@ -455,7 +473,7 @@ system work; absent, it refuses with `SystemChannelMissing`
 (`SYSTEM_CHANNEL_MISSING`, under `channel`).
 
 [`MessageManager.compose_as_system`](managers.py) writes system mail there:
-one queued email per call, through `compose`'s own writer, in the caller's
+one queued email per new request, through `compose`'s own writer, in the caller's
 transaction, from the deployment's `DEFAULT_FROM_EMAIL`
 (`AnymailEmailChannelBackend.default_sender`; the channel names no sender of its own).
 It takes a named `reason` and `to`, `cc`, `bcc`, `subject`, `text` and `html`,
@@ -465,7 +483,22 @@ changeset, under the causing user. A handle it creates, the sender's or a
 recipient's, has no creator: the handles are written under messaging's non-user
 attribution (`messaging/system:outgoing`), so their history is a changeset of
 its own beside the caller's, with the caller's change reason, naming no user.
-Each call mints its own Message-ID.
+Each new request mints its own Message-ID. An optional `idempotency_key` names one
+admitted send in the calling reason's scope, and retrying its exact request
+returns the original Message.
+
+A system sender that must recheck facts or audience at delivery declares a
+[`DeliveryAdmission`](delivery.py) in `ANGEE_MESSAGING_DELIVERY_ADMISSION_CLASSES`
+and passes a `DeliveryAdmissionRef` with the subject and bounded JSON arguments.
+The owner acquires its domain locks and rechecks the actual retained recipient
+and its current authority before the Message claim. The same gate applies
+when lookup proves a previous attempt absent and a fresh provider call would
+follow. `DeliveryDeferred` uses native queue recovery without consuming a delivery
+attempt. A permanent refusal supersedes the retained Message. The sender can
+also call `supersede_delivery` from its named system admission transaction.
+Supersession fences new queue and operator attempts. A possibly accepted attempt
+can still reconcile, and accepted messages remain historical. Read the subject's
+guarded mail with `for_delivery_admission` under its normal Messaging scope.
 `Channel.objects.system_mail_configured()` (`ChannelManager`) is the one
 answer callers ask, from settings alone, whether system mail can be sent: the
 backend the registry binds to the system key decides (a transport and a default

@@ -1,0 +1,10 @@
+definition integrate_suite/connection_bridge {
+    relation integration: integrate/integration // rebac:field=integration_ptr
+    relation admin: angee/role // rebac:const=admin
+
+    permission create = admin->member
+    permission read = integration->read + admin->member
+    permission write = integration->write + admin->member
+    permission delete = integration->write + admin->member
+    permission write__owner = integration->transfer
+}
