@@ -3,8 +3,12 @@ import { cleanup, render } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { ConnectWithAccountAction } from "@angee/integrate";
+import type { DocumentData } from "@angee/refine";
+
+import type { ImapAccountProviders } from "./documents";
 
 type ActionProps = ComponentProps<typeof ConnectWithAccountAction>;
+type Provider = DocumentData<typeof ImapAccountProviders>["imap_account_providers"][number];
 
 const mocks = vi.hoisted(() => ({
   actions: new Map<string, ActionProps>(),
@@ -13,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   update: vi.fn(async () => ({ update_imap_channel_account: { ok: true, message: "Signed in with ada." } })),
   queried: vi.fn(),
   onConnected: vi.fn(),
-  providers: [] as Array<Record<string, unknown>>,
+  providers: [] as Provider[],
 }));
 
 // Transport fixtures for this package's documents.
@@ -27,7 +31,11 @@ vi.mock("@angee/integrate", async (original) => ({
   ...await original<typeof import("@angee/integrate")>(),
   // The last render's props, per provider: the action's own key.
   ConnectWithAccountAction: (props: ActionProps) => {
-    mocks.actions.set((props.facts as { vendor: string }).vendor, props);
+    const { facts } = props;
+    if (!facts || !("vendor" in facts) || typeof facts.vendor !== "string") {
+      throw new Error("The action did not receive an IMAP account provider.");
+    }
+    mocks.actions.set(facts.vendor, props);
     return null;
   },
   useConnectWithAccountQuery: (document: unknown, variables: unknown, options: unknown) => {
@@ -62,7 +70,7 @@ vi.mock("@angee/messaging", () => ({
 
 import { ConnectImapAccountAction, SwitchImapAccountAction } from "./ConnectImapAccountAction";
 
-function provider(vendor: string, label: string): Record<string, unknown> {
+function provider(vendor: string, label: string): Provider {
   return {
     vendor,
     label,
