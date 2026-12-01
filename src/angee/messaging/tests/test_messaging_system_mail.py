@@ -247,6 +247,7 @@ def test_system_mail_records_the_causing_actor_and_lands_its_handles_with_no_cre
         handle_history = recorded(Handle.history.filter(id__in=(recipient.pk, sender.pk)))
     assert (row.channel_id, row.status, row.direction) == (system_channel.pk, "queued", "outbound")
     assert (row.created_by_id, row.thread.created_by_id, row.thread.owner_id) == (member.pk, member.pk, None)
+    assert row.original_author_id is None
     assert (recipient.value, recipient.display_name, recipient.created_by_id) == (
         "new-person@example.test", "New Person", None,
     )

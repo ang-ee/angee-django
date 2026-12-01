@@ -13,8 +13,22 @@ from collections.abc import Iterable, Iterator
 from typing import Any
 
 from django.apps import apps
+from django.contrib.auth import get_user_model
+from rebac import PermissionDenied, to_subject_ref
 
+from angee.base.permissions import actor_user_id
 from angee.parties.managers import Signing
+
+
+def authenticated_author_id(user: Any, *, actor: Any) -> Any:
+    """Check an explicit authored request against its native, concrete user actor."""
+    if not isinstance(user, get_user_model()) or not user.is_active or user.kind != "person":
+        raise PermissionDenied("Original authorship requires an authenticated person.")
+    reference = to_subject_ref(actor) if actor is not None else None
+    author_id = actor_user_id(reference)
+    if reference is None or reference.optional_relation or author_id != user.pk or user.pk is None:
+        raise PermissionDenied("Original authorship requires the same concrete user actor.")
+    return author_id
 
 
 def shared_senders() -> Iterable[Any]:

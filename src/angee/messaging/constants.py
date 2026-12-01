@@ -30,3 +30,5 @@ MAX_RECONCILE_ATTEMPTS = 5
 
 RECONCILE_BACKOFF = timedelta(minutes=1)
 """First automatic recovery delay; later attempts double it."""
+
+ORIGINAL_AUTHOR_WRITE_REASON = "messaging.original_author"

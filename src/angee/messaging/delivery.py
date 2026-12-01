@@ -13,6 +13,7 @@ import logging
 from collections.abc import Mapping
 from contextlib import ExitStack
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 from django.apps import apps
@@ -216,7 +217,16 @@ def run_message_delivery(model_label: str, pk: Any, external_id: str) -> dict[st
                 else:
                     failure: Exception | None = None
                     try:
-                        outcome = backend.deliver(message)
+                        if message.delivery_admission_ref is None or (
+                            reconciling and channel.can_reconcile_delivery()
+                        ):
+                            # Lookup may settle an earlier effect. The reconciliation owner
+                            # admits a fresh effect itself after confirming absence.
+                            outcome = backend.deliver(message)
+                        else:
+                            outcome = backend.deliver_guarded(
+                                message, before_send=partial(model.objects.require_fresh_delivery_effect, message),
+                            )
                         if outcome is False:
                             outcome = DeliveryOutcome(accepted=False)
                         if not isinstance(outcome, DeliveryOutcome):
