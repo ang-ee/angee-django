@@ -121,18 +121,20 @@ class _DirectoryLinks:
     def resolve(self, source: str, raw: str, *, wiki: bool) -> tuple[str | None, bool]:
         """Return a native URL and whether the input is a directory link."""
 
-        try:
-            destination = urlsplit(raw)
-        except ValueError:
-            return None, False
-        if destination.scheme or destination.netloc or destination.query:
-            return None, False
-        fragment = unquote(destination.fragment)
-        if not destination.path:
-            return (f"#{quote(fragment, safe='')}", True) if wiki and fragment else (None, False)
-        path = unquote(destination.path)
-        if path.startswith("/") or "\0" in path:
-            return None, False
+        if wiki:
+            path, _, fragment = raw.partition("#")
+            if not path and fragment:
+                return f"#{quote(fragment, safe='')}", True
+        else:
+            try:
+                destination = urlsplit(raw)
+            except ValueError:
+                return None, False
+            if destination.scheme or destination.netloc or destination.query or not destination.path:
+                return None, False
+            path, fragment = unquote(destination.path), unquote(destination.fragment)
+        if not path or path.startswith("/") or "\0" in path:
+            return None, wiki
 
         parent = posixpath.dirname(source)
         relative = posixpath.normpath(posixpath.join(parent, path))
@@ -160,7 +162,7 @@ class _DirectoryLinks:
             url, is_directory_link = self.resolve(source, span.target, wiki=span.wiki)
             if url is None:
                 report.unresolved += int(is_directory_link)
-                if not span.wiki or not is_directory_link:
+                if not span.wiki:
                     continue
             if span.start is None or span.end is None:
                 report.unsupported_links += 1
