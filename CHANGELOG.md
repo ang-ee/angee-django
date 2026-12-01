@@ -10,6 +10,22 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `@angee/app`, `angee.iam`: **No console route waits on the view-as picker's
+  people.** The identity read every route gate waits on, `AngeeViewAsIdentity`,
+  now asks only for the session or previewed user and the real user;
+  `viewable_people`, whose admission statement cost about 23 ms of PostgreSQL
+  planning on each load, is `AngeeViewablePeople`, a read of its own that the
+  app sends once someone is signed in and that fills `RuntimeViewAs.viewablePeople`
+  when it answers, so `ViewAsPicker` shows once its people arrive. With a console
+  schema the app sends that console read alone: the public `AngeeCurrentUser`
+  read it sent first only to learn whether a session existed is gone, because
+  `viewable_people` now answers an empty list without a session, as `real_user`
+  answers null. `AuthIdentity.viewablePeople` is removed. The console document
+  budgets pin `AngeeViewAsIdentity` with one `requires` ref and with six: each
+  ref is its own create-path check, which a batched check in django-zed-rebac
+  would fold. **Upgrade:** nothing for an app built with `createApp`; code that
+  read `viewablePeople` from the identity reads it from `useRuntimeViewAs()`.
+
 - `angee.graphql`: **Each serving worker warms the console's REBAC read scopes at
   startup, so the first signed-in read of a resource no longer pays REBAC's first
   compile.** REBAC compiles a whole permission once per policy and actor shape to

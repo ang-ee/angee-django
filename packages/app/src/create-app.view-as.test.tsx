@@ -106,3 +106,65 @@ test("enter/exit reset observed reads, remove inactive data and mutations, and s
     expect(rowActors.at(-1)).toBeNull();
   } finally { act(() => root.unmount()); host.remove(); client?.clear(); }
 });
+
+/** Mount a console page whose people read waits on `people`, recording each operation the app sends. */
+function mountConsole(session: { signedIn: boolean; people?: Promise<void> }) {
+  const operations: string[] = [];
+  let preview!: RuntimeViewAs;
+  const fetch: typeof globalThis.fetch = async (_input, init) => {
+    const { query } = JSON.parse(String(init?.body)) as { query: string };
+    const operation = /query (\w+)/.exec(query)?.[1] ?? "";
+    operations.push(operation);
+    if (operation === "AngeeViewablePeople") {
+      await session.people;
+      return Response.json({ data: { viewable_people: [{ id: "person", name: "Person" }] } });
+    }
+    return Response.json({ data: { current_user: session.signedIn ? person("real") : null, real_user: null } });
+  };
+  function Page() {
+    preview = useRuntimeViewAs();
+    return <p>Page body</p>;
+  }
+  history.replaceState(null, "", "/page");
+  const app = createApp({
+    addons: [{ id: "page", routes: [{ name: "page", path: "/page", component: Page }] }],
+    layouts: { console: { chrome: ConsoleLayout, requireAuth: false } }, defaultSchema: "console",
+    schemas: {
+      public: { url: "https://example.test/graphql/public/", fetch, auth: (base) => base },
+      console: { url: "https://example.test/graphql/console/", fetch, auth: (base) => base },
+    },
+  });
+  const host = document.createElement("div"); document.body.append(host);
+  const root = app.mount(host);
+  return {
+    operations,
+    preview: () => preview,
+    unmount: () => { act(() => root.unmount()); host.remove(); },
+  };
+}
+
+test("the page renders before the view-as picker's people arrive, from one identity read", async () => {
+  let releasePeople!: () => void;
+  const mounted = mountConsole({ signedIn: true, people: new Promise<void>((resolve) => { releasePeople = resolve; }) });
+  try {
+    await screen.findByText("Page body");
+    await waitFor(() => expect(mounted.operations).toContain("AngeeViewablePeople"));
+    expect(mounted.preview().viewablePeople).toEqual([]);
+    expect(mounted.operations.filter((operation) => operation !== "AngeeViewablePeople"))
+      .toEqual(["AngeeViewAsIdentity"]);
+    act(() => releasePeople());
+    await waitFor(() => expect(mounted.preview().viewablePeople).toEqual([{ id: "person", name: "Person" }]));
+    fireEvent.click(screen.getByRole("button", { name: "User menu" }));
+    expect(await screen.findByLabelText("Preview as a person")).toBeTruthy();
+  } finally { mounted.unmount(); }
+});
+
+test("signed out, the app sends the console identity read alone", async () => {
+  const mounted = mountConsole({ signedIn: false });
+  try {
+    await screen.findByText("Page body");
+    await waitFor(() => expect(mounted.operations).toContain("AngeeViewAsIdentity"));
+    expect(mounted.operations.every((operation) => operation === "AngeeViewAsIdentity")).toBe(true);
+    expect(mounted.preview().viewablePeople).toEqual([]);
+  } finally { mounted.unmount(); }
+});
