@@ -889,7 +889,8 @@ contact's employer.
 A Party mapping can supply `notes` directly, or compose its explicit
 `location`, `website`, `working_hours`, `work_preferences`, and
 `active_provider` inputs into the existing Notes field.
-`organization_description` contributes only to Organization notes.
+On Organizations, `organization_description` and `company` contribute labeled
+source text to Notes. On People, `company` supplies the employment relationship.
 Location and website remain source text, and a false active-provider flag
 is recorded explicitly. An unbound contact aspect withdraws only that
 link's assertion. Local contact statements retain their native precedence.

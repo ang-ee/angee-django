@@ -664,6 +664,7 @@ def test_linked_party_composes_only_supplied_notes_in_each_subtype(
     row = {
         "title": "Imported contact",
         "description": "Repairs",
+        "supplier": " Example supplier ",
         "place": "North region, available by appointment",
         "site": "example.test/services?region=north",
         "hours": "Weekdays",
@@ -671,7 +672,7 @@ def test_linked_party_composes_only_supplied_notes_in_each_subtype(
         "enabled": False,
     }
     field_map = {
-        "display_name": "title", "organization_description": "description",
+        "display_name": "title", "organization_description": "description", "company": "supplier",
         "location": "place", "website": "site", "working_hours": "hours",
         "work_preferences": "preferences", "active_provider": "enabled",
     }
@@ -692,7 +693,14 @@ def test_linked_party_composes_only_supplied_notes_in_each_subtype(
             "Active provider: No",
         ]
         if description:
-            lines.insert(0, description)
+            lines[:0] = [description, "Company:  Example supplier "]
+            assert target.display_name == "Imported contact"
+            assert Organization._base_manager.get(pk=target.pk).legal_name == ""
+            assert not Relationship._base_manager.filter(party_id=target.pk).exists()
+        else:
+            employment = Relationship._base_manager.get(party_id=target.pk)
+            assert employment.other_name == " Example supplier "
+            assert employment.other_party_id is None
         assert target.notes == "\n\n".join(lines)
         assert not Address._base_manager.filter(party_id=target.pk).exists()
         assert not Handle._base_manager.filter(party_id=target.pk).exists()
@@ -716,8 +724,9 @@ def test_contact_notes_retain_local_blank_and_distinguish_null_from_unbound(
         contact = target.statements.current().filter(aspect="contact", link=link)
         assert not contact.exists()
 
+        slot = "company" if kind == "organization" else "active_provider"
         bound_null = mapper.project(
-            {**row, "active_provider": None}, integration=channel, external_key="party", config=config
+            {**row, slot: None}, integration=channel, external_key="party", config=config
         )
         assert bound_null.values["notes"] == ""
         mapper.apply_record(bound_null.values, link=link, owner=channel.owner, config=config)
@@ -727,13 +736,15 @@ def test_contact_notes_retain_local_blank_and_distinguish_null_from_unbound(
         target.with_actor(channel.owner).confirm_statement(aspect="contact", values={"notes": "", "avatar": None})
 
     with system_context(reason="tests.linked_party_contact_replay"):
+        supplied = {"company": "Example company"} if kind == "organization" else {"location": "Another region"}
         later = mapper.project(
-            {**row, "location": "Another region"}, integration=channel, external_key="party", config=config
+            {**row, **supplied}, integration=channel, external_key="party", config=config
         )
         assert mapper.apply_record(later.values, link=link, owner=channel.owner, config=config).pk == target.pk
         target.refresh_from_db()
         assert target.notes == ""
-        assert contact.get().notes == "Location: Another region"
+        source_notes = "Company: Example company" if kind == "organization" else "Location: Another region"
+        assert contact.get().notes == source_notes
         assert not contact.get().applied
 
         mapper.apply_record(unbound.values, link=link, owner=channel.owner, config=config)
