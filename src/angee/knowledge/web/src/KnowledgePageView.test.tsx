@@ -332,5 +332,13 @@ test("wikilinks with headings resolve the page title from the canonical link ind
     wikilinks: [{ title: "Guide", page: "pg_target" }],
   }), markdownPreviewWidget);
   const link = await screen.findByRole("link", { name: "Guide#Heading" });
-  expect(link.getAttribute("href")).toBe("/knowledge/pg_target");
+  expect(link.getAttribute("href")).toBe("/knowledge/pg_target#Heading");
+});
+
+test("imported wikilinks distinguish the title hash from the URL fragment", async () => {
+  await fixture(detail({ markdown: { body: "[Read it](<wikilink:Guide%23One#Chapter%202>)", body_hash: "hash", word_count: 2 },
+    wikilinks: [{ title: "Guide#One", page: "pg_target" }],
+  }), markdownPreviewWidget);
+  const link = await screen.findByRole("link", { name: "Read it" });
+  expect(link.getAttribute("href")).toBe("/knowledge/pg_target#Chapter%202");
 });
