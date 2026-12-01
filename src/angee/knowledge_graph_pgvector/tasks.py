@@ -1,9 +1,8 @@
 """Jobs dispatch to index owners; provider retries are explicitly classified."""
 
-from celery import shared_task
+from celery import Task, shared_task
 from django.apps import apps
 
-from angee.agents.backends import TransientInferenceError
 from angee.base.locks import LockKey, task_lock
 from angee.knowledge_graph_pgvector.constants import (
     EMBED_PAGE_TASK,
@@ -11,44 +10,44 @@ from angee.knowledge_graph_pgvector.constants import (
     EXTRACT_PASSAGE_TASK,
     RECONCILE_TASK,
 )
-from angee.knowledge_graph_pgvector.sources import SourceKey
+from angee.knowledge_graph_pgvector.sources import INDEX_TASK_RETRIES, IndexRetry, SourceKey
 
 
-@shared_task(
-    name=EMBED_SOURCE_TASK,
-    autoretry_for=(TransientInferenceError,),
-    retry_backoff=True,
-    retry_jitter=True,
-    retry_kwargs={"max_retries": 3},
-)
-def embed_source(model: str, pk: int) -> int:
+def _embed_source(task: Task, key: SourceKey) -> int:
+    try:
+        with task_lock(LockKey("knowledge_graph_pgvector", ("embed_source", key.model, str(key.pk))), blocking=True):
+            return apps.get_model("knowledge_graph_pgvector", "PassageEmbedding").objects.embed_source(key)
+    except IndexRetry as retry:
+        scheduled = retry
+    raise task.retry(eta=scheduled.retry_at, exc=scheduled.error, expires=None)
+
+
+@shared_task(bind=True, name=EMBED_SOURCE_TASK, max_retries=INDEX_TASK_RETRIES)
+def embed_source(self: Task, model: str, pk: int) -> int:
     """Serialize index work per typed source, including independently retained copies."""
 
-    with task_lock(LockKey("knowledge_graph_pgvector", ("embed_source", model, str(pk))), blocking=True):
-        return apps.get_model("knowledge_graph_pgvector", "PassageEmbedding").objects.embed_source(SourceKey(model, pk))
+    return _embed_source(self, SourceKey(model, pk))
 
 
-@shared_task(name=EMBED_PAGE_TASK)
-def embed_page(pk: int) -> int:
+@shared_task(bind=True, name=EMBED_PAGE_TASK, max_retries=INDEX_TASK_RETRIES)
+def embed_page(self: Task, pk: int) -> int:
     """Dispatch formerly queued Markdown-page jobs through the generic index."""
 
-    return embed_source("knowledge.markdownpage", pk)
+    return _embed_source(self, SourceKey("knowledge.markdownpage", pk))
 
 
-@shared_task(
-    name=EXTRACT_PASSAGE_TASK,
-    autoretry_for=(TransientInferenceError,),
-    retry_backoff=True,
-    retry_jitter=True,
-    retry_kwargs={"max_retries": 3},
-)
-def extract_passage(pk: int) -> int:
+@shared_task(bind=True, name=EXTRACT_PASSAGE_TASK, max_retries=INDEX_TASK_RETRIES)
+def extract_passage(self: Task, pk: int) -> int:
     """Only the reconciler schedules idle passages; the owner rechecks that gate."""
 
-    with task_lock(LockKey("knowledge_graph_pgvector", ("extract_passage", str(pk)))) as acquired:
-        if not acquired:
-            return 0
-        return apps.get_model("knowledge_graph_pgvector", "Passage").objects.extract_passage(pk)
+    try:
+        with task_lock(LockKey("knowledge_graph_pgvector", ("extract_passage", str(pk)))) as acquired:
+            if not acquired:
+                return 0
+            return apps.get_model("knowledge_graph_pgvector", "Passage").objects.extract_passage(pk)
+    except IndexRetry as retry:
+        scheduled = retry
+    raise self.retry(eta=scheduled.retry_at, exc=scheduled.error, expires=None)
 
 
 @shared_task(name=RECONCILE_TASK)

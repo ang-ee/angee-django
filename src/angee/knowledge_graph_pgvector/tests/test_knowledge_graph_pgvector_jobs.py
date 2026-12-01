@@ -1,8 +1,10 @@
 """Commit dispatch, bounded reconciliation and deployment publication fences."""
 
+from datetime import timedelta
 from unittest.mock import Mock
 
 import pytest
+from celery.exceptions import Retry
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from django.db import connection, transaction
@@ -179,17 +181,97 @@ def test_late_provider_response_cannot_publish_over_changed_input(passage_record
         assert not Passage.objects.current_readable().exists()
 
 
-def test_provider_transient_classification_controls_retry(passage_records, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("attempts,retries", [(0, 0), (3, 0), (0, 3)])
+def test_embedding_retry_uses_persisted_deadline_and_original_delivery(
+    passage_records, monkeypatch, legacy, attempts, retries
+):
     _embedding_calls(monkeypatch)
-    key = SourceKey("knowledge.markdownpage", passage_records.page.pk)
-    monkeypatch.setattr(InferenceModel, "embed", Mock(side_effect=TransientInferenceError("provider timeout")))
-    with pytest.raises(TransientInferenceError):
-        PassageEmbedding.objects.embed_source(key)
-    with system_context(reason="test.pgvector.retry_due"):
-        Page.objects.filter(pk=key.pk).update(index_retry_at=timezone.now())
-    monkeypatch.setattr(InferenceModel, "embed", Mock(side_effect=ValueError("bad request")))
-    with pytest.raises(ValueError, match="bad request"):
-        PassageEmbedding.objects.embed_source(key)
+    records = passage_records
+    pk = records.page.pk
+    task = tasks.embed_page if legacy else tasks.embed_source
+    args = (pk,) if legacy else ("knowledge.markdownpage", pk)
+    now = timezone.now()
+    monkeypatch.setattr("angee.knowledge_graph_pgvector.sources.timezone.now", lambda: now)
+    with system_context(reason="test.pgvector.seed_retry"):
+        key = SourceKey("knowledge.markdownpage", pk)
+        snapshot = snapshots_for((key,), using="default")[key]
+        Page.objects.filter(pk=pk).update(
+            index_attempts=attempts,
+            index_failure=snapshot.index_input(),
+            index_retry_at=now,
+        )
+    failure = TransientInferenceError("provider timeout")
+    monkeypatch.setattr(InferenceModel, "embed", Mock(side_effect=failure))
+    publish = Mock()
+    monkeypatch.setattr(task, "apply_async", publish)
+    task.push_request(
+        args=args,
+        kwargs={},
+        id="original-embed",
+        called_directly=False,
+        retries=retries,
+        expires=now + timedelta(seconds=30),
+        delivery_info={"queue": "graph-worker"},
+    )
+    try:
+        with pytest.raises(Retry if attempts == retries == 0 else TransientInferenceError):
+            task.run(*args)
+    finally:
+        task.pop_request()
+    with system_context(reason="test.pgvector.check_retry"):
+        page = Page.objects.get(pk=pk)
+    assert page.index_attempts == attempts + 1
+    assert page.index_retry_at == now + timedelta(minutes=2**attempts)
+    assert page.index_error == "TransientInferenceError"
+    if attempts == retries == 0:
+        publish.assert_called_once()
+        assert publish.call_args.args[0] == args
+        assert publish.call_args.kwargs["task_id"] == "original-embed"
+        assert publish.call_args.kwargs["eta"] == page.index_retry_at
+        assert publish.call_args.kwargs["expires"] is None
+        assert publish.call_args.kwargs["queue"] == "graph-worker"
+        assert publish.call_args.kwargs["retries"] == 1
+    else:
+        publish.assert_not_called()
+
+
+@pytest.mark.parametrize("outcome", ["stale", "deleted", "nontransient"])
+def test_embedding_does_not_retry_unpublished_or_nontransient_failure(passage_records, monkeypatch, outcome):
+    _embedding_calls(monkeypatch)
+    records = passage_records
+    pk = records.page.pk
+
+    def fail(*args, **kwargs):
+        if outcome == "nontransient":
+            raise ValueError("bad request")
+        if outcome == "stale":
+            MarkdownPage.objects.filter(pk=pk).update(body="Changed while provider worked")
+        else:
+            Page.objects.filter(pk=pk).delete()
+        raise TransientInferenceError("provider timeout")
+
+    monkeypatch.setattr(InferenceModel, "embed", fail)
+    task = tasks.embed_source
+    publish = Mock()
+    monkeypatch.setattr(task, "apply_async", publish)
+    args = ("knowledge.markdownpage", pk)
+    task.push_request(args=args, kwargs={}, id="failed-embed", called_directly=False)
+    try:
+        with pytest.raises(ValueError if outcome == "nontransient" else TransientInferenceError):
+            task.run(*args)
+    finally:
+        task.pop_request()
+    publish.assert_not_called()
+    with system_context(reason="test.pgvector.check_failed_delivery"):
+        page = Page.objects.filter(pk=pk).first()
+        if outcome == "deleted":
+            assert page is None
+        elif outcome == "stale":
+            assert page.index_attempts == 0
+        else:
+            assert page.index_error == "ValueError"
+            assert page.index_attempts == 1
 
 
 def test_unapproved_selection_preserves_lexical_evidence_without_provider_io(passage_records, settings, monkeypatch):
