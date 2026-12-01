@@ -81,13 +81,16 @@ function EvidenceResults({ read }: { read: EvidenceRead }): ReactElement {
   } : null, [evidence, selection, t]);
   useChatterContent(inspector);
 
-  const nodes = useMemo(() => evidence?.nodes.map((node) => ({
-    id: node.id,
-    kind: node.citation ? "source" as const : "entity" as const,
-    kindLabel: kindLabel(t, node.kind),
-    title: node.label,
-    ariaLabel: node.label,
-  })) ?? [], [evidence, t]);
+  const nodes = useMemo(() => evidence?.nodes.map((node) => {
+    const kind = kindLabel(t, node.kind);
+    return {
+      id: node.id,
+      kind: node.citation ? "source" as const : "entity" as const,
+      kindLabel: kind,
+      title: node.label,
+      ariaLabel: `${node.label} (${kind})`,
+    };
+  }) ?? [], [evidence, t]);
   const edges = useMemo(() => evidence?.edges.map(({ id, source, target, predicate }) => ({
     id, source, target, kind: "evidence", label: predicate, ariaLabel: predicate,
   })) ?? [], [evidence]);
@@ -206,9 +209,10 @@ function EvidenceInspector({ evidence, selection }: { evidence: Evidence; select
 }
 
 function EdgeEndpoint({ node }: { node: Evidence["nodes"][number] }): ReactElement {
+  const t = useEvidenceT();
   return node.citation
     ? <RecordReference model={node.citation.model} id={node.citation.id} label={node.label} />
-    : <>{node.label}</>;
+    : <>{node.label}{" "}<Chip>{kindLabel(t, node.kind)}</Chip></>;
 }
 
 function SupportingSources({ label, citations }: { label: string; citations: readonly Citation[] }): ReactElement | null {
