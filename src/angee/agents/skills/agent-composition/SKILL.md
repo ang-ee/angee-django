@@ -22,7 +22,7 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 | File or module | Owns | Reference |
 |---|---|---|
 | `<addon>/resources/<tier>/NNN_agents.agent.yaml` + `pyproject.toml [tool.angee.resources]` | the agent row and its catalogue dependencies | `examples/src/example/notes/resources/demo/095_agents.agent.yaml`, `[[tool.angee.resources.demo]]` in `notes/pyproject.toml` |
-| `src/angee/agents/models.py` | `Agent` (`principal_subject`, `runtime_backend`, `provision_blocker`, `mcp_config`), `Skill`, `MCPServer`, `MCPTool`, `InferenceProvider`, `InferenceModel` (`usable`, `require_usable`, `infer`, `embed`, `record_usage`), `AgentSession`, `AgentTurn` (`tool_calls`) | docstrings |
+| `src/angee/agents/models.py` | `Agent` (`principal_subject`, `runtime_backend`, `provision_blocker`, `mcp_config`), `Skill`, `MCPServer`, `MCPTool`, `InferenceProvider`, `InferenceModel` (`choose`, `usable`, `require_usable`, `approvals_for`, `infer`, `embed`, `record_usage`), `InferenceRole`, `inference_model_field`; `checks.py` `check_approved_deployments`, `AgentSession`, `AgentTurn` (`tool_calls`) | docstrings |
 | `src/angee/agents/runtimes.py`; `agents_runtime_pydantic/runtime.py` | `AgentRuntime`, `NoRuntime`, `OpenCodeRuntime`, `ClaudeCodeRuntime`, `operator_secret_ref`; `PydanticAIRuntime` | docstrings |
 | `src/angee/agents/backends.py`, `sdk_backends.py`; vendor `agents_integrate_*/backend.py` | `InferenceBackend` (`chat`, `embed`, `embedding_model`, `TransientInferenceError`), `ManualInferenceBackend`; `SDKInferenceBackend`; `AnthropicInferenceBackend` (`agents_integrate_anthropic/backend.py`) | module docstring |
 | `src/angee/agents/autoconfig.py`; runtime/vendor `autoconfig.py` | `ANGEE_INFERENCE_BACKEND_CLASSES`, `ANGEE_AGENT_RUNTIME_CLASSES`, `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS`, `ANGEE_MCP_ACTOR_VERIFIER`, `ANGEE_AGENT_CHAT_TOKEN_TTL` (`SETTINGS`); contributed keys (`SETTINGS` in `agents_runtime_pydantic/autoconfig.py`, `agents_integrate_anthropic/autoconfig.py`) | comments |
@@ -36,7 +36,8 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 
 - An `Agent` row (resource or console) before any code: instructions, model, workspace template, runtime, servers, skills are data.
 - `Agent.principal_subject()` + `actor_context` for anything done *as* the agent; `agent.owner` only manages the definition.
-- `InferenceModel.infer` / `objects.usable(actor, role, uses=)` / `require_usable` for one-shot inference from domain code; never a vendor client.
+- `InferenceModel.infer` / `objects.choose(actor, role, model=, configured=)` / `require_usable` for one-shot inference from domain code; never a vendor client.
+- A `StrEnum` role with `accepted_model_uses` (`InferenceRole`, as `ExtractionRole`), stated once; `inference_model_field(role)` on a step's config or run input for its picker; `choose` decides run, then step, then catalogue default, where the model is used.
 - `ServiceUserMixin` (`src/angee/iam/models.py`) — `Agent` composes it: `Agent.save` calls `sync_service_user()`; delete receivers call `deactivate_service_user()` (`deactivate_agent_service_user` in `signals.py`).
 - `integrate.Credential` and `integrate_vcs.Source`/`Template` for secrets, skill sources and workspace templates.
 - `workflows_agents` steps `start_conversation`/`close_conversation` (`src/angee/workflows_agents/steps.py`) when a workflow needs a turn;
@@ -158,7 +159,7 @@ credential is set; a `FakeRunner` turn settles `completed` with every captured a
 
 - The agent YAML must use the nested `_meta`/`rows` form: the flat form's reserved `model` key collides with `Agent.model` (`095_agents.agent.yaml` header).
 - Deleting an agent requires teardown and stopped turns on every collector path; deleting its owner only clears `owner` (`models.py` docstring).
-- A configured `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS` fails closed for a missing or non-matching role (`SETTINGS` in `autoconfig.py`).
+- A configured `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS` fails closed for a role it does not name or a deployment no entry matches, and a malformed one fails `agents.E001` at startup (`InferenceDeploymentApproval` in `constants.py`).
 - A runtime without `session_runner_class` uses the operator transport, which requires an administrator to chat (`AgentRuntime.chat_requires_admin` in `runtimes.py`).
 - OAuth credentials are runtime-specific: a runtime lists its `supported_credential_kinds` and refuses the rest up front (`AgentRuntime.supports_credential` in `runtimes.py`).
 - `inference_credential` overrides the provider chain only when set; provisioning is refused while the credential carries no secret (`095_agents.agent.yaml` header).
