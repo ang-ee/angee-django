@@ -54,6 +54,7 @@ STAGING_STACK_GITIGNORE = STAGING_TEMPLATE.with_name(".gitignore.jinja")
 STAGING_PACKAGE_TEMPLATE = STAGING_TEMPLATE.with_name("package.json.jinja")
 STAGING_TEMPLATES_SYMLINK = STAGING_TEMPLATE.with_name("templates")
 SHARED_BODY = ROOT / "templates" / "stacks" / "_shared" / "stack-body.yaml.jinja"
+SHARED_PNPM_WORKSPACE = SHARED_BODY.with_name("pnpm-workspace.yaml.jinja")
 SRC_WORKSPACE_COPIER = ROOT / "templates" / "workspaces" / "src" / "copier.yml"
 SHARED_AGENTS = ROOT / "templates" / "stacks" / "_shared" / "AGENTS.md.jinja"
 PROJECT_COPIER = ROOT / "templates" / "projects" / "web" / "copier.yml"
@@ -248,7 +249,8 @@ def _render_jinja_set_tags(text: str, variables: dict[str, str]) -> str:
     Handles both the plain ``{% set x = "v" %}`` line and the single-line
     ``{% if … %}{% set x = … %}{% elif … %}…{% else %}…{% endif %}`` source-path
     conditionals, so the mode, the address strings, and the derived source paths /
-    ``uv_project`` flag all come straight from the template's own expressions.
+    ``uv_project`` flag all come straight from the template's own expressions. Text
+    after a line's tags stays: a one-line wrapper sets a flag and includes its body there.
     """
 
     output: list[str] = []
@@ -256,6 +258,8 @@ def _render_jinja_set_tags(text: str, variables: dict[str, str]) -> str:
         stripped = line.strip()
         if stripped.startswith("{%") and "{% set " in stripped:
             _apply_set_line(stripped, variables)
+            if (rest := _JINJA_TAG.sub("", line)).strip():
+                output.append(rest)
             continue
         output.append(line)
     return "\n".join(output)
@@ -517,6 +521,8 @@ def _render_dev_stack(
     work_state_repo: str = "",
     work_state_ref: str = "main",
     sources_home: str = "",
+    repositories: tuple[dict[str, Any], ...] = (),
+    extra_sources: tuple[dict[str, Any], ...] = (),
     vcs: str = "git",
     slot_mode: str = "worktree",
     celery_queues: str = "",
@@ -566,6 +572,7 @@ def _render_dev_stack(
         "django_port": str(django_port),
         "edge_port": "80",
         "enable_ollama": "true" if enable_ollama else "",
+        "extra_sources": json.dumps(list(extra_sources)),
         "framework_path": framework_path,
         "ingress_domain": ingress_domain,
         "ingress_aliases": ingress_aliases,
@@ -589,6 +596,7 @@ def _render_dev_stack(
         "redis_port": str(redis_port),
         "redis_db": str(redis_db),
         "redis_broker_db": str(redis_broker_db),
+        "repositories": json.dumps(list(repositories)),
         "sentry_dsn": sentry_dsn,
         "sentry_web_dsn": sentry_web_dsn,
         "runtime_mode": _runtime_mode,
@@ -2140,7 +2148,7 @@ def test_dev_stack_docker_mode_playwright_services_are_edge_routed() -> None:
         "scope": "stack",
     }
 
-    workspace = DEV_PNPM_WORKSPACE.read_text(encoding="utf-8")
+    workspace = _inline_includes(DEV_PNPM_WORKSPACE)
     framework_globs = (
         '  - "workspaces/src/angee/packages/*"',
         '  - "workspaces/src/angee/src/angee/*/web"',
@@ -2770,7 +2778,7 @@ def test_each_sentry_dsn_is_independent() -> None:
 def test_stack_install_roots_compose_the_shared_pnpm_policy() -> None:
     workspace = yaml.safe_load((ROOT / "pnpm-workspace.yaml").read_text())
     assert workspace["globalPnpmfile"] == "packages/scripts/pnpm-policy.cjs"
-    template = DEV_PNPM_WORKSPACE.read_text()
+    template = _inline_includes(DEV_PNPM_WORKSPACE)
     assert "globalPnpmfile: workspaces/src/angee/packages/scripts/pnpm-policy.cjs" in template
     dockerfile = (ROOT / "Dockerfile").read_text()
     assert "COPY packages ./packages" in dockerfile
@@ -3032,11 +3040,21 @@ def test_repositories_become_sources_with_a_slot_and_their_own_deploy_key() -> N
     assert not any(name.startswith("deploy-key-") for name in ambient["secrets"])
 
 
-def test_staging_js_workspace_is_the_dev_one_plus_a_glob_per_repository() -> None:
-    """Staging renders the dev stack's root files through one include each."""
+def _render_js_workspace(template: Path, **inputs: str) -> dict[str, Any]:
+    """Render a stack's ``pnpm-workspace.yaml``: its wrapper's flags, then the shared body."""
+
+    variables = {"web_path": "web", **inputs}
+    text = _render_jinja_set_tags(_strip_jinja_comments(_inline_includes(template)), variables)
+    text = _render_conditionals(_render_item_loops(text, variables), variables)
+    rendered = yaml.safe_load(text.replace("{{ web_path }}", variables["web_path"]))
+    assert isinstance(rendered, dict)
+    return rendered
+
+
+def test_staging_root_files_are_the_dev_ones_without_the_development_tools() -> None:
+    """Staging renders the dev stack's root files through one include each; its JS workspace has no e2e."""
 
     for staging_file, dev_file in (
-        (STAGING_PNPM_WORKSPACE, DEV_PNPM_WORKSPACE),
         (STAGING_PACKAGE_TEMPLATE, DEV_PACKAGE_TEMPLATE),
         (STAGING_STACK_GITIGNORE, DEV_STACK_GITIGNORE),
     ):
@@ -3044,11 +3062,12 @@ def test_staging_js_workspace_is_the_dev_one_plus_a_glob_per_repository() -> Non
         assert staging_file.read_text(encoding="utf-8").strip() == include
         assert _inline_includes(staging_file).strip() == dev_file.read_text(encoding="utf-8").strip()
 
-    variables = {
-        "web_path": "web", "repositories": json.dumps([OMELAS]), "extra_sources": json.dumps([ARP]),
-    }
-    text = _render_conditionals(_render_item_loops(_inline_includes(STAGING_PNPM_WORKSPACE), variables), variables)
-    workspace = yaml.safe_load(text.replace("{{ web_path }}", "web"))
+    # The JS workspace body is shared; staging includes it as it is, setting no flag.
+    include = '{% include "../_shared/pnpm-workspace.yaml.jinja" %}\n'
+    assert STAGING_PNPM_WORKSPACE.read_text(encoding="utf-8") == include
+    workspace = _render_js_workspace(
+        STAGING_PNPM_WORKSPACE, repositories=json.dumps([OMELAS]), extra_sources=json.dumps([ARP]),
+    )
     assert workspace["packages"] == [
         "web",
         "src/*/*/web",
@@ -3058,6 +3077,130 @@ def test_staging_js_workspace_is_the_dev_one_plus_a_glob_per_repository() -> Non
         "workspaces/src/angee-arp/src/*/*/web",
     ]
     assert workspace["globalPnpmfile"] == "workspaces/src/angee/packages/scripts/pnpm-policy.cjs"
+
+
+# --- a consumer product's repositories in the dev stack -----------------------
+
+SHOP = _repository("https://github.com/acme/angee-shop.git")
+SHOP_SSH = _repository("git@github.com:acme/angee-shop.git", ref="feature/x")
+CATALOG = _repository("https://github.com/acme/angee-catalog.git")
+
+
+def test_dev_stack_takes_repositories_and_roots_as_staging_does() -> None:
+    """One grammar for both framework stacks; dev chains both lists' installs and the roots into the host."""
+
+    dev = yaml.safe_load(DEV_COPIER.read_text(encoding="utf-8"))
+    staging = yaml.safe_load(STAGING_COPIER.read_text(encoding="utf-8"))
+    project = yaml.safe_load(PROJECT_COPIER.read_text(encoding="utf-8"))
+    for name in ("repositories", "extra_sources", "roots"):
+        assert dev[name] == staging[name]
+    assert (dev["repositories"]["type"], dev["repositories"]["default"]) == ("json", "[]")
+    # A developer's own SSH identity reaches every repository: dev asks for no deploy keys.
+    assert "deploy_keys" not in dev
+
+    (chain,) = dev["_angee"]["chain"]
+    (staging_chain,) = staging["_angee"]["chain"]
+    for name in ("repositories", "roots"):
+        assert chain["inputs"][name] == staging_chain["inputs"][name] == f"${{inputs.{name}}}"
+        assert project[name]["type"] == dev[name]["type"]
+    # Extra sources are only checked out: neither stack hands them to the host.
+    assert "extra_sources" not in chain["inputs"]
+    assert "extra_sources" not in staging_chain["inputs"]
+
+
+def test_dev_stack_renders_each_repository_as_a_slotted_source_in_the_shared_cache() -> None:
+    """A repository is a git source the src workspace cuts a slot for, cached under sources_home."""
+
+    stack = _render_dev_stack(
+        sources_home="/home/dev/sources", include_arp=True, slot_mode="jj",
+        repositories=(SHOP,), extra_sources=(CATALOG,),
+    )
+    assert stack["sources"]["angee-shop"] == {
+        "kind": "git",
+        "repo": "https://github.com/acme/angee-shop.git",
+        "default_ref": "main",
+        "cache_path": "/home/dev/sources/angee-shop",
+        "slot": True,
+    }
+    assert stack["sources"]["angee-catalog"]["slot"] is True
+    assert stack["sources"]["angee-catalog"]["cache_path"] == "/home/dev/sources/angee-catalog"
+    assert stack["sources"]["angee-arp"]["cache_path"] == "/home/dev/sources/angee-arp"
+    # The workspace stays declared once: the src template's source_slot cuts one slot per
+    # marked source, in the slot_mode workspace_defaults gives every src workspace.
+    assert stack["workspaces"]["src"] == {"template": "workspaces/src"}
+    assert stack["workspace_defaults"]["workspaces/src"]["inputs"]["slot_mode"] == "jj"
+    src = yaml.safe_load(SRC_WORKSPACE_COPIER.read_text(encoding="utf-8"))
+    assert src["_angee"]["source_slot"]["mode"] == "${inputs.slot_mode}"
+
+    # An SSH repository keeps its ref and is fetched with the owner's identity: no key.
+    ssh = _render_dev_stack(repositories=(SHOP_SSH,))
+    assert ssh["sources"]["angee-shop"] == {
+        "kind": "git",
+        "repo": "git@github.com:acme/angee-shop.git",
+        "default_ref": "feature/x",
+        "cache_path": "sources/angee-shop",
+        "slot": True,
+    }
+    assert not any(name.startswith("deploy-key-") for name in ssh["secrets"])
+
+
+def test_dev_js_workspace_adds_each_repository_web_fragments_and_e2e() -> None:
+    """The dev wrapper is the shared body with dev_tools set: each repository's e2e package joins."""
+
+    # One line and no newline: with no repository, dev renders the shared body byte for byte.
+    assert _strip_jinja_comments(_inline_includes(DEV_PNPM_WORKSPACE)) == _strip_jinja_comments(
+        '{% set dev_tools = "true" %}' + SHARED_PNPM_WORKSPACE.read_text(encoding="utf-8")
+    )
+    workspace = _render_js_workspace(
+        DEV_PNPM_WORKSPACE, include_arp="true", repositories=json.dumps([SHOP]), extra_sources=json.dumps([CATALOG]),
+    )
+    assert workspace["packages"] == [
+        "web",
+        "src/*/*/web",
+        "workspaces/src/angee/packages/*",
+        "workspaces/src/angee/src/angee/*/web",
+        "workspaces/src/angee-arp/src/arp/*/web",
+        "workspaces/src/angee-shop/src/*/*/web",
+        # A consumer's e2e package lives at its repository root (docs/frontend/e2e.md);
+        # a repository without one leaves the glob matching nothing.
+        "workspaces/src/angee-shop/e2e",
+        "workspaces/src/angee-catalog/src/*/*/web",
+    ]
+
+
+def test_dev_chain_installs_each_repository_and_enables_only_the_named_roots() -> None:
+    """Rendered through dev's chain, the host requires each repository and enables exactly the roots."""
+
+    (chain,) = yaml.safe_load(DEV_COPIER.read_text(encoding="utf-8"))["_angee"]["chain"]
+    stack_inputs = {
+        "addons_profile": "base", "include_arp": "true", "framework_path": "workspaces/src/angee",
+        "repositories": json.dumps([SHOP]), "roots": "shop.storefront, shop.checkout",
+    }
+    # The operator substitutes the stack's inputs into the chain entry's.
+    project = {
+        name: re.sub(r"\$\{inputs\.(\w+)\}", lambda m: stack_inputs.get(m.group(1), ""), value)
+        if isinstance(value, str) else value
+        for name, value in chain["inputs"].items()
+    }
+    _text, pyproject = _render_project_pyproject(
+        addons_profile=project["addons_profile"],
+        framework_source_path=project["framework_source_path"],
+        framework_workspace=project["framework_workspace"],
+        include_arp=project["include_arp"] == "true",
+        repositories=tuple(json.loads(project["repositories"])),
+    )
+    assert pyproject["project"]["dependencies"] == ["angee[postgres]>=3,<4", "arp>=1,<2", "angee-shop"]
+    assert pyproject["tool"]["uv"]["sources"]["angee-shop"] == {"path": "workspaces/src/angee-shop", "editable": True}
+
+    host = {
+        "addon_installer_backend": project["addon_installer_backend"],
+        "include_operator_installer": project["include_operator_installer"],
+    }
+    roster = _render_project_settings(**host)["INSTALLED_APPS"]
+    # The roots follow the profile's roster; nothing else the repository ships is enabled.
+    assert _render_project_settings(**host, roots=project["roots"])["INSTALLED_APPS"] == [
+        *roster, "shop.storefront", "shop.checkout",
+    ]
 
 
 def test_project_installs_each_repository_from_its_slot_and_appends_named_roots() -> None:

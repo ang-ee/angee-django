@@ -13,7 +13,7 @@
 {# Wrapper-provided variables: stack_flavor, runtime_mode, postgres_user/_db/_address and redis_address/_db/_broker_db #}
 {# (the body composes database_url, redis_url, and celery_broker_url from them), operator_url, #}
 {# mcp_url, operator_bind, pgdata_mount, (process only) app_source; framework_source — plus the dev #}
-{# copier inputs postgres_mode and redis_mode (unset for local), addons_profile, work_state_source, vcs, slot_mode, and (both templates) sentry_dsn / sentry_web_dsn. #}
+{# copier inputs postgres_mode and redis_mode (unset for local), addons_profile, work_state_source, vcs, slot_mode, the dev and staging inputs repositories / extra_sources (deploy_keys is staging's alone), and (both templates) sentry_dsn / sentry_web_dsn. #}
 {# Three more wrapper-set flags, each empty unless a wrapper sets it: bootstrap_admin (with admin_username and #}
 {# admin_email) renders the first-admin secret and its provision values; dev_tools renders Storybook and the #}
 {# Playwright services of a containerized framework stack; author_history renders the makemigrations job. #}

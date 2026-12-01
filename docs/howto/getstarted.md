@@ -219,6 +219,28 @@ For a host without `angee.jobs`, or one using separately managed workers, set
 the stack template input `enable_celery=false`. This omits worker services and
 their dependency holds; app activation still belongs to `INSTALLED_APPS`.
 
+### A consumer product's dev stack in one command
+
+When a product's addons live in their own repositories, give those
+repositories to `angee init` and name the apps to enable:
+
+```sh
+angee init shop-dev --yes \
+  --input project_name=shop --input addon_namespace=shop \
+  --input sources_home="$HOME/Work/sources" \
+  --input roots=shop.storefront,shop.checkout \
+  --repository acme/angee-shop
+cd shop-dev
+```
+
+Then continue with the jobs of step 2. Each repository is cloned into
+`sources_home` and gets a slot under `workspaces/src/`; the host installs it,
+adds its web fragments and its `e2e` package to the JS workspace, and enables
+only the apps `roots` names. No file is edited by hand, and
+`angee stack update --template` keeps the repositories and the roots.
+[Templates](../../templates/README.md#develop-a-consumer-product-in-one-command)
+has the details.
+
 ### Containerized mode and remote hosts
 
 Author and commit initial project migration history in the development host

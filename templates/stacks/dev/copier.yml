@@ -63,7 +63,11 @@ _angee:
     workspace cut, dependency installation, provision, and frontend boot.
     PostgreSQL and Redis are bundled as per-stack containers by default;
     `postgres_mode: external` and `redis_mode: external` point the stack at
-    servers it does not run.
+    servers it does not run. As with stacks/staging, `angee init --repository`
+    adds an addon repository the host installs, `--extra-source` one that is
+    only checked out, and `roots` names the root apps to enable; each
+    repository gets a src slot, and its web fragments and e2e package join the
+    host's JS workspace.
   inputs:
     operator_image:
       type: str
@@ -142,6 +146,8 @@ _angee:
         include_operator_installer: true
         addons_profile: "${inputs.addons_profile}"
         include_arp: "${inputs.include_arp}"
+        repositories: "${inputs.repositories}"
+        roots: "${inputs.roots}"
         framework_workspace: true
         appearance_theme_id: "${inputs.appearance_theme_id}"
         appearance_color_scheme: "${inputs.appearance_color_scheme}"
@@ -415,6 +421,32 @@ arp_repo:
   default: "https://github.com/ang-ee/angee-arp.git"
   when: "{{ include_arp }}"
   help: Clone URL of the ARP source; set an SSH remote to fetch the private repo with a deploy key.
+
+# A consumer product's repositories, as stacks/staging takes them: `angee init
+# --repository <repo>[@<ref>]`, repeatable, canonicalized by the operator to
+# `{name, ref, repo, ssh}` entries. Each is cloned into its cache (sources_home),
+# gets a src slot under workspaces/src/<name> in slot_mode, and is installed
+# through the distribution named after the repository. Its web fragments and its
+# e2e package join the JS workspace. A dev stack asks for no deploy keys: git
+# reaches every repository with the stack owner's own SSH identity.
+repositories:
+  type: json
+  default: "[]"
+  help: Addon repositories the host installs from their workspaces/src/<name> slots (`--repository`).
+
+# Repositories that are only checked out: `angee init --extra-source <repo>[@<ref>]`.
+# A product's addons resolve the repositories they require from the sibling slot.
+extra_sources:
+  type: json
+  default: "[]"
+  help: Repositories cloned into workspaces/src/<name> and not installed by the host (`--extra-source`).
+
+# Root apps appended to INSTALLED_APPS after the addons_profile roster, so a
+# product's host enables its own apps without an edit to settings.yaml.
+roots:
+  type: str
+  default: ""
+  help: Comma-separated root apps appended to INSTALLED_APPS (e.g. "shop.catalog,shop.checkout"); everything they require is enabled with them.
 
 
 django_port:

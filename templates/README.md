@@ -50,7 +50,9 @@ the chain instead of restarting against incomplete generated state.
   processes against those slots. The rendered pyproject resolves
   the `angee` meta-distribution editable from the consolidated `angee` slot, so
   `uv run manage.py` works bare from the root. For developing the framework —
-  or a consumer project against live framework source.
+  or a consumer project against live framework source. `--repository` adds a
+  consumer product's own repositories; see
+  [Develop a consumer product in one command](#develop-a-consumer-product-in-one-command).
 - **`stacks/local`** (`runtime_mode: docker`) — a self-contained instance run on
   docker-compose. You own the root. By default (`framework=source`) the django/celery
   services run the deps-only base image and link the framework editable from a local
@@ -72,6 +74,41 @@ contract so code agents retain that ownership rule while working below
 host body (`projects/_shared/AGENTS.md.jinja`) that `projects/web` renders on
 its own at a standalone project root: the stack overlay overwrites the project's
 `AGENTS.md` at the shared root, so the stack file carries both sections.
+
+### Develop a consumer product in one command
+
+A product whose addons live in their own repositories gets its dev stack from
+those repositories, with no rendered file edited afterwards. `stacks/dev` takes
+the `--repository`, `--extra-source` and `roots` of
+[`stacks/staging`](#deploy-a-staging-host-in-one-command):
+
+```sh
+angee init shop-dev --yes \
+  --input project_name=shop --input addon_namespace=shop \
+  --input sources_home="$HOME/Work/sources" \
+  --input roots=shop.storefront,shop.checkout \
+  --repository acme/angee-shop
+```
+
+- Each repository is a git source cached under `sources_home` and a slot at
+  `workspaces/src/<name>` of the `src` workspace, cut in the stack's `slot_mode`.
+- The host requires the distribution named after the repository, resolved
+  editable from that slot, so the repository's root `pyproject.toml` declares
+  that name (`angee-shop`).
+- The host's JS workspace reaches the repository's web fragments and its `e2e`
+  package ([E2E](../docs/frontend/e2e.md)); a staging host leaves the `e2e`
+  package out.
+- `roots` appends the named apps to `INSTALLED_APPS` after the profile's roster.
+  The repository's other apps stay off.
+- A product built on arpee adds `--input include_arp=true`.
+- A dev stack asks for no deploy keys: git fetches every repository with your
+  own SSH identity.
+
+Bring it up as any dev stack: author and commit the host's migration history
+once, then `angee dev` ([Set it up](../docs/howto/getstarted.md#set-it-up)).
+`angee stack update --template` replays the recorded repository lists and
+`roots`; `--repository` or `--extra-source` on the update replaces a list. The
+template needs angee 0.28.0 or later.
 
 ### Deploy a staging host in one command
 
