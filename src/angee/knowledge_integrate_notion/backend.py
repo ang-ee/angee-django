@@ -41,6 +41,12 @@ from angee.integrate.streams import ApplyResult, CursorInvalid, RecordChange, Se
 from angee.integrate.sync import sync_deadline
 from angee.knowledge.models import Page
 from angee.knowledge_integrate_notion.markdown import NotionMarkdownConverter
+from angee.knowledge_integrate_notion.properties import (
+    NotionText,
+    normalize_property_value,
+    notion_url,
+    property_needs_items,
+)
 from angee.provenance.context import changeset
 
 
@@ -57,12 +63,6 @@ class NotionUser(BaseModel):
     id: UUID
     name: str | None = None
     bot: NotionBot | None = None
-
-
-class NotionText(BaseModel):
-    """The text projection provided by Notion's rich-text owner."""
-
-    plain_text: str
 
 
 class NotionParent(BaseModel):
@@ -722,19 +722,9 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
     def _property_value(self, node: NotionNode, identity: str, prop: Mapping[str, Any]) -> Any:
         kind = prop["type"]
         value = prop[kind]
-        # Only relation has a dedicated flag. The capped arrays may omit values at 25.
-        paginated = {"title", "rich_text", "people", "relation"}
-        if kind in paginated and (prop.get("has_more") or (isinstance(value, list) and len(value) >= 25)):
+        if property_needs_items(kind, value, prop):
             value = self._property_items(node, identity, kind)
-        if kind in {"title", "rich_text"} and value is not None:
-            return "".join(NotionText.model_validate(item).plain_text for item in value)
-        if kind in {"relation", "people"} and value is not None:
-            return [str(UUID(item["id"])) for item in value]
-        if kind in {"select", "status"} and value is not None:
-            return {"id": value["id"], "name": value["name"]}
-        if kind == "multi_select" and value is not None:
-            return [{"id": item["id"], "name": item["name"]} for item in value]
-        return value
+        return normalize_property_value(kind, value)
 
     def _property_items(self, node: NotionNode, identity: str, kind: str) -> list[Any]:
         path = f"pages/{node.id}/properties/{quote(identity, safe='%')}"
@@ -1343,7 +1333,7 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
 
     def source_url(self, link: Any) -> str:
         """Use Notion's immutable page identity for the shared source-record link."""
-        return f"https://www.notion.so/{UUID(link.external_key).hex}"
+        return notion_url(UUID(link.external_key))
 
     def source_label(self, link: Any) -> str:
         """Project the retained Notion title through its existing payload schema."""
