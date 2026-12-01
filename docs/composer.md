@@ -206,14 +206,16 @@ Each project owns ordinary Django migration files in
 native `makemigrations` compares the generated model state with the retained
 history. Review and commit schema changes before provisioning.
 
-A `stacks/dev` host is the one exception, for its initial history only: on a host
-with no history yet, its first chain runs `manage.py initial_history`
-(`angee.base`), which authors the history through native `makemigrations` before
-provisioning applies it; review and commit it after that first start. The command
-asks the composed host where its history lives (the compiler's history labels and
-`MIGRATION_MODULES`), leaves a host that has any as it is, and refuses a host whose
-database already records applied migrations for those labels. Every later schema
-change is authored, reviewed and committed before provisioning.
+A `stacks/dev` host is the one exception, for initial migrations only: every chain
+runs `manage.py initial_history` (`angee.base`) before provisioning. It asks the
+composed host where history lives (the compiler's history labels and
+`MIGRATION_MODULES`) and, per label, authors through native `makemigrations` the
+first migration of each label that has no migration files, in one call so new
+labels that depend on each other resolve. So a fresh host gets its whole initial
+history, and an addon installed later gets its first migration. A label that has
+files is left as it is, and a label without files whose database records applied
+migrations for it is refused. Review and commit what it wrote. Every change to a
+label that has history is authored, reviewed and committed before provisioning.
 
 Data upgrades use native `RunPython` or `RunSQL` operations with explicit Django
 dependencies. Use the historical `apps` registry and the schema editor's database

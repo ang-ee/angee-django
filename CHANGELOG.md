@@ -10,6 +10,19 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- An addon installed on a running `stacks/dev` stack gets its first migration
+  written. `manage.py initial_history`, the dev chain's `initial-history` job
+  before `provision`, now decides per history label: it writes, in one native
+  `makemigrations` call, the initial migration of each label that has no
+  migration files; it leaves a label with files alone; and it refuses, writing
+  nothing, a label without files whose database records applied migrations
+  for it. Before, any label with history stopped it, so a newly installed
+  addon reached `provision` without history and failed `check_migrations`.
+  A fresh host still gets its whole initial history; changes to labels that
+  have history are still written and reviewed by hand. The command stays an
+  interim owner until django-compose has an initial-only authoring mode.
+  [Project migration history](docs/composer.md#project-migration-history).
+
 - A fresh `stacks/dev` stack has a user to sign in with: like staging, its first
   provision creates an administrator from the new `admin_username` (default
   `admin`) and `admin_email` inputs, with the generated `admin-password` secret;
