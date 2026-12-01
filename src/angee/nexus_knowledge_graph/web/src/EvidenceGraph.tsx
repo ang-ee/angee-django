@@ -8,7 +8,7 @@ import {
 import type { NexusGraphEvidenceSearchQuery } from "@angee/gql/console/graphql";
 
 import { NexusGraphEvidenceSearch } from "./documents";
-import { kindLabel, useEvidenceT } from "./i18n";
+import { useEvidenceT, type EvidenceT } from "./i18n";
 
 type Evidence = NonNullable<NexusGraphEvidenceSearchQuery["graph_search"]>;
 type Citation = Evidence["hits"][number]["citation"];
@@ -216,4 +216,13 @@ function SupportingSources({ label, citations }: { label: string; citations: rea
 
 function CitationLink({ citation }: { citation: Citation }): ReactElement {
   return <RecordReference model={citation.model} id={citation.id} label={citation.title} />;
+}
+
+function kindLabel(t: EvidenceT, kind: string): string {
+  switch (kind) {
+    case "page": return t("kind.page");
+    case "message": return t("kind.message");
+    case "party": return t("kind.party");
+    default: return kind;
+  }
 }
