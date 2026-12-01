@@ -33,21 +33,21 @@ pytestmark = [
     pytest.mark.django_db(transaction=True),
 ]
 
+ALPHA = {"name": "Alpha", "kind": "concept", "description": "Alpha evidence."}
+BETA = {"name": "Beta", "kind": "concept", "description": "Beta evidence."}
 GRAPH = {
-    "entities": [
-        {"name": "Alpha", "kind": "concept", "description": "Alpha evidence."},
-        {"name": "Beta", "kind": "concept", "description": "Beta evidence."},
-    ],
+    "entities": [ALPHA, BETA],
     "edges": [
         {
-            "subject": "Alpha",
+            "subject": ALPHA,
             "predicate": "relates_to",
-            "object": "Beta",
+            "object": BETA,
             "description": "Passage evidence.",
             "strength": 0.8,
         }
     ],
 }
+INVALID_GRAPH = {**GRAPH, "edges": [{**GRAPH["edges"][0], "object": ALPHA}]}
 
 
 def page_snapshot(page):
@@ -87,9 +87,10 @@ def provider(monkeypatch, *, output=GRAPH, during=None):
 
     def infer(self, messages, *, output_schema, settings):
         assert not connection.in_atomic_block
-        assert output_schema["title"] == "PassageGraph"
-        assert settings == {"temperature": 0}
-        assert output_schema["$defs"]["GraphEdge"]["properties"]["subject"]["type"] == "string"
+        assert output_schema["title"] == "PassageExtraction"
+        assert settings == {"temperature": 0, "thinking": False}
+        edge_schema = output_schema["$defs"]["ExtractedRelationship"]["properties"]
+        assert edge_schema["subject"] == edge_schema["object"] == {"$ref": "#/$defs/GraphEntity"}
         kind = output_schema["$defs"]["GraphEntity"]["properties"]["kind"]
         assert "enum" in kind or "const" in kind
         calls.append(messages)
@@ -229,7 +230,7 @@ def test_gleaning_is_one_optional_pass_and_rechecks_role(graph_records, monkeypa
 
 
 def test_invalid_structured_output_leaves_no_partial_evidence(graph_records, monkeypatch):
-    provider(monkeypatch, output={"entities": [], "edges": GRAPH["edges"]})
+    provider(monkeypatch, output=INVALID_GRAPH)
     with pytest.raises(ValidationError, match="uniquely named entities"):
         Passage.objects.extract_passage(graph_records.passages[0].pk)
     with system_context(reason="test.pgvector.invalid_graph"):
@@ -275,7 +276,7 @@ def test_reconciler_bounds_graph_work_and_orphan_collection(graph_records, monke
 
 def test_101_poison_passages_complete_with_error_and_do_not_starve_new_work(graph_records, monkeypatch):
     records = graph_records
-    calls = provider(monkeypatch, output={"entities": [], "edges": GRAPH["edges"]})
+    calls = provider(monkeypatch, output=INVALID_GRAPH)
     with system_context(reason="test.graph.poison_batch"):
         template = records.passages[0]
         Passage.objects.bulk_create(
