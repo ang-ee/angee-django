@@ -32,7 +32,7 @@ builds its schemas lazily on its first observable write.
   registration changes can leak concrete models through file order and mask a
   missing registration.
 - **A public manager or queryset method is an inventory edit where its addon has
-  one.** [`tests/test_workflows_surface.py`](../../../../tests/test_workflows_surface.py)
+  one.** [`test_workflows_surface.py`](../../../../src/angee/workflows_extraction/tests/test_workflows_surface.py)
   is the one such inventory: its expected tables pin the public Python surface
   of `workflows`, `decisions` and `extraction`, their manager and queryset verbs
   included; the other `test_workflows_*_surface.py` modules test reads, not
@@ -46,22 +46,11 @@ builds its schemas lazily on its first observable write.
   [IAM's signal owner](../../../../src/angee/iam/signals.py), as the
   [deletion tests](../../../../tests/test_deletion.py) do, so later tests retain the
   configured lifecycle.
-- **Django owns static test-table lifecycle.** Register concrete models before
-  database setup in installed, unmigrated apps, and use pytest-django's native
-  setup and per-test rollback; a flush follows only a transactional test. Share source compositions through the owning
-  [`resources`](../../../../src/angee/resources/testing/__init__.py),
-  [`workflows`](../../../../src/angee/workflows/testing/__init__.py), and
-  [`integrate`](../../../../src/angee/integrate/testing/__init__.py) test apps.
-  Import the reusable addon-owned concrete compositions from the root test
-  conftest before database setup, including
-  [`decisions`](../../../../src/angee/decisions/testing/models.py) and
-  [`messaging`](../../../../src/angee/messaging/testing/models.py); decisions tests
-  import those models without workflow test support.
-  Framework probes declared after setup, in isolated registries, unmanaged, or
-  under uninstalled or migrated
-  labels use the single [`model_tables`](../../../../tests/tables.py) helper. It drops only
-  tables it created; it never clears existing tables. Keep production code
-  independent of test support.
+- **Django owns test-table lifecycle.** Addon tests use emitted models and
+  pytest-django's database lifecycle. Shared foundation probes declared after
+  setup, in isolated registries, unmanaged, or under uninstalled or migrated
+  labels use [`model_tables`](../../../../src/angee/base/testing/tables.py). It
+  drops only tables it created.
 - **Stub a collaborator's manager verb on the manager instance.** Prefer the
   owner's fake or an outcome; when another owner's verb must fail or be observed,
   patch `Model.objects` and call the saved bound method. Django's `db_manager()`

@@ -22,11 +22,11 @@ from angee.agents.testing import models as agents_models
 from angee.base.testing import fixtures as testing_fixtures
 from angee.base.testing.fixtures import SESSION_BASELINE, database_rows, relationship_storage
 from angee.base.testing.host import SETTINGS_MODULE, host_environ, postgres_database, write
+from angee.base.testing.host import test_apps as declared_test_apps
 from angee.decisions.testing import models as decisions_models
 from angee.integrate.testing import integration as integration_models
 from angee.integrate.testing import models as integrate_models
 from angee.messaging.testing import models as messaging_models
-from angee.nexus.testing import models as nexus_models
 from angee.portfolio.testing import models as portfolio_models
 from angee.projects.testing import models as projects_models
 from angee.sequence.testing import models as sequence_models
@@ -67,7 +67,7 @@ assert not settings.configured
 
 @pytest.mark.parametrize("shared_models", (
     agents_models, decisions_models, integrate_models, integration_models,
-    messaging_models, nexus_models, portfolio_models, projects_models,
+    messaging_models, portfolio_models, projects_models,
     sequence_models, spaces_models, tags_models, workflow_models,
 ))
 def test_native_database_setup_creates_shared_model_tables(db: None, shared_models) -> None:
@@ -140,10 +140,8 @@ def test_a_flush_restores_the_recorded_session_baseline(pytestconfig: pytest.Con
     )
     assert restored == baseline
     with system_context(reason="tests.testing.baseline"):
-        assert all(
-            model._base_manager.exists()
-            for model in (SchemaDefinition, apps.get_model("provenance", "Rule"), apps.get_model("platform", "Addon"))
-        )
+        models = (SchemaDefinition, apps.get_model("provenance", "Rule"), apps.get_model("resources", "Resource"))
+        assert all(model._base_manager.exists() for model in models)
     with CaptureQueriesContext(connection) as queries:
         ContentType.objects.get_for_model(Workflow)
     assert not queries
@@ -216,6 +214,7 @@ def test_composed_test_host_uses_its_own_service_settings(tmp_path: Path) -> Non
         "CACHE_URL": "deployment-cache",
         "REDIS_URL": "deployment-redis",
         "CELERY_BROKER_URL": "deployment-broker",
+        "HYPOTHESIS_STORAGE_DIRECTORY": "/deployment/hypothesis",
         "DATABASE_URL": "deployment-database",
         "SENTRY_DSN": "deployment-monitoring",
         "ANGEE_PROJECT_DIR": "/deployment",
@@ -225,10 +224,21 @@ def test_composed_test_host_uses_its_own_service_settings(tmp_path: Path) -> Non
         "PATH": "/tools",
     }
     assert host_environ(tmp_path, environment) == {
+        "CELERY_BROKER_URL": "memory://",
+        "HYPOTHESIS_STORAGE_DIRECTORY": str(tmp_path / ".hypothesis"),
         "PYTHONPATH": os.pathsep.join((str(tmp_path), "/test-imports")),
         "PATH": "/tools",
+        "PYTHONSAFEPATH": "1",
         "DJANGO_SETTINGS_MODULE": SETTINGS_MODULE,
     }
+
+
+def test_addon_host_reads_companion_apps_from_native_config(tmp_path: Path) -> None:
+    config = tmp_path / "pytest.ini"
+    config.write_text("[pytest]\ntestpaths = tests\n", encoding="utf-8")
+    assert declared_test_apps(config) == ()
+    config.write_text("[pytest]\nangee_test_apps = angee.iam\n    angee.scheduling\n", encoding="utf-8")
+    assert declared_test_apps(config) == ("angee.iam", "angee.scheduling")
 
 
 def test_postgres_test_names_distinguish_host_and_source_database(tmp_path: Path) -> None:

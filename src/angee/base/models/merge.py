@@ -317,7 +317,11 @@ class MergeableMixin(AngeeModel):
 
         if not cls.merge_moves_references:
             return ()
-        return tuple(reference for reference in references(cast(Any, cls)) if reference.policy == MergePolicy.MOVE)
+        # Owners can re-project a moved fact; generic moves handle references still pointing at the retired record.
+        return tuple(sorted(
+            (reference for reference in references(cast(Any, cls)) if reference.policy == MergePolicy.MOVE),
+            key=lambda reference: (reference.merge_contract is None, reference.model._meta.label, reference.name),
+        ))
 
     @classmethod
     def lock_merge_records(cls, records: Sequence[Self]) -> None:

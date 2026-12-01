@@ -45,7 +45,7 @@ from angee.graphql.mixins import ChangeBroadcastMixin
 from angee.graphql.schema import DEFAULT_SCHEMA_NAME, GraphQLSchemas
 from angee.graphql.subscriptions import changes
 from angee.graphql.testing import capture_broadcasts
-from tests.conftest import SchemaAddon
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from tests.mtidemo.models import MtiChild, MtiParent
 from tests.tables import model_tables
 

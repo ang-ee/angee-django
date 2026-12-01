@@ -1,0 +1,691 @@
+"""Notion transport and native stream-to-Knowledge outcomes, without external calls."""
+
+from __future__ import annotations
+
+import base64
+import json
+from datetime import timedelta
+from urllib import parse
+from uuid import UUID
+
+import httpx2
+import pytest
+from django.apps import apps
+from django.contrib.auth.models import AnonymousUser
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
+from django.db import connection
+from rebac import actor_context, system_context
+
+from angee.graphql.testing.documents import execute_schema
+from angee.graphql.testing.schemas import addon_schema
+from angee.iam.testing import create_user
+from angee.integrate.credentials import CredentialKind
+from angee.integrate.discovery import ConnectionDiscovery
+from angee.integrate.errors import IntegrationError
+from angee.integrate.http import JSON_MAX_BYTES
+from angee.integrate.oauth.client import OAuthClientProtocol
+from angee.integrate.states import SyncFailureKind
+from angee.integrate.streams import advance_stream, open_stream, sync_bridge
+from angee.integrate.testing.http import mock_transport, request_fields
+from angee.integrate.testing.records import make_integration
+from angee.knowledge_integrate_notion.backend import NotionBackend, NotionResponseError
+from angee.knowledge_integrate_notion.schema import schemas
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+Credential = apps.get_model("integrate", "Credential")
+ExternalAccount = apps.get_model("integrate", "ExternalAccount")
+Link = apps.get_model("knowledge", "Link")
+MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
+NotionConnection = apps.get_model("knowledge_integrate_notion", "NotionConnection")
+OAuthClient = apps.get_model("integrate", "OAuthClient")
+Page = apps.get_model("knowledge", "Page")
+
+
+def node(number, title, *, parent=None, source=False):
+    identity = str(UUID(int=number))
+    result = {
+        "object": "data_source" if source else "page",
+        "id": identity,
+        "last_edited_time": "2026-10-26T12:00:00Z",
+        "parent": {"type": "workspace", "workspace": True} if parent is None else parent,
+        "properties": {"Custom title": {"type": "title", "title": [{"plain_text": title}]}},
+    }
+    if source:
+        result["title"] = [{"plain_text": title}]
+    return result
+
+
+WORKSPACE = str(UUID(int=7001))
+"""The workspace the fixture's token ``x`` belongs to."""
+
+
+def bot_user(workspace):
+    """GET /v1/users/me: the token's bot user, whose ``bot`` names its workspace."""
+    return {
+        "object": "user", "id": str(UUID(int=7000)), "name": "Example integration", "type": "bot",
+        "bot": {
+            "owner": {"type": "workspace", "workspace": True},
+            "workspace_id": workspace, "workspace_name": "Example workspace",
+            "workspace_limits": {"max_file_upload_size_in_bytes": 5_368_709_120},
+        },
+    }
+
+
+class NotionAPI:
+    """A paginated provider fixture; the real transport boundary and driver stay in use."""
+
+    def __init__(self):
+        self.nodes = {}
+        self.bodies = {}
+        self.search = []
+        self.sources = {}
+        self.requests = []
+        self.refusals = {}
+        # The bot user each token reads at users/me; content reads use the fixture's token ``x``.
+        self.me = {"x": bot_user(WORKSPACE)}
+
+    def add(self, value, body="", *, searchable=True):
+        self.nodes[value["id"]] = value
+        self.bodies[value["id"]] = body
+        if searchable:
+            self.search.append(value["id"])
+        return value["id"]
+
+    def __call__(self, request):
+        assert not connection.in_atomic_block, "Provider calls must precede the apply transaction"
+        token = request.headers["Authorization"].removeprefix("Bearer ")
+        path = str(request.url).removeprefix("https://api.notion.com/v1/")
+        self.requests.append((request.method, path))
+        if path == "users/me":
+            return httpx2.Response(200, json=self.me[token])
+        assert token == "x"
+        if path in self.refusals:
+            refusal = self.refusals[path]
+            if isinstance(refusal, Exception):
+                raise refusal
+            return refusal
+        if path == "search" or path.endswith("/query"):
+            payload = json.loads(request.content)
+            keys = self.search if path == "search" else self.sources[path.split("/")[1]]
+            start, size = int(payload.get("start_cursor", 0)), payload["page_size"]
+            end = start + size
+            return httpx2.Response(
+                200,
+                json={
+                    "results": [self.nodes[key] for key in keys[start:end]],
+                    "has_more": end < len(keys),
+                    "next_cursor": str(end) if end < len(keys) else None,
+                },
+            )
+        key = path.split("/")[1]
+        if path.endswith("/markdown"):
+            return httpx2.Response(
+                200,
+                json={
+                    "object": "page_markdown",
+                    "id": key,
+                    "markdown": self.bodies[key],
+                    "truncated": False,
+                    "unknown_block_ids": [],
+                },
+            )
+        return httpx2.Response(200, json=self.nodes[key])
+
+
+@pytest.fixture
+def api():
+    """Answer Notion's requests at integrate's network seam, so the shared request and its refusals run."""
+    provider = NotionAPI()
+    with mock_transport(provider):
+        yield provider
+
+
+def discovered(connection):
+    """Settle the discovery a new connection awaits, as the worker's fenced apply does after its probe."""
+    assert connection.finish_discovery(
+        credential_pk=connection.credential_id, generation=connection.discovery_generation,
+        discovery=ConnectionDiscovery(data={"workspace_id": WORKSPACE}),
+    )
+    return connection
+
+
+def rediscover(connection, api, token, workspace):
+    """Re-enter the connection's token as one of ``workspace`` and run the worker's discovery."""
+    api.me[token] = bot_user(workspace) if workspace else {**bot_user(WORKSPACE), "bot": {}}
+    connection.credential.replace_material({"api_key": token})
+    connection.refresh_from_db()
+    assert connection.discovery_pending
+    outcome = connection.run_discovery(
+        credential_pk=connection.credential_id, generation=connection.discovery_generation,
+    )
+    connection.refresh_from_db()
+    return outcome
+
+
+def replica(connection):
+    """The connection's stream positions and record links, as a refused rediscovery must leave them."""
+    stream = connection.sync_streams.get()
+    return stream.cursor, sorted(stream.links.values_list("pk", "external_key", "source_hash", "target_object_id"))
+
+
+@pytest.fixture
+def bridge(db):
+    with system_context(reason="test.notion.sync"):
+        # The stream driver refuses a page while discovery is pending, as admission does.
+        yield discovered(make_integration("notion-test", model=NotionConnection))
+
+
+def targets(bridge):
+    return {
+        link.external_key: Page.objects.select_related("markdown").get(pk=link.target_object_id)
+        for link in bridge.sync_streams.get().links.filter(target_object_id__isnull=False)
+    }
+
+
+def test_rollback_stamps_the_declared_mapping_in_record_evidence(bridge, api):
+    """Rollback preserves progress without labelling older output with a newer mapping."""
+    api.add(node(10, "Rollback page"), "Body")
+    backend = NotionBackend(integration=bridge)
+    stream = open_stream(bridge, "pages", "", backend)
+    stream.mapping_version = backend.mapping_version + 1
+    stream.save(update_fields=["mapping_version"])
+    reopened = open_stream(bridge, "pages", "", backend)
+    assert (reopened.pk, reopened.cursor) == (stream.pk, stream.cursor)
+    assert advance_stream(reopened, backend).count == 1
+    assert reopened.links.get().mapping_version == backend.mapping_version
+
+
+def test_import_replay_database_rows_and_late_parents(bridge, api):
+    parent = node(20, "Parent")
+    repeated = "Repeated" * 80
+    source_body = '# Body\n\n<span color="red">[[Parent]]</span>'
+    child_id = api.add(node(10, repeated, parent={"type": "page_id", "page_id": parent["id"]}), source_body)
+    parent_id = api.add(parent, "Root")
+    other_id = api.add(node(30, repeated), "Another")
+    database_id = api.add(node(40, "Tasks", source=True))
+    hidden_id = api.add(
+        node(50, "Unindexed", parent={"type": "data_source_id", "data_source_id": database_id}),
+        "Database page",
+        searchable=False,
+    )
+    api.sources[database_id] = [hidden_id]
+    bridge.config = {"sync_page_bound": 2}
+    bridge.save(update_fields=["config"])
+
+    assert sync_bridge(bridge) >= 5
+    rows = targets(bridge)
+    assert len(rows) == 5
+    assert rows[child_id].parent_id == rows[parent_id].pk
+    assert rows[hidden_id].parent_id == rows[database_id].pk
+    assert rows[database_id].kind == "folder"
+    assert rows[child_id].markdown.body == "# Body\n\n[[Parent]]"
+    child_link = bridge.sync_streams.get().links.get(external_key=child_id)
+    assert child_link.source_payload["content"]["markdown"] == source_body
+    assert rows[child_id].title != rows[other_id].title
+    assert len(rows[other_id].title) <= Page._meta.get_field("title").max_length
+    assert rows[hidden_id].markdown.word_count == 2
+    assert bridge.vault.owner_id == bridge.owner_id
+    before = {key: (row.pk, row.updated_at, row.parent_id) for key, row in rows.items()}
+
+    api.requests.clear()
+    assert sync_bridge(bridge) == 0
+    assert not any(path.endswith("/markdown") for _, path in api.requests)
+    assert {key: (row.pk, row.updated_at, row.parent_id) for key, row in targets(bridge).items()} == before
+    assert bridge.sync_streams.get().cursor == {}
+
+
+def test_remote_update_uses_body_history_and_local_edits_become_conflicts(bridge, api):
+    key = api.add(node(1, "Original"), "First")
+    sync_bridge(bridge)
+    original = targets(bridge)[key]
+    api.nodes[key]["properties"]["Custom title"]["title"][0]["plain_text"] = "Renamed"
+    api.bodies[key] = "Second"
+    api.nodes[key]["last_edited_time"] = "2026-10-26T13:00:00Z"
+    assert sync_bridge(bridge) == 1
+    updated = targets(bridge)[key]
+    assert updated.pk == original.pk
+    assert (updated.title, updated.markdown.body) == ("Renamed", "Second")
+    assert MarkdownPage.history.filter(id=updated.pk, body="First").exists()
+    with actor_context(bridge.owner):
+        MarkdownPage.objects.write_body(updated, "Local edit")
+    api.bodies[key] = "Remote edit"
+    api.nodes[key]["last_edited_time"] = "2026-10-26T14:00:00Z"
+    sync_bridge(bridge)
+    assert targets(bridge)[key].markdown.body == "Local edit"
+    link = bridge.sync_streams.get().links.get(external_key=key)
+    failure = next(failure for failure in link.failures(open_only=True) if failure.kind == SyncFailureKind.CONFLICT)
+    failure.resolve_conflict(keep="remote")
+    assert targets(bridge)[key].markdown.body == "Remote edit"
+    assert not bridge.sync_streams.get().links.get(external_key=key).failures(open_only=True)
+
+
+def test_link_rewriting_resolves_forward_references_and_remaps_saved_option(bridge, api):
+    first_id, second_id = str(UUID(int=1)), str(UUID(int=2))
+    first_body = f'[Next **page**](https://notion.so/{second_id})'
+    api.add(node(1, "First"), first_body)
+    api.add(node(2, "Second # [page]"), f'<mention-page url="https://notion.so/{first_id}">Back</mention-page>')
+    bridge.config = {"sync_page_bound": 1}
+    bridge.save(update_fields=["config"])
+    sync_bridge(bridge)
+    rows = targets(bridge)
+    identities = {key: row.pk for key, row in rows.items()}
+    assert rows[first_id].markdown.body == f'[Next **page**](<{rows[second_id].wikilink_url}>)'
+    assert rows[second_id].markdown.body == f'[Back](<{rows[first_id].wikilink_url}>)'
+    assert Link.objects.get(source_page=rows[first_id]).target_page_id == rows[second_id].pk
+    assert sync_bridge(bridge) == 0
+
+    bridge.rewrite_page_links = False
+    bridge.save(update_fields=["rewrite_page_links"])
+    assert sync_bridge(bridge) == 2
+    assert targets(bridge)[first_id].markdown.body == first_body
+    assert sync_bridge(bridge) == 0
+    bridge.rewrite_page_links = True
+    bridge.save(update_fields=["rewrite_page_links"])
+    assert sync_bridge(bridge) == 2
+    assert {key: row.pk for key, row in targets(bridge).items()} == identities
+    assert sync_bridge(bridge) == 0
+
+
+def test_late_target_and_rename_refresh_links_without_overwriting_local_edits(bridge, api):
+    remote_target = str(UUID(int=2))
+    original = f'[Later](https://notion.so/{remote_target})'
+    source = api.add(node(1, "Source"), original)
+    sync_bridge(bridge)
+    assert targets(bridge)[source].markdown.body == original
+    api.add(node(2, "Target"), "Body")
+    sync_bridge(bridge)
+    assert "wikilink:Target" in targets(bridge)[source].markdown.body
+    api.nodes[remote_target]["properties"]["Custom title"]["title"][0]["plain_text"] = "Renamed"
+    sync_bridge(bridge)
+    assert "wikilink:Renamed" in targets(bridge)[source].markdown.body
+    assert sync_bridge(bridge) == 0
+
+    with actor_context(bridge.owner):
+        MarkdownPage.objects.write_body(targets(bridge)[source], "Local edit")
+    bridge.rewrite_page_links = False
+    bridge.save(update_fields=["rewrite_page_links"])
+    sync_bridge(bridge)
+    assert targets(bridge)[source].markdown.body == "Local edit"
+    link = bridge.sync_streams.get().links.get(external_key=source)
+    assert any(failure.kind == SyncFailureKind.CONFLICT for failure in link.failures(open_only=True))
+
+
+@pytest.mark.parametrize(("truncated", "markdown", "code"), [
+    (True, "partial", "notion_incomplete_markdown"),
+    (False, "<custom-block/>", "notion_unsupported_markup"),
+])
+def test_incomplete_content_is_quarantined_without_overwriting_good_body(bridge, api, truncated, markdown, code):
+    key = api.add(node(1, "Complete"), "Keep this")
+    sync_bridge(bridge)
+    api.nodes[key]["last_edited_time"] = "2026-10-26T13:00:00Z"
+    api.refusals[f"pages/{key}/markdown"] = httpx2.Response(
+        200,
+        json={
+            "object": "page_markdown",
+            "id": key,
+            "markdown": markdown,
+            "truncated": truncated,
+            "unknown_block_ids": [str(UUID(int=9))] if truncated else [],
+        },
+    )
+    api.add(node(2, "Healthy"), "Arrives")
+    sync_bridge(bridge)
+    assert targets(bridge)[key].markdown.body == "Keep this"
+    assert Page.objects.filter(vault=bridge.vault, title="Healthy").exists()
+    link = bridge.sync_streams.get().links.get(external_key=key)
+    failure = link.failures(open_only=True)[0]
+    assert failure.code == code
+    assert failure.source_label == "Complete"
+    assert failure.source_url == f"https://www.notion.so/{UUID(key).hex}"
+    assert failure.message
+    assert bridge.open_failure_count == 1
+
+
+def test_rate_limit_preserves_cursor_and_honors_retry_after(bridge, api):
+    key = api.add(node(1, "Page"), "Body")
+    backend = NotionBackend(bridge)
+    definition = tuple(backend.streams())[0]
+    stream = open_stream(bridge, definition.key, definition.partition, backend, definition=definition)
+    api.refusals[f"pages/{key}/markdown"] = httpx2.Response(429, headers={"Retry-After": "12"})
+    with pytest.raises(NotionResponseError) as error:
+        advance_stream(stream, backend)
+    assert error.value.retry_after == timedelta(seconds=12)
+    stream.refresh_from_db()
+    assert stream.cursor == {}
+    assert not stream.links.exists()
+    api.refusals.clear()
+    assert sync_bridge(bridge) == 1
+
+
+@pytest.mark.parametrize("refusal", [
+    pytest.param(httpx2.Response(429, headers={"Retry-After": "1"}), id="rate-limit"),
+    pytest.param(httpx2.ReadTimeout("slow"), id="transport-failure-is-notions-transient-refusal"),
+])
+def test_a_transient_refusal_after_progress_commits_completed_pages(bridge, api, refusal):
+    first = api.add(node(1, "First"), "Imported once")
+    second = api.add(node(2, "Second"), "After retry")
+    backend = NotionBackend(bridge)
+    definition = tuple(backend.streams())[0]
+    stream = open_stream(bridge, definition.key, definition.partition, backend, definition=definition)
+    api.refusals[f"pages/{second}/markdown"] = refusal
+    assert advance_stream(stream, backend).count == 1
+    stream.refresh_from_db()
+    assert len(stream.cursor["pending"]) == 1
+    with pytest.raises(NotionResponseError):
+        advance_stream(stream, backend)
+    api.refusals.clear()
+    assert sync_bridge(bridge) == 1
+    assert api.requests.count(("GET", f"pages/{first}/markdown")) == 1
+    assert len(targets(bridge)) == 2
+
+
+@pytest.mark.parametrize(("answer", "transient", "message"), [
+    pytest.param(httpx2.Response(503), True, "Notion is temporarily unavailable (HTTP 503).", id="outage"),
+    pytest.param(httpx2.Response(429), True, "Notion is rate limiting requests (HTTP 429).", id="rate-limit"),
+    pytest.param(httpx2.Response(409), False, "Notion refused the request (HTTP 409).", id="other-status"),
+    pytest.param(httpx2.ReadTimeout("slow"), True, "Notion did not answer.", id="transport-failure"),
+    pytest.param(
+        httpx2.Response(200, text="not json"), False, "Notion returned an unreadable response.", id="unreadable",
+    ),
+    pytest.param(
+        httpx2.Response(200, content=b" " * (JSON_MAX_BYTES + 1)), False, "Notion returned an oversized response.",
+        id="oversized-listing-is-permanent",
+    ),
+])
+def test_a_refused_listing_fails_the_page_in_notions_own_words(bridge, api, answer, transient, message):
+    """The listing is the stream's own request: its refusal is Notion's error, classified by integrate's rule."""
+    api.add(node(1, "Page"), "Body")
+    api.refusals["search"] = answer
+    backend = NotionBackend(bridge)
+    definition = tuple(backend.streams())[0]
+    stream = open_stream(bridge, definition.key, definition.partition, backend, definition=definition)
+    with pytest.raises(IntegrationError) as refused:
+        advance_stream(stream, backend)
+    assert (refused.value.transient, str(refused.value)) == (transient, message)
+
+
+@pytest.mark.parametrize(("answer", "code"), [
+    pytest.param(httpx2.Response(200, content=b" " * (JSON_MAX_BYTES + 1)), "notion_page_oversized", id="oversized"),
+    pytest.param(httpx2.Response(200, text="not json"), "notion_page_unreadable", id="unreadable"),
+])
+def test_a_page_whose_content_cannot_be_read_is_that_pages_refusal_and_its_neighbours_continue(
+    bridge, api, answer, code,
+):
+    """One record's oversized or unreadable answer is quarantined as its own refusal; the stream still completes."""
+    key = api.add(node(1, "Huge"), "Body")
+    api.add(node(2, "Healthy"), "Arrives")
+    api.refusals[f"pages/{key}/markdown"] = answer
+    sync_bridge(bridge)
+    assert Page.objects.filter(vault=bridge.vault, title="Healthy").exists()
+    stream = bridge.sync_streams.get()
+    assert stream.cursor == {}
+    assert stream.links.get(external_key=key).failures(open_only=True)[0].code == code
+
+
+@pytest.mark.parametrize("status", [403, 404])
+def test_unavailable_page_does_not_block_neighbors_or_erase_prior_content(bridge, api, status):
+    key = api.add(node(1, "Private"), "Keep this")
+    sync_bridge(bridge)
+    api.nodes[key]["last_edited_time"] = "2026-10-26T13:00:00Z"
+    api.refusals[f"pages/{key}/markdown"] = httpx2.Response(status)
+    api.add(node(2, "Healthy"), "Arrives")
+    sync_bridge(bridge)
+    assert targets(bridge)[key].markdown.body == "Keep this"
+    assert len(targets(bridge)) == 2
+    link = bridge.sync_streams.get().links.get(external_key=key)
+    assert link.failures(open_only=True)[0].code == "notion_page_unavailable"
+    api.refusals.clear()
+    api.bodies[key] = "Available again"
+    sync_bridge(bridge)
+    assert targets(bridge)[key].markdown.body == "Available again"
+
+
+def test_unavailable_database_does_not_block_later_databases(bridge, api):
+    missing = api.add(node(1, "Lost access", source=True))
+    healthy = api.add(node(2, "Available", source=True))
+    child = api.add(node(3, "Row"), "Imported", searchable=False)
+    api.sources[healthy] = [child]
+    api.refusals[f"data_sources/{missing}/query"] = httpx2.Response(404)
+    sync_bridge(bridge)
+    assert targets(bridge)[child].markdown.body == "Imported"
+    link = bridge.sync_streams.get().links.get(external_key=missing)
+    assert link.failures(open_only=True)[0].code == "notion_page_unavailable"
+
+
+def test_disappearing_search_results_do_not_delete_imports(bridge, api):
+    key = api.add(node(1, "Retained"), "Still here")
+    sync_bridge(bridge)
+    api.search.clear()
+    assert sync_bridge(bridge) == 0
+    assert targets(bridge)[key].markdown.body == "Still here"
+
+
+def test_known_databases_keep_syncing_when_search_omits_them(bridge, api):
+    source = api.add(node(1, "Database", source=True))
+    api.sources[source] = []
+    sync_bridge(bridge)
+    api.search.clear()
+    child = api.add(
+        node(2, "Unindexed row", parent={"type": "data_source_id", "data_source_id": source}),
+        "Found through the known database",
+        searchable=False,
+    )
+    api.sources[source] = [child]
+    assert sync_bridge(bridge) == 1
+    assert targets(bridge)[child].parent_id == targets(bridge)[source].pk
+
+
+def test_remote_trash_retains_knowledge_and_can_be_restored(bridge, api):
+    key = api.add(node(1, "Retained"), "Keep this")
+    sync_bridge(bridge)
+    before = targets(bridge)[key]
+    api.nodes[key]["in_trash"] = True
+    assert sync_bridge(bridge) == 1
+    link = bridge.sync_streams.get().links.get(external_key=key)
+    assert link.applied_base.source_hash == ""
+    assert link.applied_base.tombstoned_at is not None
+    assert targets(bridge)[key].markdown.body == "Keep this"
+    assert targets(bridge)[key].updated_at == before.updated_at
+    assert sync_bridge(bridge) == 0
+    api.nodes[key]["in_trash"] = False
+    api.bodies[key] = "Restored"
+    assert sync_bridge(bridge) == 1
+    assert targets(bridge)[key].pk == before.pk
+    assert targets(bridge)[key].markdown.body == "Restored"
+
+
+def test_deadline_keeps_pending_records_even_after_final_listing(bridge, api):
+    for number in range(1, 4):
+        api.add(node(number, f"Page {number}"), f"Body {number}")
+    backend = NotionBackend(bridge)
+    definition = tuple(backend.streams())[0]
+    stream = open_stream(bridge, definition.key, definition.partition, backend, definition=definition)
+    first = advance_stream(stream, backend, deadline=0)
+    assert first.count == 1
+    assert len(first.stream.cursor["pending"]) == 2
+    assert sync_bridge(bridge) == 2
+    assert len(targets(bridge)) == 3
+
+
+def test_vault_is_private_and_a_transferred_connection_cannot_write_it(bridge, api):
+    author = {"object": "user", "id": str(UUID(int=99))}
+    value = {**node(1, "Private"), "created_by": author, "last_edited_by": author}
+    key = api.add(value, "Private content")
+    sync_bridge(bridge)
+    link = bridge.sync_streams.get().links.get(external_key=key)
+    assert link.source_payload["node"]["created_by"]["id"] == author["id"]
+    assert link.source_payload["node"]["last_edited_by"]["id"] == author["id"]
+    assert targets(bridge)[key].created_by_id == bridge.owner_id
+    outsider = create_user("outsider")
+    with actor_context(outsider):
+        assert not Page.objects.with_actor(outsider).filter(vault_id=bridge.vault_id).exists()
+    bridge.owner = outsider
+    bridge.save(update_fields=["owner"])
+    with pytest.raises((PermissionDenied, ObjectDoesNotExist)):
+        sync_bridge(bridge)
+
+
+def test_sync_action_requires_write_access(monkeypatch):
+    with system_context(reason="test.notion.action.setup"):
+        connection = make_integration("notion-action", model=NotionConnection)
+    schema = addon_schema(schemas, "console")
+    queued = []
+
+    def request_sync(row):
+        queued.append(row)
+        return True
+
+    monkeypatch.setattr(NotionConnection, "request_sync", request_sync)
+    mutation = "mutation Sync($id: ID!) { sync_notion_connection(id: $id) { ok } }"
+    variables = {"id": str(connection.sqid)}
+    for user in (AnonymousUser(), create_user("notion-outsider")):
+        result = execute_schema(schema, mutation, variables, user=user)
+        assert result.errors or not result.data["sync_notion_connection"]["ok"]
+        assert not queued
+    result = execute_schema(schema, mutation, variables, user=connection.owner)
+    assert result.errors is None
+    assert result.data["sync_notion_connection"]["ok"]
+    assert [row.pk for row in queued] == [connection.pk]
+
+
+def test_rewrite_converts_original_markup_once(bridge, api):
+    destination = api.add(node(2, "Destination"), "Target")
+    source = api.add(node(1, "Source"),
+        f'<unknown url="https://example.com" alt="a &lt;b&gt; c"/> '
+        f'<page url="https://notion.so/{destination}">Target</page>')
+    sync_bridge(bridge)
+    assert bridge.sync_streams.get().cursor == {}
+    assert "a <b> c" in targets(bridge)[source].markdown.body
+
+
+@pytest.mark.parametrize("token_request_format", ["form", "json"])
+def test_notion_oauth_exchange_uses_basic_auth_and_token_response_identity(token_request_format):
+    """Notion's preset authorizes per user, authenticates with HTTP Basic and labels the account from the token."""
+    with system_context(reason="test.notion.oauth.client"):
+        client = OAuthClient.objects.create(
+            slug="notion", display_name="Notion", provider_type="notion",
+            client_id="notion-client", client_secret="notion-secret", token_request_format=token_request_format,
+        )
+    callback = "https://app.example/integrate/oauth/callback"
+    protocol = OAuthClientProtocol(client)
+    query = parse.parse_qs(parse.urlsplit(protocol.authorize_url(
+        state="state-token", redirect_uri=callback, scopes=client.default_scope_values, code_challenge="challenge",
+    )).query)
+    assert client.configuration_state == "ready"
+    assert (client.token_endpoint_auth_method, client.token_identity_keys) == (
+        "client_secret_basic", ["bot_id", "workspace_id", "workspace_name", "owner"],
+    )
+    assert query["owner"] == ["user"]
+    assert "scope" not in query and "code_challenge" not in query
+
+    token = {
+        "access_token": "notion-access", "token_type": "bearer", "bot_id": "bot-1", "workspace_id": "ws-1",
+        "workspace_name": "Acme", "workspace_icon": None,
+        "owner": {"type": "user", "user": {"id": "user-1", "avatar_url": None, "person": {"email": "a@example.com"}}},
+    }
+    with mock_transport(lambda request: httpx2.Response(200, json=token)) as requests:
+        assert protocol.exchange_code(code="auth-code", redirect_uri=callback) == {"access_token": "notion-access"}
+    [request] = requests
+    assert str(request.url) == "https://api.notion.com/v1/oauth/token"
+    assert request.headers["authorization"] == "Basic " + base64.b64encode(b"notion-client:notion-secret").decode()
+    fields = request_fields(request)
+    assert "client_secret" not in fields
+    assert {"grant_type": "authorization_code", "code": "auth-code", "redirect_uri": callback}.items() <= fields.items()
+    claims = protocol.token_response_claims
+    assert set(claims) == {"bot_id", "workspace_id", "workspace_name", "owner"}
+    assert client.external_id_from_claims(claims) == "bot-1"
+    assert client.email_from_claims(claims) == "a@example.com"
+    assert client.display_name_from_claims(claims, "a@example.com") == "Acme"
+
+
+def test_connect_resolves_the_vendor_registration_and_oauth_credentials_sync(api):
+    """Connect uses the `notion` registration; its OAuth grant reaches Notion as the same bearer token."""
+    with system_context(reason="test.notion.oauth.connect"):
+        connection = discovered(make_integration(
+            "notion", model=NotionConnection, kind=CredentialKind.OAUTH, material={"access_token": "x"},
+        ))
+        assert connection.connection_oauth_slug() == "notion"
+        assert connection.is_oauth_connectable()
+        key = api.add(node(1, "Shared page"), "Body")
+        assert sync_bridge(connection) == 1
+        assert targets(connection)[key].markdown.body == "Body"
+
+
+def test_discovery_reads_the_workspace_its_token_belongs_to(bridge, api):
+    discovery = NotionBackend(bridge).discover_connection(bridge.credential)
+    assert discovery.data == {"workspace_id": WORKSPACE} and discovery.credential is None
+    assert api.requests == [("GET", "users/me")]
+    assert bridge.subscription_state["workspace_id"] == WORKSPACE
+
+
+@pytest.mark.parametrize("workspace", [WORKSPACE, str(UUID(int=7002))])
+def test_a_reentered_token_must_belong_to_the_connection_workspace(bridge, api, workspace):
+    api.add(node(1, "Shared page"), "Body")
+    assert sync_bridge(bridge) == 1
+    before = replica(bridge)
+    outcome = rediscover(bridge, api, "re-entered", workspace)
+    assert replica(bridge) == before
+    assert bridge.subscription_state["workspace_id"] == WORKSPACE
+    if workspace == WORKSPACE:
+        assert outcome == {"ok": True, "reason": "applied"} and bridge.discovery_ready
+        return
+    assert outcome == {"ok": False, "reason": "discovery-failed"} and not bridge.discovery_ready
+    assert bridge.last_error == "This connection belongs to another Notion workspace; create a separate connection."
+    with pytest.raises(IntegrationError, match="discovery must finish"):
+        bridge.request_sync()
+
+
+def test_a_connection_discovered_before_it_kept_a_workspace_records_one(bridge, api):
+    type(bridge)._base_manager.filter(pk=bridge.pk).update(subscription_state={})
+    bridge.refresh_from_db()
+    other = str(UUID(int=7002))
+    assert rediscover(bridge, api, "re-entered", other) == {"ok": True, "reason": "applied"}
+    assert bridge.subscription_state["workspace_id"] == other and bridge.discovery_ready
+
+
+def test_a_token_that_names_no_workspace_is_refused_not_matched(bridge, api):
+    assert rediscover(bridge, api, "re-entered", None) == {"ok": False, "reason": "discovery-failed"}
+    assert bridge.last_error == (
+        "Notion did not say which workspace this token belongs to; "
+        "reconnect Notion or attach an internal integration's API token."
+    )
+    assert bridge.subscription_state["workspace_id"] == WORKSPACE and not bridge.discovery_ready
+
+
+def test_an_oauth_connection_keeps_the_workspace_its_grant_was_authorized_for(api):
+    """A connection made before discovery kept a workspace is checked against its account's token answer."""
+    with system_context(reason="test.notion.oauth.workspace"):
+        connection = discovered(make_integration(
+            "notion-grant", model=NotionConnection, kind=CredentialKind.OAUTH, material={"access_token": "x"},
+        ))
+        account = ExternalAccount.objects.link(
+            connection.credential.oauth_client, "bot-1", owner=connection.owner,
+            identity_claims={"bot_id": "bot-1", "workspace_id": WORKSPACE},
+        )
+        connection.attach_connection(Credential.objects.upsert_for_user(
+            connection.owner, connection.credential.oauth_client, CredentialKind.OAUTH, {"access_token": "x"},
+            external_account=account,
+        ))
+        type(connection)._base_manager.filter(pk=connection.pk).update(subscription_state={})
+        connection.refresh_from_db()
+        token = Credential.objects.create_local_credential(
+            connection.owner, kind=CredentialKind.STATIC_TOKEN, name="Another workspace", material={"api_key": "other"},
+        )
+        api.me["other"] = bot_user(str(UUID(int=7002)))
+        connection.attach_connection(token)
+        assert connection.account_id == account.pk and connection.discovery_pending
+        outcome = connection.run_discovery(
+            credential_pk=connection.credential_id, generation=connection.discovery_generation,
+        )
+        connection.refresh_from_db()
+    assert outcome == {"ok": False, "reason": "discovery-failed"}
+    assert connection.last_error == "This connection belongs to another Notion workspace; create a separate connection."
+
+
+def test_an_apply_without_a_workspace_is_the_no_workspace_refusal(bridge):
+    bridge.await_discovery()
+    with pytest.raises(IntegrationError, match="did not say which workspace"):
+        bridge.finish_discovery(
+            credential_pk=bridge.credential_id, generation=bridge.discovery_generation, discovery=ConnectionDiscovery(),
+        )

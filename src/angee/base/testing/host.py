@@ -30,15 +30,18 @@ from typing import Any
 from django.core.exceptions import ImproperlyConfigured
 
 SETTINGS_MODULE = "composed_test_settings"
+TEST_APPS_INI = "angee_test_apps"
 # Named for the host alone: a project's own ``runtime`` package elsewhere on the path must not shadow it.
 OUTPUT_MODULE = "composed_test_runtime"
 # The composer and Django read these; a host passes its own and nothing inherited.
 SCRUBBED_PREFIXES = ("ANGEE_", "YAMLCONF_")
 SCRUBBED_NAMES = frozenset({
     "DJANGO_SETTINGS_MODULE", "DJANGO_COMPOSE_MODE", "DATABASE_URL",
-    "CACHE_URL", "REDIS_URL", "CELERY_BROKER_URL", "SENTRY_DSN",
+    "CACHE_URL", "REDIS_URL", "CELERY_BROKER_URL", "SENTRY_DSN", "HYPOTHESIS_STORAGE_DIRECTORY",
 })
-# What every test host sets: tests run with in-process channels and one reference currency.
+# Intentional opt-ins for pytest, never inputs to composition or the host checks.
+PYTEST_ENV_OPTIONS = ("ANGEE_RECORD_FIXTURES", "ANGEE_TEST_CHANNEL_REDIS_URL", "ANGEE_TIMED_TESTS")
+# Every test host owns its in-process transport and reference currency.
 TEST_HOST_SETTINGS: Mapping[str, Any] = {
     "ANGEE_MONEY_REFERENCE_CURRENCY": "USD",
     "ANGEE_GRAPHQL_ALLOW_INMEMORY_CHANNEL_LAYER": True,
@@ -145,7 +148,12 @@ def host_environ(host_root: Path, environ: Mapping[str, str]) -> dict[str, str]:
     """Return the environment a host's composer and test process run in."""
 
     host = scrubbed(environ)
+    host["CELERY_BROKER_URL"] = "memory://"
+    host["HYPOTHESIS_STORAGE_DIRECTORY"] = str(host_root / ".hypothesis")
     host["PYTHONPATH"] = os.pathsep.join(filter(None, (str(host_root), environ.get("PYTHONPATH"))))
+    # The addon's cwd can shadow stdlib modules. Keep it off sys.path in the
+    # pytest process and the Python subprocesses it launches.
+    host["PYTHONSAFEPATH"] = "1"
     host["DJANGO_SETTINGS_MODULE"] = SETTINGS_MODULE
     return host
 
@@ -155,27 +163,36 @@ def _check() -> None:
     import django
     from django.apps import apps
     from django.core.management import call_command
-    from rebac import backend
-    from rebac.schema import Schema
-
-    from angee.base.permissions import declared_rebac_schema
-
     django.setup()
-    call_command("rebac", "check", skip_checks=True)
-    # Native build-zed checks cross-app collisions, but drops field backings.
-    with TemporaryDirectory() as directory:
-        call_command("rebac", "build-zed", out=Path(directory) / "effective.zed", skip_checks=True)
-    # REBAC's checks inspect the active schema. Bind the emitted declarations
-    # in this process so those checks do not require a synchronized database.
-    schemas = [
-        schema for config in apps.get_app_configs() if (schema := declared_rebac_schema(config)) is not None
-    ]
-    backend().set_schema(Schema(
-        definitions=[definition for schema in schemas for definition in schema.definitions],
-        caveats=[caveat for schema in schemas for caveat in schema.caveats],
-    ))
+    if apps.is_installed("rebac"):
+        from rebac import backend
+        from rebac.schema import Schema
+
+        from angee.base.permissions import declared_rebac_schema
+
+        call_command("rebac", "check", skip_checks=True)
+        # Native build-zed checks cross-app collisions, but drops field backings.
+        with TemporaryDirectory() as directory:
+            call_command("rebac", "build-zed", out=Path(directory) / "effective.zed", skip_checks=True)
+        # REBAC's checks inspect the active schema. Bind the emitted declarations
+        # in this process so those checks do not require a synchronized database.
+        schemas = [
+            schema for config in apps.get_app_configs() if (schema := declared_rebac_schema(config)) is not None
+        ]
+        backend().set_schema(Schema(
+            definitions=[definition for schema in schemas for definition in schema.definitions],
+            caveats=[caveat for schema in schemas for caveat in schema.caveats],
+        ))
     # Django probes backend field capabilities when the database list is absent.
     call_command("check", databases=[])
+
+
+def test_apps(config: Path) -> tuple[str, ...]:
+    """Read the companion app roots declared in the addon's native pytest.ini."""
+
+    from iniconfig import IniConfig
+
+    return tuple(IniConfig(config).get("pytest", TEST_APPS_INI, default="").split())
 
 
 def run(
@@ -195,7 +212,8 @@ def run(
     database = postgres_database(database_url, host_root) if database_url else sqlite_database(
         host_root / "test.sqlite3",
     )
-    write(host_root, [addon, *apps], database)
+    roots = tuple(dict.fromkeys((addon, *test_apps(config), *apps)))
+    write(host_root, roots, database)
     environ = host_environ(host_root, os.environ)
     compose(host_root, environ, if_stale=True, timeout=timeout)
     checks = subprocess.run([
@@ -203,11 +221,13 @@ def run(
     ], cwd=host_root, env=environ, check=False, timeout=timeout)
     if checks.returncode:
         return checks.returncode
+    environ.update({name: os.environ[name] for name in PYTEST_ENV_OPTIONS if name in os.environ})
     return subprocess.run([
         # The host owns the import path: pytest-django must not add an enclosing project's.
         sys.executable, "-m", "pytest", "--ds", SETTINGS_MODULE, "-o", "django_find_project=false",
         "-c", str(config), "--confcutdir", str(package), "--nomigrations",
         "-o", f"cache_dir={host_root / '.pytest_cache'}",
+        "-o", "consider_namespace_packages=true",
         "-p", "django", "-p", "angee.base.testing.fixtures", *pytest_args,
     ], cwd=package, env=environ, check=False, timeout=timeout).returncode
 

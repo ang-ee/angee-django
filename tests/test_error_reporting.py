@@ -22,7 +22,7 @@ from strawberry.django.views import GraphQLView
 from angee.base.conf import _start_error_reporting
 from angee.graphql.autoconfig import SETTINGS as GRAPHQL_SETTINGS
 from angee.graphql.schema import GraphQLSchemas
-from tests.test_graphql import addon
+from angee.graphql.testing.schemas import schema_addon
 from tests.test_settings_composition_errors import _environment, _project
 
 DSN = "https://publickey@sentry.example.invalid/1"
@@ -161,7 +161,7 @@ def test_graphql_failures_reach_sentry_once_without_sanitized_values(monkeypatch
     )
     [options] = recorded
 
-    schema = GraphQLSchemas([addon(public={"query": [_Query]})]).build("public")
+    schema = GraphQLSchemas([schema_addon({"public": {"query": [_Query]}})]).build("public")
     urls = ModuleType("error_reporting_urls")
     urls.urlpatterns = [path("graphql/", csrf_exempt(GraphQLView.as_view(schema=schema)))]  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, urls.__name__, urls)

@@ -1296,25 +1296,6 @@
      "updatable": false,
      "values": [],
      "widget": "angee.brandkit.contrastWarnings"
-    },
-    {
-     "aggregatable": false,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "scalar",
-     "name": "has_open_decisions",
-     "readable": true,
-     "relationModelLabel": null,
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": "Boolean",
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": false,
-     "values": [],
-     "widget": null
     }
    ],
    "grantable": [],
@@ -1514,31 +1495,6 @@
        ]
       },
       "scalar": "String",
-      "sort": null,
-      "values": []
-     },
-     "has_open_decisions": {
-      "filter": {
-       "field": "has_open_decisions",
-       "operators": [
-        "exact",
-        "ne",
-        "isNull"
-       ],
-       "scalar": "Boolean",
-       "valueMap": [],
-       "values": []
-      },
-      "kind": "scalar",
-      "nullable": false,
-      "relation": null,
-      "row": {
-       "path": "has_open_decisions",
-       "paths": [
-        "has_open_decisions"
-       ]
-      },
-      "scalar": "Boolean",
       "sort": null,
       "values": []
      },
@@ -2547,25 +2503,6 @@
      "updatable": false,
      "values": [],
      "widget": null
-    },
-    {
-     "aggregatable": false,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "scalar",
-     "name": "has_open_decisions",
-     "readable": true,
-     "relationModelLabel": null,
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": "Boolean",
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": false,
-     "values": [],
-     "widget": null
     }
    ],
    "grantable": [],
@@ -2887,31 +2824,6 @@
         "value": "HTML"
        }
       ]
-     },
-     "has_open_decisions": {
-      "filter": {
-       "field": "has_open_decisions",
-       "operators": [
-        "exact",
-        "ne",
-        "isNull"
-       ],
-       "scalar": "Boolean",
-       "valueMap": [],
-       "values": []
-      },
-      "kind": "scalar",
-      "nullable": false,
-      "relation": null,
-      "row": {
-       "path": "has_open_decisions",
-       "paths": [
-        "has_open_decisions"
-       ]
-      },
-      "scalar": "Boolean",
-      "sort": null,
-      "values": []
      },
      "has_updated_default": {
       "filter": {

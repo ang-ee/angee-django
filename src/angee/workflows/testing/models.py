@@ -1,13 +1,16 @@
-"""Concrete workflow sources for native Django test database setup."""
+"""Synthetic workflow subject for native Django test database setup."""
 
 from typing import Any
 
+from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import models
+from django_compose.models import Composable
+from rebac import ObjectRef, to_object_ref
 
 from angee.base.models.base import AngeeDataModel
-from angee.workflows import models as sources
 from angee.workflows.subjects import RunSubject
+from angee.workflows.triggers import RecordChangedOptIn, TriggerGrantTarget
 
 
 class RunSubjectRecord(RunSubject, AngeeDataModel):
@@ -41,113 +44,38 @@ class RunSubjectRecord(RunSubject, AngeeDataModel):
         rebac_resource_type = "workflows_testing/subject"
 
 
-class Workflow(sources.Workflow):
-    """Concrete workflow identity used by source-addon tests."""
-
-    rebac_grantable = sources.Workflow.rebac_grantable
-
-    class Meta(sources.Workflow.Meta):
-        """Django options for the shared workflow test table."""
-
-        abstract = False
-        app_label = "workflows"
-        db_table = "test_workflows_workflow"
-        rebac_resource_type = "workflows/workflow"
+def __getattr__(name: str) -> Any:
+    """Resolve historical imports through the registry of the installed test host."""
+    if name in {"Workflow", "WorkflowVersion", "WorkflowRun", "StepRun", "StepAttempt", "StepRecord",
+                "StepWatch", "Trigger", "TriggerEvent"}:
+        return apps.get_model("workflows", name)
+    raise AttributeError(name)
 
 
-class WorkflowVersion(sources.WorkflowVersion):
-    """Concrete immutable graph used by source-addon tests."""
+class _KnowledgeObservation(RecordChangedOptIn):
+    """Supply explicit opt-in and grant targets for trigger test records."""
 
-    class Meta(sources.WorkflowVersion.Meta):
-        """Django options for the shared version test table."""
-
-        abstract = False
-        app_label = "workflows"
-        db_table = "test_workflows_version"
-        rebac_resource_type = "workflows/version"
-
-
-class WorkflowRun(sources.WorkflowRun):
-    """Concrete run used by source-addon tests."""
-
-    rebac_grantable = sources.WorkflowRun.rebac_grantable
-
-    class Meta(sources.WorkflowRun.Meta):
-        """Django options for the shared run test table."""
-
-        abstract = False
-        app_label = "workflows"
-        db_table = "test_workflows_run"
-        rebac_resource_type = "workflows/run"
+    @classmethod
+    def record_changed_grant_targets(cls, trigger):
+        return (
+            TriggerGrantTarget(
+                ObjectRef("knowledge/role", "vault_viewer"),
+                "member",
+                "write",
+                to_object_ref(trigger.workflow),
+            ),
+        )
 
 
-class StepRun(sources.StepRun):
-    """Concrete node execution used by source-addon tests."""
+class TestVaultObservation(_KnowledgeObservation, Composable, extends="knowledge.Vault"):
+    """Exercise the workflow trigger against a composed vault."""
 
-    class Meta(sources.StepRun.Meta):
-        """Django options for the shared step-run test table."""
-
-        abstract = False
-        app_label = "workflows"
-        db_table = "test_workflows_step_run"
-        rebac_resource_type = "workflows/step_run"
+    class Meta:
+        abstract = True
 
 
-class StepAttempt(sources.StepAttempt):
-    """Concrete attempt used by source-addon tests."""
+class TestPageObservation(_KnowledgeObservation, Composable, extends="knowledge.Page"):
+    """Exercise the workflow trigger against a composed page."""
 
-    class Meta(sources.StepAttempt.Meta):
-        """Django options for the shared attempt test table."""
-
-        abstract = False
-        app_label = "workflows"
-        db_table = "test_workflows_attempt"
-        rebac_resource_type = "workflows/step_attempt"
-
-
-class StepRecord(sources.StepRecord):
-    """Concrete artifact used by source-addon tests."""
-
-    class Meta(sources.StepRecord.Meta):
-        """Django options for the shared artifact test table."""
-
-        abstract = False
-        app_label = "workflows"
-        db_table = "test_workflows_record"
-        rebac_resource_type = "workflows/step_record"
-
-
-class StepWatch(sources.StepWatch):
-    """Concrete watch registered and captured inside native test transactions."""
-
-    class Meta(sources.StepWatch.Meta):
-        """Retain source observation constraints on the shared test table."""
-
-        abstract = False
-        app_label = "workflows"
-        db_table = "test_workflows_watch"
-        rebac_resource_type = "workflows/step_watch"
-
-
-class Trigger(sources.Trigger):
-    """Concrete trigger using only the base workflow addon contract."""
-
-    class Meta(sources.Trigger.Meta):
-        """Keep native source options on the isolated trigger table."""
-
-        abstract = False
-        app_label = "workflows"
-        db_table = "test_workflows_trigger"
-        rebac_resource_type = "workflows/trigger"
-
-
-class TriggerEvent(sources.TriggerEvent):
-    """Concrete durable ledger used by native source tests."""
-
-    class Meta(sources.TriggerEvent.Meta):
-        """Keep native source options on the isolated event table."""
-
-        abstract = False
-        app_label = "workflows"
-        db_table = "test_workflows_trigger_event"
-        rebac_resource_type = "workflows/trigger_event"
+    class Meta:
+        abstract = True
