@@ -122,11 +122,12 @@ The first provision creates an administrator, as staging's does: sign in as
 `angee --root <root> secret reveal admin-password` prints. With demo data loaded
 from the first provision (`ANGEE_RESOURCE_INCLUDE_DEMO`), the demo `admin` keeps
 its demo password instead.
-On a host with no migration history, the first start authors the initial history
-before `provision` applies it
-([project migration history](../docs/composer.md#project-migration-history));
-review and commit it. `angee stack update --template` replays the recorded lists
-and `roots`; `--repository` or `--extra-source` on the update replaces a list.
+Before `provision`, every chain run writes the first migration of each history
+label that has none: a fresh host's whole initial history, and an addon installed
+later ([project migration history](../docs/composer.md#project-migration-history));
+review and commit it. Changes to labels that have history are written by hand.
+`angee stack update --template` replays the recorded lists and `roots`;
+`--repository` or `--extra-source` on the update replaces a list.
 The update keeps a source the new render omits, so remove a dropped repository's
 source from `angee.yaml` by hand. The template needs angee 0.28.0 or later.
 
