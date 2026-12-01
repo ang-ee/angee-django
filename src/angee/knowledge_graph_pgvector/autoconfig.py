@@ -9,14 +9,12 @@ from angee.knowledge_graph_pgvector.constants import RECONCILE_SECONDS, RECONCIL
 _Settings = TypedDict(
     "_Settings",
     {
-        "ANGEE_KNOWLEDGE_GRAPH": dict[str, Any],
         "ANGEE_KNOWLEDGE_RETRIEVAL_CLASSES.pgvector": str,
         "CELERY_BEAT_SCHEDULE:append": dict[str, Any],
     },
 )
 
 SETTINGS: _Settings = {
-    "ANGEE_KNOWLEDGE_GRAPH": {},
     # Contribute the ``pgvector`` retrieval backend into the knowledge registry
     # via a dotted-key deep-merge (mirrors ``agents_integrate_anthropic``). The
     # composer folds this one entry into ``ANGEE_KNOWLEDGE_RETRIEVAL_CLASSES``
