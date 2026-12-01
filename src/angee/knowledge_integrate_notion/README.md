@@ -65,9 +65,14 @@ Fenced code remains literal. Embed placeholders in otherwise complete exports
 become labeled links back to the Notion block; the bridge does not claim to
 reproduce the embedded content. Media links keep Notion's own URL, so a
 Notion-hosted file link expires as Notion's signed URLs do.
-Incomplete exports and inaccessible pages are quarantined without replacing an
-existing body. Database properties remain in the retained source observation;
-this bridge does not turn them into Knowledge fields or copy remote media files.
+When Notion omits blocks from an export, the bridge follows the listed block
+IDs within a bounded request and size budget. It places retrievable subtrees
+only at their matching Markdown placeholders. A first import with remaining
+omissions shows an incomplete-import notice and links to Notion, and its
+source link retains a retryable issue. Incomplete refreshes preserve existing
+bodies. Once Notion can return a complete document, the bridge applies it
+through the usual local-edit conflict checks. Database properties remain in the
+retained source observation. This bridge does not turn them into Knowledge fields or copy remote media files.
 
 This is a pull-only connection. Local edits become explicit conflicts; **Keep
 remote** applies a fresh Notion read through the shared conflict action. No

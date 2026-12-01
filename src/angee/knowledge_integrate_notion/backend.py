@@ -23,7 +23,7 @@ from angee.base.serialization import canonical_json_sha256
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.discovery import ConnectionDiscovery
 from angee.integrate.errors import MAPPING_REFUSED, IntegrationError
-from angee.integrate.http import HttpClientMixin, HttpRefusal
+from angee.integrate.http import JSON_MAX_BYTES, HttpClientMixin, HttpRefusal
 from angee.integrate.impl import BridgeImpl
 from angee.integrate.mappings import FieldMapping
 from angee.integrate.states import (
@@ -35,6 +35,7 @@ from angee.integrate.states import (
     SyncFailureKind,
 )
 from angee.integrate.streams import ApplyResult, CursorInvalid, RecordChange, SemanticError, StreamPage
+from angee.integrate.sync import sync_deadline
 from angee.knowledge.models import Page
 from angee.knowledge_integrate_notion.markdown import NotionMarkdownConverter
 
@@ -157,6 +158,10 @@ class NotionMarkdown(BaseModel):
     unknown_block_ids: list[UUID]
 
 
+_MAX_MARKDOWN_SUBTREES = 32
+_MAX_MARKDOWN_DEPTH = 8
+
+
 _CONTENT_REFUSED = {
     "oversized": "Notion returned more content for this page than one sync reads.",
     "unreadable": "Notion returned content for this page that the sync cannot read.",
@@ -177,10 +182,19 @@ class NotionSnapshot(BaseModel):
     node: NotionNode
     content: NotionMarkdown | None = None
     unavailable: bool = False
+    recovered_subtrees: dict[UUID, str] = Field(default_factory=dict, exclude_if=lambda value: not value)
+    unresolved_blocks: list[UUID] | None = Field(default=None, exclude_if=lambda value: value is None)
+    unavailable_blocks: dict[UUID, int] = Field(default_factory=dict, exclude_if=lambda value: not value)
     content_refused: Literal["oversized", "unreadable"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
     """Why integrate refused Notion's answer for this page's content; left out of an observation without it."""
+
+    @property
+    def markdown(self) -> str:
+        """Replay the original export and its placed continuations."""
+        assert self.content is not None
+        return NotionMarkdownConverter().splice_unknowns(self.content.markdown, self.recovered_subtrees)[0]
 
     @property
     def failure(self) -> SemanticError | None:
@@ -191,15 +205,23 @@ class NotionSnapshot(BaseModel):
             return SemanticError(
                 f"notion_page_{self.content_refused}", details={"message": _CONTENT_REFUSED[self.content_refused]}
             )
-        if self.content is not None and (self.content.truncated or self.content.unknown_block_ids):
-            return SemanticError(
-                "notion_incomplete_markdown",
-                details={
-                    "message": "Notion returned incomplete Markdown. Check unsupported blocks or source access.",
-                    "truncated": self.content.truncated,
-                    "unknown_blocks": [str(value) for value in self.content.unknown_block_ids],
-                },
+        if self.content is not None:
+            unresolved = self.unresolved_blocks
+            incomplete = bool(unresolved) if unresolved is not None else (
+                self.content.truncated or bool(self.content.unknown_block_ids)
             )
+            if incomplete:
+                missing = unresolved if unresolved is not None else self.content.unknown_block_ids
+                details: dict[str, Any] = {
+                    "message": "Notion returned incomplete Markdown. Check source access for the omitted blocks.",
+                    "truncated": self.content.truncated,
+                    "unknown_blocks": [str(value) for value in missing],
+                }
+                if self.unavailable_blocks:
+                    details["unavailable_blocks"] = {
+                        str(key): status for key, status in self.unavailable_blocks.items()
+                    }
+                return SemanticError("notion_incomplete_markdown", details=details)
         return None
 
 
@@ -673,7 +695,7 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
                 if (failure := exported.failure) is not None:
                     return snapshot, failure
                 assert exported.content is not None
-                body = exported.content.markdown
+                body = exported.markdown
             snapshot.values[_MARKDOWN_PROPERTY] = body
         for prop in node.properties.values():
             identity = prop.get("id")
@@ -808,6 +830,9 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
 
     def finish_page(self, stream: Any, page: StreamPage, outcomes: Sequence[ApplyResult]) -> None:
         """Keep a withdrawal snapshot open when the native driver honors a link hold."""
+        if stream.key == "pages":
+            self._record_partial_pages(stream, page, outcomes)
+            return
         if (
             stream.snapshot and stream.key.startswith(_MAPPED_STREAM_PREFIX)
             and stream.links.filter(external_key__in=[record.external_key for record in page.records])
@@ -818,13 +843,92 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
                 "A Notion link is held. Unpin or resolve held links to finish withdrawing the data source mapping."
             )
 
+    @staticmethod
+    def _record_partial_pages(stream: Any, page: StreamPage, outcomes: Sequence[ApplyResult]) -> None:
+        promoted = {result.bound_target.pk for result in outcomes if result.bound_target is not None}
+        candidates = {
+            record.external_key: record for record in page.records
+            if record.failure is None and record.target is None and not record.tombstone
+            and ((content := record.source_payload.get("content")) and
+                 (content.get("truncated") or content.get("unknown_block_ids")))
+        }
+        if not promoted or not candidates:
+            return
+        links = stream.links.filter(external_key__in=candidates, target_object_id__in=map(str, promoted))
+        for link in links:
+            record = candidates[link.external_key]
+            if link.source_hash != record.source_hash or link.mapping_version != stream.mapping_version:
+                continue
+            snapshot = NotionSnapshot.model_validate(link.source_payload)
+            failure = snapshot.failure
+            if failure is not None and failure.code == "notion_incomplete_markdown":
+                link.record_failure(
+                    kind=failure.kind, code=failure.code, source_hash=record.source_hash,
+                    mapping_version=stream.mapping_version, details=failure.details,
+                )
+
+    def _recover_markdown(self, snapshot: NotionSnapshot) -> None:
+        root = snapshot.content
+        assert root is not None
+        if not root.unknown_block_ids:
+            return
+        visited = {root.id}
+        remaining = JSON_MAX_BYTES - len(root.markdown.encode())
+
+        def recover(content: NotionMarkdown, depth: int) -> tuple[dict[UUID, str], set[UUID]]:
+            nonlocal remaining
+            fragments: dict[UUID, str] = {}
+            unresolved: set[UUID] = set()
+            unresolved_children: dict[UUID, set[UUID]] = {}
+            for block_id in dict.fromkeys(content.unknown_block_ids):
+                if (
+                    block_id in visited or depth >= _MAX_MARKDOWN_DEPTH
+                    or len(visited) > _MAX_MARKDOWN_SUBTREES or remaining <= 0
+                ):
+                    unresolved.add(block_id)
+                    continue
+                deadline = sync_deadline()
+                if deadline is not None and monotonic() >= deadline:
+                    raise IntegrationError("Notion Markdown continuation reached the sync deadline.", transient=True)
+                visited.add(block_id)
+                try:
+                    child = self._request(NotionMarkdown, f"pages/{block_id}/markdown")
+                except NotionResponseError as error:
+                    if (status := error.refusal.status) is not None and status in {403, 404}:
+                        snapshot.unavailable_blocks[block_id] = status
+                    elif error.refusal.cause not in {"oversized", "unreadable"}:
+                        raise
+                    unresolved.add(block_id)
+                    continue
+                remaining -= len(child.markdown.encode())
+                if remaining < 0 or child.id != block_id or (child.truncated and not child.unknown_block_ids):
+                    unresolved.add(block_id)
+                    continue
+                nested, missing = recover(child, depth + 1)
+                fragments[block_id] = NotionMarkdownConverter().splice_unknowns(child.markdown, nested)[0]
+                unresolved_children[block_id] = missing
+
+            assembled, placed = NotionMarkdownConverter().splice_unknowns(content.markdown, fragments)
+            if len(assembled.encode()) > JSON_MAX_BYTES:
+                return {}, set(content.unknown_block_ids)
+            unresolved.update(fragments.keys() - placed)
+            for block_id in placed:
+                unresolved.update(unresolved_children[block_id])
+            return {block_id: text for block_id, text in fragments.items() if block_id in placed}, unresolved
+
+        snapshot.recovered_subtrees, unresolved = recover(root, 0)
+        snapshot.unresolved_blocks = sorted(unresolved)
+        snapshot.unavailable_blocks = {
+            block_id: status for block_id, status in snapshot.unavailable_blocks.items() if block_id in unresolved
+        }
+
     def _snapshot(self, node: NotionNode, *, previous: NotionSnapshot | None = None) -> NotionSnapshot:
         content = None
         if (
             previous is not None and previous.node == node
             and previous.content is not None and previous.failure is None and not node.is_trashed
         ):
-            return NotionSnapshot(node=node, content=previous.content)
+            return previous.model_copy(update={"node": node})
         if node.object == "page" and not node.is_trashed:
             try:
                 content = self._request(NotionMarkdown, f"pages/{node.id}/markdown")
@@ -837,7 +941,10 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
                 return NotionSnapshot(node=node, unavailable=True)
             if content.id != node.id:
                 raise IntegrationError("Notion returned content for a different page.")
-        return NotionSnapshot(node=node, content=content)
+        snapshot = NotionSnapshot(node=node, content=content)
+        if content is not None:
+            self._recover_markdown(snapshot)
+        return snapshot
 
     def read_keys(self, stream: Any, keys: Sequence[str]) -> Iterable[RecordChange]:
         """Read requested records, distinguishing denied access from confirmed movement or trash."""
@@ -892,20 +999,30 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
 
     def _changes(self, stream: Any, snapshots: Sequence[NotionSnapshot]) -> list[RecordChange]:
         keys = {key for snapshot in snapshots for key in (str(snapshot.node.id), snapshot.node.parent_key) if key}
+        incomplete = {
+            str(snapshot.node.id) for snapshot in snapshots
+            if (failure := snapshot.failure) is not None and failure.code == "notion_incomplete_markdown"
+        }
+        bound = set(stream.links.filter(external_key__in=incomplete, target_object_id__isnull=False)
+                    .values_list("external_key", flat=True))
         prepared = []
         for snapshot in snapshots:
-            body, failure = None, snapshot.failure
+            key = str(snapshot.node.id)
+            body, failure, source = None, snapshot.failure, None
+            partial = key in incomplete and key not in bound
             references: set[str] = set()
-            if snapshot.content is not None and failure is None:
+            if snapshot.content is not None and (failure is None or partial):
+                source = snapshot.markdown
                 converter = NotionMarkdownConverter()
                 try:
-                    body = converter.convert(snapshot.content.markdown)
+                    body = converter.convert(source)
+                    failure = None
                 except ValueError as error:
                     failure = SemanticError("notion_unsupported_markup", details={"message": str(error)})
                 if self.bridge.rewrite_page_links:
-                    references = converter.page_ids - {str(snapshot.node.id)}
+                    references = converter.page_ids - {key}
                     keys.update(references)
-            prepared.append((snapshot, body, failure, references))
+            prepared.append((snapshot, body, failure, references, source, partial))
         pages = apps.get_model("knowledge", "Page")
         page_type = ContentType.objects.get_for_model(pages)
         links = {
@@ -930,16 +1047,21 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
             pages.objects.filter(vault_id=self.bridge.vault_id, title__in=titles).untrashed().values_list("title", "pk")
         )
         records = []
-        for (snapshot, body, failure, references), title in zip(prepared, titles, strict=True):
+        for (snapshot, body, failure, references, source, partial), title in zip(prepared, titles, strict=True):
             node = snapshot.node
             resolved_links = {key: page_links[key] for key in references if key in page_links}
             if body is not None and resolved_links and failure is None:
-                assert snapshot.content is not None
+                assert source is not None
                 try:
-                    body = NotionMarkdownConverter(resolved_links).convert(snapshot.content.markdown)
+                    body = NotionMarkdownConverter(resolved_links).convert(source)
                 except ValueError as error:
                     body = None
                     failure = SemanticError("notion_unsupported_markup", details={"message": str(error)})
+            if body is not None and partial:
+                body = (
+                    "> **Incomplete Notion import.** Some blocks are unavailable in this copy. "
+                    f"[View the source in Notion](https://www.notion.so/{node.id.hex})\n\n{body}"
+                )
             link = links.get(str(node.id))
             target = targets.get(link.target_object_id) if link else None
             parent_link = links.get(node.parent_key)
