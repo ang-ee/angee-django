@@ -153,8 +153,8 @@ describe("the default kit dresses the app", () => {
     root().style.setProperty("--brand", "#010203");
     render(<HostAppearanceStory kits={ORCHARD_DEFAULT} onRequest={(schema, request) => {
       requests.onRequest(schema, request);
-      // Identity is on its way; every read that starts after it starts offline, so the kit read pauses.
-      if (schema === "public" && request.fields.includes("current_user")) onlineManager.setOnline(false);
+      // The console's identity read is on its way; every read that starts after it starts offline, so the kit read pauses.
+      if (schema === "console" && request.fields.includes("current_user")) onlineManager.setOnline(false);
     }} />);
     await waitFor(() => expect(root().dataset.themeId).toBe("angee.stock"));
     expect(inlineTokens()).toEqual(NO_TOKENS);
@@ -251,7 +251,9 @@ describe("a full-product workshop", () => {
       schemas: {
         public: { ...storySchema({ current_user: () => null }, { onRequest }).public!, live: false },
         console: {
-          ...storySchema({ current_user: () => null }, { schema: "console", resources: [brandKitResource], onRequest }).console!,
+          ...storySchema({ current_user: () => null, real_user: () => null }, {
+            schema: "console", resources: [brandKitResource], onRequest,
+          }).console!,
           live: false, operationDocuments,
         },
       },

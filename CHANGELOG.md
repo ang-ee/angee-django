@@ -33,6 +33,42 @@ live in code docstrings.
   before loading the demo tier. A database restore bypasses the deletion receiver, so
   review demo ledger rows after restoring with reused account IDs.
 
+- `@angee/app`, `angee.iam`: **No console route waits on the view-as picker's
+  people.** The identity read every route gate waits on, `AngeeViewAsIdentity`,
+  now asks only for the session or previewed user and the real user;
+  `viewable_people`, whose admission statement cost about 23 ms of PostgreSQL
+  planning on each load, is `AngeeViewablePeople`, a read of its own that the
+  app sends once someone is signed in and that fills `RuntimeViewAs.viewablePeople`
+  when it answers, so `ViewAsPicker` shows once its people arrive. With a console
+  schema the app sends that console read alone: the public `AngeeCurrentUser`
+  read it sent first only to learn whether a session existed is gone, because
+  `viewable_people` now answers an empty list without a session, as `real_user`
+  answers null. `AuthIdentity.viewablePeople` is removed. The console document
+  budgets pin `AngeeViewAsIdentity` with one `requires` ref and with six: each
+  ref is its own create-path check, which a batched check in django-zed-rebac
+  would fold. **Upgrade:** nothing for an app built with `createApp`; code that
+  read `viewablePeople` from the identity reads it from `useRuntimeViewAs()`.
+
+- `angee.graphql`: **Each serving worker warms the console's REBAC read scopes at
+  startup, so the first signed-in read of a resource no longer pays REBAC's first
+  compile.** REBAC compiles a whole permission once per policy and actor shape to
+  learn whether its constant arms hold outright; every signed-in user has one
+  shape, so the first signed-in People read in each worker cost about half a
+  second. GraphQL now contributes a `lifespans` entry to `angee.server.asgi`: a
+  daemon thread compiles the read scope of every resource the console schema
+  exposes through the backend's public `queryset_filter`, for a placeholder user
+  subject (`angee.graphql.access.warm_read_scopes`), never running them, writing
+  nothing and reading only the policy and the grants that name the placeholder,
+  while the worker reports ready and serves. A failure is logged and leaves each
+  read to compile its own scope; the thread closes its database connections when
+  it ends. A policy published to a running stack (`rebac sync`) starts without
+  the warm answers, and the statements compiled for each grant profile stay
+  first-use. `ANGEE_GRAPHQL_WARM_READ_SCOPES` (on) switches it off; commands and
+  Celery never enter the lifespan, and the test hosts set it off. It relies on
+  django-zed-rebac 0.39.2, which keeps the constant arms for every grant profile
+  of a shape, so the root, base and graphql manifests require it. **Upgrade:**
+  relock (`uv lock --upgrade-package django-zed-rebac`) and run the chain.
+
 - Addons lock django-zed-rebac 0.39.2, a patch under the existing pin: the first
   read of a broad actor in a process no longer recompiles every constant arm.
   **Upgrade:** relock (`uv lock --refresh --upgrade-package django-zed-rebac`)

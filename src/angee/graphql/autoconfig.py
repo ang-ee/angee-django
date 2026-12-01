@@ -18,6 +18,7 @@ _Settings = TypedDict(
     {
         "ANGEE_GRAPHQL_ALLOW_INMEMORY_CHANNEL_LAYER": bool,
         "ANGEE_GRAPHQL_EXTENSION_FACTORIES": tuple[str, ...],
+        "ANGEE_GRAPHQL_WARM_READ_SCOPES": bool,
         "COMPOSE_INTEGRATIONS:append": list[str],
         "COMPOSE_FINGERPRINT_SETTINGS:append": list[str],
         "COMPOSE_EXTERNAL_ARTIFACT_ROOTS:append": list[str],
@@ -38,6 +39,10 @@ _DerivedSettings = TypedDict(
 SETTINGS: _Settings = {
     "ANGEE_GRAPHQL_ALLOW_INMEMORY_CHANNEL_LAYER": False,
     "ANGEE_GRAPHQL_EXTENSION_FACTORIES": (),
+    # Each serving worker builds the console resources' REBAC read scopes for a signed-in
+    # user in a background thread at startup (``angee.graphql.asgi.lifespans``). Only a
+    # served ASGI lifespan reads it, so commands and Celery never warm; test hosts set it off.
+    "ANGEE_GRAPHQL_WARM_READ_SCOPES": True,
     "COMPOSE_INTEGRATIONS:append": ["angee.graphql.sdl.SchemaIntegration"],
     # SchemaIntegration renders the SDL these shape (strawberry-django's type and
     # pk options, contributed resource filters), so the snapshot holds them:

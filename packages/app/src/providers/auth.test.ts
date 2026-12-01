@@ -47,7 +47,7 @@ describe("Angee app auth provider", () => {
     await provider.check();
     await provider.getPermissions?.();
 
-    expect(request).toHaveBeenCalledOnce();
+    expect(request).not.toHaveBeenCalled();
     expect(identityRequest).toHaveBeenCalledOnce();
   });
 
@@ -91,20 +91,25 @@ describe("Angee app auth provider", () => {
     expect(request).toHaveBeenCalledTimes(3);
   });
 
-  test("console IAM supplies the viewed identity, real identity and permitted people", async () => {
+  test("console IAM alone supplies the viewed and real identity, signed in or not", async () => {
     const viewed = { ...currentUser, id: "person-2", username: "grace", firstName: "Grace", lastName: "Hopper", roleRefs: [] };
+    let session: { current_user: typeof viewed | null; real_user: typeof currentUser | null } = {
+      current_user: viewed, real_user: currentUser,
+    };
+    const request = vi.fn();
     const identityRequest = vi.fn(async (document) => {
       expect(document).toBe(AngeeViewAsIdentityDocument);
-      return { current_user: viewed, real_user: currentUser, viewable_people: [{ id: viewed.id, name: "Grace Hopper" }] } as never;
+      return session as never;
     });
-    const provider = createAngeeAuthProviderFromRequest(async () => ({ current_user: viewed }) as never, { identityRequest });
-    await expect(provider.getIdentity?.()).resolves.toMatchObject({
-      id: viewed.id, name: "Grace Hopper", roles: [],
-      realUser: { id: currentUser.id }, viewablePeople: [{ id: viewed.id, name: "Grace Hopper" }],
-    });
-    const anonymous = createAngeeAuthProviderFromRequest(async () => ({ current_user: null }) as never, { identityRequest });
-    await expect(anonymous.getIdentity?.()).resolves.toBeNull();
-    expect(identityRequest).toHaveBeenCalledTimes(1);
+    const provider = createAngeeAuthProviderFromRequest(request as never, { identityRequest });
+    const identity = await provider.getIdentity?.();
+    expect(identity).toMatchObject({ id: viewed.id, name: "Grace Hopper", roles: [], realUser: { id: currentUser.id } });
+    // The view-as picker reads the people it offers on its own; the identity never waits for them.
+    expect(identity).not.toHaveProperty("viewablePeople");
+    session = { current_user: null, real_user: null };
+    await expect(provider.getIdentity?.()).resolves.toBeNull();
+    expect(identityRequest).toHaveBeenCalledTimes(2);
+    expect(request).not.toHaveBeenCalled();
   });
   test("maps currentUser into Refine identity and permissions", async () => {
     const provider = createAngeeAuthProviderFromRequest(async (document) => {
@@ -337,12 +342,13 @@ describe("Angee app auth provider", () => {
     await expect(publicOnly.getIdentity?.()).resolves.toMatchObject({ permitted: ["iam.User#create"] });
     expect(request).toHaveBeenLastCalledWith(AngeeCurrentUserDocument, { refs });
 
-    // When the console read follows, it asks and the public read asks about nothing.
-    const identityRequest = vi.fn(async () => ({ current_user: { ...currentUser, permitted: refs }, real_user: null, viewable_people: [] }));
+    // With a console schema the console read is the only identity read, and it asks.
+    request.mockClear();
+    const identityRequest = vi.fn(async () => ({ current_user: { ...currentUser, permitted: refs }, real_user: null }));
     const withConsole = createAngeeAuthProviderFromRequest(request as never, { requires: refs, identityRequest: identityRequest as never });
     await expect(withConsole.getIdentity?.()).resolves.toMatchObject({ permitted: refs, realUser: null });
-    expect(request).toHaveBeenLastCalledWith(AngeeCurrentUserDocument, { refs: [] });
-    expect(identityRequest).toHaveBeenCalledWith(AngeeViewAsIdentityDocument, { refs });
+    expect(request).not.toHaveBeenCalled();
+    expect(identityRequest).toHaveBeenCalledExactlyOnceWith(AngeeViewAsIdentityDocument, { refs });
     // An identity read without refs carries none, so declarations stand; signed out there is no identity.
     expect(currentUserToAuthState(currentUser).user?.permitted).toBeUndefined();
     expect(currentUserToAuthState(null).user).toBeNull();
