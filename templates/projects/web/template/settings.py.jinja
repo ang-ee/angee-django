@@ -1,3 +1,14 @@
-from angee.base.conf import configure
+{% if mailpit_smtp_port %}from environ import Env
 
-configure(globals(){% if settings_file %}, settings_file="{{ settings_file }}"{% endif %})
+{% endif %}from angee.base.conf import configure
+
+{% if mailpit_smtp_port %}# The stack supplies its runtime SMTP address. Host commands use the published port.
+mailpit = Env().url("ANGEE_MAILPIT_SMTP_URL", default="smtp://127.0.0.1:{{ mailpit_smtp_port }}")
+MAILERS = {
+    "transport": {
+        "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+        "OPTIONS": {"host": mailpit.hostname, "port": mailpit.port},
+    },
+}
+
+{% endif %}configure(globals(){% if settings_file %}, settings_file="{{ settings_file }}"{% endif %})

@@ -107,6 +107,10 @@ live in code docstrings.
   ([dependency changes](docs/howto/getstarted.md#restart-the-running-stack)).
   [Project migration history](docs/composer.md#project-migration-history).
 
+- Dev stacks render a loopback-only Mailpit inbox for outbound email at
+  <http://localhost:8025>. The host uses Django's SMTP transport in both
+  process and Docker modes. [Stack templates](templates/README.md#view-outbound-mail-in-development).
+
 - A fresh `stacks/dev` stack has a user to sign in with: like staging, its first
   provision creates an administrator from the new `admin_username` (default
   `admin`) and `admin_email` inputs, with the generated `admin-password` secret;
