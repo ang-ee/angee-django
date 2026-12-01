@@ -5,6 +5,7 @@ import { useNavigate } from "@tanstack/react-router";
 
 import { PartyRecordRedirectDocument } from "./documents";
 import { usePartiesT } from "./i18n";
+import { PartyDetailsForm } from "./PartyDetailsForm";
 
 export interface PartyRecordRedirectProps {
   /**
@@ -17,8 +18,8 @@ export interface PartyRecordRedirectProps {
 }
 
 /**
- * Open the concrete page of the live party a party id names now (`party_record`): the generic
- * party record route, and a person's or organization's page whose own read missed.
+ * Open the live party named by the canonical route or by a subtype page whose read missed.
+ * Bare parties use their parent resource form on the canonical route.
  */
 export function PartyRecordRedirect({ id: missed, unavailable }: PartyRecordRedirectProps = {}): React.ReactElement {
   const t = usePartiesT();
@@ -35,7 +36,9 @@ export function PartyRecordRedirect({ id: missed, unavailable }: PartyRecordRedi
     ? "parties.people.record"
     : party?.concrete_kind === "ORGANIZATION"
       ? "parties.organizations.record"
-      : null;
+      : party && party.id !== id
+        ? "parties.records.record"
+        : null;
   React.useEffect(() => {
     if (!id) {
       void navigate({ to: routeHref("parties.overview"), replace: true, state: true });
@@ -49,7 +52,8 @@ export function PartyRecordRedirect({ id: missed, unavailable }: PartyRecordRedi
       search: (current: Record<string, unknown>) => current,
     });
   }, [id, navigate, party, route, routeHref]);
-  if (query.isFetching || (route && party)) return <LoadingPanel loadingLabel={t("partyRedirect.loading")} />;
+  if ((query.isFetching && !resolved) || (route && party)) return <LoadingPanel loadingLabel={t("partyRedirect.loading")} />;
+  if (party) return <PartyDetailsForm id={party.id} publishBreadcrumbLabel />;
   return unavailable ?? <EmptyState icon="parties" title={t("partyRedirect.unavailable")} />;
 }
 
