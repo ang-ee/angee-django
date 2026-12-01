@@ -14,10 +14,11 @@ from pydantic import BaseModel
 from angee.integrate.net import parse_http_url
 
 MAX_PROPERTIES = 64
-_MAX_VALUES = 8
-_MAX_TEXT = 200
+_MAX_VALUES = 32
+_MAX_TEXT = 4096
+_MAX_NAME = 200
 _MAX_URL = 1024
-_MAX_VALUE_CHARS = 16_384
+_MAX_VALUE_CHARS = 65_536
 _PAGINATED = frozenset({"title", "rich_text", "people", "relation"})
 _COLLECTIONS = frozenset({"multi_select", "people", "relation", "files", "array"})
 _TEXT = frozenset({"string", "email", "phone_number", "created_time", "last_edited_time"})
@@ -224,5 +225,5 @@ def present_properties(
                 break
             remaining -= size
             retained.append(value)
-        result.append(PropertyPresentation(identity, name[:_MAX_TEXT], kind[:64], status, retained))
+        result.append(PropertyPresentation(identity, name[:_MAX_NAME], kind[:64], status, retained))
     return result, truncated

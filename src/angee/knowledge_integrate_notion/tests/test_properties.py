@@ -41,7 +41,7 @@ def test_property_presentation_preserves_typed_values_and_marks_incompleteness()
 
 def test_property_presentation_caps_schema_and_values():
     fields = {
-        str(number): {"id": str(number), "type": "rich_text", "rich_text": [{"plain_text": "x" * 1000}]}
+        str(number): {"id": str(number), "type": "rich_text", "rich_text": [{"plain_text": "x" * 5000}]}
         for number in range(MAX_PROPERTIES + 1)
     }
     schema, schema_truncated = present_properties(fields, schema=True)
@@ -49,7 +49,8 @@ def test_property_presentation_caps_schema_and_values():
     assert schema_truncated and detail_truncated
     assert len(schema) == len(detail) == MAX_PROPERTIES
     assert all(prop.status == PropertyStatus.SCHEMA and not prop.values for prop in schema)
-    assert all(prop.status == PropertyStatus.INCOMPLETE and len(prop.values[0].text) < 1000 for prop in detail)
+    assert all(prop.status == PropertyStatus.INCOMPLETE for prop in detail)
+    assert len(detail[0].values[0].text) == 4096
 
 
 
@@ -61,5 +62,20 @@ def test_property_presentation_bounds_combined_values_and_preserves_labels():
     properties, truncated = present_properties(fields, schema=False)
     assert not truncated
     assert [item.name for item in properties] == list(fields)
-    assert sum(len(value.url or "") for item in properties for value in item.values) <= 16_384
+    assert sum(len(value.text) + len(value.url or "") for item in properties for value in item.values) <= 65_536
     assert any(item.status == PropertyStatus.INCOMPLETE and not item.values for item in properties)
+
+
+
+def test_property_presentation_keeps_complete_text_and_all_retained_inline_relations():
+    text = "x" * 219
+    relations = [{"id": str(UUID(int=number))} for number in range(1, 26)]
+    properties, truncated = present_properties({
+        "Text": {"id": "text", "type": "rich_text", "rich_text": [{"plain_text": text}]},
+        "Relations": {"id": "relations", "type": "relation", "relation": relations},
+    }, schema=False)
+    assert not truncated
+    rich_text, relation = properties
+    assert rich_text.status == PropertyStatus.VALUE and rich_text.values[0].text == text
+    assert relation.status == PropertyStatus.INCOMPLETE
+    assert [value.text for value in relation.values] == [item["id"] for item in relations]
