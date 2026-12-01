@@ -14,7 +14,7 @@ import { normalisePageSize } from "../page-size";
 import { defaultResourceOrder, leafTableRows, requestedFieldPaths } from "../resource-view-codecs";
 import { querySortFromSorting } from "../model/state";
 import { navigationScopeKey } from "../record-navigation-context";
-import type { ListRecordFacts, ListViewNavigationScope, ResourceFilterInput, ResourceListResult, ResourceListSnapshot, ResourceRowsSnapshotSource, UseResourceRowsSnapshotOptions } from "./types";
+import type { ListRecordFacts, ListViewNavigationScope, ResourceFilterInput, ResourceListResult, ResourceListSnapshot, ResourceRowsSnapshotSource, UseResourceRowsSnapshotOptions, UseResourceViewSurfaceProps } from "./types";
 import { useLatestRef } from "../../../lib/use-latest-ref";
 import { useValueStable } from "../../../lib/use-value-stable";
 
@@ -128,7 +128,7 @@ export function listResultFromPageState<TRow extends Row>({
   };
 }
 
-export interface UseResourceViewQueryFactsProps<TRow extends Row> {
+export interface UseResourceViewQueryFactsProps<TRow extends Row> extends Pick<UseResourceViewSurfaceProps<TRow>, "selectVisibleColumns"> {
   columns: readonly ColumnDescriptor<TRow>[];
   fields?: readonly string[];
   filter?: ResourceFilterInput;
@@ -152,14 +152,17 @@ export function useResourceViewQueryFacts<TRow extends Row>({
   laneSource,
   groupStack = resourceView.state.groupStack,
   includeDeclaredOrder = true,
+  selectVisibleColumns = false,
 }: UseResourceViewQueryFactsProps<TRow>): {
   requestedFields: readonly string[];
   mergedFilter: QueryFilter;
   sortOrder: ResourceListOrder | undefined;
 } {
+  const columnVisibility = useResourceViewColumnVisibility(columns, resourceView.state.columnVisibility);
+  const selectionVisibility = selectVisibleColumns ? columnVisibility : undefined;
   const requestedFields = React.useMemo(
-    () => requestedFieldPaths(columns, fields, modelMetadata, laneSource, groupStack),
-    [columns, fields, laneSource, modelMetadata, groupStack],
+    () => requestedFieldPaths(columns, fields, modelMetadata, laneSource, groupStack, selectionVisibility),
+    [columns, fields, laneSource, modelMetadata, groupStack, selectionVisibility],
   );
   const unscopedFilter = React.useMemo(
     () => filterForResourceTextSearch(
@@ -181,6 +184,18 @@ export function useResourceViewQueryFacts<TRow extends Row>({
     [includeDeclaredOrder, resourceView.state.sorting, modelMetadata, order],
   );
   return { requestedFields, mergedFilter, sortOrder };
+}
+
+function useResourceViewColumnVisibility<TRow extends Row>(
+  columns: readonly ColumnDescriptor<TRow>[],
+  savedVisibility: VisibilityState,
+): VisibilityState {
+  return React.useMemo(() => ({
+    ...Object.fromEntries(columns.map((column) => [column.id ?? column.field, !column.hiddenByDefault])),
+    ...savedVisibility,
+    ...Object.fromEntries(columns.filter((column) => column.hideable === false)
+      .map((column) => [column.id ?? column.field, true])),
+  }), [columns, savedVisibility]);
 }
 
 /** Shared URL-to-TanStack state used by every resource-view surface. */
@@ -234,12 +249,7 @@ export function useResourceViewTableState<TRow extends Row>({
       buildColumns(columns, { axes: groupAxes, directions, metadata: modelMetadata, clientOperations, query }),
     [columns, groupAxes, directions, modelMetadata, clientOperations, query],
   );
-  const columnVisibility = React.useMemo(() => ({
-    ...Object.fromEntries(columns.map((column) => [column.id ?? column.field, !column.hiddenByDefault])),
-    ...resourceView.state.columnVisibility,
-    ...Object.fromEntries(columns.filter((column) => column.hideable === false)
-      .map((column) => [column.id ?? column.field, true])),
-  }), [columns, resourceView.state.columnVisibility]);
+  const columnVisibility = useResourceViewColumnVisibility(columns, resourceView.state.columnVisibility);
   const setColumnVisibility = resourceView.setColumnVisibility;
   const effectiveColumnVisibility = React.useMemo(
     () => withQueryOnlyColumnsHidden(tableColumns, columnVisibility),
