@@ -1,6 +1,6 @@
 {
   "name": "@angee/ui",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "LGPL-3.0-or-later",
   "repository": {
     "type": "git",
@@ -794,7 +794,7 @@
     "@angee/logo-react": "^0.2.1",
     "@angee/metadata": "workspace:*",
     "@angee/refine": "workspace:*",
-    "@base-ui/react": "^1.6.0",
+    "@base-ui/react": "^1.9.0",
     "@codemirror/commands": "^6.10.4",
     "@codemirror/lang-json": "^6.0.2",
     "@codemirror/lang-markdown": "^6.0.0",
@@ -826,7 +826,7 @@
     "lucide-react": "^1.21.0",
     "nuqs": "^2.10.1",
     "react-day-picker": "^10.0.1",
-    "react-hook-form": "^7.81.0",
+    "react-hook-form": "^7.92.0",
     "react-markdown": "^10.1.0",
     "react-resizable-panels": "^4.11.1",
     "remark-gfm": "^4.0.1",

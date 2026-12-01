@@ -167,6 +167,9 @@ also runs every remaining PostgreSQL-only contract: row locks, hierarchy, IAM,
 [OIDC disconnect admission under the user lock](../tests/test_oidc.py),
 knowledge, [pgvector and autovacuum test-database readiness](../tests/test_postgresql_extensions.py),
 the test settings' [JIT-off sessions](../tests/test_postgresql_jit.py),
+[prepared statements](../tests/test_prepared_statements.py) through the deployment settings
+(nothing prepared while off; while on, a repeated read prepared with a generic plan, the
+per-connection cap, permission checks and a foreign-key column added by the schema editor),
 messaging with its [channel owner](../tests/test_messaging_channel_concurrency.py) races,
 parties' [same-person pair](../tests/test_parties_same_as_concurrency.py) locks and
 [handle-key repair](../tests/test_parties_handle_keys_concurrency.py) and
@@ -681,7 +684,9 @@ room within the organization's 20 concurrent GitHub-hosted jobs.
   SQLite, PostgreSQL and isolated addon job to succeed.
 - **Addon hosts:** one job runs the selected [standalone suites](#isolated-addon-test-hosts)
   once, including a new consumer addon outside the legacy project's activation
-  roots. Framework hosts reuse generated artifacts only when the compiler's
+  roots. Consumers with a declared `consumer-path` use the PostgreSQL 17 test
+  service with `vector` and `pg_trgm` in `template1`. Framework and bridge hosts
+  use SQLite. Framework hosts reuse generated artifacts only when the compiler's
   native `compose --if-stale` verification accepts them.
 - **Packages:** CI skips the framework package workspace when the plan finds no
   affected package. Reached packages and their pnpm dependents run typecheck and
