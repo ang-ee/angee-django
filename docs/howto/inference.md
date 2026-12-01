@@ -54,13 +54,40 @@ tools share the agents decoder. Function-tool declarations return calls in the
 native response and leave `output` unset. A malformed structured response raises
 `InferenceOutputError`, retaining its `response` and `usage` for accounting.
 
+A workflow step chooses its model with a picker. Its Pydantic config declares one
+field per role with
+[`inference_model_field`](../../src/angee/agents/models.py), which the Studio
+renders as a picker of the callable catalogue models of the role's uses:
+
+```python
+class ReadConfig(BaseModel):
+    mapping_model: str | None = inference_model_field("mapping", uses=TEXT_INFERENCE_MODEL_USES)
+```
+
+The step then asks
+[`InferenceModel.objects.choose`](../../src/angee/agents/models.py) for the model,
+passing the run's own choice as `model` when its input has one and the field as
+`configured`. The order is fixed: the run's model, then the step's configured
+model, then the catalogue default (the first `usable` model, defaults first).
+A model that is given but cannot serve the role is refused with the
+`require_usable` reason; it never falls back to the next choice. `choose` returns
+`None` when nothing is given and the catalogue offers no model. A step whose
+retained evidence must name the model it was given passes
+`catalogue_default=False`, so an empty choice stays empty. Leave the field empty
+in installed workflow resources: the catalogue default then applies.
+
 Typed decision inference uses `model.decide(state, questions, actor=actor, role="classification")`
 with TypeSafe SDK questions (`Choice`, `Noul`, `Score`) and its native
 `SystemOneResponse`. This method rechecks read access, exact deployment approval
 and the `decision` capability on every request. Native answers retain their
 probabilities and token usage; confidence is not a calibrated correctness
 guarantee or a human approval. Decision models are selected separately from
-mapping and recognition. They cannot extract invoice JSON or perform OCR.
+mapping and recognition. They cannot extract invoice JSON or perform OCR, and a
+chat model cannot answer a decision: only a deployment that serves the System
+One protocol can, which is what the Decision use records. A decision role's
+picker offers Decision models only. To classify with local models alone, serve a
+model whose Ollama capabilities include `decision`; refresh catalogues it as
+Decision whatever else it reports.
 
 Ollama decision requests use its System One protocol through the native SDK,
 with the same provider credential and explicit endpoint policy. The SDK owns
@@ -81,12 +108,37 @@ completion, provider errors and cancellation.
 [`InferenceModel.require_usable`](../../src/angee/agents/models.py) requires
 the actor's read access, approved deployment identity and a live model with an
 accepted use. Roles name approval policies independently of modality; callers
-declare their accepted `uses`. An absent
-`ANGEE_INFERENCE_APPROVED_DEPLOYMENTS` setting leaves the catalogue
-unrestricted by deployment policy; actor read access remains required. Once
-configured, missing roles and exact deployment-identity mismatches are rejected.
+declare their accepted `uses`.
+
+`ANGEE_INFERENCE_APPROVED_DEPLOYMENTS` is an optional lock on the models a role
+may run. Unset, it leaves the catalogue unrestricted by deployment policy; actor
+read access remains required. Once set, it maps each role to a list of entries.
+An entry names a deployment by `backend` (the provider's backend key),
+`native_model` (the provider's own model id) and `endpoint`, all three required,
+so it can be written before any catalogue row exists:
+
+```yaml
+ANGEE_INFERENCE_APPROVED_DEPLOYMENTS:
+  mapping:
+    - backend: ollama
+      native_model: "qwen3:8b"
+      endpoint: "http://localhost:11434/v1"
+  recognition:
+    - backend: ollama
+      native_model: "glm-ocr:latest"
+      endpoint: "http://localhost:11434/v1"
+```
+
+A deployment is approved when every key of one of its role's entries equals its
+`deployment_identity()`. An entry may also pin `model` and `provider`, the public
+ids of the catalogue rows, to admit only those rows; an entry with all five keys
+is therefore an exact pin. A missing role, an entry missing a required key, an
+unknown key or a value that is not text fails closed, and a step's picker still
+offers models the lock refuses: `choose` refuses them at run time.
 The effective endpoint comes from `InferenceBackend.endpoint` for both SDK
-clients and deployment approval. Provider and credential persistence follows the
+clients and deployment approval: a provider with a blank base URL uses its
+backend's default, such as Ollama's `http://localhost:11434/v1`. Provider and
+credential persistence follows the
 [Database routing rule](../backend/guidelines.md#rules).
 
 [`InferenceBackend.is_transient_error`](../../src/angee/agents/backends.py)

@@ -21,7 +21,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, ClassVar, Self, TypedDict, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NotRequired, Self, TypedDict, cast
 
 import yaml
 from acp.schema import ToolCall
@@ -31,6 +31,8 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import models, transaction
 from django_compose.models import Composable
+from pydantic import ConfigDict, Field, StrictStr, with_config
+from pydantic import ValidationError as PydanticValidationError
 from pydantic_ai.embeddings import EmbedInputType
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.messages import (
@@ -68,6 +70,7 @@ from angee.base.models.roles import role_anchor
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.permissions import actor_user_id, instance_actor, require_rebac_queryset
 from angee.base.refs import RecordRef
+from angee.base.validators import get_type_adapter
 from angee.iam.models import ServiceUserMixin
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.models import IntegrationCreateMode
@@ -114,8 +117,35 @@ class InferenceModelStatus(models.TextChoices):
     RETIRED = "retired", "Retired"
 
 
+UNCALLABLE_INFERENCE_MODEL_STATUSES = frozenset((InferenceModelStatus.DEPRECATED, InferenceModelStatus.RETIRED))
+"""Catalogue lifecycles no inference request may select."""
+
+
 class InferenceModelUnavailable(ValueError):
     """A selected catalogue model cannot serve the requested inference role."""
+
+
+_UNREADABLE_MODEL = "You cannot read the configured inference model."
+
+
+def inference_model_field(role: str, *, uses: Collection[InferenceModelUse]) -> Any:
+    """Declare a step config's optional choice of catalogue model for one inference role.
+
+    ``mapping_model: str | None = inference_model_field("mapping", uses=TEXT_INFERENCE_MODEL_USES)``
+    holds an ``InferenceModel`` public id. Its JSON Schema relation renders as a
+    picker offering the callable models of ``uses``; empty leaves
+    :meth:`InferenceModelManager.choose` to the catalogue default. The picker only
+    narrows the offer: ``choose`` still refuses a configured model the role cannot use.
+    """
+
+    return Field(default=None, title=f"{role.replace('_', ' ').capitalize()} model", json_schema_extra={"relation": {
+        "resource": "agents.InferenceModel",
+        "filters": [
+            {"operator": "in", "field": "model_use", "value": [str(use) for use in sorted(uses)]},
+            {"operator": "nin", "field": "status",
+             "value": [str(status) for status in sorted(UNCALLABLE_INFERENCE_MODEL_STATUSES)]},
+        ],
+    }})
 
 
 class InferenceDeploymentIdentity(TypedDict):
@@ -126,6 +156,22 @@ class InferenceDeploymentIdentity(TypedDict):
     backend: str
     native_model: str
     endpoint: str
+
+
+@with_config(ConfigDict(extra="forbid"))
+class InferenceDeploymentApproval(TypedDict):
+    """One entry of a role's approval lock, matched against :class:`InferenceDeploymentIdentity`.
+
+    ``backend``, ``native_model`` and ``endpoint`` name a deployment stably, so an
+    entry can be written before its catalogue rows exist. ``model`` and ``provider``
+    optionally pin it to those rows' public ids as well.
+    """
+
+    backend: StrictStr
+    native_model: StrictStr
+    endpoint: StrictStr
+    model: NotRequired[StrictStr]
+    provider: NotRequired[StrictStr]
 
 
 class MCPPlacement(models.TextChoices):
@@ -428,16 +474,51 @@ class InferenceModelManager[ModelT: InferenceModel](AngeeHistoryManager[ModelT])
     """Manager owning catalogue sync and selection of authorized deployments."""
 
     def usable(self, actor: Any, role: str, *, uses: Collection[InferenceModelUse]) -> tuple[ModelT, ...]:
-        """Return readable, approved, callable models with catalogue defaults first."""
+        """Return readable, approved, callable models with catalogue defaults first.
+
+        The actor-scoped read admits every row, so each one passes the approval and
+        capability checks of :meth:`InferenceModel.require_usable` without a read query.
+        """
 
         models = []
-        for model in self.with_actor(actor).select_related("provider").order_by("-is_default", "pk"):
+        readable = self.with_actor(actor).filter(model_use__in=uses).select_related("provider")
+        for model in readable.order_by("-is_default", "pk"):
             try:
-                model.require_usable(actor, role, uses=uses)
+                model.require_approved(role)
+                model.require_capability(uses)
             except PermissionDenied, InferenceModelUnavailable:
                 continue
             models.append(model)
         return tuple(models)
+
+    def choose(
+        self,
+        actor: Any,
+        role: str,
+        *,
+        uses: Collection[InferenceModelUse],
+        model: str | None = None,
+        configured: str | None = None,
+        catalogue_default: bool = True,
+    ) -> ModelT | None:
+        """Decide the model ``role`` runs with, in one order for every caller.
+
+        An explicit per-run ``model`` wins, then the step's ``configured`` model, both
+        public ids. The first given is read as ``actor`` and must pass
+        :meth:`InferenceModel.require_usable`; a refusal raises and never falls back.
+        With neither, the first :meth:`usable` model is the choice, or ``None`` when the
+        catalogue offers none. ``catalogue_default=False`` keeps an empty choice empty,
+        for a caller whose retained evidence names the model it was given.
+        """
+
+        if selected := model or configured:
+            chosen = self.with_actor(actor).select_related("provider").from_public_id(selected)
+            if chosen is None:
+                raise PermissionDenied(_UNREADABLE_MODEL)
+            chosen.require_usable(actor, role, uses=uses)
+            return chosen
+        default = self.usable(actor, role, uses=uses) if catalogue_default else ()
+        return default[0] if default else None
 
     def sync_from_provider(self, provider: Any) -> int:
         """Upsert one row per model the provider advertises (non-destructive).
@@ -630,11 +711,16 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         }
 
     def require_approved(self, role: str) -> None:
-        """Enforce this deployment's exact identity in the configured role allowlist.
+        """Enforce the role's optional approval lock on this deployment.
 
-        An absent policy leaves the catalogue unrestricted. A configured policy
-        fails closed for missing roles, malformed entries and identity changes.
-        Denial raises ``PermissionDenied``; malformed policy raises ``ValueError``.
+        ``ANGEE_INFERENCE_APPROVED_DEPLOYMENTS`` maps each role to
+        :class:`InferenceDeploymentApproval` entries. An absent policy leaves the
+        catalogue unrestricted. A configured policy fails closed for missing roles
+        and malformed entries; this deployment is approved when every key of one
+        entry equals its :meth:`deployment_identity`, so an entry naming only the
+        stable ``backend``, ``native_model`` and ``endpoint`` matches whichever
+        catalogue rows serve it. Denial raises ``PermissionDenied``; malformed
+        policy raises ``ValueError``.
         """
 
         policy = settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS
@@ -642,17 +728,18 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
             return
         if not isinstance(policy, Mapping):
             raise ValueError("The inference deployment approval policy is invalid.")
-        approved = policy.get(role, [])
-        if not isinstance(approved, (list, tuple)) or not all(isinstance(item, Mapping) for item in approved):
-            raise ValueError(f"The inference {role} deployment approval policy is invalid.")
+        try:
+            approved = get_type_adapter(list[InferenceDeploymentApproval]).validate_python(policy.get(role, []))
+        except PydanticValidationError:
+            raise ValueError(f"The inference {role} deployment approval policy is invalid.") from None
         identity = self.deployment_identity()
-        if not any(dict(item) == identity for item in approved):
+        if not any(entry.items() <= identity.items() for entry in approved):
             raise PermissionDenied(f"The configured {role} model deployment is not approved.")
 
     def require_capability(self, uses: Collection[InferenceModelUse]) -> None:
         """Require a callable lifecycle and one of the declared model uses."""
 
-        if self.status in {InferenceModelStatus.DEPRECATED, InferenceModelStatus.RETIRED}:
+        if self.status in UNCALLABLE_INFERENCE_MODEL_STATUSES:
             raise InferenceModelUnavailable("Select an available inference model.")
         if self.model_use not in uses:
             raise InferenceModelUnavailable(
@@ -669,7 +756,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         """Require actor read access, role approval and a declared model capability."""
 
         if not self.with_actor(actor).has_access("read"):
-            raise PermissionDenied("You cannot read the configured inference model.")
+            raise PermissionDenied(_UNREADABLE_MODEL)
         self.require_approved(role)
         self.require_capability(uses)
 

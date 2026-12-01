@@ -25,9 +25,12 @@ SETTINGS: _Settings = {
     "ANGEE_INFERENCE_BACKEND_CLASSES": {
         "manual": "angee.agents.backends.ManualInferenceBackend",
     },
-    # Optional exact endpoint/model allowlists keyed by consumer-defined roles.
-    # ``None`` leaves role approval to the deployment; a configured mapping fails
-    # closed for a missing or non-matching role.
+    # Optional approval lock keyed by consumer-defined roles. An entry names a
+    # deployment by ``backend``, ``native_model`` and ``endpoint``, all required,
+    # and may pin the ``model`` and ``provider`` public ids too
+    # (``angee.agents.models.InferenceDeploymentApproval``). ``None`` leaves every
+    # role unrestricted; a configured mapping fails closed for a missing role, a
+    # malformed entry, or a deployment that no entry of its role matches.
     "ANGEE_INFERENCE_APPROVED_DEPLOYMENTS": None,
     # An agent selects its runtime (the program it is rendered into) with a
     # ``runtime_class`` field. The runtime owns how it consumes an inference

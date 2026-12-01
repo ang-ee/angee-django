@@ -884,6 +884,8 @@ def test_ollama_backend_lists_tagged_models_without_a_credential(monkeypatch: An
         (["embedding"], "embedding"),
         (["embedding", "vision"], "embedding"),
         (["embedding", "completion"], "embedding"),
+        (["completion", "decision"], "decision"),
+        (["completion", "vision", "tools", "decision"], "decision"),
         (None, ""),
         ([], ""),
         (["tools", "thinking"], ""),

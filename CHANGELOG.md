@@ -10,6 +10,39 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.agents`, `angee.workflows_extraction`: **A workflow step chooses its
+  inference model with a picker, and the approval setting is an optional lock
+  written without row ids.**
+  - `inference_model_field(role, uses=...)` declares a step config's model for
+    one role. The Studio renders it as a picker of the catalogue models whose use
+    is one of `uses` and whose status is neither deprecated nor retired.
+  - `InferenceModel.objects.choose(actor, role, uses=..., model=..., configured=...)`
+    decides in one order: the run's model, the step's configured model, then the
+    catalogue default (`usable`, defaults first). A model given but unusable is
+    refused with the `require_usable` reason and never replaced by the next
+    choice; `choose` returns `None` when nothing is given and the catalogue has
+    no model. `catalogue_default=False` keeps an empty choice empty.
+  - `usable` admits read access through its actor-scoped read instead of a
+    permission check per model, so `choose` reads the same statements for any
+    catalogue size.
+  - `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS` entries name `backend`,
+    `native_model` and `endpoint`, all required, and may pin the `model` and
+    `provider` public ids (`InferenceDeploymentApproval`). An entry matches when
+    each of its keys equals the deployment's identity. Unset still leaves every
+    role unrestricted; a missing role, a missing or unknown key, or a value that
+    is not text fails closed.
+  - `workflows_extraction`'s steps admit their models through
+    `choose(..., catalogue_default=False)`, replacing the private `_model`
+    loader. The models stay run input from the composing workflow, so the
+    recorded evidence names the model the pages were recognized with.
+  - Ollama refresh keeps cataloguing a model whose capabilities include
+    `decision` as Decision, whatever else it reports: only such a deployment
+    answers `decide`, so a decision role's picker offers it and nothing else.
+
+  **Upgrade:** nothing is required. Entries carrying all five keys match as
+  before; drop `model` and `provider` to approve a deployment by name. Code that
+  took `objects.usable(...)[0]` composes `objects.choose`.
+
 - Addons lock django-zed-rebac 0.39.2, a patch under the existing pin: the first
   read of a broad actor in a process no longer recompiles every constant arm.
   **Upgrade:** relock (`uv lock --refresh --upgrade-package django-zed-rebac`)
