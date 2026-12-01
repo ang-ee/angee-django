@@ -52,10 +52,6 @@ class VcsBridgeType(IntegrationLabelMixin, BridgeSyncStatusMixin, AngeeNode):
     lifecycle: auto
     runtime_status: auto
     config: JSON
-    last_sync_completed_at: auto
-    last_sync_summary: JSON
-    sync_error: auto
-    sync_progress: JSON
     created_at: auto
     updated_at: auto
 

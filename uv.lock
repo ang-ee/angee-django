@@ -1047,6 +1047,7 @@ dependencies = [
     { name = "angee-web" },
     { name = "authlib" },
     { name = "django-compose" },
+    { name = "django-import-export" },
     { name = "httpcore2" },
     { name = "httpx2" },
     { name = "joserfc" },
@@ -1065,6 +1066,7 @@ requires-dist = [
     { name = "angee-web", editable = "src/angee/web" },
     { name = "authlib", specifier = ">=1.8.0" },
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
+    { name = "django-import-export", specifier = ">=4.4" },
     { name = "httpcore2", specifier = ">=2.10,<3" },
     { name = "httpx2", specifier = ">=2.10,<3" },
     { name = "joserfc", specifier = ">=1.6.8" },
@@ -1474,6 +1476,7 @@ dependencies = [
     { name = "angee-web" },
     { name = "django-compose" },
     { name = "django-countries" },
+    { name = "django-import-export" },
     { name = "phonenumbers" },
     { name = "pycountry" },
 ]
@@ -1491,6 +1494,7 @@ requires-dist = [
     { name = "angee-web", editable = "src/angee/web" },
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "django-countries", specifier = ">=9,<10" },
+    { name = "django-import-export", specifier = ">=4.4" },
     { name = "phonenumbers", specifier = ">=9.0" },
     { name = "pycountry", specifier = ">=26,<27" },
 ]
@@ -1687,6 +1691,7 @@ dependencies = [
     { name = "angee-timeline" },
     { name = "angee-web" },
     { name = "django-compose" },
+    { name = "django-import-export" },
 ]
 
 [package.metadata]
@@ -1704,6 +1709,7 @@ requires-dist = [
     { name = "angee-timeline", editable = "src/angee/timeline" },
     { name = "angee-web", editable = "src/angee/web" },
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
+    { name = "django-import-export", specifier = ">=4.4" },
 ]
 
 [[package]]
