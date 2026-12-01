@@ -68,7 +68,8 @@ deployed embedding space, PostgreSQL websearch, resolved one-hop page links and
 optional local entity evidence. Only a space with current actor-readable
 passages and vectors can receive the query. Query vectors are cached by
 deployment fingerprint and query after approval. Lexical, link and graph arms
-continue if a provider fails.
+continue if a provider fails. When fused scores tie, direct lexical and vector
+support takes precedence over link and entity discovery.
 
 Raw passage, embedding, entity, mention and relationship rows are system
 evidence. Read through the search API so permission, field and source freshness

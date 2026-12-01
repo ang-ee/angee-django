@@ -136,10 +136,11 @@ def test_passage_source_predicates_stay_actor_bound_under_lazy_system_read(graph
 def test_backlinks_project_source_nodes_without_entity_extraction(passage_records):
     records = passage_records
     with actor_context(records.owner):
-        backlink = Page.objects.create_in(records.vault, title="Reference", body="See [[Guide]]")
+        backlink = Page.objects.create_in(records.vault, title="A Reference", body="See [[Guide]]")
     rebuild_page(backlink)
     with actor_context(records.owner):
-        result = search("Alpha", first=1)
+        result = search("Alpha", first=2)
+    assert [hit.citation.id for hit in result.hits] == [str(records.page.sqid), str(backlink.sqid)]
     (edge,) = result.edges
     nodes = {node.id: node for node in result.nodes}
     assert edge.predicate == "links_to"
