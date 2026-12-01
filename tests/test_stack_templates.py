@@ -30,6 +30,8 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from uvicorn._types import ASGIReceiveCallable, ASGISendCallable, ASGISendEvent, HTTPRequestEvent, HTTPScope, Scope
 
+from angee.base.testing.host import render_project_entrypoint
+
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_GITIGNORE = ROOT / ".gitignore"
 LOCAL_COPIER = ROOT / "templates" / "stacks" / "local" / "copier.yml"
@@ -65,7 +67,6 @@ PNPM_LOCK = ROOT / "pnpm-lock.yaml"
 PROJECT_GITIGNORE = ROOT / "templates" / "projects" / "web" / "template" / ".gitignore.jinja"
 PROJECT_PYPROJECT_TEMPLATE = ROOT / "templates" / "projects" / "web" / "template" / "pyproject.toml.jinja"
 PROJECT_SETTINGS_TEMPLATE = ROOT / "templates" / "projects" / "web" / "template" / "settings.yaml.jinja"
-PROJECT_SETTINGS_MODULE_TEMPLATE = PROJECT_SETTINGS_TEMPLATE.with_name("settings.py.jinja")
 
 # Services both stack templates render from the one shared body.
 SHARED_SERVICES = {"operator", "postgres", "redis", "django", "celery-worker"}
@@ -787,16 +788,6 @@ def _render_project_pyproject(
     return text, tomllib.loads(text)
 
 
-def _render_settings_module(settings_file: str = "") -> str:
-    """Render the project's settings.py, which declares the host's settings_file layer when given."""
-
-    template = PROJECT_SETTINGS_MODULE_TEMPLATE.read_text(encoding="utf-8")
-    rendered = _render_conditionals(template, {"settings_file": settings_file})
-    rendered = rendered.replace("{{ settings_file }}", settings_file)
-    assert "{{" not in rendered and "{%" not in rendered
-    return rendered
-
-
 def _render_project_settings_conditionals(text: str, *, conditions: dict[str, bool]) -> str:
     """Evaluate the settings-template line conditionals these tests need."""
 
@@ -1437,7 +1428,7 @@ def _run_probe_command(tmp_path: Path, manage_source: str) -> subprocess.Complet
 def test_rendered_management_command_closes_its_changeset(tmp_path: Path) -> None:
     """A real one-shot command attributes its captured write through rendered manage.py."""
 
-    rendered = (PROJECT_SETTINGS_TEMPLATE.parent / "manage.py.jinja").read_text().replace("{{ project_name }}", "probe")
+    rendered = render_project_entrypoint(ROOT, "manage.py", project_name="probe")
     assert "from angee.server.management import execute" in rendered
     result = _run_probe_command(tmp_path, rendered)
     assert result.returncode == 0, f"rendered management command failed:\n{result.stdout}\n{result.stderr}"
@@ -2871,12 +2862,12 @@ def test_py_sync_cold_bootstrap_needs_only_native_uv(tmp_path: Path) -> None:
 
 
 def test_project_template_delegates_native_bootstrap() -> None:
-    directory = PROJECT_SETTINGS_TEMPLATE.parent
-    launcher = (directory / "manage.py.jinja").read_text()
+    launcher = render_project_entrypoint(ROOT, "manage.py", project_name="host-probe")
     assert "from angee.server.management import execute" in launcher
     assert 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "settings")' in launcher
     assert 'angee.management' not in launcher
-    assert _render_settings_module() == "from angee.base.conf import configure\n\nconfigure(globals())\n"
+    settings_module = render_project_entrypoint(ROOT, "settings.py")
+    assert settings_module == "from angee.base.conf import configure\n\nconfigure(globals())\n"
 
 
 def test_python_jobs_and_services_share_the_selected_platform_environment() -> None:
@@ -3296,7 +3287,8 @@ def test_a_hand_run_entrypoint_loads_the_products_settings_file(tmp_path: Path) 
     """The host's settings.py declares settings_file, so a process without the operator's environment loads it."""
 
     product = "workspaces/src/angee-shop/deploy/settings.yaml"
-    assert _render_settings_module(product) == (
+    settings_module = render_project_entrypoint(ROOT, "settings.py", settings_file=product)
+    assert settings_module == (
         f'from angee.base.conf import configure\n\nconfigure(globals(), settings_file="{product}")\n'
     )
     # The stacks no longer carry the layer in their processes' environment.
@@ -3307,7 +3299,7 @@ def test_a_hand_run_entrypoint_loads_the_products_settings_file(tmp_path: Path) 
     (host / product).parent.mkdir(parents=True)
     settings = _render_project_settings(addon_installer_backend="operator", include_operator_installer=True)
     (host / "settings.yaml").write_text(yaml.safe_dump(settings))
-    (host / "settings.py").write_text(_render_settings_module(product))
+    (host / "settings.py").write_text(settings_module)
     (host / product).write_text("SESSION_COOKIE_NAME: shop_session\nDEFAULT_FROM_EMAIL: Shop <shop@example.com>\n")
     # As `uv run python manage.py <command>` from the stack root loads settings: none of the operator's
     # variables; configure-time loading needs only the build-mode marker, not a composed runtime.
@@ -3404,7 +3396,6 @@ def test_a_product_settings_file_is_a_relative_layer_the_host_declares() -> None
         question = yaml.safe_load(path.read_text(encoding="utf-8"))["settings_file"]
         assert question["default"] == ""
         assert 'settings_file|first == "/"' in question["validator"]
-    assert _render_settings_module() == "from angee.base.conf import configure\n\nconfigure(globals())\n"
 
 
 @pytest.mark.parametrize(
