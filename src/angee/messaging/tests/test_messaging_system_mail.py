@@ -1630,14 +1630,21 @@ def test_guarded_smtp_rechecks_access_after_open(guarded_mail, monkeypatch, poss
     _, send = guarded_mail
     message = send("readable")
     if possible_prior:
+        # An operator may retry writable mail. The system channel remains sealed.
+        desk = make_integration(
+            "guarded-retry-desk", model=Channel, backend_class="email",
+            config={"from_email": "Desk <desk@example.test>"},
+        )
+        with system_context(reason="tests.messaging.guarded_retry_desk"):
+            Message._base_manager.filter(pk=message.pk).update(channel=desk)
+            message.refresh_from_db()
         claimed = Message.objects.claim_delivery(message.pk, token=message.external_id)
         assert Message.objects.record_delivery(
             message.pk, token=message.external_id, claim=claimed.delivery_claim,
             error=DeliveryUncertain("The earlier SMTP outcome is unknown."),
         ) == "uncertain"
         message.refresh_from_db()
-        operator = create_platform_admin("guarded-retry-operator")
-        message.retry_delivery(actor=operator, expected_revision=message.revision)
+        message.retry_delivery(actor=desk.owner, expected_revision=message.revision)
         message.refresh_from_db()
         assert message.status == message.MessageStatus.QUEUED and message.delivery_needs_reconciliation
     opened = []
