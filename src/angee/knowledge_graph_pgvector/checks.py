@@ -9,6 +9,7 @@ from django.db import connections
 from pydantic import ValidationError
 from rebac.field_backing import canonical_model
 
+from angee.base.permissions import declared_rebac_definition
 from angee.knowledge_graph_pgvector.options import GraphOptions
 from angee.knowledge_graph_pgvector.sources import source_models
 
@@ -38,13 +39,13 @@ def require_database(using: str = "default") -> None:
 
 @register()
 def check_graph_source_targets(app_configs: Any, **kwargs: Any) -> list[Error]:
-    """Validate additive native reference arms for each installed graph participant."""
+    """Validate composed relation arms even before the new policy is synced."""
 
     passage = apps.get_model("knowledge_graph_pgvector", "Passage")
     entity = apps.get_model("knowledge_graph_pgvector", "Entity")
     sources = source_models()
-    citation_targets = passage.declared_target_models()
-    namespace_targets = entity.declared_target_models()
+    citation_targets = passage.declared_target_models(definition_for=declared_rebac_definition)
+    namespace_targets = entity.declared_target_models(definition_for=declared_rebac_definition)
     errors = []
     for source in sources.values():
         namespace = canonical_model(apps.get_model(source.graph_namespace_model))
