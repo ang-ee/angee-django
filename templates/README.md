@@ -20,6 +20,11 @@ that is the owner.
 
 ## Stacks: framework-dev vs local instance
 
+Stack templates require Angee operator 0.29 or later. The operator records
+`template.active` from the template selected at init and `template.answers_file`
+from that template's Copier configuration. `angee stack update --template`
+replays that template with its recorded answers.
+
 One `angee.yaml` describes a stack in the layouts covered by
 [Concepts](https://docs.angee.ai/guide/concepts) and the [glossary](../docs/glossary.md);
 in all of them, the root folder *is* the stack **and** the project host (`ANGEE_ROOT=.`) —
@@ -30,7 +35,7 @@ that includes it, and `{% if runtime_mode == "process" | "docker" %}` branches c
 only where the two modes differ. As in Copier, an include names its file from the
 template root (the directory holding `copier.yml`), so the stacks include
 `../_shared/…`; `_angee.include_root: "../.."` lets includes read anywhere under
-`templates/` (angee 0.21.1 or later). Write every include that way, nested ones
+`templates/`. Write every include that way, nested ones
 inside `_shared/` too (`../_shared/x.jinja`, never a bare `x.jinja`): a bare name
 resolves against the including file only by accident of today's renderer. Both chain `projects/web` to scaffold the host.
 Their manifests expose preparation as explicit jobs: framework dependency install, native runtime installation/build,
@@ -122,14 +127,31 @@ The first provision creates an administrator, as staging's does: sign in as
 `angee --root <root> secret reveal admin-password` prints. With demo data loaded
 from the first provision (`ANGEE_RESOURCE_INCLUDE_DEMO`), the demo `admin` keeps
 its demo password instead.
-Before `provision`, every chain run writes the first migration of each history
-label that has none: a fresh host's whole initial history, and an addon installed
-later ([project migration history](../docs/composer.md#project-migration-history));
-review and commit it. Changes to labels that have history are written by hand.
+Before `provision`, every chain run's `makemigrations` job writes every migration
+the composition needs: a fresh host's whole history, an addon installed later,
+including the migration of a model it extends, and model changes. It first adopts a
+database whose recorded history has no files, once its tables match
+([project migration history](../docs/composer.md#project-migration-history));
+review and commit what it wrote. A stack rendered from v0.3.0 stops at `py-sync`
+once its framework moves past it (`uv sync --locked` reports that the lockfile needs
+updating), and then at its `initial-history` job, whose command is gone. Keep the
+operator running and, from the stack root:
+
+```sh
+# angee.yaml: template.active: ang-ee/angee-django//templates/stacks/dev@<ref with the makemigrations job>
+angee --root "$ANGEE_ROOT" stack update --template
+angee --root "$ANGEE_ROOT" stop django celery-worker   # the services py-sync holds; no-op if already stopped
+uv lock                                                # never uv sync
+angee --root "$ANGEE_ROOT" job run deps --chained-restart
+```
+
+For a full shutdown instead: `angee down`, then `uv lock`, then `angee dev`; `job run`
+cannot follow `down` in process mode.
+
 `angee stack update --template` replays the recorded lists and `roots`;
 `--repository` or `--extra-source` on the update replaces a list.
 The update keeps a source the new render omits, so remove a dropped repository's
-source from `angee.yaml` by hand. The template needs angee 0.28.0 or later.
+source from `angee.yaml` by hand.
 
 ### Deploy a staging host in one command
 
@@ -179,8 +201,9 @@ angee --root /srv/shop secret reveal admin-password
   stack declares; `angee up` stops before cloning on an unset one and gives the
   command that sets it. `--input deploy_keys=false` falls back to the SSH identity under
   `operator_home`.
-- **Migration history.** The `makemigrations` job runs between `compose` and
-  `provision` and writes `runtime/*/migrations` on the host. That history exists
+- **Migration history.** The `makemigrations` job, the same one dev runs, sits
+  between `compose` and `provision` and writes `runtime/*/migrations` on the host,
+  after adopting a database whose history it lacks. That history exists
   only there, so the host's data is disposable: an update whose model change
   needs a reviewed data step, or drops a populated table, stops the chain. A
   deployment that keeps its data carries reviewed history in a project
@@ -196,8 +219,7 @@ angee --root /srv/shop secret reveal admin-password
   reads only that variable, never an origin authored in a settings file.
 
 Update a running host with `angee ws sync-base src`, then
-`angee job run deps --chained-restart`. The template needs angee 0.28.0 or later:
-`--repository`, slots per marked source and per-source keys are operator features.
+`angee job run deps --chained-restart`.
 
 ### Connect framework-dev stacks to shared PostgreSQL and Redis servers
 
@@ -407,10 +429,9 @@ export ANGEE_OPERATOR_TOKEN="$(angee secret reveal operator-token --root ~/.ange
 
 ### Update an existing local stack
 
-`angee stack update --template` re-renders `angee.yaml` from the stack template
-recorded in `.copier-answers.stack.yml`, then regenerates the derived runtime
-files. If the stack was initialized from an unpinned template ref such as
-`.../tree/main/templates/stacks/local`, template fixes are picked up by:
+`angee stack update --template` re-renders the selected stack template, then
+regenerates the derived runtime files. If the stack was initialized from an
+unpinned template ref such as `.../tree/main/templates/stacks/local`, run:
 
 ```sh
 angee stack update --root ~/.angee --template
@@ -419,18 +440,6 @@ angee stack update --root ~/.angee --template
 If the stack was initialized from a pinned tag, first re-render from the newer
 template tag with `angee stack init ... --force`, or update the recorded template
 ref intentionally before running `stack update --template`.
-
-Stacks rendered before `0.1.6` may record the local catalog name
-`template.active: stacks/local`; outside an Angee source checkout,
-`stack update --template` cannot resolve that name. Patch the active ref once,
-then update from the template:
-
-```sh
-sed -i.bak \
-  's#active: stacks/local#active: https://github.com/ang-ee/angee-django/tree/main/templates/stacks/local#' \
-  ~/.angee/angee.yaml
-angee stack update --root ~/.angee --template
-```
 
 For the framework-dev (`stacks/dev`) data-layout change — everything lives
 under `./data` now — stop the stack, move the cluster, and re-render (or edit

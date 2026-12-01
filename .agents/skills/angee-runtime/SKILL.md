@@ -39,7 +39,8 @@ an owner. Normal application data changes belong to their addon.
    class keywords. Capability build integrations implement the compiler's public
    structural protocols. Keep REBAC/resources/web policy with those addons.
 4. Run native `makemigrations` after composition for changed labels, review the
-   emitted history and commit it. Author required data operations in ordinary
+   emitted history and commit it. A dev or staging stack's chain does this itself
+   with `makemigrations --adopt`; on dev, review and commit what it wrote. Author required data operations in ordinary
    project migrations with explicit dependencies and historical Django models.
    An ignored output tree is not a migration retention policy.
 5. Retained history survives addon removal. Package-removal preflight audits

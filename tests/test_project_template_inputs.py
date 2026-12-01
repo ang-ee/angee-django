@@ -13,15 +13,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def _repository_operator() -> str:
-    """Return the installed Angee CLI, skipping without one that takes `--repository` (0.28.0)."""
-
+def _native_operator() -> str:
     operator = shutil.which("angee")
     if operator is None:
         pytest.skip("Native stack rendering requires the Angee operator CLI.")
-    usage = subprocess.run([operator, "init", "--help"], capture_output=True, text=True, timeout=30)
-    if "--repository" not in usage.stdout + usage.stderr:
-        pytest.skip("Rendering repositories needs an operator with --repository.")
     return operator
 
 
@@ -29,16 +24,12 @@ def _repository_operator() -> str:
 def test_native_project_render_resolves_framework_source_inputs(tmp_path: Path, framework: str | None) -> None:
     """A local stack supplies its mode; a standalone project needs no stack input."""
 
-    operator = shutil.which("angee")
-    if operator is None:
-        pytest.skip("Native project rendering requires the Angee operator CLI.")
+    operator = _native_operator()
     target = tmp_path / "project"
     arguments = [operator, "init", str(target), "--yes"]
     if framework is not None:
-        arguments.extend([
-            "--template", str(ROOT / "templates/stacks/local"),
-            "--input", f"framework={framework}",
-        ])
+        template = ROOT / "templates/stacks/local"
+        arguments.extend(["--input", f"framework={framework}"])
     else:
         # init accepts stacks; a minimal native chain renders the project with
         # its public inputs and no deployment-mode input inherited from a stack.
@@ -58,9 +49,12 @@ def test_native_project_render_resolves_framework_source_inputs(tmp_path: Path, 
             },
         }))
         (template / "template/angee.yaml.jinja").write_text("version: 1\nkind: stack\nname: standalone-project\n")
-        arguments.extend(["--template", str(template)])
+    arguments.extend(["--template", str(template)])
     result = subprocess.run(arguments, cwd=tmp_path, capture_output=True, text=True, timeout=60)
     assert result.returncode == 0, result.stdout + result.stderr
+    if framework is not None:
+        stack = yaml.safe_load((target / "angee.yaml").read_text())
+        assert stack["template"] == {"active": str(template), "answers_file": ".copier-answers.stack.yml"}
     instructions = (target / "AGENTS.md").read_text()
     assert "# Angee Project Host" in instructions
     assert "`INSTALLED_APPS` in `settings.yaml` is the roster" in instructions
@@ -82,12 +76,13 @@ def test_native_project_render_resolves_framework_source_inputs(tmp_path: Path, 
 def test_native_staging_render_wires_repositories_and_their_deploy_keys(tmp_path: Path) -> None:
     """The operator renders a staging host from repositories alone, with no file edited after."""
 
-    operator = _repository_operator()
+    operator = _native_operator()
     target = tmp_path / "staging"
+    template = ROOT / "templates/stacks/staging"
     result = subprocess.run(
         [
             operator, "init", str(target), "--yes",
-            "--template", str(ROOT / "templates/stacks/staging"),
+            "--template", str(template),
             "--input", "project_name=shop",
             "--input", "ingress_domain=shop.example.com",
             "--input", "roots=shop.storefront,shop.checkout",
@@ -100,7 +95,7 @@ def test_native_staging_render_wires_repositories_and_their_deploy_keys(tmp_path
     assert result.returncode == 0, result.stdout + result.stderr
 
     stack = yaml.safe_load((target / "angee.yaml").read_text())
-    assert stack["template"]["active"] == "stacks/staging"
+    assert stack["template"] == {"active": str(template), "answers_file": ".copier-answers.stack.yml"}
     assert stack["ingress"]["domain"] == "shop.example.com"
     # An addon repository given by SSH URL: a slot, and its own deploy key.
     assert stack["sources"]["angee-shop"] == {
@@ -155,20 +150,15 @@ SETTINGS_FILE = "workspaces/src/angee-shop/deploy/settings.yaml"
 
 
 def test_native_dev_render_replays_its_recorded_repositories(tmp_path: Path) -> None:
-    """A dev stack rendered from repositories re-renders unchanged from the answers it recorded.
+    """A render-only dev stack replays its explicit template path and recorded repository inputs."""
 
-    `stack update --template` re-renders the recorded `template.active` (`stacks/dev`), which
-    the operator looks up in the stack's own `.templates` first. A render-only stack has no
-    framework slot yet, so its `templates` link resolves nothing and the update would replay
-    the template registry's `stacks/dev`; the copy pins this checkout's.
-    """
-
-    operator = _repository_operator()
+    operator = _native_operator()
     target = tmp_path / "dev"
+    template = ROOT / "templates/stacks/dev"
     result = subprocess.run(
         [
             operator, "init", str(target), "--yes",
-            "--template", str(ROOT / "templates/stacks/dev"),
+            "--template", str(template),
             "--input", "project_name=shop", "--input", "addon_namespace=shop",
             "--input", "sources_home=/srv/sources",
             "--input", "roots=shop.storefront,shop.checkout",
@@ -182,6 +172,7 @@ def test_native_dev_render_replays_its_recorded_repositories(tmp_path: Path) -> 
     assert result.returncode == 0, result.stdout + result.stderr
 
     stack = yaml.safe_load((target / "angee.yaml").read_text())
+    assert stack["template"] == {"active": str(template), "answers_file": ".copier-answers.stack.yml"}
     # A dev stack fetches with its owner's SSH identity: a slot, and no deploy key.
     assert stack["sources"]["angee-shop"] == {
         "kind": "git",
@@ -201,11 +192,10 @@ def test_native_dev_render_replays_its_recorded_repositories(tmp_path: Path) -> 
     assert settings["INSTALLED_APPS"][-2:] == ["shop.storefront", "shop.checkout"]
     workspace = yaml.safe_load((target / "pnpm-workspace.yaml").read_text())
     assert "workspaces/src/angee-shop/e2e" in workspace["packages"]
-    answers = yaml.safe_load((target / ".copier-answers.stack.yml").read_text())
+    answers = yaml.safe_load((target / stack["template"]["answers_file"]).read_text())
     assert [entry["name"] for entry in answers["repositories"]] == ["angee-shop"]
     assert [entry["name"] for entry in answers["extra_sources"]] == ["angee-catalog"]
 
-    shutil.copytree(ROOT / "templates", target / ".templates", symlinks=True)
     replay = subprocess.run(
         [operator, "--root", str(target), "stack", "update", "--template", "--dry-run"],
         cwd=tmp_path, capture_output=True, text=True, timeout=60,
