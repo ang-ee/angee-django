@@ -579,3 +579,22 @@ account takes only the owner its linking verb names; that verb claims an unowned
 account, and disconnect releases only the caller's ownership. Its transfer is
 admin-only because sign-in resolves an identity to its owner. A credential's
 `user` relation names whose authority it carries; it is not ownership.
+
+### Configured field mappings
+
+A provider that imports configurable fields can use a registered
+[`FieldMapping`](mappings.py). A target addon registers the class through
+`ANGEE_FIELD_MAPPING_CLASSES.<key>` in autoconfig. The class declares a target
+model label, code version, logical fields built from import-export `Field` and
+`Widget`, and any required slots or typed configuration. The provider decodes
+values by stable source ID, validates the logical field bindings, and keeps only
+the bound input values needed for replay. A present null is passed through
+native field cleaning. An absent bound value is a record-local refusal.
+
+The mapping's `project` returns comparable JSON and a digest for any references
+that can change independently of the source. Its `apply_record` writes through
+the target owner's API inside the driver's record savepoint, and
+`withdraw_record` withdraws its link's assertions by default. A source adapter
+retains stream identity, contributes the validated binding identity and code
+version to `MappingContribution`, and reports bad input as `mapping_refused`
+without copying source values into the failure details.
