@@ -20,7 +20,8 @@ class MessagingConfig(AppConfig):
         from angee.messaging.authorship import invalidate_removed_content
         from angee.messaging.checks import check_error_mail, check_messaging_seals, check_transport_mailer
         from angee.messaging.events import end_unreadable_follows
-        from angee.messaging.models import ThreadedModelMixin
+        from angee.messaging.models import Fragment, Part, ThreadedModelMixin
+        from angee.storage.models import File
         from angee.storage.signals import file_content_replacing
 
         checks.register(check_messaging_seals, checks.Tags.security)
@@ -34,16 +35,13 @@ class MessagingConfig(AppConfig):
             dispatch_uid="messaging.record_access_revoked",
         )
 
-        part = self.apps.get_model("messaging", "Part")
-        fragment = self.apps.get_model("messaging", "Fragment")
-        file = self.apps.get_model("storage", "File")
         connect_for_models(
             pre_delete, invalidate_removed_content,
-            applies=lambda model: issubclass(model, (part, fragment, file)),
+            applies=lambda model: issubclass(model, (Part, Fragment, File)),
             dispatch_uid="messaging.invalidate_authorship.removed_content",
         )
         connect_for_models(
             file_content_replacing, invalidate_removed_content,
-            applies=lambda model: issubclass(model, file),
+            applies=lambda model: issubclass(model, File),
             dispatch_uid="messaging.invalidate_authorship.replaced_file",
         )

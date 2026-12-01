@@ -31,7 +31,7 @@ import posixpath
 import re
 import secrets
 from collections import OrderedDict
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from io import Reader
 from pathlib import Path
@@ -720,7 +720,7 @@ _READY_CONTENT_FIELDS = {
 }
 
 
-class _ReadyFileContentWrites(models.QuerySet):
+class _ReadyFileContentWrites[RowT: File](models.QuerySet[RowT]):
     """Keep finalized byte identity stable on both File collections."""
 
     def update(self, **kwargs: Any) -> int:
@@ -737,19 +737,21 @@ class _ReadyFileContentWrites(models.QuerySet):
 
     def bulk_create(
         self,
-        objs: Collection[Any],
+        objs: Iterable[RowT],
         batch_size: int | None = None,
         ignore_conflicts: bool = False,
         update_conflicts: bool = False,
-        update_fields: Sequence[str] | None = None,
-        unique_fields: Sequence[str] | None = None,
-    ) -> list[Any]:
+        update_fields: Iterable[str] | None = None,
+        unique_fields: Iterable[str] | None = None,
+    ) -> list[RowT]:
+        update_fields = tuple(update_fields) if update_fields is not None else None
+        unique_fields = tuple(unique_fields) if unique_fields is not None else None
         if update_conflicts and not _READY_CONTENT_FIELDS.keys().isdisjoint(update_fields or ()):
             raise ValidationError("Replace draft content through file finalization.")
         return super().bulk_create(objs, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields)
 
 
-class FileUnscopedQuerySet[FileT: File](_ReadyFileContentWrites, AngeeHistoryUnscopedQuerySet[FileT]):
+class FileUnscopedQuerySet[FileT: File](_ReadyFileContentWrites[FileT], AngeeHistoryUnscopedQuerySet[FileT]):
     """Django's native File base manager also preserves finalized byte identity."""
 
 
@@ -757,7 +759,7 @@ _FileUnscopedManager = AngeeHistoryUnscopedManager.from_queryset(FileUnscopedQue
 
 
 class FileQuerySet[FileT: File](
-    _ReadyFileContentWrites, TrashQuerySet[FileT], OwnerQuerySet[FileT], AngeeHistoryQuerySet[FileT],
+    _ReadyFileContentWrites[FileT], TrashQuerySet[FileT], OwnerQuerySet[FileT], AngeeHistoryQuerySet[FileT],
 ):
     """REBAC-scoped reads for file rows; ``trashed()`` backs the Trash smart folder."""
 
