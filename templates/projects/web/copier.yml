@@ -112,6 +112,14 @@ roots:
   default: ""
   help: Comma-separated root apps appended to INSTALLED_APPS (e.g. "shop.catalog,shop.checkout").
 
+# A YAML settings layer the host's settings.py declares to `angee.base.conf.configure`,
+# relative to the project root: every entrypoint loads it after settings.yaml.
+settings_file:
+  type: str
+  default: ""
+  validator: '{% if settings_file and settings_file|first == "/" %}settings_file is a path relative to the project root, e.g. workspaces/src/<repository>/deploy/settings.yaml.{% endif %}'
+  help: Settings file every entrypoint loads after settings.yaml, relative to the project root; the stack passes its own.
+
 # Whether the host sits at the root of a stack that materializes the consolidated
 # framework source as workspaces/src/angee. When true, native uv sources select
 # that workspace and, per profile, the optional external bridge distributions.

@@ -196,13 +196,15 @@ materializes its framework sources and boots the complete stack.
    ```
 
    The first `angee dev` runs the whole chain: `deps` and `py-sync` install,
-   `compose` generates the runtime, and `makemigrations` authors the initial
-   migration history because the host has none yet. `provision` then applies
-   it. Review and commit `runtime/*/migrations`; container deployments consume
-   that history. The `makemigrations` job leaves a host that already has history
-   as it is, so after a model change author its migrations yourself with
+   `compose` generates the runtime, `makemigrations` authors the initial
+   migration history because the host has none yet, and `provision` applies it.
+   Review and commit `runtime/*/migrations`; container deployments consume that
+   history. A host that already has history is left as it is, so after a model
+   change author its migrations with
    `uv run --no-sync python manage.py makemigrations`, review and commit them,
-   and restart. Provisioning validates and applies history; it never authors it.
+   and restart. A host with no history files whose database already records
+   applied migrations is refused rather than given a new initial history
+   ([project migration history](../composer.md#project-migration-history)).
 
    There is no `--dev` flag: `dev` is the default value of `-t/--template`.
    `angee dev` is the supported bring-up command for the whole local stack;
@@ -232,30 +234,24 @@ angee init shop-dev --yes \
 cd shop-dev && angee dev
 ```
 
-The first `angee dev` brings it up as in step 2. Each repository is cloned into
-`sources_home` and gets a slot under `workspaces/src/`; the host installs it,
-adds its web fragments and its `e2e` package to the JS workspace, and enables
-only the apps `roots` names. `--input settings_file=<path>` adds a settings
-file the product keeps in its repository. No file is edited by hand, and
-`angee stack update --template` keeps the repositories and the roots.
+The first `angee dev` brings it up as in step 2.
 [Templates](../../templates/README.md#develop-a-consumer-product-in-one-command)
-has the details.
+says what each repository becomes, and how `settings_file` adds the product's
+own settings.
 
-To use a database on a PostgreSQL server the stack does not run, pass its
-database and role, and give the role's password in `PG_PASSWORD` to the shell
-that runs the stack's first command:
+For a database on a PostgreSQL server the stack does not run, pass its database
+and role, then store the role's password once before the first start:
 
 ```sh
-read -rs PG_PASSWORD; export PG_PASSWORD
 angee init shop-dev --yes … --input postgres_mode=external \
   --input postgres_db=<db> --input postgres_user=<role>
-cd shop-dev && angee dev   # from this shell
+cd shop-dev
+angee secret set db-password --stdin
+angee dev
 ```
 
-The stack's first command stores the password in its secrets, never in
-`angee.yaml`; later commands do not read the variable.
 [Connect to shared servers](../../templates/README.md#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers)
-covers the host, the port and Redis.
+covers the host, the port, Redis and the import option for automation.
 
 ### Containerized mode and remote hosts
 

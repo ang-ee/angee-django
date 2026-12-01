@@ -14,14 +14,15 @@ _message_after_copy: |
   - process (default): Django, Celery, Vite, and Storybook run as local processes;
     {% if postgres_mode == "external" or redis_mode == "external" %}bundled Postgres and Redis run as containers with published ports; external ones are servers this stack does not run.{% else %}Postgres and Redis run as containers with published ports.{% endif %}
   - docker: Django, Celery, Vite, Storybook, Playwright{% if postgres_mode == "external" %}{% else %}, Postgres{% endif %}{% if redis_mode == "external" %}{% else %}, and Redis{% endif %} run as
-    containers; the operator daemon remains host-local and orchestrates Docker.{% if postgres_mode == "external" %} PostgreSQL: {{ postgres_host }}:{{ postgres_port }}/{{ postgres_db }} as {{ postgres_user }} ({% if postgres_password_env %}export {{ postgres_password_env }} with that role's password for the first bring-up, or {% endif %}set db-password to it).{% endif %}{% if redis_mode == "external" %} Redis: {{ redis_host }}:{{ redis_port }} (databases {{ redis_db }} and {{ redis_broker_db }}).{% endif %}
+    containers; the operator daemon remains host-local and orchestrates Docker.{% if postgres_mode == "external" %} PostgreSQL: {{ postgres_host }}:{{ postgres_port }}/{{ postgres_db }} as {{ postgres_user }} (before the first start, set its password: angee secret set db-password --stdin).{% endif %}{% if redis_mode == "external" %} Redis: {{ redis_host }}:{{ redis_port }} (databases {{ redis_db }} and {{ redis_broker_db }}).{% endif %}
 
   1. Bring the stack up (also the command for every later start):
        angee dev
-     On a host with no migration history yet, its makemigrations job authors the
-     initial history before provision applies it. Review and commit
-     runtime/*/migrations: container deployments consume this same project
-     history. After a model change, author its migrations yourself with
+     On a host with no migration history yet, its makemigrations job
+     (manage.py initial_history) authors the initial history before provision
+     applies it, and refuses a database that already records history. Review
+     and commit runtime/*/migrations: container deployments consume this same
+     project history. After a model change, author its migrations yourself with
        uv run --no-sync python manage.py makemigrations
      and review them; the job leaves a host that has history as it is.
   2. Point an external CLI shell at the tokenized local operator (run from this
@@ -148,6 +149,7 @@ _angee:
         include_arp: "${inputs.include_arp}"
         repositories: "${inputs.repositories}"
         roots: "${inputs.roots}"
+        settings_file: "${inputs.settings_file}"
         framework_workspace: true
         appearance_theme_id: "${inputs.appearance_theme_id}"
         appearance_color_scheme: "${inputs.appearance_color_scheme}"
@@ -248,15 +250,17 @@ postgres_user:
   default: angee
   help: Role name; the db-password secret is this role's password.
 
-# External mode imports db-password from this environment variable at the first
-# bring-up; the operator keeps the value in the stack's secrets backend and never
-# writes it to angee.yaml. A set secret wins, so `angee secret set db-password`
-# still works, and an empty name declares the secret without an import. The
-# default avoids the ANGEE_SECRET_* names the env-file backend stores its keys under.
+# External mode only, for automation: the environment variable a missing db-password
+# secret is imported from (`import: "env:<name>"`), read once and kept in the stack's
+# secrets backend. Empty, the default, imports nothing: set the secret once with
+# `angee secret set db-password --stdin`. An exported variable reaches every process
+# the stack starts, so a script sets it for the first command alone. The validator
+# refuses libpq's PGPASSWORD and the ANGEE_ and YAMLCONF_ names the host reads as settings.
 postgres_password_env:
   type: str
-  default: PG_PASSWORD
-  help: External only; environment variable the db-password secret is imported from at the first bring-up (empty = set it with `angee secret set db-password`).
+  default: ""
+  validator: '{% if postgres_password_env %}{% if postgres_password_env|regex_search:"^[A-Za-z_][A-Za-z0-9_]*$" %}{% if postgres_password_env == "PGPASSWORD" or postgres_password_env|regex_search:"^(ANGEE|YAMLCONF)_" %}postgres_password_env must not be PGPASSWORD or an ANGEE_ or YAMLCONF_ name, which other programs read.{% endif %}{% else %}postgres_password_env must be an environment variable name: letters, digits and underscores, not starting with a digit.{% endif %}{% endif %}'
+  help: External only, for automation; environment variable a missing db-password secret is imported from once (empty = none; set it with `angee secret set db-password --stdin`).
 
 # Redis: `bundled` runs a Redis container per stack; `external` points the stack
 # at a server it does not run (no redis service or port lease). Stacks sharing one
@@ -432,6 +436,11 @@ arp_repo:
   when: "{{ include_arp }}"
   help: Clone URL of the ARP source; set an SSH remote to fetch the private repo with a deploy key.
 
+# The four product inputs below (repositories, extra_sources, roots, settings_file)
+# are copies of stacks/staging's, held equal by a test. Blocked debt: copier-go's
+# `!include` cannot read outside this template's directory, so _shared cannot own
+# them; include-root support for copier.yml in copier-go or the operator removes them.
+#
 # A consumer product's repositories, as stacks/staging takes them: `angee init
 # --repository <repo>[@<ref>]`, repeatable, canonicalized by the operator to
 # `{name, ref, repo, ssh}` entries. Each is cloned into its cache (sources_home),
@@ -459,9 +468,9 @@ roots:
   help: Comma-separated root apps appended to INSTALLED_APPS (e.g. "shop.catalog,shop.checkout"); everything they require is enabled with them.
 
 # A product's own settings, kept in its repository instead of an edit to the
-# rendered settings.yaml: every Python service and job loads the file as
-# YAMLCONF_CONFFILE, the final layer after the host's settings.yaml. The roster
-# stays in settings.yaml, so name roots with `roots`, not in this file.
+# rendered settings.yaml. The host's settings.py declares the file, so every
+# entrypoint, a hand-run manage.py included, loads it after the host's
+# settings.yaml. The roster stays in settings.yaml, so name roots with `roots`.
 settings_file:
   type: str
   default: ""

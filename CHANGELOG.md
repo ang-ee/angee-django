@@ -10,61 +10,50 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
-- A fresh `stacks/dev` stack comes up with one `angee dev`. Its chain runs
-  staging's `makemigrations` job at the same place, after `compose` and before
-  `provision`, but only on a host with no migration history yet (no
-  `runtime/*/migrations/*.py` but `__init__.py`): the first start authors the
-  initial history that `provision` then applies. A host that has history is left
-  as it is, so later model changes are still authored, reviewed and committed by
-  hand. One job serves both stacks: the wrapper flag `author_history` is
-  `always` for staging and `initial` for dev. **Upgrade:** an existing dev stack
-  gets the job with its next `angee stack update --template`; it changes nothing
-  on a host that already has history.
-
-- On localhost a `stacks/dev` stack sets `ANGEE_PUBLIC_ORIGIN` to its UI address,
-  `http://localhost:<ui_port>`, for its Python services and its frontend, so
-  links built without a request (sign-in mail, digests) and the static head
-  point at it without a product settings file restating the port. A development
-  host runs with `DEBUG`, the only mode an `http` origin is valid in
-  (`angee.E051`); staging and local on localhost render none, as before. The
-  public-host production settings (`YAMLCONF_DEBUG`, `YAMLCONF_ALLOWED_HOSTS`)
-  still follow a public `ingress_domain` alone.
-
-- `stacks/dev` takes `repositories`, `extra_sources`, `roots` and
-  `settings_file` as `stacks/staging` does, so a consumer product's dev stack
-  renders from its repositories in one command:
-  `angee init <dir> --repository <repo> --input roots=<apps>`. Each repository is
-  a git source cached under `sources_home` with a `src` slot cut in `slot_mode`.
-  The host requires the distribution named after the repository from that slot
-  and enables only the named roots. The JS workspace reaches the repository's
-  web fragments and, in a dev stack, its `e2e` package. `settings_file` is a
-  repository's settings layer, loaded by every Python service and job after the
-  host's `settings.yaml`. A dev stack asks for no deploy keys.
-  `angee stack update --template` replays the recorded lists. The
-  JS workspace body moved to `stacks/_shared/pnpm-workspace.yaml.jinja`, which
-  `stacks/staging` includes instead of the dev template's file; every stack
-  rendered without repositories renders as before, byte for byte. It needs
-  angee 0.28.0 or later.
+- `stacks/dev` takes `repositories`, `extra_sources`, `roots` and `settings_file`
+  as `stacks/staging` does, so a consumer product's dev stack renders from its
+  repositories: `angee init <dir> --repository <repo> --input roots=<apps>`.
+  Each repository gets a source with a `src` slot; the host requires its
+  distribution from that slot, and its JS workspace reaches the repository's web
+  fragments and, in dev, its `e2e` package. The JS workspace body moved to
+  `stacks/_shared/pnpm-workspace.yaml.jinja`. A stack rendered without these
+  inputs renders the same files as before; its stack answers record the new
+  inputs. It needs angee 0.28.0 or later.
   [Templates](templates/README.md#develop-a-consumer-product-in-one-command).
   **Upgrade:** a dev stack that wired a repository by hand renders it once with
-  `angee stack update --template --repository <repo> --input roots=<apps>`,
-  which records both. Preview it with `--dry-run`: the files edited by hand for
-  the repository are conflicts that `--overwrite` replaces. Until `angee dev`
-  cuts the framework slot, `stacks/dev` resolves from the template registry, so
-  a render-only stack updates from the registry's `main`.
+  `angee stack update --template --repository <repo> --input roots=<apps>`;
+  preview with `--dry-run`, and replace the hand-edited files with `--overwrite`.
+  Until `angee dev` cuts the framework slot, a render-only stack updates from the
+  template registry's `main`.
 
-- `stacks/dev` with `postgres_mode: external` imports `db-password` from the
-  environment: it declares `{ required: true, import: "env:PG_PASSWORD" }`, and
-  the stack's first command reads `PG_PASSWORD` once and keeps the value in the
-  stack's secrets backend, never in `angee.yaml`. A new stack on a shared server
-  needs no separate secret step:
-  `read -rs PG_PASSWORD; export PG_PASSWORD`, then
-  `angee init <dir> --input postgres_mode=external --input postgres_db=<db> --input postgres_user=<role>`
-  and `angee dev`. `postgres_password_env` names another variable; an empty one
-  declares the secret without an import. A set secret wins, so
-  `angee secret set db-password` still works. Bundled mode still generates the
-  password. **Upgrade:** none; an existing external stack already holds its
-  secret, and its next `stack update --template` only adds the `import`.
+- `angee.base.conf.configure(globals(), settings_file=...)` loads a YAML layer the
+  host's settings module declares, relative to the deployment directory, after
+  `settings.yaml` and before an explicit `YAMLCONF_CONFFILE`. `projects/web`
+  renders it into `settings.py` from its new `settings_file` input, which both
+  framework stacks pass, so every entrypoint, a hand-run `manage.py` included,
+  loads a product's settings file. The stacks no longer set `YAMLCONF_CONFFILE`
+  on their processes. **Upgrade:** a staging host re-renders `settings.py` with
+  its next `stack update --template`.
+
+- A fresh `stacks/dev` stack comes up with one `angee dev`. Its chain runs the
+  `makemigrations` job at staging's place, between `compose` and `provision`, as
+  `angee.base`'s new `manage.py initial_history`: it asks the composed host for
+  its history labels and their `MIGRATION_MODULES` packages, authors the history
+  only when none of them holds a migration, and refuses a host whose database
+  already records applied migrations for them. Later model changes are authored
+  and reviewed by hand. [Project migration history](docs/composer.md#project-migration-history).
+  **Upgrade:** an existing dev stack gets the job with its next
+  `angee stack update --template`; it changes nothing on a host that has history.
+
+- A process-mode `stacks/dev` stack on localhost sets `ANGEE_PUBLIC_ORIGIN` to
+  `http://localhost:<ui_port>`, valid under its host's `DEBUG`, for links built
+  without a request. Docker, staging and local stacks on localhost set none;
+  the public-host production settings still follow a public `ingress_domain`.
+
+- `stacks/dev` with `postgres_mode: external` requires `db-password`, set once
+  with `angee secret set db-password --stdin`. `postgres_password_env`, empty by
+  default and validated, opts into importing it from an environment variable
+  for automation.
   [Templates](templates/README.md#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers).
 
 - Addons lock django-zed-rebac 0.39.2, a patch under the existing pin: the first

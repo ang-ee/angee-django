@@ -56,6 +56,7 @@ _angee:
         framework_workspace: true
         repositories: "${inputs.repositories}"
         roots: "${inputs.roots}"
+        settings_file: "${inputs.settings_file}"
         appearance_theme_id: "${inputs.appearance_theme_id}"
         appearance_color_scheme: "${inputs.appearance_color_scheme}"
         appearance_options: "${inputs.appearance_options}"
@@ -88,6 +89,11 @@ ingress_aliases:
   default: ""
   help: Comma-separated further public host names served as the same site, each with its own certificate.
 
+# The four product inputs below (repositories, extra_sources, roots, settings_file)
+# are copied in stacks/dev, held equal by a test. Blocked debt: copier-go's
+# `!include` cannot read outside this template's directory, so _shared cannot own
+# them; include-root support for copier.yml in copier-go or the operator removes them.
+#
 # Addon repositories: `angee init --repository <repo>[@<ref>]`, repeatable. The
 # operator canonicalizes the list to `{name, ref, repo, ssh}` entries. Each is
 # cloned, gets a slot under workspaces/src/<name>, and is installed through the
@@ -110,9 +116,9 @@ roots:
   help: Comma-separated root apps appended to INSTALLED_APPS (e.g. "shop.catalog,shop.checkout"); everything they require is enabled with them.
 
 # A product's own settings, kept in its repository instead of an edit to the
-# rendered settings.yaml: every Python service and job loads the file as
-# YAMLCONF_CONFFILE, the final layer after the host's settings.yaml. The roster
-# stays in settings.yaml, so name roots with `roots`, not in this file.
+# rendered settings.yaml. The host's settings.py declares the file, so every
+# entrypoint, a hand-run manage.py included, loads it after the host's
+# settings.yaml. The roster stays in settings.yaml, so name roots with `roots`.
 settings_file:
   type: str
   default: ""

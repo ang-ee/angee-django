@@ -12,15 +12,15 @@
 {#   Its docker runtime uses jobs over the compose network, with Caddy serving the SPA. #}
 {# Wrapper-provided variables: stack_flavor, runtime_mode, postgres_user/_db/_address and redis_address/_db/_broker_db #}
 {# (the body composes database_url, redis_url, and celery_broker_url from them), operator_url, #}
-{# mcp_url, operator_bind, pgdata_mount, (process only) app_source; framework_source — plus the dev #}
-{# copier inputs postgres_mode and redis_mode (unset for local), addons_profile, work_state_source, vcs, slot_mode, the dev and staging inputs repositories / extra_sources / settings_file (deploy_keys is staging's alone, postgres_password_env dev's), and (both templates) sentry_dsn / sentry_web_dsn. #}
+{# mcp_url, operator_bind, pgdata_mount, (process only) app_source; framework_source — plus each #}
+{# wrapper's own copier inputs, which its copier.yml declares; an input a template does not declare reads as unset here. #}
 {# Four more wrapper-set flags, each empty unless a wrapper sets it: bootstrap_admin (with admin_username and admin_email) renders the first-admin secret and its provision values; #}
 {# dev_tools renders Storybook and the Playwright services of a containerized framework stack; author_history renders the makemigrations job, authoring on every run ("always") #}
-{# or only on a host with no history yet ("initial"); localhost_public_origin makes the localhost UI origin the stack's ANGEE_PUBLIC_ORIGIN (http is valid under DEBUG only). #}
+{# or only on a host with no history yet ("initial"); localhost_public_origin makes a process-mode stack's localhost UI origin its ANGEE_PUBLIC_ORIGIN (http is valid under DEBUG only). #}
 {# stack_template is the ref a framework-flavored wrapper records as template.active. #}
 {# Process mode always renders development, even if a caller bypasses the Copier validator. #}
 {% set effective_serve_mode = "development" %}{% if runtime_mode == "docker" %}{% set effective_serve_mode = serve_mode %}{% endif %}{% set database_url = "postgres://"|add:postgres_user|add:":${secret.db-password}@"|add:postgres_address|add:"/"|add:postgres_db %}{% set redis_url = "redis://"|add:redis_address|add:"/"|add:redis_db %}{% set celery_broker_url = "redis://"|add:redis_address|add:"/"|add:redis_broker_db %}
-{% set localhost_origin = "http://localhost:"|add:ui_port %}{% set public_origin = "" %}{% if ingress_domain_value == "localhost" %}{% if localhost_public_origin %}{% set public_origin = localhost_origin %}{% endif %}{% else %}{% set public_origin = "https://"|add:ingress_domain_value %}{% endif %}
+{% set localhost_origin = "http://localhost:"|add:ui_port %}{% set public_origin = "" %}{% if ingress_domain_value == "localhost" %}{% if localhost_public_origin %}{% if runtime_mode == "process" %}{% set public_origin = localhost_origin %}{% endif %}{% endif %}{% else %}{% set public_origin = "https://"|add:ingress_domain_value %}{% endif %}
 version: 1
 kind: stack
 {% if stack_flavor == "framework" %}
@@ -309,24 +309,17 @@ jobs:
 
 {% if author_history %}
 {% if author_history == "initial" %}  # A new host has no migration history, and provision refuses composed models without it,
-  # so the first run authors the initial history. A host that has history is left as it
-  # is: review and commit runtime/*/migrations, and author later model changes yourself.
+  # so the first run authors the initial history (angee.base's initial_history). A host that
+  # has history is left as it is; a database that already records history is refused.
 {% else %}  # This host has no repository of its own to carry reviewed migrations, so it authors
   # the project history itself before provision checks it. Its data is disposable: a
   # change that needs a reviewed data step, or drops a populated table, stops here.
 {% endif %}  makemigrations:
 {% include "../_shared/python-runtime.yaml.jinja" with pool_for_django="" %}
-{% if author_history == "initial" %}    command:
-      - sh
-      - "-c"
-      - >-
-        for migration in runtime/*/migrations/*.py; do
-        case "{{ job_dollar }}migration" in */__init__.py) ;; *) [ ! -e "{{ job_dollar }}migration" ] || exit 0 ;; esac;
-        done;
-        exec uv run --no-sync python manage.py makemigrations --noinput
+{% if author_history == "initial" %}    command: ["uv", "run", "--no-sync", "python", "manage.py", "initial_history", "--wait-db", "60"]
 {% else %}    command: ["uv", "run", "--no-sync", "python", "manage.py", "makemigrations", "--noinput"]
 {% endif %}    holds: *python-consumers
-    depends_on: [compose]
+    depends_on: [compose{% if author_history == "initial" %}{% if runtime_mode == "docker" %}{% if postgres_mode == "external" %}{% else %}, postgres{% endif %}{% endif %}{% endif %}]
 {% endif %}
   provision:
 {% include "../_shared/python-runtime.yaml.jinja" with pool_for_django="" %}

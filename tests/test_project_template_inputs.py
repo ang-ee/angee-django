@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import shutil
 import subprocess
 import tomllib
@@ -127,7 +126,9 @@ def test_native_staging_render_wires_repositories_and_their_deploy_keys(tmp_path
     assert "storybook" not in stack["services"]
     django_env = stack["services"]["django"]["env"]
     assert django_env["YAMLCONF_DEBUG"] == "false"
-    assert django_env["YAMLCONF_CONFFILE"] == "/app/workspaces/src/angee-shop/deploy/settings.yaml"
+    assert "YAMLCONF_CONFFILE" not in django_env
+    # The host's settings.py declares the product layer, so every entrypoint loads it.
+    assert 'settings_file="workspaces/src/angee-shop/deploy/settings.yaml"' in (target / "settings.py").read_text()
 
     # The host installs the addon repository from its slot and enables the named roots.
     project = tomllib.loads((target / "pyproject.toml").read_text())
@@ -191,8 +192,9 @@ def test_native_dev_render_replays_its_recorded_repositories(tmp_path: Path) -> 
     }
     assert stack["sources"]["angee-catalog"]["default_ref"] == "release/1"
     assert not any(name.startswith("deploy-key-") for name in stack["secrets"])
-    assert stack["secrets"]["db-password"] == {"required": True, "import": "env:PG_PASSWORD"}
-    assert stack["services"]["django"]["env"]["YAMLCONF_CONFFILE"] == SETTINGS_FILE
+    # External PostgreSQL: the password is set once with `angee secret set`; no import by default.
+    assert stack["secrets"]["db-password"] == {"required": True}
+    assert f'settings_file="{SETTINGS_FILE}"' in (target / "settings.py").read_text()
     project = tomllib.loads((target / "pyproject.toml").read_text())
     assert project["tool"]["uv"]["sources"]["angee-shop"] == {"path": "workspaces/src/angee-shop", "editable": True}
     settings = yaml.safe_load((target / "settings.yaml").read_text())
@@ -210,60 +212,12 @@ def test_native_dev_render_replays_its_recorded_repositories(tmp_path: Path) -> 
     )
     assert replay.returncode == 0, replay.stdout + replay.stderr
     assert "stack template up to date" in replay.stdout, replay.stdout
-
-
-def test_native_product_template_chains_the_dev_stack_with_every_input_preset(tmp_path: Path) -> None:
-    """A product's own stack template chains `stacks/dev` with its inputs preset, so init asks nothing.
-
-    The operator renders each entry of the top template's `_angee.chain` as one layer
-    (`buildStackChainLayers`). Whether it also expands a chained template's own chain,
-    `stacks/dev`'s `projects/web` host, decides whether the product's stack is complete.
-    """
-
-    operator = _repository_operator()
-    product = tmp_path / "product"
-    (product / "template").mkdir(parents=True)
-    (product / "template" / "PRODUCT.md").write_text("The shop's development stack.\n")
-    # A chain entry's list is rendered as given: the operator canonicalizes the top template's lists only.
-    shop = {"name": "angee-shop", "ref": "", "repo": "git@github.com:acme/angee-shop.git", "ssh": True}
-    (product / "copier.yml").write_text(yaml.safe_dump({
-        "_subdirectory": "template",
-        "_answers_file": ".copier-answers.product.yml",
-        "_angee": {
-            "schema": 1,
-            "kind": "stack",
-            "name": "shop-dev",
-            "chain": [{
-                "template": str(ROOT / "templates/stacks/dev"),
-                "inputs": {
-                    "project_name": "shop",
-                    "addon_namespace": "shop",
-                    "repositories": json.dumps([shop]),
-                    "roots": "shop.storefront",
-                    "settings_file": SETTINGS_FILE,
-                },
-            }],
-        },
-    }))
-    target = tmp_path / "shop"
-    result = subprocess.run(
-        [operator, "init", str(target), "--yes", "--template", str(product)],
+    # `--repository` on the update replaces the recorded list: the render changes.
+    replaced = subprocess.run(
+        [operator, "--root", str(target), "stack", "update", "--template", "--dry-run",
+         "--repository", "git@github.com:acme/angee-store.git"],
         cwd=tmp_path, capture_output=True, text=True, timeout=60,
     )
-    assert result.returncode == 0, result.stdout + result.stderr
-
-    # The chained dev stack renders its own files with the product's presets.
-    stack = yaml.safe_load((target / "angee.yaml").read_text())
-    assert stack["name"] == "shop"
-    assert stack["sources"]["angee-shop"]["slot"] is True
-    assert stack["services"]["django"]["env"]["YAMLCONF_CONFFILE"] == SETTINGS_FILE
-    assert (target / "PRODUCT.md").is_file()
-    if not (target / "manage.py").exists():
-        pytest.xfail(
-            "The operator renders a chained stack template as one layer: stacks/dev's own chain, "
-            "the projects/web host, is not expanded (buildStackChainLayers)."
-        )
-    project = tomllib.loads((target / "pyproject.toml").read_text())
-    assert "angee-shop" in project["project"]["dependencies"]
-    settings = yaml.safe_load((target / "settings.yaml").read_text())
-    assert settings["INSTALLED_APPS"][-1] == "shop.storefront"
+    assert replaced.returncode == 0, replaced.stdout + replaced.stderr
+    assert "stack template up to date" not in replaced.stdout, replaced.stdout
+    assert "pyproject.toml" in replaced.stdout, replaced.stdout

@@ -79,7 +79,7 @@ its own at a standalone project root: the stack overlay overwrites the project's
 
 A product whose addons live in their own repositories gets its dev stack from
 those repositories, with no rendered file edited afterwards. `stacks/dev` takes
-the `--repository`, `--extra-source` and `roots` of
+the `--repository`, `--extra-source`, `roots` and `settings_file` of
 [`stacks/staging`](#deploy-a-staging-host-in-one-command):
 
 ```sh
@@ -90,38 +90,40 @@ angee init shop-dev --yes \
   --repository acme/angee-shop
 ```
 
-- Each repository is a git source cached under `sources_home` and a slot at
-  `workspaces/src/<name>` of the `src` workspace, cut in the stack's `slot_mode`.
-- The host requires the distribution named after the repository, resolved
-  editable from that slot, so the repository's root `pyproject.toml` declares
-  that name (`angee-shop`).
+What it adds is declared in [`stacks/dev/copier.yml`](stacks/dev/copier.yml), the
+owner of each input:
+
+- Each repository is a git source with a slot at `workspaces/src/<name>` of the
+  `src` workspace, cut in the stack's `slot_mode`. Its cache is
+  `<sources_home>/<name>`, or `sources/<name>` without `sources_home`.
+- The host requires the distribution named after the repository from that slot,
+  so the repository's root `pyproject.toml` declares that name (`angee-shop`).
 - The host's JS workspace reaches the repository's web fragments and its `e2e`
-  package ([E2E](../docs/frontend/e2e.md)); a staging host leaves the `e2e`
-  package out.
+  package ([E2E](../docs/frontend/e2e.md)); a staging host leaves `e2e` out.
 - `roots` appends the named apps to `INSTALLED_APPS` after the profile's roster.
-  The repository's other apps stay off.
-- `settings_file` names a settings file in a repository, relative to the stack
-  root, as in [staging](#deploy-a-staging-host-in-one-command); every Python
-  service and job loads it after the host's `settings.yaml`.
+- `settings_file` names a settings file in a repository. The host's `settings.py`
+  declares it, so every entrypoint loads it after `settings.yaml`, a hand-run
+  `manage.py` included.
+- A process-mode dev stack on localhost sets `ANGEE_PUBLIC_ORIGIN` to
+  `http://localhost:<ui_port>`, which its host's `DEBUG` admits, for links built
+  without a request; a settings file that turns `DEBUG` off needs a public
+  `ingress_domain`, or `angee.E051` refuses the `http` origin. A Docker dev stack
+  may be reached by another name, so it sets none: name it in the product's
+  settings file, or set `ingress_domain`.
 - A product built on arpee adds `--input include_arp=true`; one on a shared
   PostgreSQL server adds the
   [external inputs](#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers).
-- A dev stack asks for no deploy keys: git fetches every repository with your
-  own SSH identity.
-- On localhost a dev stack's `ANGEE_PUBLIC_ORIGIN` is its UI address,
-  `http://localhost:<ui_port>`: links built without a request, such as
-  sign-in mail and digests, and the static head point at it, so the product's
-  settings file does not restate it. A public `ingress_domain` gives
-  `https://<ingress_domain>` instead.
+- Git fetches every repository with your own SSH identity: a dev stack asks for
+  no deploy keys.
 
 Bring it up with `angee dev` ([Set it up](../docs/howto/getstarted.md#set-it-up)).
-On a host with no migration history yet, the first start's `makemigrations`
-job authors the initial history before `provision` applies it; review and
-commit `runtime/*/migrations`. The job leaves a host that has history as it
-is: you author later model changes yourself.
-`angee stack update --template` replays the recorded repository lists and
-`roots`; `--repository` or `--extra-source` on the update replaces a list. The
-template needs angee 0.28.0 or later.
+On a host with no migration history, the first start authors the initial history
+before `provision` applies it
+([project migration history](../docs/composer.md#project-migration-history));
+review and commit it. `angee stack update --template` replays the recorded lists
+and `roots`; `--repository` or `--extra-source` on the update replaces a list.
+The update keeps a source the new render omits, so remove a dropped repository's
+source from `angee.yaml` by hand. The template needs angee 0.28.0 or later.
 
 ### Deploy a staging host in one command
 
@@ -157,8 +159,8 @@ angee --root /srv/shop secret reveal admin-password
 - **`roots`** names the root apps appended to `INSTALLED_APPS`; what they require
   is enabled with them. Installing a repository enables nothing.
 - **`settings_file`** names a settings file in one of the repositories, relative to
-  the stack root. Every Python service and job loads it as `YAMLCONF_CONFFILE`,
-  the final layer after the host's `settings.yaml`, so a product keeps the
+  the stack root. The host's `settings.py` declares it, so every service, job and
+  hand-run command loads it after the host's `settings.yaml`, and a product keeps the
   settings it overrides (runtime brand, static site head, wording, currency) in
   its own repository. `ANGEE_UI.shell.site` selects the title, description and
   named public assets the product's addons ship; see the
@@ -205,24 +207,32 @@ and a database owned by that role. Stacks on one server share its
 `max_connections`; size it with the connection budget in
 [the stack guide](../docs/stack.md#stack-serve-mode) summed over every stack.
 
-For a new stack, put the role's password in `PG_PASSWORD`, render the stack with
-the external inputs, then bring it up from the same shell:
+For a new stack, render it with the external inputs, store the role's password
+as the `db-password` secret once, then bring it up:
 
 ```sh
-read -rs PG_PASSWORD; export PG_PASSWORD
 angee stack init <template> <root> --input postgres_mode=external \
   --input postgres_host=127.0.0.1 --input postgres_port=5433 \
   --input postgres_db=app_db --input postgres_user=app_role
+angee --root <root> secret set db-password --stdin
 angee --root <root> dev
 ```
 
-External mode declares `db-password: { required: true, import: "env:PG_PASSWORD" }`.
-The first command that resolves the stack's secrets reads the variable, stores
-the value in the stack's secrets backend and reads the variable no more; the
-password is never written to `angee.yaml`. An unset variable stops that command
-with the operator's own message. A secret already set wins, so `angee --root <root> secret set
-db-password --stdin` works instead. `postgres_password_env` names another
-variable, and an empty name declares the secret without an import.
+`db-password: { required: true }` fails only when the secret is absent. The
+password reaches the secrets backend through stdin and no environment.
+
+For automation, `postgres_password_env` names an environment variable a missing
+`db-password` is imported from (`import: "env:<name>"`); it is empty by default,
+and its validator refuses `PGPASSWORD` and `ANGEE_` or `YAMLCONF_` names. Two
+hazards come with it:
+
+- An exported variable reaches every process the stack starts (process-compose,
+  Vite, jobs and their build tools), so set it for the first command alone:
+  `<NAME>=… angee --root <root> dev`.
+- The variable is read once: a later value changes nothing, so a wrong one is
+  repaired only with `angee secret set db-password --stdin`. An unset variable
+  stops that first command only after it has cloned the sources and cut the
+  workspace.
 
 To convert an existing bundled stack:
 
@@ -288,8 +298,9 @@ so a stack that sets neither renders as before.
 
 - `slot_mode: jj` renders `slot_mode: jj` into `workspace_defaults` for
   `workspaces/src`. Every `src` workspace cut afterwards, the declared `src`
-  included, cuts its three code slots as jj workspaces instead of git
-  worktrees. A workspace keeps the mode it was cut with.
+  included, cuts its code slots (the framework, the optional bridges and arpee,
+  and one per repository) as jj workspaces instead of git worktrees. A workspace
+  keeps the mode it was cut with.
 - `vcs: jj` renders `vcs: jj`, which makes every slot that names no mode a jj
   workspace of its source's store. In a `src` workspace that is the work-state
   slot (`.work`): `slot_mode` never names it, and `ws sync-base` and `ws push`

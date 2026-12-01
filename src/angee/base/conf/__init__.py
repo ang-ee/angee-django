@@ -16,20 +16,25 @@ from django_compose.conf import expand_attribute_refs, fail_on_yamlconf_errors
 from angee.base.paths import resolve_path
 
 
-def configure(namespace: MutableMapping[str, Any]) -> None:
+def configure(namespace: MutableMapping[str, Any], *, settings_file: str | os.PathLike[str] | None = None) -> None:
     """Load Angee deployment inputs, then delegate composition once.
 
     The calling settings module owns the source directory. ANGEE_PROJECT_DIR
     may select a deployment directory; no ancestor configuration is searched.
     Candidates are reported before reads, including absent files. Python
-    declarations, source YAML, deployment YAML, explicit final YAML and YAMLCONF
-    environment definitions keep django-yamlconf's native precedence.
+    declarations, source YAML, deployment YAML, the host's ``settings_file``,
+    explicit final YAML and YAMLCONF environment definitions keep
+    django-yamlconf's native precedence. ``settings_file`` is a YAML layer the
+    host's settings module declares, relative to the deployment directory, so
+    every entrypoint of the host loads it, a hand-run ``manage.py`` included.
     """
     source = resolve_path(namespace["__file__"]).parent
     project = resolve_path(os.environ.get("ANGEE_PROJECT_DIR", source))
     env_file = project / ".env"
     env = environ.Env()
     candidates = list(dict.fromkeys((source / "settings.yaml", project / "settings.yaml")))
+    if settings_file:
+        candidates.append(project / settings_file)
     report_inputs(files=(*candidates, env_file))
     if env_file.is_file():
         env.read_env(env_file)

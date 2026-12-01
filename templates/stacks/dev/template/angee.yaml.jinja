@@ -7,7 +7,7 @@
 {% set dev_tools = "true" %}
 {# A new host's first chain authors its initial migration history; later model changes are authored and reviewed by hand. #}
 {% set author_history = "initial" %}
-{# A development host runs with DEBUG, so its localhost UI address is its public origin for links built without a request. #}
+{# Its host runs with DEBUG (settings.yaml), so in process mode its localhost UI address is its public origin for request-less links. #}
 {% set localhost_public_origin = "true" %}
 {% set container_project_dir = "/app" %}
 {% set ingress_domain_value = ingress_domain %}
