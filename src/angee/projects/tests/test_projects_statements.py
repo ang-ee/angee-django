@@ -548,17 +548,17 @@ def test_pull_mapping_resolves_optional_relations_and_preserves_local_statements
     task_mapper = TaskFieldMapping()
     task_config = TaskMappingConfig.model_validate({
         "status_map": {
-            "archive": {"done_if_completed": True},
+            "closed": {"done_if_completed": True},
         },
         "priority_map": {"important": "high"},
-        "date_only_zone": "America/Puerto_Rico",
-        "project_source": {"key": "projects", "partition": "staff-projects"},
-        "parent_source": {"key": "tasks", "partition": "staff-tasks"},
+        "date_only_zone": "America/Halifax",
+        "project_source": {"key": "projects", "partition": "sample-projects"},
+        "parent_source": {"key": "tasks", "partition": "sample-tasks"},
     })
     with system_context(reason="tests.projects.mappings"):
         channel = make_integration("mapping-source", model=Channel)
-        projects = current_stream(channel, "projects", partition="staff-projects", kind=StreamKind.RECORD_REPLICA)
-        tasks = current_stream(channel, "tasks", partition="staff-tasks", kind=StreamKind.RECORD_REPLICA)
+        projects = current_stream(channel, "projects", partition="sample-projects", kind=StreamKind.RECORD_REPLICA)
+        tasks = current_stream(channel, "tasks", partition="sample-tasks", kind=StreamKind.RECORD_REPLICA)
         project_link = RecordLink.objects.observe(projects, "project")
         task_link = RecordLink.objects.observe(tasks, "child")
         project_values = project_mapper.project(
@@ -575,7 +575,7 @@ def test_pull_mapping_resolves_optional_relations_and_preserves_local_statements
         )
         row = {
             "title": "Imported task",
-            "status": {"id": "archive"},
+            "status": {"id": "closed"},
             "priority": {"id": "important"},
             "completed": {"start": "2026-02-10"},
             "project": ["project", "another-project"],
