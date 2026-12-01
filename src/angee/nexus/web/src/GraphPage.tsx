@@ -1,7 +1,13 @@
 import { TIMELINE_TAB_ID } from "@angee/timeline";
 import * as React from "react";
 import { useAuthoredQuery } from "@angee/refine";
-import { Chip, Button, EmptyState, ErrorBanner, GraphView, InlineEmpty, LoadingPanel, MiniCard, Page, PageBody, PageHeader, RailPanel, RelationPicker, SegmentedControl, NavLink, formatNumber, useChatter, useChatterContent, useResourceRecordHrefLookup, useRouteHref, useRouteSearch, updateRouteSearch, useInAppNavigator, type ChatterContent, type ResourceRecordHrefLookup, type RouteHref } from "@angee/ui";
+import {
+  Button, Chip, EmptyState, ErrorBanner, GraphView, InlineEmpty, LoadingPanel, MiniCard,
+  NavLink, Page, PageBody, PageHeader, RailPanel, RelationPicker, SegmentedControl,
+  formatNumber, updateRouteSearch, useChatter, useChatterContent, useContainer, useInAppNavigator,
+  useResourceRecordHrefLookup, useRouteHref, useRouteSearch, type ChatterContent,
+  type ResourceRecordHrefLookup, type RouteHref,
+} from "@angee/ui";
 import { useNavigate } from "@tanstack/react-router";
 
 import { NexusGraphParties, NexusPartyGraph } from "./documents";
@@ -15,6 +21,7 @@ import {
   type NexusNode,
 } from "./graph-data";
 import { useNexusT, type NexusT } from "./i18n";
+import { GRAPH_MODES, type GraphModeContribution } from "./graph-modes";
 
 const ROOT_LIMIT = 200;
 const GRAPH_LIMIT = 60;
@@ -23,10 +30,54 @@ const INSPECTOR_TAB = "graph-inspector";
 
 type GraphLens = "ego" | "circle" | "identity";
 
-/** Bounded, actor-scoped relationship explorer over the shared GraphView owner. */
+/** The graph route selects an existing relationship lens or a contributed mode. */
 export function GraphPage(): React.ReactElement {
   const t = useNexusT();
   const search = useRouteSearch();
+  const navigate = useNavigate();
+  const modes = useContainer<GraphModeContribution>(GRAPH_MODES);
+  const mode = modes.find(({ id }) => id === search.lens);
+  const lens = isLens(search.lens) ? search.lens : "ego";
+  const setSearch = React.useCallback(
+    (patch: Record<string, unknown>) => {
+      void navigate({ to: ".", search: updateRouteSearch(patch), state: true });
+    },
+    [navigate],
+  );
+  const lenses = (
+    <SegmentedControl
+      aria-label={t("graph.lens")}
+      value={mode?.id ?? lens}
+      options={[
+        { value: "ego", label: t("graph.lens.ego") },
+        { value: "circle", label: t("graph.lens.circle") },
+        { value: "identity", label: t("graph.lens.identity") },
+        ...modes.map(({ id, content }) => ({ value: id, label: content.label })),
+      ]}
+      onValueChange={(next) => setSearch({ lens: next })}
+    />
+  );
+  if (mode) {
+    const Mode = mode.content.component;
+    return (
+      <Page>
+        <PageHeader title={t("graph.modeTitle")} actions={lenses} />
+        <PageBody gutter="none" scroll="hidden"><Mode key={mode.id} /></PageBody>
+      </Page>
+    );
+  }
+  return (
+    <RelationshipGraph lens={lens} lenses={lenses} root={search.root} onRootChange={(root) => setSearch({ root })} />
+  );
+}
+
+function RelationshipGraph({ lens, lenses, root, onRootChange }: {
+  lens: GraphLens;
+  lenses: React.ReactNode;
+  root: unknown;
+  onRootChange: (root: string) => void;
+}): React.ReactElement {
+  const t = useNexusT();
   const navigate = useNavigate();
   const navigateInApp = useInAppNavigator();
   const routeHref = useRouteHref();
@@ -50,12 +101,11 @@ export function GraphPage(): React.ReactElement {
     ],
     [roots.data, t],
   );
-  const searchedRoot = typeof search.root === "string" ? search.root : "";
+  const searchedRoot = typeof root === "string" ? root : "";
   const selectedRoot = options.some((option) => option.value === searchedRoot)
     ? searchedRoot
     : (options[0]?.value ?? "");
   const [rootKind, rootId = ""] = selectedRoot.split(":", 2);
-  const lens = isLens(search.lens) ? search.lens : "ego";
   const graph = useAuthoredQuery(
     NexusPartyGraph,
     {
@@ -95,16 +145,10 @@ export function GraphPage(): React.ReactElement {
     [nodes, selectedNodeIds],
   );
   const selectedEdge = edges.find((edge) => edge.id === selectedEdgeId) ?? null;
-  const setSearch = React.useCallback(
-    (patch: Record<string, unknown>) => {
-      void navigate({ to: ".", search: updateRouteSearch(patch), state: true });
-    },
-    [navigate],
-  );
   const openTimeline = React.useCallback((node: NexusNode) => {
     setActiveTab(TIMELINE_TAB_ID);
     setCollapsed(false);
-    const path = nodePath(recordHref, node);
+    const path = recordPath(recordHref, node);
     if (path) {
       if (navigateInApp) navigateInApp(path);
       else void navigate({ href: path });
@@ -123,12 +167,6 @@ export function GraphPage(): React.ReactElement {
   }] } : null, [ready, selectedNodes, selectedEdge, routeHref, recordHref, openTimeline, t]);
   useChatterContent(inspector);
 
-  if (roots.isFetching && options.length === 0) return <LoadingPanel />;
-  if (roots.error) return <div className="p-5"><ErrorBanner title={t("graph.rootsUnavailable")} description={roots.error.message} /></div>;
-  if (options.length === 0) {
-    return <EmptyState fill icon="users" title={t("graph.empty.title")} description={t("graph.empty.description")} />;
-  }
-
   return (
     <Page>
       <PageHeader
@@ -136,30 +174,29 @@ export function GraphPage(): React.ReactElement {
         description={t("graph.description")}
         actions={
           <div className="flex flex-wrap items-center justify-end gap-2">
-            <div className="w-64">
-              <RelationPicker
-                aria-label={t("graph.root")}
-                value={selectedRoot}
-                options={options}
-                searchPlaceholder={t("graph.searchRoots")}
-                onChange={(root) => setSearch({ root })}
-              />
-            </div>
-            <SegmentedControl<GraphLens>
-              aria-label={t("graph.lens")}
-              value={lens}
-              options={[
-                { value: "ego", label: t("graph.lens.ego") },
-                { value: "circle", label: t("graph.lens.circle") },
-                { value: "identity", label: t("graph.lens.identity") },
-              ]}
-              onValueChange={(next) => setSearch({ lens: next })}
-            />
+            {ready ? (
+              <div className="w-64">
+                <RelationPicker
+                  aria-label={t("graph.root")}
+                  value={selectedRoot}
+                  options={options}
+                  searchPlaceholder={t("graph.searchRoots")}
+                  onChange={onRootChange}
+                />
+              </div>
+            ) : null}
+            {lenses}
           </div>
         }
       />
       <PageBody gutter="none" scroll="hidden">
-        {graph.isFetching && !graph.data ? (
+        {roots.isFetching && !ready ? (
+          <LoadingPanel />
+        ) : roots.error ? (
+          <div className="p-5"><ErrorBanner title={t("graph.rootsUnavailable")} description={roots.error.message} /></div>
+        ) : !ready ? (
+          <EmptyState fill icon="users" title={t("graph.empty.title")} description={t("graph.empty.description")} />
+        ) : graph.isFetching && !graph.data ? (
           <LoadingPanel />
         ) : graph.error ? (
           <div className="p-5"><ErrorBanner description={graph.error.message} /></div>
@@ -215,12 +252,9 @@ function Inspector({
   openTimeline: (node: NexusNode) => void;
 }): React.ReactElement {
   const t = useNexusT();
-  const selectedParties = nodes.filter((node) => isPartyNode(node));
-  const mergeHref = selectedParties[0] && selectedParties[1]
-    ? routeHref.maybe("parties.merge", {
-        left: selectedParties[0].id,
-        right: selectedParties[1].id,
-      })
+  const [left, right] = nodes.filter(isPartyNode).map((node) => node.meta?.record_id);
+  const mergeHref = left && right
+    ? routeHref.maybe("parties.merge", { left, right })
     : undefined;
   return (
     <RailPanel title={t("graph.inspector")} count={nodes.length || (edge ? 1 : undefined)} empty={t("graph.inspector.empty")}>
@@ -228,7 +262,7 @@ function Inspector({
       {!edge && nodes.length > 0 ? (
         <div className="grid gap-3">
           {nodes.map((node) => {
-            const path = nodePath(recordHref, node);
+            const path = recordPath(recordHref, node);
             return (
               <MiniCard
                 key={node.id}
@@ -269,7 +303,7 @@ function EdgeDetails({
   recordHref: ResourceRecordHrefLookup;
 }): React.ReactElement {
   const t = useNexusT();
-  const path = edgePath(recordHref, edge);
+  const path = recordPath(recordHref, edge);
   const relationshipLabel = edge.kind === "relationship" && edge.meta?.kind_name
     ? [edge.meta.kind_name, edge.meta.kind_inverse_name].filter(Boolean).join(" ↔ ")
     : null;
@@ -285,21 +319,13 @@ function EdgeDetails({
   );
 }
 
-function nodePath(
+function recordPath(
   recordHref: ResourceRecordHrefLookup,
-  node: NexusNode,
+  item: NexusNode | NexusEdge,
 ): string | undefined {
-  const model = typeof node.meta?.model === "string" ? node.meta.model : "";
-  return recordHref(model, node.id);
-}
-
-function edgePath(
-  recordHref: ResourceRecordHrefLookup,
-  edge: NexusEdge,
-): string | undefined {
-  const model = typeof edge.meta?.model === "string" ? edge.meta.model : "";
-  const recordId = typeof edge.meta?.record_id === "string" ? edge.meta.record_id : "";
-  return recordHref(model, recordId);
+  const model = typeof item.meta?.model === "string" ? item.meta.model : "";
+  const recordId = typeof item.meta?.record_id === "string" ? item.meta.record_id : "";
+  return model && recordId ? recordHref(model, recordId) : undefined;
 }
 
 /** The graph's node kinds and edge kinds as copy; the wire kind never reaches the chip. */

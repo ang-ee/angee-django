@@ -15,6 +15,7 @@ from rebac import actor_context
 from angee.iam.testing import create_user
 from angee.knowledge.retrieval import MAX_SEARCH_PAGE_SIZE, RetrievalHit, RetrievalResult
 from angee.knowledge.testing import vault_for
+from angee.knowledge_graph_pgvector import retrieval
 from angee.knowledge_graph_pgvector.evaluation import GoldenSet, RetrievalMetrics, evaluate
 from angee.knowledge_graph_pgvector.retrieval import RETRIEVAL_ARMS, PgvectorRetrievalBackend
 from angee.knowledge_graph_pgvector.tests.support import graph_page
@@ -55,13 +56,16 @@ def test_tiny_golden_fixture_reports_each_arm_and_multi_hop_category(graph_recor
                 arm: RetrievalResult(hits=([second_hit, first_hit] if arm == "vector" else [first_hit]))
                 for arm in RETRIEVAL_ARMS
             }
-        return {arm: RetrievalResult(hits=hits) for arm, hits in {
-            "vector": [first_hit],
-            "lexical": [],
-            "hybrid": [first_hit],
-            "hybrid+G0": [second_hit, first_hit],
-            "hybrid+G1": [second_hit, first_hit],
-        }.items()}
+        return {
+            arm: RetrievalResult(hits=hits)
+            for arm, hits in {
+                "vector": [first_hit],
+                "lexical": [],
+                "hybrid": [first_hit],
+                "hybrid+G0": [second_hit, first_hit],
+                "hybrid+G1": [second_hit, first_hit],
+            }.items()
+        }
 
     monkeypatch.setattr(PgvectorRetrievalBackend, "rankings", classmethod(rankings))
     with actor_context(records.owner):
@@ -91,9 +95,10 @@ def test_command_reads_json_or_yaml_and_reports_production_graph_rankings(
     graph_page(records, "Orion design", edges=[("Orion", "Lyra")])
     graph_page(records, "Lyra sensor", edges=[("Lyra", "Atlas")])
     monkeypatch.setattr(
-        "angee.knowledge_graph_pgvector.retrieval.PgvectorRetrievalBackend.require_database", lambda: None,
+        "angee.knowledge_graph_pgvector.retrieval.PgvectorRetrievalBackend.require_database",
+        lambda: None,
     )
-    monkeypatch.setattr(PgvectorRetrievalBackend, "lexical_arm", classmethod(lambda cls, *args, **kwargs: []))
+    monkeypatch.setattr(retrieval, "_lexical_arm", lambda *args, **kwargs: [])
     path = tmp_path / f"golden.{extension}"
     path.write_text(contents)
     output = StringIO()

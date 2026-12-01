@@ -35,7 +35,12 @@ Vault = apps.get_model("knowledge", "Vault")
 def _merged_schemas() -> GraphQLSchemas:
     return GraphQLSchemas(
         [
-            SchemaAddon({"public": {key: tuple(module.schemas["public"].get(key, ())) for key in SCHEMA_PART_KEYS}})
+            SchemaAddon(
+                {
+                    schema: {key: tuple(module.schemas[schema].get(key, ())) for key in SCHEMA_PART_KEYS}
+                    for schema in ("public", "console")
+                }
+            )
             for module in (knowledge_schema, plugin_schema)
         ]
     )
@@ -86,6 +91,9 @@ def test_related_pages_and_vault_model_extend_the_knowledge_schema():
     ).fields.keys()
     assert {"search_pages", "search_passages", "related_pages"} <= schema.query_type.fields.keys()
     assert "semantic_search" not in schema.query_type.fields
+    assert "graph_search" not in schema.query_type.fields
+    console = _merged_schemas().graphql_schema("console")
+    assert "graph_search" in console.query_type.fields
 
 
 @pytest.fixture
@@ -99,7 +107,11 @@ def test_related_pages_tool_compiles_with_bounded_inputs():
     server = FastMCP(name="test-knowledge-pgvector")
     plugin_mcp_tools.register(server)
     tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
-    assert set(tools) == {"related_pages"}
+    assert set(tools) == {"related_pages", "graph_search"}
+    graph = tools["graph_search"]
+    assert graph.annotations.readOnlyHint is True
+    assert set(graph.parameters["properties"]) == {"query", "first"}
+    assert "graph_search(first: $first, query: $query)" in graph.document
     tool = tools["related_pages"]
     assert tool.annotations.readOnlyHint is True
     assert set(tool.parameters["properties"]) == {"page", "first"}

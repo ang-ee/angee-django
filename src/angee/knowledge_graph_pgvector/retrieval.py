@@ -6,7 +6,7 @@ import hashlib
 import logging
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any
 
 from django.apps import apps
@@ -14,7 +14,7 @@ from django.contrib.postgres.search import SearchQuery, SearchRank
 from django.core.cache import cache
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import connection
-from django.db.models import Avg, F, FloatField, Func, Q, Value
+from django.db.models import Avg, Case, F, FloatField, Func, Q, Sum, Value, When
 from pgvector.django import VectorField
 from rebac import system_context
 
@@ -27,56 +27,456 @@ from angee.knowledge.retrieval import (
     RetrievalHit,
     RetrievalResult,
 )
-from angee.knowledge_graph_pgvector.constants import CANDIDATE_MULTIPLIER, EMBEDDING_ROLE, QUERY_CACHE_SECONDS
-from angee.knowledge_graph_pgvector.graph import local_passages
+from angee.knowledge_graph_pgvector.checks import require_database
+from angee.knowledge_graph_pgvector.constants import (
+    CANDIDATE_MULTIPLIER,
+    EMBEDDING_ROLE,
+    PGVECTOR_BACKEND,
+    QUERY_CACHE_SECONDS,
+)
+from angee.knowledge_graph_pgvector.graph import EvidenceGraph
+from angee.knowledge_graph_pgvector.options import GraphOptions
+from angee.knowledge_graph_pgvector.results import GraphCitation, GraphHit, GraphSearchFailure, GraphSearchResult
+from angee.knowledge_graph_pgvector.sources import SourceKey, SourceSnapshot, admitted_deployments, snapshots_for
 
 RRF_K = 60
 RETRIEVAL_ARMS = ("vector", "lexical", "hybrid", "hybrid+G0", "hybrid+G1")
+PAGE_SOURCE = "knowledge.markdownpage"
+PAGE_CITATION = "knowledge.page"
+VECTOR_FAILURE = "Query embedding or vector ranking failed; other retrieval arms remain available."
 
 
-def reciprocal_rank_fusion(*arms: Sequence[RetrievalHit], first: int) -> list[RetrievalHit]:
-    """Fuse page ranks, retaining the best-ranked passage and stable page-identity ties."""
+@dataclass(frozen=True)
+class RankedEvidence:
+    key: SourceKey
+    title: str
+    passage: Any = None
+    rank: int = 1
+    score: float | None = None
 
-    scores: dict[int, float] = defaultdict(float)
-    evidence: dict[int, tuple[int, RetrievalHit]] = {}
+    @classmethod
+    def from_passage(cls, passage: Any) -> RankedEvidence:
+        return cls(passage.source_key, passage.source_title, passage)
+
+
+def reciprocal_rank_fusion(*arms: Sequence[RankedEvidence], first: int) -> list[RankedEvidence]:
+    """Fuse typed source ranks, retaining the best-ranked current passage."""
+
+    scores: dict[SourceKey, float] = defaultdict(float)
+    evidence: dict[SourceKey, tuple[int, RankedEvidence]] = {}
     for arm in arms:
         seen = set()
         for rank, hit in enumerate(arm, 1):
-            pk = hit.page.pk
-            if pk in seen:
+            if hit.key in seen:
                 continue
-            seen.add(pk)
-            scores[pk] += 1.0 / (RRF_K + rank)
-            previous = evidence.get(pk)
-            if previous is None or (hit.text is not None and (previous[1].text is None or rank < previous[0])):
-                evidence[pk] = (rank, hit)
-    ordered = sorted(scores, key=lambda pk: (-scores[pk], evidence[pk][1].page.title, evidence[pk][1].page.pk))
-    return [replace(evidence[pk][1], rank=rank, score=scores[pk]) for rank, pk in enumerate(ordered[:first], 1)]
+            seen.add(hit.key)
+            scores[hit.key] += 1.0 / (RRF_K + rank)
+            previous = evidence.get(hit.key)
+            if previous is None or (hit.passage is not None and (previous[1].passage is None or rank < previous[0])):
+                evidence[hit.key] = (rank, hit)
+    ordered = sorted(scores, key=lambda key: (-scores[key], evidence[key][1].title, key.model, key.pk))
+    return [replace(evidence[key][1], rank=rank, score=scores[key]) for rank, key in enumerate(ordered[:first], 1)]
+
+
+def _query_embedding(model: Any, deployment: str, query: str) -> list[float]:
+    """Cache a query vector within its deployed space and re-admit every lookup."""
+
+    model.require_approved(EMBEDDING_ROLE)
+    model.require_capability({InferenceModelUse.EMBEDDING})
+    key = f"knowledge.query_embedding:{deployment}:{hashlib.sha256(query.encode()).hexdigest()}"
+    vector = cache.get(key)
+    if vector is None:
+        if connection.in_atomic_block:
+            raise RuntimeError("Query embedding must execute outside a database transaction.")
+        vector = model.embed([query], input_type="query", role=EMBEDDING_ROLE)[0]
+        cache.set(key, vector, timeout=QUERY_CACHE_SECONDS)
+    return vector
+
+
+def _pages(vault_ids: tuple[int, ...]) -> Any:
+    rows = (
+        apps.get_model("knowledge", "Page")
+        .objects.filter(vault__retrieval_class=PGVECTOR_BACKEND, vault__is_trashed=False)
+        .untrashed()
+        .scoped()
+    )
+    return rows.filter(vault_id__in=vault_ids) if vault_ids else rows
+
+
+def _links(pages: Any, seeds: Sequence[int]) -> Any:
+    return (
+        apps.get_model("knowledge", "Link")
+        .objects.filter(
+            Q(source_page_id__in=seeds) | Q(target_page_id__in=seeds),
+            is_resolved=True,
+            source_page__in=pages,
+            target_page__in=pages,
+        )
+        .scoped()
+    )
+
+
+def _readable_passages(*, source_models: tuple[str, ...], vault_ids: tuple[int, ...]) -> Any:
+    """Bind caller scope first, then allow internal reads of the derived rows."""
+
+    passages = apps.get_model("knowledge_graph_pgvector", "Passage").objects.current_readable(
+        source_models=source_models,
+        vault_ids=vault_ids,
+    )
+    return passages.system_context(reason="knowledge_graph_pgvector.retrieve_passages")
+
+
+def _passage_rows(passages: Any, ids: Iterable[int]) -> list[Any]:
+    ids = list(ids)
+    rows = passages.select_related("source_content_type").in_bulk(ids)
+    return [rows[pk] for pk in ids if pk in rows]
+
+
+def _lexical_arm(passages: Any, query: str, *, first: int) -> list[RankedEvidence]:
+    terms = SearchQuery(query, search_type="websearch", config=SEARCH_CONFIG)
+    ids = (
+        passages.filter(search=terms)
+        .annotate(relevance=SearchRank(F("search"), terms, cover_density=True))
+        .first_per_group("source_content_type_id", "source_id", order_by=("-relevance", "ordinal", "pk"), limit=1)
+        .order_by("-relevance", "source_title", "source_content_type_id", "source_id", "ordinal", "pk")
+        .values_list("pk", flat=True)[:first]
+    )
+    return [RankedEvidence.from_passage(row) for row in _passage_rows(passages, ids)]
+
+
+def _embeddings(passages: Any) -> Any:
+    return (
+        apps.get_model("knowledge_graph_pgvector", "PassageEmbedding")
+        .objects.system_context(
+            reason="knowledge_graph_pgvector.retrieve_embeddings",
+        )
+        .filter(
+            passage__in=passages,
+            model_id=F("passage__embedding_model_id"),
+            deployment=F("passage__embedding_deployment"),
+        )
+        .exclude(deployment="")
+    )
+
+
+def _vector_arm(passages: Any, space: Any, vector: list[float], *, first: int) -> list[RankedEvidence]:
+    """Exact cosine ranking within one current deployed space."""
+
+    ids = (
+        space.annotate(
+            distance=Func(
+                F("embedding"),
+                Value(vector, output_field=VectorField()),
+                function="cosine_distance",
+                output_field=FloatField(),
+            )
+        )
+        .first_per_group(
+            "passage__source_content_type_id",
+            "passage__source_id",
+            order_by=("distance", "passage__ordinal", "pk"),
+            limit=1,
+        )
+        .order_by("distance", "passage__source_title", "passage__source_content_type_id", "passage__source_id", "pk")
+        .values_list("passage_id", flat=True)[:first]
+    )
+    return [RankedEvidence.from_passage(row) for row in _passage_rows(passages, ids)]
+
+
+def _vector_arms(
+    passages: Any,
+    query: str,
+    *,
+    first: int,
+    report_vaults: bool,
+) -> tuple[list[list[RankedEvidence]], list[RetrievalFailure], bool]:
+    embeddings = _embeddings(passages)
+    spaces = list(
+        embeddings.order_by("model_id", "deployment")
+        .values_list("model_id", "deployment")
+        .distinct()[: MAX_SEARCH_PAGE_SIZE + 1]
+    )
+    spaces_in_budget = spaces[:MAX_SEARCH_PAGE_SIZE]
+    deployments = admitted_deployments(
+        (pk for pk, _ in spaces_in_budget), using=passages.db, role=EMBEDDING_ROLE, admit=False
+    )
+    arms, failures = [], []
+    for model_id, deployment in spaces_in_budget:
+        space = embeddings.filter(model_id=model_id, deployment=deployment)
+        try:
+            binding = deployments.get(model_id)
+            if binding is None or binding[1] != deployment or not space.exists():
+                continue
+            with system_context(reason="knowledge_graph_pgvector.query_embedding"):
+                vector = _query_embedding(binding[0], deployment, query)
+            current = admitted_deployments([model_id], using=passages.db, role=EMBEDDING_ROLE, admit=False)
+            if model_id in current and current[model_id][1] == deployment:
+                arms.append(_vector_arm(passages, space, vector, first=first))
+        except Exception:
+            logging.getLogger(__name__).exception("Dropping failed query vector arm", extra={"model_id": model_id})
+            vaults = ()
+            if report_vaults:
+                ids = space.order_by().values_list("passage__namespace_id", flat=True).distinct()
+                vaults = tuple(
+                    str(vault.sqid)
+                    for vault in apps.get_model("knowledge", "Vault").objects.filter(pk__in=ids).order_by("pk")
+                )
+            failures.append(
+                RetrievalFailure(backend=PGVECTOR_BACKEND, arm="vector", vaults=vaults, message=VECTOR_FAILURE)
+            )
+    return arms, failures, len(spaces) > MAX_SEARCH_PAGE_SIZE
+
+
+def _page_passages(passages: Any) -> Any:
+    page_type = SourceKey(PAGE_CITATION, 0).content_type(passages.db)
+    return passages.filter(source_content_type_id=page_type.pk)
+
+
+def _link_arm(
+    passages: Any,
+    pages: Any,
+    seeds: Sequence[RankedEvidence],
+    *,
+    first: int,
+    page_fallback: bool,
+) -> list[RankedEvidence]:
+    """Rank a bounded one-hop structural arm, weighing outbound evidence twice."""
+
+    contributions = {
+        hit.key.pk: hit.score if hit.score is not None else 1 / (RRF_K + hit.rank)
+        for hit in seeds
+        if hit.key.model == PAGE_SOURCE
+    }
+    if not contributions:
+        return []
+    passages = _page_passages(passages)
+    if not page_fallback:
+        pages = pages.filter(pk__in=passages.values("source_id"))
+    outgoing = Q(source_page_id__in=contributions)
+    incoming = Q(target_page_id__in=contributions)
+    weights = [
+        when
+        for pk, score in sorted(contributions.items())
+        for when in (When(source_page_id=pk, then=Value(score)), When(target_page_id=pk, then=Value(0.5 * score)))
+    ]
+    neighbours = list(
+        _links(pages, tuple(contributions))
+        .exclude(outgoing & incoming)
+        .annotate(
+            neighbour=Case(When(outgoing, then=F("target_page_id")), default=F("source_page_id")),
+            title=Case(When(outgoing, then=F("target_page__title")), default=F("source_page__title")),
+            weight=Case(*weights, default=Value(0.0)),
+        )
+        .values("neighbour", "title")
+        .annotate(score=Sum("weight"))
+        .order_by("-score", "title", "neighbour")[:first]
+    )
+    ids = (
+        passages.filter(source_id__in=[row["neighbour"] for row in neighbours])
+        .first_per_group("source_id", order_by=("ordinal", "pk"), limit=1)
+        .order_by("source_id")
+        .values_list("pk", flat=True)
+    )
+    evidence = {row.source_id: RankedEvidence.from_passage(row) for row in _passage_rows(passages, ids)}
+    ranked = []
+    for row in neighbours:
+        pk = row["neighbour"]
+        hit = evidence.get(pk)
+        if hit is None and page_fallback:
+            hit = RankedEvidence(SourceKey(PAGE_SOURCE, pk), row["title"])
+        if hit is not None:
+            ranked.append(replace(hit, score=row["score"]))
+    return ranked
+
+
+def _rankings(
+    query: str,
+    *,
+    limit: int,
+    source_models: tuple[str, ...],
+    vault_ids: tuple[int, ...],
+    page_fallback: bool = False,
+) -> tuple[dict[str, list[RankedEvidence]], EvidenceGraph, Any, list[RetrievalFailure], bool]:
+    passages = _readable_passages(source_models=source_models, vault_ids=vault_ids)
+    pages = _pages(vault_ids)
+    if source_models and not {PAGE_SOURCE, PAGE_CITATION}.intersection(source_models):
+        pages = pages.none()
+    # A sentinel detects a full candidate arm without returning unbounded rows.
+    candidates = min(MAX_SEARCH_PAGE_SIZE, limit * CANDIDATE_MULTIPLIER)
+    lexical = _lexical_arm(passages, query, first=candidates + 1)
+    vector_arms, failures, truncated = _vector_arms(passages, query, first=candidates + 1, report_vaults=page_fallback)
+    arms = [lexical, *vector_arms]
+    truncated |= any(len(arm) > candidates for arm in arms)
+    arms = [arm[:candidates] for arm in arms]
+    seeds = reciprocal_rank_fusion(*arms, first=candidates)
+    links = _link_arm(passages, pages, seeds, first=candidates + 1, page_fallback=page_fallback)
+    graph = EvidenceGraph.expand(
+        passages,
+        [(hit.passage.pk, hit.rank) for hit in seeds if hit.passage is not None],
+        query,
+        options=GraphOptions.from_settings(),
+    )
+    graph_ranks = [
+        replace(RankedEvidence.from_passage(row), score=score) for row, score in graph.rank(first=candidates + 1)
+    ]
+    truncated |= len(links) > candidates or len(graph_ranks) > candidates
+    rankings = {
+        "vector": reciprocal_rank_fusion(*[arm[:candidates] for arm in vector_arms], first=limit + 1),
+        "lexical": lexical[: limit + 1],
+        "hybrid": seeds[: limit + 1],
+        "hybrid+G0": reciprocal_rank_fusion(*arms, links[:candidates], first=limit + 1),
+        "hybrid+G1": reciprocal_rank_fusion(*arms, links[:candidates], graph_ranks[:candidates], first=limit + 1),
+    }
+    return rankings, graph, pages, failures, truncated
+
+
+def _link_evidence(
+    pages: Any,
+    passages: Any,
+    keys: Iterable[SourceKey],
+    *,
+    options: GraphOptions,
+) -> tuple[list[tuple[SourceKey, SourceKey]], list[Any], bool]:
+    """Bound backlink branches under the native resolved and readable link scope."""
+
+    seeds = tuple(sorted(key.pk for key in keys if key.model == PAGE_SOURCE))
+    if not seeds:
+        return [], [], False
+    page_passages = _page_passages(passages)
+    pages = pages.filter(pk__in=page_passages.values("source_id"))
+    links = _links(pages, seeds)
+    pairs = set()
+    truncated = False
+    for endpoint in ("source_page_id", "target_page_id"):
+        rows = (
+            links.filter(**{f"{endpoint}__in": seeds})
+            .first_per_group(
+                endpoint, order_by=("source_page_id", "target_page_id", "pk"), limit=options.degree_cap + 1
+            )
+            .order_by("source_page_id", "target_page_id", "pk")
+            .values_list("source_page_id", "target_page_id")
+        )
+        counts: dict[int, int] = defaultdict(int)
+        index = 0 if endpoint == "source_page_id" else 1
+        for row in rows:
+            if counts[row[index]] == options.degree_cap:
+                truncated = True
+                continue
+            counts[row[index]] += 1
+            pairs.add(row)
+    truncated |= len(pairs) > options.node_limit
+    pairs = sorted(pairs)[: options.node_limit]
+    ids = (
+        page_passages.filter(source_id__in={pk for pair in pairs for pk in pair})
+        .first_per_group("source_id", order_by=("ordinal", "pk"), limit=1)
+        .order_by("source_id")
+        .values_list("pk", flat=True)
+    )
+    rows = _passage_rows(page_passages, ids)
+    keys = {row.source_id: row.source_key for row in rows}
+    link_keys = [(keys[source], keys[target]) for source, target in pairs if source in keys and target in keys]
+    return link_keys, rows, truncated
+
+
+def search(
+    query: str,
+    *,
+    first: int = 20,
+    source_models: tuple[str, ...] = (),
+    vault_ids: tuple[int, ...] = (),
+) -> GraphSearchResult:
+    """Search all current readable sources and return a bounded evidence graph."""
+
+    limit = max(0, min(first, MAX_SEARCH_PAGE_SIZE))
+    if not limit or not query.strip():
+        return GraphSearchResult()
+    require_database()
+    rankings, graph, pages, failures, truncated = _rankings(
+        query,
+        limit=limit,
+        source_models=source_models,
+        vault_ids=vault_ids,
+    )
+    ranked = rankings["hybrid+G1"]
+    graph = graph.current()
+    keys = {hit.key for hit in ranked} | graph.source_keys
+    snapshots = snapshots_for(keys)
+    hits = []
+    hit_sources = {}
+    for hit in ranked[:limit]:
+        snapshot = snapshots.get(hit.key)
+        if snapshot is None or hit.passage is None or not hit.passage.matches_source(snapshot):
+            continue
+        row = hit.passage
+        citation = GraphCitation.from_snapshot(snapshot)
+        hits.append(
+            GraphHit(
+                str(row.sqid),
+                len(hits) + 1,
+                snapshot.kind,
+                citation,
+                row.text(snapshot),
+                row.field,
+                tuple(row.heading_path),
+                row.start,
+                row.end,
+            )
+        )
+        hit_sources[hit.key] = snapshot
+    passages = _readable_passages(source_models=source_models, vault_ids=vault_ids)
+    links, link_evidence, link_truncated = _link_evidence(pages, passages, hit_sources, options=graph.options)
+    graph_sources = graph.matching_sources(snapshots) | hit_sources
+    linked_sources = snapshots_for({row.source_key for row in link_evidence})
+    graph_sources.update(
+        (row.source_key, linked_sources[row.source_key])
+        for row in link_evidence
+        if row.source_key in linked_sources and row.matches_source(linked_sources[row.source_key])
+    )
+    links = [(source, target) for source, target in links if source in graph_sources and target in graph_sources]
+    nodes, edges, graph_truncated = graph.project(hit_sources, graph_sources, links)
+    return GraphSearchResult(
+        tuple(hits),
+        nodes,
+        edges,
+        truncated or graph_truncated or link_truncated or len(ranked) > limit,
+        tuple(GraphSearchFailure(failure.backend, failure.arm, failure.message) for failure in failures),
+    )
+
+
+def _page_results(
+    ranked: Sequence[RankedEvidence], pages: dict[int, Any], snapshots: dict[SourceKey, SourceSnapshot], *, first: int
+) -> list[RetrievalHit]:
+    """Preserve Knowledge's page and passage result shapes at the boundary."""
+
+    hits = []
+    for hit in ranked:
+        page = pages.get(hit.key.pk)
+        if page is None:
+            continue
+        fields = {}
+        if hit.passage is not None:
+            snapshot = snapshots.get(hit.key)
+            if snapshot is None or not hit.passage.matches_source(snapshot):
+                continue
+            row = hit.passage
+            fields = {
+                "heading_path": tuple(row.heading_path),
+                "start": row.start,
+                "end": row.end,
+                "text": row.text(snapshot),
+            }
+        hits.append(RetrievalHit(page=page, rank=len(hits) + 1, score=hit.score, **fields))
+        if len(hits) == first:
+            break
+    return hits
 
 
 class PgvectorRetrievalBackend(RetrievalBackend):
-    """Fuse top passages, visible wikilinks and opt-in local entity evidence.
+    """Adapt shared ranking to Knowledge's existing page contracts."""
 
-    No distance is compared across models. Each model contributes a ranking;
-    Full-text, structural links and entities contribute rankings through the same RRF.
-    Providers fail visibly. A vault without a model still contributes full-text.
-    """
-
-    key = "pgvector"
+    key = PGVECTOR_BACKEND
     label = "Pgvector (hybrid)"
-
-    @staticmethod
-    def require_database() -> None:
-        """Refuse unsupported databases and missing extensions before retrieval."""
-
-        if connection.vendor != "postgresql":
-            raise ImproperlyConfigured("The pgvector retrieval backend requires PostgreSQL with the vector extension.")
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector')")
-            if not cursor.fetchone()[0]:
-                raise ImproperlyConfigured(
-                    "The vector extension is missing; ask an administrator to CREATE EXTENSION vector before migrate."
-                )
+    require_database = staticmethod(require_database)
 
     @classmethod
     def validate_selection(cls, vault: Any) -> None:
@@ -86,208 +486,35 @@ class PgvectorRetrievalBackend(RetrievalBackend):
             raise ValidationError({"retrieval_class": str(error)}) from error
 
     @staticmethod
-    def query_embedding(model: Any, query: str) -> list[float]:
-        """Cache a validated query vector by model and query; always re-admit egress."""
-
-        model.require_approved(EMBEDDING_ROLE)
-        model.require_capability({InferenceModelUse.EMBEDDING})
-        key = f"knowledge.query_embedding:{model.pk}:{hashlib.sha256(query.encode()).hexdigest()}"
-        vector = cache.get(key)
-        if vector is None:
-            if connection.in_atomic_block:
-                raise RuntimeError("Query embedding must execute outside a database transaction.")
-            vector = model.embed([query], input_type="query", role=EMBEDDING_ROLE)[0]
-            cache.set(key, vector, timeout=QUERY_CACHE_SECONDS)
-        return vector
-
-    @staticmethod
     def pages(vaults: Iterable[Any]) -> Any:
-        return (
-            apps.get_model("knowledge", "Page")
-            .objects.filter(
-                vault__in=vaults,
-                vault__is_trashed=False,
-            )
-            .untrashed()
-            .scoped()
-        )
-
-    @staticmethod
-    def _passages(pages: Any) -> Any:
-        return (
-            apps.get_model("knowledge_graph_pgvector", "Passage").objects.filter(page__in=pages)
-            .indexed().current().scoped()
-        )
-
-    @staticmethod
-    def _hits(passages: Iterable[Any]) -> list[RetrievalHit]:
-        """Batch source reads under the caller; never join guarded objects eagerly."""
-
-        rows = list(passages)
-        ids = {row.page_id for row in rows}
-        pages = apps.get_model("knowledge", "Page").objects.untrashed().filter(pk__in=ids).in_bulk()
-        bodies = apps.get_model("knowledge", "MarkdownPage").objects.untrashed().filter(pk__in=ids).in_bulk()
-        hits: list[RetrievalHit] = []
-        for row in rows:
-            page, markdown = pages.get(row.page_id), bodies.get(row.page_id)
-            if page is None or markdown is None or row.matches_source(markdown) is False:
-                continue
-            hits.append(row.to_hit(page, markdown, rank=len(hits) + 1))
-        return hits
-
-    @classmethod
-    def lexical_arm(cls, pages: Any, query: str, *, first: int) -> list[RetrievalHit]:
-        """Postgres websearch with the same simple configuration as the stored vector."""
-
-        terms = SearchQuery(query, search_type="websearch", config=SEARCH_CONFIG)
-        rows = (
-            cls._passages(pages)
-            .filter(search=terms)
-            .annotate(
-                relevance=SearchRank(F("search"), terms, cover_density=True),
-            )
-            .first_per_group("page_id", order_by=("-relevance", "ordinal", "pk"), limit=1)
-            .order_by(
-                "-relevance",
-                "page__title",
-                "page_id",
-                "ordinal",
-                "pk",
-            )[:first]
-        )
-        return cls._hits(rows)
-
-    @classmethod
-    def vector_arm(cls, pages: Any, model_id: int, vector: list[float], *, first: int) -> list[RetrievalHit]:
-        """Pre-scope before exact cosine ranking; keep each page's best passage."""
-
-        embedding_model = apps.get_model("knowledge_graph_pgvector", "PassageEmbedding")
-        rows = list(
-            embedding_model.objects.filter(
-                passage__in=cls._passages(pages),
-                model_id=model_id,
-            )
-            .annotate(
-                distance=Func(
-                    F("embedding"),
-                    Value(vector, output_field=VectorField()),
-                    function="cosine_distance",
-                    output_field=FloatField(),
-                )
-            )
-            .first_per_group(
-                "passage__page_id",
-                order_by=("distance", "passage__ordinal", "pk"),
-                limit=1,
-            )
-            .order_by("distance", "passage__page__title", "passage__page_id", "pk")
-            .values_list("passage_id", flat=True)[:first]
-        )
-        passages = cls._passages(pages).filter(pk__in=rows).in_bulk()
-        return cls._hits([passages[pk] for pk in rows if pk in passages])
-
-    @classmethod
-    def link_arm(cls, pages: Any, seeds: Sequence[RetrievalHit], *, first: int) -> list[RetrievalHit]:
-        """One hop only, with both endpoints scoped; outgoing links weigh twice incoming."""
-
-        if not seeds:
-            return []
-        contributions = {hit.page.pk: hit.score if hit.score is not None else 1 / (RRF_K + hit.rank) for hit in seeds}
-        links = (
-            apps.get_model("knowledge", "Link")
-            .objects.filter(
-                Q(source_page_id__in=contributions) | Q(target_page_id__in=contributions),
-                is_resolved=True,
-                source_page__in=pages,
-                target_page__in=pages,
-            )
-            .scoped()
-            .order_by("source_page_id", "target_page_id", "pk")
-        )
-        scores: dict[int, float] = defaultdict(float)
-        for source, target in links.values_list("source_page_id", "target_page_id"):
-            if source in contributions and target not in contributions:
-                scores[target] += contributions[source]
-            if target in contributions and source not in contributions:
-                scores[source] += contributions[target] * 0.5
-        neighbours = list(pages.filter(pk__in=scores))
-        neighbours.sort(key=lambda page: (-scores[page.pk], page.title, page.pk))
-        neighbours = neighbours[:first]
-        evidence = cls._passages(pages.filter(pk__in=[page.pk for page in neighbours])).first_per_group(
-            "page_id",
-            order_by=("ordinal", "pk"),
-            limit=1,
-        )
-        hits = {hit.page.pk: hit for hit in cls._hits(evidence)}
-        return [
-            replace(hits.get(page.pk, RetrievalHit(page=page, rank=rank)), rank=rank, score=scores[page.pk])
-            for rank, page in enumerate(neighbours, 1)
-        ]
-
-    @classmethod
-    def graph_arm(cls, pages: Any, seeds: Sequence[RetrievalHit], query: str, *, first: int) -> list[RetrievalHit]:
-        """Rank current evidence through the opt-in local entity graph."""
-
-        if not pages.filter(vault__extraction_model__isnull=False).exists():
-            return []
-        ranked = local_passages(cls._passages(pages), seeds, query, first=first)
-        scores = {row.page_id: score for row, score in ranked}
-        return [replace(hit, score=scores[hit.page.pk]) for hit in cls._hits([row for row, _ in ranked])]
+        ids = tuple(vault.pk for vault in vaults)
+        return _pages(ids) if ids else _pages(()).none()
 
     @classmethod
     def rankings(cls, vaults: Iterable[Any], query: str, *, first: int = 20) -> dict[str, RetrievalResult]:
-        """Production arms and cumulative graph ablations, sharing each provider call.
-
-        ``hybrid+G1`` includes G0 and the opt-in entity arm. These are the exact
-        rankings used by search and the evaluation command, not a second pipeline.
-        """
+        """Project the same production arms for Knowledge search and evaluation."""
 
         limit = max(0, min(first, MAX_SEARCH_PAGE_SIZE))
-        if not limit or not query.strip():
+        ids = tuple(vault.pk for vault in vaults)
+        if not limit or not query.strip() or not ids:
             return {arm: RetrievalResult() for arm in RETRIEVAL_ARMS}
         cls.require_database()
-        vaults = tuple(vaults)
-        pages = cls.pages(vaults)
-        # Candidate overfetch lets fusion recover pages outside either arm's top N.
-        candidates = min(MAX_SEARCH_PAGE_SIZE, limit * CANDIDATE_MULTIPLIER)
-        lexical = cls.lexical_arm(pages, query, first=candidates)
-        vector_arms = []
-        failures = []
-        groups: dict[int, list[Any]] = defaultdict(list)
-        for vault in vaults:
-            if vault.embedding_model_id is not None:
-                groups[vault.embedding_model_id].append(vault)
-        for model_id, group in sorted(groups.items()):
-            group_pages = pages.filter(vault__in=group)
-            if not group_pages.exists():
-                continue
-            # Readers need page access, not catalogue grants. Only the approved
-            # provider call is elevated; every evidence query remains actor-scoped.
-            try:
-                with system_context(reason="knowledge_graph_pgvector.query_embedding"):
-                    model = apps.get_model("agents", "InferenceModel").objects.get(pk=model_id)
-                    vector = cls.query_embedding(model, query)
-                vector_arms.append(cls.vector_arm(group_pages, model_id, vector, first=candidates))
-            except Exception:
-                logging.getLogger(__name__).exception("Dropping failed query vector arm", extra={"model_id": model_id})
-                failures.append(RetrievalFailure(
-                    backend=cls.key, arm="vector", vaults=tuple(str(vault.sqid) for vault in group),
-                    message="Query embedding or vector ranking failed; other retrieval arms remain available.",
-                ))
-        arms = [lexical, *vector_arms]
-        seeds = reciprocal_rank_fusion(*arms, first=candidates)
-        links = cls.link_arm(pages, seeds, first=candidates)
-        graph = cls.graph_arm(pages, seeds, query, first=candidates)
-        rankings = {
-            "vector": reciprocal_rank_fusion(*vector_arms, first=limit),
-            "lexical": lexical[:limit],
-            "hybrid": seeds[:limit],
-            "hybrid+G0": reciprocal_rank_fusion(*arms, links, first=limit),
-            "hybrid+G1": reciprocal_rank_fusion(*arms, links, graph, first=limit),
-        }
+        rankings, _, pages, failures, _ = _rankings(
+            query,
+            limit=limit,
+            source_models=(PAGE_SOURCE,),
+            vault_ids=ids,
+            page_fallback=True,
+        )
+        keys = {hit.key for arm in rankings.values() for hit in arm}
+        scoped_pages = pages.in_bulk({key.pk for key in keys})
+        snapshots = snapshots_for(keys)
         return {
-            arm: RetrievalResult(hits=hits, failures=[] if arm == "lexical" else failures)
-            for arm, hits in rankings.items()
+            arm: RetrievalResult(
+                hits=_page_results(ranked, scoped_pages, snapshots, first=limit),
+                failures=[] if arm == "lexical" else failures,
+            )
+            for arm, ranked in rankings.items()
         }
 
     @classmethod
@@ -296,32 +523,46 @@ class PgvectorRetrievalBackend(RetrievalBackend):
 
     @classmethod
     def related_to(cls, page: Any, *, first: int = 5) -> list[RetrievalHit]:
-        """Fuse current-model centroid neighbours and readable structural links."""
+        """Fuse deployed-space centroid neighbours and readable structural links."""
 
         limit = max(0, min(first, MAX_SEARCH_PAGE_SIZE))
         if not limit:
             return []
-        page_model = apps.get_model("knowledge", "Page")
-        source = page_model.objects.untrashed().filter(pk=page.pk).first()
+        source = apps.get_model("knowledge", "Page").objects.untrashed().filter(pk=page.pk).first()
         if source is None:
             return []
-        vault = apps.get_model("knowledge", "Vault").objects.untrashed().filter(pk=source.vault_id).first()
-        if vault is None or vault.retrieval_class != cls.key:
+        vault = (
+            apps.get_model("knowledge", "Vault")
+            .objects.untrashed()
+            .filter(pk=source.vault_id, retrieval_class=cls.key)
+            .first()
+        )
+        if vault is None:
             return []
         cls.require_database()
-        pages = cls.pages((vault,))
+        pages = _pages((vault.pk,))
+        passages = _readable_passages(source_models=(PAGE_SOURCE,), vault_ids=(vault.pk,))
         candidates = min(MAX_SEARCH_PAGE_SIZE, limit * CANDIDATE_MULTIPLIER)
-        neighbours = pages.exclude(pk=source.pk)
         vectors = []
-        if vault.embedding_model_id is not None:
-            embeddings = apps.get_model("knowledge_graph_pgvector", "PassageEmbedding")
-            centroid = embeddings.objects.filter(
-                passage__in=cls._passages(pages.filter(pk=source.pk)),
-                model_id=vault.embedding_model_id,
-            ).aggregate(value=Avg("embedding"))["value"]
-            if centroid is not None and any(centroid):
-                vectors = cls.vector_arm(
-                    neighbours, vault.embedding_model_id, [float(value) for value in centroid], first=candidates,
-                )
-        links = cls.link_arm(pages, [RetrievalHit(page=source, rank=1)], first=candidates)
-        return reciprocal_rank_fusion(vectors, links, first=limit)
+        embeddings = _embeddings(passages.filter(source_id=source.pk))
+        space = embeddings.order_by("model_id").values_list("model_id", "deployment").first()
+        if space is not None:
+            model_id, deployment = space
+            current = admitted_deployments([model_id], using=passages.db, role=EMBEDDING_ROLE, admit=False)
+            if model_id in current and current[model_id][1] == deployment:
+                centroid = embeddings.filter(model_id=model_id, deployment=deployment).aggregate(
+                    value=Avg("embedding"),
+                )["value"]
+                if centroid is not None and any(centroid):
+                    neighbours = passages.exclude(source_id=source.pk)
+                    vectors = _vector_arm(
+                        neighbours,
+                        _embeddings(neighbours).filter(model_id=model_id, deployment=deployment),
+                        [float(value) for value in centroid],
+                        first=candidates,
+                    )
+        seed = RankedEvidence(SourceKey(PAGE_SOURCE, source.pk), source.title)
+        links = _link_arm(passages, pages, [seed], first=candidates, page_fallback=True)
+        ranked = reciprocal_rank_fusion(vectors, links, first=limit + 1)
+        keys = {hit.key for hit in ranked}
+        return _page_results(ranked, pages.in_bulk({key.pk for key in keys}), snapshots_for(keys), first=limit)
