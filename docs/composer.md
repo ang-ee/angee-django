@@ -214,10 +214,12 @@ authors through native `makemigrations` the first migration of each label that h
 no migration files, in one call. So a fresh host gets its whole initial history,
 and an addon installed later gets its first migration. A label that has files is
 left as it is. It refuses, authoring nothing, a label without files whose database
-records applied migrations for it, and labels with files whose models have
-unwritten changes: native `makemigrations` would also write those changes for a
-new label that depends on them. Review and commit what it wrote. Every change to a
-label that has history is authored, reviewed and committed before provisioning.
+records applied migrations for it. When it has new labels to write, it also
+refuses while labels with files have unwritten model changes, since native
+`makemigrations` could write those changes too for a new label that depends on
+them; with no new labels it authors nothing, and `provision` reports such a change
+itself. Review and commit what it wrote. Every change to a label that has history
+is authored, reviewed and committed before provisioning.
 
 Data upgrades use native `RunPython` or `RunSQL` operations with explicit Django
 dependencies. Use the historical `apps` registry and the schema editor's database

@@ -204,9 +204,10 @@ materializes its framework sources and boots the complete stack.
    addon you install, so its first migration is written for you. A label that
    already has history is left as it is: after a model change, author its
    migrations with `uv run --no-sync python manage.py makemigrations`, review and
-   commit them, and restart. The job writes nothing, and says why, while a label
-   with history has such an unwritten change, or while a label with no history
-   files has applied migrations recorded in the database
+   commit them, and restart. When the job has new labels to write, it writes
+   nothing and says why while a label with history has such an unwritten change;
+   it also refuses a label with no history files whose database already records
+   applied migrations
    ([project migration history](../composer.md#project-migration-history)).
    The first provision also creates the administrator you sign in as:
    `admin_username` (`admin` by default) with the generated `admin-password`

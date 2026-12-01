@@ -173,7 +173,8 @@ def test_a_new_label_pointing_into_a_label_with_an_unwritten_change_is_refused(t
     _compose(tmp_path, (*APPS, "new_app"), environment)
     output = _ok(tmp_path, environment, REFUSE)
     assert "REFUSED initial_history: native migration history does not match composed models: bootstrap_app:" in output
-    assert "write and review their migrations first" in output
+    assert "The initial migrations of new_app are waiting" in output
+    assert "then run the chain again (Restart application)" in output
     assert "Nothing was authored." in output
     assert _history(tmp_path) == before
 

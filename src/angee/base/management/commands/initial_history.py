@@ -32,10 +32,11 @@ class Command(BaseCommand):
       refused: a new initial migration there would be recorded as applied and never
       checked against the schema.
 
-    Native ``makemigrations <labels>`` also writes the pending changes of the labels the
-    new ones depend on, so the labels that have history must first be model-clean, by
-    the same ``check_native_history`` that ``check_migrations`` and ``provision`` run.
-    A refusal authors nothing.
+    Native ``makemigrations <labels>`` can also write the pending changes of the labels
+    the new ones depend on, so when there are new labels to write, the labels that have
+    history must first be model-clean, by the same ``check_native_history`` that
+    ``check_migrations`` and ``provision`` run. A refusal authors nothing. With no new
+    labels the command authors nothing, and ``provision`` reports such a change itself.
 
     Interim owner: initial authoring is generic composition lifecycle, which belongs to
     django-compose beside ``check_migrations``, ``retire_history`` and
@@ -72,9 +73,11 @@ class Command(BaseCommand):
             check_native_history(apps, labels=sorted(authored))
         except RuntimeError as error:
             raise CommandError(
-                f"initial_history: {error}. Those labels have history, so write and review their "
-                "migrations first (manage.py makemigrations <label>); writing the new labels' initial "
-                "migrations would write those changes too. Nothing was authored."
+                f"initial_history: {error}. The initial migrations of {', '.join(new)} are waiting, but "
+                "those labels have history: write and review their migrations "
+                "(manage.py makemigrations <label>), then run the chain again (Restart application). "
+                "Writing the new labels now could write those changes too, and provision refuses them "
+                "anyway. Nothing was authored."
             ) from error
         alias = options["database"]
         wait_for_database(self, options["wait_db"], using=alias)
