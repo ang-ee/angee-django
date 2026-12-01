@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, time, timezone
 
 import pytest
 from django.core.exceptions import ImproperlyConfigured, ValidationError
@@ -84,3 +84,18 @@ def test_native_numeric_conversion_failures_are_record_refusals(value):
     mapping = SampleMapping()
     with pytest.raises(ValueError, match="A mapped number could not be converted"):
         mapping.clean({"quantity": value}, {"total": "quantity"}, config=SampleConfig())
+
+
+
+def test_projection_preserves_distinct_datetimes_and_times_below_one_millisecond():
+    mapping = SampleMapping()
+    values = [
+        mapping.project(
+            {"moment": datetime(2026, 12, 1, 1, 2, 3, micros, tzinfo=timezone.utc),
+             "clock": time(1, 2, 3, micros)},
+            integration=None, external_key="row", config=None,
+        ).values
+        for micros in (123456, 123457)
+    ]
+    assert [datetime.fromisoformat(value["moment"]).microsecond for value in values] == [123456, 123457]
+    assert [time.fromisoformat(value["clock"]).microsecond for value in values] == [123456, 123457]

@@ -2,17 +2,16 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import InvalidOperation
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.core.serializers.json import DjangoJSONEncoder
 from import_export.fields import Field
 
 from angee.base.implementations import ImplBase
+from angee.base.validators import get_type_adapter
 
 if TYPE_CHECKING:
     from django.db.models import Model
@@ -105,7 +104,7 @@ class FieldMapping(ImplBase):
     ) -> MappingProjection:
         """Project cleaned slots to JSON. Override to include reference resolution, evidence or warnings."""
 
-        return MappingProjection(json.loads(json.dumps(dict(row), cls=DjangoJSONEncoder, allow_nan=False)))
+        return MappingProjection(get_type_adapter(dict[str, Any]).dump_python(dict(row), mode="json"))
 
     def apply_record(
         self, values: Mapping[str, Any], *, link: RecordLink, owner: Any, config: BaseModel | None,
