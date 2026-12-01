@@ -10,7 +10,6 @@ from django.db import transaction
 from django_compose.models import Composable
 from rebac import actor_context, system_context
 
-from angee.base.querysets import row_lock_queryset
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.errors import IntegrationError
 from angee.integrate.streams import open_stream, reset_stream
@@ -124,7 +123,8 @@ class ImapChannel(Composable, extends="messaging.Channel"):
     def sign_in_with_password(self, *, username: str, password: str, actor: Any) -> None:
         """Sign this IMAP channel in with a username and password: re-entered in place, or switched to from an account.
 
-        Its owner chooses, holding ``write`` (``Integration.require_choose_credential``),
+        Its owner chooses, holding ``write`` (``Integration.require_choose_credential``,
+        judged again on the row it locks, ``Integration.lock_for_credential_choice``),
         in this direction as in the other (:meth:`sign_in_with_account`). A channel
         signed in with a password keeps its row, config, cursor and credential
         identity; only the encrypted material is replaced, validated by the
@@ -141,7 +141,7 @@ class ImapChannel(Composable, extends="messaging.Channel"):
         self._require_imap()
         material = {"username": str(username).strip(), "password": str(password)}
         with system_context(reason="messaging_integrate_imap.sign_in_with_password"), transaction.atomic():
-            row = self._locked(actor)
+            row = self.lock_for_credential_choice(actor)
             credential = row.credential
             if credential is None:
                 raise ValidationError("This channel has no credential; connect it again.")
@@ -162,7 +162,8 @@ class ImapChannel(Composable, extends="messaging.Channel"):
     def sign_in_with_account(self, credential: Credential, *, actor: Any) -> None:
         """Sign this IMAP channel in with one of its owner's OAuth accounts, read through the account's provider.
 
-        Its owner chooses, holding ``write`` (``Integration.require_choose_credential``),
+        Its owner chooses, holding ``write`` (``Integration.require_choose_credential``,
+        judged again on the row it locks, ``Integration.lock_for_credential_choice``),
         and only one of their own connected accounts (``CredentialManager.connected_for``)
         whose provider declares IMAP access (``ImapChannelBackend.imap_access``).
         Integrate's attachment then applies the account binding and the backend's
@@ -187,7 +188,7 @@ class ImapChannel(Composable, extends="messaging.Channel"):
                     {"credential": f"{label} offers no IMAP access. Choose an account of a provider that does."}
                 )
             with transaction.atomic():
-                row = self._locked(actor)
+                row = self.lock_for_credential_choice(actor)
                 vendor = type(row).objects.default_vendor(row.backend_class, oauth_client.slug)
                 row._switch_sign_in(credential, vendor=vendor)
         self.refresh_from_db()
@@ -200,24 +201,10 @@ class ImapChannel(Composable, extends="messaging.Channel"):
             raise ValidationError("Only an IMAP channel signs in with a mailbox login or account.")
         return backend
 
-    def _locked(self, actor: Any) -> Any:
-        """Return this channel's row read under its lock, held to the caller's commit, its owner rule judged again.
-
-        Read structurally (``row_lock_queryset``). The verbs check
-        ``Integration.require_choose_credential`` early on the copy they were
-        handed, for a fast refusal; the locked row decides, so an ownership
-        transfer committed in between (which releases the previous owner's
-        sign-in) is never undone by a switch read before it.
-        """
-
-        row = row_lock_queryset(type(self)).get(pk=self.pk)
-        row.require_choose_credential(actor)
-        return row
-
     def _switch_sign_in(self, credential: Credential, *, vendor: Any, type_server: bool = False) -> None:
         """Point this locked row at ``credential`` under ``vendor``; retire the credential it replaces.
 
-        Runs on the row read under its lock (:meth:`_locked`), in the caller's
+        Runs on the row read under its lock (``Integration.lock_for_credential_choice``), in the caller's
         transaction, so its config is the stored one, never a copy read before.
         ``type_server`` types the server the previous sign-in read when the config
         names none, which a password needs. A held new-mail starting point is kept
