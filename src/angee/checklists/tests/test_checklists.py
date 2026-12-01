@@ -37,9 +37,10 @@ from tests.checklistdemo.models import CraneInspection, Inspection, Notice, Repo
 from tests.mtidemo.models import MtiParent
 
 from angee.base.permissions import bind_rebac_schema
-from angee.checklists.contracts import Checklist, ChecklistCategory, ChecklistItem, ChecklistStatus
+from angee.checklists.contracts import Checklist, ChecklistCategory, ChecklistFinding, ChecklistItem, ChecklistStatus
 from angee.checklists.managers import (
     ChecklistStatuses,
+    StaleChecklistRevision,
     checklist_category_status,
     checklist_next_blocking,
     checklist_status,
@@ -959,3 +960,70 @@ def test_assessing_one_record_reads_statuses_and_results_in_one_statement(world:
     ]
     assert [(ref.model, ref.id) for ref in items["owner"].evidence] == [("checklistdemo.Report", world.report.sqid)]
     assert (items["signature"].status, items["signature"].result) == ("not_checked", None)
+
+
+def test_a_stale_batch_cannot_replace_current_findings_or_lose_successful_siblings(world: Any) -> None:
+    keys = world.inspection.checklist().keys
+    with actor_context(world.writer):
+        obsolete = world.inspection.checklist_revision()
+    with system_context(reason="tests.checklists.batch.inputs"):
+        Inspection.objects.filter(pk=world.inspection.pk).update(notes="Current inspection")
+    with actor_context(world.writer):
+        current = world.inspection.checklist_revision()
+        assert current != obsolete
+        results = world.inspection.checklist_record_batch(
+            revision=current,
+            results=[
+                ChecklistFinding(key, "unresolved", "Evaluator unavailable") if key == "signature"
+                else ChecklistFinding(key, "passed", evidence=[world.report])
+                for key in keys
+            ],
+        )
+        with pytest.raises(StaleChecklistRevision):
+            world.inspection.checklist_record_batch(
+                revision=obsolete, results=[ChecklistFinding(key, "risk") for key in keys],
+            )
+        with pytest.raises(ValidationError, match="exactly one"):
+            world.inspection.checklist_record_batch(revision=current, results=[ChecklistFinding("owner", "risk")])
+        with pytest.raises(ValidationError, match="outcome"):
+            world.inspection.checklist_record_batch(
+                revision=current,
+                results=[ChecklistFinding(key, "not_checked" if key == keys[-1] else "risk") for key in keys],
+            )
+    assessment = _assert_parity(world, world.writer)
+    assert assessment.complete and not assessment.stale
+    assert [item.result.pk for item in assessment.items] == [result.pk for result in results]
+    assert [(item.key, item.status) for item in assessment.items] == [
+        (key, "unresolved" if key == "signature" else "passed") for key in keys
+    ]
+
+
+def test_explicit_supersession_needs_current_readable_replacement_findings(world: Any, monkeypatch) -> None:
+    declaration = world.inspection.checklist()
+    monkeypatch.setattr(
+        Inspection, "checklist",
+        classmethod(lambda cls: declaration.extend(supersessions={"retired": ("owner", "signature")})),
+    )
+    with system_context(reason="tests.checklists.retired"):
+        old = ChecklistResult.objects.create(
+            key="retired", status="risk", detail="Historical finding.", revision="",
+            content_type=ContentType.objects.get_for_model(Inspection), object_id=world.inspection.pk,
+        )
+    for key in declaration.keys:
+        if key != "signature":
+            _record(world, key, "passed")
+    assert _assert_parity(world, world.writer).status == "risk"
+
+    _record(world, "signature", "passed", evidence=(world.report,))
+    visible = _assert_parity(world, world.writer)
+    assert visible.status == "passed"
+    assert "retired" not in [item.key for item in visible.items]
+    hidden = _assert_parity(world, world.reader)
+    assert hidden.status == "risk"
+    assert "retired" in [item.key for item in hidden.items]
+
+    with system_context(reason="tests.checklists.supersession.inputs"):
+        Inspection.objects.filter(pk=world.inspection.pk).update(notes="Current inspection")
+    stale = _assert_parity(world, world.writer)
+    assert stale.status == "risk"
+    assert any(item.result == old for item in stale.items)

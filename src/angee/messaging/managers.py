@@ -28,13 +28,14 @@ import logging
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
+from contextvars import Context
 from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta
 from email.utils import getaddresses
 from functools import partial, reduce
 from itertools import batched
 from operator import or_
-from typing import TYPE_CHECKING, Any, NamedTuple, Self, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Self, TypedDict, cast
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -80,7 +81,7 @@ from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched_objects
 from angee.base.querysets import AngeeQuerySet, MergeableQuerySet, row_lock_queryset
 from angee.base.refs import generic_pointer_model, generic_pointer_target
 from angee.base.search import SEARCH_CONFIG, stamp_search_vector
-from angee.base.serialization import STRINGIFIED_JSON, strip_null_bytes
+from angee.base.serialization import STRINGIFIED_JSON, canonical_json, strip_null_bytes
 from angee.base.signals import mute_changes
 from angee.graphql.actions import ActionResult, ActionSelectionInput, many_actions, validate_action_selection
 from angee.integrate.errors import IntegrationError, doubling_backoff, safe_integration_failure
@@ -106,6 +107,7 @@ from angee.messaging.constants import (
     SYSTEM_CHANNEL_BACKEND,
     SYSTEM_CHANNEL_XREF,
 )
+from angee.messaging.delivery import ConfirmedDeliveryAbsent, DeliveryAdmission, DeliveryAdmissionRef, DeliveryDeferred
 from angee.messaging.email import header_text, require_carried
 from angee.messaging.events import message_ingested
 from angee.messaging.expressions import AttachedFileSkipReason
@@ -116,6 +118,7 @@ from angee.parties.models import Handle
 from angee.provenance.context import changeset, changeset_model, require_changeset
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
+from angee.provenance.evidence import EvidenceReference
 from angee.storage.uploads import attachment_extension, fallback_attachment_name, truncate_filename
 
 if TYPE_CHECKING:
@@ -2565,6 +2568,15 @@ class MessageQuerySet[MessageT: Message](MergeableQuerySet[MessageT], TrashQuery
 
         return self.filter(self.inbox_q())
 
+    def for_delivery_admission(self, key: str, *, subject: models.Model) -> Self:
+        """Read this policy's retained mail for a subject under the caller's scope."""
+        reference = EvidenceReference.of(subject)
+        return self.filter(
+            delivery_admission_kind=key,
+            delivery_admission__subject__model=reference.model,
+            delivery_admission__subject__id=reference.id,
+        )
+
     def due_deliveries(self, *, now: datetime) -> Self:
         """Due unclaimed holds/retries and lost dispatches, never an uncertain effect."""
 
@@ -3163,6 +3175,7 @@ class _Outgoing:
     attachments: tuple[Any, ...] = ()
     queued: bool = False
     scheduled_at: datetime | None = None
+    delivery_admission: DeliveryAdmissionRef | None = None
 
 
 _OUTGOING_ACTOR = SubjectRef.of("messaging/system", "outgoing")
@@ -3319,6 +3332,8 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         subject: str = "",
         text: str = "",
         html: str = "",
+        idempotency_key: str | None = None,
+        delivery_admission: DeliveryAdmissionRef | None = None,
     ) -> MessageT:
         """Write one email on the system channel as named system work, queued for delivery; return the row unbound.
 
@@ -3344,25 +3359,71 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         from settings (``OUTBOUND_EMAIL_NOT_CONFIGURED``, or the sender under
         ``channel``), none of which writes a permission audit row; then, after
         the lookup's own audit row, :class:`SystemChannelMissing` and a channel
-        that is not connected (``OUTBOUND_EMAIL_CHANNEL_MISSING``). Each call is
-        a new message with its own Message-ID.
+        that is not connected (``OUTBOUND_EMAIL_CHANNEL_MISSING``). An unkeyed call
+        creates a new message. A key names one send in this reason's scope;
+        an exact replay returns the original Message.
         """
 
         if not reason.strip():
             raise ValueError("System mail requires a named reason.")
-        _require_at_most(settings.ANGEE_MESSAGING_MAX_RECIPIENTS, "recipients", (("to", to), ("cc", cc), ("bcc", bcc)))
-        outgoing = self._validate_outgoing(
-            channel=None, parent=None, record=None, sender=None, to=to, cc=cc, bcc=bcc, subject=subject,
-            text=text, html=html, attachments=(), local={}, queued=True, scheduled_at=None,
-        )
-        channel_model = apps.get_model("messaging", "Channel")
-        channels = channel_model.objects
-        channels._require_system_mail()
-        channel = channels.system_channel()
-        return self._write_outgoing(
-            replace(outgoing, channel=channel), actor=None, fingerprint={}, idempotency_key=None, admit=None,
-            reason=reason,
-        )
+
+        @sensitive_variables()
+        def send() -> MessageT:
+            _require_at_most(
+                settings.ANGEE_MESSAGING_MAX_RECIPIENTS, "recipients", (("to", to), ("cc", cc), ("bcc", bcc)),
+            )
+            outgoing = self._validate_outgoing(
+                channel=None, parent=None, record=None, sender=None, to=to, cc=cc, bcc=bcc, subject=subject,
+                text=text, html=html, attachments=(), local={}, queued=True, scheduled_at=None,
+            )
+            if delivery_admission is not None:
+                self.model.delivery_admission_kind.field.resolve_class(delivery_admission.key)
+                data = delivery_admission.stored()
+                try:
+                    stored = canonical_json(data)
+                except (TypeError, ValueError):
+                    raise ValidationError("Delivery admission requires finite JSON arguments.") from None
+                if (delivery_admission.key == DeliveryAdmission.key or len(stored.encode()) > 16384
+                        or strip_null_bytes(data) != data):
+                    raise ValidationError("Delivery admission requires a declared policy and bounded arguments.")
+            channel_model = apps.get_model("messaging", "Channel")
+            channels = channel_model.objects
+            channels._require_system_mail()
+            channel = channels.system_channel()
+            return self._write_outgoing(
+                replace(outgoing, channel=channel, delivery_admission=delivery_admission), actor=None, fingerprint={},
+                idempotency_key=None, admit=None, reason=reason,
+            )
+
+        if idempotency_key is not None:
+            return self.keyed_system_send(
+                f"messaging.compose_as_system:{reason}", idempotency_key,
+                values={
+                    "to": to, "cc": cc, "bcc": bcc, "subject": subject, "text": text, "html": html,
+                    "admission": None if delivery_admission is None else {
+                        "key": delivery_admission.key, **delivery_admission.stored(),
+                    },
+                },
+                send=send,
+            )
+        return send()
+
+    @sensitive_variables()
+    def keyed_system_send(
+        self, scope: str, key: str, *, values: Mapping[str, Any], send: Callable[[], MessageT],
+        unavailable: str = "The claimed system send is unavailable.",
+    ) -> MessageT:
+        """Run an already-authorized send once and replay its retained Message before rendering."""
+        with changeset(fresh=True), transaction.atomic():
+            original = changeset_model().objects.claim_created(
+                scope, key, values=values, model=self.model,
+                unavailable=ValidationError({"idempotency_key": ValidationError(unavailable, code="unavailable")}),
+            )
+            if original is not None:
+                return self.replay_claimed(original)
+            message = send()
+            require_changeset().record_created(message)
+            return message
 
     @staticmethod
     def replay_claimed(original: MessageT) -> MessageT:
@@ -3634,12 +3695,15 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                         sender = handle_model.objects.upsert(
                             platform=handle_model.Platform.EMAIL, value=address, display_name=name,
                         )
+                admission = outgoing.delivery_admission
                 message = self.create(
                     parent=outgoing.parent, thread_id=thread_id, channel_id=outgoing.channel.pk, sender=sender,
                     platform=outgoing.platform, direction=self.model.Direction.OUTBOUND,
                     status=self.model.MessageStatus.QUEUED if outgoing.queued else self.model.MessageStatus.DRAFT,
                     scheduled_at=outgoing.scheduled_at, message_type=outgoing.kind, external_id=external_id,
                     preview=_preview(outgoing.body), metadata=outgoing.metadata, created_by_id=created_by_id,
+                    delivery_admission_kind=admission.key if admission else DeliveryAdmission.key,
+                    delivery_admission=admission.stored() if admission else {},
                 )
                 position = self._write_envelope_parts(message, subject=subject, created_by_id=created_by_id)
                 self._build_parts(message, outgoing.body, parent=None, position=position, created_by_id=created_by_id)
@@ -3733,28 +3797,83 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         return rows
 
     def cancel_delivery(self, message: Any) -> None:
-        """Disarm a removed outbound draft/queue under the same settlement row lock."""
+        """Disarm a removed outbound draft/queue under the native settlement row lock."""
+        self._cancel_delivery(message, reason="messaging.delivery.cancel", supersede=False)
 
-        with system_context(reason="messaging.delivery.cancel"), transaction.atomic():
-            row = self.sudo(reason="messaging.delivery.cancel").lock_if_supported().get(pk=message.pk)
-            if row.direction == "outbound" and row.status != "uncertain" and (
-                row.delivery_needs_reconciliation
-                or (row.status in ("draft", "queued") and row.delivery_claim is not None)
-            ):
-                self._mark_delivery_uncertain(row)
-            elif row.direction == "outbound" and row.status in ("draft", "queued"):
-                row.status = self.model.MessageStatus.FAILED
-                row.scheduled_at = row.delivery_lease_until = None
-                row.metadata = {
-                    **(row.metadata or {}), "local": {**row.local_metadata, "delivery_error": "Delivery cancelled."},
-                }
-                row.save(update_fields=("status", "scheduled_at", "delivery_lease_until", "metadata", "updated_at"))
+    def supersede_delivery(self, message: Any, *, reason: str) -> None:
+        """Fence pending guarded mail from future effects while retaining its history."""
+        if not reason.strip():
+            raise ValueError("Superseding delivery requires a named reason.")
+        if not is_sudo():
+            raise PermissionDenied("Supersession requires a named system delivery owner.")
+        self._cancel_delivery(message, reason=reason, supersede=True)
+
+    def _cancel_delivery(self, message: Any, *, reason: str, supersede: bool) -> None:
+        with system_context(reason=reason), transaction.atomic():
+            row = self.sudo(reason=reason).lock_if_supported().get(pk=message.pk)
+            if supersede and row.delivery_admission_ref is None:
+                raise ValidationError("Only a declared delivery owner can supersede a retained Message.")
+            self._cancel_delivery_row(row, supersede=supersede)
             message.status = row.status
             message.scheduled_at = row.scheduled_at
             message.delivery_lease_until = row.delivery_lease_until
             message.delivery_possibly_accepted = row.delivery_possibly_accepted
             message.delivery_operator_only = row.delivery_operator_only
+            message.delivery_superseded = row.delivery_superseded
             message.metadata = row.metadata
+
+    def _cancel_delivery_row(self, row: Any, *, supersede: bool, known_absent: bool = False) -> None:
+        if row.direction != "outbound" or row.status == "sent":
+            return
+        fields = []
+        if supersede and not row.delivery_superseded:
+            row.delivery_superseded = True
+            fields.append("delivery_superseded")
+        unclaimed = (
+            row.status in ("draft", "queued") and row.delivery_claim is None and not row.delivery_needs_reconciliation
+        )
+        if known_absent or unclaimed:
+            row.status = self.model.MessageStatus.FAILED
+            row.scheduled_at = row.delivery_lease_until = row.delivery_claim = None
+            row.delivery_possibly_accepted = False
+            row.metadata = {
+                **(row.metadata or {}),
+                "local": {**row.local_metadata, "delivery_error": (
+                    "Delivery superseded." if supersede else "Delivery cancelled."
+                )},
+            }
+            fields.extend((
+                "status", "scheduled_at", "delivery_lease_until", "delivery_claim", "delivery_possibly_accepted",
+                "metadata",
+            ))
+        elif row.status != "uncertain" and (
+            row.delivery_needs_reconciliation or (row.status in ("draft", "queued") and row.delivery_claim is not None)
+        ):
+            self._mark_delivery_uncertain(row)
+        if fields:
+            row.save(update_fields=(*fields, "updated_at"))
+
+    @staticmethod
+    @sensitive_variables()
+    def _fresh_delivery_admission(message: Any) -> Literal["deferred", "denied"] | None:
+        """Let the declared owner take its locks before Messaging locks the Message."""
+        if message.delivery_superseded:
+            return "denied"
+        try:
+            admission = message.delivery_admission_ref
+            if admission is None:
+                return None
+            implementation = type(message).delivery_admission_kind.field.resolve_class(admission.key)
+            # A delivery system scope must not grant its policy's recipient access.
+            # A successful savepoint retains the guard's locks in the claim transaction.
+            with transaction.atomic():
+                Context().run(implementation.admit, message, admission.context)
+        except DeliveryDeferred:
+            return "deferred"
+        except (ImproperlyConfigured, PermissionDenied, ValidationError, KeyError, TypeError):
+            logger.warning("Message %s did not meet its declared delivery admission.", message.pk)
+            return "denied"
+        return None
 
     def claim_delivery(self, pk: Any, *, token: str, reconcile: bool = False) -> Any | None:
         """Commit an effect marker under the authoritative row lock before network I/O.
@@ -3765,15 +3884,38 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         """
 
         with system_context(reason="messaging.delivery.claim"), transaction.atomic():
-            row = self.sudo(reason="messaging.delivery.claim").lock_if_supported().filter(
+            eligible = self.sudo(reason="messaging.delivery.claim").filter(
                 pk=pk, external_id=token, status__in=("queued", "uncertain"),
-            ).first()
+            )
+            refusal = candidate = None
+            if not reconcile:
+                candidate = eligible.filter(status="queued", delivery_claim__isnull=True).exclude(
+                    delivery_admission_kind=DeliveryAdmission.key,
+                ).first()
+                if candidate is not None and (candidate.delivery_held or candidate.delivery_blocked):
+                    return None
+                if candidate is not None:
+                    refusal = self._fresh_delivery_admission(candidate)
+            row = eligible.lock_if_supported().first()
             if row is None or row.delivery_blocked or row.delivery_held:
                 return None
             now = timezone.now()
             if row.status == "queued" and row.delivery_claim is not None:
                 if row.delivery_lease_until is not None and row.delivery_lease_until <= now:
                     self._mark_delivery_uncertain(row)
+                return None
+            if row.status == "queued" and not reconcile:
+                if row.delivery_admission_kind != DeliveryAdmission.key and candidate is None:
+                    # A guarded row newly queued after our policy read is not admitted by it.
+                    return None
+                if refusal == "denied":
+                    self._cancel_delivery_row(row, supersede=True)
+                    return None
+                if refusal == "deferred":
+                    self.record_delivery(pk, token=token, claim=None, contention=True)
+                    return None
+            elif row.status == "queued":
+                # Reconciliation admission is lookup-only.
                 return None
             if row.status == "uncertain" and (
                 not reconcile or not row.delivery_possibly_accepted or row.delivery_operator_only
@@ -3877,17 +4019,29 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         its own provider visibility window.
         """
 
+        stopped: str | None = None
         with system_context(reason="messaging.delivery.absent"), transaction.atomic():
+            refusal = self._fresh_delivery_admission(message)
             row = self.sudo(reason="messaging.delivery.absent").lock_if_supported().get(pk=message.pk)
             if row.delivery_claim != message.delivery_claim or row.external_id != message.external_id:
                 raise DeliveryUncertain("The delivery claim changed during reconciliation.")
-            row.status = self.model.MessageStatus.QUEUED
-            row.delivery_possibly_accepted = False
-            row.delivery_started_at = timezone.now()
-            row.save(update_fields=("status", "delivery_possibly_accepted", "delivery_started_at", "updated_at"))
+            if refusal == "denied" or row.delivery_superseded:
+                self._cancel_delivery_row(row, supersede=True, known_absent=True)
+                stopped = "failed"
+            else:
+                row.status = self.model.MessageStatus.QUEUED
+                row.delivery_possibly_accepted = False
+                row.delivery_started_at = timezone.now()
+                row.save(update_fields=("status", "delivery_possibly_accepted", "delivery_started_at", "updated_at"))
+                if refusal == "deferred":
+                    stopped = self.record_delivery(
+                        row.pk, token=row.external_id, claim=row.delivery_claim, contention=True,
+                    )
             message.status = row.status
-            message.delivery_possibly_accepted = False
+            message.delivery_possibly_accepted = row.delivery_possibly_accepted
             message.delivery_started_at = row.delivery_started_at
+        if stopped is not None:
+            raise ConfirmedDeliveryAbsent(stopped)
 
     def record_delivery(
         self, pk: Any, *, token: str, claim: UUID | None, outcome: DeliveryOutcome | None = None,

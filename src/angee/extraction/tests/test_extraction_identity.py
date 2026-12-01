@@ -114,3 +114,51 @@ def test_exact_retained_carriers_preserve_json_scalar_types(evidence, original, 
             request_key="changed-json-type",
             result=replace(result, parts=(replace(part, value={"flag": replacement}),)),
         )
+
+
+def test_source_hold_separates_a_current_attempt_from_historical_authority(evidence):
+    retain, values = evidence
+    first = retain()
+    held = retain(request_key="read-failed", error_code="source_hold")
+    view = Extraction.objects.current_for(
+        values["target"], profile=values["profile"], schema=values["schema"], actor=values["actor"],
+    )
+    assert view.anchor == first and view.attempt == held
+    assert view.current_documents == ()
+    assert view.identity_authority == first
+    with pytest.raises(ValueError, match="requires correspondence"):
+        held.selected_document(first.document_refs[0].identity)
+
+
+def test_first_partial_attempt_can_own_current_facts_and_later_resolve(evidence):
+    retain, values = evidence
+    partial = retain(error_code="source_hold")
+    assert partial.current_document_refs == partial.document_refs
+    identity = partial.current_document_refs[0].identity
+    assert partial.selected_document(identity)[0]["title"] == "Note"
+
+    replacement = retain(base=partial, request_key="read-resolved")
+    view = Extraction.objects.current_for_attempt(
+        partial, profile=values["profile"], schema=values["schema"], actor=values["actor"],
+    )
+    assert view.anchor == partial and view.attempt == replacement
+    assert view.identity_authority == replacement
+    assert [document.identity for document in view.current_documents] == [identity]
+
+
+def test_a_parallel_schema_never_replaces_the_pinned_source_contract(evidence):
+    retain, values = evidence
+    first = retain()
+    other_schema = {**values["schema"], "$id": "urn:test:extraction:other-notes"}
+    other = retain(schema=other_schema)
+    assert other != first
+    assert other.revision == first.revision == 1
+    for existing, schema in ((first, values["schema"]), (other, other_schema)):
+        view = Extraction.objects.current_for(
+            values["target"], profile=values["profile"], schema=schema, actor=values["actor"],
+        )
+        assert view.anchor == view.attempt == existing
+    with pytest.raises(ValidationError, match="different evidence contract"):
+        Extraction.objects.current_for_attempt(
+            first, profile=values["profile"], schema=other_schema, actor=values["actor"],
+        )

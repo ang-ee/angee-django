@@ -5,11 +5,12 @@ from types import SimpleNamespace
 import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from rebac import system_context
 
 from angee.base.querysets import row_lock_paths
 from angee.workflows import subjects
+from angee.workflows.signals import run_state_changed
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.steps import Echo, document
@@ -185,3 +186,32 @@ def test_child_runs_do_not_admit_or_settle_parent_subject(execution, subject, re
         run_until(child)
     subject.refresh_from_db()
     assert subject.admissions == 0 and subject.settlements == []
+
+
+def test_run_state_wakes_after_commit_and_ignores_rolled_back_admission(
+    execution, subject, django_capture_on_commit_callbacks,
+):
+    actor, _ = execution
+    workflow = workflow_for(actor)
+    transitions = []
+
+    def receive(sender, *, run_id, previous_status, status, **kwargs):
+        assert sender is WorkflowRun
+        transitions.append((run_id, previous_status, status))
+        assert sender.system_queryset().get(pk=run_id).status == status
+
+    run_state_changed.connect(receive, sender=WorkflowRun)
+    try:
+        with django_capture_on_commit_callbacks(execute=True):
+            with transaction.atomic():
+                WorkflowRun.objects.start(workflow, actor=actor, subject=subject)
+                transaction.set_rollback(True)
+            run = WorkflowRun.objects.start(workflow, actor=actor, subject=subject)
+            assert transitions == []
+        assert transitions == [(run.pk, None, RunStatus.RUNNING)]
+        with django_capture_on_commit_callbacks(execute=True):
+            run_until(run)
+            assert len(transitions) == 1
+        assert transitions[-1] == (run.pk, RunStatus.RUNNING, RunStatus.SUCCEEDED)
+    finally:
+        run_state_changed.disconnect(receive, sender=WorkflowRun)

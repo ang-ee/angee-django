@@ -10,21 +10,72 @@ Advisory task locks reduce contention; the persisted row fence is authoritative.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from contextlib import ExitStack
+from dataclasses import dataclass
 from typing import Any
 
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.views.decorators.debug import sensitive_variables
 from rebac import system_context
 
+from angee.base.implementations import ImplBase
 from angee.base.locks import record_lock_key, task_lock
 from angee.integrate.errors import IntegrationError, safe_integration_failure
 from angee.jobs.enqueue import celery_app, enqueue_task
 from angee.messaging.backends import DeliveryOutcome, DeliveryUncertain
 from angee.messaging.constants import DELIVER_MESSAGE_TASK, DELIVERY_TASK_EXPIRES
+from angee.provenance.evidence import EvidenceReference
 
 logger = logging.getLogger(__name__)
+
+
+class DeliveryDeferred(Exception):
+    """The owner's admission is busy; native queue recovery may try it again."""
+
+
+class ConfirmedDeliveryAbsent(Exception):
+    """Reconciliation confirmed absence and already settled denied or deferred admission."""
+
+    def __init__(self, status: str) -> None:
+        self.status = status
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryAdmissionRef:
+    """A declared policy and the stable argument retained for each fresh send."""
+
+    key: str
+    subject: EvidenceReference
+    context: Mapping[str, Any]
+
+    def stored(self) -> dict[str, Any]:
+        """Serialize the canonical subject and the admission owner's own context."""
+        if self.subject.pointer:
+            raise ValidationError("Delivery admission requires a whole subject record.")
+        return {"subject": self.subject.model_dump(mode="json"), "context": dict(self.context)}
+
+
+class DeliveryAdmission(ImplBase):
+    """A declared send policy, selected once on a native Message.
+
+    ``admit`` runs inside the claim transaction before Messaging locks the
+    Message. Acquire domain locks in the same order as the producing owner,
+    then recheck the current fact revision, readiness and actual recipient.
+    Return to permit a fresh effect, raise DeliveryDeferred for temporary
+    contention, or raise PermissionDenied/ValidationError to supersede it.
+    The durable subject and arguments are on ``message.delivery_admission_ref``.
+    """
+
+    registry_setting = "ANGEE_MESSAGING_DELIVERY_ADMISSION_CLASSES"
+    key = "unguarded"
+    label = "Unguarded delivery"
+
+    @classmethod
+    def admit(cls, message: Any, context: Mapping[str, Any]) -> None:
+        """The default envelope has no opt-in product admission policy."""
 
 
 def queue_message_delivery(message: Any) -> bool:
@@ -152,6 +203,9 @@ def run_message_delivery(model_label: str, pk: Any, external_id: str) -> dict[st
                             outcome = DeliveryOutcome(accepted=False)
                         if not isinstance(outcome, DeliveryOutcome):
                             raise TypeError("ChannelBackend.deliver must return DeliveryOutcome.")
+                    except ConfirmedDeliveryAbsent as settled:
+                        result = settled.status
+                        return {"ok": result != "failed", "delivered": False, "status": result}
                     except Exception as error:
                         failure = error
                     if failure is not None:

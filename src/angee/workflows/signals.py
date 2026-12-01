@@ -2,7 +2,7 @@
 
 import logging
 from collections.abc import Callable
-from functools import wraps
+from functools import partial, wraps
 from typing import Any
 
 from asgiref.sync import iscoroutinefunction
@@ -100,3 +100,23 @@ Retried runs can reach another terminal transition.
 The run instance may still carry its previous status. Deferred cancellation only
 enqueues work: cleanup waits until the cancellation task owns the run locks.
 """
+
+
+run_state_changed = Signal()
+"""Wake consumers after a run is admitted or its native status changes.
+
+Receivers get the run id, previous status and new status. These are transition
+facts, not a readiness or permission proof. Receivers read current committed
+work under their own scope. Rollback discards the wake.
+"""
+
+
+def notify_run_state_after_commit(
+    sender: type, *, run_id: int, previous_status: str | None, status: str, using: str | None,
+) -> None:
+    """Publish immutable transition facts after the write's outer transaction commits."""
+    transaction.on_commit(
+        partial(run_state_changed.send_robust, sender=sender, run_id=run_id,
+                previous_status=previous_status, status=status),
+        using=using, robust=True,
+    )

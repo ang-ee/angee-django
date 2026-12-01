@@ -35,9 +35,9 @@ EXPECTED_MODELS = {
 
 EXPECTED_VERBS = {
     "extraction.Extraction.manager": (
-        "authorized_document_sources inference_authority_base "
-        "inference_candidate_selectors inference_current_head latest_succeeded_identity_authority "
-        "prepare_pages retain_result reused_inference"
+        "authorized_document_sources current_for current_for_attempt current_revision_expression "
+        "inference_authority_base inference_candidate_selectors inference_current_head prepare_pages retain_result "
+        "reused_inference"
     ),
     "extraction.Extraction.queryset": "validate_insert",
     "extraction.ExtractionLineage.queryset": "validate_insert",
@@ -65,7 +65,8 @@ EXPECTED_VERBS = {
         "cancel cancel_abandoned prune reap_interrupted reprocess start"
     ),
     "workflows.WorkflowRun.queryset": (
-        "about about_filter blocking concerns for_subject lock_owned_runs lock_run retention_candidates working_on"
+        "about about_filter blocking concerns for_subject lock_owned_runs lock_run lock_run_tree retention_candidates "
+        "with_ancestors with_descendants working_on"
     ),
     "decisions.Decision.manager": "ask remind_due supersede",
     "decisions.Decision.queryset": (

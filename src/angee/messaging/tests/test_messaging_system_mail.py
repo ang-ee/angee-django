@@ -29,9 +29,10 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.utils.log import AdminEmailHandler, configure_logging
 from kombu.exceptions import OperationalError
-from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
+from rebac import PermissionDenied, actor_context, is_sudo, system_context, to_subject_ref
 from rebac.models import PermissionAuditEvent, active_relationship_model
 
+from angee.base.fields.implementation import impl_choices_enum
 from angee.base.models.identity import public_id_of
 from angee.iam.testing import create_platform_admin
 from angee.integrate.testing.records import make_integration
@@ -43,6 +44,7 @@ from angee.messaging.constants import (
     SYSTEM_CHANNEL_BACKEND,
     SYSTEM_MAILER_BACKEND,
 )
+from angee.messaging.delivery import ConfirmedDeliveryAbsent, DeliveryAdmission, DeliveryAdmissionRef, DeliveryDeferred
 from angee.messaging.email import AnymailEmailChannelBackend, SystemChannelBackend, SystemMailer, require_carried
 from angee.messaging.tasks import deliver_message
 from angee.messaging.testing.campaign import make_user
@@ -59,6 +61,7 @@ from angee.messaging.testing.fixtures import reported_secret as _reported_secret
 from angee.messaging.tests.test_messaging_compose import PADDED_DOMAINS, _domain
 from angee.parties.testing.contacts import merge_as_contact_administrator as _merge_as_contact_administrator
 from angee.provenance.context import changeset, changeset_model
+from angee.provenance.evidence import EvidenceReference
 
 Channel = apps.get_model("messaging", "Channel")
 Handle = apps.get_model("parties", "Handle")
@@ -1500,3 +1503,82 @@ def test_system_mail_refuses_exactly_the_recipients_its_recipient_rule_refuses(
     assert _refusals(lambda: Message.objects.compose_as_system(
         reason="tests.system_mail", to=["reader@example.test"], cc=[entry], text="Hello.",
     )) == expected
+
+
+class ReportDeliveryAdmission(DeliveryAdmission):
+    key = "test_report"
+
+    @classmethod
+    def admit(cls, message, context):
+        assert not is_sudo()
+        match context["result"]:
+            case "pending":
+                raise DeliveryDeferred
+            case "revoked":
+                raise PermissionDenied("Access was revoked.")
+
+
+@pytest.fixture
+def guarded_mail(system_channel, settings, monkeypatch):
+    settings.ANGEE_MESSAGING_DELIVERY_ADMISSION_CLASSES = {
+        **settings.ANGEE_MESSAGING_DELIVERY_ADMISSION_CLASSES,
+        ReportDeliveryAdmission.key: f"{__name__}.ReportDeliveryAdmission",
+    }
+    monkeypatch.setattr(
+        Message._meta.get_field("delivery_admission_kind"), "choices_enum", impl_choices_enum(DeliveryAdmission),
+    )
+    monkeypatch.setattr(celery_app, "send_task", lambda name, **options: None)
+
+    def send(result, *, key="report-instance"):
+        return Message.objects.compose_as_system(
+            reason="tests.messaging.guarded_report", to=["reviewer@example.test"], text="Report.",
+            idempotency_key=key,
+            delivery_admission=DeliveryAdmissionRef(
+                ReportDeliveryAdmission.key, EvidenceReference.of(system_channel), {"result": result},
+            ),
+        )
+
+    return system_channel, send
+
+
+def test_guarded_system_mail_reuses_the_message_and_keeps_superseded_history(guarded_mail):
+    subject, send = guarded_mail
+    first = send("revoked")
+    assert send("revoked").pk == first.pk
+    assert Message.objects.claim_delivery(first.pk, token=first.external_id) is None
+    with system_context(reason="tests.messaging.admission.history"):
+        retained = Message.objects.for_delivery_admission(ReportDeliveryAdmission.key, subject=subject).get()
+        assert retained.pk == first.pk and retained.delivery_superseded
+        assert retained.status == retained.MessageStatus.FAILED
+        assert retained.delivery_resolution_error(retry=True)
+        assert retained.delivery_admission_ref.context["result"] == "revoked"
+
+
+def test_guarded_system_mail_defers_without_spending_a_delivery_attempt(guarded_mail):
+    _, send = guarded_mail
+    pending = send("pending")
+    assert Message.objects.claim_delivery(pending.pk, token=pending.external_id) is None
+    pending.refresh_from_db()
+    assert pending.status == pending.MessageStatus.QUEUED
+    assert pending.scheduled_at is not None
+    assert pending.delivery_claim is None and pending.delivery_attempts == 0
+    assert not pending.delivery_superseded
+
+
+def test_confirmed_absent_superseded_mail_is_fenced_from_fresh_provider_effect(guarded_mail):
+    _, send = guarded_mail
+    first = send("readable")
+    claimed = Message.objects.claim_delivery(first.pk, token=first.external_id)
+    assert claimed is not None
+    with pytest.raises(PermissionDenied):
+        Message.objects.supersede_delivery(first, reason="tests.messaging.admission.supersede")
+    with system_context(reason="tests.messaging.admission.owner"):
+        Message.objects.supersede_delivery(first, reason="tests.messaging.admission.supersede")
+    first.refresh_from_db()
+    assert first.delivery_needs_reconciliation and first.delivery_superseded
+    with pytest.raises(ConfirmedDeliveryAbsent) as stopped:
+        Message.objects.confirm_delivery_absent(claimed)
+    assert stopped.value.status == "failed"
+    first.refresh_from_db()
+    assert first.delivery_superseded and first.status == first.MessageStatus.FAILED
+    assert not first.delivery_needs_reconciliation and first.delivery_claim is None

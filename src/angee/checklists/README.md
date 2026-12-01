@@ -77,6 +77,16 @@ definition checklists/evidence {
 }
 ```
 
+For a complete evaluation, capture `checklist_revision()` in the same snapshot
+as the inputs. Publish one `ChecklistFinding` per declared item with
+`checklist_record_batch(revision=..., results=...)`. The recorder takes the
+record lock, compares the canonical token and appends every result and evidence
+link together. A changed or unavailable token raises `StaleChecklistRevision`.
+Represent an evaluator failure as an explicit unresolved finding so successful
+siblings are preserved. Compose source and reference inputs, including query
+membership or absence, into the record's revision. Readers can identify a
+readable current evaluation with `assessment.complete and not assessment.stale`.
+
 Deleting an evidence record deletes every result it supports, even one with
 other links: the result's read depended on all of them, so it must not become
 readable to more people. Its item reads `not_checked` again. Deleting the
@@ -99,6 +109,10 @@ latest result shows nothing, never an older readable one.
 - A passed or not-applicable result recorded against another token, or against a NULL token, is `unresolved`; risks and conflicts stay.
 - A category takes its strongest attention status. Otherwise it is `not_checked` when any item is, `not_applicable` when every item is, and `passed`.
 - The record takes the strongest attention status, including results of keys that left the checklist while they need attention. It is `not_checked` when nothing is recorded, `passed` when every item has a fresh passing result, and otherwise `unresolved`.
+- An explicit `Checklist.extend(supersessions={old_key: (new_key, ...)})` names the
+  equivalent replacement findings. Retired attention remains visible until each
+  replacement has a readable result against the current token. Historical result
+  rows and evidence links remain available under their read permissions.
 
 `passed` means exactly that: every current item has a readable result recorded
 against the current content. It does not wait for whichever process records the

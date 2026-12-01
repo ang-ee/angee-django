@@ -275,7 +275,7 @@ permission), in the kit it names or the default one.
 
 ## Sending as system work
 
-`MessageTemplate.objects.send_as_system(row, *, reason, to, values, kit=None)`
+`MessageTemplate.objects.send_as_system(row, *, reason, to, values, kit=None, idempotency_key=None, delivery_admission=None)`
 sends one effective template to one address with the caller's values, as named
 system work: system mail, which a person's button may cause when the caller's
 own permission decided the send, the causing actor recorded in the caller's
@@ -361,8 +361,11 @@ caller, system work among them.
 The row renders as the instance holds it: edits not yet saved are
 sent, and a row never saved is refused `not_effective`. `to` is one entry as
 messaging's `clean_recipient` reads it; pass a bare address, since a typed name
-fills the display name of a handle that has none. Nothing is idempotent: a caller
-that retries sends again. In order:
+fills the display name of a handle that has none. Each unkeyed send is a new
+request. A key names one admitted send in the reason's scope. Its exact replay
+returns the retained Message before rendering. Pass a native
+`DeliveryAdmissionRef` when the sender has a declared fresh-effect policy to
+apply in Messaging's worker. For a new send, in order:
 
 1. a blank `reason` is a `ValueError`, before anything is read;
 2. the row's side, `MessageTemplate.send_refusal()`: a layout, block or part is
@@ -380,8 +383,8 @@ that retries sends again. In order:
 
 The render comes before every one of compose's refusals, so only a render
 refusal leaves the render's audit row. No message row is written before a
-refusal. The audit rows commit or roll back with the caller's transaction, and
-`reason` is recorded in them alone, never on the message. Each call records one message with its own Message-ID and hands it
+refusal. The audit rows commit or roll back with the caller's transaction.
+A new send records one message with its own Message-ID and hands it
 to delivery once, when the outermost transaction commits; the message is
 returned unbound, with the causing actor, if any, as its `created_by`, which
 grants nothing.

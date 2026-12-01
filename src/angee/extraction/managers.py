@@ -22,6 +22,7 @@ from angee.base.serialization import canonical_json_sha256, strip_null_bytes
 from angee.base.validators import validate
 from angee.extraction.acquisition import ExtractionConfig, PageCarrier, PartCarrier, PreparedDocument, prepare_pages
 from angee.extraction.contracts import (
+    CurrentExtraction,
     DocumentPart,
     ExtractionPartKind,
     PipelineError,
@@ -70,12 +71,6 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         """Acquire bounded carriers through the extraction domain owner."""
         return prepare_pages(files, message_parts, profile=profile, config=config, actor=actor, heartbeat=heartbeat)
 
-    @staticmethod
-    def _require_target_write(target: Any, actor: Any) -> None:
-        """Appending evidence and advancing its shared lineage require target write."""
-        if actor is None or not target.with_actor(actor).has_access("write"):
-            raise PermissionDenied("Write access to the extraction target is required.")
-
     def authorized_document_sources(self, extraction: Any, *, actor: Any) -> tuple[Source, ...]:
         """Authorize retained inputs before disclosing their carriers to inference."""
         if actor is None or not (extraction).with_actor(actor).has_access("read"):
@@ -117,7 +112,10 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             raise ValidationError("Extraction targets must be a file or message.")
         if error_code == "":
             raise ValidationError("An empty failure code is not an outcome.")
-        self._require_target_write(target, actor)
+        profile_type = self.model.profile.field.resolve_class(profile)
+        profile_type.require_retention(
+            target, actor=actor, correspondence=bool(identity_mapping or retired_identities),
+        )
         if actor is None or not (target).with_actor(actor).has_access("read"):
             raise PermissionDenied("Read access to retained evidence and its sources is required.")
         if not request_key:
@@ -181,7 +179,6 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             ExtractionRole.RECOGNITION in roles and recognition_model is None
         ):
             raise ValidationError("Extraction reported use of an unconfigured inference model.")
-        profile_type = self.model.profile.field.resolve_class(profile)
         if (
             profile_config is not None
             and "evidence_layout" in profile_config
@@ -235,25 +232,21 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
                 }
             )
         reference = RecordRef.from_instance(target)
-        lineage_identity = canonical_json_sha256(
-            {
-                "original_source": reference.public_id
-                if reference.model_label == "storage.File"
-                and any(s.file is not None and s.file.pk == target.pk for s in sources)
-                else None,
-                "target": {
-                    "model_label": reference.model_label,
-                    "object_id": str(reference.object_id),
-                    "resource_type": reference.resource_type,
-                },
-            }
+        source_identity = {
+            "original_source": reference.public_id
+            if reference.model_label == "storage.File"
+            and any(s.file is not None and s.file.pk == target.pk for s in sources)
+            else None,
+            "target": {
+                "model_label": reference.model_label,
+                "object_id": str(reference.object_id),
+                "resource_type": reference.resource_type,
+            },
+        }
+        schema_digest = canonical_json_sha256(schema)
+        lineage_identity = self._retention_identity(
+            source_identity, profile=profile, schema_digest=schema_digest, base=base,
         )
-        if base is not None and (
-            base.lineage.identity != lineage_identity
-            or base.schema_digest != canonical_json_sha256(schema)
-            or str(base.profile) != profile
-        ):
-            raise ValidationError("The retained inference base has a different evidence contract.")
         metadata = dict(result.provider_metadata or {})
         if failure is not None:
             error_code = error_code or failure.code or "pipeline_failed"
@@ -316,7 +309,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             reuse_key=reuse_key,
             outcome=outcome,
             schema_id=schema_id,
-            schema_digest=canonical_json_sha256(schema),
+            schema_digest=schema_digest,
             schema=schema,
             profile=profile,
             profile_config=config,
@@ -338,6 +331,23 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             actor=actor,
             part_carriers=part_carriers,
         )
+
+    def _retention_identity(
+        self, source: Mapping[str, Any], *, profile: str, schema_digest: str, base: ExtractionT | None,
+    ) -> str:
+        """Keep a compatible legacy lineage, and otherwise pin new lineages to their contract."""
+        pinned = canonical_json_sha256({**source, "profile": profile, "schema": schema_digest})
+        legacy = canonical_json_sha256(source)
+        if base is not None:
+            identity = base.lineage.identity
+            if identity not in (legacy, pinned) or base.schema_digest != schema_digest or str(base.profile) != profile:
+                raise ValidationError("The retained inference base has a different evidence contract.")
+            return identity
+        if self.model._base_manager.filter(
+            pk=models.F("lineage__head_id"), lineage__identity=legacy, profile=profile, schema_digest=schema_digest,
+        ).exists():
+            return legacy
+        return pinned
 
     def _retain(
         self,
@@ -445,17 +455,15 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
                 raise ValidationError("A retained source hold cannot remap or retire identities.")
             if base is not None and (previous is None or previous.pk != base.pk):
                 raise StaleExtraction("The extraction base is no longer current.")
-            authority: Extraction | None = previous
+            if previous is not None and (
+                str(previous.profile) != values["profile"] or previous.schema_digest != values["schema_digest"]
+            ):
+                raise StaleExtraction("The current evidence contract differs from the retained request.")
+            authority = self._identity_authority(previous) if previous is not None else None
             base_parts = [] if base is None else list(
                 base.parts.system_context(reason="retain authorized extraction snapshot")
                 .select_related(*base.parts.model.carrier_identity_related).order_by("position")
             )
-            if (
-                previous is not None
-                and previous.outcome["kind"] != ExtractionStatus.SUCCEEDED
-                and previous.document_map
-            ):
-                authority = self._successful_identity_authority(previous)
             document_map: list[dict[str, Any]] = []
             retired: list[dict[str, str]] = []
             if values["outcome"]["kind"] == ExtractionStatus.SUCCEEDED or values["result"]:
@@ -471,9 +479,8 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
                         code=ExtractionErrorCode.IDENTITY_CORRESPONDENCE_REQUIRED,
                         stage="correspondence",
                     )
-            if previous is not None and values["outcome"]["kind"] == ExtractionStatus.FAILED:
-                assert authority is not None
-                document_map, retired = previous.document_map, previous.retired_identities
+            if authority is not None and values["outcome"]["kind"] == ExtractionStatus.FAILED:
+                document_map, retired = authority.document_map, authority.retired_identities
                 values["outcome"]["identity_correspondence"] = {
                     "last_known_revision": authority.revision,
                     "expected_base_id": public_id_of(authority),
@@ -683,59 +690,118 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         )
         return rows, retired
 
-    def inference_current_head(self, base: Any, *, actor: Any) -> Any:
-        """Return this lineage's current actor-readable evidence contract."""
-        if actor is None or not (base).with_actor(actor).has_access("read"):
-            raise PermissionDenied("Read access to retained evidence and its sources is required.")
+    def current_for(
+        self, target: Any, *, profile: str, schema: dict[str, Any], actor: Any,
+    ) -> CurrentExtraction[ExtractionT] | None:
+        """Read the current attempt of one profile/schema on an authorized file or message."""
+        if actor is None or not target.with_actor(actor).has_access("read"):
+            raise PermissionDenied("Read access to the extraction target is required.")
+        if target._meta.label not in {"storage.File", "messaging.Message"}:
+            raise ValidationError("Extraction targets must be a file or message.")
+        relation = "file" if target._meta.label == "storage.File" else "message"
+        rows = self.model._base_manager.filter(
+            pk=models.F("lineage__head_id"), profile=profile, schema_digest=canonical_json_sha256(schema),
+            **{relation: target},
+        )
+        try:
+            head = rows.get()
+        except self.model.DoesNotExist:
+            return None
+        except self.model.MultipleObjectsReturned:
+            raise ValidationError("More than one extraction source matches the selected contract.") from None
+        return self._current_view(head, actor=actor)
+
+    def current_for_attempt(
+        self, anchor: ExtractionT, *, profile: str, schema: dict[str, Any], actor: Any,
+    ) -> CurrentExtraction[ExtractionT]:
+        """Read the pinned current attempt from its immutable public anchor."""
+        if str(anchor.profile) != profile or anchor.schema_digest != canonical_json_sha256(schema):
+            raise ValidationError("The extraction anchor has a different evidence contract.")
+        return self._current_view(self.inference_current_head(anchor, actor=actor), actor=actor)
+
+    def current_revision_expression(self, relation: str) -> models.Subquery:
+        """The current revision of a public retained Extraction relation, for input freshness SQL."""
+        return models.Subquery(
+            self.model._base_manager.filter(
+                pk=models.OuterRef(relation),
+                lineage__head__profile=models.F("profile"),
+                lineage__head__schema_digest=models.F("schema_digest"),
+            ).values("lineage__head__revision")[:1],
+        )
+
+    @staticmethod
+    def _readable_attempt(attempt: ExtractionT, actor: Any) -> ExtractionT:
+        bound = attempt.with_actor(actor) if actor is not None else None
+        if bound is None or not bound.has_access("read__result"):
+            raise PermissionDenied("Read access to retained evidence and its target is required.")
+        return bound
+
+    def _current_view(self, head: ExtractionT, *, actor: Any) -> CurrentExtraction[ExtractionT]:
+        head = self._readable_attempt(head, actor)
+        anchor = self.model._base_manager.filter(
+            lineage_id=head.lineage_id, profile=head.profile, schema_digest=head.schema_digest,
+        ).order_by("revision").first()
+        if anchor is None:
+            raise ValidationError("The retained evidence anchor is unavailable.")
+        authority = self._identity_authority(head)
+        return CurrentExtraction(
+            anchor=self._readable_attempt(anchor, actor),
+            attempt=head,
+            current_documents=head.current_document_refs,
+            identity_authority=self._readable_attempt(authority, actor) if authority is not None else None,
+        )
+
+    def inference_current_head(self, base: ExtractionT, *, actor: Any) -> ExtractionT:
+        """Return this lineage's current actor-readable evidence with exactly the base contract."""
+        self._readable_attempt(base, actor)
         with system_context(reason="resolve extraction lineage head"):
             head = self.model._meta.apps.get_model("extraction.ExtractionLineage").objects.get(pk=base.lineage_id).head
-        if head is None or head.schema_digest != base.schema_digest:
+        if head is None or head.schema_digest != base.schema_digest or str(head.profile) != str(base.profile):
             raise ValidationError("The current evidence contract differs from the base.")
-        if actor is None or not (head).with_actor(actor).has_access("read"):
-            raise PermissionDenied("Read access to retained evidence and its sources is required.")
-        return head
+        return self._readable_attempt(head, actor)
 
-    def reused_inference(self, base: Any, request_key: str, *, actor: Any) -> Any | None:
-        """Find an exact retained attempt before comparing its base with the head."""
-        self._require_target_write(base.target, actor)
+    def reused_inference(
+        self, base: ExtractionT, request_key: str, *, actor: Any, correspondence: bool = False,
+    ) -> ExtractionT | None:
+        """Find an exact retained attempt, checking the profile's admission before replay."""
+        profile_type = self.model.profile.field.resolve_class(str(base.profile))
+        profile_type.require_retention(base.target, actor=actor, correspondence=correspondence)
+        self._readable_attempt(base, actor)
         reuse_key = canonical_json_sha256({"lineage": base.lineage.identity, "request": request_key})
         with system_context(reason="resolve retained extraction retry"):
             row = self.model._base_manager.filter(reuse_key=reuse_key, lineage_id=base.lineage_id).first()
         if row is not None and (
             not row.with_actor(actor).has_access("read") or row.schema_digest != base.schema_digest
+            or str(row.profile) != str(base.profile)
         ):
             raise PermissionDenied("Read access to retained evidence and its sources is required.")
         return row
 
-    def latest_succeeded_identity_authority(self, head: Any, *, actor: Any) -> Any:
-        """Resolve the last successful identity authority within one lineage."""
-        if actor is None or not (head).with_actor(actor).has_access("read"):
-            raise PermissionDenied("Read access to retained evidence and its sources is required.")
-        row = self._successful_identity_authority(head)
-        if actor is None or not (row).with_actor(actor).has_access("read"):
-            raise PermissionDenied("Read access to retained evidence and its sources is required.")
-        return row
-
-    def _successful_identity_authority(self, head: Extraction) -> ExtractionT:
-        """Match copied identities against their successful facts, never a held candidate."""
-        row = (
-            self.model._base_manager.filter(
-                lineage_id=head.lineage_id, revision__lte=head.revision, outcome__kind=ExtractionStatus.SUCCEEDED
-            )
-            .order_by("-revision")
-            .first()
-        )
-        if row is None or row.document_map != head.document_map or row.schema_digest != head.schema_digest:
+    def _identity_authority(self, attempt: ExtractionT) -> ExtractionT | None:
+        """Resolve the retained attempt whose values own these document identities."""
+        if not attempt.document_map:
+            return None
+        correspondence = attempt.outcome.get("identity_correspondence")
+        if not correspondence:
+            return attempt
+        authority = self.model._base_manager.filter(
+            lineage_id=attempt.lineage_id,
+            revision=correspondence.get("last_known_revision"),
+            profile=attempt.profile,
+            schema_digest=attempt.schema_digest,
+        ).first()
+        if (
+            authority is None or authority.document_map != attempt.document_map
+            or public_id_of(authority) != correspondence.get("expected_base_id")
+            or authority.outcome.get("identity_correspondence")
+        ):
             raise ValidationError("The retained identity authority is unavailable.")
-        return row
+        return authority
 
-    def inference_authority_base(self, base: Any, *, actor: Any) -> Any:
-        """Resolve a successful base or the successful authority of its source hold."""
-        if base.outcome["kind"] == ExtractionStatus.SUCCEEDED:
-            if actor is None or not (base).with_actor(actor).has_access("read"):
-                raise PermissionDenied("Read access to retained evidence and its sources is required.")
-            return base
-        return self.latest_succeeded_identity_authority(base, actor=actor)
+    def inference_authority_base(self, base: ExtractionT, *, actor: Any) -> ExtractionT:
+        """Resolve the readable attempt whose retained facts may carry into inference."""
+        self._readable_attempt(base, actor)
+        return self._readable_attempt(self._identity_authority(base) or base, actor)
 
     def inference_candidate_selectors(self, base: Any) -> tuple[tuple[str, tuple[str, ...]], ...]:
         """Expose selectors of a retained correspondence candidate."""

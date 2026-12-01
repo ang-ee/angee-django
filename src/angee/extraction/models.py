@@ -264,9 +264,16 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
             raise ValidationError("Authoritative facts require explicit identity correspondence.")
         return destination + pointer[len(matched.selector) :]
 
+    @property
+    def current_document_refs(self) -> tuple[DocumentRef, ...]:
+        """Return only identities bound to this attempt's candidate values."""
+        if self.awaiting_correspondence or self.outcome.get("identity_correspondence"):
+            return ()
+        return self.document_refs
+
     def selected_document(self, identity: str) -> tuple[Mapping[str, Any], DocumentRef]:
         """Resolve a document identity to its object and retained reference."""
-        if self.awaiting_correspondence:
+        if self.awaiting_correspondence or self.outcome.get("identity_correspondence"):
             raise ValueError("The candidate requires correspondence before identity-based access.")
         reference = self.document_ref(identity)
         value = self.fact(reference.selector)

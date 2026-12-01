@@ -1839,3 +1839,16 @@ def test_a_test_send_to_an_address_the_transport_cannot_carry_is_refused_and_its
         tester.save(update_fields=["email"])
     message = MessageTemplate.objects.send_test(row, actor=tester, idempotency_key="uncarried-1")
     assert _claim("uncarried-1", tester).created_row == message
+
+
+def test_keyed_production_send_replays_before_render_and_refuses_a_changed_request(system_channel, monkeypatch):
+    row = _greeting()
+    values = {"name": "Reader", "title": "Report"}
+    first = _send(row, values, idempotency_key="report-r1:reader")
+    walks = _walks(monkeypatch)
+    second = _send(row, values, idempotency_key="report-r1:reader")
+    assert first.pk == second.pk
+    assert walks == []
+    with pytest.raises(CreationKeyConflict):
+        _send(row, {**values, "title": "Different"}, idempotency_key="report-r1:reader")
+    assert walks == []

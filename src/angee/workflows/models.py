@@ -59,7 +59,7 @@ from angee.workflows.managers import (
     WorkflowRunManager,
 )
 from angee.workflows.resources import TriggerResource, WorkflowDefinitionResource
-from angee.workflows.signals import run_stopping
+from angee.workflows.signals import notify_run_state_after_commit, run_stopping
 from angee.workflows.states import (
     CANCELED_OUTCOME,
     DONE_OUTCOME,
@@ -485,6 +485,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         Cleanup receivers, open-decision withdrawal and the subject's settlement share the
         terminal write's transaction. Unawaited owned children are canceled after it commits.
         """
+        previous_status = self.status
         runs = type(self).objects
         runs.filter(pk=self.pk).update(
             status=status, outcome=outcome, output=strip_null_bytes(output),
@@ -509,6 +510,10 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
                 transaction.on_commit(lambda: runs.cancel_abandoned(self.pk), robust=True)
             enqueue_task("workflows.wake_run", kwargs={"run_id": self.pk}, robust=True)
         self._publish_update()
+        if status != previous_status:
+            notify_run_state_after_commit(
+                type(self), run_id=self.pk, previous_status=previous_status, status=status, using=self._state.db,
+            )
 
     def _publish_update(self) -> None:
         """Reload this run and publish its change, isolating a publication failure."""
