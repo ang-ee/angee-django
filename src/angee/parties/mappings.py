@@ -41,7 +41,7 @@ class PartyMappingConfig(BaseModel):
 
 _PARTY_TEXT_FIELDS = (
     "display_name", "given_name", "family_name", "legal_name", "domain",
-    "notes", "company", "position", "role", "birthday", "occupation", "source_users", "source_login",
+    "notes", "position", "role", "birthday", "occupation", "source_users", "source_login",
 )
 _CONTACT_SLOTS = {
     "email": ("", True),
@@ -58,21 +58,24 @@ _NOTE_FIELDS = (
     ("working_hours", "Working hours"),
     ("work_preferences", "Work preferences"),
 )
-_ORGANIZATION_NOTE = ("organization_description", "Service description")
+_ORGANIZATION_NOTES = (
+    ("organization_description", "Service description"),
+    ("company", "Company"),
+)
 
 
 class PartyFieldMapping(FieldMapping):
     """Land one pull replica on a stable Person or Organization through Parties."""
 
     key = "party"
-    version = 2
+    version = 3
     target_model = "parties.Party"
     config_model = PartyMappingConfig
     fields: ClassVar[dict[str, Field]] = {
         slot: Field(column_name=slot)
         for slot in (
             *_PARTY_TEXT_FIELDS, *_CONTACT_SLOTS, *_CHOICE_FIELDS, "company_relation",
-            *(name for name, _label in _NOTE_FIELDS), _ORGANIZATION_NOTE[0], "active_provider",
+            *(name for name, _label in (*_NOTE_FIELDS, *_ORGANIZATION_NOTES)), "active_provider",
         )
     }
     required_fields = frozenset({"display_name"})
@@ -91,7 +94,7 @@ class PartyFieldMapping(FieldMapping):
     @staticmethod
     def _notes(row: Mapping[str, Any], kind: PartyKind) -> str | None:
         """Compose supplied contact text; an unbound aspect has no source stance."""
-        labels = (_ORGANIZATION_NOTE, *_NOTE_FIELDS) if kind == "organization" else _NOTE_FIELDS
+        labels = (*_ORGANIZATION_NOTES, *_NOTE_FIELDS) if kind == "organization" else _NOTE_FIELDS
         if not any(slot in row for slot in ("notes", "active_provider", *(name for name, _ in labels))):
             return None
         notes = row.get("notes")
