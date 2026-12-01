@@ -12,6 +12,7 @@ import { kindLabel, useEvidenceT } from "./i18n";
 
 type Evidence = NonNullable<NexusGraphEvidenceSearchQuery["graph_search"]>;
 type Citation = Evidence["hits"][number]["citation"];
+type EvidenceRead = ReturnType<typeof useAuthoredQuery<typeof NexusGraphEvidenceSearch>>;
 type Selection = { kind: "hit" | "node" | "edge"; id: string };
 
 const INSPECTOR = "nexus-knowledge-graph.evidence-inspector";
@@ -25,6 +26,10 @@ export function EvidenceGraph(): ReactElement {
   const t = useEvidenceT();
   const [draft, setDraft] = useState("");
   const [query, setQuery] = useState("");
+  const read = useAuthoredQuery(NexusGraphEvidenceSearch, { query }, {
+    enabled: Boolean(query),
+    errorNotification: false,
+  });
   return (
     <div className="flex h-full min-h-0 flex-col">
       <FormRoot
@@ -34,7 +39,10 @@ export function EvidenceGraph(): ReactElement {
         className="flex shrink-0 gap-2 border-b border-border-subtle p-3"
         onSubmit={(event) => {
           event.preventDefault();
-          setQuery(draft.trim());
+          const next = draft.trim();
+          if (!next) return;
+          if (next === query) void read.refetch();
+          else setQuery(next);
         }}
       >
         <SearchInput
@@ -52,15 +60,14 @@ export function EvidenceGraph(): ReactElement {
         <Button type="submit" disabled={!draft.trim()}>{t("search.submit")}</Button>
       </FormRoot>
       {query
-        ? <EvidenceSearch key={query} query={query} />
+        ? <EvidenceResults key={query} read={read} />
         : <EmptyState fill icon="search" title={t("search.start")} />}
     </div>
   );
 }
 
-function EvidenceSearch({ query }: { query: string }): ReactElement {
+function EvidenceResults({ read }: { read: EvidenceRead }): ReactElement {
   const t = useEvidenceT();
-  const read = useAuthoredQuery(NexusGraphEvidenceSearch, { query }, { errorNotification: false });
   const evidence = read.error ? undefined : read.data?.graph_search;
   const [selection, setSelection] = useState<Selection | null>(null);
   const { setActiveTab, setCollapsed } = useChatter();
