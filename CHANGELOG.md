@@ -10,6 +10,26 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.graphql`: **Each serving worker warms the console's REBAC read scopes at
+  startup, so the first signed-in read of a resource no longer pays REBAC's first
+  compile.** REBAC compiles a whole permission once per policy and actor shape to
+  learn whether its constant arms hold outright; every signed-in user has one
+  shape, so the first signed-in People read in each worker cost about half a
+  second. GraphQL now contributes a `lifespans` entry to `angee.server.asgi`: a
+  daemon thread compiles the read scope of every resource the console schema
+  exposes through the backend's public `queryset_filter`, for a placeholder user
+  subject (`angee.graphql.access.warm_read_scopes`), never running them, writing
+  nothing and reading only the policy and the grants that name the placeholder,
+  while the worker reports ready and serves. A failure is logged and leaves each
+  read to compile its own scope; the thread closes its database connections when
+  it ends. A policy published to a running stack (`rebac sync`) starts without
+  the warm answers, and the statements compiled for each grant profile stay
+  first-use. `ANGEE_GRAPHQL_WARM_READ_SCOPES` (on) switches it off; commands and
+  Celery never enter the lifespan, and the test hosts set it off. It relies on
+  django-zed-rebac 0.39.2, which keeps the constant arms for every grant profile
+  of a shape, so the root, base and graphql manifests require it. **Upgrade:**
+  relock (`uv lock --upgrade-package django-zed-rebac`) and run the chain.
+
 - Addons lock django-zed-rebac 0.39.1, a patch under the existing pin.
   **Upgrade:** relock (`uv lock --refresh --upgrade-package django-zed-rebac`)
   and run the chain. `manage.py check` now warns `rebac.W017` for a `REBAC_*`
