@@ -8,7 +8,7 @@ import {
 import { useMemo } from "react";
 
 import { useNotionT } from "./i18n";
-import { NotionDatabaseRows, NotionPage, type NotionProperty } from "./notion-page-documents";
+import { NotionDatabaseRows, NotionPage, type NotionProperty } from "./documents";
 
 const PAGE_MODEL = "knowledge.Page";
 const PAGE_MODELS = [
