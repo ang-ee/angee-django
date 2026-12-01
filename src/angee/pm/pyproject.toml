@@ -12,7 +12,7 @@ dynamic = ["entry-points"]
 
 [[tool.angee.resources.demo]]
 path = "demo/010_iam.user.yaml"
-adopt = "username"
+create_only = ["username", "email", "password", "is_staff", "is_superuser", "is_active", "first_name", "last_name"]
 
 [[tool.angee.resources.demo]]
 path = "demo/020_parties.person.yaml"

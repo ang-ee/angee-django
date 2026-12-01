@@ -12,6 +12,7 @@ dynamic = ["entry-points"]
 
 [[tool.angee.resources.demo]]
 path = "demo/005_iam.user.yaml"
+create_only = ["username", "email", "password", "is_staff", "is_superuser", "is_active"]
 depends_on = "iam:demo/010_iam.user.yaml"
 
 [[tool.angee.resources.demo]]

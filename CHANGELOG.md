@@ -10,6 +10,27 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.iam`, `angee.pm`, `angee.proposals`, `angee.resources`: **Demo accounts are
+  identified by the resource ledger, never adopted by username.** The demo user files
+  no longer declare `adopt = "username"`; they list every seeded account field under
+  `create_only`. A demo load refuses, and rolls back, when an unrelated account
+  already holds a demo username or person email, instead of taking that account over
+  with the demo's published password and flags; a reload keeps a recorded account's
+  credentials, profile and flags. Deleting an account through Django, one instance or
+  a queryset, unbinds its demo ledger rows in the same transaction
+  (`ResourceManager.detach_demo_target`, which IAM connects to the user model's
+  `post_delete`), so an account that later reuses the primary key never receives the
+  demo's grants; the next demo load creates the account again.
+  `move_seed_ledger(..., allow_same_target=True)` keeps both ledger rows of an xref
+  that both addons already ledger to the same nonempty target instead of refusing
+  the move; any other clash is still refused before anything moves.
+  **Upgrade:** on a database that loaded the demo with username adoption, the ledger
+  still names every account it adopted, including one that existed before the demo:
+  review those `resources.Resource` rows and delete the ones that name a real
+  account. Rename or remove an unrelated account that holds a demo username or email
+  before loading the demo tier. A database restore bypasses the deletion receiver, so
+  review demo ledger rows after restoring with reused account IDs.
+
 - Addons lock django-zed-rebac 0.39.2, a patch under the existing pin: the first
   read of a broad actor in a process no longer recompiles every constant arm.
   **Upgrade:** relock (`uv lock --refresh --upgrade-package django-zed-rebac`)
