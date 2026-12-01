@@ -70,7 +70,7 @@ from rebac.resources import model_resource_type
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.locks import task_locks_are_cross_process
-from angee.base.managers import AngeeManager, AngeeUnscopedManager
+from angee.base.managers import AngeeManager, AngeeUnscopedManager, MergeableUnscopedManager
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instances_from_public_ids
 from angee.base.models.ownership import OwnerQuerySet
@@ -78,7 +78,13 @@ from angee.base.models.trash import TrashQuerySet
 from angee.base.pagination import InvalidKeysetCursor, KeysetOrder, KeysetPage
 from angee.base.permissions import actor_user_id, purpose_read_holds, reader_queryset, require_rebac_queryset
 from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched_objects
-from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, MergeableQuerySet, row_lock_queryset
+from angee.base.querysets import (
+    AngeeQuerySet,
+    AngeeUnscopedQuerySet,
+    MergeableQuerySet,
+    MergeableUnscopedQuerySet,
+    row_lock_queryset,
+)
 from angee.base.refs import generic_pointer_model, generic_pointer_target
 from angee.base.search import SEARCH_CONFIG, stamp_search_vector
 from angee.base.serialization import STRINGIFIED_JSON, canonical_json, strip_null_bytes
@@ -90,7 +96,12 @@ from angee.integrate.live import session_store_path
 from angee.integrate.models import IntegrationLifecycle, IntegrationManager, IntegrationQuerySet
 from angee.integrate.net import AddressNotAllowedError
 from angee.jobs.timeouts import task_claim_lease
-from angee.messaging.authorship import PART_CONTENT_FIELDS, invalidate_author_proof, lock_content_files
+from angee.messaging.authorship import (
+    PART_CONTENT_FIELDS,
+    _assemble_new_content,
+    invalidate_author_proof,
+    lock_content_files,
+)
 from angee.messaging.backends import (
     DeliveryOutcome,
     DeliveryUncertain,
@@ -2626,11 +2637,11 @@ class _MessageProofWrites(models.QuerySet):
                 and current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON):
             raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
 
-class MessageUnscopedQuerySet[MessageT: Message](_MessageProofWrites, AngeeUnscopedQuerySet[MessageT]):
+class MessageUnscopedQuerySet[MessageT: Message](_MessageProofWrites, MergeableUnscopedQuerySet[MessageT]):
     """Django base-manager writes also respect reserved Message proof."""
 
 
-MessageUnscopedManager = AngeeUnscopedManager.from_queryset(MessageUnscopedQuerySet)
+MessageUnscopedManager = MergeableUnscopedManager.from_queryset(MessageUnscopedQuerySet)
 
 
 class MessageQuerySet[MessageT: Message](
@@ -3789,8 +3800,11 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     delivery_admission_kind=admission.key if admission else DeliveryAdmission.key,
                     delivery_admission=admission.stored() if admission else {},
                 )
-                position = self._write_envelope_parts(message, subject=subject, created_by_id=created_by_id)
-                self._build_parts(message, outgoing.body, parent=None, position=position, created_by_id=created_by_id)
+                with _assemble_new_content(message.pk):
+                    position = self._write_envelope_parts(message, subject=subject, created_by_id=created_by_id)
+                    self._build_parts(
+                        message, outgoing.body, parent=None, position=position, created_by_id=created_by_id,
+                    )
                 if outgoing.attachments:
                     apps.get_model("messaging", "Part").objects.attach_files(
                         message, outgoing.attachments, position=position + 1, created_by_id=created_by_id,
@@ -4312,11 +4326,8 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             row.require_revision(expected_revision)
             if (error := row.delivery_resolution_error(retry=retry)) is not None:
                 raise error
-            reason = "messaging.delivery.acknowledge"
-            with system_context(reason=reason):
-                # The operator's action gate authorized these fields. Reload
-                # without its actor pin; generic row write is a separate grant.
-                row = self.system_context(reason=reason).get(pk=row.pk)
+            row.require_access("write", actor=actor)
+            with system_context(reason="messaging.delivery.acknowledge"):
                 row.acknowledged_by_id = actor_user_id(to_subject_ref(actor))
                 if retry:
                     if row.is_trashed:

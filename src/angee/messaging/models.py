@@ -79,7 +79,12 @@ from angee.integrate.live import (
     skipped_password_marker,
 )
 from angee.integrate.models import Bridge, IntegrationCreateMode, IntegrationLifecycle, IntegrationRuntimeStatus
-from angee.messaging.authorship import PART_CONTENT_FIELDS, invalidate_author_proof, lock_content_files
+from angee.messaging.authorship import (
+    PART_CONTENT_FIELDS,
+    invalidate_author_proof,
+    is_new_message_content,
+    lock_content_files,
+)
 from angee.messaging.backends import (
     ChannelBackend,
     OutboundEmailChannelMissing,
@@ -2265,6 +2270,9 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
         )
 
     def save(self, *args: Any, **kwargs: Any) -> None:
+        if self._state.adding and self.file_id is None and is_new_message_content(self.message_id):
+            super().save(*args, **kwargs)
+            return
         fields = kwargs.get("update_fields")
         if fields is not None and PART_CONTENT_FIELDS.isdisjoint(fields):
             super().save(*args, **kwargs)
