@@ -127,9 +127,12 @@ the composition needs: a fresh host's whole history, an addon installed later,
 including the migration of a model it extends, and model changes. It first adopts a
 database whose recorded history has no files, once its tables match
 ([project migration history](../docs/composer.md#project-migration-history));
-review and commit what it wrote. Stacks rendered from v0.3.0 run an `initial-history`
-job whose command is gone: set `template.active` in `angee.yaml` to a ref that has
-the `makemigrations` job, then run `angee stack update --template`.
+review and commit what it wrote. A stack rendered from v0.3.0 stops at `py-sync`
+once its framework moves past it (`uv sync --locked` reports that the lockfile needs
+updating), and then at its `initial-history` job, whose command is gone. Set
+`template.active` in `angee.yaml` to a ref that has the `makemigrations` job, run
+`angee stack update --template`, relock the project (`uv lock`) with the stack
+stopped, and run `angee job run deps --chained-restart`.
 `angee stack update --template` replays the recorded lists and `roots`;
 `--repository` or `--extra-source` on the update replaces a list.
 The update keeps a source the new render omits, so remove a dropped repository's

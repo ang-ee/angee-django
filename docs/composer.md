@@ -208,12 +208,14 @@ history. Review and commit schema changes before provisioning.
 
 Hosts that author their own history, `stacks/dev` and `stacks/staging`, run one job
 before provisioning: `manage.py makemigrations --adopt --no-header --wait-db 60`.
-It first [adopts](https://github.com/ang-ee/django-compose/blob/main/docs/migrations.md#adopt-a-database-whose-history-has-no-files) a database whose recorded history has no migration files:
-it writes the label's initial migration, `0001_adopted`, builds what that creates
-beside the real tables in a transaction it always rolls back, and compares the two
-through Django's introspection. On a match it records the migration as applied and
-removes the label's old rows; otherwise it stops with each difference and writes and
-records nothing. It then writes every pending migration of the compiler's history
+It first [adopts](https://github.com/ang-ee/django-compose/blob/main/docs/migrations.md#adopt-a-database-whose-history-has-no-files) a database whose recorded history its migration files lack:
+a label without files gets its initial migration written as `0001_adopted`, and a
+label whose files are still there, holding only schema operations, keeps them under
+their own names. It builds what those migrations create beside the real tables in a
+transaction it always rolls back, and compares the two through Django's
+introspection. On a match it records the migrations as applied and removes the
+label's old rows; otherwise it stops with each difference and writes and records
+nothing. It then writes every pending migration of the compiler's history
 labels (less history-only and switched-off labels) under the drop guard, without
 prompting: a fresh host's whole history, an installed addon's migrations, including
 those on the models it extends, and model changes. A drop of stored data stops it.

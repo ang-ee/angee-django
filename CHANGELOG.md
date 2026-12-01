@@ -21,11 +21,18 @@ live in code docstrings.
   migrations create match it, compared through Django's introspection, and refused
   with each difference otherwise. `manage.py initial_history` and the dev
   `initial-history` job are deleted; staging's job gains `--adopt` and now waits for
-  its bundled PostgreSQL. There is no compiler revision change, so hosts do not
+  its bundled PostgreSQL. Addons require django-compose 0.1.0.dev15, the first
+  release with `--adopt`. There is no compiler revision change, so hosts do not
   re-provision for it.
-  **Upgrade:** a stack rendered from v0.3.0 still runs `initial-history`, whose
-  command is gone and fails as unknown: set `template.active` in `angee.yaml` to a
-  ref that has the `makemigrations` job, then run `angee stack update --template`.
+  **Upgrade:** on a stack rendered from v0.3.0 the chain stops first at `py-sync`,
+  where `uv sync --locked` reports that the lockfile needs updating, since the
+  framework's requirement moved past the locked django-compose; and once relocked,
+  its `initial-history` job would fail on a command that is gone. In order: set
+  `template.active` in `angee.yaml` to a ref that has the `makemigrations` job; run
+  `angee stack update --template`; relock the project (`uv lock`) with the stack
+  stopped, never while it runs
+  ([dependency changes](docs/howto/getstarted.md#restart-the-running-stack)); then
+  run `angee job run deps --chained-restart`.
   [Project migration history](docs/composer.md#project-migration-history).
 
 - A fresh `stacks/dev` stack has a user to sign in with: like staging, its first
