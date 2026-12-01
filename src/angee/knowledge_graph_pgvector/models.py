@@ -2,31 +2,23 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
-from typing import Any, ClassVar, Self, cast
+from typing import Any, ClassVar
 
 from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ValidationError
-from django.db import models, transaction
-from django.db.models.functions import JSONObject
-from django.utils import timezone
+from django.db import models
 from django_compose.models import Composable
 from pgvector.django import VectorField
-from pydantic import ValidationError as OutputValidationError
-from pydantic_ai.exceptions import UnexpectedModelBehavior
 from rebac import current_actor, system_context
 
-from angee.agents.models import InferenceModelUse, InferenceOutputError
-from angee.base.fields.text import DiagnosticTextField
+from angee.agents.models import InferenceModelUse
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.refs import RecordRefMixin
-from angee.base.querysets import AngeeQuerySet
 from angee.base.validators import validate_value
-from angee.integrate.errors import doubling_backoff
 from angee.knowledge_graph_pgvector.constants import EMBEDDING_ROLE, PGVECTOR_BACKEND
 from angee.knowledge_graph_pgvector.extraction import EXTRACTION_ROLE, Kind, entity_key
 from angee.knowledge_graph_pgvector.managers import EntityManager, PassageEmbeddingManager, PassageManager
@@ -34,6 +26,7 @@ from angee.knowledge_graph_pgvector.options import default_entity_kinds
 from angee.knowledge_graph_pgvector.sources import (
     GraphSourceMixin,
     GraphSourceSpec,
+    IndexState,
     SourceKey,
     SourceSection,
     SourceSnapshot,
@@ -135,53 +128,6 @@ class ChannelGraphSelection(OptInGraphSelection, Composable, extends="messaging.
         abstract = True
 
 
-class IndexState(models.Model):
-    """Failure state shared by the owning page index and passage graph work.
-
-    The exact input snapshot invalidates a failure when source or selection
-    changes. Invalid output completes that input with an error; other failures
-    wait with doubling backoff, capped at one day.
-    """
-
-    index_failure = models.JSONField(default=dict, blank=True, editable=False)
-    index_attempts = models.PositiveIntegerField(default=0, editable=False)
-    index_retry_at = models.DateTimeField(null=True, blank=True, editable=False)
-    index_error = DiagnosticTextField(blank=True, default="")
-
-    class Meta:
-        abstract = True
-
-    @staticmethod
-    def index_due(**snapshot: Any) -> models.Q:
-        return (
-            models.Q(index_attempts=0)
-            | ~models.Q(index_failure=JSONObject(**snapshot))
-            | models.Q(index_retry_at__lte=timezone.now())
-        )
-
-    @staticmethod
-    def cleared_index_failure() -> dict[str, Any]:
-        return {"index_failure": {}, "index_attempts": 0, "index_retry_at": None, "index_error": ""}
-
-    def record_index_failure(self, snapshot: dict[str, Any], error: Exception) -> None:
-        """Retain only failure type and input identity, never provider text or secrets."""
-
-        with transaction.atomic():
-            rows = cast(AngeeQuerySet[Self], type(self)._default_manager.get_queryset()).filter(pk=self.pk)
-            row = rows.lock_if_supported(no_key=True).first()
-            if row is None:
-                return
-            attempts = row.index_attempts + 1 if row.index_failure == snapshot else 1
-            invalid_output = isinstance(error, (OutputValidationError, InferenceOutputError, UnexpectedModelBehavior))
-            retry_at = None if invalid_output else timezone.now() + doubling_backoff(attempts, cap=timedelta(days=1))
-            rows.update(
-                index_failure=snapshot,
-                index_attempts=attempts,
-                index_retry_at=retry_at,
-                index_error=type(error).__name__,
-            )
-
-
 class PageIndexState(IndexState, Composable, extends="knowledge.Page"):
     """The page owns index failures even before any passage can be built."""
 
@@ -195,6 +141,8 @@ class MarkdownPageGraphSource(GraphSourceMixin, Composable, extends="knowledge.M
     graph_namespace_model = "knowledge.vault"
     graph_namespace_field = "vault_id"
     graph_selection_prefix = "vault__"
+    graph_change_fields = frozenset({"vault", "is_trashed"})
+    graph_namespace_change_fields = frozenset({"retrieval_class", "is_trashed"})
 
     class Meta:
         abstract = True
@@ -219,6 +167,8 @@ class MessageGraphSource(IndexState, GraphSourceMixin, Composable, extends="mess
     graph_namespace_model = "messaging.channel"
     graph_namespace_field = "channel_id"
     graph_selection_prefix = "channel__"
+    graph_change_fields = frozenset({"channel", "status", "is_trashed", "parts"})
+    graph_namespace_change_fields = frozenset({"graph_index_enabled", "backend_class"})
 
     class Meta:
         abstract = True
@@ -226,10 +176,9 @@ class MessageGraphSource(IndexState, GraphSourceMixin, Composable, extends="mess
     @classmethod
     def graph_selection(cls, rows):
         channels = apps.get_model("messaging", "Channel").objects
-        return rows.untrashed().filter(
+        return rows.published().filter(
             channel__graph_index_enabled=True,
             channel__backend_class__in=channels.public_backend_keys(),
-            status__in=cls.PUBLISHED_STATUSES,
         )
 
     @classmethod
@@ -249,6 +198,7 @@ class PartyGraphSource(IndexState, OptInGraphSelection, GraphSourceMixin, Compos
     graph_source = GraphSourceSpec(("notes",), "party", "display_name", "parties.party")
     graph_namespace_model = "parties.party"
     graph_namespace_field = "pk"
+    graph_change_fields = frozenset({"merged_into", "is_trashed", "graph_index_enabled"})
 
     class Meta:
         abstract = True

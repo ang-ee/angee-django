@@ -1,5 +1,7 @@
 """Authorization follows live sources while raw derived evidence stays internal."""
 
+from contextlib import suppress
+
 import pytest
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
@@ -25,6 +27,11 @@ Person = apps.get_model("parties", "Person")
 Vault = apps.get_model("knowledge", "Vault")
 
 
+def evidence_read(read):
+    with system_context(reason="test.pgvector.evaluate_actor_bound_evidence"):
+        return read()
+
+
 def test_actor_can_read_current_evidence_with_raw_access_always_denied(passage_records):
     records = passage_records
     reader, outsider = create_user("passage-reader"), create_user("passage-outsider")
@@ -40,13 +47,25 @@ def test_actor_can_read_current_evidence_with_raw_access_always_denied(passage_r
         )
     for actor, readable in ((records.owner, True), (reader, True), (outsider, False), (admin, True)):
         with actor_context(actor):
-            assert Passage.objects.current_readable().filter(pk=records.passages[0].pk).exists() is readable
+            assert (
+                evidence_read(Passage.objects.current_readable().filter(pk=records.passages[0].pk).exists) is readable
+            )
             assert not Passage.objects.filter(pk=records.passages[0].pk).exists()
+            current = Passage.objects.current_readable().filter(pk=records.passages[0].pk)
+            assert not current.exists()
+            with pytest.raises(PermissionDenied):
+                current.create(ordinal=99)
+            with suppress(PermissionDenied):
+                assert current.update(source_title="Arbitrary write") == 0
+            with suppress(PermissionDenied):
+                assert current.delete()[0] == 0
             assert not PassageEmbedding.objects.filter(pk=embedding.pk).exists()
             assert not records.passages[0].with_actor(actor).has_access("read")
             assert not embedding.with_actor(actor).has_access("read")
             assert not records.passages[0].with_actor(actor).has_access("write")
             assert not embedding.with_actor(actor).has_access("write")
+    with system_context(reason="test.pgvector.check_no_actor_mutation"):
+        assert Passage.objects.filter(pk=records.passages[0].pk, source_title=records.page.title).exists()
     with actor_context(outsider), pytest.raises(PermissionDenied):
         records.passages[0].with_actor(outsider).delete()
 
@@ -68,17 +87,17 @@ def test_trashed_evidence_disappears_and_restores_without_reembedding(passage_re
         records.vault.grant_record_access("viewer", reader)
         records.page.trash()
     with actor_context(reader):
-        assert not Passage.objects.current_readable().filter(pk__in=ids).exists()
+        assert not evidence_read(Passage.objects.current_readable().filter(pk__in=ids).exists)
     with system_context(reason="test.pgvector.retained"):
         assert Passage.objects.filter(pk__in=ids).count() == 2
     with actor_context(records.owner):
         records.page.restore()
     with actor_context(reader):
-        assert Passage.objects.current_readable().filter(pk__in=ids).count() == 2
+        assert evidence_read(Passage.objects.current_readable().filter(pk__in=ids).count) == 2
     with actor_context(records.owner):
         records.vault.revoke_record_access("viewer", reader)
     with actor_context(reader):
-        assert not Passage.objects.current_readable().filter(pk__in=ids).exists()
+        assert not evidence_read(Passage.objects.current_readable().filter(pk__in=ids).exists)
 
 
 @pytest.mark.django_db
@@ -97,7 +116,7 @@ def test_private_party_notes_require_read_and_field_permission_and_keep_one_pare
     with actor_context(owner):
         for party in parties:
             party.grant_record_access("identity_reader", reader)
-        assert Passage.objects.current_readable(source_models=("parties.party",)).count() == 2
+        assert evidence_read(Passage.objects.current_readable(source_models=("parties.party",)).count) == 2
     with actor_context(reader):
         assert Party.objects.filter(pk=person.pk).exists()
         assert not Party.objects.with_action("read__notes").filter(pk=person.pk).exists()
@@ -108,7 +127,8 @@ def test_private_party_notes_require_read_and_field_permission_and_keep_one_pare
     with actor_context(owner):
         parties[0].grant_record_access("reader", reader)
     with actor_context(reader):
-        assert list(Passage.objects.current_readable().values_list("pk", flat=True)) == [rows[0].pk]
+        current = Passage.objects.current_readable().values_list("pk", flat=True)
+        assert evidence_read(lambda: list(current)) == [rows[0].pk]
 
 
 @pytest.mark.django_db
@@ -138,7 +158,7 @@ def test_message_copies_project_full_parts_with_channel_opt_in_and_live_freshnes
         assert not snapshots_for((SourceKey("messaging.message", draft.pk),))
     with actor_context(first.owner):
         visible = Passage.objects.current_readable(source_models=("messaging.message",))
-        assert list(visible.values_list("source_id", flat=True)) == [messages[0].pk]
+        assert evidence_read(lambda: list(visible.values_list("source_id", flat=True))) == [messages[0].pk]
     with system_context(reason="test.pgvector.part_replacement"):
         old_updated_at = messages[0].updated_at
         Part.objects.filter(message=messages[0], position=2).delete()
@@ -151,7 +171,7 @@ def test_message_copies_project_full_parts_with_channel_opt_in_and_live_freshnes
         )
     with actor_context(second.owner):
         visible = Passage.objects.current_readable(source_models=("messaging.message",))
-        assert list(visible.values_list("source_id", flat=True)) == [messages[1].pk]
+        assert evidence_read(lambda: list(visible.values_list("source_id", flat=True))) == [messages[1].pk]
 
 
 def test_vault_selection_checks_writer_model_access_and_capability(passage_records, monkeypatch):

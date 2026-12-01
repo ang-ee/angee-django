@@ -6,6 +6,11 @@ adoption for the source opt-in fields and current deployment fingerprints.
 Old evidence remains attached to its passage IDs. Since old rows did not record
 deployment identity, the reconciler must confirm new provider output before it
 can expose their embeddings and extracted relationships.
+
+The upgrade is intentionally irreversible. The previous schema has mandatory
+Page/Vault references and cannot represent Message/Party evidence; Django's
+irreversible-operation preflight refuses to apply any reverse DDL. Restore a
+pre-upgrade database backup if the host must run the previous release.
 """
 
 import unicodedata
@@ -13,11 +18,13 @@ from itertools import batched
 
 import django.db.models.deletion
 from django.db import migrations, models
+from django.db.backends.base.schema import BaseDatabaseSchemaEditor
+from django.db.migrations.state import StateApps
 from django.db.models import F
 from django_compose.operations import IntendedRemoveField
 
 
-def adopt_generic_sources(apps, schema_editor):
+def adopt_generic_sources(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor) -> None:
     """Backfill without importing runtime models or using the default alias."""
 
     alias = schema_editor.connection.alias
@@ -66,7 +73,7 @@ class Migration(migrations.Migration):
         migrations.AddField("entity", "namespace_content_type", content_type_field(null=True)),
         migrations.AddField("entity", "namespace_id", models.PositiveBigIntegerField(null=True)),
         migrations.AddField("entitymention", "name_key", models.TextField(null=True, editable=False)),
-        migrations.RunPython(adopt_generic_sources),
+        migrations.RunPython(adopt_generic_sources, reverse_code=None),
         migrations.AlterField("passage", "source_content_type", content_type_field()),
         migrations.AlterField("passage", "source_id", models.PositiveBigIntegerField()),
         migrations.AlterField("passage", "namespace_content_type", content_type_field()),

@@ -14,11 +14,24 @@ from angee.knowledge_graph_pgvector.options import GraphOptions
 from angee.knowledge_graph_pgvector.sources import SourceKey
 
 Entity = apps.get_model("knowledge_graph_pgvector", "Entity")
+Mention = apps.get_model("knowledge_graph_pgvector", "EntityMention")
+Passage = apps.get_model("knowledge_graph_pgvector", "Passage")
+Page = apps.get_model("knowledge", "Page")
 InferenceModel = apps.get_model("agents", "InferenceModel")
 pytestmark = [
     pytest.mark.skipif(connection.vendor != "postgresql", reason="Requires PostgreSQL pg_trgm"),
     pytest.mark.django_db(transaction=True),
 ]
+
+
+def support(passage, *entities):
+    Passage.objects.filter(pk=passage.pk).update(
+        graph_model_id=passage.extraction_model_id,
+        graph_deployment=passage.extraction_deployment,
+        graph_kinds=passage.entity_kinds,
+    )
+    for entity in entities:
+        Mention.objects.create(passage=passage, entity=entity, name=entity.key)
 
 
 def test_resolution_prefers_normalized_exact_then_same_kind_trigrams_in_one_vault(graph_records):
@@ -41,6 +54,7 @@ def test_resolution_prefers_normalized_exact_then_same_kind_trigrams_in_one_vaul
         wrong_kind = Entity.objects.resolve_in(
             SourceKey("knowledge.vault", records.vault.pk), "Acme Corporatio", "concept", candidate_id=None
         )
+        support(records.passages[0], target, wrong_kind)
         assert (
             Entity.objects.resolution_candidates(
                 SourceKey("knowledge.vault", records.vault.pk),
@@ -80,9 +94,10 @@ def test_ambiguous_trigrams_do_not_call_an_llm_unless_enabled(graph_records, mon
         first = Entity.objects.resolve_in(
             SourceKey("knowledge.vault", records.vault.pk), "Apollo X", "concept", candidate_id=None
         )
-        Entity.objects.resolve_in(
+        second = Entity.objects.resolve_in(
             SourceKey("knowledge.vault", records.vault.pk), "Apollo Y", "concept", candidate_id=None
         )
+        support(records.passages[0], first, second)
         assert (
             Entity.objects.resolution_candidates(
                 SourceKey("knowledge.vault", records.vault.pk),
@@ -113,3 +128,24 @@ def test_ambiguous_trigrams_do_not_call_an_llm_unless_enabled(graph_records, mon
                 model=records.extraction_model,
                 options=GraphOptions(trigram_threshold=0.5, llm_adjudication=True),
             )[0]
+
+
+def test_stale_canonical_names_do_not_reach_the_fuzzy_adjudicator(graph_records, monkeypatch):
+    records = graph_records
+    infer = Mock()
+    monkeypatch.setattr(InferenceModel, "infer", infer)
+    options = GraphOptions(trigram_threshold=0.5, llm_adjudication=True)
+    namespace = SourceKey("knowledge.vault", records.vault.pk)
+    with system_context(reason="test.pgvector.stale_entity_names"):
+        first = Entity.objects.resolve_in(namespace, "Apollo X", "concept", candidate_id=None)
+        second = Entity.objects.resolve_in(namespace, "Apollo Y", "concept", candidate_id=None)
+        support(records.passages[0], first, second)
+        Page.objects.filter(pk=records.page.pk).update(title="Changed after extraction")
+
+        assert Entity.objects.resolution_candidates(
+            namespace,
+            [SimpleNamespace(name="Apollo C", kind="concept")],
+            model=records.extraction_model,
+            options=options,
+        ) == [None]
+        infer.assert_not_called()

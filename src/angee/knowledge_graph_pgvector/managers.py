@@ -52,8 +52,10 @@ from angee.knowledge_graph_pgvector.options import GraphOptions
 from angee.knowledge_graph_pgvector.sources import (
     GraphSourceMixin,
     SourceKey,
+    SourceSection,
     SourceSnapshot,
     admitted_deployments,
+    deployment_is_usable,
     snapshots_for,
     source_models,
 )
@@ -123,6 +125,19 @@ def _source_projection(
         role=EXTRACTION_ROLE,
         admit=False,
     )
+    extraction_path = f"{source.graph_selection_prefix}extraction_model"
+    approvals = [
+        models.When(
+            **{
+                "_graph_extraction": pk,
+                f"{extraction_path}__status": model.status,
+                f"{extraction_path}__model_use": model.model_use,
+            },
+            then=models.Value(True),
+        )
+        for pk, (model, _) in extraction.items()
+        if deployment_is_usable(model, role=EXTRACTION_ROLE)
+    ]
     return source.graph_queryset(rows).annotate(
         _graph_embedding_deployment=_deployment_expression(
             f"{source.graph_selection_prefix}embedding_model", embedding
@@ -130,6 +145,7 @@ def _source_projection(
         _graph_extraction_deployment=_deployment_expression(
             f"{source.graph_selection_prefix}extraction_model", extraction
         ),
+        _graph_extraction_approved=models.Case(*approvals, default=models.Value(False)),
     )
 
 
@@ -152,9 +168,14 @@ class PassageQuerySet[T: Passage](AngeeQuerySet[T]):
     """Read revision-matched evidence through source permissions before ranking."""
 
     def current_readable(self, *, source_models=(), vault_ids=()) -> Self:
-        """Fix actor scope on each source before elevating the derived table read."""
+        """Fix source permissions to the requesting actor without elevating Passage access.
+
+        The evidence reader must evaluate these predicates in its own named
+        system block; ordinary reads and mutations remain subject to REBAC.
+        """
 
         predicates = models.Q(pk__in=[])
+        approved = models.Q(pk__in=[])
         for source in graph_source_models(source_models):
             if vault_ids and source.graph_namespace_model != "knowledge.vault":
                 continue
@@ -174,28 +195,27 @@ class PassageQuerySet[T: Passage](AngeeQuerySet[T]):
                 comparisons[f"{annotation}_pk"] = models.OuterRef(f"{stored}_or_absent")
             citation = SourceKey(source.graph_source.citation_model, 0)
             namespace = SourceKey(source.graph_namespace_model, 0)
-            predicates |= models.Q(
-                models.Exists(live.filter(**comparisons)),
+            pointer = models.Q(
                 source_content_type_id=citation.content_type(self.db).pk,
                 namespace_content_type_id=namespace.content_type(self.db).pk,
             )
-        return (
-            self.system_context(reason="knowledge_graph_pgvector.current_evidence")
-            .alias(
-                **{
-                    f"{stored}_or_absent": Coalesce(stored, models.Value(-1), output_field=models.BigIntegerField())
-                    for stored, _ in _MODEL_SELECTIONS
-                },
-                _current_graph_source=models.Value(True),
-            )
-            .filter(predicates)
-        )
+            live = live.filter(**comparisons)
+            predicates |= pointer & models.Q(models.Exists(live))
+            approved |= pointer & models.Q(models.Exists(live.filter(_graph_extraction_approved=True)))
+        return self.alias(
+            **{
+                f"{stored}_or_absent": Coalesce(stored, models.Value(-1), output_field=models.BigIntegerField())
+                for stored, _ in _MODEL_SELECTIONS
+            },
+            _current_graph_approved=models.Case(models.When(approved, then=True), default=False),
+        ).filter(predicates)
 
     def graph_current(self) -> Self:
         """Reach completed evidence for the current approved extraction deployment."""
 
-        rows = self if "_current_graph_source" in self.query.annotations else self.current_readable()
+        rows = self if "_current_graph_approved" in self.query.annotations else self.current_readable()
         return rows.exclude(extraction_deployment="").filter(
+            _current_graph_approved=True,
             graph_model_id=models.F("extraction_model_id"),
             graph_deployment=models.F("extraction_deployment"),
             graph_kinds=models.F("entity_kinds"),
@@ -233,21 +253,28 @@ _PassageManager = AngeeManager.from_queryset(PassageQuerySet)
 class PassageManager[T: Passage](_PassageManager[T]):
     """Own contextual chunking, identity-preserving diffs and bounded indexing."""
 
-    def passages(self, source: SourceSnapshot, *, max_input_tokens: int | None = None) -> list[T]:
+    def passages(
+        self,
+        source: SourceSnapshot,
+        *,
+        max_input_tokens: int | None = None,
+        prior: list[T] | None = None,
+    ) -> list[T]:
         budget = min(PASSAGE_BYTES, max_input_tokens) if max_input_tokens else PASSAGE_BYTES
         rows: list[T] = []
         metadata = _source_fields(source, self.db)
-        for section in source.sections:
-            prefix = " › ".join((source.title, *section.heading_path))
-            capacity = budget - len((prefix + "\n").encode("utf-8"))
-            if capacity < MIN_CHUNK_BYTES:
-                raise ValueError("The embedding input budget cannot hold the source title and heading path.")
-            splitter = MarkdownSplitter.from_callback(
-                lambda text: len(text.encode("utf-8")),
-                (max(1, capacity // CHUNK_FILL_DIVISOR), capacity),
-                overlap=min(PASSAGE_OVERLAP, capacity // CHUNK_OVERLAP_DIVISOR),
-            )
-            for offset, chunk in splitter.chunk_indices(source.body[section.start : section.end]):
+        sections = (
+            source.sections
+            if prior is None
+            else tuple(SourceSection(row.field, row.start, row.end, tuple(row.heading_path)) for row in prior)
+        )
+        for index, section in enumerate(sections):
+            body = source.body[section.start : section.end]
+            if prior is not None and self._fits(prior[index], source, budget):
+                chunks = [(0, body)]
+            else:
+                chunks = self._split(source, section, budget)
+            for offset, chunk in chunks:
                 rows.append(
                     self.model(
                         ordinal=len(rows),
@@ -259,11 +286,11 @@ class PassageManager[T: Passage](_PassageManager[T]):
                     )
                 )
         if not rows:
-            source_class = source_models()[source.key.model]
+            declaration = source_models()[source.key.model].graph_source
             rows.append(
                 self.model(
                     ordinal=0,
-                    field=source_class.graph_source.fields[0],
+                    field=declaration.fields[0],
                     heading_path=[],
                     start=0,
                     end=0,
@@ -271,8 +298,27 @@ class PassageManager[T: Passage](_PassageManager[T]):
                 )
             )
         for row in rows:
+            if not self._fits(row, source, budget):
+                raise ValueError("The embedding input budget cannot hold the source title and heading path.")
             row.text_hash = hashlib.sha256(row.embedding_text(source).encode("utf-8")).hexdigest()
         return rows
+
+    @staticmethod
+    def _fits(row: T, source: SourceSnapshot, budget: int) -> bool:
+        return len(row.embedding_text(source).encode("utf-8")) <= budget
+
+    @staticmethod
+    def _split(source: SourceSnapshot, section: SourceSection, budget: int) -> list[tuple[int, str]]:
+        prefix = " › ".join((source.title, *section.heading_path))
+        capacity = budget - len((prefix + "\n").encode("utf-8"))
+        if capacity < MIN_CHUNK_BYTES:
+            raise ValueError("The embedding input budget cannot hold the source title and heading path.")
+        splitter = MarkdownSplitter.from_callback(
+            lambda text: len(text.encode("utf-8")),
+            (max(1, capacity // CHUNK_FILL_DIVISOR), capacity),
+            overlap=min(PASSAGE_OVERLAP, capacity // CHUNK_OVERLAP_DIVISOR),
+        )
+        return splitter.chunk_indices(source.body[section.start : section.end])
 
     def rebuild_for(self, source: SourceSnapshot, *, max_input_tokens: int | None = None) -> list[T]:
         """Keep surviving offsets, embeddings and evidence with their existing IDs."""
@@ -289,9 +335,20 @@ class PassageManager[T: Passage](_PassageManager[T]):
                 source_id=source.key.pk,
             )
             existing = list(rows.select_related("source_content_type").order_by("ordinal"))
-            if existing and all(row.matches_source(current) for row in existing):
+            same_document = existing and all(
+                row.source_body_hash == current.body_hash
+                and row.source_title == current.title
+                and row.namespace_key == current.namespace
+                for row in existing
+            )
+            budget = min(PASSAGE_BYTES, max_input_tokens) if max_input_tokens else PASSAGE_BYTES
+            if same_document and all(
+                row.matches_source(current) and self._fits(row, current, budget) for row in existing
+            ):
                 return existing
-            desired = self.passages(current, max_input_tokens=max_input_tokens)
+            desired = self.passages(
+                current, max_input_tokens=max_input_tokens, prior=existing if same_document else None
+            )
             by_hash: dict[tuple[str, str], deque[T]] = defaultdict(deque)
             for row in existing:
                 if row.namespace_content_type_id == fields["namespace_content_type_id"] and (
@@ -380,7 +437,7 @@ class PassageManager[T: Passage](_PassageManager[T]):
         for cls in graph_source_models():
             pending = self._idle_extractions(cls).order_by().values("pk")
             ids |= models.Q(pk__in=pending)
-        return self.get_queryset().system_context(reason="knowledge_graph_pgvector.pending_extraction").filter(ids)
+        return self.get_queryset().filter(ids)
 
     def reconcile(self, *, vault_id: int | None = None, namespace: SourceKey | None = None) -> int:
         """Recheck bounded batches of live sources and current extraction evidence."""
@@ -547,21 +604,29 @@ class EntityManager[T: Entity](AngeeManager[T]):
     ) -> list[int | None]:
         """Batch exact identities before doing indexed fuzzy lookups for misses."""
 
+        if not entities:
+            return []
         identities = [(entity_key(item.name), item.kind) for item in entities]
-        exact = {
-            (row.key, row.kind): row.pk
-            for row in self.filter(**_namespace_fields(namespace, self.db), key__in=[key for key, _ in identities])
-        }
+        passages = apps.get_model("knowledge_graph_pgvector", "Passage").objects.db_manager(self.db)
+        current = passages.graph_current().filter(**_namespace_fields(namespace, self.db)).order_by().values("pk")
+        mentions = apps.get_model("knowledge_graph_pgvector", "EntityMention").objects.using(self.db)
+        visible_name = mentions.filter(
+            passage_id__in=current,
+            entity_id=models.OuterRef("pk"),
+            name_key=models.OuterRef("key"),
+        )
+        candidates = self.filter(**_namespace_fields(namespace, self.db)).filter(models.Exists(visible_name))
+        exact = {(row.key, row.kind): row.pk for row in candidates.filter(key__in=[key for key, _ in identities])}
         return [
             exact[(key, kind)]
             if (key, kind) in exact
-            else self._fuzzy_candidate(namespace, key, kind, model=model, options=options)
+            else self._fuzzy_candidate(candidates.filter(kind=kind), key, kind, model=model, options=options)
             for key, kind in identities
         ]
 
     def _fuzzy_candidate(
         self,
-        namespace: SourceKey,
+        rows: AngeeQuerySet[T],
         key: str,
         kind: str,
         *,
@@ -570,7 +635,6 @@ class EntityManager[T: Entity](AngeeManager[T]):
     ) -> int | None:
         """Use indexed same-kind pg_trgm; ambiguous fuzzy pairs default to distinct."""
 
-        rows = self.filter(**_namespace_fields(namespace, self.db), kind=kind)
         # A transaction-local threshold makes the indexed % prefilter agree
         # with this deployment's calibrated cutoff. No provider I/O occurs here.
         with transaction.atomic(using=self.db), connections[self.db].cursor() as cursor:

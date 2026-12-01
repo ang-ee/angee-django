@@ -12,6 +12,7 @@ from angee.base.signals import ModelChange, change_published, changes_muted, con
 from angee.jobs.enqueue import enqueue_task
 from angee.knowledge_graph_pgvector.constants import EMBED_SOURCE_TASK, RECONCILE_SECONDS, RECONCILE_TASK
 from angee.knowledge_graph_pgvector.sources import SourceKey, source_models
+from angee.messaging.managers import PartQuerySet
 
 
 def prepare_vector_extension(sender: Any, using: str, **kwargs: Any) -> None:
@@ -34,20 +35,6 @@ def prepare_vector_extension(sender: Any, using: str, **kwargs: Any) -> None:
                 f"Cannot prepare PostgreSQL extension '{extension}'. Install the extension on the server and grant "
                 f"extension-creation privileges, or have an administrator CREATE EXTENSION {extension} before migrate."
             ) from error
-
-
-_SELECTION_FIELDS = frozenset(
-    {
-        "retrieval_class",
-        "graph_index_enabled",
-        "embedding_model",
-        "extraction_model",
-        "graph_entity_kinds",
-        "is_trashed",
-        "backend_class",
-    }
-)
-_PART_FIELDS = frozenset({"message", "parent", "position", "role", "type", "fragment"})
 
 
 def connect() -> None:
@@ -75,6 +62,9 @@ def connect() -> None:
         sender=apps.get_model("messaging", "Channel"),
         weak=False,
         dispatch_uid="knowledge_graph_pgvector.channel_deleted",
+    )
+    change_published.connect(
+        observe_part_change, sender=part, weak=False, dispatch_uid="knowledge_graph_pgvector.part_change"
     )
     change_published.connect(observe_change, weak=False, dispatch_uid="knowledge_graph_pgvector.index_change")
 
@@ -142,40 +132,40 @@ def _after_commit(using: str, task: str, key: SourceKey) -> None:
     transaction.on_commit(callback, using=using, robust=True)
 
 
-def observe_change(sender: Any, payload: ModelChange, **kwargs: Any) -> None:
-    """Reload complete committed sources; never use a partially rebuilt Part tree."""
+def observe_part_change(sender: Any, payload: ModelChange, **kwargs: Any) -> None:
+    """Schedule complete committed messages for individual Part writes."""
 
+    row = payload.instance
+    using = row._state.db or DEFAULT_DB_ALIAS
+    fields = None if payload.changed_fields is None else {field.removesuffix("_id") for field in payload.changed_fields}
+    previous = getattr(row, "_graph_previous_message_id", None)
+    if previous is not None:
+        del row._graph_previous_message_id
+    if fields is None or fields.intersection(PartQuerySet.BODY_FIELDS):
+        for pk in {row.message_id, previous} - {None}:
+            _after_commit(using, EMBED_SOURCE_TASK, SourceKey("messaging.message", pk))
+
+
+def observe_change(sender: Any, payload: ModelChange, **kwargs: Any) -> None:
+    """Reload complete committed sources and observe their declared selection owners."""
+
+    if payload.action == "delete":
+        return
     row = payload.instance
     label = row._meta.label_lower
     using = row._state.db or DEFAULT_DB_ALIAS
     fields = None if payload.changed_fields is None else {field.removesuffix("_id") for field in payload.changed_fields}
     sources = source_models()
-    if label == "messaging.part":
-        previous = getattr(row, "_graph_previous_message_id", None)
-        if previous is not None:
-            del row._graph_previous_message_id
-        if fields is None or fields.intersection(_PART_FIELDS):
-            for pk in {row.message_id, previous} - {None}:
-                _after_commit(using, EMBED_SOURCE_TASK, SourceKey("messaging.message", pk))
-        return
     for source_label, source in sources.items():
         if isinstance(row, source) or label == source.graph_source.citation_model:
-            observed = {
-                *source.graph_source.fields,
-                source.graph_source.title_field,
-                "vault",
-                "channel",
-                "status",
-                "is_trashed",
-                "merged_into",
-                "parts",
-                *_SELECTION_FIELDS,
-            }
-            if payload.action != "delete" and (fields is None or fields.intersection(observed)):
+            if fields is None or fields.intersection(source.graph_watches()):
                 _after_commit(using, EMBED_SOURCE_TASK, SourceKey(source_label, row.pk))
             return
-    if label in {source.graph_namespace_model for source in sources.values()}:
-        if payload.action != "delete" and (fields is None or fields.intersection(_SELECTION_FIELDS)):
-            with system_context(reason="knowledge_graph_pgvector.namespace_changed"):
-                if row.graph_enabled():
-                    _after_commit(using, RECONCILE_TASK, SourceKey(label, row.pk))
+    for source in sources.values():
+        if (
+            label == source.graph_namespace_model
+            and (fields is None or fields.intersection(source.graph_namespace_watches()))
+            and row.graph_enabled()
+        ):
+            _after_commit(using, RECONCILE_TASK, SourceKey(label, row.pk))
+            break

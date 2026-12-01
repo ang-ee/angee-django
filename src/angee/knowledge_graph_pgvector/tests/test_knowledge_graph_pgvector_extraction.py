@@ -334,3 +334,21 @@ def test_vault_move_replaces_graph_evidence_even_when_text_is_unchanged(graph_re
     with system_context(reason="test.graph.move_cleanup"):
         assert not EntityMention.objects.filter(passage__source_id=records.page.pk).exists()
         assert not EntityEdge.objects.filter(passage__source_id=records.page.pk).exists()
+
+
+@pytest.mark.parametrize("change", ["approval", "retired"])
+def test_graph_scope_requires_approval_and_capability_without_hiding_lexical(
+    graph_records, monkeypatch, settings, change
+):
+    records = graph_records
+    provider(monkeypatch)
+    pk = records.passages[0].pk
+    assert Passage.objects.extract_passage(pk) == 1
+    with system_context(reason="test.pgvector.extraction_graph_approval"):
+        assert Passage.objects.graph_current().filter(pk=pk).exists()
+        if change == "approval":
+            settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"knowledge_graph_extraction": []}
+        else:
+            InferenceModel.objects.filter(pk=records.extraction_model.pk).update(status="retired")
+        assert not Passage.objects.graph_current().filter(pk=pk).exists()
+        assert Passage.objects.current_readable().filter(pk=pk).exists()

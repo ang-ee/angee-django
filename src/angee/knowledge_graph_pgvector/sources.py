@@ -6,20 +6,25 @@ import hashlib
 import json
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Self
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied
-from django.db import models
-from django.db.models.functions import Concat
+from django.db import models, transaction
+from django.db.models.functions import Concat, JSONObject
+from django.utils import timezone
+from pydantic import ValidationError as OutputValidationError
+from pydantic_ai.exceptions import UnexpectedModelBehavior
 from rebac.field_backing import canonical_model
 
-from angee.agents.models import InferenceModelUnavailable, InferenceModelUse
+from angee.agents.models import InferenceModelUnavailable, InferenceModelUse, InferenceOutputError
 from angee.base.expressions import TextSHA256
+from angee.base.fields.text import DiagnosticTextField
 from angee.base.models.identity import public_id_for
 from angee.base.querysets import AngeeQuerySet
+from angee.integrate.errors import doubling_backoff
 from angee.knowledge_graph_pgvector.constants import EMBEDDING_ROLE
 from angee.knowledge_graph_pgvector.extraction import EXTRACTION_ROLE
 
@@ -100,6 +105,18 @@ def deployment_fingerprint(model: InferenceModel) -> str:
     return hashlib.sha256(identity.encode()).hexdigest()
 
 
+def deployment_is_usable(model: InferenceModel, *, role: str) -> bool:
+    """Ask Agents whether this deployment may currently serve this role."""
+
+    try:
+        model.require_approved(role)
+        use = InferenceModelUse.EMBEDDING if role == EMBEDDING_ROLE else InferenceModelUse.CHAT
+        model.require_capability({use})
+    except InferenceModelUnavailable, PermissionDenied, ValueError, ImproperlyConfigured:
+        return False
+    return True
+
+
 def admitted_deployments(
     model_ids: Iterable[int],
     *,
@@ -112,7 +129,6 @@ def admitted_deployments(
 
     if not (ids := sorted(set(model_ids))):
         return {}
-    model_use = InferenceModelUse.EMBEDDING if role == EMBEDDING_ROLE else InferenceModelUse.CHAT
     rows = (
         apps.get_model("agents", "InferenceModel")
         .objects.using(using)
@@ -126,13 +142,60 @@ def admitted_deployments(
     deployments = {}
     for model in rows:
         try:
-            if admit:
-                model.require_approved(role)
-                model.require_capability({model_use})
+            if admit and not deployment_is_usable(model, role=role):
+                continue
             deployments[model.pk] = (model, deployment_fingerprint(model))
         except InferenceModelUnavailable, PermissionDenied, ValueError, ImproperlyConfigured:
             continue
     return deployments
+
+
+class IndexState(models.Model):
+    """Failure state shared by the owning page index and passage graph work.
+
+    The exact input snapshot invalidates a failure when source or selection
+    changes. Invalid output completes that input with an error; other failures
+    wait with doubling backoff, capped at one day.
+    """
+
+    index_failure = models.JSONField(default=dict, blank=True, editable=False)
+    index_attempts = models.PositiveIntegerField(default=0, editable=False)
+    index_retry_at = models.DateTimeField(null=True, blank=True, editable=False)
+    index_error = DiagnosticTextField(blank=True, default="")
+
+    class Meta:
+        abstract = True
+
+    @staticmethod
+    def index_due(**snapshot: Any) -> models.Q:
+        return (
+            models.Q(index_attempts=0)
+            | ~models.Q(index_failure=JSONObject(**snapshot))
+            | models.Q(index_retry_at__lte=timezone.now())
+        )
+
+    @staticmethod
+    def cleared_index_failure() -> dict[str, Any]:
+        return {"index_failure": {}, "index_attempts": 0, "index_retry_at": None, "index_error": ""}
+
+    def record_index_failure(self, snapshot: dict[str, Any], error: Exception) -> None:
+        """Retain only failure type and input identity, never provider text or secrets."""
+
+        using = self._state.db
+        with transaction.atomic(using=using):
+            rows = cast(AngeeQuerySet[Self], type(self)._default_manager.using(using)).filter(pk=self.pk)
+            row = rows.lock_if_supported(no_key=True).first()
+            if row is None:
+                return
+            attempts = row.index_attempts + 1 if row.index_failure == snapshot else 1
+            invalid_output = isinstance(error, (OutputValidationError, InferenceOutputError, UnexpectedModelBehavior))
+            retry_at = None if invalid_output else timezone.now() + doubling_backoff(attempts, cap=timedelta(days=1))
+            rows.update(
+                index_failure=snapshot,
+                index_attempts=attempts,
+                index_retry_at=retry_at,
+                index_error=type(error).__name__,
+            )
 
 
 class GraphSourceMixin(models.Model):
@@ -143,6 +206,28 @@ class GraphSourceMixin(models.Model):
     graph_namespace_model: ClassVar[str]
     graph_namespace_field: ClassVar[str]
     graph_selection_prefix: ClassVar[str] = ""
+    graph_change_fields: ClassVar[frozenset[str]] = frozenset()
+    graph_namespace_change_fields: ClassVar[frozenset[str]] = frozenset()
+    graph_config_fields: ClassVar[frozenset[str]] = frozenset(
+        {
+            "embedding_model",
+            "extraction_model",
+            "graph_entity_kinds",
+        }
+    )
+
+    @classmethod
+    def graph_watches(cls) -> frozenset[str]:
+        """Observe this participant's declared source fields and own selection changes."""
+
+        fields = {*cls.graph_source.fields, cls.graph_source.title_field, *cls.graph_change_fields}
+        if not cls.graph_selection_prefix:
+            fields.update(cls.graph_config_fields)
+        return frozenset(fields)
+
+    @classmethod
+    def graph_namespace_watches(cls) -> frozenset[str]:
+        return cls.graph_namespace_change_fields | cls.graph_config_fields
 
     class Meta:
         abstract = True
@@ -266,7 +351,8 @@ def source_models() -> dict[str, type[GraphSourceMixin]]:
             continue  # An MTI child inherits its owning participant's declaration.
         spec = model.graph_source
         if (
-            not spec.fields
+            not issubclass(model, IndexState)
+            or not spec.fields
             or len(set(spec.fields)) != len(spec.fields)
             or any(not field or len(field) > 64 for field in spec.fields)
             or not spec.kind

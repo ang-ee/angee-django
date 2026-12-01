@@ -89,12 +89,19 @@ def test_diff_reorders_survivors_and_cascades_vanished_vectors(passage_records):
         assert not PassageEmbedding.objects.filter(pk=vector.pk).exists()
 
 
-def test_unchanged_rebuild_ignores_new_model_chunk_budget(passage_records):
+def test_lower_budget_rechunks_only_oversized_existing_passages(passage_records):
     records = passage_records
+    current = write_body(records, "# Small\nFitting text.\n\n# Large\n" + "Existing long passage. " * 35)
+    existing = Passage.objects.rebuild_for(current)
+    oversize = {row.pk for row in existing if len(row.embedding_text(current).encode("utf-8")) > 80}
+    fitting = {row.pk for row in existing} - oversize
+    assert fitting and oversize
 
-    assert [row.pk for row in Passage.objects.rebuild_for(snapshot(records), max_input_tokens=40)] == [
-        row.pk for row in records.passages
-    ]
+    rows = Passage.objects.rebuild_for(current, max_input_tokens=80)
+
+    assert fitting <= {row.pk for row in rows}
+    assert not oversize.intersection(row.pk for row in rows)
+    assert all(len(row.embedding_text(current).encode("utf-8")) <= 80 for row in rows)
 
 
 def test_stale_source_is_excluded_and_late_rebuild_cannot_overwrite_it(passage_records):
@@ -103,7 +110,9 @@ def test_stale_source_is_excluded_and_late_rebuild_cannot_overwrite_it(passage_r
     current = write_body(records, "Changed completely")
 
     with actor_context(records.owner):
-        assert not Passage.objects.current_readable().exists()
+        current_evidence = Passage.objects.current_readable()
+    with system_context(reason="test.pgvector.check_current_offsets"):
+        assert not current_evidence.exists()
     assert Passage.objects.rebuild_for(old) == []
     Passage.objects.rebuild_for(current)
     with pytest.raises(ValueError, match="stale"):
