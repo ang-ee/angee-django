@@ -59,22 +59,32 @@ class RankedEvidence:
         return cls(passage.source_key, passage.source_title, passage)
 
 
-def reciprocal_rank_fusion(*arms: Sequence[RankedEvidence], first: int) -> list[RankedEvidence]:
-    """Fuse typed source ranks, retaining the best-ranked current passage."""
+def reciprocal_rank_fusion(
+    *direct_arms: Sequence[RankedEvidence],
+    first: int,
+    discovery_arms: Sequence[Sequence[RankedEvidence]] = (),
+) -> list[RankedEvidence]:
+    """Fuse typed source ranks and prefer direct support on equal fused scores."""
 
     scores: dict[SourceKey, float] = defaultdict(float)
+    direct_scores: dict[SourceKey, float] = defaultdict(float)
     evidence: dict[SourceKey, tuple[int, RankedEvidence]] = {}
-    for arm in arms:
+    for index, arm in enumerate((*direct_arms, *discovery_arms)):
         seen = set()
         for rank, hit in enumerate(arm, 1):
             if hit.key in seen:
                 continue
             seen.add(hit.key)
-            scores[hit.key] += 1.0 / (RRF_K + rank)
+            contribution = 1.0 / (RRF_K + rank)
+            scores[hit.key] += contribution
+            if index < len(direct_arms):
+                direct_scores[hit.key] += contribution
             previous = evidence.get(hit.key)
             if previous is None or (hit.passage is not None and (previous[1].passage is None or rank < previous[0])):
                 evidence[hit.key] = (rank, hit)
-    ordered = sorted(scores, key=lambda key: (-scores[key], evidence[key][1].title, key.model, key.pk))
+    ordered = sorted(
+        scores, key=lambda key: (-scores[key], -direct_scores[key], evidence[key][1].title, key.model, key.pk),
+    )
     return [replace(evidence[key][1], rank=rank, score=scores[key]) for rank, key in enumerate(ordered[:first], 1)]
 
 
@@ -324,8 +334,10 @@ def _rankings(
         "vector": reciprocal_rank_fusion(*[arm[:candidates] for arm in vector_arms], first=limit + 1),
         "lexical": lexical[: limit + 1],
         "hybrid": seeds[: limit + 1],
-        "hybrid+G0": reciprocal_rank_fusion(*arms, links[:candidates], first=limit + 1),
-        "hybrid+G1": reciprocal_rank_fusion(*arms, links[:candidates], graph_ranks[:candidates], first=limit + 1),
+        "hybrid+G0": reciprocal_rank_fusion(*arms, first=limit + 1, discovery_arms=(links[:candidates],)),
+        "hybrid+G1": reciprocal_rank_fusion(
+            *arms, first=limit + 1, discovery_arms=(links[:candidates], graph_ranks[:candidates]),
+        ),
     }
     return rankings, graph, pages, failures, truncated
 

@@ -29,6 +29,17 @@ def test_rrf_uses_k60_and_stable_title_and_page_id_ties():
     assert [hit.rank for hit in hits] == [1, 2, 3]
 
 
+def test_rrf_prefers_direct_support_on_tied_discovery_scores():
+    direct = _hit(1, "Z Direct result")
+    link = _hit(2, "A Linked result")
+    evidence_graph = _hit(3, "B Graph result")
+
+    hits = reciprocal_rank_fusion([direct], first=3, discovery_arms=([link], [evidence_graph]))
+
+    assert [hit.key for hit in hits] == [direct.key, link.key, evidence_graph.key]
+    assert [hit.score for hit in hits] == pytest.approx([1 / 61] * 3)
+
+
 def test_rrf_keeps_evidence_and_deduplicates_each_arm():
     page, evidence = _hit(1, "Page"), _hit(1, "Page", text="Evidence")
     hits = reciprocal_rank_fusion([page, page], [evidence], first=1)
