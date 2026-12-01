@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote
 
 from markdown_it import MarkdownIt
+from markdown_it.common.utils import unescapeAll
 from markdown_it.rules_inline import link as markdown_link
 
 if TYPE_CHECKING:
@@ -56,7 +57,9 @@ def _wiki_rule(state: StateInline, silent: bool) -> bool:
         target, _, display = match[1].partition("|")
         token = state.push("knowledge_wikilink", "", 0)
         token.content = match[0]
-        token.meta["span"] = MarkdownLinkSpan(state.pos, match.end(), target.strip(), True, display.strip())
+        token.meta["span"] = MarkdownLinkSpan(
+            state.pos, match.end(), unescapeAll(target).strip(), True, unescapeAll(display).strip(),
+        )
     state.pos = match.end()
     return True
 

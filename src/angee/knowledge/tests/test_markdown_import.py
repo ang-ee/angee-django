@@ -295,3 +295,37 @@ def test_body_apply_rechecks_trash_at_the_page_lock(
         monkeypatch.setattr(Page, "system_queryset", classmethod(lock_after_trash))
         assert _apply_body(entry, "Pending directory text") == "conflict"
         assert MarkdownPage.objects.get(pk=page.pk).body == "Original"
+
+
+def test_native_wiki_backlinks_decode_markdown_escapes_and_entities_once(db: None) -> None:
+    owner = create_user("directory-escaped-links")
+    with actor_context(owner):
+        vault = vault_for(owner)
+        target = Page.objects.create_in(vault, title="R&D")
+        escaped_target = Page.objects.create_in(vault, title="R&amp;D")
+        body = r"[[R&amp;D|Plan &amp; review]] and [[R\&amp;D|Plan \&amp; review]] and \[[R&D]]"
+        source = Page.objects.create_in(vault, title="Source", body=body)
+        assert parse_wikilinks(body) == {"R&D": "Plan & review", "R&amp;D": "Plan &amp; review"}
+        assert Link.objects.backlinks_to(target).get().source_page_id == source.pk
+        assert Link.objects.backlinks_to(escaped_target).get().source_page_id == source.pk
+
+
+def test_directory_brackets_treat_query_punctuation_as_literal_filename(db: None, tmp_path: Path) -> None:
+    owner = create_user("directory-question")
+    vault = vault_for(owner)
+    (tmp_path / "Guide?draft.md").write_text("Directory draft")
+    (tmp_path / "source.md").write_text(
+        "[[Guide?draft|Draft]] and [[Missing?draft#Details]] and [External](https://example.org/?draft)",
+    )
+    with actor_context(owner):
+        foreign = Page.objects.create_in(vault, title="Missing?draft")
+        report = import_markdown_directory(vault, "stable", tmp_path)
+        guide = Entry.objects.get(source__vault=vault, path="Guide?draft.md").page
+        source = Entry.objects.get(source__vault=vault, path="source.md")
+        markdown = MarkdownPage.objects.get(pk=source.page_id)
+        assert report.unresolved == 1
+        assert parse_wikilinks(markdown.body) == {guide.title: "Draft"}
+        assert r"\[\[Missing?draft#Details]]" in markdown.body
+        assert "[External](https://example.org/?draft)" in markdown.body
+        assert Link.objects.backlinks_to(guide).get().source_page_id == source.page_id
+        assert not Link.objects.backlinks_to(foreign).exists()
