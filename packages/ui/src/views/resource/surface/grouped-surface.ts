@@ -47,6 +47,7 @@ export function useGroupedResourceViewSurface<TRow extends Row = Row>({
   relatedModels,
   source,
   columns,
+  selectVisibleColumns,
   fields,
   filter,
   order,
@@ -68,6 +69,7 @@ export function useGroupedResourceViewSurface<TRow extends Row = Row>({
   const aggregateOperation = useAggregateOperation(dataResource);
   const groupOperation = useGroupOperation(dataResource);
   const listTarget = listBatchTarget(dataResource);
+  const rowGroupStack = groupStack ?? resourceView.state.groupStack;
 
   const { requestedFields, mergedFilter, sortOrder } =
     useResourceViewQueryFacts({
@@ -78,13 +80,13 @@ export function useGroupedResourceViewSurface<TRow extends Row = Row>({
       resourceView,
       modelMetadata,
       laneSource,
-      groupStack: EMPTY_ARRAY,
+      groupStack: selectVisibleColumns ? rowGroupStack : EMPTY_ARRAY,
+      selectVisibleColumns,
     });
   const leafOrder = React.useMemo<ResourceListOrder | undefined>(
     () => sortOrder ?? order,
     [sortOrder, order],
   );
-  const rowGroupStack = groupStack ?? resourceView.state.groupStack;
   // Shared table state plus per-group/footer measures.
   const tableState = useResourceViewTableState({
     query,
