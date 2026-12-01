@@ -256,6 +256,37 @@ def test_paused_manual_sync_stays_one_shot_and_out_of_periodic_due_scan(
         assert not due.filter(pk=bridge.pk).exists()
 
 
+@pytest.mark.django_db
+def test_overall_sync_status_handles_streamless_and_event_connections(db: None) -> None:
+    del db
+    now = timezone.now()
+    status = Bridge.SyncStatus
+    with system_context(reason="test streamless and event sync status"):
+        bridge = make_integration("streamless-status", model=SchedulerBridge)
+        assert bridge.sync_status == status.NOT_STARTED
+        assert bridge.sync_observed_count is None
+        assert bridge.sync_record_count is None
+
+        bridge.record_sync(0, now=now)
+        assert bridge.sync_status == status.COMPLETE
+        event = bridge.sync_streams.model.objects.current(bridge, StreamDefinition(key="events"))
+        assert bridge.sync_status == status.WAITING_TO_RESUME_IMPORT
+        assert bridge.sync_record_count is None
+        bridge.sync_streams.model.objects.advance(event, {}, exhausted=True)
+        assert bridge.sync_status == status.CAUGHT_UP
+        assert bridge.sync_record_count is None
+
+        bridge.record_sync_error(IntegrationError("Sync unavailable"), now=now)
+        assert bridge.sync_status == status.FAILED
+        assert bridge.scheduled_sync_at == bridge.next_sync_at
+        bridge.pause()
+        assert bridge.sync_status == status.PAUSED
+        assert bridge.scheduled_sync_at is None
+        bridge.disconnect()
+        assert bridge.sync_status == status.DISCONNECTED
+        assert bridge.scheduled_sync_at is None
+
+
 @pytest.mark.django_db(transaction=True)
 def test_integration_error_reaches_sync_telemetry_verbatim(transactional_db: None) -> None:
     """An IntegrationError's operator-safe message is persisted; other failures stay generic."""

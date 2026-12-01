@@ -23,6 +23,18 @@ queued work.
 `Integration.request_sync` requests every bridge capability of one integration
 and counts the syncs it queued.
 
+The connection's sync status combines the **current stream epochs** and the
+scheduler's state. A time-limited run can complete while an initial import waits
+for the next scheduled sync. The connection keeps the run stage and last
+successful run's item count separately. “Records observed” counts retained
+replica identities, including records with unresolved issues. “Records current”
+counts the subset whose link state is current. Both counts come from the open
+epochs and do not add up batch totals. Event-only or streamless connections
+have no replica count. The total remote inventory may be unknown. Open failures
+are shown independently and can remain after a baseline completes. A dispatched
+run stays active until its execution owner settles it, including while its
+workflow waits for a step.
+
 Event feeds are append-only and compose their domain's idempotent ingest verb.
 They create no replica links. Their unlinked failures belong to the stream's
 `inbound` state; closed slots retain evidence without a stream history table.
