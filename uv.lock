@@ -382,7 +382,7 @@ dev = [
     { name = "angee-mypy", specifier = "==2.1.0" },
     { name = "angee-server", extras = ["profiling"], editable = "src/angee/server" },
     { name = "daphne", specifier = ">=4.0" },
-    { name = "django-zed-rebac", extras = ["caveats"], git = "https://github.com/ang-ee/django-zed-rebac.git?rev=756b20c98af19678f4ca6ada3c62832a02ef4614" },
+    { name = "django-zed-rebac", extras = ["caveats"], specifier = ">=0.40.0,<0.41" },
     { name = "example-notes", editable = "examples/src/example/notes" },
     { name = "example-theme", editable = "examples/src/example/theme" },
     { name = "faker", specifier = ">=30.0" },
@@ -600,7 +600,7 @@ requires-dist = [
     { name = "django-environ", specifier = ">=0.12" },
     { name = "django-sqids", specifier = ">=0.1" },
     { name = "django-yamlconf", specifier = ">=1.5.0" },
-    { name = "django-zed-rebac", git = "https://github.com/ang-ee/django-zed-rebac.git?rev=756b20c98af19678f4ca6ada3c62832a02ef4614" },
+    { name = "django-zed-rebac", specifier = ">=0.40.0,<0.41" },
     { name = "iniconfig", marker = "extra == 'testing'", specifier = ">=2.3" },
     { name = "jsonschema", extras = ["format-nongpl"], specifier = ">=4.26" },
     { name = "packaging", marker = "extra == 'testing'", specifier = ">=24" },
@@ -919,7 +919,7 @@ requires-dist = [
     { name = "channels", specifier = ">=4.0" },
     { name = "channels-redis", specifier = ">=4.2" },
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
-    { name = "django-zed-rebac", extras = ["strawberry-django"], git = "https://github.com/ang-ee/django-zed-rebac.git?rev=756b20c98af19678f4ca6ada3c62832a02ef4614" },
+    { name = "django-zed-rebac", extras = ["strawberry-django"], specifier = ">=0.40.0,<0.41" },
     { name = "graphql-core", specifier = ">=3.3.1,<3.4" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "sentry-sdk", specifier = ">=2.71.0" },
@@ -3310,10 +3310,14 @@ wheels = [
 [[package]]
 name = "django-zed-rebac"
 version = "0.40.0"
-source = { git = "https://github.com/ang-ee/django-zed-rebac.git?rev=756b20c98af19678f4ca6ada3c62832a02ef4614#756b20c98af19678f4ca6ada3c62832a02ef4614" }
+source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
     { name = "django-cte" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c5/cd/84421225be287f41d4e791e48a936dbc11c89e00659f7e739597b36c2ee1/django_zed_rebac-0.40.0.tar.gz", hash = "sha256:571752fa956c3620a24adf4407ea37693542f10dc96e4c1e2bde3bc215578f7c", size = 909164, upload-time = "2026-12-01T19:04:29.739Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/8d/44/716d6c1f12cce4783683b5aafb01427f76a9017f0f03f29a8d17b9aad8fd/django_zed_rebac-0.40.0-py3-none-any.whl", hash = "sha256:f252e89fca5423de0c157576e126f6eff62240f918b7b6dcd4e9e77460ce1128", size = 415882, upload-time = "2026-12-01T19:04:28.364Z" },
 ]
 
 [package.optional-dependencies]
