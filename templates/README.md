@@ -117,6 +117,11 @@ owner of each input:
   no deploy keys.
 
 Bring it up with `angee dev` ([Set it up](../docs/howto/getstarted.md#set-it-up)).
+The first provision creates an administrator, as staging's does: sign in as
+`admin_username` (`admin` by default) with the password
+`angee --root <root> secret reveal admin-password` prints. With demo data loaded
+from the first provision (`ANGEE_RESOURCE_INCLUDE_DEMO`), the demo `admin` keeps
+its demo password instead.
 On a host with no migration history, the first start authors the initial history
 before `provision` applies it
 ([project migration history](../docs/composer.md#project-migration-history));

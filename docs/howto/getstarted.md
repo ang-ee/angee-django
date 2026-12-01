@@ -193,6 +193,7 @@ materializes its framework sources and boots the complete stack.
    cd myproject
    angee dev              # install, compose, author a new host's history, provision, boot
    # Review and commit runtime/*/migrations.
+   angee secret reveal admin-password   # sign in as admin with this password
    ```
 
    The first `angee dev` runs the whole chain: `deps` and `py-sync` install,
@@ -205,6 +206,9 @@ materializes its framework sources and boots the complete stack.
    and restart. A host with no history files whose database already records
    applied migrations is refused rather than given a new initial history
    ([project migration history](../composer.md#project-migration-history)).
+   The first provision also creates the administrator you sign in as:
+   `admin_username` (`admin` by default) with the generated `admin-password`
+   secret.
 
    There is no `--dev` flag: `dev` is the default value of `-t/--template`.
    `angee dev` is the supported bring-up command for the whole local stack;
@@ -374,13 +378,13 @@ the https default.
 `init` renders from the published template registry in seconds; `angee up`
 pulls the images, cuts the `workspaces/src` framework workspace, starts every
 container (operator and edge included), and runs the first provision —
-migrations, permissions, demo seeds. First boot is **5–10 minutes**; follow it
-with `docker compose logs -f django`. Then open `https://dev.example.com`,
-sign in as `admin` / `admin`, and change that password immediately — this is a
-public host:
+migrations, permissions, starting data and the first administrator. Demo data
+loads only when `ANGEE_RESOURCE_INCLUDE_DEMO` is set. First boot is
+**5–10 minutes**; follow it with `docker compose logs -f django`. Then open
+`https://dev.example.com` and sign in as `admin` with the generated password:
 
 ```sh
-docker compose exec django python manage.py changepassword admin
+angee secret reveal admin-password
 ```
 
 `addons_profile=full` composes the whole platform, including the Agents suite.

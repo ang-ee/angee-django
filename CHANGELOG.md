@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- A fresh `stacks/dev` stack has a user to sign in with: like staging, its first
+  provision creates an administrator from the new `admin_username` (default
+  `admin`) and `admin_email` inputs, with the generated `admin-password` secret;
+  `angee secret reveal admin-password` prints it. Later provisions keep the
+  account's password and email. Before, the only account was iam's demo `admin`,
+  loaded only with `ANGEE_RESOURCE_INCLUDE_DEMO`. **Upgrade:** an existing dev
+  stack gets the secret and the bootstrap with its next
+  `angee stack update --template`; a host that already has an `admin` keeps its
+  password.
+
 - `stacks/dev` takes `repositories`, `extra_sources`, `roots` and `settings_file`
   as `stacks/staging` does, so a consumer product's dev stack renders from its
   repositories: `angee init <dir> --repository <repo> --input roots=<apps>`.

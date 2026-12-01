@@ -31,6 +31,8 @@ _message_after_copy: |
        export ANGEE_OPERATOR_TOKEN="$(angee secret reveal operator-token)"
 
   App (process): http://localhost:{{ ui_port }}
+  Sign in as {{ admin_username }}, created at the first provision; its password:
+    angee secret reveal admin-password
   {% if ingress_domain == "localhost" %}
   App (docker):  http://<host>:{{ ui_port }}
   Playwright MCP (docker): http://localhost:{{ edge_port }}/playwright-mcp/mcp
@@ -424,8 +426,8 @@ arp_repo:
   when: "{{ include_arp }}"
   help: Clone URL of the ARP source; set an SSH remote when fetching with a deploy key.
 
-# The four product inputs below (repositories, extra_sources, roots, settings_file)
-# are copies of stacks/staging's, held equal by a test. Blocked debt: copier-go's
+# The inputs below (repositories, extra_sources, roots, settings_file, admin_username,
+# admin_email) are copies of stacks/staging's, held equal by a test. Blocked debt: copier-go's
 # `!include` cannot read outside this template's directory, so _shared cannot own
 # them; include-root support for copier.yml in copier-go or the operator removes them.
 #
@@ -464,6 +466,16 @@ settings_file:
   default: ""
   validator: '{% if settings_file and settings_file|first == "/" %}settings_file is a path relative to the stack root, e.g. workspaces/src/<repository>/deploy/settings.yaml.{% endif %}'
   help: Settings file loaded after the host's settings.yaml, relative to the stack root (e.g. workspaces/src/angee-shop/deploy/settings.yaml); empty loads none.
+
+admin_username:
+  type: str
+  default: admin
+  help: Username of the first administrator, created at provision with the generated admin-password secret.
+
+admin_email:
+  type: str
+  default: admin@example.com
+  help: Email of the first administrator.
 
 
 django_port:

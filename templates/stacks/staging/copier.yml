@@ -89,10 +89,11 @@ ingress_aliases:
   default: ""
   help: Comma-separated further public host names served as the same site, each with its own certificate.
 
-# The four product inputs below (repositories, extra_sources, roots, settings_file)
-# are copied in stacks/dev, held equal by a test. Blocked debt: copier-go's
-# `!include` cannot read outside this template's directory, so _shared cannot own
-# them; include-root support for copier.yml in copier-go or the operator removes them.
+# These inputs (repositories, extra_sources, roots, settings_file, and below
+# admin_username and admin_email) are copied in stacks/dev, held equal by a test.
+# Blocked debt: copier-go's `!include` cannot read outside this template's
+# directory, so _shared cannot own them; include-root support for copier.yml in
+# copier-go or the operator removes them.
 #
 # Addon repositories: `angee init --repository <repo>[@<ref>]`, repeatable. The
 # operator canonicalizes the list to `{name, ref, repo, ssh}` entries. Each is

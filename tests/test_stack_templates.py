@@ -533,6 +533,8 @@ def _render_dev_stack(
     ollama_port: str = "11434",
     ingress_domain: str = "localhost",
     ingress_aliases: str = "",
+    admin_username: str = "admin",
+    admin_email: str = "admin@example.com",
     _runtime_mode: str = "process",
     postgres_mode: str = "bundled",
     postgres_host: str = "127.0.0.1",
@@ -564,6 +566,8 @@ def _render_dev_stack(
 
     variables = {
         "addons_profile": addons_profile,
+        "admin_email": admin_email,
+        "admin_username": admin_username,
         "include_arp": "true" if include_arp else "",
         "arp_repo": arp_repo,
         "celery_queues": celery_queues,
@@ -2023,7 +2027,8 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
         "port": 80,
         "verify": "operator:9000",
     }
-    assert "admin-password" not in stack["secrets"]
+    # Like staging, a dev stack bootstraps its first administrator from a generated secret.
+    assert stack["secrets"]["admin-password"] == {"generated": True, "length": 32}
     assert "ports" not in stack["services"]["postgres"]
     assert "ports" not in stack["services"]["redis"]
     assert stack["ports"]["ui"] == {"value": 5173, "export_env": "ANGEE_UI_PORT"}
@@ -2996,19 +3001,24 @@ def test_dev_tools_render_only_for_framework_development() -> None:
 
 
 def test_first_admin_and_authored_history_follow_their_wrapper_flags() -> None:
-    """Local and staging bootstrap an administrator; staging always authors its history, dev only a new host's."""
+    """Every stack bootstraps a first administrator; staging always authors its history, dev only a new host's."""
 
     staging = _render_staging_stack()
     local = _render_local_stack()
-    for stack in (staging, local):
+    # Dev declares the same generated secret and hands provision the same values as staging,
+    # so a fresh dev stack has a user to sign in with without demo data.
+    for stack in (staging, local, _render_dev_stack(), _render_dev_docker_stack()):
         assert stack["secrets"]["admin-password"] == {"generated": True, "length": 32}
         env = stack["jobs"]["provision"]["env"]
         assert env["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_USERNAME"] == "admin"
         assert env["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_EMAIL"] == "admin@example.com"
         assert env["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_PASSWORD"] == "${secret.admin-password}"
-    for stack in (_render_dev_stack(), _render_dev_docker_stack()):
-        assert "admin-password" not in stack["secrets"]
-        assert not any("BOOTSTRAP_ADMIN" in key for key in stack["jobs"]["provision"]["env"])
+    renamed = _render_dev_stack(admin_username="root", admin_email="root@example.test")["jobs"]["provision"]["env"]
+    assert renamed["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_USERNAME"] == "root"
+    assert renamed["YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_EMAIL"] == "root@example.test"
+    # Only provision receives the bootstrap values.
+    dev = _render_dev_stack()
+    assert {name for name, env in _env_nodes(dev, "YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_PASSWORD").items()} == {"provision"}
 
     # A host with no repository of its own authors the history provision then checks.
     history = staging["jobs"]["makemigrations"]
@@ -3165,7 +3175,7 @@ def test_dev_stack_takes_a_products_inputs_as_staging_does() -> None:
     dev = yaml.safe_load(DEV_COPIER.read_text(encoding="utf-8"))
     staging = yaml.safe_load(STAGING_COPIER.read_text(encoding="utf-8"))
     project = yaml.safe_load(PROJECT_COPIER.read_text(encoding="utf-8"))
-    for name in ("repositories", "extra_sources", "roots", "settings_file"):
+    for name in ("repositories", "extra_sources", "roots", "settings_file", "admin_username", "admin_email"):
         assert dev[name] == staging[name]
     assert (dev["repositories"]["type"], dev["repositories"]["default"]) == ("json", "[]")
     # A developer's own SSH identity reaches every repository: dev asks for no deploy keys.
