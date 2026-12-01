@@ -19,7 +19,7 @@ evidence and time, chosen by the statuses the SQL returned.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -47,7 +47,6 @@ from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_for
 from angee.base.permissions import _arrows, candidate_relationships, effective_rebac_definition, require_rebac_queryset
-from angee.base.prefetch import InstancePrefetch
 from angee.base.querysets import AngeeQuerySet, row_lock_queryset
 from angee.checklists.contracts import (
     ATTENTION_STATUSES,
@@ -745,29 +744,6 @@ def assessment(
     )
 
 
-class LatestResults(InstancePrefetch):
-    """Each listed record's latest readable result per item, read once for the page.
-
-    The latest row per item is chosen structurally (``first_per_group`` over the
-    page's rows) before the reader's scope applies, so an unreadable latest
-    result leaves its item without one. Each row is a :class:`LatestResult`.
-    """
-
-    single = False
-
-    def related(
-        self,
-        instances: list[Any],
-        queryset: models.QuerySet[Any],
-    ) -> tuple[Iterable[Any], Callable[[Any], object], Callable[[Any], object]]:
-        if not instances:
-            return [], lambda entry: entry.result.object_id, lambda instance: instance.pk
-        model = type(instances[0])
-        actor = self.reader(queryset)
-        rows = _result_model().objects.latest_readable(model, [instance.pk for instance in instances], actor)
-        return rows, lambda entry: entry.result.object_id, lambda instance: instance.pk
-
-
 class ChecklistResultQuerySet[ResultT: ChecklistResult](AppendOnlyQuerySet[ResultT], AngeeQuerySet[ResultT]):
     """Results are recorded once, through :meth:`ChecklistResultManager.record`."""
 
@@ -948,39 +924,35 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             _total, deleted = rows.owner_delete()
         return deleted.get(self.model._meta.label, 0)
 
-    def latest_readable(self, model: type[models.Model], record_ids: Sequence[Any], actor: Any) -> list[LatestResult]:
-        """The latest readable result per item of each listed record, with its evidence, in one read.
-
-        The latest row is selected structurally, then the reader's scope applies,
-        so an item whose latest result the reader cannot read has none
-        (:class:`_LatestReadable`, which :meth:`assess` reads in its own statement).
-        """
-
+    def assess_page(
+        self, model: type[models.Model], record_ids: Sequence[Any], *, actor: Any = None,
+    ) -> dict[Any, ChecklistAssessment]:
+        """Read status, latest results and evidence for the page in one policy snapshot."""
+        if not record_ids:
+            return {}
+        if not issubclass(model, _mixin()):
+            raise TypeError(f"{model._meta.label} does not compose ChecklistMixin.")
+        scoped = require_rebac_queryset(model, actor=actor) if actor is not None else model._default_manager.all()
+        rows = scoped.filter(pk__in=record_ids).order_by()
         target = canonical_model(model) or model
-        latest = _LatestReadable(actor, (target._meta.app_label, target._meta.model_name))
-        rows = model._base_manager.filter(pk__in=record_ids).order_by("pk").annotate(_latest=latest)
-        return [_latest_from_json(item) for read in rows.values_list("_latest", flat=True) for item in read or []]
+        checklist = model.checklist()
+        projected = rows.annotate(
+            _statuses=ChecklistStatuses.for_rows(rows, "projection"),
+            _latest=_LatestReadable(relation_actor(rows), (target._meta.app_label, target._meta.model_name)),
+        ).values_list("pk", "_statuses", "_latest")
+        assessments = {
+            pk: assessment(checklist, statuses or {}, [_latest_from_json(item) for item in latest or []])
+            for pk, statuses, latest in projected
+        }
+        missing = set(record_ids).difference(assessments)
+        if missing:
+            assessments.update(dict.fromkeys(missing, assessment(checklist, {}, ())))
+        return assessments
 
     def assess(self, record: ChecklistMixin) -> ChecklistAssessment:
-        """Assess one record for the ambient actor through the same rule its list reads.
-
-        One statement reads the record's statuses and its latest readable results,
-        under the one policy snapshot of the record's fetch.
-        """
-
+        """Assess one record for the ambient actor through the same rule its list reads."""
         model = type(record)
-        rows = model._default_manager.filter(pk=record.pk)
-        target = canonical_model(model) or model
-        read = (
-            rows.annotate(
-                _statuses=ChecklistStatuses.for_rows(rows, "projection"),
-                _latest=_LatestReadable(relation_actor(rows), (target._meta.app_label, target._meta.model_name)),
-            )
-            .values_list("_statuses", "_latest")
-            .first()
-        )
-        statuses, latest = read if read is not None else ({}, [])
-        return assessment(model.checklist(), statuses or {}, [_latest_from_json(item) for item in latest or []])
+        return self.assess_page(model, [record.pk])[record.pk]
 
     def counts(
         self,
