@@ -7,6 +7,7 @@ from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self, cast, override
 
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from import_export.fields import Field
 from pydantic import BaseModel, ConfigDict, model_validator
 from pydantic import Field as ConfigField
@@ -103,6 +104,7 @@ def _choice[V](value: Any, options: Mapping[str, V], default: V) -> V:
 class _ProjectRecordMapping(FieldMapping):
     """Common assembly and application of complete native statement aspects."""
 
+    version = 2
     required_fields = frozenset({"title"})
     text_field: ClassVar[str]
 
@@ -115,6 +117,21 @@ class _ProjectRecordMapping(FieldMapping):
             "title": (title.strip() or "Untitled")[:model._meta.get_field("title").max_length],
             self.text_field: row.get(self.text_field) or "",
         }
+
+    @staticmethod
+    def _optional_url(value: Any) -> tuple[str | None, dict[str, Any] | None]:
+        """Keep unusable optional URLs as source evidence, without publishing a link."""
+        if value is None or value == "":
+            return None, None
+        field = apps.get_model("projects", "Link")._meta.get_field("url")
+        try:
+            return field.clean(value, None), None
+        except ValidationError as error:
+            return None, {
+                "field": "source_url",
+                "reason": "invalid_url",
+                "codes": sorted({item.code or "invalid" for item in error.error_list}),
+            }
 
     @override
     def apply_record(
@@ -186,12 +203,16 @@ class ProjectFieldMapping(_ProjectRecordMapping):
             for key in ("start_date", "target_date"):
                 if (value := aspects["schedule"][key]) is not None:
                     aspects["schedule"][key] = value.isoformat()
-        return MappingProjection({
+        url, url_review = self._optional_url(row.get("source_url"))
+        values: dict[str, Any] = {
             "aspects": aspects,
-            "url": row.get("source_url"),
+            "url": url,
             "tags": sorted(set(config.tags)),
             "people": {key: row[key] for key in ("owner", "members") if key in row},
-        })
+        }
+        if url_review is not None:
+            values["review"] = [url_review]
+        return MappingProjection(values)
 
 
 class TaskFieldMapping(_ProjectRecordMapping):
@@ -311,9 +332,12 @@ class TaskFieldMapping(_ProjectRecordMapping):
             dependency_digest = canonical_json_sha256([structure, review])
         if any(item["reason"] != "missing" for item in review):
             tags.update(config.review_tags)
+        url, url_review = self._optional_url(row.get("source_url"))
+        if url_review is not None:
+            review.append(url_review)
         return MappingProjection({
             "aspects": aspects,
-            "url": row.get("source_url"),
+            "url": url,
             "tags": sorted(tags),
             "review": review,
             "people": {key: row[key] for key in ("assignee", "requestor") if key in row},
