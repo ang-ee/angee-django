@@ -126,7 +126,7 @@ import {
   type AuthState,
   type UserPreferences,
 } from "./providers/auth";
-import { createViewAsProvider, useViewAsState, type ViewAsProvider } from "./providers/view-as";
+import { createViewAsProvider, useViewAsState, useViewablePeople, type ViewAsProvider } from "./providers/view-as";
 import { ConnectionBoundary, createServerProbe, useConnectionNotifications } from "./providers/connection";
 import {
   parseFlatSearch,
@@ -559,6 +559,8 @@ export function createApp(input: CreateAppInput): AngeeApp {
     queryClient,
   );
   const authSchema = authSchemaNameForSchemas(schemas, defaultSchema);
+  // Console IAM answers the identity with its real user, and the people one may preview.
+  const viewAsSchema = schemas.console ? "console" : undefined;
   const probeServer = createServerProbe(input.schemas[authSchema]!);
   const onConnectionLost = () => { refineLiveProvider?.setEnabled(false); };
   const onConnectionRestored = () => {
@@ -569,6 +571,7 @@ export function createApp(input: CreateAppInput): AngeeApp {
   const refineAuthProvider: RefineAuthProvider = createAuthProviderForSchema(
     schemas,
     authSchema,
+    viewAsSchema,
     loginPath,
     queryClient,
     () => {
@@ -694,7 +697,14 @@ export function createApp(input: CreateAppInput): AngeeApp {
       ? { ...appearance, ...(read.options ? { options: read.options } : {}), ...(read.pending ? { pending: true } : {}) }
       : appearance, [read.options, read.pending]);
     return (
-      <AppFrame viewAs={viewAs} authSchema={authSchema} loginPath={loginPath} appearance={host} themeLocked={themeLocked}>
+      <AppFrame
+        viewAs={viewAs}
+        viewAsSchema={viewAsSchema}
+        authSchema={authSchema}
+        loginPath={loginPath}
+        appearance={host}
+        themeLocked={themeLocked}
+      >
         {children}
       </AppFrame>
     );
@@ -900,6 +910,7 @@ function authSchemaNameForSchemas(
 function createAuthProviderForSchema(
   schemas: Readonly<Record<string, NormalizedAngeeAppSchemaConfig>>,
   authSchema: string,
+  viewAsSchema: string | undefined,
   loginPath: string,
   queryClient: QueryClient,
   onAuthChange: () => void,
@@ -914,7 +925,7 @@ function createAuthProviderForSchema(
     loginPath,
     queryClient,
     requires,
-    identityClient: schemas.console,
+    identityClient: viewAsSchema === undefined ? undefined : schemas[viewAsSchema],
     // Reset observed queries so identity and mounted views see the transition;
     // clearing their entries would strand observers with the previous data.
     onAuthChange: () => {
@@ -938,6 +949,7 @@ function resetSessionQueries(queryClient: QueryClient): void {
  */
 function AppFrame({
   viewAs,
+  viewAsSchema,
   authSchema,
   loginPath,
   appearance,
@@ -945,6 +957,8 @@ function AppFrame({
   children,
 }: {
   viewAs: ViewAsProvider;
+  /** The schema that answers view-as, absent when the app has no console schema. */
+  viewAsSchema: string | undefined;
   authSchema: string;
   loginPath: string;
   appearance?: HostAppearanceDefaults;
@@ -953,17 +967,18 @@ function AppFrame({
 }): ReactNode {
   const { auth: identityAuth, identity } = useRuntimeAuthState();
   const preview = useViewAsState(viewAs);
+  const viewablePeople = useViewablePeople(viewAsSchema, identityAuth.status === "authenticated");
   const auth = useMemo<AuthState>(() => ({
     ...identityAuth,
     viewAs: {
       ...preview,
       currentUser: preview.pending ? null : identity,
       realUser: identity?.realUser ?? null,
-      viewablePeople: identity?.viewablePeople ?? [],
+      viewablePeople,
       enter: (userId) => { void viewAs.enter(userId); },
       exit: () => { void viewAs.exit(); },
     },
-  }), [identityAuth, identity, preview, viewAs]);
+  }), [identityAuth, identity, preview, viewAs, viewablePeople]);
   const invalidateAuthStore = useInvalidateAuthStore();
   const sourceLogoutAction = useLogoutAction();
   const actorId = auth.status === "resolving" ? null : auth.user?.id ?? "anonymous";
