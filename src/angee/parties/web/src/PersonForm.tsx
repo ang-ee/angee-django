@@ -9,6 +9,7 @@ import { IdentityTab } from "./IdentityTab";
 import { PartyAddresses } from "./PartyAddresses";
 import { PersonRelationshipsTab } from "./PersonRelationships";
 import { usePartiesT } from "./i18n";
+import { partyNotesGroup } from "./PartyDetailsForm";
 import { useMergeIntoAction } from "./merge-into";
 import { renderPartyUnavailable } from "./PartyRecordRedirect";
 import { usePartyContactActions } from "./party-contact-actions";
@@ -70,9 +71,7 @@ export function personFields(t: ReturnType<typeof usePartiesT>, extraFields: Rea
       <Field name="anniversary" label={t("person.field.anniversary")} />
     </Group>
     {extraFields}
-    <Group label={t("common.notes")} pane="notes" columns={1}>
-      <Field name="notes" />
-    </Group>
+    {partyNotesGroup(t)}
   </>;
 }
 
