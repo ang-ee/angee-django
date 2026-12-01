@@ -4440,6 +4440,34 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         *,
         body: str,
         created_by_id: Any = None,
+        attachment: Any | None = None,
+        record: Any | None = None,
+        attachments: tuple[Any, ...] = (),
+        message_type: Message.MessageKind | None = None,
+        subtype_key: str = "comment",
+        subtype_model_label: str = "",
+        parent: Any | None = None,
+        recipient_user_ids: tuple[Any, ...] = (),
+        autofollow_author: bool = False,
+        autofollow_recipients: bool = False,
+        idempotency_key: str | None = None,
+        idempotency_actor: SubjectRef | None = None,
+    ) -> Any:
+        """Create a thread message with attribution only."""
+        return self._post_to_thread(
+            thread, body=body, created_by_id=created_by_id, attachment=attachment, record=record,
+            attachments=attachments, message_type=message_type, subtype_key=subtype_key,
+            subtype_model_label=subtype_model_label, parent=parent, recipient_user_ids=recipient_user_ids,
+            autofollow_author=autofollow_author, autofollow_recipients=autofollow_recipients,
+            idempotency_key=idempotency_key, idempotency_actor=idempotency_actor,
+        )
+
+    def _post_to_thread(
+        self,
+        thread: Any,
+        *,
+        body: str,
+        created_by_id: Any = None,
         original_author_id: Any = None,
         attachment: Any | None = None,
         record: Any | None = None,
