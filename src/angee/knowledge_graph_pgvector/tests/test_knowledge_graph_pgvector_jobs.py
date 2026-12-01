@@ -12,6 +12,7 @@ from rebac import actor_context, system_context
 from angee.agents.backends import TransientInferenceError
 from angee.base.signals import mute_changes
 from angee.integrate.testing.records import make_integration
+from angee.knowledge.testing import vault_for
 from angee.knowledge_graph_pgvector import tasks
 from angee.knowledge_graph_pgvector.constants import EMBED_SOURCE_TASK, RECONCILE_BATCH
 from angee.knowledge_graph_pgvector.sources import SourceKey, deployment_fingerprint, snapshots_for
@@ -51,6 +52,25 @@ def test_saves_coalesce_and_rollback_drops_registered_work(passage_records, monk
         records.page.save(update_fields=("title",))
         transaction.set_rollback(True)
     assert not send.called
+
+
+@pytest.mark.parametrize("field", ["vault", "vault_id"])
+def test_namespace_only_save_enqueues_source_from_native_field(passage_records, monkeypatch, field):
+    records = passage_records
+    destination = vault_for(records.owner, name="Graph namespace destination")
+    with system_context(reason="test.pgvector.destination_selection"):
+        Vault.objects.filter(pk=destination.pk).update(retrieval_class="pgvector")
+    send = Mock()
+    monkeypatch.setattr("angee.jobs.enqueue.celery_app.send_task", send)
+
+    with actor_context(records.owner), transaction.atomic():
+        records.page.vault = destination
+        records.page.save(update_fields=(field,))
+        send.assert_not_called()
+
+    send.assert_called_once()
+    assert send.call_args.args == (EMBED_SOURCE_TASK,)
+    assert send.call_args.kwargs["kwargs"] == {"model": "knowledge.markdownpage", "pk": records.page.pk}
 
 
 @pytest.mark.parametrize("bulk", [False, True])
