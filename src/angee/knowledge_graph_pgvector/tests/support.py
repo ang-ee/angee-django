@@ -17,7 +17,7 @@ from angee.agents.models import InferenceModelUse
 from angee.iam.testing import create_user
 from angee.integrate.testing.records import make_integration
 from angee.knowledge.testing import vault_for
-from angee.knowledge_graph_pgvector.extraction import entity_key
+from angee.knowledge_graph_pgvector.extraction import EXTRACTION_REVISION, entity_key
 from angee.knowledge_graph_pgvector.sources import SourceKey, snapshots_for
 
 Entity = apps.get_model("knowledge_graph_pgvector", "Entity")
@@ -127,6 +127,7 @@ def graph_source(record, *, names=(), edges=()):
             graph_model_id=passage.extraction_model_id,
             graph_deployment=passage.extraction_deployment,
             graph_kinds=passage.entity_kinds,
+            graph_input_revision=EXTRACTION_REVISION,
         )
         namespace = passage.namespace_key
         entities = {}

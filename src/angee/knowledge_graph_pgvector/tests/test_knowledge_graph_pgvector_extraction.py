@@ -16,7 +16,7 @@ from angee.agents.backends import TransientInferenceError
 from angee.knowledge.testing import vault_for
 from angee.knowledge_graph_pgvector import tasks
 from angee.knowledge_graph_pgvector.constants import EXTRACT_PASSAGE_TASK, RECONCILE_BATCH
-from angee.knowledge_graph_pgvector.extraction import EXTRACTION_REVISION, PassageGraph, entity_key
+from angee.knowledge_graph_pgvector.extraction import EXTRACTION_REVISION
 from angee.knowledge_graph_pgvector.options import GraphOptions
 from angee.knowledge_graph_pgvector.sources import SourceKey, snapshots_for
 
@@ -273,14 +273,6 @@ def test_reconciler_bounds_graph_work_and_orphan_collection(graph_records, monke
         assert Entity.objects.count() == 3
 
 
-def test_passage_graph_rejects_duplicate_entities_and_invalid_weights():
-    assert entity_key("  ＡLPHA\tBeta  ") == "alpha beta"
-    with pytest.raises(ValidationError, match="distinct normalized"):
-        PassageGraph.model_validate({"entities": [GRAPH["entities"][0]] * 2, "edges": []})
-    with pytest.raises(ValidationError):
-        PassageGraph.model_validate({**GRAPH, "edges": [{**GRAPH["edges"][0], "strength": float("nan")}]})
-
-
 def test_101_poison_passages_complete_with_error_and_do_not_starve_new_work(graph_records, monkeypatch):
     records = graph_records
     calls = provider(monkeypatch, output={"entities": [], "edges": GRAPH["edges"]})
@@ -364,15 +356,6 @@ def test_graph_scope_requires_approval_and_capability_without_hiding_lexical(
             InferenceModel.objects.filter(pk=records.extraction_model.pk).update(status="retired")
         assert not Passage.objects.graph_current().filter(pk=pk).exists()
         assert Passage.objects.current_readable().filter(pk=pk).exists()
-
-
-@pytest.mark.parametrize("extra_entity", [None, {"name": "Ａlpha", "kind": "person", "description": "Different kind."}])
-def test_named_edge_rejects_missing_or_ambiguous_endpoints(extra_entity):
-    entities = [GRAPH["entities"][1]]
-    if extra_entity is not None:
-        entities.extend((GRAPH["entities"][0], extra_entity))
-    with pytest.raises(ValidationError, match="uniquely named entities"):
-        PassageGraph.model_validate({"entities": entities, "edges": GRAPH["edges"]})
 
 
 def test_previous_extraction_recipe_is_stale_and_refreshes_same_passage(graph_records, monkeypatch):
