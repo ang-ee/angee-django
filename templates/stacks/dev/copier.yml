@@ -31,6 +31,7 @@ _message_after_copy: |
        export ANGEE_OPERATOR_TOKEN="$(angee secret reveal operator-token)"
 
   App (process): http://localhost:{{ ui_port }}
+  Mailpit inbox: http://localhost:{{ mailpit_ui_port }}
   Sign in as {{ admin_username }}, created at the first provision; its password:
     angee secret reveal admin-password
   {% if ingress_domain == "localhost" %}
@@ -152,6 +153,7 @@ _angee:
         repositories: "${inputs.repositories}"
         roots: "${inputs.roots}"
         settings_file: "${inputs.settings_file}"
+        mailpit_smtp_port: "${inputs.mailpit_smtp_port}"
         framework_workspace: true
         appearance_theme_id: "${inputs.appearance_theme_id}"
         appearance_color_scheme: "${inputs.appearance_color_scheme}"
@@ -520,6 +522,16 @@ redis_port:
   type: int
   default: 6379
   help: Bundled mode leases this stack's published Redis port; external mode uses this server port literally.
+
+mailpit_smtp_port:
+  type: int
+  default: 1025
+  help: Host loopback port for Mailpit's SMTP listener.
+
+mailpit_ui_port:
+  type: int
+  default: 8025
+  help: Host loopback port for the Mailpit inbox.
 
 enable_ollama:
   type: bool

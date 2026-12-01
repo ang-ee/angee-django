@@ -153,6 +153,14 @@ cannot follow `down` in process mode.
 The update keeps a source the new render omits, so remove a dropped repository's
 source from `angee.yaml` by hand.
 
+### View outbound mail in development
+
+The dev stack sends outbound email to its local Mailpit inbox at
+<http://localhost:8025>. The dashboard and SMTP ports bind to loopback. Set
+`mailpit_ui_port` or `mailpit_smtp_port` at init when another stack uses the
+default ports. A project settings layer can supply its own
+[`MAILERS.transport`](../src/angee/messaging/README.md#mailers).
+
 ### Deploy a staging host in one command
 
 `stacks/staging` renders a remote, public, container host from repositories alone:

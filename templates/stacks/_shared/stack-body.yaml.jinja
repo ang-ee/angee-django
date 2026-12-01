@@ -104,6 +104,10 @@ ports:
 {# stack's `angee down` then tears down its neighbor's local processes. #}
   # The operator reads process_compose for the process-compose control port.
   process_compose: { value: {{ process_compose_port }}, export_env: PROCESS_COMPOSE_PORT }
+{% if mailpit_smtp_url %}
+  mailpit_smtp: { value: {{ mailpit_smtp_port }} }
+  mailpit_ui: { value: {{ mailpit_ui_port }} }
+{% endif %}
 {% if runtime_mode == "process" %}
 {% if postgres_mode == "external" %}{% else %}  postgres: { value: {{ postgres_port }}, export_env: POSTGRES_PORT }
 {% endif %}{% if redis_mode == "external" %}{% else %}  redis: { value: {{ redis_port }}, export_env: REDIS_PORT }{# Optional entries share the outer endif line so disabled output stays byte-identical. #}
@@ -432,6 +436,14 @@ services:
     ports:
       - "${ports.ollama}:11434"
 {% endif %}{% endif %}
+{% if mailpit_smtp_url %}
+  mailpit:
+    runtime: container
+    image: axllent/mailpit:v1.33.1
+    ports:
+      - "127.0.0.1:${ports.mailpit_smtp}:{{ mailpit_smtp_target }}"
+      - "127.0.0.1:${ports.mailpit_ui}:8025"
+{% endif %}
   # Python jobs and consumers use the environment prepared once by py-sync.
   django:
 {% include "../_shared/python-runtime.yaml.jinja" with pool_for_django="true" %}
