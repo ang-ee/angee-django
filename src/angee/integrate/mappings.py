@@ -9,15 +9,19 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from import_export.fields import Field
+from pydantic import ConfigDict, TypeAdapter
 
 from angee.base.implementations import ImplBase
-from angee.base.validators import get_type_adapter
+from angee.base.serialization import canonical_json
 
 if TYPE_CHECKING:
     from django.db.models import Model
     from pydantic import BaseModel
 
     from angee.integrate.models import Integration, RecordLink
+
+
+_PROJECTION_ADAPTER = TypeAdapter(dict[str, Any], config=ConfigDict(ser_json_inf_nan="constants"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,7 +108,10 @@ class FieldMapping(ImplBase):
     ) -> MappingProjection:
         """Project cleaned slots to JSON. Override to include reference resolution, evidence or warnings."""
 
-        return MappingProjection(get_type_adapter(dict[str, Any]).dump_python(dict(row), mode="json"))
+        values = _PROJECTION_ADAPTER.dump_python(dict(row), mode="json")
+        # The adapter retains nonfinite numbers for canonical JSON to refuse.
+        canonical_json(values)
+        return MappingProjection(values)
 
     def apply_record(
         self, values: Mapping[str, Any], *, link: RecordLink, owner: Any, config: BaseModel | None,

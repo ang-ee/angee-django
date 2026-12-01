@@ -78,13 +78,11 @@ def test_invalid_declaration_fails_before_records_are_read():
         InvalidMapping.validate_field_map({"total": "quantity"})
 
 
-
 @pytest.mark.parametrize("value", ["many", "Infinity"])
 def test_native_numeric_conversion_failures_are_record_refusals(value):
     mapping = SampleMapping()
     with pytest.raises(ValueError, match="A mapped number could not be converted"):
         mapping.clean({"quantity": value}, {"total": "quantity"}, config=SampleConfig())
-
 
 
 def test_projection_preserves_distinct_datetimes_and_times_below_one_millisecond():
@@ -99,3 +97,9 @@ def test_projection_preserves_distinct_datetimes_and_times_below_one_millisecond
     ]
     assert [datetime.fromisoformat(value["moment"]).microsecond for value in values] == [123456, 123457]
     assert [time.fromisoformat(value["clock"]).microsecond for value in values] == [123456, 123457]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])
+def test_projection_refuses_nonfinite_numbers_in_nested_values(value):
+    with pytest.raises(ValueError, match="Out of range float"):
+        SampleMapping().project({"nested": [{"number": value}]}, integration=None, external_key="row", config=None)
