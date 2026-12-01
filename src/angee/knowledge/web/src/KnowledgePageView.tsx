@@ -1,8 +1,11 @@
+import type { ComponentType, ReactNode } from "react";
 import { useAuthoredQuery } from "@angee/refine";
 import {
   Button, EmptyState, ErrorBanner, Field, Form, RecordPager, Skeleton, SkeletonStatus, SkeletonText,
   WikilinkProvider, errorMessage, useRouteHref, useUiT, type RecordNavigation,
 } from "@angee/ui";
+import { useContainer } from "@angee/ui/runtime";
+
 import { KnowledgePage, PAGE_MODEL, PAGE_READ_MODELS } from "./data/documents";
 import { usePageSubmit } from "./data/use-page-submit";
 import { useKnowledgeT } from "./i18n";
@@ -13,6 +16,20 @@ export interface KnowledgePageViewProps {
   navigation?: RecordNavigation | null;
 }
 
+export interface KnowledgePageContentProps {
+  pageId: string;
+  render: (presentation?: {
+    beforeBody?: ReactNode;
+    renderChildren?: (branch: { page: string; vault: string }) => ReactNode;
+  }) => ReactNode;
+}
+
+declare module "@angee/ui/runtime" {
+  interface ContainerKinds {
+    "page-content": ComponentType<KnowledgePageContentProps>;
+  }
+}
+
 /** A Knowledge page declares fields; Form owns its toolbar and edit lifecycle. */
 export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps) {
   const t = useKnowledgeT();
@@ -20,6 +37,7 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
   const href = useRouteHref();
   const query = useAuthoredQuery(KnowledgePage, { id: pageId }, { models: PAGE_READ_MODELS });
   const submit = usePageSubmit();
+  const content = useContainer<ComponentType<KnowledgePageContentProps>>("knowledge#page-content", { models: [PAGE_MODEL] });
   const readError = query.error ? <ErrorBanner
     description={errorMessage(query.error, t("page.loadError"))}
     actions={<Button variant="secondary" size="sm" disabled={query.isFetching}
@@ -33,7 +51,9 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
     if (readError) return readError;
     return <EmptyState fill icon="note" title={t("page.notFoundTitle")} description={t("page.notFoundDescription")} />;
   }
-  return <WikilinkProvider resolve={(title) => {
+  if (content.length > 1) throw new Error("Multiple Knowledge page content presentations.");
+  const Content = !detail.is_trashed ? content[0]?.content : undefined;
+  const render: KnowledgePageContentProps["render"] = (presentation) => <WikilinkProvider resolve={(title) => {
     const pageTitle = title.split("#", 1)[0]!.trim();
     const target = detail.wikilinks.find((link) => link.title === pageTitle)?.page;
     return target ? { broken: false, href: href("knowledge.page", { id: target }) } : { broken: true };
@@ -46,10 +66,15 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
       submit={detail.markdown ? submit : undefined}
       eyebrow={[detail.vault_label, ...detail.ancestors.map((page) => page.title)].filter(Boolean).join(" / ")}
       toolbar={navigation ? <RecordPager navigation={navigation} /> : undefined}
-      recordExtras={() => !detail.is_trashed && (detail.kind === "folder" || detail.has_children)
-        ? <PageChildren page={detail.id} vault={detail.vault} /> : null}>
+      beforeBody={presentation?.beforeBody}
+      recordExtras={() => {
+        if (detail.is_trashed || (detail.kind !== "folder" && !detail.has_children)) return null;
+        const branch = { page: detail.id, vault: detail.vault };
+        return presentation?.renderChildren ? presentation.renderChildren(branch) : <PageChildren {...branch} />;
+      }}>
       <Field name="title" title label={t("editor.titleLabel")} />
       {detail.markdown ? <Field name="body" body="document" widget="markdown.editor" /> : null}
     </Form>
   </WikilinkProvider>;
+  return Content ? <Content key={pageId} pageId={pageId} render={render} /> : render();
 }
