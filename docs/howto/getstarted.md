@@ -164,7 +164,7 @@ rendered stack.
 The default `dev` Stack template renders the project host, then `angee dev`
 materializes its framework sources and boots the complete stack.
 
-1. **Install the `angee` CLI.**
+1. **Install the `angee` CLI (0.29 or later).**
 
    ```sh
    brew install ang-ee/tap/angee
@@ -305,7 +305,7 @@ stays the canonical origin. This needs an operator with `ingress.aliases` (v0.20
 
 To put a product on a remote host without carrying a project repository there,
 render `stacks/staging`. It needs Docker with the compose and buildx plugins,
-git, the `angee` CLI (0.28.0 or later) and a DNS A record for the name:
+git, the `angee` CLI (0.29 or later) and a DNS A record for the name:
 
 ```sh
 angee init /srv/shop -t staging --yes \

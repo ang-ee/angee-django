@@ -17,7 +17,6 @@
 {# Four more wrapper-set flags, each empty unless a wrapper sets it: bootstrap_admin (with admin_username and admin_email) renders the first-admin secret and its provision values; #}
 {# dev_tools renders Storybook and the Playwright services of a containerized framework stack; author_history renders the makemigrations job, which adopts a database whose history has no files and then authors every pending migration on every run; #}
 {# localhost_public_origin makes a process-mode stack's localhost UI origin its ANGEE_PUBLIC_ORIGIN (http is valid under DEBUG only). #}
-{# stack_template is the ref a framework-flavored wrapper records as template.active. #}
 {# Process mode always renders development, even if a caller bypasses the Copier validator. #}
 {% set effective_serve_mode = "development" %}{% if runtime_mode == "docker" %}{% set effective_serve_mode = serve_mode %}{% endif %}{% set database_url = "postgres://"|add:postgres_user|add:":${secret.db-password}@"|add:postgres_address|add:"/"|add:postgres_db %}{% set redis_url = "redis://"|add:redis_address|add:"/"|add:redis_db %}{% set celery_broker_url = "redis://"|add:redis_address|add:"/"|add:redis_broker_db %}
 {% set localhost_origin = "http://localhost:"|add:ui_port %}{% set public_origin = "" %}{% if ingress_domain_value == "localhost" %}{% if localhost_public_origin %}{% if runtime_mode == "process" %}{% set public_origin = localhost_origin %}{% endif %}{% endif %}{% else %}{% set public_origin = "https://"|add:ingress_domain_value %}{% endif %}
@@ -29,18 +28,6 @@ name: {{ project_name }}
 {% if stack_flavor == "instance" %}
 name: {{ instance_name }}
 {% endif %}
-
-template:
-{% if stack_flavor == "framework" %}
-  active: {{ stack_template }}
-{% endif %}
-{% if stack_flavor == "instance" %}
-  active: {{ _src_path }}
-{% endif %}
-  # The PROJECT owns the canonical .copier-answers.yml (dev is chained under a
-  # workspace, local under the projects/web host); the stack keeps its OWN answers
-  # file so it never clobbers the project's.
-  answers_file: .copier-answers.stack.yml
 
 {% if stack_flavor == "framework" %}
 # Edge ingress. The operator's central Caddy fronts every service that declares a
