@@ -140,3 +140,9 @@ retained page identities directly, withdrawing confirmed moves or trash and
 reporting unresolved access or contradictory inventory. Each mapped link retains
 its Notion page identity and source URL. Knowledge has its own pages stream and
 continues to import the shared pages independently of these bindings.
+
+Enable `bind_knowledge` on a mapping to attach its source page to the mapped
+record as a related Knowledge page. The page must belong to this connection,
+have text or live children, and be editable by the connection owner along with
+the mapped record. The binding references the existing Knowledge page, and
+existing bindings stay in place when a mapping is disabled.

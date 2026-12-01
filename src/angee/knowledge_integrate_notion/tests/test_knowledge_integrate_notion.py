@@ -1291,3 +1291,145 @@ def test_transient_subtree_refusal_does_not_create_a_partial_page(bridge, api):
     stream.refresh_from_db()
     assert not stream.cursor
     assert not stream.links.exists()
+
+
+class NotionPartyBindingFixture(FieldMapping):
+    key = "notion_party_binding_fixture"
+    target_model = "parties.Party"
+    required_fields = frozenset({"title"})
+    fields = {"title": Field(attribute="title", column_name="title")}
+
+    def apply_record(self, values, *, link, owner, config):
+        if link.target is not None:
+            return link.target
+        return apps.get_model("parties", "Person").objects.create(
+            display_name=values["title"], owner=owner, created_by=owner,
+        )
+
+
+@pytest.fixture
+def knowledge_binding(bridge, source_binding, settings):
+    binding, save = source_binding
+    settings.ANGEE_FIELD_MAPPING_CLASSES = {
+        **settings.ANGEE_FIELD_MAPPING_CLASSES,
+        NotionPartyBindingFixture.key: f"{__name__}.NotionPartyBindingFixture",
+    }
+    binding = {
+        **binding, "mapping": NotionPartyBindingFixture.key, "field_map": {"title": "title"}, "bind_knowledge": True,
+    }
+    save(binding)
+    return binding, save
+
+
+def knowledge_page_link(bridge, key):
+    return bridge.sync_streams.current_for_bridge(bridge, "pages").get().links.get(external_key=key)
+
+
+@pytest.mark.parametrize("page_first", (True, False))
+def test_opted_in_knowledge_binding_works_in_both_arrival_orders(bridge, api, knowledge_binding, page_first):
+    binding, _save = knowledge_binding
+    key = add_mapped_row(api, binding, 81, "Contact with notes", searchable=page_first)
+    if page_first:
+        api.sources[binding["data_source_id"]] = []
+    sync_bridge(bridge)
+    record_bindings = apps.get_model("knowledge", "RecordBinding").objects
+    assert record_bindings.count() == 0
+    if page_first:
+        api.sources[binding["data_source_id"]].append(key)
+    else:
+        api.search.append(key)
+    sync_bridge(bridge)
+    page = knowledge_page_link(bridge, key).target
+    party = selected_stream(bridge, binding).links.get(external_key=key).target
+    edge = record_bindings.for_knowledge(page).for_record(party, role="related").get()
+    manual = record_bindings.upsert(page=page, target=party, role="reference")
+    assert sync_bridge(bridge) == 0
+    assert record_bindings.for_knowledge(page).for_record(party).count() == 2
+    assert record_bindings.get(pk=edge.pk) and record_bindings.get(pk=manual.pk)
+
+
+def test_opted_in_binding_waits_for_nonempty_body_or_live_child(bridge, api, knowledge_binding):
+    binding, _save = knowledge_binding
+    key = add_mapped_row(api, binding, 81, "Contact with children", searchable=True)
+    api.bodies[key] = ""
+    sync_bridge(bridge)
+    record_bindings = apps.get_model("knowledge", "RecordBinding").objects
+    assert record_bindings.count() == 0
+    api.add(node(82, "Child", parent={"type": "page_id", "page_id": key}), "Child note")
+    sync_bridge(bridge)
+    page = knowledge_page_link(bridge, key).target
+    party = selected_stream(bridge, binding).links.get(external_key=key).target
+    assert record_bindings.for_knowledge(page).for_record(party, role="related").count() == 1
+
+
+def test_disabling_knowledge_binding_preserves_the_native_edge(bridge, api, knowledge_binding):
+    binding, save = knowledge_binding
+    key = add_mapped_row(api, binding, 81, "Contact", searchable=True)
+    sync_bridge(bridge)
+    page = knowledge_page_link(bridge, key).target
+    party = selected_stream(bridge, binding).links.get(external_key=key).target
+    record_bindings = apps.get_model("knowledge", "RecordBinding").objects
+    original = record_bindings.for_knowledge(page).for_record(party, role="related").get()
+    save({**binding, "bind_knowledge": False})
+    sync_bridge(bridge)
+    assert record_bindings.for_knowledge(page).for_record(party, role="related").get().pk == original.pk
+
+
+def test_binding_callback_cannot_use_the_worker_bypass_and_retains_imported_page(bridge, api, knowledge_binding):
+    binding, _save = knowledge_binding
+    key = add_mapped_row(api, binding, 81, "Contact without write access")
+    sync_bridge(bridge)
+    party = selected_stream(bridge, binding).links.get(external_key=key).target
+    outsider = create_user("notion-party-owner")
+    party.with_actor(bridge.owner).transfer_ownership(outsider)
+    api.search.append(key)
+    with pytest.raises(IntegrationError, match="Notion data was imported, but a Knowledge binding was refused"):
+        sync_bridge(bridge)
+    page = knowledge_page_link(bridge, key).target
+    assert page.markdown.body == "Knowledge content"
+    record_bindings = apps.get_model("knowledge", "RecordBinding").objects
+    assert not record_bindings.for_knowledge(page).for_record(party).exists()
+    party.with_actor(outsider).transfer_ownership(bridge.owner)
+    sync_bridge(bridge)
+    assert record_bindings.for_knowledge(page).for_record(party, role="related").count() == 1
+
+
+def test_knowledge_binding_skips_a_trashed_mapped_target(bridge, api, knowledge_binding):
+    binding, _save = knowledge_binding
+    key = add_mapped_row(api, binding, 81, "Trashed contact")
+    sync_bridge(bridge)
+    target = selected_stream(bridge, binding).links.get(external_key=key).target
+    with actor_context(bridge.owner):
+        target.trash()
+    api.search.append(key)
+    sync_bridge(bridge)
+    assert knowledge_page_link(bridge, key).target is not None
+    assert not apps.get_model("knowledge", "RecordBinding").objects.for_record(target).exists()
+
+
+def test_knowledge_binding_does_not_reuse_a_stale_source_partition(bridge, api, knowledge_binding):
+    binding, _save = knowledge_binding
+    key = add_mapped_row(api, binding, 81, "Moved contact")
+    sync_bridge(bridge)
+    mapped = selected_stream(bridge, binding).links.get(external_key=key)
+    assert mapped.status == LinkStatus.CURRENT
+    api.nodes[key]["parent"] = {"type": "page_id", "page_id": str(UUID(int=99))}
+    api.search.append(key)
+    backend = NotionBackend(bridge)
+    stream = open_stream(bridge, "pages", "", backend)
+    assert advance_stream(stream, backend).count == 1
+    assert knowledge_page_link(bridge, key).status == LinkStatus.CURRENT
+    assert not apps.get_model("knowledge", "RecordBinding").objects.for_record(mapped.target).exists()
+
+
+def test_knowledge_binding_skips_a_partial_source_page(bridge, api, knowledge_binding):
+    binding, _save = knowledge_binding
+    key = add_mapped_row(api, binding, 81, "Partial contact page", searchable=True)
+    child = str(UUID(int=99))
+    truncated_markdown(api, key, f"Visible content\n\n{omitted(child)}", child)
+    sync_bridge(bridge)
+    link = knowledge_page_link(bridge, key)
+    assert link.status == LinkStatus.FAILED
+    assert link.target is not None
+    mapped = selected_stream(bridge, binding).links.get(external_key=key)
+    assert not apps.get_model("knowledge", "RecordBinding").objects.for_record(mapped.target).exists()
