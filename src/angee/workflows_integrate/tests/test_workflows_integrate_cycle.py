@@ -365,6 +365,8 @@ def test_operator_retry_preserves_an_active_cycle_after_delivery_exhaustion(cycl
     bridge.refresh_from_db()
     assert row.waiting_kind == "error" and run.status == RunStatus.WAITING
     assert bridge.sync_is_dispatched and bridge.sync_run_id == run.pk
+    assert bridge.sync_status == Bridge.SyncStatus.RUN_ACTIVE
+    assert bridge.scheduled_sync_at is None
 
     ready = StepRun.objects.retry_step(row, actor=bridge.owner)
 

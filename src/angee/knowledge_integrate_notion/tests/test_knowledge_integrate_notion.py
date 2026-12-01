@@ -14,6 +14,7 @@ from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
 from django.db import connection
+from django.utils import timezone
 from rebac import actor_context, system_context
 
 from angee.graphql.testing.documents import execute_schema
@@ -524,6 +525,68 @@ def test_vault_is_private_and_a_transferred_connection_cannot_write_it(bridge, a
     bridge.save(update_fields=["owner"])
     with pytest.raises((PermissionDenied, ObjectDoesNotExist)):
         sync_bridge(bridge)
+
+
+def test_console_sync_status_tracks_baseline_across_batches(bridge, api):
+    api.add(node(1, "First"), "Body")
+    rejected = api.add(node(2, "Unsupported"), "<custom-block/>")
+    api.add(node(3, "Later"), "Body")
+    backend = NotionBackend(integration=bridge)
+    stream = open_stream(bridge, "pages", "", backend)
+    schema = addon_schema(schemas, "console")
+    document = """
+        query SyncStatus($id: String!) {
+          notion_connections_by_pk(id: $id) {
+            sync_status sync_stage sync_activity sync_observed_count sync_record_count
+            open_failure_count scheduled_sync_at last_sync_items
+          }
+        }
+    """
+
+    def status():
+        result = execute_schema(schema, document, {"id": str(bridge.sqid)}, user=bridge.owner)
+        assert result.errors is None
+        return result.data["notion_connections_by_pk"]
+
+    assert status()["sync_record_count"] == 0
+    now = timezone.now()
+    with bridge.sync_lock():
+        assert bridge.mark_sync_started(now=now)
+        assert status()["sync_status"] == "IMPORTING"
+        assert status()["sync_activity"] is None
+        first = advance_stream(stream, backend, page_bound=2)
+        assert not first.exhausted
+        bridge.report_progress("syncing", message="Fetched the first page")
+        active = status()
+        assert active["sync_activity"] == "Fetched the first page"
+        assert active["scheduled_sync_at"] is None
+        bridge.record_sync(first.count, now=now)
+
+    waiting = status()
+    assert waiting == {
+        "sync_status": "WAITING_TO_RESUME_IMPORT",
+        "sync_stage": "COMPLETED",
+        "sync_activity": None,
+        "sync_observed_count": 2,
+        "sync_record_count": 1,
+        "open_failure_count": 1,
+        "scheduled_sync_at": bridge.next_sync_at.isoformat(),
+        "last_sync_items": 1,
+    }
+
+    with bridge.sync_lock():
+        assert bridge.mark_sync_started(now=now + timedelta(minutes=5))
+        assert status()["sync_activity"] is None
+        landed = sync_bridge(bridge)
+        bridge.record_sync(landed, now=now + timedelta(minutes=5))
+
+    done = status()
+    assert done["sync_status"] == "COMPLETE_WITH_ISSUES"
+    assert done["sync_observed_count"] == 3
+    assert done["sync_record_count"] == 2
+    assert done["open_failure_count"] == 1
+    assert done["last_sync_items"] == 1
+    assert first.stream.links.filter(external_key=rejected).exists()
 
 
 def test_sync_action_requires_write_access(monkeypatch):

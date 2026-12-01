@@ -41,6 +41,7 @@ from django.db import connection, models, transaction
 from django.db.models import (
     BooleanField,
     Case,
+    Count,
     Exists,
     ExpressionWrapper,
     OuterRef,
@@ -4142,6 +4143,26 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         COMPLETED = "completed", "Completed"
         FAILED = "failed", "Failed"
 
+    class SyncStatus(models.TextChoices):
+        """Read-time status across batches and the current stream epochs."""
+
+        DISCONNECTED = "disconnected", "Disconnected"
+        PAUSED = "paused", "Paused"
+        QUEUED = "queued", "Sync queued"
+        RUN_ACTIVE = "run_active", "Sync run active"
+        SYNCING = "syncing", "Syncing"
+        IMPORTING = "importing", "Initial import in progress"
+        SYNCING_CHANGES = "syncing_changes", "Syncing changes"
+        FAILED = "failed", "Sync failed"
+        WAITING_TO_RESUME_IMPORT = "waiting_to_resume_import", "Initial import waiting to resume"
+        WAITING_TO_RESUME = "waiting_to_resume", "Waiting to resume"
+        IMPORT_INCOMPLETE = "import_incomplete", "Initial import incomplete"
+        SYNC_INCOMPLETE = "sync_incomplete", "Sync incomplete"
+        CAUGHT_UP = "caught_up", "Caught up"
+        COMPLETE_WITH_ISSUES = "complete_with_issues", "Completed with issues"
+        COMPLETE = "complete", "Last sync complete"
+        NOT_STARTED = "not_started", "Sync not started"
+
     class LiveState(models.TextChoices):
         """Desired live-ingest state persisted in ``subscription_state["desired"]``.
 
@@ -4205,13 +4226,97 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         return self.capability_impl.source_label(link)
 
     @property
+    def _open_sync_epochs(self) -> list[SyncStream]:
+        """Read current, open epochs through the integration's stream relation."""
+        streams = getattr(self, "open_sync_streams", None)
+        return streams if streams is not None else list(self.sync_streams.open_epochs())
+
+    @property
     def open_failure_count(self) -> int:
         """Unresolved failures of current epochs, independent of the last run's completion."""
+        return sum(len(stream.sync_failures(open_only=True)) for stream in self._open_sync_epochs)
 
-        streams = getattr(self, "open_sync_streams", None)
-        if streams is None:
-            streams = self.sync_streams.filter(state=StreamState.OPEN)
-        return sum(len(stream.sync_failures(open_only=True)) for stream in streams)
+    @property
+    def _counted_sync_epochs(self) -> Iterable[SyncStream]:
+        """Open replica epochs annotated with retained identity counts."""
+        streams = getattr(self, "counted_sync_streams", None)
+        return streams if streams is not None else self.sync_streams.open_epochs().with_record_link_counts()
+
+    @property
+    def sync_observed_count(self) -> int | None:
+        """Count retained replica observations, including unresolved records."""
+        counts = [stream.observed_record_count for stream in self._counted_sync_epochs]
+        return sum(counts) if counts else None
+
+    @property
+    def sync_record_count(self) -> int | None:
+        """Count current replica link identities, once each across batches and retries."""
+        counts = [stream.current_record_count for stream in self._counted_sync_epochs]
+        return sum(counts) if counts else None
+
+    @property
+    def sync_status(self) -> SyncStatus:
+        """Combine connection intent and stream completion with effective worker state."""
+        status = self.SyncStatus
+        if self.lifecycle == IntegrationLifecycle.DISCONNECTED:
+            return status.DISCONNECTED
+        stage = self.effective_sync_stage
+        if stage == self.SyncStage.QUEUED:
+            return status.QUEUED
+        running = stage in self.LIVE_SYNC_STAGES
+        if not running and self.lifecycle == IntegrationLifecycle.PAUSED:
+            return status.PAUSED
+        if stage == self.SyncStage.FAILED:
+            return status.FAILED
+        if self.sync_is_dispatched:
+            return status.RUN_ACTIVE
+
+        streams = self._open_sync_epochs
+        needs_baseline = any(stream.phase == StreamPhase.BASELINE or stream.resync_required for stream in streams)
+        if running:
+            if needs_baseline:
+                return status.IMPORTING
+            return status.SYNCING_CHANGES if streams else status.SYNCING
+
+        details = self._sync_activity.get("details")
+        budget_exhausted = isinstance(details, Mapping) and details.get("budget_exhausted") is True
+        if needs_baseline or budget_exhausted:
+            if self.next_sync_at is not None:
+                return status.WAITING_TO_RESUME_IMPORT if needs_baseline else status.WAITING_TO_RESUME
+            return status.IMPORT_INCOMPLETE if needs_baseline else status.SYNC_INCOMPLETE
+        if stage == self.SyncStage.COMPLETED:
+            if self.open_failure_count:
+                return status.COMPLETE_WITH_ISSUES
+            return status.CAUGHT_UP if streams else status.COMPLETE
+        return status.NOT_STARTED
+
+    @property
+    def _sync_activity(self) -> Mapping[str, Any]:
+        """The latest report if it belongs to the attempt whose marker is retained."""
+        progress = self.sync_progress if isinstance(self.sync_progress, Mapping) else {}
+        if progress.get("activity_started_at", progress.get("started_at")) != progress.get("started_at"):
+            return {}
+        return progress
+
+    @property
+    def sync_activity(self) -> str | None:
+        """Operator-facing activity while work is active; settled reports remain in diagnostics."""
+        if (
+            self.lifecycle == IntegrationLifecycle.DISCONNECTED
+            or self.effective_sync_stage not in self.LIVE_SYNC_STAGES
+        ):
+            return None
+        message = self._sync_activity.get("message")
+        return message if isinstance(message, str) and message else None
+
+    @property
+    def scheduled_sync_at(self) -> datetime | None:
+        """When an idle connected bridge will next be polled."""
+        if self.lifecycle == IntegrationLifecycle.CONNECTED and self.effective_sync_stage not in (
+            self.SyncStage.QUEUED, *self.LIVE_SYNC_STAGES,
+        ):
+            return self.next_sync_at
+        return None
 
     @classmethod
     def live_implementation_field(cls) -> ImplClassField | None:
@@ -4646,6 +4751,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
             if details is not None:
                 payload["details"] = dict(details)
             payload.update(extra)
+            payload["activity_started_at"] = payload.get("started_at")
 
             row.sync_progress = payload
             update_fields = ["sync_progress", "updated_at"]
@@ -4689,7 +4795,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
             row.last_sync_started_at = now
             row.sync_stage = row.SyncStage.SYNCING
             row.sync_error = ""
-            row.sync_progress = row._sync_marker(started_at=now.isoformat())
+            row.sync_progress = row._sync_marker(started_at=now.isoformat(), activity_started_at=None)
             row.save(update_fields=[*fields, "updated_at"])
         self.refresh_from_db(fields=fields)
         return True
@@ -5344,6 +5450,18 @@ class SyncStreamQuerySet[SyncStreamT: SyncStream](AngeeHistoryQuerySet[SyncStrea
         )
         return self.filter(generation=Subquery(latest))
 
+    def open_epochs(self) -> Self:
+        """The open current generation of each partition."""
+        return self.filter(state=StreamState.OPEN).latest_generations()
+
+    def with_record_link_counts(self) -> Self:
+        """Count observed and current replica links without loading their payloads."""
+        observing = RecordLinkQuerySet.observing_rule("links__")
+        return self.filter(kind=StreamKind.RECORD_REPLICA).annotate(
+            observed_record_count=Count("links", filter=observing),
+            current_record_count=Count("links", filter=observing & Q(links__status=LinkStatus.CURRENT)),
+        )
+
     def in_lock_order(self) -> Self:
         """Order streams as integrate locks them: roots, then contained streams, by key, partition and generation.
 
@@ -5750,6 +5868,11 @@ class SyncStreamManager[SyncStreamT: SyncStream](_SyncStreamManagerBase[SyncStre
 
 class SyncStream(ImmutableFieldsMixin, SyncStateMixin, AuditMixin, AngeeDataModel, concrete=True):
     """An epoch's opaque progress and adapter-owned policy for one partition."""
+
+    if TYPE_CHECKING:
+        # Populated only by SyncStreamQuerySet.with_record_link_counts.
+        observed_record_count: int
+        current_record_count: int
 
     sqid_prefix = "sst_"
     immutable_fields = ("container_id",)
