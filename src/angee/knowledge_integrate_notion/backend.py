@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from contextvars import Context
 from dataclasses import replace
 from datetime import datetime
 from time import monotonic
@@ -12,13 +13,15 @@ from uuid import UUID
 
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, ValidationError
+from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import transaction
 from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from rebac import actor_context
+from rebac import actor_context, system_context
 
 from angee.base.implementations import resolve_impl_class
+from angee.base.models.merge import MergeableMixin
+from angee.base.models.trash import TrashMixin
 from angee.base.serialization import canonical_json_sha256
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.discovery import ConnectionDiscovery
@@ -38,6 +41,7 @@ from angee.integrate.streams import ApplyResult, CursorInvalid, RecordChange, Se
 from angee.integrate.sync import sync_deadline
 from angee.knowledge.models import Page
 from angee.knowledge_integrate_notion.markdown import NotionMarkdownConverter
+from angee.provenance.context import changeset
 
 
 class NotionBot(BaseModel):
@@ -265,6 +269,9 @@ class NotionMapping(BaseModel):
     translator_config: dict[str, Any] = Field(default_factory=dict)
     sequence: int = Field(default=100, ge=0, le=9999, strict=True)
     enabled: bool = True
+    bind_knowledge: bool = Field(
+        default=False, title="Bind Knowledge source page", exclude_if=lambda value: not value,
+    )
 
     @field_validator("data_source_id")
     @classmethod
@@ -832,6 +839,7 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
         """Keep a withdrawal snapshot open when the native driver honors a link hold."""
         if stream.key == "pages":
             self._record_partial_pages(stream, page, outcomes)
+            self._schedule_knowledge_bindings(stream, page)
             return
         if (
             stream.snapshot and stream.key.startswith(_MAPPED_STREAM_PREFIX)
@@ -841,6 +849,159 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
         ):
             raise IntegrationError(
                 "A Notion link is held. Unpin or resolve held links to finish withdrawing the data source mapping."
+            )
+
+        if stream.key.startswith(_MAPPED_STREAM_PREFIX) and not stream.snapshot:
+            self._schedule_knowledge_bindings(stream, page)
+
+    @staticmethod
+    def _binding_partitions(bindings: Iterable[NotionMapping]) -> set[tuple[str, str]]:
+        return {(item.stream_key, item.data_source_id) for item in bindings if item.enabled and item.bind_knowledge}
+
+    def _schedule_knowledge_bindings(self, stream: Any, page: StreamPage) -> None:
+        if not page.records:
+            return
+        eligible = self._binding_partitions(self._configured_mappings.values())
+        if not eligible or (stream.key != "pages" and (stream.key, stream.partition) not in eligible):
+            return
+        records = {
+            record.external_key: record for record in page.records if record.failure is None and not record.tombstone
+        }
+        if not records:
+            return
+        current = stream.links.filter(
+            external_key__in=records, status=LinkStatus.CURRENT, pinned=False,
+            mapping_version=stream.mapping_version, target_object_id__isnull=False,
+        )
+        candidates = {}
+        parents = set()
+        for key, target_type, target_id, source_hash in current.values_list(
+            "external_key", "target_content_type_id", "target_object_id", "source_hash",
+        ):
+            record = records[key]
+            if record.source_hash == source_hash:
+                candidates[key] = (target_type, target_id)
+                if stream.key == "pages" and (parent := record.mapped_payload.get("parent")):
+                    parents.add(parent)
+        if parents:
+            candidates.update({
+                key: (target_type, target_id)
+                for key, target_type, target_id in stream.links.filter(
+                    target_object_id__in=parents, status=LinkStatus.CURRENT, pinned=False,
+                ).values_list("external_key", "target_content_type_id", "target_object_id")
+            })
+        if candidates:
+            # Commit releases Integrate's target/Page locks. Django invokes the
+            # callback in the worker's context, so enter a fresh actor context.
+            transaction.on_commit(
+                lambda: Context().run(self._bind_current_knowledge, stream.pk, candidates),
+            )
+
+    @staticmethod
+    def _live_binding_target(target: Any) -> bool:
+        return target is not None and not (
+            (isinstance(target, TrashMixin) and target.is_trashed)
+            or (isinstance(target, MergeableMixin) and target.merged_into_id is not None)
+        )
+
+    def _bind_current_knowledge(self, stream_id: int, candidates: Mapping[str, tuple[int, str]]) -> None:
+        with system_context(reason="notion.knowledge_bindings.identities"):
+            bridge = type(self.bridge)._base_manager.get(pk=self.bridge.pk)
+            owner = bridge.sync_owner()
+            eligible = self._binding_partitions(NotionConfig.model_validate(bridge.config).mappings)
+            current = list(bridge.sync_streams.current_for_bridge(bridge))
+            stream = next((row for row in current if row.pk == stream_id), None)
+            pages_stream = next((row for row in current if row.key == "pages"), None)
+            mapped_streams = {
+                row.pk: row for row in current
+                if not row.snapshot and (row.key, row.partition) in eligible
+            }
+            if stream is None or pages_stream is None or not mapped_streams:
+                return
+            editions = {**mapped_streams, pages_stream.pk: pages_stream}
+            if stream.pk not in editions:
+                return
+            links = [
+                link for link in stream.links.model.objects.filter(
+                    stream_id__in=editions, external_key__in=candidates,
+                    status=LinkStatus.CURRENT, pinned=False, target_object_id__isnull=False,
+                ).prefetch_related("target").order_by("pk")
+                if link.mapping_version == editions[link.stream_id].mapping_version
+            ]
+            settled = {
+                link.external_key for link in links
+                if link.stream_id == stream.pk
+                and (link.target_content_type_id, link.target_object_id) == candidates[link.external_key]
+            }
+            page_links = {
+                link.external_key: link
+                for link in links if link.stream_id == pages_stream.pk and link.external_key in settled
+            }
+            mapped_targets = []
+            for link in links:
+                mapped_stream = mapped_streams.get(link.stream_id)
+                page_link = page_links.get(link.external_key)
+                if mapped_stream is None or page_link is None:
+                    continue
+                page_source = NotionNode.model_validate(page_link.source_payload["node"])
+                if (
+                    page_source.belongs_to(mapped_stream.partition)
+                    and link.source_payload.get("parent_key") == mapped_stream.partition
+                ):
+                    mapped_targets.append((link.external_key, link.target))
+
+        if not mapped_targets:
+            return
+        page_targets = {key: link.target for key, link in page_links.items()}
+        page_model = apps.get_model("knowledge", "Page")
+        pages = page_model.objects.with_actor(owner).untrashed()
+        page_ids = {
+            page.pk for page in page_targets.values()
+            if isinstance(page, page_model) and page.vault_id == bridge.vault_id and not page.is_trashed
+        }
+        readable = {
+            item.pk: item
+            for item in pages.filter(pk__in=page_ids, vault_id=bridge.vault_id)
+            .annotate(binding_has_children=pages.has_children_expression()).select_related("markdown")
+        }
+        bindings = apps.get_model("knowledge", "RecordBinding").objects
+        denied = False
+        with actor_context(owner), changeset(fresh=True, activity="pull", origin=stream):
+            for key, target in mapped_targets:
+                original = page_targets.get(key)
+                if not isinstance(original, page_model) or original.pk not in page_ids:
+                    continue
+                if not self._live_binding_target(target):
+                    continue
+                page = readable.get(original.pk)
+                try:
+                    if page is None:
+                        original.require_access("write", actor=owner)
+                        continue
+                    if not page.binding_has_children and (
+                        page.kind == Page.PageKind.FOLDER or not page.markdown.body.strip()
+                    ):
+                        continue
+                    if not bindings.model.declares_target(type(target)):
+                        raise ValidationError("The mapped target does not accept Knowledge bindings.")
+                    if bindings.with_actor(owner).for_knowledge(page).for_record(target, role="related").exists():
+                        continue
+                    page.require_access("write", actor=owner)
+                    target.require_access("write", actor=owner)
+                    with transaction.atomic():
+                        bindings.upsert(page=page, target=target, role="related")
+                        target.refresh_from_db()
+                        if not self._live_binding_target(target):
+                            transaction.set_rollback(True)
+                except (PermissionDenied, ValidationError):
+                    denied = True
+                except ObjectDoesNotExist:
+                    # A local deletion won the race to the native target/Page lock.
+                    continue
+        if denied:
+            raise IntegrationError(
+                "Notion data was imported, but a Knowledge binding was refused. "
+                "Check that the connection owner can edit both records."
             )
 
     @staticmethod
