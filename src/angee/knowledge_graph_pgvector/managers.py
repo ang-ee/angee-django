@@ -42,6 +42,7 @@ from angee.knowledge_graph_pgvector.constants import (
     TRIGRAM_LEAD,
 )
 from angee.knowledge_graph_pgvector.extraction import (
+    EXTRACTION_REVISION,
     EXTRACTION_ROLE,
     EntityResolution,
     PassageGraph,
@@ -216,10 +217,17 @@ class PassageQuerySet[T: Passage](AngeeQuerySet[T]):
         rows = self if "_current_graph_approved" in self.query.annotations else self.current_readable()
         return rows.exclude(extraction_deployment="").filter(
             _current_graph_approved=True,
-            graph_model_id=models.F("extraction_model_id"),
-            graph_deployment=models.F("extraction_deployment"),
-            graph_kinds=models.F("entity_kinds"),
+            **self._completed_graph(),
         )
+
+    @staticmethod
+    def _completed_graph() -> dict[str, Any]:
+        return {
+            "graph_model_id": models.F("extraction_model_id"),
+            "graph_deployment": models.F("extraction_deployment"),
+            "graph_kinds": models.F("entity_kinds"),
+            "graph_input_revision": EXTRACTION_REVISION,
+        }
 
     def _extraction_pending(self) -> Self:
         return (
@@ -229,13 +237,10 @@ class PassageQuerySet[T: Passage](AngeeQuerySet[T]):
                     text_hash=models.F("text_hash"),
                     deployment=models.F("extraction_deployment"),
                     kinds=models.F("entity_kinds"),
+                    revision=models.Value(EXTRACTION_REVISION),
                 )
             )
-            .exclude(
-                graph_model_id=models.F("extraction_model_id"),
-                graph_deployment=models.F("extraction_deployment"),
-                graph_kinds=models.F("entity_kinds"),
-            )
+            .exclude(**self._completed_graph())
         )
 
 
@@ -496,6 +501,7 @@ class PassageManager[T: Passage](_PassageManager[T]):
                 "text_hash": passage.text_hash,
                 "deployment": source.extraction_deployment,
                 "kinds": list(source.kinds),
+                "revision": EXTRACTION_REVISION,
             }
             entities = apps.get_model("knowledge_graph_pgvector", "Entity").objects.db_manager(self.db)
             try:
@@ -522,14 +528,15 @@ class PassageManager[T: Passage](_PassageManager[T]):
                     locked[model.pk][0].require_approved(EXTRACTION_ROLE)
                     locked[model.pk][0].require_capability({InferenceModelUse.CHAT})
                     current = snapshots_for((source.key,), using=self.db).get(source.key)
-                    pending = self.filter(pk=pk, text_hash=passage.text_hash).select_for_update().first()
+                    pending = (
+                        self.filter(pk=pk, text_hash=passage.text_hash)
+                        ._extraction_pending()
+                        .select_for_update()
+                        .first()
+                    )
                     if current is None or pending is None or not pending.matches_source(current):
                         return 0
-                    if (
-                        current.updated_at > cutoff
-                        or current.index_input() != source.index_input()
-                        or (pending.graph_deployment == fingerprint and pending.graph_kinds == list(source.kinds))
-                    ):
+                    if current.updated_at > cutoff or current.index_input() != source.index_input():
                         return 0
                     self._publish_graph(pending, source, graph, candidates)
                 return 1
@@ -554,8 +561,8 @@ class PassageManager[T: Passage](_PassageManager[T]):
             if item.description not in descriptions[entity.pk]:
                 descriptions[entity.pk].append(item.description)
         edges: dict[tuple[int, str, int], EntityEdge] = {}
-        for edge in graph.edges:
-            subject, target = resolved[edge.subject], resolved[edge.object]
+        for edge, subject_index, target_index in graph.named_edges():
+            subject, target = resolved[subject_index], resolved[target_index]
             if subject.pk == target.pk:
                 continue
             key = (subject.pk, edge.predicate, target.pk)
@@ -587,6 +594,7 @@ class PassageManager[T: Passage](_PassageManager[T]):
             graph_model_id=source.extraction_model_id,
             graph_kinds=list(source.kinds),
             graph_deployment=source.extraction_deployment,
+            graph_input_revision=EXTRACTION_REVISION,
             **self.model.cleared_index_failure(),
         )
 

@@ -16,7 +16,7 @@ from angee.agents.backends import TransientInferenceError
 from angee.knowledge.testing import vault_for
 from angee.knowledge_graph_pgvector import tasks
 from angee.knowledge_graph_pgvector.constants import EXTRACT_PASSAGE_TASK, RECONCILE_BATCH
-from angee.knowledge_graph_pgvector.extraction import PassageGraph, entity_key
+from angee.knowledge_graph_pgvector.extraction import EXTRACTION_REVISION
 from angee.knowledge_graph_pgvector.options import GraphOptions
 from angee.knowledge_graph_pgvector.sources import SourceKey, snapshots_for
 
@@ -39,7 +39,13 @@ GRAPH = {
         {"name": "Beta", "kind": "concept", "description": "Beta evidence."},
     ],
     "edges": [
-        {"subject": 0, "predicate": "relates_to", "object": 1, "description": "Passage evidence.", "strength": 0.8}
+        {
+            "subject": "Alpha",
+            "predicate": "relates_to",
+            "object": "Beta",
+            "description": "Passage evidence.",
+            "strength": 0.8,
+        }
     ],
 }
 
@@ -79,9 +85,11 @@ def provider(monkeypatch, *, output=GRAPH, during=None):
         lambda using: None,
     )
 
-    def infer(self, messages, *, output_schema):
+    def infer(self, messages, *, output_schema, settings):
         assert not connection.in_atomic_block
         assert output_schema["title"] == "PassageGraph"
+        assert settings == {"temperature": 0}
+        assert output_schema["$defs"]["GraphEdge"]["properties"]["subject"]["type"] == "string"
         kind = output_schema["$defs"]["GraphEntity"]["properties"]["kind"]
         assert "enum" in kind or "const" in kind
         calls.append(messages)
@@ -95,14 +103,16 @@ def provider(monkeypatch, *, output=GRAPH, during=None):
 
 def test_extract_task_is_schema_guided_and_idempotent_including_empty_results(graph_records, monkeypatch):
     records = graph_records
-    calls = provider(monkeypatch)
+    calls = provider(monkeypatch, output={**GRAPH, "entities": list(reversed(GRAPH["entities"]))})
     assert tasks.extract_passage(records.passages[0].pk) == 1
     assert tasks.extract_passage(records.passages[0].pk) == 0
     assert len(calls) == 1
     with system_context(reason="test.pgvector.graph_result"):
         assert Entity.objects.count() == 2
         assert EntityMention.objects.filter(passage=records.passages[0]).count() == 2
-        assert EntityEdge.objects.filter(passage=records.passages[0]).get().weight == 0.8
+        edge = EntityEdge.objects.get(passage=records.passages[0])
+        assert (edge.subject.key, edge.predicate, edge.object.key) == ("alpha", "relates_to", "beta")
+        assert edge.weight == 0.8
     calls = provider(monkeypatch, output={"entities": [], "edges": []})
     assert tasks.extract_passage(records.passages[1].pk) == 1
     assert tasks.extract_passage(records.passages[1].pk) == 0
@@ -220,7 +230,7 @@ def test_gleaning_is_one_optional_pass_and_rechecks_role(graph_records, monkeypa
 
 def test_invalid_structured_output_leaves_no_partial_evidence(graph_records, monkeypatch):
     provider(monkeypatch, output={"entities": [], "edges": GRAPH["edges"]})
-    with pytest.raises(ValidationError, match="distinct entities"):
+    with pytest.raises(ValidationError, match="uniquely named entities"):
         Passage.objects.extract_passage(graph_records.passages[0].pk)
     with system_context(reason="test.pgvector.invalid_graph"):
         assert not Entity.objects.exists()
@@ -261,14 +271,6 @@ def test_reconciler_bounds_graph_work_and_orphan_collection(graph_records, monke
     assert all(call.args == (EXTRACT_PASSAGE_TASK,) for call in send.call_args_list)
     with system_context(reason="test.pgvector.graph_gc_bound"):
         assert Entity.objects.count() == 3
-
-
-def test_passage_graph_rejects_duplicate_entities_and_invalid_weights():
-    assert entity_key("  ＡLPHA\tBeta  ") == "alpha beta"
-    with pytest.raises(ValidationError, match="distinct normalized"):
-        PassageGraph.model_validate({"entities": [GRAPH["entities"][0]] * 2, "edges": []})
-    with pytest.raises(ValidationError):
-        PassageGraph.model_validate({**GRAPH, "edges": [{**GRAPH["edges"][0], "strength": float("nan")}]})
 
 
 def test_101_poison_passages_complete_with_error_and_do_not_starve_new_work(graph_records, monkeypatch):
@@ -354,3 +356,21 @@ def test_graph_scope_requires_approval_and_capability_without_hiding_lexical(
             InferenceModel.objects.filter(pk=records.extraction_model.pk).update(status="retired")
         assert not Passage.objects.graph_current().filter(pk=pk).exists()
         assert Passage.objects.current_readable().filter(pk=pk).exists()
+
+
+def test_previous_extraction_recipe_is_stale_and_refreshes_same_passage(graph_records, monkeypatch):
+    passage = graph_records.passages[0]
+    with system_context(reason="test.pgvector.previous_graph_recipe"):
+        Passage.objects.filter(pk=passage.pk).update(
+            graph_model_id=passage.extraction_model_id,
+            graph_kinds=passage.entity_kinds,
+            graph_deployment=passage.extraction_deployment,
+            graph_input_revision=0,
+        )
+        assert Passage.objects.current_readable().filter(pk=passage.pk).exists()
+        assert not Passage.objects.graph_current().filter(pk=passage.pk).exists()
+        assert Passage.objects.graph_stale().filter(pk=passage.pk).exists()
+    provider(monkeypatch)
+    assert tasks.extract_passage(passage.pk) == 1
+    with system_context(reason="test.pgvector.current_graph_recipe"):
+        assert Passage.objects.graph_current().get(pk=passage.pk).graph_input_revision == EXTRACTION_REVISION

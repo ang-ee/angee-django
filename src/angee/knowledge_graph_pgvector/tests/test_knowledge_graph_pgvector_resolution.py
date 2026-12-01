@@ -10,6 +10,7 @@ from pydantic_ai.exceptions import UnexpectedModelBehavior
 from rebac import system_context
 
 from angee.knowledge.testing import vault_for
+from angee.knowledge_graph_pgvector.extraction import EXTRACTION_REVISION
 from angee.knowledge_graph_pgvector.options import GraphOptions
 from angee.knowledge_graph_pgvector.sources import SourceKey
 
@@ -29,6 +30,7 @@ def support(passage, *entities):
         graph_model_id=passage.extraction_model_id,
         graph_deployment=passage.extraction_deployment,
         graph_kinds=passage.entity_kinds,
+        graph_input_revision=EXTRACTION_REVISION,
     )
     for entity in entities:
         Mention.objects.create(passage=passage, entity=entity, name=entity.key)
