@@ -3,6 +3,7 @@
 import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import connection
 from rebac import actor_context, system_context
 
 from angee.agents.models import InferenceModelUse
@@ -11,6 +12,7 @@ from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam.testing import create_platform_admin, create_user
 from angee.knowledge.testing import vault_for
+from angee.knowledge_graph_pgvector.retrieval import search
 from angee.knowledge_graph_pgvector.tests.support import graph_page
 
 Entity = apps.get_model("knowledge_graph_pgvector", "Entity")
@@ -20,7 +22,9 @@ InferenceModel = apps.get_model("agents", "InferenceModel")
 Vault = apps.get_model("knowledge", "Vault")
 
 
-def test_entities_need_vault_access_and_live_readable_mentions(graph_records):
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="Requires PostgreSQL graph search")
+@pytest.mark.django_db(transaction=True)
+def test_raw_graph_rows_are_system_only_and_evidence_reads_follow_the_page(graph_records):
     records = graph_records
     page, passage, entities = graph_page(records, "Graph evidence", edges=[("Orion", "Lyra")])
     reader, outsider = create_user("entity-reader"), create_user("entity-outsider")
@@ -31,57 +35,36 @@ def test_entities_need_vault_access_and_live_readable_mentions(graph_records):
     with system_context(reason="test.pgvector.graph_permission_records"):
         edge = EntityEdge.objects.get(passage=passage)
         mention = EntityMention.objects.get(passage=passage, entity=entities["Orion"])
-        orphan = Entity.objects.create(vault=records.vault, key="orphan", kind="concept")
-    for actor, evidence_read, entity_read in (
-        (records.owner, True, True),
-        (reader, True, True),
-        (admin, True, True),
-        (page_reader, True, False),
-        (outsider, False, False),
-    ):
+    for actor in (records.owner, reader, admin, page_reader, outsider):
         with actor_context(actor):
-            assert EntityEdge.objects.filter(pk=edge.pk).exists() is evidence_read
-            assert EntityMention.objects.filter(pk=mention.pk).exists() is evidence_read
-            assert edge.with_actor(actor).has_access("read") is evidence_read
-            assert mention.with_actor(actor).has_access("read") is evidence_read
-            assert Entity.objects.filter(pk=entities["Orion"].pk).exists() is entity_read
-            assert entities["Orion"].with_actor(actor).has_access("read") is entity_read
-            assert not Entity.objects.filter(pk=orphan.pk).exists()
-            assert not orphan.with_actor(actor).has_access("read")
-            assert not edge.with_actor(actor).has_access("write")
+            for row in (passage, edge, mention, entities["Orion"]):
+                assert not type(row).objects.filter(pk=row.pk).exists()
+                assert not row.with_actor(actor).has_access("read")
+                assert not row.with_actor(actor).has_access("write")
+            assert bool(search("Orion").hits) is (actor != outsider)
     with actor_context(reader), pytest.raises(PermissionDenied):
         mention.with_actor(reader).delete()
 
 
-def test_unreadable_and_trashed_only_evidence_never_exposes_edges_or_entities(graph_records):
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="Requires PostgreSQL graph search")
+@pytest.mark.django_db(transaction=True)
+def test_trash_withholds_derived_names_and_revival_reuses_current_evidence(graph_records):
     records = graph_records
     reader = create_user("entity-private-reader")
     hidden_vault = vault_for(records.owner, name="Hidden graph")
-    page, passage, entities = graph_page(
-        records, "Hidden graph evidence", edges=[("Secret", "Partner")], vault=hidden_vault
-    )
-    with actor_context(records.owner):
-        records.vault.grant_record_access("viewer", reader)
-    with system_context(reason="test.pgvector.hidden_edge"):
-        edge = EntityEdge.objects.get(passage=passage)
+    page, _, _ = graph_page(records, "Hidden graph evidence", edges=[("Secret", "Partner")], vault=hidden_vault)
     with actor_context(reader):
-        assert not Entity.objects.filter(pk__in=[entity.pk for entity in entities.values()]).exists()
-        assert not EntityEdge.objects.filter(pk=edge.pk).exists()
-        assert not edge.with_actor(reader).has_access("read")
+        assert search("Secret").nodes == ()
     with actor_context(records.owner):
+        assert search("Secret").edges
         page.trash()
-    # Page deleters can inspect trash, but derived graph names and claims stay hidden.
     for actor in (records.owner, reader, create_platform_admin("graph-trash-admin")):
         with actor_context(actor):
-            assert not Entity.objects.filter(vault=hidden_vault).exists()
-            assert not EntityMention.objects.filter(passage=passage).exists()
-            assert not EntityEdge.objects.filter(pk=edge.pk).exists()
-            assert not edge.with_actor(actor).has_access("read")
-            assert not entities["Secret"].with_actor(actor).has_access("read")
+            result = search("Secret")
+            assert result.hits == result.nodes == result.edges == ()
     with actor_context(records.owner):
         page.restore()
-        assert EntityEdge.objects.filter(pk=edge.pk).exists()
-        assert Entity.objects.filter(pk=entities["Secret"].pk).exists()
+        assert search("Secret").edges
 
 
 def test_diff_cascades_graph_evidence_and_reconciler_collects_only_orphans(graph_records):
@@ -102,7 +85,8 @@ def test_diff_cascades_graph_evidence_and_reconciler_collects_only_orphans(graph
 def test_extraction_selection_requires_writer_model_access_approval_and_chat_use(graph_records, monkeypatch, settings):
     records = graph_records
     monkeypatch.setattr(
-        "angee.knowledge_graph_pgvector.retrieval.PgvectorRetrievalBackend.require_database", lambda: None,
+        "angee.knowledge_graph_pgvector.retrieval.PgvectorRetrievalBackend.require_database",
+        lambda: None,
     )
     with system_context(reason="test.selection_change"):
         Vault.objects.filter(pk=records.vault.pk).update(extraction_model=None)
@@ -134,7 +118,8 @@ def test_graph_opt_in_defaults_and_vocabulary_validation(db):
 def test_extraction_model_and_kinds_are_writable_through_the_vault_resource(graph_records, monkeypatch):
     records = graph_records
     monkeypatch.setattr(
-        "angee.knowledge_graph_pgvector.retrieval.PgvectorRetrievalBackend.require_database", lambda: None,
+        "angee.knowledge_graph_pgvector.retrieval.PgvectorRetrievalBackend.require_database",
+        lambda: None,
     )
     selector = records.extraction_model.provider.owner
     _grant(records.vault, "editor", selector)
@@ -151,11 +136,11 @@ def test_extraction_model_and_kinds_are_writable_through_the_vault_resource(grap
     assert data["graph_entity_kinds"] == ["concept"]
 
 
-
 def test_unchanged_model_selection_does_not_require_catalogue_read_again(graph_records, monkeypatch):
     records = graph_records
     monkeypatch.setattr(
-        "angee.knowledge_graph_pgvector.retrieval.PgvectorRetrievalBackend.require_database", lambda: None,
+        "angee.knowledge_graph_pgvector.retrieval.PgvectorRetrievalBackend.require_database",
+        lambda: None,
     )
     with actor_context(records.owner):
         assert not records.extraction_model.with_actor(records.owner).has_access("read")
