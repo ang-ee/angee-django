@@ -141,9 +141,10 @@ export function expectValidBaseAddon(
       }
       resourceOwners.set(route.resource, [...owners, route]);
     }
-    if (trailingRouteParamName(route.path) && !route.parent) {
+    const standaloneMenu = route.menu && !route.resource && !route.recordModel && !route.recordMatch;
+    if (trailingRouteParamName(route.path) && !route.parent && !standaloneMenu) {
       throw new Error(
-        `Addon "${addon.id}" route "${route.name}" is a record route but has no parent.`,
+        `Addon "${addon.id}" parameterized route "${route.name}" has no parent.`,
       );
     }
     if (route.parent && !routesByName.has(route.parent)) {
