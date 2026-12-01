@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import type { DataResourceFieldMetadata } from "@angee/metadata";
 import { testDataResource } from "@angee/metadata/testing";
-import { AppRuntimeProvider, FORM_CONTAINERS, Tab, containersFromChildren, defaultWidgets } from "@angee/ui";
+import { AppRuntimeProvider, FORM_CONTAINERS, Tab, ToastProvider, containersFromChildren, defaultWidgets } from "@angee/ui";
 import { createUiTestProviders } from "@angee/ui/testing";
 
 import { PartyDetailsForm } from "./PartyDetailsForm";
@@ -35,9 +35,11 @@ function renderDetails(notes: string | null, redactedFields: string[] = []) {
   } }));
   render(
     <Provider dataProvider={{ getOne }}>
-      <AppRuntimeProvider runtime={{ containers, widgets: defaultWidgets }}>
-        <PartyDetailsForm id={id} />
-      </AppRuntimeProvider>
+      <ToastProvider>
+        <AppRuntimeProvider runtime={{ containers, widgets: defaultWidgets }}>
+          <PartyDetailsForm id={id} />
+        </AppRuntimeProvider>
+      </ToastProvider>
     </Provider>,
   );
   return getOne;
