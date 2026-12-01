@@ -78,6 +78,31 @@ def test_embed_rechecks_the_exact_role_after_selection(embedding, settings):
     assert embedding.request.await_count == 1
 
 
+def test_deployment_reuse_identity_includes_embedding_preparation_without_changing_approval(
+    embedding, monkeypatch, settings,
+):
+    model = embedding.model
+    approval = model.deployment_identity()
+    assert model.deployment_identity(include_embedding_input=True) == approval
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"retrieval": [approval]}
+
+    prefixes = {"document": "search_document: ", "query": "search_query: "}
+
+    def embedding_task_prefixes(self, handle):
+        assert handle == "native-embedding"
+        return prefixes
+
+    monkeypatch.setattr(ManualInferenceBackend, "embedding_task_prefixes", embedding_task_prefixes)
+    assert model.deployment_identity() == approval
+    model.require_approved("retrieval")
+    assert model.deployment_identity(include_embedding_input=True) == {
+        **approval, "embedding_task_prefixes": prefixes,
+    }
+
+    model.model_use = InferenceModelUse.CHAT
+    assert model.deployment_identity(include_embedding_input=True) == approval
+
+
 def test_embed_rechecks_deployment_identity(embedding, settings):
     model = embedding.model
     settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"retrieval": [model.deployment_identity()]}

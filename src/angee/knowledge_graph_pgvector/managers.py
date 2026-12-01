@@ -92,9 +92,11 @@ def _deployment_expression(selection: str, deployments: dict[int, Any]) -> model
             f"{selection}_id": model.pk,
             f"{selection}__name": model.name,
             f"{selection}__config": model.config,
+            f"{selection}__model_use": model.model_use,
             f"{selection}__provider_id": model.provider_id,
             f"{selection}__provider__backend_class": model.provider.backend_class,
             f"{selection}__provider__base_url": model.provider.base_url,
+            f"{selection}__provider__config": model.provider.config,
         }
 
     return models.Case(
