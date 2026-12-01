@@ -7,7 +7,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 
 class GraphOptions(BaseModel):
-    """Overrides live in ANGEE_KNOWLEDGE_GRAPH; vault selection remains the opt-in."""
+    """Overrides live in ANGEE_KNOWLEDGE_GRAPH; each source namespace owns its opt-in."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -26,6 +26,6 @@ class GraphOptions(BaseModel):
 
 
 def default_entity_kinds() -> list[str]:
-    """A fresh default vocabulary for each vault's extraction schema."""
+    """A fresh default vocabulary for each namespace's extraction schema."""
 
     return sorted(["person", "organization", "place", "concept", "event"])

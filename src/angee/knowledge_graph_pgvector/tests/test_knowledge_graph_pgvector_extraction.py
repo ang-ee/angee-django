@@ -18,6 +18,7 @@ from angee.knowledge_graph_pgvector import tasks
 from angee.knowledge_graph_pgvector.constants import EXTRACT_PASSAGE_TASK, RECONCILE_BATCH
 from angee.knowledge_graph_pgvector.extraction import PassageGraph, entity_key
 from angee.knowledge_graph_pgvector.options import GraphOptions
+from angee.knowledge_graph_pgvector.sources import SourceKey, snapshots_for
 
 Entity = apps.get_model("knowledge_graph_pgvector", "Entity")
 EntityEdge = apps.get_model("knowledge_graph_pgvector", "EntityEdge")
@@ -43,10 +44,39 @@ GRAPH = {
 }
 
 
+def page_snapshot(page):
+    key = SourceKey("knowledge.markdownpage", page.pk)
+    with system_context(reason="test.current_extraction_source"):
+        return snapshots_for((key,))[key]
+
+
+def passage_copy(template, *, ordinal, text_hash):
+    values = {
+        field.attname: getattr(template, field.attname)
+        for field in Passage._meta.concrete_fields
+        if field.attname
+        in {
+            "source_content_type_id",
+            "source_id",
+            "namespace_content_type_id",
+            "namespace_id",
+            "source_body_hash",
+            "source_title",
+            "embedding_model_id",
+            "embedding_deployment",
+            "extraction_model_id",
+            "extraction_deployment",
+            "entity_kinds",
+        }
+    }
+    return Passage(ordinal=ordinal, start=0, end=1, text_hash=text_hash, **values)
+
+
 def provider(monkeypatch, *, output=GRAPH, during=None):
     calls = []
     monkeypatch.setattr(
-        "angee.knowledge_graph_pgvector.retrieval.PgvectorRetrievalBackend.require_database", lambda: None,
+        "angee.knowledge_graph_pgvector.managers.require_database",
+        lambda using: None,
     )
 
     def infer(self, messages, *, output_schema):
@@ -105,7 +135,7 @@ def test_unchanged_hash_keeps_graph_and_new_text_waits_for_idle(graph_records, m
         markdown = MarkdownPage.objects.get(pk=records.page.pk)
         markdown.body = markdown.body.replace("Beta evidence.", "A different second section.")
         markdown.save()
-    rows = Passage.objects.rebuild_for(markdown)
+    rows = Passage.objects.rebuild_for(page_snapshot(markdown))
     assert rows[0].pk == original.pk
     assert rows[1].pk != records.passages[1].pk
     assert tasks.extract_passage(original.pk) == 0
@@ -124,16 +154,21 @@ def test_model_and_kind_changes_reextract_in_bounded_background(graph_records, m
     with system_context(reason="test.pgvector.graph_new_model"):
         other = InferenceModel.objects.create(provider=records.model.provider, name="graph-next", model_use="chat")
         Vault.objects.filter(pk=records.vault.pk).update(extraction_model=other)
-        assert Passage.objects.graph_stale().filter(pk=records.passages[0].pk).exists()
         assert not Passage.objects.graph_current().filter(pk=records.passages[0].pk).exists()
+        assert not Passage.objects.current_readable().filter(pk=records.passages[0].pk).exists()
+    Passage.objects.rebuild_for(page_snapshot(records.page))
+    with system_context(reason="test.pgvector.graph_new_model_pending"):
+        assert Passage.objects.graph_stale().filter(pk=records.passages[0].pk).exists()
     assert tasks.extract_passage(records.passages[0].pk) == 1
     with system_context(reason="test.pgvector.graph_new_kinds"):
         Vault.objects.filter(pk=records.vault.pk).update(graph_entity_kinds=["concept"])
+    Passage.objects.rebuild_for(page_snapshot(records.page))
+    with system_context(reason="test.pgvector.graph_new_kinds_pending"):
         assert Passage.objects.graph_stale().filter(pk=records.passages[0].pk).exists()
     assert tasks.extract_passage(records.passages[0].pk) == 1
 
 
-@pytest.mark.parametrize("change", ["body", "model", "trash", "idle", "revoke"])
+@pytest.mark.parametrize("change", ["body", "model", "trash", "idle", "revoke", "endpoint"])
 def test_late_extraction_cannot_publish_after_source_selection_or_approval_changes(
     graph_records, monkeypatch, settings, change
 ):
@@ -149,6 +184,9 @@ def test_late_extraction_cannot_publish_after_source_selection_or_approval_chang
                 Page.objects.filter(pk=records.page.pk).update(is_trashed=True)
             elif change == "idle":
                 Page.objects.filter(pk=records.page.pk).update(updated_at=timezone.now())
+            elif change == "endpoint":
+                provider = records.extraction_model.provider
+                type(provider).objects.filter(pk=provider.pk).update(base_url="https://changed.example")
             else:
                 settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"knowledge_graph_extraction": []}
 
@@ -172,7 +210,7 @@ def test_gleaning_is_one_optional_pass_and_rechecks_role(graph_records, monkeypa
     assert tasks.extract_passage(graph_records.passages[0].pk) == 1
     assert len(calls) == 2
     assert all(call.args == ("knowledge_graph_extraction",) for call in approved.call_args_list)
-    assert approved.call_count == 3  # Initial, gleaning, publication.
+    assert approved.call_count == 4  # Initial admission, both calls, locked publication.
     assert "previous_extraction" in calls[1][0].parts[1].content
     with pytest.raises(ValidationError):
         GraphOptions(gleaning_passes=2)
@@ -212,17 +250,8 @@ def test_reconciler_bounds_graph_work_and_orphan_collection(graph_records, monke
     records = graph_records
     with system_context(reason="test.pgvector.graph_backfill"):
         for index in range(RECONCILE_BATCH + 3):
-            Passage.objects.create(
-                page=records.page,
-                ordinal=index + 2,
-                heading_path=[],
-                start=0,
-                end=1,
-                text_hash=f"{index:064x}",
-                source_body_hash=records.markdown.body_hash, source_title=records.markdown.title,
-                source_vault_id=records.vault.pk,
-            )
-            Entity.objects.create(vault=records.vault, key=f"orphan {index}", kind="concept")
+            passage_copy(records.passages[0], ordinal=index + 2, text_hash=f"{index:064x}").save()
+            Entity.objects.create(namespace=records.vault, key=f"orphan {index}", kind="concept")
     send = Mock()
     monkeypatch.setattr("angee.knowledge_graph_pgvector.managers.enqueue_task", send)
     assert tasks.reconcile_index() == RECONCILE_BATCH
@@ -240,18 +269,14 @@ def test_passage_graph_rejects_duplicate_entities_and_invalid_weights():
         PassageGraph.model_validate({**GRAPH, "edges": [{**GRAPH["edges"][0], "strength": float("nan")}]})
 
 
-
 def test_101_poison_passages_complete_with_error_and_do_not_starve_new_work(graph_records, monkeypatch):
     records = graph_records
     calls = provider(monkeypatch, output={"entities": [], "edges": GRAPH["edges"]})
     with system_context(reason="test.graph.poison_batch"):
         template = records.passages[0]
-        Passage.objects.bulk_create([
-            Passage(page=records.page, ordinal=index + 2, start=0, end=1,
-                    text_hash=f"{index + 100:064x}", source_body_hash=template.source_body_hash,
-                    source_title=template.source_title, source_vault_id=template.source_vault_id)
-            for index in range(99)
-        ])
+        Passage.objects.bulk_create(
+            [passage_copy(template, ordinal=index + 2, text_hash=f"{index + 100:064x}") for index in range(99)]
+        )
         ids = list(Passage.objects.graph_stale().values_list("pk", flat=True))
     assert len(ids) == 101
     for pk in ids:
@@ -261,11 +286,8 @@ def test_101_poison_passages_complete_with_error_and_do_not_starve_new_work(grap
     with system_context(reason="test.graph.poison_results"):
         assert not Passage.objects.graph_stale().exists()
         assert Passage.objects.filter(index_attempts=1, index_retry_at=None).count() == 101
-        fresh = Passage.objects.create(
-            page=records.page, ordinal=101, start=0, end=1, text_hash="f" * 64,
-            source_body_hash=template.source_body_hash, source_title=template.source_title,
-            source_vault_id=template.source_vault_id,
-        )
+        fresh = passage_copy(template, ordinal=101, text_hash="f" * 64)
+        fresh.save()
     send = Mock()
     monkeypatch.setattr("angee.knowledge_graph_pgvector.managers.enqueue_task", send)
     assert Passage.objects.reconcile() == 1
@@ -307,8 +329,8 @@ def test_vault_move_replaces_graph_evidence_even_when_text_is_unchanged(graph_re
         records.page.vault = other
         records.page.save(update_fields=["vault"])
         markdown = MarkdownPage.objects.get(pk=records.page.pk)
-    rows = Passage.objects.rebuild_for(markdown)
+    rows = Passage.objects.rebuild_for(page_snapshot(markdown))
     assert {row.pk for row in rows}.isdisjoint(row.pk for row in records.passages)
     with system_context(reason="test.graph.move_cleanup"):
-        assert not EntityMention.objects.filter(passage__page=records.page).exists()
-        assert not EntityEdge.objects.filter(passage__page=records.page).exists()
+        assert not EntityMention.objects.filter(passage__source_id=records.page.pk).exists()
+        assert not EntityEdge.objects.filter(passage__source_id=records.page.pk).exists()

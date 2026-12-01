@@ -11,6 +11,7 @@ from rebac import system_context
 
 from angee.knowledge.testing import vault_for
 from angee.knowledge_graph_pgvector.options import GraphOptions
+from angee.knowledge_graph_pgvector.sources import SourceKey
 
 Entity = apps.get_model("knowledge_graph_pgvector", "Entity")
 InferenceModel = apps.get_model("agents", "InferenceModel")
@@ -31,12 +32,18 @@ def test_resolution_prefers_normalized_exact_then_same_kind_trigrams_in_one_vaul
         assert cursor.fetchone()[0] == pytest.approx(15 / 18)
     assert options.trigram_threshold < 15 / 18
     with system_context(reason="test.pgvector.entity_resolution"):
-        target = Entity.objects.resolve_in(records.vault.pk, "Acme Corporation", "organization", candidate_id=None)
-        foreign = Entity.objects.resolve_in(other.pk, "Acme Corporatio", "organization", candidate_id=None)
-        wrong_kind = Entity.objects.resolve_in(records.vault.pk, "Acme Corporatio", "concept", candidate_id=None)
+        target = Entity.objects.resolve_in(
+            SourceKey("knowledge.vault", records.vault.pk), "Acme Corporation", "organization", candidate_id=None
+        )
+        foreign = Entity.objects.resolve_in(
+            SourceKey("knowledge.vault", other.pk), "Acme Corporatio", "organization", candidate_id=None
+        )
+        wrong_kind = Entity.objects.resolve_in(
+            SourceKey("knowledge.vault", records.vault.pk), "Acme Corporatio", "concept", candidate_id=None
+        )
         assert (
             Entity.objects.resolution_candidates(
-                records.vault.pk,
+                SourceKey("knowledge.vault", records.vault.pk),
                 [SimpleNamespace(name=" ACME  CORPORATION ", kind="organization")],
                 model=records.extraction_model,
                 options=options,
@@ -45,7 +52,7 @@ def test_resolution_prefers_normalized_exact_then_same_kind_trigrams_in_one_vaul
         )
         assert (
             Entity.objects.resolution_candidates(
-                records.vault.pk,
+                SourceKey("knowledge.vault", records.vault.pk),
                 [SimpleNamespace(name="Acme Corporatio", kind="organization")],
                 model=records.extraction_model,
                 options=options,
@@ -53,7 +60,7 @@ def test_resolution_prefers_normalized_exact_then_same_kind_trigrams_in_one_vaul
             == target.pk
         )
         assert Entity.objects.resolve_in(
-            records.vault.pk,
+            SourceKey("knowledge.vault", records.vault.pk),
             "Different entity",
             "organization",
             candidate_id=foreign.pk,
@@ -70,11 +77,15 @@ def test_ambiguous_trigrams_do_not_call_an_llm_unless_enabled(graph_records, mon
     infer = Mock()
     monkeypatch.setattr(InferenceModel, "infer", infer)
     with system_context(reason="test.pgvector.ambiguous_entities"):
-        first = Entity.objects.resolve_in(records.vault.pk, "Apollo X", "concept", candidate_id=None)
-        Entity.objects.resolve_in(records.vault.pk, "Apollo Y", "concept", candidate_id=None)
+        first = Entity.objects.resolve_in(
+            SourceKey("knowledge.vault", records.vault.pk), "Apollo X", "concept", candidate_id=None
+        )
+        Entity.objects.resolve_in(
+            SourceKey("knowledge.vault", records.vault.pk), "Apollo Y", "concept", candidate_id=None
+        )
         assert (
             Entity.objects.resolution_candidates(
-                records.vault.pk,
+                SourceKey("knowledge.vault", records.vault.pk),
                 [SimpleNamespace(name="Apollo C", kind="concept")],
                 model=records.extraction_model,
                 options=GraphOptions(trigram_threshold=0.5),
@@ -85,7 +96,7 @@ def test_ambiguous_trigrams_do_not_call_an_llm_unless_enabled(graph_records, mon
         infer.return_value = SimpleNamespace(output={"candidate": first.pk})
         assert (
             Entity.objects.resolution_candidates(
-                records.vault.pk,
+                SourceKey("knowledge.vault", records.vault.pk),
                 [SimpleNamespace(name="Apollo C", kind="concept")],
                 model=records.extraction_model,
                 options=GraphOptions(trigram_threshold=0.5, llm_adjudication=True),
@@ -97,7 +108,7 @@ def test_ambiguous_trigrams_do_not_call_an_llm_unless_enabled(graph_records, mon
         infer.return_value = SimpleNamespace(output={"candidate": 999999})
         with pytest.raises(UnexpectedModelBehavior, match="unknown candidate"):
             Entity.objects.resolution_candidates(
-                records.vault.pk,
+                SourceKey("knowledge.vault", records.vault.pk),
                 [SimpleNamespace(name="Apollo C", kind="concept")],
                 model=records.extraction_model,
                 options=GraphOptions(trigram_threshold=0.5, llm_adjudication=True),

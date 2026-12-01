@@ -1,5 +1,7 @@
 """Wire names and bounded work budgets for the passage index."""
 
+PGVECTOR_BACKEND = "pgvector"
+EMBED_SOURCE_TASK = "knowledge_graph_pgvector.embed_source"
 EMBED_PAGE_TASK = "knowledge_graph_pgvector.embed_page"
 EXTRACT_PASSAGE_TASK = "knowledge_graph_pgvector.extract_passage"
 RECONCILE_TASK = "knowledge_graph_pgvector.reconcile_index"
