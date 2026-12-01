@@ -520,7 +520,7 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
                 link.external_key: link
                 for link in stream.links.filter(external_key__in=[str(node.id) for node in cursor.pending[:bound]])
             }
-            records = []
+            records: list[RecordChange] = []
             for node in cursor.pending[:bound]:
                 if records and deadline is not None and monotonic() >= deadline:
                     break
@@ -869,15 +869,15 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
             owner = self.bridge.sync_owner()
             try:
                 with actor_context(owner):
-                    target = mapper.apply_record(record.mapped_payload, link=link, owner=owner, config=config)
+                    mapped_target = mapper.apply_record(record.mapped_payload, link=link, owner=owner, config=config)
             except ValueError as error:
                 raise SemanticError(
                     MAPPING_REFUSED, details={"message": "The destination mapping refused this Notion row."},
                 ) from error
-            if not isinstance(target, apps.get_model(mapper.target_model)):
+            if not isinstance(mapped_target, apps.get_model(mapper.target_model)):
                 raise SemanticError(MAPPING_REFUSED, details={"message": "Mapping returned a different target kind."})
             return ApplyResult(
-                target=target, mapped_payload=record.mapped_payload, dependency_digest=record.dependency_digest,
+                target=mapped_target, mapped_payload=record.mapped_payload, dependency_digest=record.dependency_digest,
             )
         vault = self.bridge.require_sync_vault()
         owner = self.bridge.sync_owner()
