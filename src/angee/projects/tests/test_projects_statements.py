@@ -707,3 +707,33 @@ def test_withdrawing_structure_appends_to_the_current_fallback_groups() -> None:
         step = FractionalRankField.STEP
         assert (child.project_id, child.parent_id) == (first.pk, first_parent.pk)
         assert (child.sort_order, child.sub_sort_order) == (occupant.sort_order + step, occupant.sub_sort_order + step)
+
+
+def test_replica_retains_invalid_optional_url_evidence_and_attaches_its_valid_backlink(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    backlink = "https://notion.example/task"
+    monkeypatch.setattr(ManualChannelBackend, "source_url", lambda _backend, _link: backlink)
+
+    owner = _person("url-import-owner")
+    mapper = TaskFieldMapping()
+    config = TaskMappingConfig()
+    original_url = "file:///tmp/example.txt"
+    with system_context(reason="tests.projects.replica_optional_url"), transaction.atomic():
+        source = make_integration("url-import-source", model=Channel)
+        stream = current_stream(source, "tasks", kind=StreamKind.RECORD_REPLICA)
+        link = RecordLink.objects.observe(stream, "task", source_payload={"url": original_url})
+        projected = mapper.project(
+            {"title": "Imported task", "source_url": original_url},
+            integration=source, external_key="task", config=config,
+        )
+        assert projected.values["url"] is None
+        assert projected.values["review"] == [
+            {"field": "source_url", "reason": "invalid_url", "codes": ["invalid"]},
+        ]
+        task = mapper.apply_record(projected.values, link=link, owner=owner, config=config)
+        assert task.links.get().url == backlink
+        link.refresh_from_db()
+        assert link.source_payload["url"] == original_url
+        assert link.target.pk == task.pk

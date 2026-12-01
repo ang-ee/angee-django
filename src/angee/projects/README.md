@@ -30,3 +30,8 @@ native field empty and retain the source keys for review. Configured review tags
 attach to ambiguous and cyclic references. A later reference pass can resolve
 a forward reference without creating another task. Native source and mapped
 URLs use Project Links and preserve existing link titles and metadata.
+
+An optional source URL must pass the Project Link field's validation. If it
+does not, the original value stays in the retained source record and the
+mapping adds a field issue. The destination record and its source backlink
+still apply.
