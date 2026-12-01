@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from django.apps import apps
@@ -15,6 +17,23 @@ PART_CONTENT_FIELDS = frozenset({
     "message", "message_id", "parent", "parent_id", "position", "type", "disposition",
     "role", "cid", "name", "fragment", "fragment_id", "file", "file_id",
 })
+
+
+_new_message: ContextVar[Any] = ContextVar("messaging_new_content", default=None)
+
+
+@contextmanager
+def _assemble_new_content(message_id: Any) -> Iterator[None]:
+    """Mark an envelope being assembled in its initial insert transaction."""
+    token = _new_message.set(message_id)
+    try:
+        yield
+    finally:
+        _new_message.reset(token)
+
+
+def is_new_message_content(message_id: Any) -> bool:
+    return message_id is not None and message_id == _new_message.get()
 
 
 def lock_content_files(*, using: str, file_ids: Iterable[Any]) -> None:
@@ -46,17 +65,23 @@ def invalidate_author_proof(
             message.objects.using(using).filter(pk__in=proved).update(original_author=None)
 
 
-def invalidate_removed_content(sender: type[models.Model], instance: models.Model, **kwargs: Any) -> None:
+def invalidate_removed_content(
+    sender: type[models.Model],
+    instance: models.Model,
+    *,
+    using: str,
+    origin: models.Model | models.QuerySet | None = None,
+    **kwargs: Any,
+) -> None:
     """Clear proof for part deletion or a removed referent that nulls a Part FK."""
-    using = kwargs["using"]
-    label = sender._meta.concrete_model._meta.label_lower
+    label = (sender._meta.concrete_model or sender)._meta.label_lower
     if label == "messaging.part":
-        origin = kwargs.get("origin")
-        owner = origin.model if isinstance(origin, models.QuerySet) else type(origin)
-        removed_envelopes = {"messaging.message", "messaging.thread", "messaging.channel"}
-        if origin is not None and owner._meta.concrete_model._meta.label_lower in removed_envelopes:
-            return
-        invalidate_author_proof(using=using, message_ids=(instance.message_id,))
+        if origin is not None:
+            owner = origin.model if isinstance(origin, models.QuerySet) else type(origin)
+            root = (owner._meta.concrete_model or owner)._meta.label_lower
+            if root in {"messaging.message", "messaging.thread", "messaging.channel"}:
+                return
+        invalidate_author_proof(using=using, message_ids=(instance.serializable_value("message"),))
         return
     part = apps.get_model("messaging", "Part")
     relation = "fragment_id" if label == "messaging.fragment" else "file_id"

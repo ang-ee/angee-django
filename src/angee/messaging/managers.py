@@ -26,7 +26,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from contextvars import Context
 from dataclasses import dataclass, replace
@@ -70,7 +70,7 @@ from rebac.resources import model_resource_type
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.locks import task_locks_are_cross_process
-from angee.base.managers import AngeeManager, AngeeUnscopedManager
+from angee.base.managers import AngeeManager, AngeeUnscopedManager, MergeableUnscopedManager
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instances_from_public_ids
 from angee.base.models.ownership import OwnerQuerySet
@@ -78,7 +78,13 @@ from angee.base.models.trash import TrashQuerySet
 from angee.base.pagination import InvalidKeysetCursor, KeysetOrder, KeysetPage
 from angee.base.permissions import actor_user_id, purpose_read_holds, reader_queryset, require_rebac_queryset
 from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched_objects
-from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, MergeableQuerySet, row_lock_queryset
+from angee.base.querysets import (
+    AngeeQuerySet,
+    AngeeUnscopedQuerySet,
+    MergeableQuerySet,
+    MergeableUnscopedQuerySet,
+    row_lock_queryset,
+)
 from angee.base.refs import generic_pointer_model, generic_pointer_target
 from angee.base.search import SEARCH_CONFIG, stamp_search_vector
 from angee.base.serialization import STRINGIFIED_JSON, canonical_json, strip_null_bytes
@@ -90,7 +96,12 @@ from angee.integrate.live import session_store_path
 from angee.integrate.models import IntegrationLifecycle, IntegrationManager, IntegrationQuerySet
 from angee.integrate.net import AddressNotAllowedError
 from angee.jobs.timeouts import task_claim_lease
-from angee.messaging.authorship import PART_CONTENT_FIELDS, invalidate_author_proof, lock_content_files
+from angee.messaging.authorship import (
+    PART_CONTENT_FIELDS,
+    _assemble_new_content,
+    invalidate_author_proof,
+    lock_content_files,
+)
 from angee.messaging.backends import (
     DeliveryOutcome,
     DeliveryUncertain,
@@ -2590,18 +2601,18 @@ class ReactionManager[ReactionT: Reaction](AngeeHistoryManager[ReactionT]):
         return len(rows)
 
 
-class _MessageProofWrites(models.QuerySet):
+class _MessageProofWrites[RowT: Message](models.QuerySet[RowT]):
     """Keep Message proof owner-only even when row policy is disabled."""
 
     def bulk_create(
         self,
-        objs: Iterable[Any],
+        objs: Iterable[RowT],
         batch_size: int | None = None,
         ignore_conflicts: bool = False,
         update_conflicts: bool = False,
-        update_fields: Sequence[str] | None = None,
-        unique_fields: Sequence[str] | None = None,
-    ) -> list[Any]:
+        update_fields: Collection[str] | None = None,
+        unique_fields: Collection[str] | None = None,
+    ) -> list[RowT]:
         """Use native compose or chatter to stamp original author proof."""
         rows = list(objs)
         if current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON and (
@@ -2615,7 +2626,7 @@ class _MessageProofWrites(models.QuerySet):
         self._require_proof_write(kwargs)
         return super().update(**kwargs)
 
-    def bulk_update(self, objs: Iterable[Any], fields: Iterable[str], batch_size: int | None = None) -> int:
+    def bulk_update(self, objs: Iterable[RowT], fields: Iterable[str], batch_size: int | None = None) -> int:
         fields = tuple(fields)
         self._require_proof_write(fields)
         return super().bulk_update(objs, fields, batch_size=batch_size)
@@ -2626,15 +2637,16 @@ class _MessageProofWrites(models.QuerySet):
                 and current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON):
             raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
 
-class MessageUnscopedQuerySet[MessageT: Message](_MessageProofWrites, AngeeUnscopedQuerySet[MessageT]):
+
+class MessageUnscopedQuerySet[MessageT: Message](_MessageProofWrites[MessageT], MergeableUnscopedQuerySet[MessageT]):
     """Django base-manager writes also respect reserved Message proof."""
 
 
-MessageUnscopedManager = AngeeUnscopedManager.from_queryset(MessageUnscopedQuerySet)
+MessageUnscopedManager = MergeableUnscopedManager.from_queryset(MessageUnscopedQuerySet)
 
 
 class MessageQuerySet[MessageT: Message](
-    _MessageProofWrites, MergeableQuerySet[MessageT], TrashQuerySet[MessageT], AngeeQuerySet[MessageT],
+    _MessageProofWrites[MessageT], MergeableQuerySet[MessageT], TrashQuerySet[MessageT], AngeeQuerySet[MessageT],
 ):
     """Chainable read scopes for chatter/ingest messages."""
 
@@ -3789,8 +3801,11 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     delivery_admission_kind=admission.key if admission else DeliveryAdmission.key,
                     delivery_admission=admission.stored() if admission else {},
                 )
-                position = self._write_envelope_parts(message, subject=subject, created_by_id=created_by_id)
-                self._build_parts(message, outgoing.body, parent=None, position=position, created_by_id=created_by_id)
+                with _assemble_new_content(message.pk):
+                    position = self._write_envelope_parts(message, subject=subject, created_by_id=created_by_id)
+                    self._build_parts(
+                        message, outgoing.body, parent=None, position=position, created_by_id=created_by_id,
+                    )
                 if outgoing.attachments:
                     apps.get_model("messaging", "Part").objects.attach_files(
                         message, outgoing.attachments, position=position + 1, created_by_id=created_by_id,
@@ -4312,11 +4327,8 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             row.require_revision(expected_revision)
             if (error := row.delivery_resolution_error(retry=retry)) is not None:
                 raise error
-            reason = "messaging.delivery.acknowledge"
-            with system_context(reason=reason):
-                # The operator's action gate authorized these fields. Reload
-                # without its actor pin; generic row write is a separate grant.
-                row = self.system_context(reason=reason).get(pk=row.pk)
+            row.require_access("write", actor=actor)
+            with system_context(reason="messaging.delivery.acknowledge"):
                 row.acknowledged_by_id = actor_user_id(to_subject_ref(actor))
                 if retry:
                     if row.is_trashed:
@@ -5521,7 +5533,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 row.save(force_insert=True)
 
 
-class _PartContentWrites(models.QuerySet):
+class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
     """Serialize Part collection mutations with native Message authorship."""
 
     def update(self, **kwargs: Any) -> int:
@@ -5557,10 +5569,18 @@ class _PartContentWrites(models.QuerySet):
             for name in ("message", "parent", "file"):
                 for argument in (name, f"{name}_id"):
                     if hasattr(kwargs.get(argument), "resolve_expression"):
-                        target_field = self.model._meta.get_field(name).target_field
+                        relation = self.model._meta.get_field(name)
+                        if not isinstance(relation, models.ForeignKey):
+                            raise TypeError(f"{self.model._meta.label}.{name} must be a foreign key.")
+                        target_field = relation.target_field
                         kwargs[argument] = models.Case(*[
                             models.When(
-                                pk=row["pk"], then=models.Value(row[f"proof_{name}"], output_field=target_field),
+                                pk=row["pk"],
+                                then=models.Value({
+                                    "message": row["proof_message"],
+                                    "parent": row["proof_parent"],
+                                    "file": row["proof_file"],
+                                }[name], output_field=target_field),
                             )
                             for row in selected
                         ], output_field=target_field)
@@ -5575,13 +5595,13 @@ class _PartContentWrites(models.QuerySet):
 
     def bulk_create(
         self,
-        objs: Iterable[Any],
+        objs: Iterable[RowT],
         batch_size: int | None = None,
         ignore_conflicts: bool = False,
         update_conflicts: bool = False,
-        update_fields: Sequence[str] | None = None,
-        unique_fields: Sequence[str] | None = None,
-    ) -> list[Any]:
+        update_fields: Collection[str] | None = None,
+        unique_fields: Collection[str] | None = None,
+    ) -> list[RowT]:
         if update_conflicts and not PART_CONTENT_FIELDS.isdisjoint(update_fields or ()):
             raise ValidationError("Replace message parts through their owning message.")
         parts = list(objs)
@@ -5597,14 +5617,14 @@ class _PartContentWrites(models.QuerySet):
             )
 
 
-class PartUnscopedQuerySet[PartT: Part](_PartContentWrites, AngeeUnscopedQuerySet[PartT]):
+class PartUnscopedQuerySet[PartT: Part](_PartContentWrites[PartT], AngeeUnscopedQuerySet[PartT]):
     """Django's unscoped Part collection uses the same mutation owner."""
 
 
 PartUnscopedManager = AngeeUnscopedManager.from_queryset(PartUnscopedQuerySet)
 
 
-class PartQuerySet[PartT: Part](_PartContentWrites, AngeeQuerySet[PartT]):
+class PartQuerySet[PartT: Part](_PartContentWrites[PartT], AngeeQuerySet[PartT]):
     """Chainable read scopes for message body parts."""
 
     def inbox(self) -> Self:

@@ -36,8 +36,8 @@ EXPECTED_MODELS = {
 EXPECTED_VERBS = {
     "extraction.Extraction.manager": (
         "authorized_document_sources current_for current_for_attempt current_revision_expression "
-        "inference_authority_base inference_candidate_selectors inference_current_head prepare_pages retain_result "
-        "reused_inference"
+        "inference_authority_base inference_candidate_selectors inference_current_head lock_current_for_attempt "
+        "prepare_pages retain_result reused_inference"
     ),
     "extraction.Extraction.queryset": "validate_insert",
     "extraction.ExtractionLineage.queryset": "validate_insert",

@@ -11,6 +11,7 @@ from django.contrib.auth import get_user_model
 from django.utils import timezone
 from rebac import system_context
 
+from angee.base import locks
 from angee.integrate import live as live_module
 from angee.integrate.constants import RUN_SESSION_TASK
 from angee.integrate.live import PairingState, session_store_path
@@ -44,6 +45,13 @@ def cross_process_locks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(live_module, "task_locks_are_cross_process", lambda: True)
     monkeypatch.setattr(messaging_models, "task_locks_are_cross_process", lambda: True)
     monkeypatch.setattr(messaging_managers, "task_locks_are_cross_process", lambda: True)
+
+
+@pytest.fixture
+def process_local_locks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise process-local guarantees even on the composed PostgreSQL host."""
+    backend = locks.LocalLockBackend()
+    monkeypatch.setattr(locks, "get_lock_backend", lambda: backend)
 
 
 def test_unfinished_pairing_scopes_empty_unlinked_channels_newest_first(pairing_user: Any) -> None:
@@ -156,6 +164,7 @@ def test_resume_or_create_pairing_resets_preexisting_store_after_identity_was_cl
     assert [(entry["name"], entry["kwargs"]["pk"]) for entry in pairing_graphql] == [(RUN_SESSION_TASK, rejected.pk)]
 
 
+@pytest.mark.usefixtures("process_local_locks")
 def test_resume_or_create_pairing_creates_instead_of_unprovable_reset_on_process_local_locks(
     pairing_user: Any,
     pairing_graphql: list[dict[str, Any]],
@@ -283,6 +292,7 @@ def test_resume_pairing_keeps_report_of_running_session(
         assert channel.sync_progress["details"]["pairing"] == report
 
 
+@pytest.mark.usefixtures("process_local_locks")
 def test_resume_pairing_keeps_report_when_locks_cannot_prove_liveness(pairing_user: Any) -> None:
     """A process-local lock backend cannot see a worker's session, so its report stays."""
 

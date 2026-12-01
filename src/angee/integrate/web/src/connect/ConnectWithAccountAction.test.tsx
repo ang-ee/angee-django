@@ -18,7 +18,8 @@ vi.mock("@angee/refine", async (original) => ({
   ...await original<object>(),
   useAuthoredQuery: (document: unknown, variables: unknown, options: unknown) => {
     mocks.query(document, variables, options);
-    return { data: { facts: "loaded" }, refetch: mocks.refetch };
+    const data = variables === undefined ? { integration_capabilities: [] } : { integrations_by_pk: null };
+    return { data, refetch: mocks.refetch };
   },
 }));
 
@@ -54,6 +55,7 @@ vi.mock("@angee/ui", async (importOriginal) => {
   };
 });
 
+import { IntegrationCapabilities, IntegrationRecordRedirectDocument } from "../documents";
 import {
   CONNECT_WITH_ACCOUNT_FIELD,
   ConnectWithAccountAction,
@@ -235,17 +237,17 @@ describe("ConnectWithAccountAction", () => {
 
 describe("useConnectWithAccountQuery", () => {
   test("reads the consumer's facts as the user's credentials change, and reloads them once another connected", () => {
-    const document = { kind: "Document" } as unknown as Parameters<typeof useConnectWithAccountQuery>[0];
+    const document = IntegrationCapabilities;
     const { result } = renderHook(() => useConnectWithAccountQuery(document, undefined));
 
     expect(mocks.query).toHaveBeenCalledWith(document, undefined, { models: ["integrate.Credential"] });
-    expect(result.current.data).toEqual({ facts: "loaded" });
+    expect(result.current.data).toEqual({ integration_capabilities: [] });
     result.current.onConnected();
     expect(mocks.refetch).toHaveBeenCalledOnce();
   });
 
   test("reloads too as the capability's own rows change, which its listed refusals read", () => {
-    const document = { kind: "Document" } as unknown as Parameters<typeof useConnectWithAccountQuery>[0];
+    const document = IntegrationRecordRedirectDocument;
     renderHook(() => useConnectWithAccountQuery(document, { id: "int_mail" }, { models: ["messaging.Channel"] }));
 
     expect(mocks.query).toHaveBeenCalledWith(document, { id: "int_mail" }, {

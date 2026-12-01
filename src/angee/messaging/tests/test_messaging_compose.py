@@ -20,7 +20,6 @@ from django.apps import apps
 from django.core import mail
 from django.core.exceptions import ValidationError
 from django.db import connection, connections, transaction
-from django.db.models.signals import pre_save
 from django.test.utils import CaptureQueriesContext, override_settings
 from django.utils import timezone
 from hypothesis import example, given
@@ -245,12 +244,7 @@ def test_ordinary_save_cannot_restore_proof_invalidated_during_save(desk: Any, d
         channel=desk, to=["reader@example.test"], actor=desk.owner, authored_user=desk.owner, text="Original body.",
     )
     assert message.original_author_id == desk.owner_id
-    saving, release = Event(), Event()
-
-    def pause_save(sender: Any, instance: Any, **kwargs: Any) -> None:
-        if instance.pk == message.pk and instance.preview == "Ordinary update":
-            saving.set()
-            assert release.wait(10)
+    loaded, release = Event(), Event()
 
     def save_preview() -> None:
         try:
@@ -260,24 +254,22 @@ def test_ordinary_save_cannot_restore_proof_invalidated_during_save(desk: Any, d
                     rows = rows.only("preview", "original_author")
                 stale = rows.get(pk=message.pk)
                 assert stale.original_author_id == desk.owner_id
+                loaded.set()
+                assert release.wait(10)
                 stale.preview = "Ordinary update"
                 stale.save()
         finally:
             connections.close_all()
 
-    pre_save.connect(pause_save, sender=Message)
-    try:
-        with ThreadPoolExecutor(max_workers=1) as pool:
-            pending = pool.submit(save_preview)
-            try:
-                assert saving.wait(10)
-                with system_context(reason="tests.messaging.concurrent_content_change"):
-                    Part.objects.create(message=message, role="header", name="Added content")
-            finally:
-                release.set()
-            pending.result(timeout=10)
-    finally:
-        pre_save.disconnect(pause_save, sender=Message)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(save_preview)
+        try:
+            assert loaded.wait(10)
+            with system_context(reason="tests.messaging.concurrent_content_change"):
+                Part.objects.create(message=message, role="header", name="Added content")
+        finally:
+            release.set()
+        pending.result(timeout=10)
 
     message.refresh_from_db()
     assert message.preview == "Ordinary update"

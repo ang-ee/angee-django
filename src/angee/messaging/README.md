@@ -450,7 +450,7 @@ LOGGING:
 `Message.original_author` records the concrete user who submitted the
 content through the authenticated native compose or chatter action. Python
 callers supplying explicit authenticated intent pass `authored_user` and
-the same user actor. An ambient actor sets attribution only. Read
+the same user actor. Service accounts and ambient actors retain attribution only. Read
 `original_author_id` under the ordinary Message read policy. A null value
 means Messaging has no original-author proof for the current content, including
 historical imports and messages with only sender headers. Quoted text and
