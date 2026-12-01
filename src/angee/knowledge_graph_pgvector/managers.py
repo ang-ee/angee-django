@@ -63,6 +63,27 @@ from angee.knowledge_graph_pgvector.sources import (
 
 if TYPE_CHECKING:
     from angee.knowledge_graph_pgvector.models import Entity, EntityEdge, Passage, PassageEmbedding
+    from angee.knowledge_graph_pgvector.sources import IndexState
+
+
+def _record_current_failure(
+    owner: IndexState,
+    source: SourceSnapshot,
+    failure: dict[str, Any],
+    error: Exception,
+    *,
+    using: str,
+) -> None:
+    """Publish failure only while the same source input still owns the work."""
+
+    with transaction.atomic(using=using):
+        source_models()[source.key.model].graph_lock(source.key, source.namespace, using=using)
+        current = snapshots_for((source.key,), using=using).get(source.key)
+        if current is None or current.index_input() != source.index_input():
+            return
+        retry = owner.record_index_failure(failure, error)
+    if retry is not None:
+        raise retry from error
 
 
 def _namespace_fields(namespace: SourceKey, using: str) -> dict[str, int]:
@@ -543,7 +564,7 @@ class PassageManager[T: Passage](_PassageManager[T]):
                     self._publish_graph(pending, source, graph, candidates)
                 return 1
             except Exception as error:
-                passage.record_index_failure(failure, error)
+                _record_current_failure(passage, source, failure, error, using=self.db)
                 raise
 
     def _publish_graph(
@@ -806,5 +827,5 @@ class PassageEmbeddingManager[T: PassageEmbedding](AngeeManager[T]):
                 cls._default_manager.using(self.db).filter(pk=key.pk).update(**owner.cleared_index_failure())
                 return count
             except Exception as error:
-                owner.record_index_failure(failure, error)
+                _record_current_failure(owner, source, failure, error, using=self.db)
                 raise

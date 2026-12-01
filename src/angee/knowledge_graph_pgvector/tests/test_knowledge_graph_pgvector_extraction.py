@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from celery.exceptions import Retry
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from django.db import connection
@@ -307,14 +308,34 @@ def test_graph_transient_failure_waits_with_doubling_backoff(graph_records, monk
     now = timezone.now()
     monkeypatch.setattr("angee.knowledge_graph_pgvector.sources.timezone.now", lambda: now)
     pk = records.passages[0].pk
-    with pytest.raises(TransientInferenceError):
-        Passage.objects.extract_passage(pk)
+    task = tasks.extract_passage
+    publish = Mock()
+    monkeypatch.setattr(task, "apply_async", publish)
+    task.push_request(
+        args=(),
+        kwargs={"pk": pk},
+        id="original-extract",
+        called_directly=False,
+        expires=now + timedelta(seconds=30),
+        delivery_info={"exchange": "", "routing_key": "graph-worker"},
+    )
+    try:
+        with pytest.raises(Retry):
+            task.run(pk=pk)
+    finally:
+        task.pop_request()
     assert Passage.objects.extract_passage(pk) == 0
     with system_context(reason="test.graph.retry_clock"):
         first = Passage.objects.get(pk=pk)
         assert first.index_attempts == 1
         assert first.index_retry_at == now + timedelta(minutes=1)
         Passage.objects.filter(pk=pk).update(index_retry_at=now)
+    publish.assert_called_once()
+    assert publish.call_args.args == ((), {"pk": pk})
+    assert publish.call_args.kwargs["task_id"] == "original-extract"
+    assert publish.call_args.kwargs["eta"] == first.index_retry_at
+    assert publish.call_args.kwargs["expires"] is None
+    assert publish.call_args.kwargs["queue"] == "graph-worker"
     with pytest.raises(TransientInferenceError):
         Passage.objects.extract_passage(pk)
     with system_context(reason="test.graph.second_failure"):

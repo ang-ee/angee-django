@@ -19,6 +19,7 @@ from pydantic import ValidationError as OutputValidationError
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from rebac.field_backing import canonical_model
 
+from angee.agents.backends import TransientInferenceError
 from angee.agents.models import (
     TEXT_INFERENCE_MODEL_USES,
     InferenceModelUnavailable,
@@ -156,6 +157,21 @@ def admitted_deployments(
     return deployments
 
 
+INDEX_TASK_RETRIES = 3
+
+
+class IndexRetry(TransientInferenceError):
+    """A transient provider failure with a persisted, short-delay retry deadline."""
+
+    def __init__(self, retry_at: datetime, error: TransientInferenceError) -> None:
+        super().__init__(retry_at, error)
+        self.retry_at = retry_at
+        self.error = error
+
+    def __str__(self) -> str:
+        return str(self.error)
+
+
 class IndexState(models.Model):
     """Failure state shared by the owning page index and passage graph work.
 
@@ -184,15 +200,15 @@ class IndexState(models.Model):
     def cleared_index_failure() -> dict[str, Any]:
         return {"index_failure": {}, "index_attempts": 0, "index_retry_at": None, "index_error": ""}
 
-    def record_index_failure(self, snapshot: dict[str, Any], error: Exception) -> None:
-        """Retain only failure type and input identity, never provider text or secrets."""
+    def record_index_failure(self, snapshot: dict[str, Any], error: Exception) -> IndexRetry | None:
+        """Persist the failure and return the eligible short-delay retry signal."""
 
         using = self._state.db
         with transaction.atomic(using=using):
             rows = cast(AngeeQuerySet[Self], type(self)._default_manager.using(using)).filter(pk=self.pk)
             row = rows.lock_if_supported(no_key=True).first()
             if row is None:
-                return
+                return None
             attempts = row.index_attempts + 1 if row.index_failure == snapshot else 1
             invalid_output = isinstance(error, (OutputValidationError, InferenceOutputError, UnexpectedModelBehavior))
             retry_at = None if invalid_output else timezone.now() + doubling_backoff(attempts, cap=timedelta(days=1))
@@ -202,6 +218,9 @@ class IndexState(models.Model):
                 index_retry_at=retry_at,
                 index_error=type(error).__name__,
             )
+        if retry_at is not None and isinstance(error, TransientInferenceError) and attempts <= INDEX_TASK_RETRIES:
+            return IndexRetry(retry_at, error)
+        return None
 
 
 class GraphSourceMixin(models.Model):
