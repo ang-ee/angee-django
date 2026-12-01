@@ -76,12 +76,20 @@ live in code docstrings.
   **Upgrade:** on a stack rendered from v0.3.0 the chain stops first at `py-sync`,
   where `uv sync --locked` reports that the lockfile needs updating, since the
   framework's requirement moved past the locked django-compose; and once relocked,
-  its `initial-history` job would fail on a command that is gone. In order: set
-  `template.active` in `angee.yaml` to a ref that has the `makemigrations` job; run
-  `angee stack update --template`; relock the project (`uv lock`) with the stack
-  stopped, never while it runs
-  ([dependency changes](docs/howto/getstarted.md#restart-the-running-stack)); then
-  run `angee job run deps --chained-restart`.
+  its `initial-history` job would fail on a command that is gone. Keep the operator
+  running and, from the stack root:
+
+  ```sh
+  # angee.yaml: template.active: ang-ee/angee-django//templates/stacks/dev@<ref with the makemigrations job>
+  angee --root "$ANGEE_ROOT" stack update --template
+  angee --root "$ANGEE_ROOT" stop django celery-worker   # the services py-sync holds; no-op if already stopped
+  uv lock                                                # never uv sync
+  angee --root "$ANGEE_ROOT" job run deps --chained-restart
+  ```
+
+  For a full shutdown instead: `angee down`, then `uv lock`, then `angee dev`; `job
+  run` cannot follow `down` in process mode
+  ([dependency changes](docs/howto/getstarted.md#restart-the-running-stack)).
   [Project migration history](docs/composer.md#project-migration-history).
 
 - A fresh `stacks/dev` stack has a user to sign in with: like staging, its first
