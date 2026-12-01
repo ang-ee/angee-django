@@ -442,7 +442,7 @@ function ListViewBody<TRow extends Row = Row>({
     relatedModels,
     source,
     columns: resolvedColumns,
-    selectVisibleColumns: !source && resourceView.state.view === "list" && !renderPaneRow,
+    selectVisibleColumns: !clientRowModel && !source && resourceView.state.view === "list" && !renderPaneRow,
     fields: queryFields,
     filter: baseFilter,
     order,

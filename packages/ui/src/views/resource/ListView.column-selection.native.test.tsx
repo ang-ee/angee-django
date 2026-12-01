@@ -18,6 +18,8 @@ const query = ResourceQuery.forRows({ fields: {
   checks: { scalar: "String" }, check_note: { scalar: "String" },
   rank: { scalar: "Int" }, revision: { scalar: "Int" },
 } }).contract;
+query.fields.checks!.filter = null;
+query.fields.checks!.sort = null;
 query.axes.state!.server = { input: "STATE", key: "state" };
 query.axes.state!.drill = { kind: "value", field: "state", valueKey: "state", nullMode: "isNull", valueMap: [] };
 const resource = testDataResource("notes.Note", {
@@ -32,7 +34,7 @@ const resource = testDataResource("notes.Note", {
 const columns = [
   { field: "title", header: "Title", hideable: false },
   { field: "state", header: "State" },
-  { id: "assessment", field: "checks", header: "Checks", hiddenByDefault: true, subline: "check_note" },
+  { id: "assessment", field: "checks", header: "Checks", hiddenByDefault: true, selectionPaths: ["checks"], subline: "check_note" },
   { field: "rank", header: "Rank", hiddenByDefault: true },
   { field: "revision", header: "Revision", hiddenByDefault: true },
 ];
@@ -108,7 +110,7 @@ test("a grouped server table keeps the hidden axis but omits unrelated hidden co
   for (const field of ["checks", "check_note", "rank"]) expect(document).not.toContain(`"value":"${field}"`);
 });
 
-test("a client list still filters and sorts by hidden fields over its whole read", async () => {
+test("a client list filters, sorts, and reveals display-only values from the same whole-set read", async () => {
   const { getList, selectedFields } = mountList({
     columnVisibility: { state: false },
     filter: { state: { exact: "ready" } }, sort: { field: "rank", dir: "asc" },
@@ -118,6 +120,14 @@ test("a client list still filters and sorts by hidden fields over its whole read
   expect(screen.getAllByText(/^Note [ABC]$/).map((cell) => cell.textContent)).toEqual(["Note C", "Note A"]);
   expect(screen.queryByRole("columnheader", { name: /^State/ })).toBeNull();
   expect(screen.queryByRole("columnheader", { name: /^Rank/ })).toBeNull();
-  expect(selectedFields()).toEqual(expect.arrayContaining(["state", "rank"]));
+  expect(screen.queryByRole("columnheader", { name: /^Checks/ })).toBeNull();
+  expect(ResourceQuery.from(resource).clientSelection()).not.toContain("checks");
+  expect(selectedFields()).toEqual(expect.arrayContaining(["state", "rank", "checks"]));
+
+  fireEvent.click(screen.getByRole("button", { name: "Visible fields" }));
+  fireEvent.click(await screen.findByRole("menuitemcheckbox", { name: "Checks" }));
+
+  expect(await screen.findByText("Checks C")).toBeTruthy();
+  expect(screen.getByText("Details C")).toBeTruthy();
   expect(getList).toHaveBeenCalledTimes(1);
 });
