@@ -75,6 +75,19 @@ function transformWikilinks(node: MdastNode): void {
   node.children = next;
 }
 
+function splitWikilinkDestination(value: string): [string, string] {
+  const hash = value.indexOf("#");
+  return hash === -1 ? [value, ""] : [value.slice(0, hash), value.slice(hash + 1)];
+}
+
+function decodeWikilinkPart(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function splitWikilinks(value: string): MdastNode[] {
   const out: MdastNode[] = [];
   let last = 0;
@@ -83,9 +96,11 @@ function splitWikilinks(value: string): MdastNode[] {
     if (start > last) out.push({ type: "text", value: value.slice(last, start) });
     const target = (match[1] ?? "").trim();
     const display = (match[2] ?? match[1] ?? "").trim();
+    const [title, fragment] = splitWikilinkDestination(target);
+    const suffix = fragment ? `#${encodeURIComponent(fragment)}` : "";
     out.push({
       type: "link",
-      url: `${WIKILINK_PREFIX}${encodeURIComponent(target)}`,
+      url: `${WIKILINK_PREFIX}${encodeURIComponent(title.trim())}${suffix}`,
       children: [{ type: "text", value: display }],
     });
     last = start + match[0].length;
@@ -100,9 +115,11 @@ function wikilinkComponents(resolve: WikilinkResolver): Components {
       if (typeof href !== "string" || !href.startsWith(WIKILINK_PREFIX)) {
         return <a href={href}>{children}</a>;
       }
-      const { href: targetHref, onActivate, broken } = resolve(
-        decodeURIComponent(href.slice(WIKILINK_PREFIX.length)),
-      );
+      const [rawTitle, rawFragment] = splitWikilinkDestination(href.slice(WIKILINK_PREFIX.length));
+      const title = decodeWikilinkPart(rawTitle);
+      const { href: targetHref, onActivate, broken } = rawFragment
+        ? resolve(title, decodeWikilinkPart(rawFragment))
+        : resolve(title);
       if (targetHref && !broken) return <NavLink href={targetHref} variant="inline">{children}</NavLink>;
       return (
         <button
