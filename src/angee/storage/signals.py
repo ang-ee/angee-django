@@ -32,6 +32,15 @@ Rendition, virus-scan, extraction, and indexing addons subscribe here.
 """
 
 
+file_content_replacing = Signal()
+"""Sent under the File row lock before an external source replaces ready bytes.
+
+Receives the concrete sender, the instance with proposed content, and the
+database alias. Owners of evidence derived from the old bytes can invalidate
+it within the replacing transaction.
+"""
+
+
 def connect() -> None:
     """Wire the per-user Trash smart folder to user creation."""
 

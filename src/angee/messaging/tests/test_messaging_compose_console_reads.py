@@ -241,6 +241,10 @@ def test_sendable_lists_the_channels_composing_admits_for_each_seat(
         assert admitted | refused_at_send == sendable and refused_at_send <= {"bad sender"}, seat
         read[seat] = (sendable, answers)
     assert read == SEATS[configured]
+    service = world.actors["service account"]
+    retained = Message._base_manager.filter(created_by=service)
+    assert retained.count() == read["service account"][1].count(SENT)
+    assert not retained.filter(original_author__isnull=False).exists()
 
 
 @pytest.mark.parametrize("where", [

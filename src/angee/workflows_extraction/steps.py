@@ -306,9 +306,9 @@ class ProcessEvidenceStep(_IOStep, Step[ProcessEvidenceInput, ProcessEvidenceOut
         if result.parts != parts:
             raise ValidationError("The selected profile changed the prepared evidence carriers.")
         if holds:
-            result = replace(
-                result, provider_metadata={**(result.provider_metadata or {}), "unresolved_reasons": holds}
-            )
+            metadata = result.provider_metadata or {}
+            reasons = list(dict.fromkeys([*metadata.get("unresolved_reasons", ()), *holds]))
+            result = replace(result, provider_metadata={**metadata, "unresolved_reasons": reasons})
         inference_models = apps.get_model("agents.InferenceModel").objects
         evidence = model.objects.retain_result(
             sources=sources,
@@ -383,7 +383,10 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
             raise ValidationError("The inference base revision changed.")
         target = ctx.load(apps.get_model(value.target_model), value.target_id)
         base.require_target(target)
-        reused = model.objects.reused_inference(base, ctx.idempotency_key, actor=ctx.actor)
+        reused = model.objects.reused_inference(
+            base, ctx.idempotency_key, actor=ctx.actor,
+            correspondence=bool(value.identity_mapping or value.retired_identities),
+        )
         if reused is not None:
             outcome = "correspondence_required" if reused.awaiting_correspondence else (
                 "inference_failed" if reused.outcome["kind"] == ExtractionStatus.FAILED else "inferred"

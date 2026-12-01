@@ -350,7 +350,7 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
     @strawberry_django.field(
         only=[
             "status", "scheduled_at", "delivery_lease_until", "is_trashed", "delivery_possibly_accepted",
-            "direction", "channel", "external_id",
+            "direction", "channel", "external_id", "delivery_superseded",
         ],
         annotate=Message.local_metadata_annotation(),
         extensions=[PermissionsExtension((Message.delivery_action_permission,))],
@@ -1417,7 +1417,7 @@ class MessagingMutation:
             else Message(pk=public_pk_decoder(Message)(parent))
         )
         message = Message.objects.compose(
-            actor=actor,
+            actor=actor, authored_user=actor,
             parent=answered,
             channel=None if channel is None else Channel(pk=public_pk_decoder(Channel)(channel)),
             to=to or (), cc=cc or (), bcc=bcc or (), subject=subject, text=text,
@@ -1508,6 +1508,7 @@ class MessagingMutation:
             else:
                 message = cast(Any, record).message_post(
                     input.body,
+                    authored_user=session_user(info),
                     attachments=attachments,
                     recipient_user_ids=recipient_user_ids,
                     autofollow_recipients=input.autofollow_recipients,

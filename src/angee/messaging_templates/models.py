@@ -54,6 +54,7 @@ import logging
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from copy import copy, deepcopy
+from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 from django.apps import apps
@@ -78,6 +79,7 @@ from angee.base.querysets import ClosedUpdateQuerySet
 from angee.base.serialization import canonical_json_sha256
 from angee.brandkit.models import BrandKit
 from angee.graphql.capabilities import held_permissions
+from angee.messaging.delivery import DeliveryAdmissionRef
 from angee.messaging_templates.engine import (
     NO_BRAND_KIT,
     NOT_A_TEMPLATE,
@@ -100,7 +102,6 @@ from angee.messaging_templates.walker import (
     in_layout,
 )
 from angee.parties.fields import LanguageCodeField, normalize_language_code
-from angee.provenance.context import changeset, changeset_model, require_changeset
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager, AngeeHistoryUnscopedManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
@@ -108,6 +109,7 @@ from angee.resources.mixins import ResourceLoadMixin
 
 if TYPE_CHECKING:
     from angee.iam.models import User
+    from angee.messaging.managers import MessageManager
     from angee.messaging.models import Message
     from angee.parties.models import Person
 
@@ -772,6 +774,7 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
     @sensitive_variables()
     def send_as_system(
         self, row: TemplateT, *, reason: str, to: str, values: Mapping[str, Any], kit: BrandKit | None = None,
+        idempotency_key: str | None = None, delivery_admission: DeliveryAdmissionRef | None = None,
     ) -> Message:
         """Render ``row`` with ``values`` as named system work and record it on the system channel, queued.
 
@@ -799,9 +802,10 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
         saved are sent, and a row never saved is refused ``not_effective``. ``to``
         is one entry as :meth:`~angee.messaging.managers.MessageManager.clean_recipient`
         reads it: pass a bare address, since a typed name fills the display name
-        of a handle that has none. Nothing is idempotent: a caller that retries
-        sends again, unless it claims a key of its own first, as :meth:`send_test`
-        does.
+        of a handle that has none. A key identifies one admitted send under
+        this reason. Its exact replay returns the retained Message before render
+        or provider admission. Guarded mail applies its durable policy before
+        a fresh provider effect.
 
         What the mail is useless without, a credential or a call to action's
         target, is its key's to declare, not the caller's: the shipped template's
@@ -855,9 +859,25 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
         # compose_as_system refuses a blank reason too, but only after the render, which this refusal precedes.
         if not reason.strip():
             raise ValueError("System mail requires a named reason.")
-        if (refusal := row.send_refusal()) is not None:
-            raise refusal
-        return self._render_and_record(row, reason=reason, to=to, values=values, kit=kit)
+        messages = apps.get_model("messaging", "Message").objects
+        send = partial(
+            self._render_and_record, messages, row, reason=reason, to=to, values=values, kit=kit,
+            delivery_admission=delivery_admission, check_effective=True,
+        )
+        if idempotency_key is None:
+            return send()
+        return messages.keyed_system_send(
+            f"messaging_templates.message_template.send_as_system:{reason}",
+            idempotency_key,
+            values={
+                "template": row.sqid, "content": row.content_hash, "values": dict(values), "to": to,
+                "brand_kit": None if kit is None else kit.sqid,
+                "admission": None if delivery_admission is None else {
+                    "key": delivery_admission.key, **delivery_admission.stored(),
+                },
+            },
+            send=send,
+        )
 
     @sensitive_variables()
     def send_test(
@@ -917,50 +937,45 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
             if not actor.email:
                 raise ValidationError(NO_TEST_ADDRESS_MESSAGE, code="no_test_address")
 
-            def send() -> Message:
-                return self._render_and_record(
-                    row, reason="messaging_templates.message_template.send_test", to=actor.email, values=row.sample,
-                    kit=kit, subject_prefix=TEST_SUBJECT_PREFIX,
-                )
-
+            messages = apps.get_model("messaging", "Message").objects
+            send = partial(
+                self._render_and_record, messages, row,
+                reason="messaging_templates.message_template.send_test", to=actor.email, values=row.sample,
+                kit=kit, subject_prefix=TEST_SUBJECT_PREFIX,
+            )
             if idempotency_key is None:
                 return send()
-            messages = apps.get_model("messaging", "Message")
-            with changeset(fresh=True), transaction.atomic():
-                sent = changeset_model().objects.claim_created(
-                    f"messaging_templates.message_template.send_test:{to_subject_ref(actor)}",
-                    idempotency_key,
-                    values={
-                        "template": row.sqid, "content": row.content_hash, "sample": row.sample,
-                        "brand_kit": None if kit is None else kit.sqid,
-                    },
-                    model=messages,
-                    unavailable=ValidationError({"idempotency_key": ValidationError(
-                        "The claimed test send is unavailable.", code="unavailable",
-                    )}),
-                )
-                if sent is not None:
-                    return cast("Message", messages.objects.replay_claimed(sent))
-                message = send()
-                require_changeset().record_created(message)
-                return message
+            return messages.keyed_system_send(
+                f"messaging_templates.message_template.send_test:{to_subject_ref(actor)}",
+                idempotency_key,
+                values={
+                    "template": row.sqid, "content": row.content_hash, "sample": row.sample,
+                    "brand_kit": None if kit is None else kit.sqid,
+                },
+                send=send,
+                unavailable="The claimed test send is unavailable.",
+            )
 
-    def _render_and_record(
-        self, row: TemplateT, *, reason: str, to: str, values: Mapping[str, Any], kit: BrandKit | None,
-        subject_prefix: str = "",
-    ) -> Message:
+    @sensitive_variables()
+    def _render_and_record[MessageT: Message](
+        self, messages: MessageManager[MessageT], row: TemplateT, *,
+        reason: str, to: str, values: Mapping[str, Any], kit: BrandKit | None, subject_prefix: str = "",
+        delivery_admission: DeliveryAdmissionRef | None = None, check_effective: bool = False,
+    ) -> MessageT:
         """Render ``row`` as named system work and record it on the system channel: the one path of both sends.
 
         The render runs inside ``system_context(reason=reason)``; ``compose_as_system`` runs after it, outside, in
         the caller's context. ``subject_prefix`` is the test send's marker, never a caller's argument.
         """
 
+        if check_effective and (refusal := row.send_refusal()) is not None:
+            raise refusal
         with system_context(reason=reason):
             rendered = row.render(values, kit=kit)
-        return cast("Message", apps.get_model("messaging", "Message").objects.compose_as_system(
+        return messages.compose_as_system(
             reason=reason, to=[to], subject=subject_prefix + rendered.subject, text=rendered.plain_text,
-            html=rendered.html,
-        ))
+            html=rendered.html, delivery_admission=delivery_admission,
+        )
 
     def override(self, baseline: TemplateT) -> TemplateT:
         """Return the deployment's override of ``baseline``, created from it when there is none.

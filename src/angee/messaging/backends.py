@@ -19,7 +19,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -458,6 +458,11 @@ class ChannelBackend(BridgeImpl, HttpClientMixin):
             message.pk,
         )
         return DeliveryOutcome(accepted=False)
+
+    def deliver_guarded(self, message: Any, *, before_send: Callable[[], None]) -> DeliveryOutcome:
+        """Admit the effect after or inside the transport's publish preparation."""
+        before_send()
+        return self.deliver(message)
 
     def start_live(self) -> None:
         """Dispatch this source's live ingest (start a session, renew a subscription).

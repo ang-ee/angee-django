@@ -12,7 +12,7 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
+from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import DatabaseError, models, transaction
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Coalesce, Concat, Length, Now, Substr
@@ -30,6 +30,7 @@ from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
+from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.permissions import require_rebac_queryset
@@ -59,7 +60,7 @@ from angee.workflows.managers import (
     WorkflowRunManager,
 )
 from angee.workflows.resources import TriggerResource, WorkflowDefinitionResource
-from angee.workflows.signals import run_stopping
+from angee.workflows.signals import notify_run_state_after_commit, run_stopping
 from angee.workflows.states import (
     CANCELED_OUTCOME,
     DONE_OUTCOME,
@@ -472,12 +473,19 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         model = self.subject_model_class
         if model is None or not issubclass(model, RunSubject):
             return None
-        subject = model._default_manager.filter(pk=self.subject_object_id).select_for_update(
-            no_key=True, of=row_lock_paths(model),
-        ).first()
-        if subject is None and required:
-            raise ValidationError("The workflow run subject no longer exists.")
-        return cast(RunSubject | None, subject)
+        # Django's ModelBase installs this exception on each concrete model.
+        subject_missing: type[ObjectDoesNotExist] = getattr(model, "DoesNotExist")
+        subjects = model._default_manager.filter(pk=self.subject_object_id)
+        try:
+            if issubclass(model, PersistenceMixin):
+                subject = subjects.get()
+                assert isinstance(subject, PersistenceMixin)
+                return cast(RunSubject, subject.lock_subject())
+            return cast(RunSubject, subjects.select_for_update(no_key=True, of=row_lock_paths(model)).get())
+        except subject_missing:
+            if required:
+                raise ValidationError("The workflow run subject no longer exists.") from None
+            return None
 
     def _write_state(self, *, status: str, outcome: str, output: Any, error: str = "", actor: Any = None) -> None:
         """Write this locked run's state; its first terminal transition releases its owned work.
@@ -485,6 +493,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         Cleanup receivers, open-decision withdrawal and the subject's settlement share the
         terminal write's transaction. Unawaited owned children are canceled after it commits.
         """
+        previous_status = self.status
         runs = type(self).objects
         runs.filter(pk=self.pk).update(
             status=status, outcome=outcome, output=strip_null_bytes(output),
@@ -509,6 +518,10 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
                 transaction.on_commit(lambda: runs.cancel_abandoned(self.pk), robust=True)
             enqueue_task("workflows.wake_run", kwargs={"run_id": self.pk}, robust=True)
         self._publish_update()
+        if status != previous_status:
+            notify_run_state_after_commit(
+                type(self), run_id=self.pk, previous_status=previous_status, status=status, using=self._state.db,
+            )
 
     def _publish_update(self) -> None:
         """Reload this run and publish its change, isolating a publication failure."""
