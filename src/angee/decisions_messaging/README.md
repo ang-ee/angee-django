@@ -168,6 +168,15 @@ are kept with its message, which administrators read, so they hold nothing secre
 The frames that hold a link or an address hide every local from an error report
 (a bare `sensitive_variables()`), and no error this addon raises names either.
 
+A sender composing a larger related packet uses `fact_packet` with facts
+already projected for its recipient, any ordered supplementary items, and
+its chosen native template's render. The packet fits the complete envelope,
+including scalar facts and fixed surrounding values. It preserves fact and
+row order and reports omitted facts, named table rows and data cells,
+shortened shown cells, and omitted supplements. A sender supplies the complete
+record link and renders those counts. Asked and reminder mail continue to use
+the single-question table policy.
+
 ## Mailed once
 
 `DecisionNotice` records each person a question was mailed to, once per occasion
