@@ -79,8 +79,8 @@ handing the change over.
 To lock a newer release that a requirement already admits, run
 `uv lock --refresh --upgrade-package <pkg>`; `--refresh-package <pkg>` refreshes
 uv's cache but keeps a locked version the requirement still accepts. Right after
-an upload, PyPI's JSON API can lag its simple index: name the version
-(`--upgrade-package '<pkg>==X.Y.Z'`) or retry.
+an upload, uv may not see the new release for a few minutes; retry, or add
+`--no-cache`.
 
 Commands below using `python -m` invoke the selected environment's modules; this
 is a portable convention, not a claim that ordinary tool entrypoints are broken.
