@@ -94,8 +94,7 @@ secrets:
   admin-password: { generated: true, length: 32 }
 {% endif %}
 {% if postgres_mode == "external" %}  # Must equal the external server's password for the postgres_user role ({{ postgres_user }}).
-{% if postgres_password_env %}  # Imported from the environment variable {{ postgres_password_env }} at the first bring-up, then kept in the secrets backend.
-{% endif %}  db-password: { required: true{% if postgres_password_env %}, import: "env:{{ postgres_password_env }}"{% endif %} }
+  db-password: { required: true }
 {% else %}  # The Postgres superuser password. Generated base64url (URL-safe, so it embeds in
   # the DATABASE_URL userinfo with no percent-encoding) and shared by the postgres
   # service and the django DATABASE_URL.
@@ -309,12 +308,12 @@ jobs:
 
 {% if author_history %}
 {% if author_history == "initial" %}  # A new host has no migration history, and provision refuses composed models without it,
-  # so the first run authors the initial history (angee.base's initial_history). A host that
+  # so the first run authors the initial history with manage.py initial_history. A host that
   # has history is left as it is; a database that already records history is refused.
 {% else %}  # This host has no repository of its own to carry reviewed migrations, so it authors
   # the project history itself before provision checks it. Its data is disposable: a
   # change that needs a reviewed data step, or drops a populated table, stops here.
-{% endif %}  makemigrations:
+{% endif %}  {% if author_history == "initial" %}initial-history{% else %}makemigrations{% endif %}:
 {% include "../_shared/python-runtime.yaml.jinja" with pool_for_django="" %}
 {% if author_history == "initial" %}    command: ["uv", "run", "--no-sync", "python", "manage.py", "initial_history", "--wait-db", "60"]
 {% else %}    command: ["uv", "run", "--no-sync", "python", "manage.py", "makemigrations", "--noinput"]
@@ -327,7 +326,7 @@ jobs:
       YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_EMAIL: "{{ admin_email }}"
       YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_PASSWORD: "${secret.admin-password}"
 {% endif %}    command: ["uv", "run", "--no-sync", "python", "manage.py", "provision", "--wait-db", "60"]
-    depends_on: [compose{% if author_history %}, makemigrations{% endif %}{% if runtime_mode == "docker" %}{% if postgres_mode == "external" %}{% else %}, postgres{% endif %}{% endif %}]
+    depends_on: [compose{% if author_history %}, {% if author_history == "initial" %}initial-history{% else %}makemigrations{% endif %}{% endif %}{% if runtime_mode == "docker" %}{% if postgres_mode == "external" %}{% else %}, postgres{% endif %}{% endif %}]
 
   # Compose owns application SDL; this job exports the live operator SDL.
   # Both feed Vite generation and need no provisioned DB.

@@ -103,7 +103,7 @@ owner of each input:
 - `roots` appends the named apps to `INSTALLED_APPS` after the profile's roster.
 - `settings_file` names a settings file in a repository. The host's `settings.py`
   declares it, so every entrypoint loads it after `settings.yaml`, a hand-run
-  `manage.py` included.
+  `manage.py` included, and refuses to start without it.
 - A process-mode dev stack on localhost sets `ANGEE_PUBLIC_ORIGIN` to
   `http://localhost:<ui_port>`, which its host's `DEBUG` admits, for links built
   without a request; a settings file that turns `DEBUG` off needs a public
@@ -219,20 +219,9 @@ angee --root <root> dev
 ```
 
 `db-password: { required: true }` fails only when the secret is absent. The
-password reaches the secrets backend through stdin and no environment.
-
-For automation, `postgres_password_env` names an environment variable a missing
-`db-password` is imported from (`import: "env:<name>"`); it is empty by default,
-and its validator refuses `PGPASSWORD` and `ANGEE_` or `YAMLCONF_` names. Two
-hazards come with it:
-
-- An exported variable reaches every process the stack starts (process-compose,
-  Vite, jobs and their build tools), so set it for the first command alone:
-  `<NAME>=… angee --root <root> dev`.
-- The variable is read once: a later value changes nothing, so a wrong one is
-  repaired only with `angee secret set db-password --stdin`. An unset variable
-  stops that first command only after it has cloned the sources and cut the
-  workspace.
+password reaches the secrets backend through stdin and no environment. For
+automation, pipe it from a secrets tool:
+`<secrets tool> | angee --root <root> secret set db-password --stdin`.
 
 To convert an existing bundled stack:
 

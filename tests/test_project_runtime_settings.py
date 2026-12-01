@@ -147,6 +147,14 @@ def test_host_declared_settings_file_layers_between_project_yaml_and_explicit_fi
     assert (namespace["DEFAULT_FROM_EMAIL"], namespace["SESSION_COOKIE_NAME"]) == ("product@example.com", "final")
 
 
+def test_a_declared_settings_file_that_is_missing_is_refused(project: Path) -> None:
+    """A typo or an uncut slot never runs an entrypoint without the settings its host declares."""
+
+    (project / "settings.yaml").write_text("SECRET_KEY: project-secret\n")
+    with pytest.raises(ImproperlyConfigured, match="declares settings_file 'deploy/missing.yaml'"):
+        configure(_namespace(project), settings_file="deploy/missing.yaml")
+
+
 def test_yamlconf_environment_keeps_native_jsonenv_types(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (project / "settings.yaml").write_text(
         "SECRET_KEY: yaml-secret\nDEBUG:jsonenv: true\nALLOWED_HOSTS:jsonenv: true\n"

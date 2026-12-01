@@ -27,15 +27,22 @@ def configure(namespace: MutableMapping[str, Any], *, settings_file: str | os.Pa
     django-yamlconf's native precedence. ``settings_file`` is a YAML layer the
     host's settings module declares, relative to the deployment directory, so
     every entrypoint of the host loads it, a hand-run ``manage.py`` included.
+    Unlike the optional YAML files, a declared layer that is not a file is
+    refused: running without the settings the host declares is never silent.
     """
     source = resolve_path(namespace["__file__"]).parent
     project = resolve_path(os.environ.get("ANGEE_PROJECT_DIR", source))
     env_file = project / ".env"
     env = environ.Env()
     candidates = list(dict.fromkeys((source / "settings.yaml", project / "settings.yaml")))
-    if settings_file:
-        candidates.append(project / settings_file)
+    declared = project / settings_file if settings_file else None
+    if declared is not None:
+        candidates.append(declared)
     report_inputs(files=(*candidates, env_file))
+    if declared is not None and not declared.is_file():
+        raise ImproperlyConfigured(
+            f"The settings module declares settings_file {str(settings_file)!r}, but {declared} is not a file."
+        )
     if env_file.is_file():
         env.read_env(env_file)
     target = ModuleType(str(namespace.get("__name__", "settings")))

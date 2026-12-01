@@ -31,17 +31,26 @@ live in code docstrings.
   `settings.yaml` and before an explicit `YAMLCONF_CONFFILE`. `projects/web`
   renders it into `settings.py` from its new `settings_file` input, which both
   framework stacks pass, so every entrypoint, a hand-run `manage.py` included,
-  loads a product's settings file. The stacks no longer set `YAMLCONF_CONFFILE`
-  on their processes. **Upgrade:** a staging host re-renders `settings.py` with
-  its next `stack update --template`.
+  loads a product's settings file; a declared file that does not exist is
+  refused. The stacks no longer set `YAMLCONF_CONFFILE` on their processes.
+  **Upgrade:** a staging host re-renders `settings.py` with its next
+  `stack update --template`. If the update stops on a `settings.py` conflict,
+  replace the file with `--overwrite`, or add `settings_file="<path>"` to your
+  own `configure(...)` call: keeping your file with `--skip` and no such
+  argument leaves the product's settings unloaded.
 
-- A fresh `stacks/dev` stack comes up with one `angee dev`. Its chain runs the
-  `makemigrations` job at staging's place, between `compose` and `provision`, as
-  `angee.base`'s new `manage.py initial_history`: it asks the composed host for
+- A fresh `stacks/dev` stack comes up with one `angee dev`. Its chain runs an
+  `initial-history` job at the place of staging's `makemigrations`, between
+  `compose` and `provision`. It runs `angee.base`'s new
+  `manage.py initial_history`, which asks the composed host for
   its history labels and their `MIGRATION_MODULES` packages, authors the history
   only when none of them holds a migration, and refuses a host whose database
   already records applied migrations for them. Later model changes are authored
   and reviewed by hand. [Project migration history](docs/composer.md#project-migration-history).
+  The command's home is interim: initial authoring belongs to django-compose,
+  beside `check_migrations`, `retire_history` and `reset_migration_history`;
+  once django-compose has an initial-only authoring mode, the job calls it and
+  the command is deleted.
   **Upgrade:** an existing dev stack gets the job with its next
   `angee stack update --template`; it changes nothing on a host that has history.
 
@@ -51,9 +60,8 @@ live in code docstrings.
   the public-host production settings still follow a public `ingress_domain`.
 
 - `stacks/dev` with `postgres_mode: external` requires `db-password`, set once
-  with `angee secret set db-password --stdin`. `postgres_password_env`, empty by
-  default and validated, opts into importing it from an environment variable
-  for automation.
+  with `angee secret set db-password --stdin` before the first `angee dev`;
+  automation pipes it from a secrets tool into the same command.
   [Templates](templates/README.md#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers).
 
 - Addons lock django-zed-rebac 0.39.2, a patch under the existing pin: the first

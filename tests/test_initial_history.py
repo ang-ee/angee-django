@@ -111,6 +111,25 @@ def test_a_host_with_any_history_authors_nothing(tmp_path: Path) -> None:
     assert _history(tmp_path) == before
 
 
+def test_a_history_whose_graph_is_broken_still_counts_as_history(tmp_path: Path) -> None:
+    """The question is read from the files alone, so a dangling dependency answers instead of raising."""
+
+    environment = _host(tmp_path)
+    migrations = tmp_path / "runtime" / "bootstrap_app" / "migrations"
+    migrations.mkdir(parents=True, exist_ok=True)
+    (migrations / "__init__.py").touch()
+    (migrations / "0002_orphan.py").write_text(
+        "from django.db import migrations\n"
+        "class Migration(migrations.Migration):\n"
+        "    dependencies = [('bootstrap_app', '0001_initial')]\n"
+        "    operations = []\n"
+    )
+    result = _run(tmp_path, environment, "call_command(Command(), wait_db=1)\n")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "history exists for bootstrap_app; nothing to author" in result.stdout
+    assert not (tmp_path / "runtime" / "bootstrap_app" / "migrations" / "0001_initial.py").exists()
+
+
 def test_history_routed_outside_the_runtime_package_counts(tmp_path: Path) -> None:
     """The host's MIGRATION_MODULES, not a path pattern, says where history lives."""
 

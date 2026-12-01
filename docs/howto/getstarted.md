@@ -196,7 +196,7 @@ materializes its framework sources and boots the complete stack.
    ```
 
    The first `angee dev` runs the whole chain: `deps` and `py-sync` install,
-   `compose` generates the runtime, `makemigrations` authors the initial
+   `compose` generates the runtime, `initial-history` authors the initial
    migration history because the host has none yet, and `provision` applies it.
    Review and commit `runtime/*/migrations`; container deployments consume that
    history. A host that already has history is left as it is, so after a model
@@ -251,7 +251,9 @@ angee dev
 ```
 
 [Connect to shared servers](../../templates/README.md#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers)
-covers the host, the port, Redis and the import option for automation.
+covers the host, the port and Redis. For automation, pipe the password from a
+secrets tool into the same command:
+`<secrets tool> | angee --root <root> secret set db-password --stdin`.
 
 ### Containerized mode and remote hosts
 

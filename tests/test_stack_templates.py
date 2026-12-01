@@ -539,7 +539,6 @@ def _render_dev_stack(
     postgres_db: str = "angee",
     postgres_user: str = "angee",
     postgres_port: int = 5433,
-    postgres_password_env: str = "",
     redis_mode: str = "bundled",
     redis_host: str = "127.0.0.1",
     redis_port: int = 6379,
@@ -591,7 +590,6 @@ def _render_dev_stack(
         "postgres_db": postgres_db,
         "postgres_user": postgres_user,
         "postgres_port": str(postgres_port),
-        "postgres_password_env": postgres_password_env,
         "process_compose_port": "8080",
         "project_name": "app",
         "project_path": project_path,
@@ -1471,7 +1469,7 @@ def test_dev_stack_has_explicit_lifecycle_job_graph() -> None:
     for render in (_render_dev_stack, _render_dev_docker_stack):
         stack = render(celery_queues="reports")
         jobs = stack["jobs"]
-        assert set(jobs) == {"deps", "py-sync", "compose", "makemigrations", "provision", "operator-schema"}
+        assert set(jobs) == {"deps", "py-sync", "compose", "initial-history", "provision", "operator-schema"}
         assert jobs["py-sync"]["holds"] == ["django", "celery-worker", "celery-queues"]
         assert jobs["compose"]["holds"] == ["django", "celery-worker", "celery-queues"]
         assert jobs["py-sync"]["depends_on"] == ["deps"]
@@ -1481,8 +1479,8 @@ def test_dev_stack_has_explicit_lifecycle_job_graph() -> None:
             "uv", "run", "--no-sync", "python", "manage.py", "provision", "--wait-db", "60",
         ]
         assert jobs["provision"]["depends_on"] == (
-            ["compose", "makemigrations", "postgres"] if jobs["provision"]["runtime"] == "container"
-            else ["compose", "makemigrations"]
+            ["compose", "initial-history", "postgres"] if jobs["provision"]["runtime"] == "container"
+            else ["compose", "initial-history"]
         )
         assert jobs["operator-schema"]["depends_on"] == ["operator", "compose"]
         assert "--frozen-lockfile" in " ".join(jobs["deps"]["command"])
@@ -1529,7 +1527,7 @@ def test_dev_stack_external_postgres_uses_server_without_stack_resources(
     assert "pgdata" not in stack["persist"]
     assert stack["secrets"]["db-password"] == {"required": True}
     assert "${ports.postgres}" not in json.dumps(stack)
-    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations"]
+    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "initial-history"]
     assert stack["services"]["redis"] == bundled["services"]["redis"]
     assert stack["ports"].get("redis") == bundled["ports"].get("redis")
 
@@ -1967,7 +1965,7 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
     assert stack["sources"]["framework"]["path"] == "workspaces/src/angee"
     assert stack["workspaces"]["src"] == {"template": "workspaces/src"}
 
-    assert set(stack["jobs"]) == {"deps", "py-sync", "compose", "makemigrations", "provision", "operator-schema"}
+    assert set(stack["jobs"]) == {"deps", "py-sync", "compose", "initial-history", "provision", "operator-schema"}
     operator_svc = stack["services"]["operator"]
     assert operator_svc["runtime"] == "container"
     assert operator_svc["image"] == "ghcr.io/ang-ee/angee-operator:latest"
@@ -1982,7 +1980,7 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
     assert "python manage.py runserver 0.0.0.0:8000" in django_command
     assert "angee provision" not in django_command
     assert "operator_schema" not in django_command
-    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations", "postgres"]
+    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "initial-history", "postgres"]
     assert stack["jobs"]["operator-schema"]["depends_on"] == ["operator", "compose"]
     assert "codegen" not in stack["jobs"]
     assert django["env"]["DATABASE_URL"] == "postgres://angee:${secret.db-password}@postgres:5432/angee"
@@ -3021,8 +3019,10 @@ def test_first_admin_and_authored_history_follow_their_wrapper_flags() -> None:
     assert staging["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations", "postgres"]
     assert "makemigrations" not in local["jobs"]
     assert "makemigrations" not in local["jobs"]["provision"]["depends_on"]
+    assert "initial-history" not in staging["jobs"] and "initial-history" not in local["jobs"]
 
-    # Dev runs the same job at the same place in the chain: after compose, before provision.
+    # Dev runs its history job at the same place in the chain, after compose and before provision,
+    # named after its own command.
     # Its command asks the composed host (angee.base's initial_history); like provision it
     # waits for the database, and in Docker it waits on the bundled server.
     for dev, depends_on in (
@@ -3030,14 +3030,15 @@ def test_first_admin_and_authored_history_follow_their_wrapper_flags() -> None:
         (_render_dev_docker_stack(), ["compose", "postgres"]),
         (_render_dev_stack(_runtime_mode="docker", postgres_mode="external"), ["compose"]),
     ):
-        job = dev["jobs"]["makemigrations"]
+        job = dev["jobs"]["initial-history"]
+        assert "makemigrations" not in dev["jobs"]
         assert job["command"] == [
             "uv", "run", "--no-sync", "python", "manage.py", "initial_history", "--wait-db", "60",
         ]
         assert job["depends_on"] == depends_on
         assert job["holds"] == history["holds"]
         assert job["env"] == dev["jobs"]["compose"]["env"]
-        assert dev["jobs"]["provision"]["depends_on"][:2] == ["compose", "makemigrations"]
+        assert dev["jobs"]["provision"]["depends_on"][:2] == ["compose", "initial-history"]
         assert dev["jobs"]["provision"]["command"][-2:] == job["command"][-2:]
 
 
@@ -3316,29 +3317,16 @@ def test_a_hand_run_entrypoint_loads_the_products_settings_file(tmp_path: Path) 
     assert settings["SESSION_COOKIE_NAME"] != "shop_session"
 
 
-def test_external_postgres_imports_its_password_only_when_a_variable_is_named() -> None:
-    """External mode requires db-password, set once with `angee secret set`; an import is an automation opt-in."""
+def test_external_postgres_requires_its_password_as_a_set_secret() -> None:
+    """External mode requires db-password, set once with `angee secret set db-password --stdin`;
+    no environment variable is imported, since one would reach every process the stack starts."""
 
-    external = {"postgres_mode": "external", "postgres_user": "shop", "postgres_db": "shop"}
-    assert _render_dev_stack(**external)["secrets"]["db-password"] == {"required": True}
-    named = _render_dev_stack(**external, postgres_password_env="SHOP_DB_PASSWORD")
-    assert named["secrets"]["db-password"] == {"required": True, "import": "env:SHOP_DB_PASSWORD"}
-
-    for stack in (
-        _render_dev_stack(),
-        _render_dev_stack(postgres_password_env="SHOP_DB_PASSWORD"),
-        _render_dev_docker_stack(),
-        _render_staging_stack(),
-        _render_local_stack(),
-    ):
+    external = _render_dev_stack(postgres_mode="external", postgres_user="shop", postgres_db="shop")
+    assert external["secrets"]["db-password"] == {"required": True}
+    assert "import" not in json.dumps(external["secrets"])
+    assert "postgres_password_env" not in yaml.safe_load(DEV_COPIER.read_text(encoding="utf-8"))
+    for stack in (_render_dev_stack(), _render_dev_docker_stack(), _render_staging_stack(), _render_local_stack()):
         assert stack["secrets"]["db-password"] == {"generated": True, "length": 32}
-
-    question = yaml.safe_load(DEV_COPIER.read_text(encoding="utf-8"))["postgres_password_env"]
-    assert (question["type"], question["default"]) == ("str", "")
-    # The validator (copier-go's regex_search) takes an environment-variable name and refuses
-    # libpq's PGPASSWORD and the ANGEE_ and YAMLCONF_ names the host reads as settings.
-    for fragment in ('regex_search:"^[A-Za-z_][A-Za-z0-9_]*$"', '"PGPASSWORD"', 'regex_search:"^(ANGEE|YAMLCONF)_"'):
-        assert fragment in question["validator"]
 
 
 def test_project_installs_each_repository_from_its_slot_and_appends_named_roots() -> None:

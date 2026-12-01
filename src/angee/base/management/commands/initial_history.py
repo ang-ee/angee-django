@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from django.apps import apps
 from django.core.management import call_command
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import DEFAULT_DB_ALIAS, connections
@@ -21,7 +22,14 @@ class Command(BaseCommand):
     authored and reviewed by hand. A host with none, whose database already records
     applied migrations for those labels, is refused: authoring a new initial history
     there would be recorded as applied and never checked against the schema. Otherwise
-    native ``makemigrations``, under the compiler's drop guard, authors the history.
+    native ``makemigrations``, under the compiler's drop guard, authors the history of
+    exactly those labels.
+
+    Interim owner: initial authoring is generic composition lifecycle, which belongs to
+    django-compose beside ``check_migrations``, ``retire_history`` and
+    ``reset_migration_history``. When django-compose gains an initial-only authoring mode
+    (author only history labels whose packages hold no migration, refuse when the recorder
+    holds applied rows for them), the stack's job calls it and this command is deleted.
     """
 
     help = "Author the initial migration history of a host that has none; refuse one whose database records history."
@@ -34,7 +42,10 @@ class Command(BaseCommand):
     def handle(self, *args: Any, **options: Any) -> None:
         require_serving_mode()
         labels = set(history_labels())
-        loader = MigrationLoader(None, ignore_no_migrations=True)
+        # The files alone answer "has this host history"; building the graph would raise on a
+        # partial history that depends on a missing node instead of answering.
+        loader = MigrationLoader(None, ignore_no_migrations=True, load=False)
+        loader.load_disk()
         authored = sorted({label for label, _ in loader.disk_migrations} & labels)
         if authored:
             self.stdout.write(f"initial_history: history exists for {', '.join(authored)}; nothing to author.")
@@ -51,4 +62,8 @@ class Command(BaseCommand):
                 "its migration packages, or point the stack at a database that holds no history; "
                 "a new initial history would be recorded as applied without being checked against the schema."
             )
-        call_command("makemigrations", interactive=False, stdout=self.stdout, stderr=self.stderr)
+        targets = sorted(labels & {config.label for config in apps.get_app_configs()})
+        if not targets:
+            self.stdout.write("initial_history: the composition routes no history labels; nothing to author.")
+            return
+        call_command("makemigrations", *targets, interactive=False, stdout=self.stdout, stderr=self.stderr)

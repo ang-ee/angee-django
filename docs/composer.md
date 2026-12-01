@@ -78,9 +78,10 @@ The project owns `settings.py` and `settings.yaml`; settings are not generated.
 its source. `ANGEE_PROJECT_DIR` may select a deployment directory. Source YAML,
 deployment YAML, the `settings_file` layer `settings.py` may declare
 (`configure(globals(), settings_file=...)`, relative to the deployment
-directory, loaded by every entrypoint), an explicit `YAMLCONF_CONFFILE`, and
-native `YAMLCONF_*` environment definitions retain their provenance. No ancestor settings search is
-performed. `django-environ` owns typed service URL parsing.
+directory, loaded by every entrypoint and refused when absent), an explicit
+`YAMLCONF_CONFFILE`, and native `YAMLCONF_*` environment definitions retain
+their provenance. No ancestor settings search is performed. `django-environ` owns
+typed service URL parsing.
 
 The compiler owns `COMPOSE_OUTPUT_DIR`, `COMPOSE_OUTPUT_MODULE`, the derived
 `COMPOSE_ROOTS` and `COMPOSE_SNAPSHOT`, and the resulting ordered registry.
