@@ -10,7 +10,7 @@ import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.db.models import ProtectedError
 from django.utils import timezone
 from rebac import (
@@ -23,12 +23,14 @@ from rebac import (
     write_relationships,
 )
 
+from angee.base.fields.ordering import FractionalRankField
 from angee.graphql.deletion import DeletePreview
 from angee.integrate.states import StreamKind
 from angee.integrate.testing.records import current_stream, make_integration
 from angee.messaging.backends import ManualChannelBackend
 from angee.messaging.testing.chatter.models import ChatterDoc
 from angee.projects.events import project_status_changed
+from angee.projects.mappings import ProjectFieldMapping, ProjectMappingConfig, TaskFieldMapping, TaskMappingConfig
 from angee.provenance.context import changeset
 from angee.provenance.schema import RecordHistory
 from angee.provenance.statements import SourceKind
@@ -534,3 +536,204 @@ def test_a_subjects_source_never_reaches_the_record_tasks_about_it() -> None:
     task.refresh_from_db()
     assert task.title == "About the person" and not task.carries_statements()
     assert not Task.objects.with_actor(source.integration).filter(pk=task.pk).exists()
+
+
+def test_pull_mapping_resolves_optional_relations_and_preserves_local_statements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    owner = _person("mapping-owner")
+    project_mapper = ProjectFieldMapping()
+    project_config = ProjectMappingConfig(status_map={"planning": "open"})
+    task_mapper = TaskFieldMapping()
+    task_config = TaskMappingConfig.model_validate({
+        "status_map": {
+            "archive": {"done_if_completed": True},
+        },
+        "priority_map": {"important": "high"},
+        "date_only_zone": "America/Puerto_Rico",
+        "project_source": {"key": "projects", "partition": "staff-projects"},
+        "parent_source": {"key": "tasks", "partition": "staff-tasks"},
+    })
+    with system_context(reason="tests.projects.mappings"):
+        channel = make_integration("mapping-source", model=Channel)
+        projects = current_stream(channel, "projects", partition="staff-projects", kind=StreamKind.RECORD_REPLICA)
+        tasks = current_stream(channel, "tasks", partition="staff-tasks", kind=StreamKind.RECORD_REPLICA)
+        project_link = RecordLink.objects.observe(projects, "project")
+        task_link = RecordLink.objects.observe(tasks, "child")
+        project_values = project_mapper.project(
+            {
+                "title": "Imported project",
+                "status": {"id": "planning"},
+                "dates": {"start": "2026-02-03", "end": "2026-03-06"},
+                "source_url": "https://example.test/project",
+            },
+            integration=channel, external_key="project", config=project_config,
+        )
+        project = project_mapper.apply_record(
+            project_values.values, link=project_link, owner=owner, config=project_config
+        )
+        row = {
+            "title": "Imported task",
+            "status": {"id": "archive"},
+            "priority": {"id": "important"},
+            "completed": {"start": "2026-02-10"},
+            "project": ["project", "another-project"],
+            "parent": ["parent"],
+            "assignee": ["external-account"],
+        }
+        initial = task_mapper.project(row, integration=channel, external_key="child", config=task_config)
+        assert initial.values["review"] == [
+            {"field": "project", "reason": "multiple", "source_keys": ["another-project", "project"]},
+            {"field": "parent", "reason": "missing", "source_keys": ["parent"]},
+        ]
+        task = task_mapper.apply_record(initial.values, link=task_link, owner=owner, config=task_config)
+        task.refresh_from_db()
+        project.refresh_from_db()
+        assert project.target_date == date(2026, 3, 6)
+        source_url = project.links.get()
+        assert source_url.url == "https://example.test/project"
+        source_url.title = "My source"
+        source_url.metadata = {"local": True}
+        source_url.save(update_fields=("title", "metadata", "updated_at"))
+        project_mapper.apply_record(project_values.values, link=project_link, owner=owner, config=project_config)
+        source_url.refresh_from_db()
+        assert (source_url.title, source_url.metadata) == ("My source", {"local": True})
+        assert task.status == Task.TaskStatus.DONE
+        assert task.done_at.isoformat() == "2026-02-10T04:00:00+00:00"
+        timed = task_mapper.project(
+            {**row, "completed": {"start": "2026-02-10T08:30:00.123456+01:00"}},
+            integration=channel, external_key="child", config=task_config,
+        )
+        assert timed.values["aspects"]["lifecycle"]["done_at"] == "2026-02-10T08:30:00.123456+01:00"
+        assert task.assignee_id is None
+        assert initial.values["people"]["assignee"] == ["external-account"]
+        assert task.parent_id is None
+        assert task.project_id is None
+
+        parent_link = RecordLink.objects.observe(tasks, "parent")
+        parent_values = task_mapper.project(
+            {"title": "Imported parent"}, integration=channel, external_key="parent", config=task_config
+        )
+        parent = task_mapper.apply_record(parent_values.values, link=parent_link, owner=owner, config=task_config)
+        resolved = task_mapper.project(
+            {**row, "project": ["project"]}, integration=channel, external_key="child", config=task_config
+        )
+        assert resolved.dependency_digest != initial.dependency_digest
+        assert not resolved.values["review"]
+        assert task_mapper.apply_record(resolved.values, link=task_link, owner=owner, config=task_config).pk == task.pk
+        task.refresh_from_db()
+        assert (task.project_id, task.parent_id) == (project.pk, parent.pk)
+        assert task.priority == Task.TaskPriority.HIGH
+
+    with actor_context(owner):
+        task.with_actor(owner).confirm_statement(aspect="identity", values={"title": "Local title", "note": ""})
+    with system_context(reason="tests.projects.mappings.withdraw"):
+        task_mapper.withdraw_record(task_link)
+        task.refresh_from_db()
+        assert task.title == "Local title"
+        assert task_link.target.pk == task.pk
+
+
+def test_multiple_replica_tasks_append_in_their_destination_project_and_sibling_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    owner = _person("rank-import-owner")
+    mapper = TaskFieldMapping()
+    config = TaskMappingConfig()
+    step = FractionalRankField.STEP
+    with system_context(reason="tests.projects.replica_task_ranks"), transaction.atomic():
+        source = make_integration("rank-import-source", model=Channel)
+        stream = current_stream(source, "tasks", kind=StreamKind.RECORD_REPLICA)
+        project = _project(owner)
+        unassigned = _task(owner)
+        parent = _task(owner, project=project)
+        sibling = _task(owner, project=project, parent=parent)
+        values = {
+            "aspects": {
+                "identity": {"title": "Imported task", "note": ""},
+                "structure": {"project": project.pk, "parent": parent.pk, "milestone": None},
+            },
+            "tags": [],
+            "url": None,
+        }
+        mapper.prepare_records(stream, ((None, values), (None, values)))
+        rows = []
+        for key in ("first", "second"):
+            link = RecordLink.objects.observe(stream, key)
+            rows.append((link, mapper.apply_record(values, link=link, owner=owner, config=config)))
+        for link, row in rows:
+            mapper.apply_record(values, link=link, owner=owner, config=config)
+            row.refresh_from_db()
+
+        assert [(row.sort_order, row.sub_sort_order) for _, row in rows] == [(3 * step, 2 * step), (4 * step, 3 * step)]
+        assert all((row.project_id, row.parent_id) == (project.pk, parent.pk) for _, row in rows)
+        sibling.refresh_from_db()
+        assert (sibling.sort_order, sibling.sub_sort_order) == (2 * step, step)
+
+        link, returning = rows[0]
+        unassigned_values = {
+            **values,
+            "aspects": {
+                **values["aspects"],
+                "structure": {"project": None, "parent": None, "milestone": None},
+            },
+        }
+        for _ in range(2):
+            mapper.apply_record(unassigned_values, link=link, owner=owner, config=config)
+            returning.refresh_from_db()
+            assert (returning.project_id, returning.parent_id) == (None, None)
+            assert (returning.sort_order, returning.sub_sort_order) == (unassigned.sort_order + step, step)
+
+
+def test_withdrawing_structure_appends_to_the_current_fallback_groups() -> None:
+    owner = _person("fallback-rank-owner")
+    fallback = Source("rank-fallback")
+    primary = Source("rank-primary", authoritative=True)
+    with system_context(reason="tests.projects.replica_task_fallback"), transaction.atomic():
+        first, second = _project(owner), _project(owner)
+        first_parent, second_parent = _task(owner, project=first), _task(owner, project=second)
+        child = _task(owner)
+        fallback.state(child, "structure", project=first, parent=first_parent, milestone=None)
+        first_ranks = child.sort_order, child.sub_sort_order
+        primary.state(child, "structure", project=second, parent=second_parent, milestone=None)
+        assert child.project_id == second.pk
+        occupant = _task(owner, project=first, parent=first_parent)
+        assert (occupant.sort_order, occupant.sub_sort_order) == first_ranks
+
+        TaskFieldMapping().withdraw_record(primary.link(child))
+        child.refresh_from_db()
+        step = FractionalRankField.STEP
+        assert (child.project_id, child.parent_id) == (first.pk, first_parent.pk)
+        assert (child.sort_order, child.sub_sort_order) == (occupant.sort_order + step, occupant.sub_sort_order + step)
+
+
+def test_replica_retains_invalid_optional_url_evidence_and_attaches_its_valid_backlink(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    backlink = "https://notion.example/task"
+    monkeypatch.setattr(ManualChannelBackend, "source_url", lambda _backend, _link: backlink)
+
+    owner = _person("url-import-owner")
+    mapper = TaskFieldMapping()
+    config = TaskMappingConfig()
+    original_url = "file:///tmp/example.txt"
+    with system_context(reason="tests.projects.replica_optional_url"), transaction.atomic():
+        source = make_integration("url-import-source", model=Channel)
+        stream = current_stream(source, "tasks", kind=StreamKind.RECORD_REPLICA)
+        link = RecordLink.objects.observe(stream, "task", source_payload={"url": original_url})
+        projected = mapper.project(
+            {"title": "Imported task", "source_url": original_url},
+            integration=source, external_key="task", config=config,
+        )
+        assert projected.values["url"] is None
+        assert projected.values["review"] == [
+            {"field": "source_url", "reason": "invalid_url", "codes": ["invalid"]},
+        ]
+        task = mapper.apply_record(projected.values, link=link, owner=owner, config=config)
+        assert task.links.get().url == backlink
+        link.refresh_from_db()
+        assert link.source_payload["url"] == original_url
+        assert link.target.pk == task.pk
