@@ -471,7 +471,10 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         if self.parent_step_id is not None:
             return None
         model = self.subject_model_class
-        if model is None or not issubclass(model, RunSubject):
+        if model is None:
+            return None
+        subject_missing = model.DoesNotExist
+        if not issubclass(model, RunSubject):
             return None
         subjects = model._default_manager.filter(pk=self.subject_object_id)
         try:
@@ -480,7 +483,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
                 assert isinstance(subject, PersistenceMixin)
                 return cast(RunSubject, subject.lock_subject())
             return cast(RunSubject, subjects.select_for_update(no_key=True, of=row_lock_paths(model)).get())
-        except model.DoesNotExist:
+        except subject_missing:
             if required:
                 raise ValidationError("The workflow run subject no longer exists.") from None
             return None
