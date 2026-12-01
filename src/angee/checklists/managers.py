@@ -958,7 +958,12 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         self,
         rows: models.QuerySet[Any],
     ) -> tuple[list[tuple[str, int]], list[tuple[str, str, str, int]]]:
-        """Count records by summary status, and by category and attention status, in one statement.
+        """Count records by summary status and by category and attention status.
+
+        Probe the actor-scoped rows before constructing the status vector. When
+        rows exist, one fresh grouped statement reads both sets of counts and
+        all current revisions together. The probe supplies no row IDs or status
+        data to that statement.
 
         Summary buckets are the nonempty statuses, summing to the rows counted.
         Attention lists every declared category, in order with its label, and each
@@ -966,15 +971,15 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         """
 
         checklist: Checklist = rows.model.checklist()
-        grouped = (
-            rows.order_by()
-            .annotate(
-                _checklist_vector=ChecklistStatuses.for_rows(rows, "vector"),
+        grouped: Iterable[dict[str, Any]] = ()
+        if rows.order_by().values_list("pk", flat=True)[:1]:
+            grouped = (
+                rows.order_by()
+                .annotate(_checklist_vector=ChecklistStatuses.for_rows(rows, "vector"))
+                .values("_checklist_vector")
+                .annotate(count=models.Count("pk"))
+                .order_by()
             )
-            .values("_checklist_vector")
-            .annotate(count=models.Count("pk"))
-            .order_by()
-        )
         summary: dict[str, int] = {}
         attention: dict[tuple[str, str], int] = {}
         for row in grouped:

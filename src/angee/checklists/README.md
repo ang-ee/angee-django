@@ -128,16 +128,18 @@ compiles); an override that breaks it makes each result check `read` instead.
 
 The proof and the result scopes are built as the statement compiles, inside the
 policy snapshot REBAC pins for the fetch of a scoped queryset, so they read no
-revision of their own: a count, a filter or a page of status cells is the rows'
-one revision guard and one statement, however many records and checklist
-expressions it holds. Compiled outside such a fetch, each scope reads its own.
+revision of their own. Each status-bearing statement shares one revision guard,
+however many records and checklist expressions it holds. Compiled outside such a
+fetch, each scope reads its own.
 
 These readers share the rule:
 - The `checklist_status`, `checklist_<category>` and `checklist_next_blocking`
   filters, which reach every checklist type's resource through
   `ANGEE_GRAPHQL_RESOURCE_FILTERS`.
-- `ChecklistResultManager.counts`, one grouped statement for dashboards. It
-  returns each declared category with its label, in declared order.
+- `ChecklistResultManager.counts` probes the same actor-scoped queryset for rows.
+  Empty scopes skip the status expression. Populated scopes read both sets of
+  counts in one grouped statement. Every scope returns each declared category
+  with its label, in declared order.
 - `ChecklistResultManager.assess`, for one record.
 - `ChecklistNode`, a donor for the type's node. It reads status and latest
   evidence in one statement for the materialized page. An empty page issues
