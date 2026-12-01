@@ -30,8 +30,10 @@ independent owner set, the files each lane owns (no file in two lanes), each
 lane's explicit scope (`framework` or `consumer`, as `AGENTS.md` → Repository
 Role distinguishes them), the deletion list, the dependency order between
 lanes, and the affected checks with their execution owners and reusable evidence
-under the [verification policy](../../docs/checks.md#verification-policy). Run
-`plan-reviewer` on the plan before creating lanes when the gate applies.
+under the [verification policy](../../docs/checks.md#verification-policy). A
+dependency floor or lock change is its own lane and pull request
+([why](../../docs/checks.md#what-ci-actually-runs)). Run `plan-reviewer` on the
+plan before creating lanes when the gate applies.
 
 ## Step 2: create lanes
 
