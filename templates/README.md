@@ -441,18 +441,6 @@ If the stack was initialized from a pinned tag, first re-render from the newer
 template tag with `angee stack init ... --force`, or update the recorded template
 ref intentionally before running `stack update --template`.
 
-Stacks rendered before `0.1.6` may record the local catalog name
-`template.active: stacks/local`; outside an Angee source checkout,
-`stack update --template` cannot resolve that name. Patch the active ref once,
-then update from the template:
-
-```sh
-sed -i.bak \
-  's#active: stacks/local#active: https://github.com/ang-ee/angee-django/tree/main/templates/stacks/local#' \
-  ~/.angee/angee.yaml
-angee stack update --root ~/.angee --template
-```
-
 For the framework-dev (`stacks/dev`) data-layout change — everything lives
 under `./data` now — stop the stack, move the cluster, and re-render (or edit
 `persist.pgdata.subpath` and the postgres bind to `./data/pgdata` by hand):
