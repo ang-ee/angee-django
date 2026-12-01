@@ -7,6 +7,7 @@ from django.apps import apps
 from django.db import connection
 from rebac import actor_context, system_context
 
+from angee.agents.backends import ManualInferenceBackend
 from angee.graphql.schema import GraphQLSchemas
 from angee.iam.testing import create_user
 from angee.integrate.testing.records import make_integration
@@ -225,3 +226,31 @@ def test_stale_vector_only_source_cannot_send_query_to_changed_deployment(passag
         result = search("Alpha")
     assert result.hits == result.failures == ()
     embed.assert_called_once()
+
+
+def test_changed_embedding_input_contract_invalidates_old_vector_spaces_and_query_cache(
+    passage_records, monkeypatch,
+):
+    records = passage_records
+    _add_vectors(records.passages, records.model)
+    initial = deployment_fingerprint(records.model)
+    embed = Mock(side_effect=lambda texts, **kwargs: [[1.0, 0.0] for _ in texts])
+    monkeypatch.setattr(InferenceModel, "embed", embed)
+    with actor_context(records.owner):
+        assert search("Alpha").hits
+    embed.assert_called_once_with(["Alpha"], input_type="query", role="knowledge_embedding")
+
+    monkeypatch.setattr(
+        ManualInferenceBackend, "embedding_task_prefixes",
+        lambda self, handle: {"document": "search_document: ", "query": "search_query: "},
+    )
+    assert deployment_fingerprint(records.model) != initial
+    with actor_context(records.owner):
+        assert search("Alpha").hits == ()
+    assert embed.call_count == 1
+
+    key = SourceKey("knowledge.markdownpage", records.page.pk)
+    assert PassageEmbedding.objects.embed_source(key) == len(records.passages)
+    with actor_context(records.owner):
+        assert search("Alpha").hits
+    assert [call.kwargs["input_type"] for call in embed.call_args_list] == ["query", "document", "query"]

@@ -99,9 +99,10 @@ class SourceSnapshot:
 
 
 def deployment_fingerprint(model: InferenceModel) -> str:
-    """Hash the exact non-secret identity used by the inference approval owner."""
+    """Hash the non-secret inference deployment contract used to produce evidence."""
 
-    identity = json.dumps(model.deployment_identity(), sort_keys=True, separators=(",", ":"))
+    deployment = model.deployment_identity(include_embedding_input=True)
+    identity = json.dumps(deployment, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(identity.encode()).hexdigest()
 
 
