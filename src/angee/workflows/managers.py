@@ -26,6 +26,7 @@ from django_cte import CTE, with_cte
 from pydantic import Field, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 from rebac import actor_context, generic_target, system_context, to_subject_ref
+from rebac.actors import is_sudo
 from rebac.errors import MissingActorError, NoActorResolvedError
 from rebac.managers import RebacQuerySet
 
@@ -618,14 +619,17 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
     def lock_run_tree(
         self, run_ids: Iterable[int], *, skip_locked: bool = False, timeout: timedelta | None = None,
     ) -> Iterator[list[T]]:
-        """Freeze admitted root runs and all descendants before locking their subjects.
+        """Freeze admitted root runs and all descendants as named system work.
 
-        Child admission takes its parent lock, so it cannot introduce hidden
-        work behind a held ancestor. The caller still rechecks root membership
-        under its subject's admission gate. An unavailable requested run leaves
+        The domain owner authorizes admission before it calls this complete
+        structural read and locks the subject only after the forest. Child admission
+        takes its parent lock, so it cannot introduce hidden work behind a held ancestor.
+        Recheck root membership under the subject's admission gate. An unavailable requested run leaves
         this snapshot incomplete and yields an empty list.
         """
-        rows = cast("Self", relation_read_queryset(self.model, self))
+        if not is_sudo():
+            raise PermissionDenied("Freezing an entire run forest requires named system work.")
+        rows = self.model.system_queryset()
         with rows._lock_run_tree(run_ids, owned_only=False, skip_locked=skip_locked, timeout=timeout) as runs:
             yield runs
 

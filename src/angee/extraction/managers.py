@@ -233,10 +233,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             )
         reference = RecordRef.from_instance(target)
         source_identity = {
-            "original_source": reference.public_id
-            if reference.model_label == "storage.File"
-            and any(s.file is not None and s.file.pk == target.pk for s in sources)
-            else None,
+            "original_source": reference.public_id if reference.model_label == "storage.File" else None,
             "target": {
                 "model_label": reference.model_label,
                 "object_id": str(reference.object_id),
@@ -336,18 +333,23 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         self, source: Mapping[str, Any], *, profile: str, schema_digest: str, base: ExtractionT | None,
     ) -> str:
         """Keep a compatible legacy lineage, and otherwise pin new lineages to their contract."""
-        pinned = canonical_json_sha256({**source, "profile": profile, "schema": schema_digest})
-        legacy = canonical_json_sha256(source)
+        pinned = canonical_json_sha256({"target": source["target"], "profile": profile, "schema": schema_digest})
+        legacy = {
+            canonical_json_sha256(source),
+            canonical_json_sha256({**source, "original_source": None}),
+        }
         if base is not None:
             identity = base.lineage.identity
-            if identity not in (legacy, pinned) or base.schema_digest != schema_digest or str(base.profile) != profile:
+            if identity not in legacy | {pinned} or base.schema_digest != schema_digest or str(base.profile) != profile:
                 raise ValidationError("The retained inference base has a different evidence contract.")
             return identity
-        if self.model._base_manager.filter(
-            pk=models.F("lineage__head_id"), lineage__identity=legacy, profile=profile, schema_digest=schema_digest,
-        ).exists():
-            return legacy
-        return pinned
+        matches = list(self.model._base_manager.filter(
+            pk=models.F("lineage__head_id"), lineage__identity__in=sorted(legacy),
+            profile=profile, schema_digest=schema_digest,
+        ).values_list("lineage__identity", flat=True)[:2])
+        if len(matches) > 1:
+            raise ValidationError("More than one retained source matches this extraction contract.")
+        return matches[0] if matches else pinned
 
     def _retain(
         self,
@@ -466,31 +468,44 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             )
             document_map: list[dict[str, Any]] = []
             retired: list[dict[str, str]] = []
-            if values["outcome"]["kind"] == ExtractionStatus.SUCCEEDED or values["result"]:
+            mapped = False
+            outcome = values["outcome"]
+            if outcome["kind"] == ExtractionStatus.SUCCEEDED or values["result"]:
                 try:
                     document_map, retired = self._document_mapping(
                         values["result"], values["profile_config"]["evidence_layout"], authority, mapping, retirement
                     )
+                    mapped = True
                 except ValidationError:
                     if previous is None or mapping or retirement:
                         raise
-                    values["outcome"].update(
+                    outcome.update(
                         kind=ExtractionStatus.FAILED,
                         code=ExtractionErrorCode.IDENTITY_CORRESPONDENCE_REQUIRED,
                         stage="correspondence",
                     )
-            if authority is not None and values["outcome"]["kind"] == ExtractionStatus.FAILED:
+            if mapped and authority is not None:
+                if base is None:
+                    if not authority.fresh_authority_matches(
+                        values["result"], outcome["claims"], document_map, retirement or {},
+                    ):
+                        mapped = False
+                        outcome.update(
+                            kind=ExtractionStatus.FAILED,
+                            code=ExtractionErrorCode.SOURCE_AUTHORITY_CONFLICT,
+                            stage="correspondence",
+                        )
+                elif outcome["kind"] == ExtractionStatus.SUCCEEDED:
+                    self._preserve_authority(values, parts, authority, base_parts, document_map, retirement)
+                else:
+                    # An unsuccessful inference may have reused its base's candidate values.
+                    mapped = False
+            if authority is not None and not mapped:
                 document_map, retired = authority.document_map, authority.retired_identities
-                values["outcome"]["identity_correspondence"] = {
+                outcome["identity_correspondence"] = {
                     "last_known_revision": authority.revision,
                     "expected_base_id": public_id_of(authority),
                 }
-            if (
-                base is not None
-                and authority is not None
-                and values["outcome"]["kind"] == ExtractionStatus.SUCCEEDED
-            ):
-                self._preserve_authority(values, parts, authority, base_parts, document_map, retirement)
             if values["outcome"]["kind"] == ExtractionStatus.SUCCEEDED:
                 try:
                     validate(values["schema"], values["result"])

@@ -173,7 +173,7 @@ and transition facts. Use current queries to decide readiness. Terminal cleanup
 remains in the writer's transaction through `run_stopping`.
 `WorkflowRunQuerySet.with_ancestors()` and `with_descendants()` follow both owned
 and continuation relationships. An admission that must freeze contributing work locks the run forest with
-`lock_run_tree`, then locks its subject and rereads root membership and inputs.
+`lock_run_tree` as named system work, then locks its subject and rereads root membership and inputs.
 Register contributing roots and obligations in the owning write transaction, before
 relying on committed wakes or dispatch.
 Hooks must

@@ -235,6 +235,29 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
             )
         return replace(candidate, value=value, claims=claims, provider_metadata=metadata)
 
+    def fresh_authority_matches(
+        self, result: Any, claims: Mapping[str, Any], documents: Iterable[Mapping[str, Any]],
+        retired: Mapping[str, str],
+    ) -> bool:
+        """Require a fresh read to prove the retained facts at their mapped identities."""
+        mapping = {
+            ref["selector"]: ref["identity"] for document in documents for ref in (document, *document["lines"])
+        }
+        for pointer, entries in self.claims.items():
+            if not entries:
+                continue
+            destination = self._authority_destination(pointer, mapping, retired)
+            if destination is None:
+                continue
+            if not claims.get(destination):
+                return False
+            try:
+                if canonical_json(self.fact(pointer)) != canonical_json(json_pointer_value(result, destination)):
+                    return False
+            except KeyError:
+                return False
+        return True
+
     def _authority_destination(
         self, pointer: str, mapping: Mapping[str, str], retired: Mapping[str, str]
     ) -> str | None:

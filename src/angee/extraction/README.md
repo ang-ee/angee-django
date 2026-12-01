@@ -22,8 +22,9 @@ to resolve a pinned source contract. The returned `CurrentExtraction.anchor` is
 the first retained evidence row of the contract, suitable for a stable reference
 alongside the logical document identity. `current_for_attempt(anchor, ...)` resolves
 its current attempt. `current_documents` denotes identities whose selectors refer
-to values in that attempt, including the admitted values of an initial partial
-read. If a failed or held attempt retained an earlier map, those selectors
+to values in that attempt, including partial reads with proven correspondence.
+A fresh attempt that cannot prove continuity of a previously grounded fact is
+held for review. If a failed or held attempt retained an earlier map, those selectors
 belong to `identity_authority`. Historical selectors cannot read current candidate
 values. Profiles and schemas keep independent authority, with compatible retained
 history reused. A different profile or schema cannot replace an anchored head.

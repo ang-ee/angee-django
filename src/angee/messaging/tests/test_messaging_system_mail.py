@@ -35,6 +35,7 @@ from rebac.models import PermissionAuditEvent, active_relationship_model
 from angee.base.fields.implementation import impl_choices_enum
 from angee.base.models.identity import public_id_of
 from angee.iam.testing import create_platform_admin
+from angee.integrate.errors import IntegrationError
 from angee.integrate.testing.records import make_integration
 from angee.jobs.enqueue import celery_app
 from angee.messaging.backends import OutboundEmailChannelMissing, OutboundEmailNotConfigured, SystemChannelMissing
@@ -1582,3 +1583,37 @@ def test_confirmed_absent_superseded_mail_is_fenced_from_fresh_provider_effect(g
     first.refresh_from_db()
     assert first.delivery_superseded and first.status == first.MessageStatus.FAILED
     assert not first.delivery_needs_reconciliation and first.delivery_claim is None
+
+
+@pytest.mark.parametrize("settlement", [{"contention": True}, {"error": IntegrationError("Transport refused.")}])
+def test_superseded_fresh_claim_accepts_same_claim_proof_of_no_effect(guarded_mail, settlement):
+    _, send = guarded_mail
+    first = send("readable")
+    claimed = Message.objects.claim_delivery(first.pk, token=first.external_id)
+    with system_context(reason="tests.messaging.admission.owner"):
+        Message.objects.supersede_delivery(first, reason="tests.messaging.admission.supersede")
+    assert Message.objects.record_delivery(
+        first.pk, token=first.external_id, claim=claimed.delivery_claim, fresh_claim=True, **settlement,
+    ) == "failed"
+    first.refresh_from_db()
+    assert first.delivery_superseded and not first.delivery_needs_reconciliation
+
+
+def test_the_guard_is_evaluated_after_transport_discovery(guarded_mail, monkeypatch):
+    _, send = guarded_mail
+    message = send("readable")
+    discovered = []
+
+    def check_stored(_channel):
+        discovered.append(True)
+
+    def refuse_after_preparation(cls, candidate, context):
+        assert discovered
+        raise PermissionDenied("Access was revoked during transport preparation.")
+
+    monkeypatch.setattr(Channel, "require_stored_discovery_ready", check_stored)
+    monkeypatch.setattr(ReportDeliveryAdmission, "admit", classmethod(refuse_after_preparation))
+    assert not deliver_message(message._meta.label_lower, message.pk, message.external_id).get("delivered")
+    message.refresh_from_db()
+    assert message.delivery_superseded
+    assert message.delivery_claim is None

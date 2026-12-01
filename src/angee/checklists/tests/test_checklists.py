@@ -1027,3 +1027,11 @@ def test_explicit_supersession_needs_current_readable_replacement_findings(world
     stale = _assert_parity(world, world.writer)
     assert stale.status == "risk"
     assert any(item.result == old for item in stale.items)
+
+
+def test_capturing_or_publishing_a_checklist_token_requires_evaluation_authority(world: Any) -> None:
+    with actor_context(world.reader):
+        with pytest.raises(PermissionDenied):
+            world.inspection.checklist_revision()
+        with pytest.raises(PermissionDenied):
+            world.inspection.checklist_record_batch(revision=None, results=())

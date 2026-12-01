@@ -46,9 +46,9 @@ from angee.base.expressions import JSONArraySubquery
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_for
-from angee.base.permissions import _arrows, effective_rebac_definition, require_rebac_queryset
+from angee.base.permissions import _arrows, candidate_relationships, effective_rebac_definition, require_rebac_queryset
 from angee.base.prefetch import InstancePrefetch
-from angee.base.querysets import AngeeQuerySet, row_lock_paths
+from angee.base.querysets import AngeeQuerySet, row_lock_queryset
 from angee.checklists.contracts import (
     ATTENTION_STATUSES,
     PASSING_STATUSES,
@@ -821,9 +821,25 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             raise TypeError(f"{type(record)._meta.label} does not compose ChecklistMixin.")
         return type(record).checklist()
 
+    def _require_evaluation(self, record: ChecklistMixin) -> None:
+        if is_sudo():
+            return
+        actor = current_actor()
+        if actor is not None:
+            candidate = self.model(**generic_target(record).lookups(self.model, "record"))
+            policy = candidate_relationships(candidate, "target_write")
+            if policy is not None and policy.allows(actor, "target_write"):
+                return
+        raise PermissionDenied("The actor cannot evaluate this record's checklist.")
+
+    def revision(self, record: ChecklistMixin) -> str | None:
+        """Capture the exact canonical read token in the authorized evaluation snapshot."""
+        self._checklist(record)
+        self._require_evaluation(record)
+        return self._revision(record)
+
     @staticmethod
-    def revision(record: ChecklistMixin) -> str | None:
-        """Capture the exact canonical read token in the caller's evaluation snapshot."""
+    def _revision(record: ChecklistMixin) -> str | None:
         model = type(record)
         expression = model.checklist_revision_expression()
         if expression is None:
@@ -843,14 +859,16 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         or contribute versions/query membership to the canonical revision.
         """
         checklist = self._checklist(record)
+        self._require_evaluation(record)
         findings = tuple(results)
         by_key = {finding.key: finding for finding in findings}
         if len(by_key) != len(findings) or by_key.keys() != set(checklist.keys):
             raise ValidationError({"results": "A batch requires exactly one finding for every declared item."})
         model = type(record)
         with transaction.atomic():
-            model._base_manager.select_for_update(no_key=True, of=row_lock_paths(model)).get(pk=record.pk)
-            if revision is None or revision != self.revision(record):
+            row_lock_queryset(model, no_key=True).get(pk=record.pk)
+            self._require_evaluation(record)
+            if revision is None or revision != self._revision(record):
                 raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")
             return tuple(self._append(record, checklist, by_key[key], revision) for key in checklist.keys)
 

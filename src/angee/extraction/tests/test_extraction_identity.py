@@ -119,7 +119,9 @@ def test_exact_retained_carriers_preserve_json_scalar_types(evidence, original, 
 def test_source_hold_separates_a_current_attempt_from_historical_authority(evidence):
     retain, values = evidence
     first = retain()
-    held = retain(request_key="read-failed", error_code="source_hold")
+    held = retain(
+        request_key="read-failed", error_code="source_hold", result=replace(values["result"], value={}, claims={}),
+    )
     view = Extraction.objects.current_for(
         values["target"], profile=values["profile"], schema=values["schema"], actor=values["actor"],
     )
@@ -162,3 +164,25 @@ def test_a_parallel_schema_never_replaces_the_pinned_source_contract(evidence):
         Extraction.objects.current_for_attempt(
             first, profile=values["profile"], schema=other_schema, actor=values["actor"],
         )
+
+
+def test_a_fresh_partial_attempt_keeps_proven_current_correspondence(evidence):
+    retain, values = evidence
+    first = retain()
+    partial = retain(request_key="partial-next", error_code="source_hold")
+    view = Extraction.objects.current_for_attempt(
+        first, profile=values["profile"], schema=values["schema"], actor=values["actor"],
+    )
+    assert view.attempt == view.identity_authority == partial
+    assert view.current_documents == first.document_refs
+
+
+def test_a_changed_fresh_read_holds_previous_grounded_facts(evidence):
+    retain, values = evidence
+    first = retain()
+    edited = deepcopy(values["result"].value)
+    edited["documents"][0]["title"] = "Changed"
+    held = retain(request_key="new-value", result=replace(values["result"], value=edited))
+    assert held.outcome["code"] == "source_hold:source_authority_conflict"
+    assert held.current_document_refs == ()
+    assert first.selected_document(first.document_refs[0].identity)[0]["title"] == "Note"

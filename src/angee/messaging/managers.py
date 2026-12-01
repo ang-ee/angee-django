@@ -4046,7 +4046,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
     def record_delivery(
         self, pk: Any, *, token: str, claim: UUID | None, outcome: DeliveryOutcome | None = None,
         error: Exception | None = None, contention: bool = False, sent_at: datetime | None = None,
-        pre_send_refusal: bool = False,
+        pre_send_refusal: bool = False, fresh_claim: bool = False,
     ) -> str:
         """Settle acceptance or refusal once; contention does not consume an attempt.
 
@@ -4084,6 +4084,14 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     and not isinstance(error, (IntegrationError, AddressNotAllowedError))
                 )
             )
+            if reconciling and row.delivery_superseded and fresh_claim and (
+                contention or error is not None and not uncertain_error
+                or outcome is not None and not outcome.accepted
+            ):
+                # The same fresh claim has definitely had no effect. Supersession
+                # marked uncertainty while the worker still owned that effect fence.
+                self._cancel_delivery_row(row, supersede=True, known_absent=True)
+                return "failed"
             if reconciling and not (outcome is not None and outcome.accepted):
                 status_changed = row.status != "uncertain"
                 row.status = self.model.MessageStatus.UNCERTAIN
