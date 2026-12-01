@@ -39,7 +39,7 @@ its jj recipes.
   facebook, meta). Present only under the full profile.
 - **`angee-arp/`** — arpee, the ARP product: the clean-room Odoo port as
   `arp.*` consumer addons. Present only when the stack opts in
-  (`include_arp` — the repo is private).
+  (`include_arp`).
 - **`.work/`** — the private work-state repo (plans, notes, memory,
   handovers), present when the stack wires a work-state source or attaches a
   Jujutsu workspace of its shared store. Shared across checkouts: **commit and
