@@ -123,6 +123,8 @@ class NotionAPI:
             )
         key = path.split("/")[1]
         if path.endswith("/markdown"):
+            if key not in self.bodies:
+                return httpx2.Response(404)
             return httpx2.Response(
                 200,
                 json={
@@ -1159,3 +1161,133 @@ def test_first_stream_declaration_reads_committed_config_for_an_earlier_loaded_b
         backend = NotionBackend(earlier)
         definition = next(item for item in backend.streams() if item.partition == binding["data_source_id"])
     assert definition.key == "mapped:0020"
+
+
+def omitted(block):
+    return f'<unknown url="https://www.notion.so/{UUID(int=1).hex}#{UUID(block).hex}" alt="Omitted section"/>'
+
+
+def truncated_markdown(api, key, markdown, *omitted_ids):
+    api.refusals[f"pages/{key}/markdown"] = httpx2.Response(
+        200, json={
+            "object": "page_markdown", "id": key, "markdown": markdown,
+            "truncated": True, "unknown_block_ids": omitted_ids,
+        },
+    )
+
+
+def test_recovered_subtree_replays_complete_body_using_original_and_fetched_evidence(bridge, api):
+    root = api.add(node(1, "Root"))
+    child = api.add(node(2, "Child"), searchable=False)
+    leaf = api.add(node(3, "Leaf"), "Leaf content", searchable=False)
+    original = f"Before\n\n{omitted(child)}\n\nAfter"
+    truncated_markdown(api, root, original, child)
+    truncated_markdown(api, child, f"Child content\n\n{omitted(leaf)}", leaf)
+    assert sync_bridge(bridge) == 1
+    page = targets(bridge)[root]
+    assert page.markdown.body == "Before\n\nChild content\n\nLeaf content\n\nAfter"
+    link = bridge.sync_streams.get().links.get(external_key=root)
+    assert not link.failures(open_only=True)
+    assert link.source_payload["content"]["markdown"] == original
+    assert link.source_payload["unresolved_blocks"] == []
+    assert sync_bridge(bridge) == 0
+    for key in (root, child, leaf):
+        assert api.requests.count(("GET", f"pages/{key}/markdown")) == 1
+
+
+def test_partial_first_import_binds_one_page_and_keeps_native_retry(bridge, api):
+    root = api.add(node(1, "Root"))
+    child = str(UUID(int=2))
+    truncated_markdown(api, root, f"Visible content\n\n{omitted(child)}", child)
+    assert sync_bridge(bridge) == 1
+    page = targets(bridge)[root]
+    assert "Incomplete Notion import" in page.markdown.body
+    assert "Visible content" in page.markdown.body
+    assert f"#{UUID(child).hex}" in page.markdown.body
+    link = bridge.sync_streams.get().links.get(external_key=root)
+    assert link.target.pk == page.pk
+    failure, = link.failures(open_only=True)
+    assert failure.code == "notion_incomplete_markdown"
+    assert failure.details["unknown_blocks"] == [child]
+    assert failure.details["unavailable_blocks"] == {child: 404}
+    assert sync_bridge(bridge) == 0
+    assert targets(bridge)[root].markdown.body == page.markdown.body
+
+    api.add(node(2, "Child"), "Recovered section", searchable=False)
+    assert sync_bridge(bridge) == 1
+    completed = targets(bridge)[root]
+    assert completed.pk == page.pk
+    assert completed.markdown.body == "Visible content\n\nRecovered section"
+    link.refresh_from_db()
+    assert not link.failures(open_only=True)
+
+
+def test_completion_of_partial_page_respects_local_body_edits(bridge, api):
+    root = api.add(node(1, "Root"))
+    child = str(UUID(int=2))
+    truncated_markdown(api, root, omitted(child), child)
+    sync_bridge(bridge)
+    page = targets(bridge)[root]
+    with actor_context(bridge.owner):
+        MarkdownPage.objects.write_body(page, "Local edit")
+    api.add(node(2, "Child"), "Recovered section", searchable=False)
+    sync_bridge(bridge)
+    assert targets(bridge)[root].markdown.body == "Local edit"
+    link = bridge.sync_streams.get().links.get(external_key=root)
+    assert any(failure.kind == SyncFailureKind.CONFLICT for failure in link.failures(open_only=True))
+
+
+def test_subtree_cycle_and_duplicate_markers_stay_incomplete(bridge, api):
+    root = api.add(node(1, "Root"))
+    child = api.add(node(2, "Child"), searchable=False)
+    duplicate = api.add(node(3, "Duplicate"), "Do not place twice", searchable=False)
+    truncated_markdown(api, root, f"{omitted(child)}\n\n{omitted(duplicate)}\n\n{omitted(duplicate)}", child, duplicate)
+    truncated_markdown(api, child, f"Child content\n\n{omitted(root)}", root)
+    sync_bridge(bridge)
+    assert "Child content" in targets(bridge)[root].markdown.body
+    assert "Do not place twice" not in targets(bridge)[root].markdown.body
+    link = bridge.sync_streams.get().links.get(external_key=root)
+    assert {root, duplicate} == set(link.failures(open_only=True)[0].details["unknown_blocks"])
+    assert api.requests.count(("GET", f"pages/{root}/markdown")) == 1
+    assert api.requests.count(("GET", f"pages/{duplicate}/markdown")) == 1
+
+
+def test_mapping_body_recovery_does_not_import_partial_mapped_body(bridge, api, source_binding):
+    binding, save = source_binding
+    save({**binding, "field_map": {**binding["field_map"], "value": "$body"}})
+    root = add_mapped_row(api, binding, 81, "Body")
+    child = str(UUID(int=2))
+    truncated_markdown(api, root, f"Visible content\n\n{omitted(child)}", child)
+    sync_bridge(bridge)
+    link = selected_stream(bridge, binding).links.get(external_key=root)
+    assert link.target is None
+    assert link.failures(open_only=True)[0].code == "notion_incomplete_markdown"
+
+
+def test_subtree_requests_are_bounded_and_excess_ids_remain_visible(bridge, api):
+    root = api.add(node(1, "Root"))
+    children = [api.add(node(i, f"Child {i}"), f"Body {i}", searchable=False) for i in range(2, 35)]
+    truncated_markdown(api, root, "\n\n".join(map(omitted, children)), *children)
+    sync_bridge(bridge)
+    link = bridge.sync_streams.get().links.get(external_key=root)
+    assert link.failures(open_only=True)[0].details["unknown_blocks"] == children[-1:]
+    body = targets(bridge)[root].markdown.body
+    assert "Incomplete Notion import" in body
+    assert "Body 33" in body
+    assert "Body 34" not in body
+    assert sum(path.endswith("/markdown") for _, path in api.requests) == 33
+
+
+def test_transient_subtree_refusal_does_not_create_a_partial_page(bridge, api):
+    root = api.add(node(1, "Root"))
+    child = str(UUID(int=2))
+    truncated_markdown(api, root, omitted(child), child)
+    api.refusals[f"pages/{child}/markdown"] = httpx2.Response(429, headers={"Retry-After":"12"})
+    backend = NotionBackend(bridge)
+    stream = open_stream(bridge, "pages", "", backend)
+    with pytest.raises(NotionResponseError) as error:
+        advance_stream(stream, backend)
+    assert error.value.retry_after == timedelta(seconds=12)
+    stream.refresh_from_db()
+    assert not stream.cursor
+    assert not stream.links.exists()
