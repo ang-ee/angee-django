@@ -665,10 +665,12 @@ def test_a_child_declares_items_on_the_rows_its_canonical_parent_carries(world: 
     rows = CraneInspection.objects.with_actor(world.writer).filter(pk=crane.pk)
     [row] = rows.prefetch_related(
         models.Prefetch(
-            "_checklist_latest", queryset=ChecklistResult.objects.with_actor(world.writer), to_attr="latest"
+            "_checklist_page", queryset=ChecklistResult.objects.with_actor(world.writer), to_attr="page_assessment"
         ),
     )
-    assert [(entry.result.key, entry.result.status) for entry in row.latest] == [("load", "risk")]
+    key, projected = row.page_assessment
+    assert key == crane.pk
+    assert projected == assessed
     with pytest.raises(ValidationError):
         with actor_context(world.writer):
             world.inspection.checklist_record("load", "passed")
