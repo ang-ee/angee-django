@@ -110,9 +110,9 @@ describe("markdown widgets", () => {
     const resolve = vi.fn(() => ({ href: "/knowledge/guide", broken: false }));
     const Preview = markdownPreviewWidget.read;
     render(<WikilinkProvider resolve={resolve}>
-      <Preview value="[A **bold** guide](<wikilink:Guide%20%23%20%5Bone%5D>)" />
+      <Preview value="[A **bold** guide](<wikilink:Guide%20%23%20%5Bone%5D#topic%20one>)" />
     </WikilinkProvider>);
-    expect(resolve).toHaveBeenCalledWith("Guide # [one]");
+    expect(resolve).toHaveBeenCalledWith("Guide # [one]", "topic one");
     expect(screen.getByRole("link", { name: "A bold guide" }).getAttribute("href")).toBe("/knowledge/guide");
     expect(screen.getByText("bold").tagName).toBe("STRONG");
   });

@@ -33,10 +33,12 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
     if (readError) return readError;
     return <EmptyState fill icon="note" title={t("page.notFoundTitle")} description={t("page.notFoundDescription")} />;
   }
-  return <WikilinkProvider resolve={(title) => {
-    const pageTitle = title.split("#", 1)[0]!.trim();
-    const target = detail.wikilinks.find((link) => link.title === pageTitle)?.page;
-    return target ? { broken: false, href: href("knowledge.page", { id: target }) } : { broken: true };
+  return <WikilinkProvider resolve={(title, fragment) => {
+    const target = detail.wikilinks.find((link) => link.title === title)?.page;
+    if (!target) return { broken: true };
+    const pageHref = href("knowledge.page", { id: target });
+    const anchor = fragment ? `#${encodeURIComponent(fragment)}` : "";
+    return { broken: false, href: pageHref + anchor };
   }}>
     {readError}
     <Form key={pageId} resource={PAGE_MODEL} id={pageId} headerDensity="compact"
