@@ -35,25 +35,25 @@ class GraphEntity(BaseModel):
     kind: Kind
     description: Description
 
+    @property
+    def identity(self) -> tuple[str, str]:
+        return entity_key(self.name), self.kind
 
-class GraphClaim(BaseModel):
+
+class GraphEdge[EndpointT: str | GraphEntity = Name | GraphEntity](BaseModel):
+    """An extracted claim preserving endpoint identity and its evidence."""
+
     model_config = ConfigDict(extra="forbid")
 
     predicate: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
     description: Description
     strength: float = Field(gt=0, le=1, allow_inf_nan=False)
+    subject: EndpointT
+    object: EndpointT
 
 
-class GraphEdge(GraphClaim):
-    subject: Name
-    object: Name
-
-
-class ExtractedRelationship(GraphClaim):
-    """A provider claim declares both entity endpoints within the claim."""
-
-    subject: GraphEntity
-    object: GraphEntity
+ExtractedRelationship = GraphEdge[GraphEntity]
+"""Provider claims declare the full identity of both endpoints."""
 
 
 class PassageExtraction(BaseModel):
@@ -68,24 +68,13 @@ class PassageExtraction(BaseModel):
         """Normalize inline declarations into the existing, strictly validated graph."""
 
         entities = list(self.entities)
-        known = {(entity_key(entity.name), entity.kind) for entity in entities}
-        edges = []
+        known = {entity.identity for entity in entities}
         for edge in self.edges:
             for entity in (edge.subject, edge.object):
-                identity = (entity_key(entity.name), entity.kind)
-                if identity not in known:
-                    known.add(identity)
+                if entity.identity not in known:
+                    known.add(entity.identity)
                     entities.append(entity)
-            edges.append(
-                GraphEdge(
-                    subject=edge.subject.name,
-                    object=edge.object.name,
-                    predicate=edge.predicate,
-                    description=edge.description,
-                    strength=edge.strength,
-                )
-            )
-        return graph_type(entities=entities, edges=edges)
+        return graph_type(entities=entities, edges=self.edges)
 
 
 class PassageGraph(BaseModel):
@@ -98,7 +87,7 @@ class PassageGraph(BaseModel):
 
     @model_validator(mode="after")
     def grounded_endpoints(self) -> Self:
-        keys = [(entity_key(item.name), item.kind) for item in self.entities]
+        keys = [item.identity for item in self.entities]
         if len(set(keys)) != len(keys):
             raise ValueError("Passage entities must have distinct normalized names and kinds.")
         if any(len(key) > 200 or not key for key, _ in keys):
@@ -108,17 +97,24 @@ class PassageGraph(BaseModel):
         return self
 
     def named_edges(self) -> Iterator[tuple[GraphEdge, int, int]]:
-        """Resolve each endpoint name to its unique position in the emitted entities."""
+        """Resolve typed endpoints by identity and legacy names when unambiguous."""
 
-        positions: dict[str, list[int]] = defaultdict(list)
-        for index, entity in enumerate(self.entities):
-            positions[entity_key(entity.name)].append(index)
+        positions = {entity.identity: index for index, entity in enumerate(self.entities)}
+        names: dict[str, list[int]] = defaultdict(list)
+        for (name, _kind), index in positions.items():
+            names[name].append(index)
+
+        def resolve(endpoint: str | GraphEntity) -> int | None:
+            if isinstance(endpoint, GraphEntity):
+                return positions.get(endpoint.identity)
+            matches = names[entity_key(endpoint)]
+            return matches[0] if len(matches) == 1 else None
+
         for edge in self.edges:
-            subject = positions[entity_key(edge.subject)]
-            target = positions[entity_key(edge.object)]
-            if len(subject) != 1 or len(target) != 1 or subject == target:
+            subject, target = resolve(edge.subject), resolve(edge.object)
+            if subject is None or target is None or subject == target:
                 raise ValueError("Every edge needs two distinct, uniquely named entities from this passage.")
-            yield edge, subject[0], target[0]
+            yield edge, subject, target
 
     @classmethod
     def extract(cls, model: Any, text: str, *, kinds: list[str], options: GraphOptions) -> Self:

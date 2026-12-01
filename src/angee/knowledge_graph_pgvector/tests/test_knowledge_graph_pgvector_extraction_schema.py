@@ -90,15 +90,13 @@ def test_inline_endpoints_form_the_canonical_graph_without_standalone_reference_
     assert [(left, right) for _, left, right in graph.named_edges()] == [(0, 1), (0, 1)]
 
 
-@pytest.mark.parametrize("change", ["invalid kind", "ambiguous name", "self edge", "extra endpoint property"])
+@pytest.mark.parametrize("change", ["invalid kind", "self edge", "extra endpoint property"])
 def test_inline_endpoint_invariants_fail_without_discarding_edges(change):
     model = Mock()
     entities = []
     relationship = {**EDGE, "subject": ALPHA, "object": BETA}
     if change == "invalid kind":
         relationship["object"] = {**BETA, "kind": "person"}
-    elif change == "ambiguous name":
-        entities = [{**ALPHA, "name": "Ａlpha", "kind": "place"}]
     elif change == "self edge":
         relationship["object"] = {**ALPHA, "name": "Ａlpha"}
     else:
@@ -106,3 +104,19 @@ def test_inline_endpoint_invariants_fail_without_discarding_edges(change):
     model.infer.return_value.output = {"entities": entities, "edges": [relationship]}
     with pytest.raises(ValidationError):
         PassageGraph.extract(model, "Alpha describes Beta.", kinds=["concept", "place"], options=GraphOptions())
+
+
+def test_typed_endpoints_disambiguate_same_name_by_kind_and_keep_evidence():
+    model = Mock()
+    other = {**ALPHA, "name": "Ａlpha", "kind": "place", "description": "A place with the same name."}
+    relationship = {**EDGE, "subject": ALPHA, "object": other}
+    model.infer.return_value.output = {"entities": [other], "edges": [relationship]}
+
+    graph = PassageGraph.extract(
+        model, "Alpha describes the place Alpha.", kinds=["concept", "place"], options=GraphOptions()
+    )
+
+    ((edge, subject, target),) = graph.named_edges()
+    assert (subject, target) == (1, 0)
+    assert (graph.entities[subject].kind, graph.entities[target].kind) == ("concept", "place")
+    assert edge.model_dump() == relationship
