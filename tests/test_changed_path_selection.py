@@ -166,7 +166,14 @@ def addon_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         {"leaf_label": "fixture_addons.leaf"},
     )
     paths = [path for path in files if path.name.startswith("test_")]
-    return tmp_path, graph, paths
+    try:
+        yield tmp_path, graph, paths
+    finally:
+        # Django's AppConfig loader imports fixture modules. Grimp resolves through
+        # that cache, so do not leave a previous temporary checkout's package loaded.
+        for name in tuple(sys.modules):
+            if name == "fixture_addons" or name.startswith("fixture_addons."):
+                del sys.modules[name]
 
 
 def test_selects_changed_leaf_and_reverse_consumers_without_its_prerequisite(addon_repo) -> None:
