@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar, cast
 from django.core import checks
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
 from django.db import models, transaction
+from django.utils.text import capfirst
 from django_compose.models import Composable
 from rebac import (
     RebacMixin,
@@ -40,7 +41,13 @@ from angee.base.models.merge_references import (
 )
 from angee.base.models.timestamps import TimestampMixin
 from angee.base.models.transitions import StateTransitionsMixin
-from angee.base.permissions import DirectRecordAccess, declared_grants, declared_rebac_definition, instance_actor
+from angee.base.permissions import (
+    DirectRecordAccess,
+    RecordGrant,
+    declared_grants,
+    declared_rebac_definition,
+    instance_actor,
+)
 from angee.base.querysets import row_lock_paths
 from angee.base.signals import record_access_revoked
 
@@ -229,11 +236,14 @@ class AngeeModel(
             raise ValidationError(f"{self._meta.label} {self.pk}: live references or grants prevent removal.")
         self.delete()
 
-    rebac_grantable: Mapping[str, str] = {}
-    """Direct relations clients may manage, mapped to their required permission.
+    rebac_grantable: Mapping[str, str | RecordGrant | tuple[str, str | None]] = {}
+    """Direct relations clients may manage, mapped to their required permission and label.
 
-    Models opt in explicitly, for example ``{"reader": "share"}``. The
-    composer carries the declaration onto the concrete runtime class and masks
+    Models opt in explicitly, for example ``{"reader": "share"}``, or
+    ``{"reviewer": RecordGrant("share", gettext_noop("Reviewer"))}`` to name the
+    relation where people grant it (:class:`~angee.base.permissions.RecordGrant`);
+    the composer renders a labelled grant as its plain ``(permission, label)`` pair.
+    The composer carries the declaration onto the concrete runtime class and masks
     inherited declarations on materialized child models, so an undeclared model
     has no record-share surface.
     """
@@ -320,9 +330,9 @@ class AngeeModel(
 
     @classmethod
     def get_rebac_grantable(cls) -> dict[str, str]:
-        """Return and validate this model's declared record-share relations."""
+        """Return and validate this model's declared record-share relations and their permissions."""
 
-        return declared_grants(cls)
+        return {relation: grant.permission for relation, grant in declared_grants(cls).items()}
 
     @classmethod
     def record_access_permission(cls, relation: str) -> str:
@@ -332,8 +342,24 @@ class AngeeModel(
         constructed, making the share surface unable to mint undeclared tuples.
         """
 
+        return cls._declared_grant(relation).permission
+
+    @classmethod
+    def record_access_label(cls, relation: str) -> str:
+        """Return the label people see for one declared relation: its declared source-language message.
+
+        It is never translated here, so the resource metadata emits the same label
+        in every language. A relation declared without a label is named after itself
+        (``free_busy`` is "Free busy"), as Django names a field without a ``verbose_name``.
+        """
+
+        label = cls._declared_grant(relation).label
+        return label if label is not None else capfirst(relation.replace("_", " "))
+
+    @classmethod
+    def _declared_grant(cls, relation: str) -> RecordGrant:
         try:
-            return cls.get_rebac_grantable()[relation]
+            return declared_grants(cls)[relation]
         except KeyError as error:
             raise ValueError(f"{cls._meta.label} does not declare grantable relation {relation!r}.") from error
 
