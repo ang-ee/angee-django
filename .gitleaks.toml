@@ -1,4 +1,4 @@
-# Repo-level gitleaks configuration. The CI lane (.github/workflows/gitleaks.yml)
+# Repo-level gitleaks configuration. The CI guards job (.github/workflows/ci.yml)
 # runs the gitleaks binary over full history; it picks this file up from the
 # repository root. Keep the default ruleset and only allowlist known false
 # positives with a pattern that cannot match a real credential.
@@ -19,19 +19,19 @@ id = "generic-api-key"
 [[rules.allowlists]]
 description = "Fake Django session keys in test fixtures."
 condition = "AND"
-paths = ['''^tests/''']
+paths = ['''(^|/)tests/''']
 regexTarget = "line"
 regexes = ['''Session\(session_key="[a-z0-9]{32}"\)''']
 [[rules.allowlists]]
 description = "A fixture name ending in key, then an empty idempotency key, reads as a key and its value."
 condition = "AND"
-paths = ['''^tests/''']
+paths = ['''(^|/)tests/''']
 regexTarget = "line"
 regexes = ['''name="Empty key", idempotency_key=""''']
 [[rules.allowlists]]
 description = "A calendar test's event identity (a series UID with its date) reads as a key and its value."
 condition = "AND"
-paths = ['''^tests/''']
+paths = ['''(^|/)tests/''']
 regexTarget = "line"
 regexes = ['''external_key="standup/20260316"''']
 
@@ -40,6 +40,6 @@ id = "private-key"
 [[rules.allowlists]]
 description = "Test parameters that pass a bare PEM header as an invalid key file; a real key has a newline, never a closing quote, after its header."
 condition = "AND"
-paths = ['''^tests/''']
+paths = ['''(^|/)tests/''']
 regexTarget = "match"
 regexes = ['''^-----BEGIN PRIVATE KEY-----", ''']
