@@ -1568,7 +1568,8 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
             if owner_id is None or str(locked.owner_id or "") == str(owner_id):
                 return
             user = get_user_model().objects.get(pk=owner_id)
-            locked.grant_record_access("viewer", user)
+            # The dedup decision is the authority; the ambient actor need not hold `share` on another owner's row.
+            locked.system_grant_record_access("viewer", user)
 
     @property
     def storage(self) -> StorageBackend:
