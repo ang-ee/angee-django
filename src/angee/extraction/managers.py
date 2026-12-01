@@ -469,7 +469,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
                 existing.require_request_digest(values["outcome"]["request_digest"])
                 return existing
             files = self._lock_prepared_inputs(sources, verified) if base is None else {}
-            previous = lineage.head
+            previous = self._retained_head(lineage.head_id)
             if values["outcome"]["kind"] == ExtractionStatus.FAILED and (mapping or retirement):
                 raise ValidationError("A retained source hold cannot remap or retire identities.")
             if base is not None and (previous is None or previous.pk != base.pk):
@@ -811,10 +811,14 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         with system_context(reason="resolve extraction lineage head"):
             lineage = self.model._meta.apps.get_model("extraction.ExtractionLineage").objects
             rows = lineage.lock_if_supported() if lock else lineage
-            head = rows.get(pk=base.lineage_id).head
+            head = self._retained_head(rows.get(pk=base.lineage_id).head_id)
         if head is None or head.schema_digest != base.schema_digest or str(head.profile) != str(base.profile):
             raise ValidationError("The current evidence contract differs from the base.")
         return head
+
+    def _retained_head(self, head_id: Any) -> ExtractionT | None:
+        """Resolve the retained FK through this manager's composed model."""
+        return self.model._base_manager.get(pk=head_id) if head_id is not None else None
 
     def reused_inference(
         self, base: ExtractionT, request_key: str, *, actor: Any, correspondence: bool = False,

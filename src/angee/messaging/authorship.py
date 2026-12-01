@@ -65,17 +65,23 @@ def invalidate_author_proof(
             message.objects.using(using).filter(pk__in=proved).update(original_author=None)
 
 
-def invalidate_removed_content(sender: type[models.Model], instance: models.Model, **kwargs: Any) -> None:
+def invalidate_removed_content(
+    sender: type[models.Model],
+    instance: models.Model,
+    *,
+    using: str,
+    origin: models.Model | models.QuerySet | None = None,
+    **kwargs: Any,
+) -> None:
     """Clear proof for part deletion or a removed referent that nulls a Part FK."""
-    using = kwargs["using"]
-    label = sender._meta.concrete_model._meta.label_lower
+    label = (sender._meta.concrete_model or sender)._meta.label_lower
     if label == "messaging.part":
-        origin = kwargs.get("origin")
-        owner = origin.model if isinstance(origin, models.QuerySet) else type(origin)
-        removed_envelopes = {"messaging.message", "messaging.thread", "messaging.channel"}
-        if origin is not None and owner._meta.concrete_model._meta.label_lower in removed_envelopes:
-            return
-        invalidate_author_proof(using=using, message_ids=(instance.message_id,))
+        if origin is not None:
+            owner = origin.model if isinstance(origin, models.QuerySet) else type(origin)
+            root = (owner._meta.concrete_model or owner)._meta.label_lower
+            if root in {"messaging.message", "messaging.thread", "messaging.channel"}:
+                return
+        invalidate_author_proof(using=using, message_ids=(instance.serializable_value("message"),))
         return
     part = apps.get_model("messaging", "Part")
     relation = "fragment_id" if label == "messaging.fragment" else "file_id"
