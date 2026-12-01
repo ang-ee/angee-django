@@ -42,7 +42,9 @@ use the native compiler owner for generic Django composition.
    addon index. Do not introduce a parallel discovery cache or loader.
 5. Change dependencies at the owning package's `pyproject.toml` or JS manifest,
    update the concern row in `docs/stack.md`, and regenerate the native lock at
-   its owner. Root releases select the framework cohort; fixtures and examples
+   its owner ([relock](../../../docs/checks.md#choose-the-working-directory)), in
+   a pull request of its own ([why](../../../docs/checks.md#what-ci-actually-runs)).
+   Root releases select the framework cohort; fixtures and examples
    retain independent versions. The external backend has its own release process.
 6. A template change preserves Copier answers and relative-path semantics across
    project, stack and workspace templates. Shared Python runtime settings live
