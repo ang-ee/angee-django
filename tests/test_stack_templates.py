@@ -1753,13 +1753,13 @@ def test_dev_stack_declares_the_framework_sources_and_the_src_workspace() -> Non
         "cache_path": "sources/angee-messaging-bridges",
     }
 
-    # arpee is its own opt-in (a private product repo): absent from base AND
+    # arpee is its own opt-in (a separate product repo): absent from base AND
     # full profiles, declared only by include_arp.
     arp = _render_dev_stack(include_arp=True)
     assert set(arp["sources"]) == {"app", "framework", "angee", "angee-arp"}
     assert arp["sources"]["angee-arp"]["repo"] == "https://github.com/ang-ee/angee-arp.git"
     assert arp["sources"]["angee-arp"]["cache_path"] == "sources/angee-arp"
-    # The private repo's clone URL is an answer, so a deployment's SSH remote
+    # The ARP clone URL is an answer, so a deployment's SSH remote
     # survives a stack update instead of reverting to the https default.
     ssh = _render_dev_stack(include_arp=True, arp_repo="git@github-example:org/repo.git")
     assert ssh["sources"]["angee-arp"]["repo"] == "git@github-example:org/repo.git"

@@ -116,7 +116,7 @@ def test_projects_demo_graph_keeps_work_optional(with_work: bool) -> None:
 def test_integrate_config_installs_public_oauth_provider_resources() -> None:
     """Integrate ships public OAuth clients without deployment secrets; vendor addons ship their own."""
 
-    config = apps.get_app_config("integrate")
+    config = AppConfig.create("angee.integrate")
     manifest = resource_manifest_for(config)
 
     assert manifest["install"] == (
@@ -127,7 +127,7 @@ def test_integrate_config_installs_public_oauth_provider_resources() -> None:
     rows = entry.read_groups()[0].dataset.dict
 
     assert {row["_xref"] for row in rows} == {"oauth_grok"}
-    anthropic = apps.get_app_config("agents_integrate_anthropic")
+    anthropic = AppConfig.create("angee.agents_integrate_anthropic")
     anthropic_manifest = resource_manifest_for(anthropic)
     declaration = next(item for item in anthropic_manifest["install"]
                        if item["path"] == "resources/install/010_integrate.oauthclient.yaml")
@@ -195,7 +195,10 @@ def test_iam_config_owns_shared_demo_users() -> None:
     manifest = resource_manifest_for(config)
 
     assert manifest["demo"] == (
-        {"path": "resources/demo/010_iam.user.yaml", "adopt": "username"},
+        {
+            "path": "resources/demo/010_iam.user.yaml",
+            "create_only": ("username", "email", "password", "is_staff", "is_superuser", "is_active"),
+        },
         {
             "path": "resources/demo/030_iam.admin_grant.yaml",
             "kind": "grants",

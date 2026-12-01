@@ -399,22 +399,22 @@ work_state_ref:
   help: Mainline ref for the work-state source clone.
 
 # Opt-in: arpee, the ARP product (a clean-room Odoo port as arp.* consumer
-# addons). Declares the PRIVATE ang-ee/angee-arp repo as a source with its
+# addons). Declares the ang-ee/angee-arp repo as a source with its
 # workspace slot, addon dir, and web globs — the addons stay out of
 # INSTALLED_APPS until installed (the marketplace catalogs and composes them).
 include_arp:
   type: bool
   default: false
-  help: Declare the private ang-ee/angee-arp source (arpee's arp.* addons) with its slot, addon dir, and web globs.
+  help: Declare the ang-ee/angee-arp source (arpee's arp.* addons) with its slot, addon dir, and web globs.
 
-# The ARP source is private, so a deployment often fetches it over SSH with a
-# deploy key behind a host alias (e.g. git@github-example:org/repo.git). The URL
-# is an answer, recorded like any other, so a stack update keeps it.
+# Deployments can override the ARP remote, for example to use a deploy key
+# behind an SSH host alias (git@github-example:org/repo.git). The URL is a
+# recorded answer so stack updates preserve the selection.
 arp_repo:
   type: str
   default: "https://github.com/ang-ee/angee-arp.git"
   when: "{{ include_arp }}"
-  help: Clone URL of the ARP source; set an SSH remote to fetch the private repo with a deploy key.
+  help: Clone URL of the ARP source; set an SSH remote when fetching with a deploy key.
 
 
 django_port:

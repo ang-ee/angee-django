@@ -34,8 +34,8 @@ from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.origins import PublicOriginUnavailable, configured_public_origin
+from angee.base.testing.implementations import BaseImplementation
 from tests.proposals_models import Round
-from tests.test_impl import _BaseImpl
 from tests.test_zed_extensions import _addon, _apply_emitted_schema_paths, _contrib_addon
 
 
@@ -83,13 +83,13 @@ def test_impl_registry_check_covers_bad_paths_wrong_bases_and_keys() -> None:
         ANGEE_TEST_IMPLS={
             "missing": "tests.test_impl.MissingImpl",
             "wrong_base": "builtins.str",
-            "wrong_key": "tests.test_impl._BaseImpl",
+            "wrong_key": "angee.base.testing.implementations.BaseImplementation",
         },
     ):
-        errors = check_impl_registry(_BaseImpl)
+        errors = check_impl_registry(BaseImplementation)
     assert [error.id for error in errors] == ["angee.E003", "angee.E004", "angee.E004"]
     assert "MissingImpl" in errors[0].msg
-    assert "is not a _BaseImpl" in errors[1].msg
+    assert "is not a BaseImplementation" in errors[1].msg
     assert "with key 'base'" in errors[2].msg
 
 
@@ -98,8 +98,8 @@ def test_impl_checks_need_no_meta_declaration_and_preserve_empty_rowless_catalog
 
     with override_settings(ANGEE_EMPTY_IMPLS={}):
         assert check_impl_registry(_EmptyImpl) == []
-    with override_settings(ANGEE_TEST_IMPLS={"base": "tests.test_impl._BaseImpl"}):
-        assert ImplClassField(_BaseImpl).check() == []
+    with override_settings(ANGEE_TEST_IMPLS={"base": "angee.base.testing.implementations.BaseImplementation"}):
+        assert ImplClassField(BaseImplementation).check() == []
 
 
 def test_rowless_resource_check_validates_unused_entries_and_registers_once() -> None:
@@ -163,14 +163,13 @@ def test_installed_hook_owners_register_their_checks(monkeypatch) -> None:
     from angee.mcp.apps import check_settings as mcp_settings
     from angee.parties.apps import check_settings as parties_settings
     from angee.timeline.apps import check_settings as timeline_settings
-    from angee.webforms.apps import check_settings as webforms_settings
 
     # The source test host deliberately uses BareGraphQLConfig; exercise its
     # production ready hook explicitly without leaking check registrations.
     monkeypatch.setattr(registry, "registered_checks", registry.registered_checks.copy())
     GraphQLConfig("angee.graphql", apps.get_app_config("graphql").module).ready()
     for owner_check in (
-        base_settings, graphql_settings, mcp_settings, parties_settings, timeline_settings, webforms_settings,
+        base_settings, graphql_settings, mcp_settings, parties_settings, timeline_settings,
     ):
         assert owner_check in registry.registered_checks
         assert owner_check() == []
@@ -483,13 +482,13 @@ def test_each_seal_refuses_a_fragment_with_its_own_remedy(tmp_path: Path) -> Non
 
 
 @pytest.mark.django_db
-@override_settings(ANGEE_TEST_IMPLS={"base": "tests.test_impl._BaseImpl"})
+@override_settings(ANGEE_TEST_IMPLS={"base": "angee.base.testing.implementations.BaseImplementation"})
 def test_a_stored_implementation_key_nothing_registers_is_named_with_its_rows_and_its_remedy() -> None:
     """Rows stranded by a key that left its registry are found by the database check, never a plain one."""
 
     with isolate_apps("django.contrib.contenttypes") as isolated:
         class Chosen(models.Model):
-            impl = ImplClassField(_BaseImpl, default="base")
+            impl = ImplClassField(BaseImplementation, default="base")
 
             class Meta:
                 app_label = "contenttypes"

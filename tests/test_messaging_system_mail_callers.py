@@ -65,11 +65,12 @@ SHARED_STEP_CALLERS: frozenset[Path] = frozenset({Path("src/angee/messaging_temp
 
 @cache
 def _caller_sources() -> Mapping[Path, ast.Module]:
-    """Parse every Python file under ``src`` and ``examples``."""
+    """Parse source callers under ``src`` and ``examples``, outside addon test suites."""
 
     return {
-        path.relative_to(ROOT): ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        relative: ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for top in ("src", "examples") for path in sorted((ROOT / top).rglob("*.py"))
+        if (relative := path.relative_to(ROOT)).parts[:2] != ("src", "angee") or relative.parts[3:4] != ("tests",)
     }
 
 

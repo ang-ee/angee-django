@@ -583,6 +583,7 @@ dependencies = [
 
 [package.optional-dependencies]
 testing = [
+    { name = "iniconfig" },
     { name = "packaging" },
     { name = "pytest" },
     { name = "pytest-django" },
@@ -600,6 +601,7 @@ requires-dist = [
     { name = "django-sqids", specifier = ">=0.1" },
     { name = "django-yamlconf", specifier = ">=1.5.0" },
     { name = "django-zed-rebac", specifier = ">=0.39.0,<0.40" },
+    { name = "iniconfig", marker = "extra == 'testing'", specifier = ">=2.3" },
     { name = "jsonschema", extras = ["format-nongpl"], specifier = ">=4.26" },
     { name = "packaging", marker = "extra == 'testing'", specifier = ">=24" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2" },
@@ -3301,15 +3303,15 @@ wheels = [
 
 [[package]]
 name = "django-zed-rebac"
-version = "0.39.0"
+version = "0.39.3"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
     { name = "django-cte" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/24/4f/54548451bcfae330565a8ace2555e47675175c47e8c70e37637d982a429c/django_zed_rebac-0.39.0.tar.gz", hash = "sha256:b3fb9f7f05b5341da7b1d19d91536c3fd007a8de827253027df5cd47086addd3", size = 869932, upload-time = "2026-11-30T19:19:37.697Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d3/b5/2000bc947bc545ec1efa5f33beee883239e1320436fe1786424d35cc5f3a/django_zed_rebac-0.39.3.tar.gz", hash = "sha256:57e61ee4d393f844fe328410884c0a562f0f86a15c26c5fab41089ddc51a4549", size = 905459, upload-time = "2026-12-01T03:08:58.624Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d1/ce/a7f5b62e663129e58167eb63e4e3e72f54746a8d49a9838cf5c8496d29a5/django_zed_rebac-0.39.0-py3-none-any.whl", hash = "sha256:9b8a7b4e600f5ffe153098a82de4d9b4193bf880591405de289f043a11c6096a", size = 405901, upload-time = "2026-11-30T19:19:36.324Z" },
+    { url = "https://files.pythonhosted.org/packages/8f/83/ca4c6460f7e80663850ec4c1b097b2be9b775754777b50600cbbac72996b/django_zed_rebac-0.39.3-py3-none-any.whl", hash = "sha256:e267f468517fc9ca7764bac8e8cdca1da9a59f4673d6b9309e0c5f8a4ed80006", size = 413607, upload-time = "2026-12-01T03:08:57.14Z" },
 ]
 
 [package.optional-dependencies]

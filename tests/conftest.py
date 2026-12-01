@@ -1,50 +1,33 @@
-"""Shared pytest infrastructure for framework-core and source-addon tests."""
+"""Fixtures for the shared foundation, compiler and cross-addon contracts."""
 
 from __future__ import annotations
 
-import itertools
-import json
 import os
-import sys
-import tempfile
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
-from importlib.util import spec_from_file_location
-from pathlib import Path
-from types import ModuleType
-from typing import Any, cast
 
 import pytest
-import tomlkit
-from django.apps import AppConfig
-from django.contrib.auth import get_user_model
-from django.db import models
-from rebac import ObjectRef, actor_context, system_context, to_object_ref
-from rebac.roles import grant as grant_role
+from rebac import ObjectRef, to_object_ref
 
-from angee.agents.backends import InferenceBackend, InferenceModelSpec
 from angee.agents.testing import models as agents_models  # noqa: F401 -- register shared FK targets
 from angee.base.testing.fixtures import installed_app_registry as installed_app_registry
-from angee.base.testing.packages import write_addon_distribution
-from angee.checklists.testing import models as checklists_models  # noqa: F401 -- register checklist results
+from angee.base.testing.packages import make_addon as make_addon
+from angee.base.testing.packages import write_addon_package as write_addon_package
 from angee.decisions.testing import models as decisions_models  # noqa: F401 -- register shared FK targets
-from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
-from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.schema import GraphQLSchemas
+from angee.graphql.testing.documents import assert_private_hasura_insert_access as assert_private_hasura_insert_access
+from angee.graphql.testing.schemas import addon_schema as addon_schema
+from angee.iam.testing import create_platform_admin as create_platform_admin
 from angee.iam.testing import create_user as create_user
 from angee.iam_integrate_oidc.models import CredentialOidc as AbstractCredentialOidc
 from angee.iam_integrate_oidc.models import OAuthClientOidc as AbstractOAuthClientOidc
-from angee.iam_messaging.testing import models as iam_messaging_models  # noqa: F401 -- register sign-in links
-from angee.intake.models import Need as AbstractNeed
-from angee.integrate.credentials import CredentialKind
 from angee.integrate.models import Credential as AbstractCredential
 from angee.integrate.models import ExternalAccount as AbstractExternalAccount
 from angee.integrate.models import OAuthClient as AbstractOAuthClient
 from angee.integrate.models import Vendor as AbstractVendor
 from angee.integrate.models import WebhookSubscription as AbstractWebhookSubscription
-from angee.integrate.states import StreamDefinition
-from angee.integrate.streams import StreamPage
 from angee.integrate.testing.integration import Integration
-from angee.integrate_vcs.backend import Checkout, RepoDescriptor, TreeEntry, VCSBackend
+from angee.integrate.testing.records import current_stream as current_stream
+from angee.integrate.testing.records import make_integration as make_integration
 from angee.integrate_vcs.models import Repository as AbstractRepository
 from angee.integrate_vcs.models import Source as AbstractSource
 from angee.integrate_vcs.models import Template as AbstractTemplate
@@ -54,21 +37,16 @@ from angee.knowledge.models import MarkdownPage as AbstractMarkdownPage
 from angee.knowledge.models import Page as AbstractPage
 from angee.knowledge.models import RecordBinding as AbstractRecordBinding
 from angee.knowledge.models import Vault as AbstractVault
-from angee.knowledge_graph_pgvector.models import PageIndexState, VaultEmbeddingModel, VaultGraphExtraction
-from angee.knowledge_graph_pgvector.testing import models as pgv_models  # noqa: F401 -- register passage test models
+from angee.knowledge.testing import vault_for as vault_for
 from angee.knowledge_integrate_notion.models import NotionConnection as AbstractNotionConnection
 from angee.messaging.testing import models as messaging_models  # noqa: F401 -- register messaging test models
 from angee.messaging.testing.models import Channel
-from angee.platform.models import Addon as AbstractAddon
-from angee.platform.models import PlatformExplorer as AbstractPlatformExplorer
-from angee.platform_integrate_vcs.models import AddonCatalog as AbstractAddonCatalog
-from angee.platform_integrate_vcs.models import CatalogProvenance as AbstractCatalogProvenance
-from angee.posts.backends import FeedBackend, ParsedPost
 from angee.posts.models import Feed as AbstractFeed
 from angee.posts.models import FeedFollow as AbstractFeedFollow
 from angee.posts.models import PostMetrics as AbstractPostMetrics
 from angee.posts.models import Quota as AbstractQuota
 from angee.projects.models import DriveProjects, FolderProjects, VaultProjects
+from angee.projects.testing.fixtures import activity_catalog as activity_catalog
 from angee.proposals.models import DriveProposalAccess, FileProposalAccess
 from angee.spaces.models import VaultSpace
 from angee.storage.models import Backend as AbstractStorageBackend
@@ -78,29 +56,16 @@ from angee.storage.models import FileAttachment as AbstractFileAttachment
 from angee.storage.models import Folder as AbstractFolder
 from angee.storage.models import MimeType as AbstractMimeType
 from angee.storage.models import StorageRole as AbstractStorageRole
-from angee.storage_integrate.models import Mount as AbstractMount
-from angee.storage_integrate.models import MountMode
 from angee.workflows.triggers import RecordChangedOptIn, TriggerGrantTarget
-from angee.workflows_integrate.testing import models as sync_cycle_models  # noqa: F401 -- register bridge test subject
 from tests import (
     extraction_models,  # noqa: F401 -- register shared FK targets before database setup
-    integrate_fixtures,  # noqa: F401 -- register discovery targets before database setup
 )
-from tests.extcontrib.models import Role
 from tests.workflow_steps import child_graph as child_graph
 from tests.workflow_steps import workflow_step_classes as workflow_step_classes
 
 # Settings reloads in the suite compose through ProjectContract, which starts
 # Sentry for a configured DSN; a developer's exported DSN never receives test errors.
 os.environ.pop("SENTRY_DSN", None)
-
-
-def standalone_relation(source: type[models.Model], name: str) -> models.Field:
-    """Keep a test model's copied FK without claiming its source's reverse accessor."""
-
-    field = source._meta.get_field(name)
-    _, _, args, kwargs = field.deconstruct()
-    return type(field)(*args, **(kwargs | {"related_name": "+"}))
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -115,17 +80,6 @@ def source_change_publishers() -> Iterator[None]:
     finally:
         for model in connected:
             disconnect_publishers(model)
-
-
-@pytest.fixture
-def activity_catalog(db: None) -> None:
-    """Load projects' completion subtype and declare the activity types record tasks use."""
-
-    del db
-    with system_context(reason="tests.projects.activity_catalog"):
-        Resource.objects.load_xref("angee.projects.activity_done", model=messaging_models.MessageSubtype)
-        projects_models.ActivityType.objects.create(key="todo", name="To do", glyph="circle-check")
-        projects_models.ActivityType.objects.create(key="call", name="Call", glyph="phone")
 
 
 class OAuthClient(AbstractOAuthClientOidc, AbstractOAuthClient):
@@ -193,7 +147,7 @@ class WebhookSubscription(AbstractWebhookSubscription):
         rebac_resource_type = "integrate/webhook_subscription"
 
 
-class Vault(RecordChangedOptIn, VaultSpace, VaultProjects, VaultGraphExtraction, VaultEmbeddingModel, AbstractVault):
+class Vault(RecordChangedOptIn, VaultSpace, VaultProjects, AbstractVault):
     """Concrete knowledge vault carrying workflow, projects and spaces donors."""
 
     rebac_grantable = AbstractVault.rebac_grantable
@@ -220,7 +174,7 @@ class Vault(RecordChangedOptIn, VaultSpace, VaultProjects, VaultGraphExtraction,
         rebac_resource_type = "knowledge/vault"
 
 
-class Page(RecordChangedOptIn, PageIndexState, AbstractPage):
+class Page(RecordChangedOptIn, AbstractPage):
     """Concrete knowledge page used by source-addon tests."""
 
     @classmethod
@@ -285,24 +239,6 @@ class VcsBridge(AbstractVcsBridge, Integration):
         rebac_resource_type = "integrate_vcs/vcs_bridge"
 
 
-class Mount(AbstractMount, Integration):
-    """Concrete storage Mount used by source-addon tests.
-
-    Like :class:`VcsBridge`, the concrete child must be registered before the
-    addon's schema module binds ``apps.get_model`` at import time.  Its REBAC
-    type follows the emitted runtime model so the ``integration_ptr`` relation
-    in ``storage_integrate/permissions.zed`` resolves through the parent row.
-    """
-
-    class Meta(AbstractMount.Meta):
-        """Django model options for the canonical test Mount."""
-
-        abstract = False
-        app_label = "storage_integrate"
-        db_table = "test_storage_integrate_mount"
-        rebac_resource_type = "storage_integrate/mount"
-
-
 class Repository(AbstractRepository):
     """Concrete repository used by source-addon tests."""
 
@@ -339,189 +275,6 @@ class Template(AbstractTemplate):
         app_label = "integrate_vcs"
         db_table = "test_integrate_template"
         rebac_resource_type = "integrate_vcs/template"
-
-
-def make_integration(
-    slug: str,
-    *,
-    kind: Any = CredentialKind.STATIC_TOKEN,
-    material: dict[str, Any] | None = None,
-    backend_class: str | None = None,
-    model: type[Any] = Integration,
-    **attrs: Any,
-) -> Any:
-    """Create the iam credential chain and an integration model row for tests.
-
-    Builds owner → OAuth client → credential → vendor → model row. ``kind``/
-    ``material`` pick the credential kind (default a static token); pass
-    ``kind=CredentialKind.OAUTH`` for an OAuth-backed integration. ``model`` may
-    be a concrete MTI child such as ``VcsBridge``. Omitted ``backend_class``
-    values use the model field's default; parent-only integrations have no selector.
-    """
-
-    if material is None:
-        material = {"access_token": "token"} if kind == CredentialKind.OAUTH else {"api_key": "x"}
-    user_model = get_user_model()
-    with system_context(reason="test integrate integration setup"):
-        user = user_model.objects.create_user(username=f"{slug}-owner", email=f"{slug}-owner@example.com")
-        oauth_client = OAuthClient.objects.create(
-            slug=slug,
-            display_name=slug.title(),
-            client_id=f"{slug}-cid",
-            authorize_endpoint="https://provider.example/auth",
-            token_endpoint="https://provider.example/token",
-        )
-        credential = Credential.objects.upsert_for_user(user, oauth_client, kind, material)
-        vendor = Vendor.objects.create(slug=slug, display_name=slug.title())
-        values = {
-            "vendor": vendor,
-            "credential": credential,
-            "owner": user,
-            "lifecycle": "connected",
-            **attrs,
-        }
-        if backend_class is not None:
-            values["backend_class"] = backend_class
-        return model.objects.create(**values)
-
-
-def current_stream(bridge: Any, key: str, partition: str = "", **facts: Any) -> Any:
-    """Open a test stream through its declaration-owned manager contract."""
-
-    from angee.integrate.testing.models import SyncStream
-
-    return SyncStream.objects.current(bridge, StreamDefinition(key, partition, **facts))
-
-
-class StubVCSBackend(VCSBackend):
-    """In-memory VCS backend for tests; canned data rides on ``VcsBridge.config``.
-
-    Registered as the ``stub`` key in the test ``ANGEE_VCS_BACKEND_CLASSES`` so a
-    ``VcsBridge(backend_class="stub")`` resolves to it. Each test injects
-    ``stub_repos``/``stub_tree``/``stub_blobs`` through the bridge config.
-    """
-
-    key = "stub"
-    repository_search_scope_config_key = "stub_org"
-
-    def ls_repos(self, *, org: str = "") -> list[RepoDescriptor]:
-        """Return the configured repositories (filtered to ``org`` when given)."""
-
-        repos = [RepoDescriptor(**spec) for spec in self.bridge.config.get("stub_repos", [])]
-        return [repo for repo in repos if not org or repo.org == org]
-
-    def get_repo(self, name: str) -> RepoDescriptor:
-        """Return one configured repository by name or raise."""
-
-        for spec in self.bridge.config.get("stub_repos", []):
-            if spec["name"] == name:
-                return RepoDescriptor(**spec)
-        raise FileNotFoundError(name)
-
-    def search_repos(self, query: str, *, org: str = "") -> list[RepoDescriptor]:
-        """Return configured repositories whose name contains ``query``."""
-
-        return [repo for repo in self.ls_repos(org=org) if query in repo.name]
-
-    def ls_tree(self, repository: Any, *, ref: str, path: str, recursive: bool = False) -> list[TreeEntry]:
-        """Return the configured tree entries under ``path``."""
-
-        del repository, ref, recursive
-        prefix = path.strip("/")
-        entries = [TreeEntry(**spec) for spec in self.bridge.config.get("stub_tree", [])]
-        return [entry for entry in entries if not prefix or entry.path == prefix or entry.path.startswith(f"{prefix}/")]
-
-    def cat_file(self, repository: Any, *, ref: str, path: str) -> bytes:
-        """Return the configured blob bytes for ``path`` or raise."""
-
-        del repository, ref
-        blobs = self.bridge.config.get("stub_blobs", {})
-        if path in blobs:
-            return str(blobs[path]).encode("utf-8")
-        raise FileNotFoundError(path)
-
-    def rev_parse(self, repository: Any, ref: str) -> str:
-        """Return a fixed stub commit oid."""
-
-        del repository, ref
-        return "stubsha"
-
-    @contextmanager
-    def materialize(self, repository: Any, *, ref: str, checkout: Checkout) -> Iterator[tuple[Path, str]]:
-        """Provide the configured source files through the native ingestion seam."""
-
-        del repository, ref, checkout
-        with tempfile.TemporaryDirectory(prefix="angee-stub-source-") as temporary:
-            root = Path(temporary).resolve()
-            for name, content in self.bridge.config.get("stub_blobs", {}).items():
-                path = root / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(str(content), encoding="utf-8")
-            yield root, "stubsha"
-
-    def verify_webhook(self, vcs_bridge: Any, request: Any) -> bool:
-        """Accept every webhook in tests."""
-
-        del vcs_bridge, request
-        return True
-
-
-class StubInferenceBackend(InferenceBackend):
-    """In-memory inference backend for tests; canned models ride on ``provider.config``.
-
-    Registered as the ``stub_inference`` key in the test ``ANGEE_INFERENCE_BACKEND_CLASSES`` so
-    an ``InferenceProvider(backend_class="stub_inference")`` resolves to it. Each test injects
-    ``stub_models`` (a list of ``InferenceModelSpec`` kwargs) through the provider config.
-    """
-
-    key = "stub_inference"
-
-    def list_models(self) -> list[InferenceModelSpec]:
-        """Return the models configured on the provider's ``config``."""
-
-        return [InferenceModelSpec(**spec) for spec in self.provider.config.get("stub_models", [])]
-
-
-class StubFeedBackend(FeedBackend):
-    """In-memory feed backend for tests; canned posts are queued per feed row.
-
-    Registered as the ``stub`` key in the test ``ANGEE_POSTS_FEED_BACKEND_CLASSES`` so
-    a ``Feed(feed_backend_class="stub")`` resolves to it. ``ParsedPost`` carries nested
-    dataclasses (not JSON), so a test queues the posts through :meth:`queue` keyed by
-    the feed row rather than riding them on the JSON ``config``; ``extract`` returns
-    what was queued for the bound feed.
-    """
-
-    key = "stub"
-    requires_connection_discovery = False
-    label = "Stub"
-    _posts: dict[Any, list[ParsedPost]] = {}
-
-    @classmethod
-    def queue(cls, feed: Any, posts: list[ParsedPost]) -> None:
-        """Queue the posts a subsequent ``feed.sync()`` should fetch."""
-
-        cls._posts[feed.pk] = list(posts)
-
-    @classmethod
-    def reset(cls) -> None:
-        """Drop every queued post (called on fixture teardown)."""
-
-        cls._posts.clear()
-
-    def streams(self, *, deadline=None):
-        """Expose the native independently committed feed partition."""
-
-        return (StreamDefinition(key="activity", partition=str(self.bridge.pk)),)
-
-    def extract(self, stream, page_bound, *, deadline=None):
-        """Return one bounded deterministic page through integrate's driver."""
-
-        posts = type(self)._posts.get(self.bridge.pk, [])
-        offset = stream.cursor.get("offset", 0)
-        end = offset + page_bound
-        exhausted = end >= len(posts)
-        return StreamPage(records=posts[offset:end], cursor={} if exhausted else {"offset": end}, exhausted=exhausted)
 
 
 class Link(AbstractLink):
@@ -642,120 +395,17 @@ class StorageRole(AbstractStorageRole):
         rebac_resource_type = "storage/role"
 
 
-class ExtcontribRole(Role):
-    """Concrete tableless anchor for the source harness's extension example."""
-
-    class Meta(Role.Meta):
-        """Retain the example's REBAC namespace without creating a table."""
-
-        abstract = False
-        managed = False
-        app_label = "extcontrib"
-        rebac_resource_type = "extcontrib/role"
-
-
 # Register the projects concretes only after their storage FK targets above.
 # Proposal concretes depend on the project graph and register their role anchor.
 # Every installed backing needs its concrete model before native database setup.
 # The brand kit's logos point at the storage File registered above.
 from angee.brandkit.testing import models as brandkit_models  # noqa: E402, F401
-from angee.decisions_messaging.testing import models as decisions_messaging_models  # noqa: E402, F401
 from angee.messaging_templates.testing import models as messaging_templates_models  # noqa: E402, F401
-from angee.nexus.testing import models as nexus_models  # noqa: E402, F401
-from angee.operator.testing import models as operator_models  # noqa: E402, F401
 from angee.portfolio.testing import models as portfolio_models  # noqa: E402, F401
 from angee.projects.testing import models as projects_models  # noqa: E402, F401
-from angee.resources.testing.models import Resource  # noqa: E402
 from angee.sequence.testing import models as sequence_models  # noqa: E402, F401
 from angee.tags.testing import models as tags_models  # noqa: E402, F401
-from angee.webforms.testing import models as webforms_models  # noqa: E402, F401
 from tests import proposals_models  # noqa: E402, F401
-
-
-class Need(AbstractNeed):
-    """Canonical intake edges required by the merged party/task permission graph."""
-
-    class Meta(AbstractNeed.Meta):
-        abstract = False
-        app_label = "intake"
-        db_table = "test_intake_need"
-        rebac_resource_type = "intake/need"
-
-
-def make_mount(
-    slug: str,
-    *,
-    drive: Any,
-    root: Path,
-    mode: MountMode = MountMode.REFERENCE,
-    config: dict[str, Any] | None = None,
-    **attrs: Any,
-) -> Mount:
-    """Create a connected local-folder Mount child for source-addon tests."""
-
-    mount_config = {"root": str(root), **dict(config or {})}
-    return cast(
-        Mount,
-        make_integration(
-            slug,
-            backend_class="local_folder",
-            model=Mount,
-            drive=drive,
-            mode=mode,
-            config=mount_config,
-            display_name=attrs.pop("display_name", slug.replace("-", " ").title()),
-            **attrs,
-        ),
-    )
-
-
-class Addon(AbstractCatalogProvenance, AbstractAddon):
-    """Concrete platform reflection row used by source-addon tests.
-
-    Folds the ``platform_integrate_vcs`` provenance extension (``vcs_source`` /
-    ``vcs_path``) onto the one table, the way the composer folds ``CatalogProvenance``
-    onto the emitted ``platform.Addon`` — so the marketplace tier reads its fields off
-    one concrete row.
-    """
-
-    class Meta(AbstractAddon.Meta):
-        """Django model options for the canonical test platform addon row."""
-
-        abstract = False
-        app_label = "platform"
-        db_table = "test_platform_addon"
-        rebac_resource_type = "platform/addon"
-
-
-class PlatformExplorer(AbstractPlatformExplorer):
-    """Concrete table-less REBAC anchor for the platform explorer surface."""
-
-    class Meta(AbstractPlatformExplorer.Meta):
-        """Django model options for the canonical test platform explorer anchor."""
-
-        abstract = False
-        managed = False
-        app_label = "platform"
-        rebac_resource_type = "platform/explorer"
-
-
-class AddonCatalog(AbstractAddonCatalog):
-    """Concrete addon-source dispatch binding for source-addon tests.
-
-    Table-less (``managed = False``): its ``source_kind`` registers the ``addon`` kind
-    with integrate's ``Source`` dispatch, and its manager reconciles discovered rows
-    into the ``platform.Addon`` table above.
-    """
-
-    source_kind = "addon"
-
-    class Meta(AbstractAddonCatalog.Meta):
-        """Django model options for the canonical test addon catalog binding."""
-
-        abstract = False
-        managed = False
-        app_label = "platform_integrate_vcs"
-        rebac_resource_type = "platform_integrate_vcs/catalog"
 
 
 class Feed(AbstractFeed, Channel):
@@ -809,206 +459,3 @@ class Quota(AbstractQuota):
         app_label = "posts"
         db_table = "test_posts_quota"
         rebac_resource_type = "posts/quota"
-
-
-def vault_for(owner: Any, *, name: str = "Research") -> Any:
-    """Create a vault owned by ``owner`` through the actor-scoped factory."""
-
-    with actor_context(owner):
-        return Vault.objects.create_for(owner, name=name)
-
-
-_TEST_ADDON_SEQ = itertools.count()
-_TEST_ADDON_CONTEXTS = ExitStack()
-
-
-@pytest.fixture(autouse=True)
-def addon_fixture_resources(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Release fake addons before restoring their callers' module monkeypatches."""
-
-    del monkeypatch
-    with _TEST_ADDON_CONTEXTS:
-        yield
-
-
-def make_addon(
-    *,
-    schemas: dict[str, Any] | None = None,
-    depends_on: tuple[str, ...] = (),
-    name: str | None = None,
-    label: str | None = None,
-    path: Path | None = None,
-    web: dict[str, Any] | None = None,
-    resources: dict[str, Any] | None = None,
-) -> AppConfig:
-    """Create a package-backed config and native editable distribution metadata.
-
-    Resource convenience inputs use canonical ledger paths; authored TOML carries
-    resources-relative paths. Dependencies on known addon apps become native
-    Requires-Dist edges; foreign app declarations remain ``requires_apps``.
-    Tests outside this directory import ``addon_fixture_resources`` to scope the
-    temporary packages and metadata alongside their module monkeypatches.
-    """
-
-    name = name or f"tests._addon_{next(_TEST_ADDON_SEQ)}"
-    path = path or Path(_TEST_ADDON_CONTEXTS.enter_context(tempfile.TemporaryDirectory()))
-    path.mkdir(parents=True, exist_ok=True)
-    (path / "__init__.py").touch()
-    monkeypatch = _TEST_ADDON_CONTEXTS.enter_context(pytest.MonkeyPatch.context())
-    module = ModuleType(name)
-    module.__file__ = str(path / "__init__.py")
-    module.__path__ = [str(path)]
-    module.__spec__ = spec_from_file_location(name, module.__file__, submodule_search_locations=[str(path)])
-    monkeypatch.setitem(sys.modules, name, module)
-    tool: dict[str, Any] = {}
-    if schemas is not None:
-        schema_module = ModuleType(f"{name}.schema")
-        schema_module.schemas = schemas
-        monkeypatch.setitem(sys.modules, f"{name}.schema", schema_module)
-        tool["graphql"] = {"schema": "schema.schemas"}
-    if resources is not None:
-
-        def authored_source(value: Any) -> Any:
-            if isinstance(value, str):
-                addon, separator, source = value.partition(":")
-                if "://" in value:
-                    return value
-                if separator:
-                    return f"{addon}:{source.removeprefix('resources/')}"
-                return value.removeprefix("resources/")
-            if isinstance(value, dict):
-                return {
-                    key: authored_source(item) if key in {"path", "depends_on"} else item for key, item in value.items()
-                }
-            if isinstance(value, tuple | list):
-                return [authored_source(item) for item in value]
-            return value
-
-        tool["resources"] = {
-            key: value if key == "retired_models" else authored_source(value) for key, value in resources.items()
-        }
-    write_addon_distribution(path, name, depends_on=depends_on, label=label, capabilities=tool, metadata_root=path)
-    monkeypatch.syspath_prepend(str(path))
-    if web is not None:
-        web_root = path / "web"
-        web_root.mkdir(exist_ok=True)
-        package: dict[str, Any] = {}
-        if "package" in web:
-            package["name"] = web["package"]
-        if "codegen" in web:
-            package["angee"] = {"codegen": web["codegen"]}
-        (web_root / "package.json").write_text(json.dumps(package), encoding="utf-8")
-    # Foreign app edges belong to the selected native class, so rediscovery by
-    # dependency traversal sees the same declarations as the returned root.
-    monkeypatch.delitem(sys.modules, f"{name}.apps", raising=False)
-    _TEST_ADDON_CONTEXTS.callback(sys.modules.pop, f"{name}.apps", None)
-    config = AppConfig.create(name)
-    return config
-
-
-def write_addon_package(config: AppConfig, **capabilities: Any) -> None:
-    """Replace the fixture's capability tables in the native package document."""
-
-    path = Path(config.path) / "pyproject.toml"
-    document = tomlkit.parse(path.read_text())
-    document["tool"] = {"angee": capabilities}
-    path.write_text(tomlkit.dumps(document), encoding="utf-8")
-
-
-def catalogue_package(name: str, *, depends_on: tuple[str, ...] = (), description: str = "") -> dict[str, Any]:
-    """One already-projected catalogue value for isolated marketplace tests."""
-
-    return {
-        "name": name,
-        "namespace": name.split(".", 1)[0],
-        "distribution": name.replace(".", "-").replace("_", "-"),
-        "description": description,
-        "keywords": (),
-        "category": "",
-        "depends_on": depends_on,
-        "requirements": tuple(dependency.replace(".", "-").replace("_", "-") for dependency in depends_on),
-    }
-
-
-def SchemaAddon(schemas: dict[str, dict[str, tuple[object, ...]]]) -> AppConfig:  # noqa: N802 - kept for call sites
-    """Build a package-backed addon exposing the supplied executable schema objects."""
-
-    return make_addon(schemas=schemas)
-
-
-def addon_schema(schemas: dict[str, Any], name: str, *composed: dict[str, Any]) -> Any:
-    """Build one addon-only GraphQL schema from its raw ``schemas`` mapping.
-
-    ``composed`` mappings (another addon's ``schemas``, e.g. the shared record
-    verbs) contribute their same-named bucket parts after the addon's own.
-    """
-
-    parts = {
-        key: tuple(part for source in (schemas, *composed) for part in source.get(name, {}).get(key, ()))
-        for key in SCHEMA_PART_KEYS
-    }
-    return GraphQLSchemas([SchemaAddon({name: parts})]).build(name)
-
-
-def assert_private_hasura_insert_access(
-    schema: Any,
-    *,
-    creator: Any,
-    outsider: Any,
-    create_mutation: str,
-    create_root: str,
-    detail_query: str,
-    detail_root: str,
-    update_mutation: str,
-    update_root: str,
-    create_variables: dict[str, Any] | None = None,
-) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-    """Execute and assert the private-row create/read/write/denied-read contract."""
-
-    assert not creator.is_superuser
-    created = result_data(
-        execute_schema(
-            schema,
-            create_mutation,
-            create_variables,
-            user=creator,
-        )
-    )[create_root]
-    variables = {"id": created["id"]}
-    readable = result_data(
-        execute_schema(
-            schema,
-            detail_query,
-            variables,
-            user=creator,
-        )
-    )[detail_root]
-    updated = result_data(
-        execute_schema(
-            schema,
-            update_mutation,
-            variables,
-            user=creator,
-        )
-    )[update_root]
-    denied = result_data(
-        execute_schema(
-            schema,
-            detail_query,
-            variables,
-            user=outsider,
-        )
-    )[detail_root]
-    assert denied is None
-    return created, readable, updated
-
-
-def create_platform_admin(username: str, **fields: Any) -> Any:
-    """Create a regular user with an explicit platform-admin membership grant."""
-
-    fields.setdefault("email", f"{username}@example.com")
-    fields.setdefault("password", "admin")
-    with system_context(reason="test.platform_admin"):
-        user = get_user_model().objects.create_user(username=username, **fields)
-        grant_role(actor=user, role="angee/role:admin")
-    return user

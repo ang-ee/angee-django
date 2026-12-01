@@ -1187,7 +1187,7 @@ data through REBAC, never a queryset bypass.
   natural denormalized names; instance attributes (`row.subject_id`) are
   portable too (the registry manager eager-joins them). The suite runs `registry`;
   a read shape beyond that API is verified in both modes in the one cross-storage
-  module, [`tests/test_iam_permission_hub_graphql.py`](../../tests/test_iam_permission_hub_graphql.py),
+  module, [`src/angee/iam/tests/test_iam_permission_hub_graphql.py`](../../src/angee/iam/tests/test_iam_permission_hub_graphql.py),
   by parametrizing `REBAC_LOCAL_BACKEND_STORAGE` over `registry` and `denormalized`.
 - Derive operator/edge token scope from `<ns>/role:<id>#effective_member` (folds
   in role-hierarchy `includes`), never `roles_of`/`roleRefs` (a direct-grants UX
@@ -2100,7 +2100,7 @@ open fresh evaluator scopes for authorization and change-feed reads.
   boundary; extend that owner rather than re-walking selections in Angee.
 - **A read's order is a list.** `order_by` takes a list of single-key objects
   and applies them in the list's order, on a list read and on a group's page of
-  rows ([contract test](../../tests/test_hasura_order_contract.py)). One object
+  rows ([contract test](../../src/angee/graphql/tests/test_hasura_order_contract.py)). One object
   of several keys carries no priority: GraphQL keeps no key order of an input
   object, and the server reads its fields in the order type's own field order,
   the resource's `sortable` order, so a client never sends one.
