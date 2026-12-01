@@ -194,14 +194,39 @@ Product presets and registrations belong to their capability addons; a vendor
 whose one client serves several capabilities has its own addon
 ([`integrate_google`](../integrate_google/__init__.py)).
 
-One client serves every consumer of a provider: a capability declares its client
-and scopes once (`OAuthConnectIntent` in [`impl.py`](impl.py)). The owners of the
+One client serves every consumer of a provider: a capability declares its client,
+its scopes and the credentials it admits once (`OAuthConnectIntent` in
+[`impl.py`](impl.py)), and integrate reads them through
+`Integration.oauth_scopes_for(oauth_client)` and `Integration.credential_blockers`.
+A protocol capability whose scope is each provider's own reads it from the
+client's provider instead and answers `None` for a client whose provider declares
+none: an IMAP mailbox asks for the scope of `OAuthProviderType.imap_access`
+([`oauth/providers.py`](oauth/providers.py)), Gmail's `https://mail.google.com/`.
+`Integration.served_by` is the one predicate for that `None`: the readiness
+projection, the connect gate (which refuses a client handed to it that cannot
+serve, `oauth_client_not_connectable`), the account picker and a grant's
+persistence all read it. Provider presets own facts about reaching their
+services (Google's IMAP server and scope). The owners of the
 connect rules are `OAuthClient.requested_scopes` (scopes),
 `CredentialManager.upsert_for_user` (one credential per external account and the
-grant checks), `Integration.attach_connection` (the account binding),
-`Integration.credential_blocker` (which credentials a capability accepts: the
-refusal `admit_credential` raises on every attachment and the connect picker
-shows), `Integration.reads_with` (an OAuth grant of the capability's
+grant checks), `Integration.attach_connection` and `Integration.account_binding_blocker`
+(the account binding: a saved row bound to an account refuses another identity,
+also after it signs in with a password),
+`Integration.credential_blockers` (which credentials a row accepts: its binding,
+then its implementation's `OAuthConnectIntent.credential_blockers`, the refusal
+`admit_credential` raises on every attachment and the connect picker shows, in
+one pass; an implementation declares its own refusals in `credential_blocker`,
+and `IntegrationImpl.one_integration_per_account` adds "Already connected" for an
+account another live integration of its key signs in with, under the credential's
+row lock), `Integration.has_capability` (a bare `Integration` row admits any
+credential and needs no scope),
+`Integration.can_choose_credential` (only the owner, holding `write`, chooses what
+an integration signs in with; OAuth Connect composes it, and
+`Integration.lock_for_credential_choice` judges it again on the row an attachment
+locks, with the chosen credential the chooser's own, so a transfer committed
+meanwhile stands: `attach_connection(chooser=)` for OAuth Connect's reuse and
+completion, and a capability's own sign-in verbs),
+`Integration.reads_with` (an OAuth grant of the capability's
 client covering its scopes), `Integration.connectable_credentials` (the user's
 accounts it reads with, offered from an unsaved row before the capability
 exists), `OAuthProviderType.authorize_params` (the prompt),
@@ -213,16 +238,21 @@ serves without a binding bind to the first account that connects.
 
 A capability connected with one of the user's accounts projects its connect facts
 through the `ConnectWithAccount` GraphQL interface ([`schema.py`](schema.py)),
-built with `ConnectWithAccount.of` from an unsaved row (`IntegrationManager.build`).
-Its query spreads the `ConnectWithAccountFields` fragment and is read through
-`useConnectWithAccountQuery`, which reloads it as the user's accounts change; its
-dialog composes `ConnectWithAccountAction` (given the capability's authored connect
-mutation over `{ credentialId }`, which its `MutationDialog` runs), or
+built with `ConnectWithAccount.of` from an unsaved row (`IntegrationManager.build`)
+for a new one, or from the saved row a record verb changes. Its query spreads the
+`ConnectWithAccountFields` fragment and is read through `useConnectWithAccountQuery`,
+which reloads it as the user's accounts change and as the capability's own
+`models` change (the rows "Already connected" counts); its dialog composes
+`ConnectWithAccountAction` (given the capability's authored connect mutation over
+`{ credentialId }`, which its `MutationDialog` runs), or
 `useConnectWithAccountField` among its other fields
 ([`ConnectWithAccountAction.tsx`](web/src/connect/ConnectWithAccountAction.tsx)):
-the account choice and "Connect another account" with the capability's scopes.
-An account the capability refuses (its `blocked_reason`, the capability's
-`credential_blocker`) is listed with that reason and cannot be chosen.
+the account choice and "Connect another account" with the capability's scopes,
+which returns to the page the connect started from, as record Connect does
+(`useConnectReturnHref`). The action is a toolbar verb that adds a record, or a
+record-menu verb that changes one, which passes its own `glyph` and its result's
+`successMessage`. An account the row refuses (its `blocked_reason`,
+`Integration.credential_blockers`) is listed with that reason and cannot be chosen.
 While the capability has no ready OAuth client (`oauth_client` is null) and the
 user holds no account it reads with, the field says the connection is not
 configured instead, and links an administrator to the OAuth providers page.
@@ -253,7 +283,21 @@ are refused too. `OAuthClient.is_public_client` owns that classification.
 registration for the picker, connect and the operation-local
 [registration snapshot](oauth/registrations.py), which the console projections
 pass to `Integration.is_oauth_connectable`. Readiness reads public
-configuration fields, never client secrets. OIDC
+configuration fields, never client secrets. A client id and secret are RFC 6749
+`VSCHAR` strings, one rule, `client_credential_problem` in [`fields.py`](fields.py):
+their columns (`OAuthClientIdField`, `OAuthClientSecretField`) store a value
+written to them without surrounding whitespace and refuse any other character
+outside printable ASCII, naming the character and its position, never the value,
+on `full_clean` and on a save, an insert or `QuerySet.update` that sets them; an
+expression is refused. Other secrets keep any character. A row that holds such a
+character from before keeps it through writes that leave it unchanged (disabling,
+renaming, discovery, a settings sync or a resource load without a secret), and is
+judged by `OAuthClient.client_credential_problem`: its client id makes it
+`needs_client`; its secret is refused where a flow starts
+(`OAuthClient.require_configured`) and before any token request
+(`OAuthClientProtocol`), so it never reaches the provider as `invalid_client`, and
+that refusal marks no user's grant failed; the console's
+`client_credential_problem` says which value to re-enter. OIDC
 metadata discovery resolves OAuth endpoints independently of connection
 discovery. Host
 settings are applied through `oauth_clients` after resources load.

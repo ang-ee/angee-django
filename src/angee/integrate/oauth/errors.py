@@ -54,6 +54,12 @@ _PUBLIC_MESSAGES = {
 }
 
 
+def public_message(code: str) -> str:
+    """Return the framework-owned text safe to show for failure ``code``, as a refusal or a listed reason."""
+
+    return _PUBLIC_MESSAGES.get(code, "The authorization request failed.")
+
+
 class OAuthFlowError(IntegrationError):
     """Exception carrying a stable OAuth/OIDC failure code and HTTP status."""
 
@@ -72,9 +78,9 @@ class OAuthFlowError(IntegrationError):
 
     @property
     def public_message(self) -> str:
-        """Return framework-owned text safe for callers to show to users."""
+        """Return framework-owned text safe for callers to show to users (:func:`public_message`)."""
 
-        return _PUBLIC_MESSAGES.get(self.code, "The authorization request failed.")
+        return public_message(self.code)
 
 
 class ConsentRequired(OAuthFlowError):

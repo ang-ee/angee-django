@@ -12,6 +12,7 @@ from django.db import models, transaction
 from django.db.models.fields.reverse_related import ForeignObjectRel
 from rebac import system_context
 
+from angee.base.fields.held import HeldValueMixin
 from angee.base.fields.implementation import ImplClassField
 from angee.base.implementations import ImplBase, resolve_all_impl_classes
 from angee.base.models.identity import public_id_of
@@ -44,7 +45,8 @@ class ImplDefaultsMixin(models.Model):
     impl_config_field: ClassVar[str] = "config"
     """The concrete JSON column holding the configuration of the model's typed implementation selector."""
 
-    _loaded_impl_keys: dict[str, Any]
+    _loaded_values: dict[str, Any]
+    """The values the row's held-value columns (``HeldValueMixin``, its selectors among them) were loaded with."""
 
     @classmethod
     def check(cls, **kwargs: Any) -> list[checks.CheckMessage]:
@@ -94,14 +96,18 @@ class ImplDefaultsMixin(models.Model):
         cls, db: str | None, field_names: Collection[str], values: Collection[Any],
         *, fetch_mode: FetchMode | None = None,
     ) -> Self:
-        """Remember loaded impl keys so every persisted write ingress enforces immutability."""
+        """Remember the loaded values of held-value columns: selectors' keys, so every write enforces immutability.
+
+        A held-value column (``HeldValueMixin``) answers whether the row holds a
+        value from them, reading nothing.
+        """
 
         instance = super().from_db(db, field_names, values, fetch_mode=fetch_mode)
         loaded = dict(zip(field_names, values, strict=True))
-        instance._loaded_impl_keys = {
+        instance._loaded_values = {
             field.attname: loaded[field.attname]
             for field in instance._meta.get_fields()
-            if isinstance(field, ImplClassField) and field.attname in loaded
+            if isinstance(field, HeldValueMixin) and field.attname in loaded
         }
         return instance
 
@@ -111,31 +117,31 @@ class ImplDefaultsMixin(models.Model):
         fields: Iterable[str] | None = None,
         from_queryset: models.QuerySet[Any] | None = None,
     ) -> None:
-        """Keep the immutable-key snapshot coherent when Django reloads those fields."""
+        """Keep the loaded values coherent when Django reloads them: create-only selectors and other held columns."""
 
         refreshed = None if fields is None else set(fields)
         super().refresh_from_db(using=using, fields=refreshed, from_queryset=from_queryset)
-        loaded = dict(self._loaded_impl_keys)
+        loaded = dict(self._loaded_values)
         for field in self._meta.get_fields():
-            if not isinstance(field, ImplClassField) or not field.create_only:
+            if not isinstance(field, HeldValueMixin) or (isinstance(field, ImplClassField) and not field.create_only):
                 continue
             if refreshed is not None and field.name not in refreshed and field.attname not in refreshed:
                 continue
             if field.attname in self.__dict__:
                 loaded[field.attname] = self.__dict__[field.attname]
-        self._loaded_impl_keys = loaded
+        self._loaded_values = loaded
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         """Record the caller-supplied field names so create-time seeding skips them."""
 
-        self._loaded_impl_keys = {}
+        self._loaded_values = {}
         self._impl_provided_fields = frozenset(kwargs)
         super().__init__(*args, **kwargs)
 
-    def loaded_impl_key(self, field: ImplClassField[Any]) -> Any:
-        """The key ``field`` held when this row was loaded, or ``None`` when it was not loaded."""
+    def loaded_value(self, field: models.Field) -> Any:
+        """The value held-value column ``field`` held when this row was loaded, or ``None`` when it was not loaded."""
 
-        return self._loaded_impl_keys.get(field.attname)
+        return self._loaded_values.get(field.attname)
 
     def mark_impl_provided_fields(self, field_names: Iterable[str]) -> None:
         """Record fields assigned after construction by a structured write ingress."""
@@ -178,14 +184,14 @@ class ImplDefaultsMixin(models.Model):
                 if not moved:
                     raise ValidationError({repaired.name: "Implementation selection is create-only."})
             super().save(*args, **kwargs)
-        loaded = dict(self._loaded_impl_keys)
+        loaded = dict(self._loaded_values)
         updated = None if update_fields is None else set(update_fields)
         for field in self._meta.get_fields():
-            if not isinstance(field, ImplClassField) or field.attname not in self.__dict__:
+            if not isinstance(field, HeldValueMixin) or field.attname not in self.__dict__:
                 continue
             if adding or updated is None or field.name in updated or field.attname in updated:
                 loaded[field.attname] = self.__dict__[field.attname]
-        self._loaded_impl_keys = loaded
+        self._loaded_values = loaded
 
     def prepare_impl_defaults(self) -> None:
         """Prepare unsupplied implementation defaults before validation or insertion.
@@ -252,7 +258,7 @@ class ImplDefaultsMixin(models.Model):
         if self._state.adding and self.pk is None:
             return repairs
         updated = None if update_fields is None else set(update_fields)
-        loaded = self._loaded_impl_keys
+        loaded = self._loaded_values
         for field in self._meta.get_fields():
             if not isinstance(field, ImplClassField) or not field.create_only:
                 continue
@@ -439,7 +445,7 @@ class ImplDefaultsMixin(models.Model):
         for field in self._meta.concrete_fields:
             if not isinstance(field, ImplClassField) or field.attname not in self.__dict__:
                 continue
-            for key in (self.__dict__[field.attname], self._loaded_impl_keys.get(field.attname)):
+            for key in (self.__dict__[field.attname], self._loaded_values.get(field.attname)):
                 if key not in field.empty_values and not field.has_key(key):
                     return True
         return False

@@ -76,9 +76,12 @@ Custom integrations consume `django_compose.components` and
 The project owns `settings.py` and `settings.yaml`; settings are not generated.
 `angee.base.conf.configure(globals())` uses the calling module's directory as
 its source. `ANGEE_PROJECT_DIR` may select a deployment directory. Source YAML,
-deployment YAML, an explicit `YAMLCONF_CONFFILE`, and native `YAMLCONF_*`
-environment definitions retain their provenance. No ancestor settings search is
-performed. `django-environ` owns typed service URL parsing.
+deployment YAML, the `settings_file` layer `settings.py` may declare
+(`configure(globals(), settings_file=...)`, relative to the deployment
+directory, loaded by every entrypoint and refused when absent), an explicit
+`YAMLCONF_CONFFILE`, and native `YAMLCONF_*` environment definitions retain
+their provenance. No ancestor settings search is performed. `django-environ` owns
+typed service URL parsing.
 
 The compiler owns `COMPOSE_OUTPUT_DIR`, `COMPOSE_OUTPUT_MODULE`, the derived
 `COMPOSE_ROOTS` and `COMPOSE_SNAPSHOT`, and the resulting ordered registry.
@@ -203,6 +206,21 @@ Each project owns ordinary Django migration files in
 native `makemigrations` compares the generated model state with the retained
 history. Review and commit schema changes before provisioning.
 
+A `stacks/dev` host is the one exception, for initial migrations only: every chain
+runs `manage.py initial_history` (`angee.base`) before provisioning. It asks the
+composed host where history lives (the compiler's history labels and
+`MIGRATION_MODULES`, less history-only and switched-off labels) and, per label,
+authors through native `makemigrations` the first migration of each label that has
+no migration files, in one call. So a fresh host gets its whole initial history,
+and an addon installed later gets its first migration. A label that has files is
+left as it is. It refuses, authoring nothing, a label without files whose database
+records applied migrations for it. When it has new labels to write, it also
+refuses while labels with files have unwritten model changes, since native
+`makemigrations` could write those changes too for a new label that depends on
+them; with no new labels it authors nothing, and `provision` reports such a change
+itself. Review and commit what it wrote. Every change to a label that has history
+is authored, reviewed and committed before provisioning.
+
 Data upgrades use native `RunPython` or `RunSQL` operations with explicit Django
 dependencies. Use the historical `apps` registry and the schema editor's database
 alias. An addon that needs a data upgrade ships a migration template at
@@ -301,7 +319,8 @@ After Django setup, it serves
 Django's `ASGIHandler` with the `http_mounts` and `lifespans` contributions and
 the `protocols()` mapping of enabled addons' `asgi` modules, rejects mount and
 protocol collisions, and owns async lifespan teardown. GraphQL contributes its Channels
-WebSocket protocol; MCP contributes its HTTP mount and fresh native lifespan.
+WebSocket protocol and a lifespan that warms the console's REBAC read scopes; MCP
+contributes its HTTP mount and fresh native lifespan.
 The rendered `manage.py` calls [`angee.server.management.execute`](../src/angee/server/management/__init__.py),
 which passes a `ManagementUtility` subclass to django-compose's launcher. It
 enters the `ANGEE_SERVER_COMMAND_CONTEXT` factories IAM and provenance contribute

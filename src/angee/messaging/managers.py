@@ -419,19 +419,31 @@ class ChannelManager[ChannelT: Channel](_ChannelManagerBase[ChannelT]):
             backend.default_sender()
             raise OutboundEmailNotConfigured
 
+    def default_vendor(self, backend_class: str, vendor: str | None = None) -> Any:
+        """Return the seeded catalogue vendor a channel of ``backend_class`` is connected to.
+
+        ``vendor`` names it; the backend key does when none is given. A protocol
+        another vendor's account can serve (IMAP through a Google account) names
+        that vendor, whose OAuth client the channel then connects through
+        (``OAuthConnectIntent``). A vendor not loaded yet is the catalogue's refusal
+        (``VendorManager.seeded``).
+        """
+
+        return apps.get_model("integrate", "Vendor").objects.seeded(vendor or backend_class)
+
     def create_disconnected(
         self,
         user: Any,
         *,
         name: str,
         backend_class: str,
+        vendor: str | None = None,
         **extra: Any,
     ) -> Any:
-        """Create one vendor-backed channel in its initial disconnected state."""
+        """Create one vendor-backed channel in its initial disconnected state, connected to :meth:`default_vendor`."""
 
-        vendor_model = apps.get_model("integrate", "Vendor")
         return self.create(
-            vendor_id=vendor_model.objects.seeded(backend_class).pk,
+            vendor_id=self.default_vendor(backend_class, vendor).pk,
             owner_id=user.pk,
             backend_class=backend_class,
             display_name=self.normalized_name(name),

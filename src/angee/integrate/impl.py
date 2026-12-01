@@ -6,17 +6,22 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from django.core.exceptions import ImproperlyConfigured
+from django.apps import apps
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db import transaction
+from django.db.models import Q
 from django.utils.module_loading import import_string
 
 from angee.base.implementations import ImplBase
 from angee.base.locks import LockKey
+from angee.base.querysets import row_lock_queryset
 from angee.integrate.constants import RUN_SESSION_TASK, SESSION_START_EXPIRES
 from angee.integrate.discovery import ConnectionDiscovery
 from angee.integrate.live import PairingProjection, SessionLoggedOut
 from angee.jobs.enqueue import enqueue_task
 
 if TYPE_CHECKING:
+    from angee.integrate.models import Credential, OAuthClient
     from angee.integrate.states import StreamDefinition
     from angee.integrate.streams import (
         ApplyResult,
@@ -32,17 +37,64 @@ class AdapterContractError(TypeError):
 
 
 class OAuthConnectIntent:
-    """How a capability's implementation connects: its OAuth client and the scopes it needs.
+    """How a capability's implementation connects and what it admits: its OAuth client, its scopes, its credentials.
 
     ``oauth_client`` is the client slug (``{vendor}`` expands to the integration's
     vendor; blank means no OAuth connect). ``oauth_scopes`` are the scopes needed
     beyond that client's default scopes; each must be in its ``scopes_catalogue``
     (``OAuthClient.requested_scopes``). Every capability implementation base
-    composes this one declaration.
+    composes this one declaration; :meth:`oauth_scopes_for` is where integrate
+    reads it. Admission of any credential kind is :meth:`credential_blockers`, the
+    batch answer ``Integration.admit_credential`` raises on every attachment and the
+    connect picker shows; an implementation declares its own refusals in
+    :meth:`credential_blocker`.
     """
 
     oauth_client: ClassVar[str] = ""
     oauth_scopes: ClassVar[tuple[str, ...]] = ()
+
+    @classmethod
+    def oauth_scopes_for(cls, oauth_client: OAuthClient | None) -> tuple[str, ...] | None:
+        """Return the scopes needed from ``oauth_client`` beyond its defaults, or ``None`` when it cannot serve.
+
+        :attr:`oauth_scopes`, whatever the client, by default; ``oauth_client`` is
+        ``None`` for a credential no OAuth client issued. A protocol capability whose
+        scope is each provider's own (IMAP over XOAUTH2, which a provider declares
+        as ``OAuthProviderType.imap_access``) reads it from the client's provider
+        instead, and answers ``None`` for a client whose provider offers none.
+        """
+
+        del oauth_client
+        return cls.oauth_scopes
+
+    def credential_blocker(self, credential: Credential) -> str | None:
+        """Return this implementation's own public-safe refusal of ``credential``, or ``None``; it reads no row.
+
+        The implementation's own refusals, which :meth:`credential_blockers`
+        composes. The base admits any credential; a capability whose reads need
+        its OAuth client's grant refuses one it does not read with
+        (``Integration.reads_with``).
+        """
+
+        del credential
+        return None
+
+    def credential_blockers(self, credentials: Sequence[Credential]) -> list[str | None]:
+        """Return the capability's refusal of each of ``credentials``, in order, or ``None`` where it admits one.
+
+        The capability's one admission answer (``Integration.credential_blockers``):
+        integrate raises it on every attachment (:meth:`admit_credential`), and the
+        connect picker shows it beside each account the user could choose, in one
+        pass for all of them.
+        """
+
+        return [self.credential_blocker(credential) for credential in credentials]
+
+    def admit_credential(self, credential: Credential) -> None:
+        """Refuse ``credential`` before it attaches: :meth:`credential_blockers`' answer, as ``ValidationError``."""
+
+        if (refusal := self.credential_blockers([credential])[0]) is not None:
+            raise ValidationError({"credential": refusal})
 
 
 class IntegrationImpl(OAuthConnectIntent, ImplBase):
@@ -53,11 +105,80 @@ class IntegrationImpl(OAuthConnectIntent, ImplBase):
     icon = ""
     requires_connection_discovery: ClassVar[bool] = False
     """Opt into the asynchronous discover/apply connection lifecycle."""
+    one_integration_per_account: ClassVar[bool] = False
+    """Whether a credential, or its external account, signs in at most one live integration of this implementation.
+
+    Declared where two integrations of one account would read the same data
+    twice (a Google calendar source, an IMAP mailbox): a credential another live
+    (not disconnected) integration of this key signs in with, by the credential
+    or by its external account, is refused "Already connected"
+    (:meth:`credential_blockers`), under the credential's row lock on attachment
+    (:meth:`admit_credential`), so two racing attachments of one account
+    serialize. A row keeps its account binding after it signs in otherwise, so
+    that account stays its own until it is disconnected or transferred.
+    """
 
     def __init__(self, integration: Any) -> None:
         """Bind this implementation to its owning integration row."""
 
         self.integration = integration
+
+    def credential_blockers(self, credentials: Sequence[Credential]) -> list[str | None]:
+        """Add "Already connected" (:attr:`one_integration_per_account`) to the implementation's own refusals.
+
+        One structural read answers every credential, however many the picker lists.
+        """
+
+        reasons = super().credential_blockers(credentials)
+        if not self.one_integration_per_account or not credentials:
+            return reasons
+        taken_credentials, taken_accounts = self.signed_in_elsewhere(credentials)
+        return [
+            reason if reason is not None else (
+                "Already connected"
+                if credential.pk in taken_credentials or credential.external_account_id in taken_accounts
+                else None
+            )
+            for credential, reason in zip(credentials, reasons, strict=True)
+        ]
+
+    def admit_credential(self, credential: Credential) -> None:
+        """Admit ``credential``, under its row lock held to the caller's commit when one account is one integration."""
+
+        if not self.one_integration_per_account or credential.pk is None:
+            super().admit_credential(credential)
+            return
+        with transaction.atomic():
+            row_lock_queryset(apps.get_model("integrate", "Credential")).filter(pk=credential.pk).exists()
+            super().admit_credential(credential)
+
+    def signed_in_elsewhere(self, credentials: Sequence[Credential]) -> tuple[set[int], set[int]]:
+        """Return which of ``credentials``, and of their external accounts, other live integrations of this key use.
+
+        One structural read (the concrete model's ``_base_manager``) of the rows
+        naming those credentials or accounts alone: another row of this
+        implementation key, not disconnected, by its credential or its bound
+        account.
+        """
+
+        credential_ids = {credential.pk for credential in credentials if credential.pk is not None}
+        account_ids = {
+            credential.external_account_id for credential in credentials if credential.external_account_id is not None
+        }
+        if not credential_ids and not account_ids:
+            return set(), set()
+        row = self.integration
+        model = row.declared_concrete_model() or type(row)
+        selector = model.capability_impl_field()
+        others = (
+            model._base_manager.filter(**{selector.attname: self.key})
+            .filter(Q(credential_id__in=credential_ids) | Q(account_id__in=account_ids))
+            .exclude(lifecycle=model.Lifecycle.DISCONNECTED)
+        )
+        if row.pk is not None:
+            others = others.exclude(pk=row.pk)
+        pairs = list(others.values_list("credential_id", "account_id"))
+        return {pk for pk, _ in pairs if pk is not None}, {pk for _, pk in pairs if pk is not None}
 
     def discover_connection(self, credential: Any) -> ConnectionDiscovery:
         """Read the provider outside transactions; return facts without writing rows."""

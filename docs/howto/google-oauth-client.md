@@ -13,6 +13,17 @@ keeps the scopes an account granted before, so connecting calendar after mail
 keeps both. One user can connect several Google accounts through the client;
 Google shows its account chooser on every connect.
 
+A Gmail mailbox asks for `https://mail.google.com/` when it connects: the Google
+preset declares Gmail's IMAP server and that scope (`GoogleType.imap_access`), and
+the IMAP channel asks for them. On **Messaging > Channels**, **Connect with a Google
+account** lists your Google accounts that already granted mail access, each by its
+email, and **Connect another account** opens Google's account chooser asking for
+it; each mailbox becomes its own channel, reading `imap.gmail.com` with its own
+account, and an account already reading a mailbox is listed as already connected.
+**Sign in with a Google account** on an IMAP channel signed in with a password
+switches it to the account, keeping its mailboxes. A channel connected before it
+asked for mail access offers **Connect** to add the scope, as a calendar does.
+
 ## Create the client
 
 1. In the [Google Cloud console](https://console.cloud.google.com/), select or
@@ -49,11 +60,20 @@ Google shows its account chooser on every connect.
 ## Configure the deployment
 
 Paste the client id and secret into the `google` OAuth client in the console
-(**Integrations > OAuth > OAuth providers**). The row reads `needs_client` until the client
-id is set, and `ready` afterwards; readiness never reads the secret, so paste both before
-anyone connects. A host that keeps secrets in its environment declares
-the client in `ANGEE_INTEGRATE_OAUTH_CLIENTS` instead and syncs it with
-`manage.py oauth_clients`.
+(**Integrations > OAuth > OAuth providers**), exactly as Google shows them. Copy the
+values alone: a bullet, a non-breaking or zero-width space or a line break copied
+with them is no part of a client credential (RFC 6749 allows printable ASCII only),
+and Google would refuse the client with `invalid_client`. Use the eye button beside
+the secret to see what you pasted. Surrounding spaces are dropped on save; any other
+such character is refused, naming the character and its position, never the value.
+The row reads `needs_client` until a well-formed client id is set, and `ready`
+afterwards; readiness never reads the secret, so paste both before anyone connects. A
+row that holds such a character from before still saves its other fields, says on its
+form which value to re-enter, and every connect and token refresh through it is
+refused before Google is asked, without marking anyone's account as needing to
+reconnect. A host that keeps secrets in its environment declares the client in
+`ANGEE_INTEGRATE_OAUTH_CLIENTS` instead and syncs it with `manage.py oauth_clients`;
+the sync refuses such a value the same way.
 
 With the OIDC login addon installed, a new deployment's `google` client also
 signs users in: its login and email-match switches start on, so an existing user

@@ -200,6 +200,47 @@ query AngeeCurrentUser($refs: [String!]!) {
 }
 """
 
+# The console app's identity read, as `@angee/app` sends it: the session or previewed identity with
+# the composition's `requires` refs it holds, and the real identity during a preview.
+VIEW_AS_IDENTITY = """
+query AngeeViewAsIdentity($refs: [String!]!) {
+  current_user {
+    id username
+    firstName: first_name
+    lastName: last_name
+    email
+    isStaff: is_staff
+    isActive: is_active
+    hasUsablePassword: has_usable_password
+    preferences
+    roleRefs: role_refs
+    permitted(refs: $refs)
+  }
+  real_user {
+    id username
+    firstName: first_name
+    lastName: last_name
+    email
+    isStaff: is_staff
+    isActive: is_active
+    hasUsablePassword: has_usable_password
+    preferences
+    roleRefs: role_refs
+  }
+}
+"""
+
+# One `requires` ref, and several across two addons, as a composition declares them.
+VIEW_AS_REF = ["iam.User#create"]
+VIEW_AS_REFS = [
+    "iam.User#create",
+    "iam.User#delete",
+    "iam.User#read",
+    "iam.Group#read",
+    "projects.Task#write",
+    "projects.Task#delete",
+]
+
 # The inbox's selected message, the attachment's connections and its pinned Related target.
 
 SENDER = """
@@ -323,6 +364,8 @@ ROWS = {
     "person": lambda data: len(data["people_by_pk"]["handles"]) + len(data["people_by_pk"]["addresses"]),
     "projects": lambda data: data["projects_aggregate"]["aggregate"]["count"],
     "identity": lambda data: int(data["current_user"] is not None),
+    "view_as_identity": lambda data: len(data["current_user"]["permitted"]) + int(data["real_user"] is not None),
+    "view_as_identity_refs": lambda data: len(data["current_user"]["permitted"]) + int(data["real_user"] is not None),
     "selected": lambda data: len(data["inbox_message"]["message"]["parts"]) + len(data["inbox_message"]["uses"]),
     "connections": lambda data: len(data["inbox_connections"]["rows"]),
     "related": lambda data: data["inbox_related_target"]["count"],
@@ -343,6 +386,9 @@ BUDGETS = {
     ("admin", "person"): (2, 20),  # 0.31: 29 -> 20 statements (2 witnesses)
     ("admin", "projects"): (6, 10),  # 0.31: 15 -> 10 statements (2 witnesses)
     ("admin", "identity"): (1, 1),
+    # The relationship registry, the schema revision, the grant profile, then one point check per ref.
+    ("admin", "view_as_identity"): (1, 4),
+    ("admin", "view_as_identity_refs"): (6, 8),
     ("member", "inbox"): (9, 14),  # 0.31: 123 -> 14 statements (3 witnesses); id sets are CTEs
     # The feed reads its messages under ``read_inbox`` and the reply-parent fields read ``read``
     # through the relation guard; 0.31 compiles both graphs inline instead of deciding their sets.
@@ -353,6 +399,8 @@ BUDGETS = {
     ("member", "person"): (2, 21),
     ("member", "projects"): (3, 10),
     ("member", "identity"): (1, 1),
+    ("member", "view_as_identity"): (0, 4),
+    ("member", "view_as_identity_refs"): (1, 8),
     # The inbox's selected message, the attachment's connections and its Related target.
     ("admin", "selected"): (7, 24),  # parts tree: 26 -> 24
     ("admin", "connections"): (1, 15),  # the target is authorized once and its uses counted once: 17 -> 15
@@ -380,6 +428,11 @@ REPEATED = {
     "selected": 1,
     # The MIME type is read twice.
     "related": 1,
+    # ``permitted`` asks ``rebac.check_new`` once per ref (``angee.iam.roles.subject_permitted``):
+    # an admin's yes is one witness statement per ref, and a member's no reads the grant profile
+    # again per ref. A batched create-path check in django-zed-rebac is the owner fix.
+    "view_as_identity": 1,
+    "view_as_identity_refs": 5,
 }
 
 
@@ -659,6 +712,8 @@ class ConsoleDocumentBudgetTests(TransactionTestCase):
             "person": (PERSON, {"id": ids["person"]}),
             "projects": (PROJECTS, {"where": None, "order_by": [{"updated_at": "desc"}], "limit": 25, "offset": 0}),
             "identity": (IDENTITY, {"refs": []}),
+            "view_as_identity": (VIEW_AS_IDENTITY, {"refs": VIEW_AS_REF}),
+            "view_as_identity_refs": (VIEW_AS_IDENTITY, {"refs": VIEW_AS_REFS}),
             "selected": (
                 SELECTED,
                 {

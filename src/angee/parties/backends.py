@@ -541,19 +541,6 @@ class DirectoryBackend(BridgeImpl, HttpClientMixin):
 
         return self.bridge.probe_credential()
 
-    def credential_blocker(self, credential: Any) -> str | None:
-        """Return a public-safe refusal of a credential this backend cannot use, or ``None`` when it admits it.
-
-        The directory's one admission rule (``Directory.credential_blocker``):
-        integrate raises it on every attachment (``Integration.admit_credential``),
-        so no path points a directory at a credential its backend would send
-        elsewhere, and the connect picker shows it beside each account. The base
-        admits any credential.
-        """
-
-        del credential
-        return None
-
     def account_address(self) -> str:
         """Return the address the connected account signs in as, ``""`` for none (the base's answer).
 

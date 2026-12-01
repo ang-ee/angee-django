@@ -50,7 +50,9 @@ the chain instead of restarting against incomplete generated state.
   processes against those slots. The rendered pyproject resolves
   the `angee` meta-distribution editable from the consolidated `angee` slot, so
   `uv run manage.py` works bare from the root. For developing the framework —
-  or a consumer project against live framework source.
+  or a consumer project against live framework source. `--repository` adds a
+  consumer product's own repositories; see
+  [Develop a consumer product in one command](#develop-a-consumer-product-in-one-command).
 - **`stacks/local`** (`runtime_mode: docker`) — a self-contained instance run on
   docker-compose. You own the root. By default (`framework=source`) the django/celery
   services run the deps-only base image and link the framework editable from a local
@@ -72,6 +74,62 @@ contract so code agents retain that ownership rule while working below
 host body (`projects/_shared/AGENTS.md.jinja`) that `projects/web` renders on
 its own at a standalone project root: the stack overlay overwrites the project's
 `AGENTS.md` at the shared root, so the stack file carries both sections.
+
+### Develop a consumer product in one command
+
+A product whose addons live in their own repositories gets its dev stack from
+those repositories, with no rendered file edited afterwards. `stacks/dev` takes
+the `--repository`, `--extra-source`, `roots` and `settings_file` of
+[`stacks/staging`](#deploy-a-staging-host-in-one-command):
+
+```sh
+angee init shop-dev --yes \
+  --input project_name=shop --input addon_namespace=shop \
+  --input sources_home="$HOME/Work/sources" \
+  --input roots=shop.storefront,shop.checkout \
+  --repository acme/angee-shop
+```
+
+What it adds is declared in [`stacks/dev/copier.yml`](stacks/dev/copier.yml), the
+owner of each input:
+
+- Each repository is a git source with a slot at `workspaces/src/<name>` of the
+  `src` workspace, cut in the stack's `slot_mode`. Its cache is
+  `<sources_home>/<name>`, or `sources/<name>` without `sources_home`.
+- The host requires the distribution named after the repository from that slot,
+  so the repository's root `pyproject.toml` declares that name (`angee-shop`).
+- The host's JS workspace reaches the repository's web fragments and its `e2e`
+  package ([E2E](../docs/frontend/e2e.md)); a staging host leaves `e2e` out.
+- `roots` appends the named apps to `INSTALLED_APPS` after the profile's roster.
+- `settings_file` names a settings file in a repository. The host's `settings.py`
+  declares it, so every entrypoint loads it after `settings.yaml`, a hand-run
+  `manage.py` included, and refuses to start without it.
+- A process-mode dev stack on localhost sets `ANGEE_PUBLIC_ORIGIN` to
+  `http://localhost:<ui_port>`, which its host's `DEBUG` admits, for links built
+  without a request; a settings file that turns `DEBUG` off needs a public
+  `ingress_domain`, or `angee.E051` refuses the `http` origin. A Docker dev stack
+  may be reached by another name, so it sets none: name it in the product's
+  settings file, or set `ingress_domain`.
+- A product built on arpee adds `--input include_arp=true`; one on a shared
+  PostgreSQL server adds the
+  [external inputs](#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers).
+- Git fetches every repository with your own SSH identity: a dev stack asks for
+  no deploy keys.
+
+Bring it up with `angee dev` ([Set it up](../docs/howto/getstarted.md#set-it-up)).
+The first provision creates an administrator, as staging's does: sign in as
+`admin_username` (`admin` by default) with the password
+`angee --root <root> secret reveal admin-password` prints. With demo data loaded
+from the first provision (`ANGEE_RESOURCE_INCLUDE_DEMO`), the demo `admin` keeps
+its demo password instead.
+Before `provision`, every chain run writes the first migration of each history
+label that has none: a fresh host's whole initial history, and an addon installed
+later ([project migration history](../docs/composer.md#project-migration-history));
+review and commit it. Changes to labels that have history are written by hand.
+`angee stack update --template` replays the recorded lists and `roots`;
+`--repository` or `--extra-source` on the update replaces a list.
+The update keeps a source the new render omits, so remove a dropped repository's
+source from `angee.yaml` by hand. The template needs angee 0.28.0 or later.
 
 ### Deploy a staging host in one command
 
@@ -107,8 +165,8 @@ angee --root /srv/shop secret reveal admin-password
 - **`roots`** names the root apps appended to `INSTALLED_APPS`; what they require
   is enabled with them. Installing a repository enables nothing.
 - **`settings_file`** names a settings file in one of the repositories, relative to
-  the stack root. Every Python service and job loads it as `YAMLCONF_CONFFILE`,
-  the final layer after the host's `settings.yaml`, so a product keeps the
+  the stack root. The host's `settings.py` declares it, so every service, job and
+  hand-run command loads it after the host's `settings.yaml`, and a product keeps the
   settings it overrides (runtime brand, static site head, wording, currency) in
   its own repository. `ANGEE_UI.shell.site` selects the title, description and
   named public assets the product's addons ship; see the
@@ -156,16 +214,20 @@ and a database owned by that role. Stacks on one server share its
 [the stack guide](../docs/stack.md#stack-serve-mode) summed over every stack.
 
 For a new stack, render it with the external inputs, store the role's password
-as the `db-password` secret, then bring it up:
+as the `db-password` secret once, then bring it up:
 
 ```sh
 angee stack init <template> <root> --input postgres_mode=external \
   --input postgres_host=127.0.0.1 --input postgres_port=5433 \
   --input postgres_db=app_db --input postgres_user=app_role
 angee --root <root> secret set db-password --stdin
+angee --root <root> dev
 ```
 
-`db-password: { required: true }` fails only when the secret is absent.
+`db-password: { required: true }` fails only when the secret is absent. The
+password reaches the secrets backend through stdin and no environment. For
+automation, pipe it from a secrets tool:
+`<secrets tool> | angee --root <root> secret set db-password --stdin`.
 
 To convert an existing bundled stack:
 
@@ -231,8 +293,9 @@ so a stack that sets neither renders as before.
 
 - `slot_mode: jj` renders `slot_mode: jj` into `workspace_defaults` for
   `workspaces/src`. Every `src` workspace cut afterwards, the declared `src`
-  included, cuts its three code slots as jj workspaces instead of git
-  worktrees. A workspace keeps the mode it was cut with.
+  included, cuts its code slots (the framework, the optional bridges and arpee,
+  and one per repository) as jj workspaces instead of git worktrees. A workspace
+  keeps the mode it was cut with.
 - `vcs: jj` renders `vcs: jj`, which makes every slot that names no mode a jj
   workspace of its source's store. In a `src` workspace that is the work-state
   slot (`.work`): `slot_mode` never names it, and `ws sync-base` and `ws push`

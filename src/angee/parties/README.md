@@ -18,9 +18,9 @@ external key (`DirectoryBackend.observe`, `read_contacts`, `contact_keys`); the
 base turns them into records, compares the shared contact projection on both
 sides and applies each through the ingest owners. The backend's `direction`
 decides which way contacts sync, pull-only unless it declares otherwise.
-`Directory` forwards its connection test and its credential rule to the backend:
-`DirectoryBackend.credential_blocker` is the one rule integrate raises on every
-attachment and the connect picker shows beside each account.
+`Directory` forwards its connection test to the backend, and integrate asks the
+backend's credential rule (`credential_blocker`, declared on `OAuthConnectIntent`)
+on every attachment and beside each account in the connect picker.
 Connecting a directory is one verb, `Directory.objects.connect`, which a vendor's
 connect mutation calls outside any transaction (it refuses to run inside one):
 it checks that its owner may create a directory, builds the credential and the

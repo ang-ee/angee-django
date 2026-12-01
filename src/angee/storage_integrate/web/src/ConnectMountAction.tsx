@@ -54,11 +54,7 @@ export function ConnectMountAction({
   const facts = factsQuery.data?.mount_backend;
   const targets = useAuthoredQuery(MountCopyTargets).data?.backends;
   const requiresCredential = facts?.requires_credential === true;
-  const accountField = useConnectWithAccountField({
-    facts,
-    returnRoute: "storage-integrate.mounts",
-    onConnected: factsQuery.onConnected,
-  });
+  const accountField = useConnectWithAccountField({ facts, onConnected: factsQuery.onConnected });
   const sourceControl = React.useCallback(
     (props: DescriptorFieldControlProps) => {
       const credentialId =

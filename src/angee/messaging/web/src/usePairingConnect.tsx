@@ -30,8 +30,10 @@ export function usePairingConnect<
 ) {
   const [pairingTarget, setPairingTarget] =
     React.useState<PairingTarget | null>(null);
+  // A pairing connect may carry a token or a phone number: keep its variables out of the mutation cache.
   const [mutate, connectState] = useAuthoredMutation(mutation, {
     invalidateModels: [CHANNEL_MODEL],
+    transient: true,
   });
   const connect = React.useCallback(
     async (
