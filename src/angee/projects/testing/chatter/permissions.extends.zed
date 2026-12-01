@@ -1,0 +1,9 @@
+// The test chatter record lends its readers and writers task subject access.
+// @rebac_package: projects_test_chatter
+// @rebac_schema_revision: 1
+
+definition projects/task {
+    relation subject_chatter_doc: chatterdemo/doc // rebac:field=subject
+    permission subject_read = subject_chatter_doc->read
+    permission subject_write = subject_chatter_doc->write
+}

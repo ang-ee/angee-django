@@ -66,11 +66,10 @@ def test_no_file_of_the_addon_or_its_tests_holds_a_literal_of_a_service_keys_sha
 
     root = Path(__file__).resolve().parents[4]
     addon = root / "src" / "angee" / "parties_integrate_hubspot"
-    files = [*addon.rglob("*"), *(root / "tests").glob("test_parties_integrate_hubspot_*.py")]
     texts = {".py", ".ts", ".tsx", ".md", ".json", ".yaml", ".toml"}
     shaped = [
         str(path.relative_to(root))
-        for path in files
+        for path in addon.rglob("*")
         if path.is_file() and path.suffix in texts and SERVICE_KEY_SHAPE.search(path.read_text(encoding="utf-8"))
     ]
     assert shaped == []

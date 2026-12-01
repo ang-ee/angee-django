@@ -61,7 +61,7 @@ _THREAD_CONTRIBUTIONS = (
     ("angee.projects", "record_project", "chatter_read"),
     ("angee.projects", "record_task", "chatter_read"),
     ("angee.knowledge", "record_page", "chatter_read"),
-    ("tests.extcontrib", "chatter_record", "chatter_read"),
+    ("angee.messaging.testing.chatter", "chatter_record", "chatter_read"),
 )
 
 _ACTORS = ("admin", "owner", "other_owner", "direct_reader", "delegate", "project_reader", "record_reader", "outsider")

@@ -583,7 +583,7 @@ jobs:
           while IFS= read -r addon; do
             mapfile -t tests < <(jq -r --arg addon "$addon" '.[$addon][]' <<< "$ADDONS")
             report="$PWD/postgresql-contracts-$addon.xml"
-            uv run --locked python -m angee.base.testing.host "$addon" -q --durations=25 \
+            uv run --locked python -m angee.base.testing.host "$addon" -q -n 4 --dist loadfile --durations=25 \
               --junitxml="$report" "${tests[@]}" || status=1
             verify_report "$report" || status=1
           done < <(jq -r 'keys[]' <<< "$ADDONS")
