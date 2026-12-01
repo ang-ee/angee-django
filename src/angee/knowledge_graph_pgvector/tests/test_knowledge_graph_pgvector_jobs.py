@@ -14,7 +14,7 @@ from angee.base.signals import mute_changes
 from angee.integrate.testing.records import make_integration
 from angee.knowledge_graph_pgvector import tasks
 from angee.knowledge_graph_pgvector.constants import EMBED_SOURCE_TASK, RECONCILE_BATCH
-from angee.knowledge_graph_pgvector.sources import SourceKey, deployment_fingerprint
+from angee.knowledge_graph_pgvector.sources import SourceKey, deployment_fingerprint, snapshots_for
 
 Channel = apps.get_model("messaging", "Channel")
 InferenceModel = apps.get_model("agents", "InferenceModel")
@@ -53,7 +53,8 @@ def test_saves_coalesce_and_rollback_drops_registered_work(passage_records, monk
     assert not send.called
 
 
-def test_bulk_part_reparent_enqueues_both_message_keys_after_commit(monkeypatch):
+@pytest.mark.parametrize("bulk", [False, True])
+def test_part_reparent_enqueues_both_message_keys_after_commit(monkeypatch, bulk):
     with system_context(reason="test.parts.setup"), mute_changes():
         channel = make_integration(
             "graph-parts-channel", model=Channel, backend_class="manual", graph_index_enabled=True
@@ -64,8 +65,11 @@ def test_bulk_part_reparent_enqueues_both_message_keys_after_commit(monkeypatch)
     send = Mock()
     monkeypatch.setattr("angee.jobs.enqueue.celery_app.send_task", send)
     with system_context(reason="test.parts.bulk_reparent"), transaction.atomic():
-        part.message = second
-        Part.objects.bulk_update([part], ("message",))
+        if bulk:
+            part.message = second
+            Part.objects.bulk_update([part], ("message",))
+        else:
+            Part.objects.filter(message_id=first.pk).update(message_id=second.pk)
         assert not send.called
     assert [call.args for call in send.call_args_list] == [(EMBED_SOURCE_TASK,), (EMBED_SOURCE_TASK,)]
     payloads = [call.kwargs["kwargs"] for call in send.call_args_list]
@@ -197,3 +201,24 @@ def test_reconciler_collects_only_unselected_or_stale_model_vectors(passage_reco
         assert PassageEmbedding.objects.collect_unused() == 1
         assert PassageEmbedding.objects.filter(pk=kept.pk).exists()
         assert not PassageEmbedding.objects.filter(pk=dead.pk).exists()
+
+
+def test_regained_approval_admits_only_inputs_within_selected_budget(passage_records, settings, monkeypatch):
+    records = passage_records
+    key = SourceKey("knowledge.markdownpage", records.page.pk)
+    calls = _embedding_calls(monkeypatch)
+    monkeypatch.setattr(InferenceModel, "max_input_tokens", lambda self: 90)
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"knowledge_embedding": []}
+    with system_context(reason="test.pgvector.prepare_overbudget_lexical"):
+        MarkdownPage.objects.filter(pk=key.pk).update(body="# Intro\n" + "Long plain body. " * 55)
+    with pytest.raises(PermissionDenied):
+        PassageEmbedding.objects.embed_source(key)
+    assert not calls
+    with system_context(reason="test.pgvector.retry_regained_approval"):
+        source = snapshots_for((key,))[key]
+        oversized = list(Passage.objects.current_readable().filter(source_id=key.pk))
+        assert any(len(row.embedding_text(source).encode("utf-8")) > 90 for row in oversized)
+        Page.objects.filter(pk=key.pk).update(index_retry_at=timezone.now())
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = None
+    assert PassageEmbedding.objects.embed_source(key) > 0
+    assert all(len(text.encode("utf-8")) <= 90 for batch in calls for text in batch)

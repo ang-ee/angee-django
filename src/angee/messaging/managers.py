@@ -5201,28 +5201,30 @@ class PartQuerySet[PartT: Part](AngeeQuerySet[PartT]):
 
     BODY_FIELDS = frozenset({"message", "parent", "position", "role", "type", "fragment"})
 
-    def bulk_update(
-        self, objs: Iterable[PartT], fields: Iterable[str], batch_size: int | None = None,
-    ) -> int:
-        """Publish parent document changes after bounded native Part writes."""
+    def update(self, **fields: Any) -> int:
+        """Publish both parents of each changed Part, including native bulk-update batches."""
 
-        field_names = tuple(fields)
-        if not self.BODY_FIELDS.intersection(name.removesuffix("_id") for name in field_names):
-            return super().bulk_update(objs, field_names, batch_size=batch_size)
+        if self.query.is_sliced or self.query.combinator or not (
+            self.BODY_FIELDS.intersection(name.removesuffix("_id") for name in fields)
+        ):
+            return super().update(**fields)
+        limit = query_batch_size(self)
+        stored = self.model._base_manager.using(self.db)
+        message_model = self.model.message.field.related_model
+        assert message_model is not None
         count = 0
-        batch_limit = batch_size if batch_size is not None else query_batch_size(self)
         with transaction.atomic(using=self.db):
-            for batch in batched(objs, batch_limit):
-                rows = self.filter(pk__in=[part.pk for part in batch]).with_action("write")
-                parents = dict(rows.order_by("pk").select_for_update().values_list("pk", "message_id"))
-                changed = super().bulk_update(batch, field_names, batch_size=batch_size)
+            eligible = self.scoped_for_aggregate()
+            old = eligible.order_by("pk").select_for_update().values_list("pk", "message_id")
+            for batch in batched(old.iterator(chunk_size=limit), limit):
+                ids, parents = zip(*batch, strict=True)
+                selected = self.filter(pk__in=ids)
+                changed = super(PartQuerySet, selected).update(**fields)
                 count += changed
                 if not changed:
                     continue
-                messages = set(parents.values())
-                messages.update(rows.filter(pk__in=parents).values_list("message_id", flat=True))
-                message_model = self.model.message.field.related_model
-                assert message_model is not None
+                messages = set(parents)
+                messages.update(stored.filter(pk__in=ids).values_list("message_id", flat=True))
                 for message in message_model._base_manager.using(self.db).filter(pk__in=messages).order_by("pk"):
                     publish_change(message, action="update", update_fields=("parts",), broadcast=False)
         return count

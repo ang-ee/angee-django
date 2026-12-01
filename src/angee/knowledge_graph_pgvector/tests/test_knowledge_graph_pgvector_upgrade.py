@@ -2,14 +2,24 @@
 
 import pytest
 from django.apps import apps
+from django.core.management.base import CommandError
 from django.db import connection, migrations, models
+from django.db.migrations.exceptions import IrreversibleError
+from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.state import ProjectState
+from django.test.utils import CaptureQueriesContext
 from rebac import system_context
 
+from angee.base.testing.migrations import INITIAL, project_history
 from angee.knowledge_graph_pgvector.compose_migrations.knowledge_graph_pgvector import generic_sources as template
 from angee.knowledge_graph_pgvector.sources import SourceKey
 
 LABEL = "knowledge_graph_pgvector"
+COPY = "0002_generic_sources"
+PINS = {
+    "0000_knowledge_graph_pgvector_leaf": INITIAL,
+    "0002_remove_content_type_name": INITIAL,
+}
 Passage = apps.get_model(LABEL, "Passage")
 Embedding = apps.get_model(LABEL, "PassageEmbedding")
 Entity = apps.get_model(LABEL, "Entity")
@@ -19,7 +29,8 @@ Edge = apps.get_model(LABEL, "EntityEdge")
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.skipif(connection.vendor != "postgresql", reason="Retained pgvector host history requires PostgreSQL")
-def test_populated_page_vault_migration_preserves_dependent_evidence(passage_records):
+@pytest.mark.parametrize("declared", [True, False])
+def test_populated_page_vault_history_adopts_evidence_only_with_declared_drops(passage_records, tmp_path, declared):
     records = passage_records
     with system_context(reason="test.pgvector.retained_history"):
         row = records.passages[0]
@@ -75,11 +86,39 @@ def test_populated_page_vault_migration_preserves_dependent_evidence(passage_rec
         )
         old_entities.filter(pk__in=(subject.pk, target.pk)).update(vault_id=records.vault.pk)
 
-        with connection.schema_editor() as editor:
-            after = template.Migration("generic_sources", LABEL).apply(before, editor)
+        with project_history(tmp_path) as history:
+            history.start(before, LABEL, "contenttypes")
+            history.copy(LABEL, template, COPY, PINS, declarations=declared)
+            if not declared:
+                try:
+                    with pytest.raises(CommandError) as refused:
+                        history.migrate(LABEL, COPY)
+                    assert not history.applied(LABEL, COPY)
+                    assert old_passages.filter(pk=row.pk).values_list("page_id", flat=True).get() == records.page.pk
+                    message = str(refused.value)
+                    assert "holds data" in message and "IntendedRemoveField" in message
+                    assert Passage._meta.db_table in message and Entity._meta.db_table in message
+                finally:
+                    # Restore the installed schema for the next test without changing
+                    # the refusal result left in the isolated project's recorder.
+                    with connection.schema_editor() as editor:
+                        template.Migration(COPY, LABEL).apply(before.clone(), editor)
+                return
 
-        assert {"page", "source_vault_id"}.isdisjoint(after.models[LABEL, "passage"].fields)
-        assert "vault" not in after.models[LABEL, "entity"].fields
+            history.migrate(LABEL, COPY)
+            assert history.applied(LABEL, COPY)
+            executor = MigrationExecutor(connection)
+            with CaptureQueriesContext(connection) as queries, pytest.raises(IrreversibleError):
+                executor.migrate([(LABEL, INITIAL)])
+            assert not any(query["sql"].lstrip().upper().startswith("ALTER TABLE") for query in queries)
+            assert history.applied(LABEL, COPY)
+            with connection.cursor() as cursor:
+                columns = {
+                    column.name
+                    for column in connection.introspection.get_table_description(cursor, Passage._meta.db_table)
+                }
+            assert {"page_id", "source_vault_id"}.isdisjoint(columns)
+
         migrated = Passage.objects.get(pk=row.pk)
         assert migrated.source_key == SourceKey("knowledge.markdownpage", records.page.pk)
         assert migrated.namespace_key == namespace
