@@ -57,15 +57,13 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from time import monotonic
-from typing import Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from icalendar import Component, Event
-from rebac import system_context
 
 from angee.base.serialization import canonical_json_sha256
 from angee.calendar.backends import (
@@ -97,7 +95,6 @@ from angee.calendar_integrate_google.client import (
 )
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.errors import IntegrationError
-from angee.integrate.models import IntegrationLifecycle
 from angee.integrate.states import UNSET
 from angee.integrate.streams import (
     CursorInvalid,
@@ -109,6 +106,9 @@ from angee.integrate.streams import (
 )
 from angee.integrate.sync import sync_deadline
 from angee.scheduling.zones import get_zone_info, get_zone_names
+
+if TYPE_CHECKING:
+    from angee.integrate.models import Credential
 
 CALENDAR_READONLY = "https://www.googleapis.com/auth/calendar.readonly"
 """The OAuth scope sync-in reads every calendar of the account with."""
@@ -227,39 +227,21 @@ class GoogleCalendarBackend(_GoogleBackend):
     _listing: tuple[tuple[Any, ...], dict[str, dict[str, Any] | None]] | None = None
     """The current sweep's full listing of one calendar: its sweep identity, then its payloads by key."""
 
-    def credential_blocker(self, credential: Any) -> str | None:
-        """Refuse an account the source does not read with, or one another source already syncs.
+    one_integration_per_account = True
+    """One account is one source: an account another connected source syncs is "Already connected"."""
+
+    def credential_blocker(self, credential: Credential) -> str | None:
+        """Refuse an account the source does not read with.
 
         The source reads with an OAuth account of its ``google`` client that
-        granted :attr:`oauth_scopes` (``Integration.reads_with``). One account is
-        one source: an account (by its credential, or any credential of its
-        external account) that another connected source of this backend syncs is
-        already connected, and the connect picker lists it so.
+        granted :attr:`oauth_scopes` (``Integration.reads_with``). That another
+        source already syncs the account is integrate's rule, which this backend
+        declares (:attr:`one_integration_per_account`).
         """
 
         if not self.bridge.reads_with(credential):
             return "This account cannot read Google calendars; connect it with Calendar access."
-        same = Q(credential_id=credential.pk)
-        if credential.external_account_id is not None:
-            same |= Q(account_id=credential.external_account_id)
-        synced = (
-            type(self.bridge).system_queryset()
-            .filter(same, backend_class=self.key)
-            .exclude(lifecycle=IntegrationLifecycle.DISCONNECTED)
-        )
-        return "Already connected" if synced.exclude(pk=self.bridge.pk).exists() else None
-
-    def admit_credential(self, credential: Any) -> None:
-        """Admit by :meth:`credential_blocker` under the credential's row lock, held to the caller's commit.
-
-        Integrate asks on every attachment (a connect, the console's credential
-        patch, a reconnect), so one account is one source on every path: two racing
-        attachments of one account serialize, and the second is refused.
-        """
-
-        with system_context(reason="calendar_integrate_google.admit_credential"), transaction.atomic():
-            apps.get_model("integrate", "Credential").objects.lock_if_supported().get(pk=credential.pk)
-            super().admit_credential(credential)
+        return None
 
     # --- calendars ---
 

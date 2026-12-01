@@ -178,6 +178,7 @@ export {
   type ConnectWithAccountFacts,
   type ConnectWithAccountFieldOptions,
   type ConnectWithAccountQuery,
+  type ConnectWithAccountQueryOptions,
   type ConnectWithAccountVariables,
   useConnectWithAccountField,
   useConnectWithAccountQuery,

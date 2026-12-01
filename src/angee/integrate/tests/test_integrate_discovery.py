@@ -957,8 +957,9 @@ def test_discovery_stops_when_its_source_credential_was_deleted(bridge, sent_tas
 @pytest.mark.parametrize("path", ["kind", "delegated"])
 def test_a_re_entry_the_capability_refuses_rolls_back_with_its_refusal(bridge, sent_tasks, monkeypatch, path):
     refusal = "This capability reads with a service key of its own."
+    # The capability's admission rule is its implementation's (``OAuthConnectIntent.credential_blocker``).
     monkeypatch.setattr(
-        ConnectionBridge, "credential_blocker",
+        ConnectionAdapter, "credential_blocker",
         lambda self, credential: refusal if credential.kind == "basic_auth" or credential.delegated else None,
     )
     with system_context(reason="test a re-entry the capability refuses"):

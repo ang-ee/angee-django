@@ -503,7 +503,7 @@ def test_dispatch_inbound_does_not_handle_when_verify_raises(dispatch_bridge: Br
 def posts() -> Iterator[list[httpx2.Request]]:
     """Accept every outbound POST with 202 at integrate's transport seam; yield the requests sent.
 
-    Pinning itself is covered by ``tests/test_integrate_http.py``; here we only need
+    Pinning itself is covered by ``test_integrate_http.py``; here we only need
     to observe the URL, body, and signature delivery sends.
     """
 

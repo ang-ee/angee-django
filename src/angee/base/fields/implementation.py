@@ -6,13 +6,14 @@ import copyreg
 from collections.abc import Sequence
 from enum import Enum
 from functools import cache, partialmethod
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, cast
 
 from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import models
 from django_choices_field import TextChoicesField
 
+from angee.base.fields.held import HeldValueMixin
 from angee.base.fields.state import enum_member_for
 from angee.base.implementations import (
     RegistryBase,
@@ -20,15 +21,6 @@ from angee.base.implementations import (
     impl_registry,
     resolve_impl_class,
 )
-
-
-@runtime_checkable
-class _LoadedImplKeys(Protocol):
-    """A row that remembers the implementation keys it was loaded with (``ImplDefaultsMixin``)."""
-
-    def loaded_impl_key(self, field: ImplClassField[Any]) -> Any:
-        """The key ``field`` held when the row was loaded, or ``None`` when it was not loaded."""
-        ...
 
 
 def create_only_selectors(model: type[models.Model]) -> tuple[str, ...]:
@@ -43,7 +35,7 @@ def create_only_selectors(model: type[models.Model]) -> tuple[str, ...]:
     )
 
 
-class ImplClassField[T: RegistryBase = RegistryBase](TextChoicesField):
+class ImplClassField[T: RegistryBase = RegistryBase](HeldValueMixin, TextChoicesField):
     """A column naming a non-model implementation class by a short key.
 
     The base names the Django setting that maps keys to dotted import paths.
@@ -55,7 +47,7 @@ class ImplClassField[T: RegistryBase = RegistryBase](TextChoicesField):
     another process's registry holds) still loads, lists and filters, as its
     text, and resolving it raises. Its GraphQL read is null, so the row's list
     and record still answer. An update does not validate such a key it is not
-    changing (:meth:`holds`): the row saves its other fields, a whole-row save
+    changing (``HeldValueMixin.holds``): the row saves its other fields, a whole-row save
     and ``full_clean`` included, and keeps the key, so a person, a sync job, a
     lifecycle change or a rolling deploy's other release goes on with it.
     Nothing writes such a key the row does not already hold: choosing another
@@ -165,31 +157,15 @@ class ImplClassField[T: RegistryBase = RegistryBase](TextChoicesField):
 
         return self.key_for(value) in {member.value for member in self.choices_enum}
 
-    def holds(self, instance: models.Model, value: Any) -> bool:
-        """Whether ``instance``, a stored row, holds ``value``, a key the choices do not name, so an update keeps it.
+    def refuses(self, value: Any) -> bool:
+        """Whether writing ``value`` is refused: a key the choices do not name (``HeldValueMixin``).
 
-        A row that remembers the key it was loaded with (:class:`_LoadedImplKeys`) answers from that
-        key, reading nothing: it is the key an update not changing it keeps, even once another save
-        has moved the stored row, as the update then writes the column as itself (:meth:`pre_save`).
-        Any other row reads the column as it stands, spelled as it is stored, under REBAC's system
-        context (the field imports without REBAC), two statements with the context's audit row; a
-        save of such a row reads it up to four times (the field's and the model's clean, the config
-        check, ``pre_save``). A new row holds nothing.
+        A row that stores such a key keeps it through an update that leaves it
+        (``HeldValueMixin.holds``), answered from the key the row was loaded with
+        where the row remembers it (``ImplDefaultsMixin.loaded_value``).
         """
 
-        if instance._state.adding or instance.pk is None or value in self.empty_values or self.has_key(value):
-            return False
-        spelled = value.value if isinstance(value, Enum) else value
-        if isinstance(instance, _LoadedImplKeys) and (loaded := instance.loaded_impl_key(self)) is not None:
-            return bool(loaded == spelled)
-        from rebac import system_context
-
-        with system_context(reason="base.impl.held_key"):
-            stored = (
-                type(instance)._base_manager.using(instance._state.db).filter(pk=instance.pk)
-                .values_list(self.attname, flat=True).first()
-            )
-        return stored is not None and stored == spelled
+        return value not in self.empty_values and not self.has_key(value)
 
     def invalid_key(self, value: Any) -> ValidationError:
         """The field's plain refusal of ``value``, naming the key and nothing internal."""
@@ -207,25 +183,6 @@ class ImplClassField[T: RegistryBase = RegistryBase](TextChoicesField):
         if value not in self.empty_values and not self.has_key(value):
             raise self.invalid_key(value)
         return super().to_python(value)
-
-    def clean(self, value: Any, model_instance: models.Model | None) -> Any:
-        """Clean ``value`` as input, except a key the choices do not name that the stored row holds (:meth:`holds`)."""
-
-        if model_instance is not None and self.holds(model_instance, value):
-            return value
-        return super().clean(value, model_instance)
-
-    def pre_save(self, model_instance: models.Model, add: bool) -> Any:
-        """Write a key the choices do not name back as the column itself, on an update of the row holding it.
-
-        The update sets the column to its own stored value (``F``), not to the key read before the
-        row was locked, so a stale save cannot write a retired key back over a key changed since.
-        """
-
-        value = super().pre_save(model_instance, add)
-        if not add and not hasattr(value, "as_sql") and self.holds(model_instance, value):
-            return models.F(self.attname)
-        return value
 
     def from_db_value(self, value: Any, expression: Any, connection: Any) -> Any:
         """Load a stored key as its member, or as the stored text once the choices no longer name it."""
@@ -267,7 +224,7 @@ class ImplClassField[T: RegistryBase = RegistryBase](TextChoicesField):
         that refusal. A stored row saves a key its choices name, even once the
         registry dropped it; a save that leaves the column out writes nothing
         here, and an update writes back the key its row holds as the column itself
-        (:meth:`pre_save`). A history copy and a historical migration field write a key
+        (``HeldValueMixin.pre_save``). A history copy and a historical migration field write a key
         the choices no longer name (the one their row stored), but they refuse
         another spelling of a key the choices name as every field does.
         """
