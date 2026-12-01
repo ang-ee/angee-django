@@ -162,6 +162,8 @@ function EvidenceInspector({ evidence, selection }: { evidence: Evidence; select
   const hit = selection?.kind === "hit" ? evidence.hits.find(({ id }) => id === selection.id) : undefined;
   const node = selection?.kind === "node" ? evidence.nodes.find(({ id }) => id === selection.id) : undefined;
   const edge = selection?.kind === "edge" ? evidence.edges.find(({ id }) => id === selection.id) : undefined;
+  const source = edge && evidence.nodes.find(({ id }) => id === edge.source);
+  const target = edge && evidence.nodes.find(({ id }) => id === edge.target);
   const sourceCitation = node?.citation;
   const connectedCitations = node ? evidence.edges
     .filter(({ source, target }) => source === node.id || target === node.id)
@@ -191,12 +193,22 @@ function EvidenceInspector({ evidence, selection }: { evidence: Evidence; select
       ) : null}
       {edge ? (
         <div className="grid gap-2 text-13">
-          <div className="font-medium">{edge.predicate}</div>
+          <div className="font-medium [overflow-wrap:anywhere]">
+            {source ? <><EdgeEndpoint node={source} />{" → "}</> : null}
+            {edge.predicate}
+            {target ? <>{" → "}<EdgeEndpoint node={target} /></> : null}
+          </div>
           <SupportingSources label={t("inspector.citations")} citations={edge.citations} />
         </div>
       ) : null}
     </RailPanel>
   );
+}
+
+function EdgeEndpoint({ node }: { node: Evidence["nodes"][number] }): ReactElement {
+  return node.citation
+    ? <RecordReference model={node.citation.model} id={node.citation.id} label={node.label} />
+    : <>{node.label}</>;
 }
 
 function SupportingSources({ label, citations }: { label: string; citations: readonly Citation[] }): ReactElement | null {

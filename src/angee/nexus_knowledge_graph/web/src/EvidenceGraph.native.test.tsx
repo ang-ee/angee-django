@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { ChatterTabsTestHost, ShellPageTestProviders, expectValidBaseAddon } from "@angee/app/testing";
 import type { NexusGraphEvidenceSearchQuery } from "@angee/gql/console/graphql";
 import { ModelMetadataProvider } from "@angee/metadata";
 import { testDataResource } from "@angee/metadata/testing";
+import type { GraphViewProps } from "@angee/ui";
 import { createRouteHref } from "@angee/ui/runtime";
 
 import { EvidenceGraph } from "./EvidenceGraph";
@@ -14,12 +15,26 @@ import addon from "./index";
 const state = vi.hoisted(() => ({
   read: vi.fn(),
   refetch: vi.fn(),
+  selectFirstEdge: undefined as (() => void) | undefined,
 }));
 
 vi.mock("@angee/refine", async (original) => ({
   ...await original<typeof import("@angee/refine")>(),
   useAuthoredQuery: state.read,
 }));
+
+vi.mock("@angee/ui", async (original) => {
+  const ui = await original<typeof import("@angee/ui")>();
+  return {
+    ...ui,
+    GraphView: (props: GraphViewProps) => {
+      // Happy DOM does not measure edges. Keep the graph native and drive its
+      // selection contract for the inspector assertion.
+      state.selectFirstEdge = () => props.onEdgeSelect?.(props.edges[0] ?? null);
+      return <ui.GraphView {...props} />;
+    },
+  };
+});
 
 const citation = { model: "knowledge.page", id: "page-42", title: "Decisions Log" };
 const evidence = {
@@ -48,6 +63,7 @@ beforeAll(() => {
 });
 afterEach(() => {
   cleanup();
+  state.selectFirstEdge = undefined;
   vi.clearAllMocks();
 });
 
@@ -109,6 +125,22 @@ test("search preserves rank, provider status, and the source record carried by s
   fireEvent.click(await screen.findByTestId("rf__node-entity-node-3"));
   const sources = await inspector.findByRole("list", { name: "Sources for connected edges" });
   expect(within(sources).getByRole("link", { name: "Decisions Log" }).getAttribute("href")).toBe("/knowledge/page-42");
+});
+
+test("the selected edge names its directed endpoints and retains its supporting citation", async () => {
+  state.read.mockReturnValue({ data: evidence });
+  render(<EvidenceTestView />);
+  search();
+  await screen.findByTestId("rf__node-source-node-17");
+  expect(state.selectFirstEdge).toBeTypeOf("function");
+  act(() => state.selectFirstEdge?.());
+
+  const inspector = within(await screen.findByTestId("tab-nexus-knowledge-graph.evidence-inspector"));
+  const statement = await inspector.findByText(/→ mentions →/);
+  expect(statement.textContent).toBe("Decisions Log → mentions → Migration");
+  expect(within(statement).getByRole("link", { name: "Decisions Log" }).getAttribute("href")).toBe("/knowledge/page-42");
+  const support = inspector.getByRole("list", { name: "Supporting sources" });
+  expect(within(support).getByRole("link", { name: "Decisions Log" }).getAttribute("href")).toBe("/knowledge/page-42");
 });
 
 test("loading, a failed read, and a completed search without evidence have distinct states", async () => {
