@@ -12,7 +12,7 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
+from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import DatabaseError, models, transaction
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Coalesce, Concat, Length, Now, Substr
@@ -471,11 +471,10 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         if self.parent_step_id is not None:
             return None
         model = self.subject_model_class
-        if model is None:
+        if model is None or not issubclass(model, RunSubject):
             return None
-        subject_missing = model.DoesNotExist
-        if not issubclass(model, RunSubject):
-            return None
+        # Django's ModelBase installs this exception on each concrete model.
+        subject_missing: type[ObjectDoesNotExist] = getattr(model, "DoesNotExist")
         subjects = model._default_manager.filter(pk=self.subject_object_id)
         try:
             if issubclass(model, PersistenceMixin):
