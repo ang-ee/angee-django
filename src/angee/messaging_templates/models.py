@@ -54,6 +54,7 @@ import logging
 import re
 from collections.abc import Callable, Collection, Iterable, Mapping
 from copy import copy, deepcopy
+from functools import partial
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 from django.apps import apps
@@ -108,6 +109,7 @@ from angee.resources.mixins import ResourceLoadMixin
 
 if TYPE_CHECKING:
     from angee.iam.models import User
+    from angee.messaging.managers import MessageManager
     from angee.messaging.models import Message
     from angee.parties.models import Person
 
@@ -857,18 +859,14 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
         # compose_as_system refuses a blank reason too, but only after the render, which this refusal precedes.
         if not reason.strip():
             raise ValueError("System mail requires a named reason.")
-        @sensitive_variables()
-        def send() -> Message:
-            if (refusal := row.send_refusal()) is not None:
-                raise refusal
-            return self._render_and_record(
-                row, reason=reason, to=to, values=values, kit=kit, delivery_admission=delivery_admission,
-            )
-
+        messages = apps.get_model("messaging", "Message").objects
+        send = partial(
+            self._render_and_record, messages, row, reason=reason, to=to, values=values, kit=kit,
+            delivery_admission=delivery_admission, check_effective=True,
+        )
         if idempotency_key is None:
             return send()
-        messages = apps.get_model("messaging", "Message")
-        return cast("Message", messages.objects.keyed_system_send(
+        return messages.keyed_system_send(
             f"messaging_templates.message_template.send_as_system:{reason}",
             idempotency_key,
             values={
@@ -879,7 +877,7 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
                 },
             },
             send=send,
-        ))
+        )
 
     @sensitive_variables()
     def send_test(
@@ -939,16 +937,15 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
             if not actor.email:
                 raise ValidationError(NO_TEST_ADDRESS_MESSAGE, code="no_test_address")
 
-            def send() -> Message:
-                return self._render_and_record(
-                    row, reason="messaging_templates.message_template.send_test", to=actor.email, values=row.sample,
-                    kit=kit, subject_prefix=TEST_SUBJECT_PREFIX,
-                )
-
+            messages = apps.get_model("messaging", "Message").objects
+            send = partial(
+                self._render_and_record, messages, row,
+                reason="messaging_templates.message_template.send_test", to=actor.email, values=row.sample,
+                kit=kit, subject_prefix=TEST_SUBJECT_PREFIX,
+            )
             if idempotency_key is None:
                 return send()
-            messages = apps.get_model("messaging", "Message")
-            return cast("Message", messages.objects.keyed_system_send(
+            return messages.keyed_system_send(
                 f"messaging_templates.message_template.send_test:{to_subject_ref(actor)}",
                 idempotency_key,
                 values={
@@ -957,25 +954,28 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
                 },
                 send=send,
                 unavailable="The claimed test send is unavailable.",
-            ))
+            )
 
-    def _render_and_record(
-        self, row: TemplateT, *, reason: str, to: str, values: Mapping[str, Any], kit: BrandKit | None,
-        subject_prefix: str = "", delivery_admission: DeliveryAdmissionRef | None = None,
-    ) -> Message:
+    @sensitive_variables()
+    def _render_and_record[MessageT: Message](
+        self, messages: MessageManager[MessageT], row: TemplateT, *,
+        reason: str, to: str, values: Mapping[str, Any], kit: BrandKit | None, subject_prefix: str = "",
+        delivery_admission: DeliveryAdmissionRef | None = None, check_effective: bool = False,
+    ) -> MessageT:
         """Render ``row`` as named system work and record it on the system channel: the one path of both sends.
 
         The render runs inside ``system_context(reason=reason)``; ``compose_as_system`` runs after it, outside, in
         the caller's context. ``subject_prefix`` is the test send's marker, never a caller's argument.
         """
 
+        if check_effective and (refusal := row.send_refusal()) is not None:
+            raise refusal
         with system_context(reason=reason):
             rendered = row.render(values, kit=kit)
-        return cast("Message", apps.get_model("messaging", "Message").objects.compose_as_system(
+        return messages.compose_as_system(
             reason=reason, to=[to], subject=subject_prefix + rendered.subject, text=rendered.plain_text,
-            html=rendered.html,
-            **({"delivery_admission": delivery_admission} if delivery_admission is not None else {}),
-        ))
+            html=rendered.html, delivery_admission=delivery_admission,
+        )
 
     def override(self, baseline: TemplateT) -> TemplateT:
         """Return the deployment's override of ``baseline``, created from it when there is none.
