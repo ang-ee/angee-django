@@ -1081,6 +1081,25 @@ def test_ingest_dedup_grants_read_reach_to_second_owner(drive: Any) -> None:
         assert File.objects.filter(pk=first.pk).exists()
 
 
+def test_ingest_dedup_under_another_actor_grants_read_reach_without_share(drive: Any) -> None:
+    """A workflow principal that dedups onto another owner's row needs no `share` on that row."""
+
+    bob = get_user_model().objects.create_user(username="storage-dedup-actor-bob", email="dedup-actor-bob@example.com")
+    with system_context(reason="test storage dedup ingest"):
+        first, _created = File.objects.ingest_bytes(
+            PNG_BYTES, filename="first.png", owner_id=drive.alice.pk, drive_id=str(drive.sqid),
+        )
+    with actor_context(bob):
+        assert not File.objects.filter(pk=first.pk).exists()
+        assert not first.with_actor(bob).has_access("share")
+        second, created = File.objects.ingest_bytes(
+            PNG_BYTES, filename="second.png", owner_id=bob.pk, drive_id=str(drive.sqid),
+        )
+        assert (second.pk, created) == (first.pk, False)
+        assert File.objects.filter(pk=first.pk).exists()
+        assert not second.with_actor(bob).has_access("share")
+
+
 def test_file_purge_if_unretained_removes_only_an_unshared_unchanged_unattached_row(drive: Any) -> None:
     """A creation flag never authorizes the purge alone: an edit, a dedup share or an attachment keeps the row."""
 
