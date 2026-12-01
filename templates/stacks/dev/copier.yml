@@ -18,13 +18,15 @@ _message_after_copy: |
 
   1. Bring the stack up (also the command for every later start):
        angee dev
-     On a host with no migration history yet, its initial-history job
-     (manage.py initial_history) authors the initial history before provision
-     applies it, and refuses a database that already records history. Review
-     and commit runtime/*/migrations: container deployments consume this same
-     project history. After a model change, author its migrations yourself with
+     Before provision, its initial-history job (manage.py initial_history)
+     writes the first migration of each history label that has none: a new
+     host's whole history, and any addon installed later. It refuses a label
+     without files whose database records history. Review and commit
+     runtime/*/migrations: container deployments consume this same project
+     history. After a model change on a label that has history, author its
+     migrations yourself with
        uv run --no-sync python manage.py makemigrations
-     and review them; the job leaves a host that has history as it is.
+     and review them.
   2. Point an external CLI shell at the tokenized local operator (run from this
      root; `angee secret reveal` reads the stack's secrets backend):
        export ANGEE_OPERATOR_URL=http://127.0.0.1:{{ operator_port }}

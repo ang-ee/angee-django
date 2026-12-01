@@ -10,6 +10,22 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- An addon installed on a running `stacks/dev` stack gets its first migration
+  written. `manage.py initial_history`, the dev chain's `initial-history` job
+  before `provision`, now decides per history label, by the compiler's rules
+  (history labels less history-only and switched-off ones): it writes, in one
+  native `makemigrations` call, the initial migration of each label that has no
+  migration files, and leaves a label with files alone. It refuses, writing
+  nothing, a label without files whose database records applied migrations for
+  it. When it has new labels to write, it also refuses while a label with files
+  has unwritten model changes, which `makemigrations` could write too for a new
+  label that depends on it: write and review that change, then run the chain
+  again. Before, any label with history stopped it, so a newly installed addon
+  reached `provision` without history and failed `check_migrations`. The
+  command stays an interim owner until django-compose has an initial-only
+  authoring mode.
+  [Project migration history](docs/composer.md#project-migration-history).
+
 - A fresh `stacks/dev` stack has a user to sign in with: like staging, its first
   provision creates an administrator from the new `admin_username` (default
   `admin`) and `admin_email` inputs, with the generated `admin-password` secret;
@@ -93,8 +109,10 @@ live in code docstrings.
   account** on an IMAP channel and **Update credential** switch it between a password and an account, both on the
   channel (`ImapChannel`, formerly `ImapChannelSampling`: `sign_in_with_account`, `sign_in_with_password`), on the
   row read under its lock, both only by its owner holding `write` (`Integration.can_choose_credential`, projected as
-  `can_choose_credential`, which both record verbs wait for, and judged again on the locked row, so an ownership
-  transfer committed meanwhile stands); the replaced username and password are retired. A
+  `can_choose_credential`, which both record verbs wait for, and judged again on the locked row by
+  `Integration.lock_for_credential_choice`, as OAuth Connect's reuse and completion now are through
+  `attach_connection(chooser=)`, so an ownership transfer committed meanwhile stands and a person attaches only
+  their own credential); the replaced username and password are retired. A
   new-mail starting point is rebound to the new sign-in when it reads the same mailbox (the same host and login
   name, `ImapChannelBackend.mailbox`); a switch to another mailbox stops the next sync until a new starting point is
   set. The switch's dialog lists the channel's own accounts (`imap_account_providers(id:)`), each one it cannot take

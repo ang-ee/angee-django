@@ -698,13 +698,7 @@ class StatementSubjectQuerySet[T: models.Model](TrashQuerySet[T], AngeeHistoryQu
     """Canonical asserted rows, retaining withdrawn subjects and their identities."""
 
     def canonical(self) -> Self:
-        manager = cast(type[StatementsMixin], self.model).statements
-        if manager is None:
-            raise ImproperlyConfigured("Canonical subjects require a StatementRecords declaration.")
-        statement_model = manager.model
-        statements = statement_model._base_manager.filter(subject_id=OuterRef("pk"))
-        remaining = statements.exclude(status=statement_model.StatementStatus.WITHDRAWN)
-        return self.untrashed().filter(~Exists(statements) | Exists(remaining))
+        return self.untrashed().filter(cast(type[StatementsMixin], self.model).canonical_statement_condition())
 
 
 _StatementSubjectManagerBase = AngeeManager.from_queryset(StatementSubjectQuerySet)
@@ -903,6 +897,17 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
 
     class Meta:
         abstract = True
+
+    @classmethod
+    def canonical_statement_condition(cls) -> Q:
+        """Match a row with no statements or at least one non-withdrawn statement."""
+        manager = cls.statements
+        if manager is None:
+            raise ImproperlyConfigured("Canonical subjects require a StatementRecords declaration.")
+        statement_model = manager.model
+        statements = statement_model._base_manager.filter(subject_id=OuterRef("pk"))
+        remaining = statements.exclude(status=statement_model.StatementStatus.WITHDRAWN)
+        return Q(~Exists(statements)) | Q(Exists(remaining))
 
     @classmethod
     def history_related_columns(cls) -> dict[type[models.Model], tuple[str, ...]]:

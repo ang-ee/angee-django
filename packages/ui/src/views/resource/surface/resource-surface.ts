@@ -14,6 +14,7 @@ export function useResourceViewSurface<TRow extends Row = Row>({
   source,
   relatedModels,
   columns,
+  selectVisibleColumns,
   fields,
   filter,
   order,
@@ -35,6 +36,7 @@ export function useResourceViewSurface<TRow extends Row = Row>({
       modelMetadata,
       laneSource,
       groupStack,
+      selectVisibleColumns,
     });
   const rowGroupStack = groupStack ?? resourceView.state.groupStack;
   const [expanded, setExpanded] = React.useState<ExpandedState>({});

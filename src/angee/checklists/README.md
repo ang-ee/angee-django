@@ -139,8 +139,9 @@ These readers share the rule:
 - `ChecklistResultManager.counts`, one grouped statement for dashboards. It
   returns each declared category with its label, in declared order.
 - `ChecklistResultManager.assess`, for one record.
-- `ChecklistNode`, a donor for the type's node. It reads a page with one
-  annotation per row and one read of the page's latest results.
+- `ChecklistNode`, a donor for the type's node. It reads status and latest
+  evidence in one statement for the materialized page. An empty page issues
+  no assessment statement and its root query carries no assessment expression.
 
 A consumer's gate reads `ChecklistAssessment.blocking_unmet`, for example a
 decision's `validate_verdict`.

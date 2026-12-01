@@ -54,6 +54,8 @@ export interface UseResourceViewSurfaceProps<TRow extends Row = Row> {
   relatedModels?: readonly string[];
   source?: CollectionSource<TRow>;
   columns: readonly ColumnDescriptor<TRow>[];
+  /** Server tables fetch visible display columns. Other row renderers can read all declared columns. */
+  selectVisibleColumns?: boolean;
   fields?: readonly string[];
   filter?: ResourceFilterInput;
   order?: ResourceListOrder;
