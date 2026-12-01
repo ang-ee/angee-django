@@ -704,8 +704,10 @@ selection. The two aggregate checks wait for their workers.
   runs serially within its assigned shard. Native addon hosts use `--nomigrations`.
   Consumers with a declared `consumer-path` use PostgreSQL 17 with `vector` and
   `pg_trgm` in `template1`; framework and bridge hosts use SQLite. Shared consumer
-  checks retain up to five pytest-split shards. A preflight selection that defers
-  collection keeps all five because its workload is not yet known. Each suite
+  checks retain up to five pytest-split shards. Preflight can cap that count when
+  pytest has explicit file targets and omit the shared job when every target
+  belongs to a standalone suite. Recursive or unknown targets keep all five.
+  Each suite
   runs once, including a new consumer addon outside the legacy project's
   activation roots. Framework hosts reuse generated artifacts when the
   compiler's native `compose --if-stale` verification accepts them.

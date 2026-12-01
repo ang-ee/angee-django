@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import glob
 import io
 import json
 import os
@@ -921,6 +922,47 @@ def shared_targets(root: Path, args: Sequence[str], excluded: Sequence[Path]) ->
     ]
 
 
+def explicit_shared_files(root: Path, args: Sequence[str], suites: dict[Path, str]) -> list[str] | None:
+    """Bound preflight only when pytest's targets are explicit existing Python files."""
+    from _pytest.config import get_config
+    from _pytest.config.findpaths import determine_setup
+
+    if os.environ.get("PYTEST_ADDOPTS") or os.environ.get("PYTEST_PLUGINS"):
+        return None
+    config = get_config()
+    config.pluginmanager.import_plugin("pytest_django.plugin")
+    config._parser.addini("addopts", "Extra pytest options", "args")
+    parse = config._parser.parse_known_and_unknown_args
+    try:
+        options, unknown = parse(args)
+        if unknown or options.inifilename or options.rootdir or options.override_ini:
+            return None
+        rootdir, _, ini, _ = determine_setup(
+            inifile=None, override_ini=None, args=[str(root / x) for x in options.file_or_dir],
+            rootdir_cmd_arg=None, invocation_dir=root,
+        )
+        config._inicfg = ini
+        options, unknown = parse([*config.getini("addopts"), *args])
+        if (
+            unknown or options.inifilename or options.rootdir or options.pyargs
+            or any(not name.startswith("no:") for name in options.plugins or ())
+            or any(key.partition("=")[0] != "strict_markers" for key in options.override_ini or ())
+        ):
+            return None
+        paths = options.file_or_dir
+        if not paths and rootdir == root:
+            paths = config.getini("testpaths")
+    except (pytest.UsageError, ValueError):
+        return None
+    files = [target.partition("::")[0] for target in paths]
+    if not files or not all(
+        not glob.has_magic(name) and (root / name).suffix == ".py" and (root / name).is_file()
+        for name in files
+    ):
+        return None
+    return shared_targets(root, files, [root / path for path in suites])
+
+
 class FullReport:
     def __init__(self, reason: str) -> None:
         self.reason = reason
@@ -1251,12 +1293,12 @@ def selection_plan(
         pg_tests, pg_splits, pg_matrix = postgres_plan(root, shared, hosts, plan.suites, addon_readers)
         dispatch["postgres"] = {"tests": pg_tests, "splits": pg_splits, "matrix": pg_matrix}
     else:
-        # Consumer collection is deferred until the generated PostgreSQL host is ready.
-        # A preflight selection with no file list can still reach every native test.
-        dispatch["consumer_splits"] = (
-            0 if shared.mode == "empty" else
-            min(CONSUMER_HOST_LIMIT, len(shared.paths)) if shared.mode == "selected" and shared.paths else
-            CONSUMER_HOST_LIMIT
+        # Collection remains deferred until the generated PostgreSQL host is ready.
+        files = explicit_shared_files(root, pytest_args, plan.suites) if shared.mode != "empty" else []
+        if files == [] and shared.mode != "empty":
+            shared = Selection("empty", EMPTY_SHARED)
+        dispatch["consumer_splits"] = CONSUMER_HOST_LIMIT if files is None else min(
+            CONSUMER_HOST_LIMIT, len({(root / path).resolve() for path in files}),
         )
     return {
         "shared": shared,
