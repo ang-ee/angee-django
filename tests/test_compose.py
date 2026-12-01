@@ -154,7 +154,7 @@ def test_runtime_composes_each_donors_grant_labels_as_untranslated_messages(monk
         "reader": "share", "reviewer": RecordGrant("admin", gettext_noop("Reviewer")),
     })
     donor = _source_model(module, "LabelledDonor", "tests", extends="tests.LabelledGrants", rebac_grantable={
-        "approver": RecordGrant("admin", gettext_noop("Posting approver")),
+        "editor": RecordGrant("share", gettext_noop("Can edit")),
     })
     composition = ModelComposition(
         {"tests": (source,)}, {"tests.labelledgrants": (donor,)}, model_owners={donor: module.__name__},
@@ -163,13 +163,13 @@ def test_runtime_composes_each_donors_grant_labels_as_untranslated_messages(monk
     assert composed_grants(composition, source) == {
         "reader": RecordGrant("share"),
         "reviewer": RecordGrant("admin", "Reviewer"),
-        "approver": RecordGrant("admin", "Posting approver"),
+        "editor": RecordGrant("share", "Can edit"),
     }
     rendered = render_models(composition, "tests", declarations={
         model: model_declaration(composition, model, (PermissionIntegration(),))
         for model in composition.ordered_models
     })
-    assert ("rebac_grantable = {'approver': ('admin', 'Posting approver'), 'reader': 'share', "
+    assert ("rebac_grantable = {'editor': ('share', 'Can edit'), 'reader': 'share', "
             "'reviewer': ('admin', 'Reviewer')}") in rendered
 
 
@@ -192,7 +192,7 @@ def test_runtime_rejects_a_donor_relabelling_another_owners_grant(monkeypatch) -
 
 
 @pytest.mark.parametrize("invalid", [
-    None, [], {"": "write"}, {"reviewer": 42}, {"reviewer": ("write", "")},
+    None, [], {"": "write"}, {"reviewer": 42}, {"reviewer": ("write",)}, {"reviewer": ("write", "")},
     {"reviewer": ("write", gettext_lazy("Reviewer"))}, {"reviewer": ("write", "Reviewer", "extra")},
 ])
 def test_runtime_validates_donor_grants_with_model_owner(invalid: Any, monkeypatch) -> None:

@@ -10,7 +10,6 @@ from django.core import checks
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
 from django.db import models, transaction
 from django.utils.text import capfirst
-from django.utils.translation import gettext
 from django_compose.models import Composable
 from rebac import (
     RebacMixin,
@@ -237,12 +236,13 @@ class AngeeModel(
             raise ValidationError(f"{self._meta.label} {self.pk}: live references or grants prevent removal.")
         self.delete()
 
-    rebac_grantable: Mapping[str, str | RecordGrant] = {}
+    rebac_grantable: Mapping[str, str | RecordGrant | tuple[str, str | None]] = {}
     """Direct relations clients may manage, mapped to their required permission and label.
 
     Models opt in explicitly, for example ``{"reader": "share"}``, or
-    ``{"ap_reviewer": RecordGrant("admin", gettext_noop("AP reviewer"))}`` to name
-    the relation where people grant it (:class:`~angee.base.permissions.RecordGrant`).
+    ``{"reviewer": RecordGrant("share", gettext_noop("Reviewer"))}`` to name the
+    relation where people grant it (:class:`~angee.base.permissions.RecordGrant`);
+    the composer renders a labelled grant as its plain ``(permission, label)`` pair.
     The composer carries the declaration onto the concrete runtime class and masks
     inherited declarations on materialized child models, so an undeclared model
     has no record-share surface.
@@ -346,14 +346,15 @@ class AngeeModel(
 
     @classmethod
     def record_access_label(cls, relation: str) -> str:
-        """Return the label people see for one declared relation, translated into the active language.
+        """Return the label people see for one declared relation: its declared source-language message.
 
-        A relation declared without a label is named after itself (``free_busy``
-        is "Free busy"), as Django names a field without a ``verbose_name``.
+        It is never translated here, so the resource metadata emits the same label
+        in every language. A relation declared without a label is named after itself
+        (``free_busy`` is "Free busy"), as Django names a field without a ``verbose_name``.
         """
 
         label = cls._declared_grant(relation).label
-        return gettext(label) if label is not None else capfirst(relation.replace("_", " "))
+        return label if label is not None else capfirst(relation.replace("_", " "))
 
     @classmethod
     def _declared_grant(cls, relation: str) -> RecordGrant:

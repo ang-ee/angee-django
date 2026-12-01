@@ -282,7 +282,7 @@ function BoundShareAccess({ resource, targetIds, record, label: suppliedLabel, o
       targetId: entry.target_id,
       relation: entry.relation,
       // Direct access lists declared relations only, each labelled beside its grant.
-      relationLabel: resource.grantable?.find((relation) => relation.relation === entry.relation)?.label ?? entry.relation,
+      relationLabel: resource.grantable?.find((relation) => relation.relation === entry.relation)?.label,
       subject: entry.subject,
       subjectType: entry.subject_type,
       subjectTypeLabel: titleCase(modelLabelSegment((resource.grantable ?? []).flatMap((relation) => relation.subjects)

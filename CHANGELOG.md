@@ -16,9 +16,10 @@ live in code docstrings.
   permission still declares an unlabelled relation, which is named after itself
   (`free_busy` is "Free busy"). Each donor labels the relations it declares, and the
   composer refuses two different labels for one relation as it refuses two
-  permissions. The concrete model keeps the label as its untranslated message;
-  `AngeeModel.record_access_label(relation)` translates it when read, and the resource
-  metadata's `grantable` entries carry it as `label`, which Share shows. The app
+  permissions. The label is the source-language message: the concrete model keeps it
+  as declared, `AngeeModel.record_access_label(relation)` returns it, and the resource
+  metadata's `grantable` entries carry it as `label`, which Share shows. Nothing
+  translates it at composition, so the metadata is the same in every language. The app
   vocabulary's `relations`, which relabelled a relation for one app and let only one
   addon do it, is removed. **Upgrade:** a consumer that labelled relations through an
   app vocabulary's `relations` declares the labels in `rebac_grantable` instead, then

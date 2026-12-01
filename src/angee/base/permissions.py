@@ -28,11 +28,12 @@ class RecordGrant(NamedTuple):
     """One relation on a record's share surface: the permission that manages it and the label people see.
 
     A ``rebac_grantable`` value is a bare permission or this pair, its label a
-    message marked for translation: ``{"reader": "share", "ap_reviewer":
-    RecordGrant("admin", gettext_noop("AP reviewer"))}``. The composer renders the
-    declaration into the concrete model as literals, so the label stays the
-    untranslated message until it is read (:meth:`AngeeModel.record_access_label`);
-    a lazy translation would be rendered in whatever language composed it. A
+    message marked with ``gettext_noop``: ``{"reader": "share", "reviewer":
+    RecordGrant("share", gettext_noop("Reviewer"))}``. The label is the
+    source-language message. The composer renders it into the concrete model as a
+    literal and the resource metadata emits it as declared, never translated at
+    composition (:meth:`AngeeModel.record_access_label`); a lazy translation is
+    refused, since rendering it would fix whatever language composed the host. A
     relation declared without a label is named after itself, as Django names a
     field without a ``verbose_name``.
     """
@@ -45,7 +46,7 @@ def declared_grants(model: type[models.Model]) -> dict[str, RecordGrant]:
     """Validate the record-share relations declared on this model itself.
 
     Each value is a permission name, or a ``(permission, label)`` pair such as a
-    :class:`RecordGrant` or the composer's rendering of one.
+    :class:`RecordGrant` or the composer's rendering of one, its label a message or ``None``.
     """
 
     raw = model.__dict__.get("rebac_grantable", {})
@@ -57,7 +58,7 @@ def declared_grants(model: type[models.Model]) -> dict[str, RecordGrant]:
             raise ImproperlyConfigured(
                 f"{model._meta.label}.rebac_grantable relation names must be non-empty strings."
             )
-        if isinstance(value, tuple) and len(value) in (1, 2):
+        if isinstance(value, tuple) and len(value) == 2:
             grant = RecordGrant(*value)
         else:
             grant = RecordGrant(value)

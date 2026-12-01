@@ -372,7 +372,7 @@ class PermissionIntegration:
         attributes: dict[str, DeclarationValue] = {}
         if grants or "rebac_grantable" in source.__dict__ or composition.parent(source) is not None:
             # A concrete parent must never donate authority to its MTI child. A label renders as its
-            # untranslated message, which the runtime model translates when it is read.
+            # source-language message, as declared.
             attributes["rebac_grantable"] = {
                 relation: grant.permission if grant.label is None else (grant.permission, grant.label)
                 for relation, grant in grants.items()

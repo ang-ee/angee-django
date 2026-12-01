@@ -7,6 +7,7 @@ from typing import Any, cast
 
 import pytest
 from django.core.exceptions import ValidationError
+from django.utils import translation
 from django.utils.translation import gettext_noop
 from rebac import PermissionDenied, SubjectRef, actor_context, system_context, to_subject_ref
 from rebac.resources import model_for_resource_type, model_resource_type
@@ -115,21 +116,22 @@ def test_share_declarations() -> None:
 
 
 def test_share_labels_are_declared_beside_the_grant(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A label is its declared message, translated when read; an unlabelled relation is named after itself."""
+    """A label is its declared source-language message; an unlabelled relation is named after itself."""
 
     monkeypatch.setattr(Drive, "rebac_grantable", {
         "viewer": "share",
         "free_busy": "share",
         "editor": RecordGrant("share", gettext_noop("Can edit")),
         # The composer renders a RecordGrant into the concrete model as this literal pair.
-        "approver": ("share", "Posting approver"),
+        "reviewer": ("share", "Reviewer"),
     })
-    monkeypatch.setattr(base_models, "gettext", lambda message: f"«{message}»")
 
-    assert Drive.get_rebac_grantable() == dict.fromkeys(("viewer", "free_busy", "editor", "approver"), "share")
-    assert [Drive.record_access_label(relation) for relation in ("viewer", "free_busy", "editor", "approver")] == [
-        "Viewer", "Free busy", "«Can edit»", "«Posting approver»",
-    ]
+    assert Drive.get_rebac_grantable() == dict.fromkeys(("viewer", "free_busy", "editor", "reviewer"), "share")
+    with translation.override("fr"):
+        # The label is never translated, so metadata emitted under any active language is the same.
+        assert [Drive.record_access_label(relation) for relation in ("viewer", "free_busy", "editor", "reviewer")] == [
+            "Viewer", "Free busy", "Can edit", "Reviewer",
+        ]
     with pytest.raises(ValueError, match="does not declare grantable relation 'owner'"):
         Drive.record_access_label("owner")
 
@@ -149,7 +151,8 @@ def test_resource_metadata_carries_each_grant_relations_label(monkeypatch: pytes
         "viewer": "share", "editor": RecordGrant("share", gettext_noop("Can edit")),
     })
 
-    grantable = metadata._grantable_relations(Drive, {})
+    with translation.override("fr"):
+        grantable = metadata._grantable_relations(Drive, {})
 
     assert [(item.relation, item.label, item.permission) for item in grantable] == [
         ("editor", "Can edit", "share"), ("viewer", "Viewer", "share"),
