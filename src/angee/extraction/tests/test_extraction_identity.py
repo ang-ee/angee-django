@@ -186,3 +186,13 @@ def test_a_changed_fresh_read_holds_previous_grounded_facts(evidence):
     assert held.outcome["code"] == "source_hold:source_authority_conflict"
     assert held.current_document_refs == ()
     assert first.selected_document(first.document_refs[0].identity)[0]["title"] == "Note"
+
+
+def test_a_covered_document_container_keeps_proven_unchanged_current_authority(evidence):
+    retain, values = evidence
+    carrier_claims = {"/documents": values["result"].claims["/documents/0/title"]}
+    result = replace(values["result"], claims=carrier_claims)
+    first = retain(result=result)
+    repeated = retain(result=result, request_key="again")
+    assert repeated.current_document_refs == first.current_document_refs
+    assert repeated.claims == carrier_claims

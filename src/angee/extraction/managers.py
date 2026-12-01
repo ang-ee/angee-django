@@ -45,6 +45,14 @@ class StaleExtraction(ValidationError):
     """The requested revision is no longer the lineage head."""
 
 
+class ExtractionSourceAmbiguity(ValidationError):
+    """Several retained histories claim one target and extraction contract."""
+
+    def __init__(self, candidates: tuple[str, ...] = ()) -> None:
+        self.candidates = candidates
+        super().__init__("More than one retained source matches the extraction contract.", code="source_ambiguity")
+
+
 class EvidenceQuerySet[EvidenceT: models.Model](AppendOnlyQuerySet[EvidenceT], AngeeQuerySet[EvidenceT]):
     """Close generic insertion as well as edits and deletion."""
 
@@ -98,6 +106,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         model: Any = None,
         recognition_model: Any = None,
         base: Any = None,
+        anchor: ExtractionT | None = None,
         error_code: str | None = None,
         failure: PipelineError | None = None,
         identity_mapping: Mapping[str, str] | None = None,
@@ -106,7 +115,9 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         """Allocate or reuse a complete immutable revision in one transaction.
 
         ``base`` pins the current head and supplies retained sources/pages.
-        Exact request retries return their revision even after head advances.
+        A source reread may supply an explicitly proven public ``anchor`` when
+        historical target-level lookup is ambiguous. Anchor selection requires
+        the profile's correspondence authority. Exact request retries return their revision even after head advances.
         """
         if target._meta.label not in {"storage.File", "messaging.Message"}:
             raise ValidationError("Extraction targets must be a file or message.")
@@ -114,12 +125,17 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             raise ValidationError("An empty failure code is not an outcome.")
         profile_type = self.model.profile.field.resolve_class(profile)
         profile_type.require_retention(
-            target, actor=actor, correspondence=bool(identity_mapping or retired_identities),
+            target, actor=actor, correspondence=bool(anchor or identity_mapping or retired_identities),
         )
         if actor is None or not (target).with_actor(actor).has_access("read"):
             raise PermissionDenied("Read access to retained evidence and its sources is required.")
         if not request_key:
             raise ValidationError("Retention requires a stable request key.")
+        if anchor is not None:
+            if base is not None:
+                raise ValidationError("A source reread anchor cannot also pin retained inference sources.")
+            self._readable_attempt(anchor, actor)
+            anchor.require_target(target)
         if base is not None:
             if actor is None or not (base).with_actor(actor).has_access("read"):
                 raise PermissionDenied("Read access to retained evidence and its sources is required.")
@@ -242,7 +258,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         }
         schema_digest = canonical_json_sha256(schema)
         lineage_identity = self._retention_identity(
-            source_identity, profile=profile, schema_digest=schema_digest, base=base,
+            source_identity, profile=profile, schema_digest=schema_digest, base=base or anchor,
         )
         metadata = dict(result.provider_metadata or {})
         if failure is not None:
@@ -348,7 +364,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             profile=profile, schema_digest=schema_digest,
         ).values_list("lineage__identity", flat=True)[:2])
         if len(matches) > 1:
-            raise ValidationError("More than one retained source matches this extraction contract.")
+            raise ExtractionSourceAmbiguity()
         return matches[0] if matches else pinned
 
     def _retain(
@@ -723,7 +739,8 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         except self.model.DoesNotExist:
             return None
         except self.model.MultipleObjectsReturned:
-            raise ValidationError("More than one extraction source matches the selected contract.") from None
+            candidates = tuple(public_id_of(self._readable_attempt(row, actor)) for row in rows.order_by("pk"))
+            raise ExtractionSourceAmbiguity(candidates) from None
         return self._current_view(head, actor=actor)
 
     def current_for_attempt(

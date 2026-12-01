@@ -185,6 +185,7 @@ class AnymailEmailChannelBackend(ChannelBackend):
                 # RequestNotSentError names HTTP; email uses the same transient
                 # non-acceptance contract with an email-specific safe message.
                 raise IntegrationError("The email connection failed before sending.", transient=True) from error
+            type(message).objects.require_fresh_delivery_effect(message)
             return self._send(email, connection)
         finally:
             try:

@@ -246,15 +246,14 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
         for pointer, entries in self.claims.items():
             if not entries:
                 continue
-            destination = self._authority_destination(pointer, mapping, retired)
-            if destination is None:
-                continue
-            if not claims.get(destination):
-                return False
             try:
-                if canonical_json(self.fact(pointer)) != canonical_json(json_pointer_value(result, destination)):
+                destination = self._authority_destination(pointer, mapping, retired)
+                if destination is not None and (
+                    not claims.get(destination)
+                    or canonical_json(self.fact(pointer)) != canonical_json(json_pointer_value(result, destination))
+                ):
                     return False
-            except KeyError:
+            except (KeyError, ValidationError):
                 return False
         return True
 
@@ -278,8 +277,14 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
         )
         if matched is not None and matched.identity in retired:
             return None
-        if any(ref.selector and ref.selector.startswith(f"{pointer}/") for ref in references):
-            raise ValidationError("An authoritative fact cannot cover a document or line identity container.")
+        contained = {
+            ref.selector: ref.identity for ref in references
+            if ref.selector and ref.selector.startswith(f"{pointer}/")
+        }
+        if contained and contained != {
+            selector: identity for selector, identity in mapping.items() if selector.startswith(f"{pointer}/")
+        }:
+            raise ValidationError("An authoritative identity container has different correspondence.")
         if matched is None:
             return pointer
         destination = next((selector for selector, identity in mapping.items() if identity == matched.identity), None)

@@ -1617,3 +1617,27 @@ def test_the_guard_is_evaluated_after_transport_discovery(guarded_mail, monkeypa
     message.refresh_from_db()
     assert message.delivery_superseded
     assert message.delivery_claim is None
+
+
+def test_guarded_smtp_rechecks_access_after_open(guarded_mail, monkeypatch):
+    _, send = guarded_mail
+    message = send("readable")
+    opened = []
+    sent = []
+
+    def open_transport(_connection):
+        opened.append(True)
+
+    def revoke_in_open(cls, candidate, context):
+        if opened:
+            raise PermissionDenied("Access was revoked while opening SMTP.")
+
+    transport = type(mail.mailers["transport"])
+    monkeypatch.setattr(transport, "open", open_transport)
+    monkeypatch.setattr(transport, "send_messages", lambda _connection, messages: sent.extend(messages))
+    monkeypatch.setattr(ReportDeliveryAdmission, "admit", classmethod(revoke_in_open))
+    outcome = deliver_message(message._meta.label_lower, message.pk, message.external_id)
+    assert opened and not sent and not outcome["delivered"]
+    message.refresh_from_db()
+    assert message.delivery_superseded and message.status == message.MessageStatus.FAILED
+    assert not message.delivery_needs_reconciliation

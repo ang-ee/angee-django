@@ -4008,6 +4008,31 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             "delivery_operator_only", "metadata", "updated_at",
         ))
 
+    @sensitive_variables()
+    def require_fresh_delivery_effect(self, message: Any) -> None:
+        """Revalidate a guarded fresh claim after provider preparation and before sending."""
+        if message.delivery_admission_ref is None:
+            return
+        stopped: str | None = None
+        with system_context(reason="messaging.delivery.effect"), transaction.atomic():
+            candidate = self.sudo(reason="messaging.delivery.effect").get(pk=message.pk)
+            refusal = self._fresh_delivery_admission(candidate)
+            row = self.sudo(reason="messaging.delivery.effect").lock_if_supported().get(pk=message.pk)
+            if (message.delivery_claim is None or row.delivery_claim != message.delivery_claim
+                    or row.external_id != message.external_id):
+                stopped = "stale-delivery-token"
+            elif row.delivery_superseded or refusal == "denied":
+                self._cancel_delivery_row(row, supersede=True, known_absent=True)
+                stopped = "failed"
+            elif row.status != "queued":
+                stopped = "stale-delivery-token"
+            elif refusal == "deferred":
+                stopped = self.record_delivery(
+                    row.pk, token=row.external_id, claim=row.delivery_claim, contention=True, fresh_claim=True,
+                )
+        if stopped is not None:
+            raise ConfirmedDeliveryAbsent(stopped)
+
     def confirm_delivery_absent(self, message: Any) -> None:
         """Fence an authoritative lookup's absence before permitting a fresh POST.
 
