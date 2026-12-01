@@ -71,6 +71,18 @@ project_name:
     Machine name of the project host; also the chained project's name and the
     namespace of every workspace branch this stack cuts (`<project_name>/<workspace>`).
 
+angee_ref:
+  type: str
+  default: ""
+  when: "{{ angee_ref }}"
+  help: Explicit ref for the framework src slot. Empty uses the workspace template default.
+
+angee_arp_ref:
+  type: str
+  default: ""
+  when: "{{ angee_arp_ref }}"
+  help: Explicit ref for the optional Arpee src slot. Empty uses the workspace template default.
+
 # Directory + import namespace for consumer addons authored in this host (src/<ns>/).
 # Copier-go does not evaluate Jinja defaults before chain-input substitution, so
 # keep this concrete.

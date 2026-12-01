@@ -48,6 +48,10 @@ addon settings edit can restart the declared entry job with `chained_restart`, w
 replays its dependency graph before the running application restarts. Failed jobs stop
 the chain instead of restarting against incomplete generated state.
 
+Dev and staging accept explicit `angee_ref` and `angee_arp_ref` inputs for their
+framework and optional Arpee workspace slots. An empty input uses the
+[src workspace template's default](workspaces/src/copier.yml).
+
 - **`stacks/dev`** (`runtime_mode: process`) — the framework-dev stack, run on
   process-compose. It declares the consolidated framework plus optional external
   git `sources:` and the `src` workspace; `angee dev` materializes their clone
