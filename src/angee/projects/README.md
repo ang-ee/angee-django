@@ -13,3 +13,20 @@
 - Task ancestry composes `HierarchyMixin`; `parent`/`children` and the maintained path are one tree. Lifecycle (`open`, `done`, `dropped`) is separate from removal (`TrashMixin`) and duplicate identity (`merged_into`). Merging reuses the core coordinator and appends children using their native fractional rank owner.
 - A system of record (an integration whose `integrate.RecordLink` names the row) states projects, milestones and tasks through their [`StatementRecords`](models.py) aspects: `identity`, `lifecycle`, `schedule`, `assignment` on a project; `identity`, `lifecycle` (the receipt), `schedule` on a milestone; `identity`, `lifecycle`, `schedule`, `priority`, `assignment`, `structure` (project, milestone, parent) on a task. Every aspect lists PERSON before SYSTEM_OF_RECORD, so an authoritative stream outranks a person's normal stance and a plain one does not; a person's confirm or dismiss stays on top. A stated lifecycle applies through its owner: `_set_status` on a project, `mark_reached` on a milestone (a stamped receipt is historical, so only stances stating it compete), and the `complete`/`drop`/`reopen` verbs on a task, so a queued task enters the stage that projects the stated status; the verbs' blockers refuse a statement they cannot apply. Announcements and completion posts fire only for a state that survives the save. Integrate's [`StatedRecordMixin`](../integrate/mixins.py) admits a source through `write_statements` alone (permissions.zed), never through `read` or `write`, so milestones, tasks and bound resources inheriting a project's access lend a source nothing. A row records a person's stance only once a source states it; until then it is an ordinary row. Statements protect a stated row and every row they name (its project, milestone, parent task, lead or assignee) from deletion: `delete_blocker` reports it and the statement tables' protected keys enforce it. Consumer donors contribute their own aspects to the same tables.
 - Project history includes its owned milestones. Task, milestone, relation, participant, binding and link writes use the shared changeset history; no chatter field-tracking store remains.
+
+### Pull field mappings
+
+The registered `project` and `task` mappings write native source statements.
+Status and priority translations use stable source option IDs. Task lifecycle
+rules can choose Done when a completion date is present and apply a different
+set of tags. Date-only completion starts at midnight in the mapping's
+`date_only_zone`, or the project's time zone when blank. Retained owner, member,
+assignee, and requestor inputs are source
+evidence. The mappings leave account assignment to a verified local decision.
+
+Task project and parent references resolve within the configured stream key and
+partition of the same connection. Missing or ambiguous references leave the
+native field empty and retain the source keys for review. Configured review tags
+attach to ambiguous and cyclic references. A later reference pass can resolve
+a forward reference without creating another task. Native source and mapped
+URLs use Project Links and preserve existing link titles and metadata.

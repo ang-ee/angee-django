@@ -236,8 +236,7 @@ class BridgeImpl(IntegrationImpl):
         a live container (``RecordLinkQuerySet.containers_of``); the row the
         container targets is created on the parent stream's apply path. Adapters
         without containers may declare by discovery: IMAP and Slack list their
-        mailboxes and conversations over transport, and Notion's declaration
-        still ensures its vault, a write recorded as debt.
+        mailboxes and conversations over transport.
         The generic sync declares at the start of a cycle and again after a wave in
         which container links appeared. A workflow cycle declares once per drained
         partition (``workflows_integrate.StreamStage``), so an adapter synced through

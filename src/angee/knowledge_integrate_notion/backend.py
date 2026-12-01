@@ -761,18 +761,45 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
             tombstone=True,
         )
 
-    def _withdraw_mapping(self, stream: Any, link: Any) -> ApplyResult:
-        mapper = resolve_impl_class(FieldMapping, stream.config["mapping"])()
+    @staticmethod
+    def _stream_mapper(stream: Any) -> FieldMapping:
+        mapper = resolve_impl_class(FieldMapping, stream.config["mapping"])
+        if mapper.target_model != stream.config["target_model"]:
+            raise IntegrationError("An existing Notion data source mapping cannot change its target.")
+        return mapper()
+
+    @staticmethod
+    def _withdraw_mapping(mapper: FieldMapping, link: Any) -> ApplyResult:
         mapper.withdraw_record(link)
         return ApplyResult(mapped_payload=None)
+
+    def prepare_page(self, stream: Any, page: StreamPage) -> None:
+        """Let the destination acquire its page-wide locks in its own order."""
+        if not stream.key.startswith(_MAPPED_STREAM_PREFIX):
+            return
+        changes = [
+            (record.external_key, None if record.tombstone else record.mapped_payload)
+            for record in page.records if record.failure is None
+        ]
+        changes.extend((key, None) for key in page.absent)
+        if changes:
+            links = {
+                link.external_key: link
+                for link in stream.links.filter(external_key__in={key for key, _ in changes})
+                .prefetch_related("target")
+            }
+            self._stream_mapper(stream).prepare_records(stream, ((links.get(key), values) for key, values in changes))
 
     def on_absent(self, stream: Any, links: Sequence[Any]) -> Mapping[Any, ApplyResult] | None:
         """Withdraw source assertions when native absence reconciliation confirms a tombstone."""
         if not stream.key.startswith(_MAPPED_STREAM_PREFIX):
             return None
-        return {
-            link.pk: self._withdraw_mapping(stream, link) for link in links if link.status == LinkStatus.TOMBSTONE
-        }
+        tombstones = [link for link in links if link.status == LinkStatus.TOMBSTONE]
+        if not tombstones:
+            return None
+        mapper = self._stream_mapper(stream)
+        mapper.prepare_records(stream, ((link, None) for link in tombstones))
+        return {link.pk: self._withdraw_mapping(mapper, link) for link in tombstones}
 
     def finish_page(self, stream: Any, page: StreamPage, outcomes: Sequence[ApplyResult]) -> None:
         """Keep a withdrawal snapshot open when the native driver honors a link hold."""
@@ -957,7 +984,7 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
         if stream.key.startswith(_MAPPED_STREAM_PREFIX):
             link = stream.links.get(external_key=record.external_key)
             if record.tombstone:
-                return self._withdraw_mapping(stream, link)
+                return self._withdraw_mapping(self._stream_mapper(stream), link)
             binding = self._active_binding(stream)
             if binding is None:
                 raise IntegrationError("The Notion data source mapping was disabled before apply.")

@@ -866,3 +866,22 @@ Two limits follow from that read:
   surface. The shared `restore_record` verb still restores it by its id.
 - A party that every one of its sources has withdrawn leaves the lists too,
   as it already left the People workbench's count and search.
+
+### Pull field mapping
+
+The registered `party` field mapping lands a pull replica through
+`PartyManager.ingest_linked_party`. It binds the Party parent before writing
+source statements and keeps that identity and subtype when the source returns.
+The default subtype, record-key overrides, and choice-option overrides come
+from the mapping configuration. A change that would replace a bound subtype is
+refused. Contact points use the native handle spelling and claim rules.
+Importing a contact does not create a login or adopt a similar existing Party.
+
+Use `tags` for native tag IDs attached to every record and `option_tags` to
+attach existing tags by source choice ID. These assignments are additive.
+
+A configured `company_relation` resolves the tracked employer from the exact
+`company_source` stream and partition. The employment statement uses the
+Organization when present and the mapped company name as a fallback. The source
+retains unresolved keys, and a later reference pass can resolve the same
+contact's employer.
