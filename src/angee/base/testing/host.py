@@ -41,10 +41,12 @@ SCRUBBED_NAMES = frozenset({
 })
 # Intentional opt-ins for pytest, never inputs to composition or the host checks.
 PYTEST_ENV_OPTIONS = ("ANGEE_RECORD_FIXTURES", "ANGEE_TEST_CHANNEL_REDIS_URL", "ANGEE_TIMED_TESTS")
-# Every test host owns its in-process transport and reference currency.
+# Every test host owns its in-process transport and reference currency, and starts no
+# serving warm a test has not asked for.
 TEST_HOST_SETTINGS: Mapping[str, Any] = {
     "ANGEE_MONEY_REFERENCE_CURRENCY": "USD",
     "ANGEE_GRAPHQL_ALLOW_INMEMORY_CHANNEL_LAYER": True,
+    "ANGEE_GRAPHQL_WARM_READ_SCOPES": False,
 }
 
 

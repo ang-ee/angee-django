@@ -119,6 +119,12 @@ def _view_as(info: strawberry.Info) -> ViewAs | None:
     return ViewAs.bound_to(get_request(info))
 
 
+def _signed_in(user: Any) -> bool:
+    """Whether ``user`` is an authenticated identity rather than no session at all."""
+
+    return not isinstance(user, AnonymousUser) and user is not None and user.is_authenticated
+
+
 def _account_action_allowed(action: str, info: strawberry.Info) -> Any:
     """Return one account action's eligibility, batching annotations within Django HTTP requests."""
 
@@ -823,9 +829,7 @@ class IAMQuery:
 
         view_as = _view_as(info)
         user = view_as.target if view_as is not None else get_current_user(info)
-        if isinstance(user, AnonymousUser) or not (user is not None and user.is_authenticated):
-            return None
-        return cast(CurrentUserType, user)
+        return cast(CurrentUserType, user) if _signed_in(user) else None
 
 
 @strawberry.type
@@ -930,10 +934,12 @@ class IAMConsoleQuery:
         search: str = "",
         limit: int = VISIBLE_PEOPLE_DEFAULT_LIMIT,
     ) -> list[UserType]:
-        """List permitted preview targets for the real actor, even during preview."""
+        """List permitted preview targets for the real actor, even during preview, and none without a session."""
 
         view_as = _view_as(info)
-        actor = view_as.real_user if view_as is not None else session_user(info)
+        actor = view_as.real_user if view_as is not None else get_current_user(info)
+        if not _signed_in(actor):
+            return []
         return cast(list[UserType], User.objects.viewable_people(actor, search=search, limit=limit))
 
     @strawberry.field(permission_classes=_ADMIN_PERMISSION_CLASSES)

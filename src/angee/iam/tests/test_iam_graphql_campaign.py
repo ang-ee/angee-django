@@ -151,3 +151,6 @@ def test_graphql_current_and_real_user_and_preview_list_follow_request_identity(
     assert viewed["real_user"] == {"username": iam_admin.username}
     assert viewed["viewable_people"] == ordinary["viewable_people"]
     assert result_data(execute_schema(schema, query, user=target))["viewable_people"] == []
+    # Without a session the identity read answers no one, as the console's single identity read needs.
+    anonymous = result_data(execute_schema(schema, query))
+    assert anonymous == {"current_user": None, "real_user": None, "viewable_people": []}
