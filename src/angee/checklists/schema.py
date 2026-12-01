@@ -1,8 +1,8 @@
 """GraphQL contributions for checklists: the record projection and the checklist filters.
 
 Owners of a checklist type compose :class:`ChecklistNode` onto the type's node,
-which reads the record's ``checklist`` through the one status rule, page-batched:
-one annotation per listed row and one read of the page's latest results. The
+which reads the record's ``checklist`` through the one status rule and prefetches
+only the rows that the page materializes. The
 filters reach every checklist type's resource through GraphQL's resource-filter
 hook (:func:`resource_filters`), so no model names them. Statuses are the
 stored lowercase values on every surface, filters included.
@@ -22,13 +22,10 @@ from django.apps import apps
 from django.db import models
 from rebac import ObjectRef, current_actor
 from rebac.field_visibility import check_field_access
-from strawberry_django.fields.field import StrawberryDjangoField
 
 from angee.base.permissions import require_rebac_queryset
 from angee.checklists.managers import (
     ChecklistAssessment,
-    ChecklistStatuses,
-    assessment,
     checklist_category_status,
     checklist_next_blocking,
     checklist_status,
@@ -40,8 +37,7 @@ from angee.graphql.subscriptions import changes
 
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
 
-_STATUSES_ATTR = "_checklist_statuses"
-_LATEST_ATTR = "_checklist_latest_results"
+_ASSESSMENT_ATTR = "_checklist_page_assessment"
 
 
 @strawberry.type(name="ChecklistEvidenceReference")
@@ -125,26 +121,11 @@ def _project(assessed: ChecklistAssessment) -> ChecklistType:
     )
 
 
-def _node_model(info: strawberry.Info) -> type[models.Model]:
-    field = cast(StrawberryDjangoField, info._field)
-    origin = field.origin_django_type
-    if origin is None:
-        raise TypeError("ChecklistNode composes onto a strawberry_django type.")
-    return origin.model
-
-
-def _statuses_annotation(info: strawberry.Info) -> models.Expression:
-    """Each listed row's statuses, for the reader."""
-
-    return ChecklistStatuses(_node_model(info), actor=current_actor(), select="projection")
-
-
-def _latest_prefetch(info: strawberry.Info) -> models.Prefetch:
-    """The page's latest readable results per item, for the reader."""
-
+def _assessment_prefetch(info: strawberry.Info) -> models.Prefetch:
+    """The page's assessment and latest evidence, for its reader."""
     del info
     rows = require_rebac_queryset(ChecklistResult, actor=current_actor())
-    return models.Prefetch("_checklist_latest", queryset=rows, to_attr=_LATEST_ATTR)
+    return models.Prefetch("_checklist_page", queryset=rows, to_attr=_ASSESSMENT_ATTR)
 
 
 class ChecklistResultChangeGate(ChangeReadGate):
@@ -181,17 +162,14 @@ class ChecklistNode:
     the model composes :class:`~angee.checklists.models.ChecklistMixin`.
     """
 
-    @strawberry_django.field(annotate={_STATUSES_ATTR: _statuses_annotation}, prefetch_related=[_latest_prefetch])
+    @strawberry_django.field(prefetch_related=[_assessment_prefetch])
     def checklist(self) -> ChecklistType:
         """Return the row's checklist: its summary, categories and items, as the reader sees them."""
 
         row = cast(Any, self)
-        statuses = getattr(row, _STATUSES_ATTR, None)
-        latest = getattr(row, _LATEST_ATTR, None)
-        if statuses is None or latest is None:
-            # An unoptimized root (a mutation payload, a hand-resolved row): one read for this row.
-            return _project(ChecklistResult.objects.assess(row))
-        return _project(assessment(type(row).checklist(), statuses, latest))
+        prefetched = getattr(row, _ASSESSMENT_ATTR, None)
+        # A hand-resolved row may not have received the list optimizer's hint.
+        return _project(row.checklist_assessment() if prefetched is None else prefetched[1])
 
 
 def resource_filters(model: type[models.Model]) -> dict[str, Any]:

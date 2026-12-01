@@ -600,6 +600,19 @@ def test_the_node_projection_reads_the_rule_with_readable_evidence(world: Any) -
     assert (items["signature"]["status"], items["signature"]["evidence"]) == ("not_checked", [])
 
 
+def test_empty_checklist_page_executes_only_the_root_read(world: Any) -> None:
+    _record(world, "owner", "passed")
+    schema = _schema()
+    bare = measure_graphql_document(schema, "query { inspections { name } }", {}, actor=world.outsider)
+    with CaptureQueriesContext(connection) as captured:
+        projected = measure_graphql_document(schema, _DOCUMENT, {}, actor=world.outsider)
+
+    assert projected.data == bare.data == {"inspections": []}
+    assert projected.statements == bare.statements
+    assert projected.sql_bytes == bare.sql_bytes
+    assert all("checklist_input" not in query["sql"] for query in captured)
+
+
 # On committed grants, as a request reads them. While a transaction holds grant writes it
 # has not committed, django-zed-rebac 0.35 reads the actor's grant profile at each compile
 # (those rows may roll back), so inside the test's own transaction this page cost 15
@@ -620,8 +633,7 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(world: Any)
     _record(world, "owner", "passed")
     measure_graphql_document(_schema(), _DOCUMENT, {}, actor=world.writer)
     bare = measure_graphql_document(_schema(), "query { inspections { name } }", {}, actor=world.writer)
-    # The status cells compile inside the page's own statement and policy pin; the latest
-    # results' prefetch is the one statement the checklist adds.
+    # One assessment statement carries the page's status and latest readable evidence.
     assert page(1) == page(25) == bare.statements + 1
 
 

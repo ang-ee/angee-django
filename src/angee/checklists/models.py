@@ -52,9 +52,9 @@ from angee.base.refs import RecordRef, record_view_refs
 from angee.checklists.contracts import Checklist, ChecklistFinding, ChecklistStatus
 from angee.checklists.managers import (
     ChecklistAssessment,
+    ChecklistAssessments,
     ChecklistEvidenceManager,
     ChecklistResultManager,
-    LatestResults,
 )
 
 
@@ -75,8 +75,8 @@ class ChecklistMixin(models.Model):
         object_id_field="object_id",
     )
     """The row's results, for queries; deleting the row deletes them through their owner's teardown."""
-    _checklist_latest = LatestResults()
-    """Each listed row's latest readable result per item, for a page's projection."""
+    _checklist_page = ChecklistAssessments()
+    """Each listed row's assessed status and latest readable evidence."""
 
     class Meta:
         """Abstract checklist composition."""
