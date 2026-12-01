@@ -41,7 +41,9 @@ status, and the Streams panel for record-level issues and retries.
 
 The bridge combines Notion search with data-source queries, imports database rows
 as pages and data sources as folders, and attaches hierarchy after the identities
-exist. Knowledge owns page creation, permissions, body history, hashing and
+exist. Knowledge shows the Notion database schema and its paged child rows on the
+existing data-source page. A row page shows its Notion properties beside its
+Markdown, including properties that are absent from the current source schema. Knowledge owns page creation, permissions, body history, hashing and
 backlinks. Integrate owns resumable cursors, source identity, retries and conflict
 resolution; rerunning the sync updates the same pages.
 
@@ -71,8 +73,15 @@ only at their matching Markdown placeholders. A first import with remaining
 omissions shows an incomplete-import notice and links to Notion, and its
 source link retains a retryable issue. Incomplete refreshes preserve existing
 bodies. Once Notion can return a complete document, the bridge applies it
-through the usual local-edit conflict checks. Database properties remain in the
-retained source observation. This bridge does not turn them into Knowledge fields or copy remote media files.
+through the usual local-edit conflict checks.
+
+The database and row views use the last successfully applied source evidence.
+A retained snapshot may be marked stale when a later revision is pending or
+failed. Readers need access to both the Knowledge page and its source record.
+The view shows unavailable or truncated values explicitly. Property views use
+retained evidence, never fetch Notion on open, and show Notion-hosted files by
+name because their download URLs expire. Knowledge edits and Markdown retain
+their usual history and conflict checks.
 
 This is a pull-only connection. Local edits become explicit conflicts; **Keep
 remote** applies a fresh Notion read through the shared conflict action. No

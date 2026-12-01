@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+from contextvars import Context
 from datetime import timedelta
 from urllib import parse
 from uuid import UUID
@@ -14,11 +15,13 @@ from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from import_export.fields import Field
 from rebac import actor_context, system_context
 
-from angee.graphql.testing.documents import execute_schema
+from angee.base.testing.permissions import grant_test_relation
+from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
 from angee.integrate.credentials import CredentialKind
@@ -31,6 +34,7 @@ from angee.integrate.states import LinkStatus, StreamState, SyncFailureKind
 from angee.integrate.streams import advance_stream, open_stream, read_stream_keys, sync_bridge
 from angee.integrate.testing.http import mock_transport, request_fields
 from angee.integrate.testing.records import make_integration
+from angee.knowledge.schema import schemas as knowledge_schemas
 from angee.knowledge_integrate_notion.backend import NotionBackend, NotionResponseError
 from angee.knowledge_integrate_notion.schema import schemas
 
@@ -537,7 +541,7 @@ def test_console_sync_status_tracks_baseline_across_batches(bridge, api):
     api.add(node(3, "Later"), "Body")
     backend = NotionBackend(integration=bridge)
     stream = open_stream(bridge, "pages", "", backend)
-    schema = addon_schema(schemas, "console")
+    schema = addon_schema(schemas, "console", knowledge_schemas)
     document = """
         query SyncStatus($id: String!) {
           notion_connections_by_pk(id: $id) {
@@ -596,7 +600,7 @@ def test_console_sync_status_tracks_baseline_across_batches(bridge, api):
 def test_sync_action_requires_write_access(monkeypatch):
     with system_context(reason="test.notion.action.setup"):
         connection = make_integration("notion-action", model=NotionConnection)
-    schema = addon_schema(schemas, "console")
+    schema = addon_schema(schemas, "console", knowledge_schemas)
     queued = []
 
     def request_sync(row):
@@ -1433,3 +1437,114 @@ def test_knowledge_binding_skips_a_partial_source_page(bridge, api, knowledge_bi
     assert link.target is not None
     mapped = selected_stream(bridge, binding).links.get(external_key=key)
     assert not apps.get_model("knowledge", "RecordBinding").objects.for_record(mapped.target).exists()
+
+
+_NOTION_VIEW = """
+  notion {
+    kind data_source_id connection_id source_url stale properties_truncated
+    properties { id name kind status values { text url } }
+  }
+"""
+
+
+def test_notion_representation_preserves_native_page_and_child_access(bridge, api):
+    database = node(501, "Source schema", source=True)
+    database["properties"] = {
+        "Title": {"id": "title", "type": "title", "title": {}},
+        "Status": {"id": "status", "type": "status", "status": {}},
+    }
+    database_key = api.add(database)
+    children = []
+    for number in range(510, 515):
+        child = node(number, f"Imported {number}", parent={"type": "data_source_id", "data_source_id": database_key})
+        child["properties"]["Custom title"]["id"] = "title"
+        child["properties"]["Status"] = {"id": "status", "type": "status", "status": {"name": "Ready"}}
+        children.append(api.add(child, searchable=False))
+    api.sources[database_key] = children
+    sync_bridge(bridge)
+    database_page = targets(bridge)[database_key]
+    viewer = create_user("notion-page-viewer")
+    grant_test_relation(bridge.vault, "viewer", viewer)
+    source_reader = create_user("notion-source-reader")
+    grant_test_relation(bridge.integration_ptr, "reader", source_reader)
+    native_child = Page.objects.create_in(
+        bridge.vault, title="Native child", parent=database_page, kind=Page.PageKind.FOLDER,
+    )
+    schema = addon_schema(schemas, "console", knowledge_schemas)
+    detail = "query ($id: String!) { pages_by_pk(id: $id) { id " + _NOTION_VIEW + " } }"
+    collection = """
+      query ($id: String!, $limit: Int!, $offset: Int!) {
+        pages(where: {parent: {_eq: $id}}, limit: $limit, offset: $offset, order_by: [{title: asc}]) {
+          id title """ + _NOTION_VIEW + """ }
+      }
+    """
+
+    def read(query, variables, user=bridge.owner):
+        return result_data(Context().run(execute_schema, schema, query, variables, user=user))
+
+    source = read(detail, {"id": database_page.public_id})["pages_by_pk"]
+    assert source["id"] == database_page.public_id
+    assert source["notion"]["kind"] == "DATABASE"
+    assert source["notion"]["data_source_id"] == database_key
+    assert source["notion"]["connection_id"] == bridge.public_id
+    assert {entry["status"] for entry in source["notion"]["properties"]} == {"SCHEMA"}
+    assert read(detail, {"id": database_page.public_id}, viewer)["pages_by_pk"]["notion"] is None
+    assert read(detail, {"id": database_page.public_id}, source_reader)["pages_by_pk"] is None
+    grant_test_relation(bridge.vault, "viewer", source_reader)
+    assert read(detail, {"id": database_page.public_id}, source_reader)["pages_by_pk"]["notion"] == source["notion"]
+
+    variables = {"id": database_page.public_id, "limit": 2, "offset": 0}
+    api.requests.clear()
+    with CaptureQueriesContext(connection) as single_queries:
+        first = read(collection, {**variables, "limit": 1})["pages"]
+    with CaptureQueriesContext(connection) as multiple_queries:
+        multiple = read(collection, variables)["pages"]
+    assert len(single_queries) == len(multiple_queries)
+    with CaptureQueriesContext(connection) as plain_queries:
+        plain = read(collection.replace(_NOTION_VIEW, ""), variables)["pages"]
+    assert plain == [{key: value for key, value in row.items() if key != "notion"} for row in multiple]
+    assert all("integrate_recordlink" not in query["sql"].lower() for query in plain_queries)
+    assert first == multiple[:1]
+    child = first[0]["notion"]
+    assert child["kind"] == "ROW" and child["data_source_id"] == database_key
+    assert {item["id"]: item["values"][0]["text"] for item in child["properties"]}["status"] == "Ready"
+    last = read(collection, {**variables, "offset": 5})["pages"]
+    assert last == [{"id": native_child.public_id, "title": "Native child", "notion": None}]
+    assert api.requests == []
+
+
+def test_notion_representation_uses_applied_identity_after_failed_observation(bridge, api):
+    database_key = api.add(node(550, "Source", source=True))
+    child = node(551, "Imported", parent={"type": "data_source_id", "data_source_id": database_key})
+    child["properties"]["Count"] = {"id": "counter", "type": "number", "number": 0}
+    key = api.add(child, searchable=False)
+    api.sources[database_key] = [key]
+    sync_bridge(bridge)
+    pages = targets(bridge)
+    page, database_page = pages[key], pages[database_key]
+    link = bridge.sync_streams.get().links.get(external_key=key)
+    schema = addon_schema(schemas, "console", knowledge_schemas)
+    query = "query ($id: String!) { pages_by_pk(id: $id) { " + _NOTION_VIEW + " } }"
+
+    def view():
+        answer = Context().run(execute_schema, schema, query, {"id": page.public_id}, user=bridge.owner)
+        return result_data(answer)["pages_by_pk"]["notion"]
+
+    assert view()["stale"] is False
+    type(link.stream).objects.bump_generation(link.stream)
+    link.refresh_from_db()
+    assert view()["stale"] is True
+    link.source_payload["node"]["properties"]["Count"]["number"] = 84
+    link.source_hash = "different-unapplied-hash"
+    link.status = LinkStatus.FAILED
+    link.save(update_fields=["source_payload", "source_hash", "status"])
+    projection = view()
+    assert projection["stale"] is True
+    assert projection["properties"] == [
+        {"id": "counter", "name": "Count", "kind": "number", "status": "VALUE", "values": [{"text": "0", "url": None}]},
+    ]
+    link.target_object_id = str(database_page.pk)
+    link.save(update_fields=["target_object_id"])
+    assert view() is None
+    database_answer = Context().run(execute_schema, schema, query, {"id": database_page.public_id}, user=bridge.owner)
+    assert result_data(database_answer)["pages_by_pk"]["notion"]["kind"] == "DATABASE"
