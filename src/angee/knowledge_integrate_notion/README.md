@@ -87,3 +87,48 @@ provide a page-sharing ACL to mirror. Access to imported pages follows the
 private vault's native Knowledge permissions; source access does not grant
 other Angee users access. Retained source observations preserve any author IDs
 returned by Notion without provisioning local accounts or inventing grants.
+
+## Map data sources to native models
+
+**Data source mappings** on the Notion connection form accepts one binding per
+Notion data-source UUID. Use the data source ID from the API, and use each
+property's opaque ID rather than its display name. A renamed Notion column
+keeps its binding. The destination addon supplies the registered mapping key,
+the names of its input slots, and its translator configuration.
+
+```json
+[
+  {
+    "data_source_id": "1b05a3ea-5dd6-437e-a203-80f09d381019",
+    "mapping": "example_mapping",
+    "field_map": {"title": "title", "description": "%3Fabc"},
+    "translator_config": {},
+    "sequence": 100,
+    "enabled": true
+  }
+]
+```
+
+Lower sequence numbers run first. Put the data sources that other records
+reference before the records that reference them. The sequence and destination
+mapping are fixed for an existing source partition. Field bindings and
+translator settings can be updated and replay using the same native record
+links. Set `enabled` to false or remove the binding to withdraw that mapping's
+source assertions. The native model and its local assertions are retained.
+Reenable the matching binding to resume imports into those same records.
+
+Mapped streams query their selected data source directly. They use the current
+Notion property values, retaining option IDs and relation UUIDs for the
+destination translator. A present null differs from a missing property.
+Bind an input slot to `$body` only when it needs Notion's Markdown export.
+An incomplete or inaccessible export blocks that mapped row only when the
+binding uses it. A bounded reference pass over the current inventory resolves
+forward references using the retained observations.
+
+Notion read failures cannot establish absence. A confirmed move or trash
+withdraws that source record's assertions. The native absence threshold applies
+to rows missing from complete, nonempty inventories. An empty inventory checks
+retained page identities directly, withdrawing confirmed moves or trash and
+reporting unresolved access or contradictory inventory. Each mapped link retains
+its Notion page identity and source URL. Knowledge has its own pages stream and
+continues to import the shared pages independently of these bindings.

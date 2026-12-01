@@ -12,9 +12,10 @@ import httpx2
 import pytest
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
-from django.core.exceptions import ObjectDoesNotExist, PermissionDenied
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import connection
 from django.utils import timezone
+from import_export.fields import Field
 from rebac import actor_context, system_context
 
 from angee.graphql.testing.documents import execute_schema
@@ -24,9 +25,10 @@ from angee.integrate.credentials import CredentialKind
 from angee.integrate.discovery import ConnectionDiscovery
 from angee.integrate.errors import IntegrationError
 from angee.integrate.http import JSON_MAX_BYTES
+from angee.integrate.mappings import FieldMapping, MappingProjection
 from angee.integrate.oauth.client import OAuthClientProtocol
-from angee.integrate.states import SyncFailureKind
-from angee.integrate.streams import advance_stream, open_stream, sync_bridge
+from angee.integrate.states import LinkStatus, StreamState, SyncFailureKind
+from angee.integrate.streams import advance_stream, open_stream, read_stream_keys, sync_bridge
 from angee.integrate.testing.http import mock_transport, request_fields
 from angee.integrate.testing.records import make_integration
 from angee.knowledge_integrate_notion.backend import NotionBackend, NotionResponseError
@@ -752,3 +754,255 @@ def test_an_apply_without_a_workspace_is_the_no_workspace_refusal(bridge):
         bridge.finish_discovery(
             credential_pk=bridge.credential_id, generation=bridge.discovery_generation, discovery=ConnectionDiscovery(),
         )
+
+
+class NotionFixtureMapping(FieldMapping):
+    """Land test observations through Knowledge's native page factory."""
+
+    key = "notion_fixture"
+    target_model = "knowledge.Page"
+    required_fields = frozenset({"title"})
+    fields = {
+        "title": Field(attribute="title", column_name="title"),
+        "parent": Field(attribute="parent", column_name="parent"),
+        "value": Field(attribute="value", column_name="value"),
+    }
+
+    def project(self, row, *, integration, external_key, config):
+        del external_key, config
+        parent = None
+        if row.get("parent"):
+            link = apps.get_model("integrate", "RecordLink").objects.filter(
+                stream__integration_id=integration.pk, stream__key="mapped:0010",
+                external_key=row["parent"][0], status=LinkStatus.CURRENT,
+            ).first()
+            if link is not None:
+                parent = link.target_object_id
+        return MappingProjection({**row, "parent": parent}, dependency_digest=parent or "")
+
+    def apply_record(self, values, *, link, owner, config):
+        del config
+        title = f"Mapped {values['title']}"
+        target = link.target
+        if target is None:
+            vault = link.stream.integration.concrete_capability().vault
+            target = Page.objects.create_in(vault, title=title)
+        if target.title != title or str(target.parent_id or "") != (values["parent"] or ""):
+            target.title, target.parent_id = title, values["parent"]
+            target.save(update_fields=["title", "parent", "updated_at"])
+        return target
+
+
+@pytest.fixture
+def source_binding(bridge, api, settings):
+    settings.ANGEE_FIELD_MAPPING_CLASSES = {"notion_fixture": f"{__name__}.NotionFixtureMapping"}
+    source = api.add(node(80, "Mapped data source", source=True), searchable=False)
+    api.sources[source] = []
+    binding = {
+        "data_source_id": source,
+        "mapping": "notion_fixture",
+        "field_map": {"title": "title", "parent": "prnt"},
+        "sequence": 10,
+    }
+
+    def save(*mappings):
+        bridge.config = {"mappings": list(mappings), "sync_page_bound": 1}
+        bridge.save(update_fields=["config"])
+
+    save(binding)
+    return binding, save
+
+
+def add_mapped_row(api, binding, number, title, *, parent=None, properties=None, searchable=False):
+    source = binding["data_source_id"]
+    value = node(number, title, parent={"type": "data_source_id", "data_source_id": source})
+    value["properties"]["Custom title"]["id"] = "title"
+    value["properties"]["Parent"] = {
+        "id": "prnt", "type": "relation", "relation": [{"id": parent}] if parent is not None else [],
+    }
+    value["properties"].update(properties or {})
+    key = api.add(value, "Knowledge content", searchable=searchable)
+    api.sources[source].append(key)
+    return key
+
+
+def selected_stream(bridge, binding):
+    return bridge.sync_streams.current_for_bridge(bridge, "mapped:0010").get(partition=binding["data_source_id"])
+
+
+def test_mapping_import_reuses_identity_and_resolves_forward_reference(bridge, api, source_binding):
+    binding, save = source_binding
+    parent_id = str(UUID(int=82))
+    child_id = add_mapped_row(api, binding, 81, "Child", parent=parent_id, searchable=True)
+    assert add_mapped_row(api, binding, 82, "Parent") == parent_id
+    api.refusals[f"pages/{child_id}/markdown"] = httpx2.Response(403)
+    assert sync_bridge(bridge) == 3
+
+    mapped = selected_stream(bridge, binding)
+    child = mapped.links.get(external_key=child_id)
+    parent = mapped.links.get(external_key=parent_id)
+    assert child.target.parent_id == parent.target.pk
+    assert child.source_label == "Child"
+    assert child.source_url == f"https://www.notion.so/{UUID(child_id).hex}"
+    assert api.requests.count(("POST", f"data_sources/{binding['data_source_id']}/query")) == 2
+    assert ("GET", f"pages/{parent_id}/markdown") not in api.requests
+
+    knowledge = bridge.sync_streams.current_for_bridge(bridge, "pages").get()
+    assert knowledge.mapping_version == NotionBackend.mapping_version
+    assert knowledge.links.get(external_key=child_id).status == LinkStatus.FAILED
+    target_pk = child.target.pk
+
+    title = api.nodes[child_id]["properties"].pop("Custom title")
+    api.nodes[child_id]["properties"]["Renamed column"] = title
+    assert sync_bridge(bridge) == 0
+
+    save({**binding, "field_map": {**binding["field_map"], "title": "other"}})
+    api.nodes[child_id]["properties"]["New title"] = {
+        "id": "other", "type": "rich_text", "rich_text": [{"plain_text": "Replayed"}],
+    }
+    sync_bridge(bridge)
+    replay = selected_stream(bridge, binding)
+    assert replay.generation == mapped.generation + 1
+    child.refresh_from_db()
+    assert child.target.pk == target_pk
+    assert child.target.title == "Mapped Replayed"
+    assert child.source_label == "Child"
+
+
+def test_mapping_null_missing_and_paginated_values(bridge, api, source_binding):
+    binding, save = source_binding
+    binding = {**binding, "field_map": {**binding["field_map"], "value": "%3Fab"}}
+    save(binding)
+    property_id = binding["field_map"]["value"]
+    null = add_mapped_row(api, binding, 81, "Null", properties={
+        "Value": {"id": property_id, "type": "email", "email": None},
+    })
+    missing = add_mapped_row(api, binding, 82, "Missing")
+    long = add_mapped_row(api, binding, 83, "Long", properties={
+        "Value": {"id": property_id, "type": "relation", "has_more": True, "relation": []},
+    })
+    path = f"pages/{long}/properties/{property_id}"
+    for after, following, number in ((None, "next", 451), ("next", None, 452)):
+        suffix = f"&start_cursor={after}" if after else ""
+        api.refusals[f"{path}?page_size=100{suffix}"] = httpx2.Response(200, json={
+            "has_more": following is not None, "next_cursor": following,
+            "property_item": {"id": property_id, "type": "relation"},
+            "results": [{"id": property_id, "type": "relation", "relation": {"id": str(UUID(int=number))}}],
+        })
+    sync_bridge(bridge)
+    links = selected_stream(bridge, binding).links
+    assert links.get(external_key=null).mapped_payload["value"] is None
+    assert links.get(external_key=missing).status == LinkStatus.FAILED
+    assert links.get(external_key=long).mapped_payload["value"] == [str(UUID(int=451)), str(UUID(int=452))]
+
+
+def test_mapping_disable_remove_and_reenable_retains_links(bridge, api, source_binding):
+    binding, save = source_binding
+    key = add_mapped_row(api, binding, 81, "Mapped row")
+    sync_bridge(bridge)
+    active = selected_stream(bridge, binding)
+    link = active.links.get()
+    target_pk = link.target.pk
+    path = f"data_sources/{binding['data_source_id']}/query"
+
+    save({**binding, "enabled": False})
+    api.requests.clear()
+    assert sync_bridge(bridge) == 1
+    stopped = selected_stream(bridge, binding)
+    assert stopped.snapshot and stopped.reconcile_interval is None and stopped.state == StreamState.CLOSED
+    assert stopped.generation == active.generation + 1
+    assert read_stream_keys(NotionBackend(bridge), stopped, [key])[0].tombstone
+    assert all(path not in request[1] and key not in request[1] for request in api.requests)
+    link.refresh_from_db()
+    assert link.status == LinkStatus.TOMBSTONE and link.target.pk == target_pk
+
+    save()
+    assert sync_bridge(bridge) == 0
+    assert selected_stream(bridge, binding).generation == stopped.generation
+
+    save(binding)
+    assert sync_bridge(bridge) == 1
+    link.refresh_from_db()
+    assert link.status == LinkStatus.CURRENT and link.target.pk == target_pk
+    assert selected_stream(bridge, binding).generation == stopped.generation + 1
+
+    save()
+    assert sync_bridge(bridge) == 1
+    link.refresh_from_db()
+    assert link.status == LinkStatus.TOMBSTONE and link.target.pk == target_pk
+
+
+def test_denied_or_partial_mapped_inventory_cannot_withdraw(bridge, api, source_binding):
+    binding, _save = source_binding
+    key = add_mapped_row(api, binding, 81, "Retained")
+    neighbor = add_mapped_row(api, binding, 82, "Still listed")
+    sync_bridge(bridge)
+    stream = selected_stream(bridge, binding)
+    link = stream.links.get(external_key=key)
+    endpoint = f"data_sources/{binding['data_source_id']}/query"
+    for refused in (
+        httpx2.Response(403),
+        httpx2.Response(404),
+        httpx2.Response(200, json={
+            "results": [api.nodes[neighbor]], "has_more": False, "next_cursor": None,
+            "request_status": {"type": "incomplete", "incomplete_reason": "query_result_limit_reached"},
+        }),
+    ):
+        api.refusals[endpoint] = refused
+        with pytest.raises(IntegrationError):
+            sync_bridge(bridge)
+    link.refresh_from_db()
+    assert link.status == LinkStatus.CURRENT and link.absence_count == 0
+
+    exact_path = f"pages/{key}"
+    for status in (403, 404):
+        api.refusals[exact_path] = httpx2.Response(status)
+        observation, = read_stream_keys(NotionBackend(bridge), stream, [key])
+        assert observation.failure is not None and not observation.tombstone
+    del api.refusals[exact_path]
+    api.nodes[key]["parent"] = {"type": "data_source_id", "data_source_id": str(UUID(int=100))}
+    observation, = read_stream_keys(NotionBackend(bridge), stream, [key])
+    assert observation.tombstone and observation.failure is None
+
+    del api.refusals[endpoint]
+    api.sources[binding["data_source_id"]] = [neighbor]
+    sync_bridge(bridge)
+    link.refresh_from_db()
+    assert link.status == LinkStatus.UNAVAILABLE
+    sync_bridge(bridge)
+    link.refresh_from_db()
+    assert link.status == LinkStatus.TOMBSTONE and link.target is not None
+    assert link.source_label == "Retained"
+
+
+def test_notion_configuration_validates_mapping_and_uses_native_form_spec(bridge, source_binding):
+    binding, save = source_binding
+    with pytest.raises(ValidationError, match="at most one mapping"):
+        save(binding, binding)
+    with pytest.raises(ValidationError, match="Unknown field mapping"):
+        save({**binding, "mapping": "unknown"})
+    with pytest.raises(ValidationError, match="Required mapping fields"):
+        save({**binding, "field_map": {}})
+    with pytest.raises(ValidationError, match="UUID"):
+        save({**binding, "data_source_id": "not a uuid"})
+    item = NotionBackend.config_form_spec()["properties"]["mappings"]["items"]
+    assert item["properties"]["data_source_id"]["type"] == "string"
+    assert item["properties"]["field_map"]["widget"] == "json"
+    assert item["properties"]["translator_config"]["widget"] == "json"
+
+
+def test_empty_mapping_inventory_requires_exact_identity_confirmation(bridge, api, source_binding):
+    binding, _save = source_binding
+    moved = add_mapped_row(api, binding, 81, "Moved")
+    inaccessible = add_mapped_row(api, binding, 82, "Access removed")
+    contradictory = add_mapped_row(api, binding, 83, "Still reports source membership")
+    sync_bridge(bridge)
+    api.sources[binding["data_source_id"]] = []
+    api.nodes[moved]["parent"] = {"type": "page_id", "page_id": str(UUID(int=200))}
+    api.refusals[f"pages/{inaccessible}"] = httpx2.Response(404)
+    assert sync_bridge(bridge) == 1
+    links = selected_stream(bridge, binding).links
+    assert links.get(external_key=moved).status == LinkStatus.TOMBSTONE
+    assert links.get(external_key=inaccessible).status == LinkStatus.FAILED
+    conflict = links.get(external_key=contradictory).failures(open_only=True)[0]
+    assert conflict.code == "notion_inconsistent_inventory"

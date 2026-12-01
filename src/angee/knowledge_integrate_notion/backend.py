@@ -2,25 +2,30 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from time import monotonic
 from typing import Any, ClassVar, Literal, cast
+from urllib.parse import quote, urlencode
 from uuid import UUID
 
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ObjectDoesNotExist
-from pydantic import BaseModel, Field
+from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, ValidationError
+from django.utils import timezone
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from rebac import actor_context
 
+from angee.base.implementations import resolve_impl_class
 from angee.base.serialization import canonical_json_sha256
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.discovery import ConnectionDiscovery
-from angee.integrate.errors import IntegrationError
+from angee.integrate.errors import MAPPING_REFUSED, IntegrationError
 from angee.integrate.http import HttpClientMixin, HttpRefusal
 from angee.integrate.impl import BridgeImpl
-from angee.integrate.states import StreamDefinition, StreamKind, SyncFailureKind
+from angee.integrate.mappings import FieldMapping
+from angee.integrate.states import LinkStatus, MappingContribution, StreamDefinition, StreamKind, SyncFailureKind
 from angee.integrate.streams import ApplyResult, CursorInvalid, RecordChange, SemanticError, StreamPage
 from angee.knowledge.models import Page
 from angee.knowledge_integrate_notion.markdown import NotionMarkdownConverter
@@ -81,6 +86,10 @@ class NotionNode(BaseModel):
         """Normalize Notion's current and legacy deletion flags once."""
         return self.archived or self.in_trash
 
+    def belongs_to(self, source: str) -> bool:
+        """A mapped row must be a page directly inside the selected data source."""
+        return self.object == "page" and self.parent.type == "data_source_id" and self.parent.key == source
+
     @property
     def label(self) -> str:
         """Read the declared title property without assuming its user-chosen name."""
@@ -90,7 +99,7 @@ class NotionNode(BaseModel):
                 NotionText.model_validate(text)
                 for value in self.properties.values()
                 if value.get("type") == "title"
-                for text in value.get("title", [])
+                for text in (value.get("title") or [])
             ]
         return "".join(text.plain_text for text in title).strip() or "Untitled"
 
@@ -101,12 +110,34 @@ class NotionNode(BaseModel):
         return parent.key if parent is not None else ""
 
 
-class NotionListing(BaseModel):
+class NotionPagination(BaseModel):
+    """Continuation evidence shared by the Notion list endpoints."""
+
+    has_more: bool
+    next_cursor: str | None
+
+    def continuation(self, previous: str | None) -> str | None:
+        """Require forward progress whenever the provider says more results exist."""
+        if not self.has_more:
+            return None
+        if not self.next_cursor or self.next_cursor == previous:
+            raise IntegrationError("Notion did not advance its listing cursor.")
+        return self.next_cursor
+
+
+class NotionListing(NotionPagination):
     """Native pagination shared by search and data-source queries."""
 
     results: list[NotionNode]
-    has_more: bool
-    next_cursor: str | None
+    request_status: dict[str, str | None] | None = None
+
+
+class NotionPropertyItems(NotionPagination):
+    """The item list of one paginated page property."""
+
+    results: list[dict[str, Any]]
+    property_item: dict[str, Any]
+
 
 
 class NotionMarkdown(BaseModel):
@@ -132,6 +163,8 @@ class NotionSnapshot(BaseModel):
     node: NotionNode
     content: NotionMarkdown | None = None
     unavailable: bool = False
+    inventory_started_at: datetime | None = Field(default=None, exclude_if=lambda value: value is None)
+    mapped_values: dict[str, Any] | None = Field(default=None, exclude_if=lambda value: value is None)
     content_refused: Literal["oversized", "unreadable"] | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
@@ -171,6 +204,83 @@ class NotionCursor(BaseModel):
     after: str = ""
 
 
+_MAPPED_STREAM_PREFIX = "mapped:"
+_MARKDOWN_PROPERTY = "$body"
+
+
+class NotionMapping(BaseModel):
+    """One registered mapping and the immutable partition order of its data source."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    data_source_id: str
+    mapping: str
+    field_map: dict[str, str]
+    translator_config: dict[str, Any] = Field(default_factory=dict)
+    sequence: int = Field(default=100, ge=0, le=9999, strict=True)
+    enabled: bool = True
+
+    @field_validator("data_source_id")
+    @classmethod
+    def canonical_source_id(cls, value: str) -> str:
+        """Expose a string to the native form and keep a single UUID spelling."""
+        return str(UUID(value))
+
+    @model_validator(mode="after")
+    def check_mapping(self) -> NotionMapping:
+        """Validate configured slots and normalize the translator's typed settings."""
+        try:
+            mapper = self.mapper_class()
+        except ImproperlyConfigured as error:
+            raise ValueError(f"Unknown field mapping {self.mapping!r}.") from error
+        try:
+            mapper.validate_field_map(self.field_map)
+            self.translator_config = mapper.normalize_config(self.translator_config)
+        except ValidationError as error:
+            raise ValueError(" ".join(error.messages)) from error
+        return self
+
+    @property
+    def stream_key(self) -> str:
+        """The native driver sorts partitions lexically and drains this bridge serially."""
+        return f"{_MAPPED_STREAM_PREFIX}{self.sequence:04d}"
+
+    @property
+    def identity(self) -> dict[str, str]:
+        """Persist the destination owner needed to verify and withdraw existing sources."""
+        return {"mapping": self.mapping, "target_model": self.mapper_class().target_model}
+
+    def mapper_class(self) -> type[FieldMapping]:
+        """Resolve this binding through the trusted shared registry."""
+        return resolve_impl_class(FieldMapping, self.mapping)
+
+
+class NotionConfig(BaseModel):
+    """The Notion-specific part of the bridge's config, alongside generic sync limits."""
+
+    model_config = ConfigDict(extra="allow")
+
+    mappings: list[NotionMapping] = Field(default_factory=list, title="Data source mappings")
+
+    @field_validator("mappings")
+    @classmethod
+    def one_mapping_per_source(cls, mappings: list[NotionMapping]) -> list[NotionMapping]:
+        if len({mapping.data_source_id for mapping in mappings}) != len(mappings):
+            raise ValueError("Configure at most one mapping per Notion data source.")
+        return mappings
+
+
+class NotionMappingCursor(BaseModel):
+    """Finish a current inventory before bounded absence and reference passes."""
+
+    phase: Literal["inventory", "absence", "confirm_empty", "references", "withdraw"] = "inventory"
+    started_at: datetime = Field(default_factory=timezone.now)
+    start_cursor: str | None = None
+    pending: list[NotionNode] = Field(default_factory=list)
+    after: str = ""
+    listed: bool = False
+
+
 _PUBLIC_MESSAGES = {
     401: "Notion rejected this credential. Reconnect Notion or check that the API token has not been revoked.",
     403: "The Notion connection needs read-content capability and access to the source pages.",
@@ -205,6 +315,9 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
     supports_identity_reads = True
     sync_parallelism = 1
     mapping_version: ClassVar[int] = 5
+    mapped_version: ClassVar[int] = 1
+    config_model = NotionConfig
+    config_form_spec_json_fields = True
 
     def _request[T: BaseModel](
         self,
@@ -260,14 +373,76 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
             raise IntegrationError("This connection belongs to another Notion workspace; create a separate connection.")
         if not recorded:
             self.bridge.merge_subscription_state(workspace_id=workspace)
+        self.bridge.prepare_sync_vault()
 
     def streams(self, *, deadline: float | None = None) -> Iterable[StreamDefinition]:
-        """Keep one identity namespace even when pages move between data sources."""
-        self.bridge.ensure_vault()
-        return (StreamDefinition("pages", kind=StreamKind.RECORD_REPLICA, mapping_version=self.mapping_version),)
+        """Keep Knowledge's page namespace and declare independent mapped data sources."""
+        self.bridge.require_sync_vault()
+        yield StreamDefinition("pages", kind=StreamKind.RECORD_REPLICA, mapping_version=self.mapping_version)
+        retained = {
+            stream.partition: stream
+            for stream in self.bridge.sync_streams.current_for_bridge(self.bridge)
+            if stream.key.startswith(_MAPPED_STREAM_PREFIX)
+        }
+        for binding in self._configured_mappings.values():
+            prior = retained.pop(binding.data_source_id, None)
+            if prior is not None:
+                self._check_binding_identity(prior, binding)
+            yield self._mapping_stream(binding.stream_key, binding.data_source_id, binding.identity, binding)
+        for partition, stream in sorted(retained.items()):
+            yield self._mapping_stream(stream.key, partition, stream.config, None)
+
+    @property
+    def _configured_mappings(self) -> dict[str, NotionMapping]:
+        config = cast(NotionConfig, self.parse_config(self.bridge.config))
+        return {binding.data_source_id: binding for binding in config.mappings}
+
+    @staticmethod
+    def _check_binding_identity(stream: Any, binding: NotionMapping) -> None:
+        if stream.key != binding.stream_key or stream.config != binding.identity:
+            raise IntegrationError("An existing Notion data source mapping cannot change its order or target.")
+
+    def _active_binding(self, stream: Any) -> NotionMapping | None:
+        binding = self._configured_mappings.get(stream.partition)
+        if binding is None or stream.snapshot or not binding.enabled:
+            return None
+        self._check_binding_identity(stream, binding)
+        return binding
+
+    def _mapping_stream(
+        self, key: str, partition: str, identity: dict[str, str], binding: NotionMapping | None,
+    ) -> StreamDefinition:
+        enabled = binding is not None and binding.enabled
+        if binding is not None and enabled:
+            digest = canonical_json_sha256(binding.model_dump(mode="json"))
+            mapper_version = binding.mapper_class().version
+        else:
+            digest = "withdraw"
+            mapper_version = 1
+        return StreamDefinition(
+            key, partition=partition, kind=StreamKind.RECORD_REPLICA, config=identity,
+            mapping_contributions=(
+                MappingContribution("notion", self.mapped_version, sequence=0),
+                MappingContribution(digest, mapper_version, sequence=1),
+            ),
+            snapshot=not enabled,
+        )
+
+    def _listing(self, path: str, *, bound: int, after: str | None) -> NotionListing:
+        payload: dict[str, Any] = {"page_size": bound}
+        if after is not None:
+            payload["start_cursor"] = after
+        try:
+            return self._request(NotionListing, path, payload=payload)
+        except NotionResponseError as error:
+            if error.refusal.status == 400 and after:
+                raise CursorInvalid() from error
+            raise
 
     def extract(self, stream: Any, page_bound: int, *, deadline: float | None = None) -> StreamPage:
-        """Commit each bounded batch with its continuation; search absence never deletes."""
+        """Commit each bounded batch with its continuation."""
+        if stream.key.startswith(_MAPPED_STREAM_PREFIX):
+            return self._extract_mapping(stream, min(page_bound, 100), deadline=deadline)
         cursor = NotionCursor.model_validate(stream.cursor)
         bound = min(page_bound, 10)
         snapshots: list[NotionSnapshot] = []
@@ -292,23 +467,16 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
                     cursor.phase = "hierarchy"
                     return StreamPage((), cursor.model_dump(mode="json"), exhausted=False)
             path = "search" if source is None else f"data_sources/{source.external_key}/query"
-            payload: dict[str, Any] = {"page_size": bound}
-            if cursor.start_cursor:
-                payload["start_cursor"] = cursor.start_cursor
             try:
-                listing = self._request(NotionListing, path, payload=payload)
+                listing = self._listing(path, bound=bound, after=cursor.start_cursor)
             except NotionResponseError as error:
-                if error.refusal.status == 400 and cursor.start_cursor:
-                    raise CursorInvalid() from error
                 if source is None or error.refusal.status not in {403, 404}:
                     raise
                 source_snapshot = NotionSnapshot.model_validate(source.source_payload)
                 snapshots.append(NotionSnapshot(node=source_snapshot.node, unavailable=True))
                 listing = NotionListing(results=[], has_more=False, next_cursor=None)
-            if listing.has_more and (not listing.next_cursor or listing.next_cursor == cursor.start_cursor):
-                raise IntegrationError("Notion did not advance its listing cursor.")
             cursor.pending = listing.results
-            cursor.start_cursor = listing.next_cursor if listing.has_more else None
+            cursor.start_cursor = listing.continuation(cursor.start_cursor)
             if not listing.has_more:
                 if source is not None:
                     cursor.after_source = source.external_key
@@ -329,6 +497,213 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
             snapshots.append(snapshot)
             cursor.pending.pop(0)
         return StreamPage(self._changes(stream, snapshots), cursor.model_dump(mode="json"), exhausted=False)
+
+    def _extract_mapping(self, stream: Any, bound: int, *, deadline: float | None) -> StreamPage:
+        binding = self._active_binding(stream)
+        cursor = NotionMappingCursor.model_validate(stream.cursor)
+        if binding is None:
+            cursor.phase = "withdraw"
+            rows = stream.links.exclude(status=LinkStatus.TOMBSTONE)
+        elif cursor.phase == "inventory":
+            if not cursor.pending:
+                listing = self._listing(
+                    f"data_sources/{stream.partition}/query", bound=bound, after=cursor.start_cursor,
+                )
+                if listing.request_status and listing.request_status.get("type") != "complete":
+                    raise IntegrationError("Notion returned an incomplete data source inventory.")
+                if any(not node.belongs_to(stream.partition) for node in listing.results):
+                    raise IntegrationError("Notion returned a row outside the selected data source.")
+                cursor.pending = listing.results
+                cursor.start_cursor = listing.continuation(cursor.start_cursor)
+                cursor.listed |= bool(listing.results)
+            previous = {
+                link.external_key: link
+                for link in stream.links.filter(external_key__in=[str(node.id) for node in cursor.pending[:bound]])
+            }
+            records = []
+            for node in cursor.pending[:bound]:
+                if records and deadline is not None and monotonic() >= deadline:
+                    break
+                link = previous.get(str(node.id))
+                try:
+                    snapshot = self._mapped_snapshot(node, binding, previous=self._retained_snapshot(link))
+                except IntegrationError as error:
+                    if not records or not error.transient:
+                        raise
+                    break
+                snapshot.inventory_started_at = cursor.started_at
+                records.append(self._mapped_change(snapshot, binding, link, tombstone=node.is_trashed))
+            del cursor.pending[:len(records)]
+            if not cursor.pending and cursor.start_cursor is None:
+                # An empty listing cannot establish absence for retained links.
+                cursor.phase = "absence" if cursor.listed else "confirm_empty"
+            return StreamPage(records, cursor.model_dump(mode="json"), exhausted=False)
+        elif cursor.phase == "absence":
+            rows = stream.links.absence_candidates(started=cursor.started_at, children=False)
+        elif cursor.phase == "confirm_empty":
+            rows = stream.links.absence_eligible()
+        else:
+            rows = stream.links.filter(
+                status=LinkStatus.CURRENT,
+                source_payload__inventory_started_at=cursor.model_dump(mode="json")["started_at"],
+            )
+
+        links = tuple(rows.filter(external_key__gt=cursor.after).order_by("external_key")[:bound])
+        if links:
+            cursor.after = links[-1].external_key
+        exhausted = len(links) < bound
+        if cursor.phase == "absence":
+            if exhausted:
+                cursor.phase, cursor.after = "references", ""
+            return StreamPage(
+                (), cursor.model_dump(mode="json"), exhausted=False, absent=[link.external_key for link in links],
+            )
+        if cursor.phase == "withdraw":
+            records = [self._mapped_tombstone(link) for link in links]
+        elif cursor.phase == "confirm_empty":
+            records = [
+                record if record.tombstone or record.failure is not None else replace(
+                    record,
+                    failure=SemanticError(
+                        "notion_inconsistent_inventory",
+                        details={"message": "Notion returned a page omitted from its data source inventory."},
+                    ),
+                )
+                for record in self.read_keys(stream, [link.external_key for link in links])
+            ]
+        else:
+            assert binding is not None
+            records = [
+                self._mapped_change(NotionSnapshot.model_validate(link.source_payload), binding, link)
+                for link in links
+            ]
+        return StreamPage(records, {} if exhausted else cursor.model_dump(mode="json"), exhausted=exhausted)
+
+    @staticmethod
+    def _retained_snapshot(link: Any) -> NotionSnapshot | None:
+        if link is None or not link.source_payload:
+            return None
+        return NotionSnapshot.model_validate(link.source_payload)
+
+    def _mapped_snapshot(
+        self, node: NotionNode, binding: NotionMapping, *, previous: NotionSnapshot | None = None,
+    ) -> NotionSnapshot:
+        if node.is_trashed:
+            return NotionSnapshot(node=node)
+        selected = set(binding.field_map.values())
+        snapshot = self._snapshot(node, previous=previous) if _MARKDOWN_PROPERTY in selected else NotionSnapshot(
+            node=node,
+        )
+        if snapshot.failure is not None:
+            return snapshot
+        values = {}
+        for prop in node.properties.values():
+            identity = prop.get("id")
+            if identity not in selected:
+                continue
+            try:
+                values[identity] = self._property_value(node, identity, prop)
+            except NotionResponseError as error:
+                if error.refusal.status not in {403, 404}:
+                    raise
+                snapshot.unavailable = True
+                return snapshot
+            except (KeyError, TypeError, ValueError):
+                # The projection will report this selected property as unavailable for this record.
+                continue
+        if _MARKDOWN_PROPERTY in selected and snapshot.content is not None:
+            values[_MARKDOWN_PROPERTY] = snapshot.content.markdown
+        snapshot.mapped_values = values
+        return snapshot
+
+    def _property_value(self, node: NotionNode, identity: str, prop: Mapping[str, Any]) -> Any:
+        kind = prop["type"]
+        value = prop[kind]
+        # Only relation has a dedicated flag. The capped arrays may omit values at 25.
+        paginated = {"title", "rich_text", "people", "relation"}
+        if kind in paginated and (prop.get("has_more") or (isinstance(value, list) and len(value) >= 25)):
+            value = self._property_items(node, identity, kind)
+        if kind in {"title", "rich_text"} and value is not None:
+            return "".join(NotionText.model_validate(item).plain_text for item in value)
+        if kind in {"relation", "people"} and value is not None:
+            return [str(UUID(item["id"])) for item in value]
+        if kind in {"select", "status"} and value is not None:
+            return {"id": value["id"], "name": value["name"]}
+        if kind == "multi_select" and value is not None:
+            return [{"id": item["id"], "name": item["name"]} for item in value]
+        return value
+
+    def _property_items(self, node: NotionNode, identity: str, kind: str) -> list[Any]:
+        path = f"pages/{node.id}/properties/{quote(identity, safe='%')}"
+        values: list[Any] = []
+        after = None
+        while True:
+            query = {"page_size": "100"}
+            if after:
+                query["start_cursor"] = after
+            listing = self._request(NotionPropertyItems, f"{path}?{urlencode(query)}")
+            if listing.property_item.get("id") != identity or listing.property_item.get("type") != kind:
+                raise ValueError("Notion returned a different property.")
+            for item in listing.results:
+                if item["id"] != identity or item["type"] != kind:
+                    raise ValueError("Notion returned a different property item.")
+                values.append(item[kind])
+            after = listing.continuation(after)
+            if after is None:
+                return values
+
+    def _mapped_change(
+        self, snapshot: NotionSnapshot, binding: NotionMapping, link: Any, *, tombstone: bool = False,
+    ) -> RecordChange:
+        failure = snapshot.failure
+        projection = None
+        if not tombstone and failure is None:
+            mapper = binding.mapper_class()()
+            config = mapper.parse_config(binding.translator_config)
+            try:
+                row = mapper.clean(snapshot.mapped_values or {}, binding.field_map, config=config)
+                projection = mapper.project(
+                    row, integration=self.bridge, external_key=str(snapshot.node.id), config=config,
+                )
+            except (TypeError, ValueError, ValidationError):
+                failure = SemanticError(
+                    MAPPING_REFUSED,
+                    details={"message": "The configured mapping could not read one or more Notion property values."},
+                )
+        payload = snapshot.model_dump(mode="json")
+        return RecordChange(
+            external_key=str(snapshot.node.id), source_payload=payload,
+            source_hash="" if tombstone else canonical_json_sha256(snapshot.mapped_values or {}),
+            remote_version=snapshot.node.last_edited_time.isoformat(),
+            # The mapping's own applied evidence is the comparable local projection.
+            # Independent user assertions are composed by the destination model.
+            projection=link.mapped_payload if link is not None and link.applied_at is not None else None,
+            mapped_payload=projection.values if projection is not None else None,
+            dependency_digest=projection.dependency_digest if projection is not None else "",
+            tombstone=tombstone, failure=failure if not tombstone else None,
+            metadata={"label": snapshot.node.label},
+        )
+
+    @staticmethod
+    def _mapped_tombstone(link: Any) -> RecordChange:
+        return RecordChange(
+            external_key=link.external_key, source_payload=link.source_payload, source_hash="",
+            projection=link.mapped_payload if link.applied_at is not None else None,
+            tombstone=True,
+        )
+
+    def _withdraw_mapping(self, stream: Any, link: Any) -> ApplyResult:
+        mapper = resolve_impl_class(FieldMapping, stream.config["mapping"])()
+        mapper.withdraw_record(link)
+        return ApplyResult(mapped_payload=None)
+
+    def on_absent(self, stream: Any, links: Sequence[Any]) -> Mapping[Any, ApplyResult] | None:
+        """Withdraw source assertions when native absence reconciliation confirms a tombstone."""
+        if not stream.key.startswith(_MAPPED_STREAM_PREFIX):
+            return None
+        return {
+            link.pk: self._withdraw_mapping(stream, link) for link in links if link.status == LinkStatus.TOMBSTONE
+        }
 
     def _snapshot(self, node: NotionNode, *, previous: NotionSnapshot | None = None) -> NotionSnapshot:
         content = None
@@ -352,22 +727,39 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
         return NotionSnapshot(node=node, content=content)
 
     def read_keys(self, stream: Any, keys: Sequence[str]) -> Iterable[RecordChange]:
-        """Read explicit identities for the shared Retry and Keep remote actions."""
+        """Read requested records, distinguishing denied access from confirmed movement or trash."""
+        mapped = stream.key.startswith(_MAPPED_STREAM_PREFIX)
+        binding = self._active_binding(stream) if mapped else None
         links = {link.external_key: link for link in stream.links.filter(external_key__in=keys)}
         for key in keys:
-            previous = NotionSnapshot.model_validate(links[key].source_payload)
-            node = previous.node
+            link = links[key]
+            if mapped and binding is None:
+                yield self._mapped_tombstone(link)
+                continue
+            previous = self._retained_snapshot(link)
+            path = "data_sources" if previous is not None and previous.node.object == "data_source" else "pages"
             try:
-                path = "pages" if node.object == "page" else "data_sources"
-                node = self._request(NotionNode, f"{path}/{node.id}")
+                node = self._request(NotionNode, f"{path}/{key}")
             except NotionResponseError as error:
                 if error.refusal.status not in {403, 404}:
                     raise
-                yield from self._changes(stream, [NotionSnapshot(node=previous.node, unavailable=True)])
+                if previous is None:
+                    raise
+                snapshot = NotionSnapshot(node=previous.node, unavailable=True)
+                if binding is not None:
+                    yield self._mapped_change(snapshot, binding, link)
+                else:
+                    yield from self._changes(stream, [snapshot])
                 continue
-            if str(node.id) != key:
+            if str(node.id) != key or (binding is not None and node.object != "page"):
                 raise IntegrationError("Notion returned a different page identity.")
-            yield from self._changes(stream, [self._snapshot(node)])
+            if binding is None:
+                yield from self._changes(stream, [self._snapshot(node)])
+            elif node.is_trashed or not node.belongs_to(stream.partition):
+                yield self._mapped_change(NotionSnapshot(node=node), binding, link, tombstone=True)
+            else:
+                snapshot = self._mapped_snapshot(node, binding, previous=previous)
+                yield self._mapped_change(snapshot, binding, link)
 
     def _changes(self, stream: Any, snapshots: Sequence[NotionSnapshot]) -> list[RecordChange]:
         keys = {key for snapshot in snapshots for key in (str(snapshot.node.id), snapshot.node.parent_key) if key}
@@ -465,7 +857,29 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
 
     def apply_record(self, stream: Any, record: RecordChange) -> ApplyResult:
         """Use Knowledge's factories and compare-and-set body writer under the owner's permissions."""
-        vault = self.bridge.ensure_vault()
+        if stream.key.startswith(_MAPPED_STREAM_PREFIX):
+            link = stream.links.get(external_key=record.external_key)
+            if record.tombstone:
+                return self._withdraw_mapping(stream, link)
+            binding = self._active_binding(stream)
+            if binding is None:
+                raise IntegrationError("The Notion data source mapping was disabled before apply.")
+            mapper = binding.mapper_class()()
+            config = mapper.parse_config(binding.translator_config)
+            owner = self.bridge.sync_owner()
+            try:
+                with actor_context(owner):
+                    target = mapper.apply_record(record.mapped_payload, link=link, owner=owner, config=config)
+            except ValueError as error:
+                raise SemanticError(
+                    MAPPING_REFUSED, details={"message": "The destination mapping refused this Notion row."},
+                ) from error
+            if not isinstance(target, apps.get_model(mapper.target_model)):
+                raise SemanticError(MAPPING_REFUSED, details={"message": "Mapping returned a different target kind."})
+            return ApplyResult(
+                target=target, mapped_payload=record.mapped_payload, dependency_digest=record.dependency_digest,
+            )
+        vault = self.bridge.require_sync_vault()
         owner = self.bridge.sync_owner()
         with actor_context(owner):
             pages = apps.get_model("knowledge", "Page").objects
@@ -523,5 +937,5 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
         """Project the retained Notion title through its existing payload schema."""
 
         if not link.source_payload:
-            return super().source_label(link)
+            return link.metadata.get("label") or super().source_label(link)
         return NotionSnapshot.model_validate(link.source_payload).node.label
