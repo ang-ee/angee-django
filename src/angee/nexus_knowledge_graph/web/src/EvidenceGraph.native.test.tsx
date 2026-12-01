@@ -137,10 +137,35 @@ test("the selected edge names its directed endpoints and retains its supporting 
 
   const inspector = within(await screen.findByTestId("tab-nexus-knowledge-graph.evidence-inspector"));
   const statement = await inspector.findByText(/→ mentions →/);
-  expect(statement.textContent).toBe("Decisions Log → mentions → Migration");
+  expect(statement.textContent).toBe("Decisions Log → mentions → Migration concept");
   expect(within(statement).getByRole("link", { name: "Decisions Log" }).getAttribute("href")).toBe("/knowledge/page-42");
   const support = inspector.getByRole("list", { name: "Supporting sources" });
   expect(within(support).getByRole("link", { name: "Decisions Log" }).getAttribute("href")).toBe("/knowledge/page-42");
+});
+
+test("the selected edge distinguishes entity endpoints with the same label", async () => {
+  const sameLabelEvidence: NexusGraphEvidenceSearchQuery = {
+    graph_search: {
+      ...evidence.graph_search,
+      nodes: [
+        { id: "atlas-person", kind: "person", label: "Atlas", citation: null },
+        { id: "atlas-organization", kind: "organization", label: "Atlas", citation: null },
+      ],
+      edges: [
+        { id: "founding", source: "atlas-person", target: "atlas-organization", predicate: "founded", citations: [citation] },
+      ],
+    },
+  };
+  state.read.mockReturnValue({ data: sameLabelEvidence });
+  render(<EvidenceTestView />);
+  search();
+  expect(await screen.findByLabelText("Atlas (person)")).toBeTruthy();
+  expect(screen.getByLabelText("Atlas (organization)")).toBeTruthy();
+  act(() => state.selectFirstEdge?.());
+
+  const inspector = within(await screen.findByTestId("tab-nexus-knowledge-graph.evidence-inspector"));
+  const statement = await inspector.findByText(/→ founded →/);
+  expect(statement.textContent).toBe("Atlas person → founded → Atlas organization");
 });
 
 test("loading, a failed read, and a completed search without evidence have distinct states", async () => {
