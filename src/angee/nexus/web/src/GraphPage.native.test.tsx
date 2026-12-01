@@ -91,7 +91,7 @@ test("the inspector resolves a synthetic node through its explicit record pointe
   render(<ShellPageTestProviders><GraphPage /><ChatterTabsTestHost /></ShellPageTestProviders>);
   fireEvent.click(await screen.findByTestId("rf__node-target-synthetic"));
   const inspector = await screen.findByTestId("tab-graph-inspector");
-  expect((await within(inspector).findByRole("link", { name: "Open record" })).getAttribute("href"))
+  expect((await within(inspector).findByRole("button", { name: "Open record" })).getAttribute("href"))
     .toBe("/relationship/record-42");
 });
 

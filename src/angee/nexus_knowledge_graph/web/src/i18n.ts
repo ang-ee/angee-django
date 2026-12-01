@@ -29,8 +29,3 @@ export const enEvidenceMessages: Record<string, string> = {
 
 export const useEvidenceT = createNamespaceT("nexus-knowledge-graph", enEvidenceMessages);
 export type EvidenceT = ReturnType<typeof useEvidenceT>;
-
-export function kindLabel(t: EvidenceT, kind: string): string {
-  const key = `kind.${kind}`;
-  return key in enEvidenceMessages ? t(key) : kind;
-}
