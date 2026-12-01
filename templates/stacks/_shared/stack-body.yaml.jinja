@@ -206,6 +206,11 @@ workspace_defaults:
   workspaces/src:
     inputs:
       branch_prefix: {{ project_name }}
+{% if angee_ref %}
+      angee_ref: {{ angee_ref|to_json }}
+{% endif %}{% if angee_arp_ref %}
+      angee_arp_ref: {{ angee_arp_ref|to_json }}
+{% endif %}
 {% if work_state_source %}
       work_state_source: {{ work_state_source }}
 {% endif %}{% if slot_mode == "jj" %}

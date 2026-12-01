@@ -89,6 +89,7 @@ def test_native_staging_render_wires_repositories_and_their_deploy_keys(tmp_path
             "--input", "ingress_domain=shop.example.com",
             "--input", "roots=shop.storefront,shop.checkout",
             "--input", "settings_file=workspaces/src/angee-shop/deploy/settings.yaml",
+            "--input", "angee_ref=release/framework", "--input", "angee_arp_ref=release/arpee",
             "--repository", "git@github.com:acme/angee-shop.git",
             "--extra-source", "acme/angee-catalog@release/1",
         ],
@@ -98,6 +99,9 @@ def test_native_staging_render_wires_repositories_and_their_deploy_keys(tmp_path
 
     stack = yaml.safe_load((target / "angee.yaml").read_text())
     assert stack["template"] == {"active": str(template), "answers_file": ".copier-answers.stack.yml"}
+    assert stack["workspace_defaults"]["workspaces/src"]["inputs"] == {
+        "branch_prefix": "shop", "angee_ref": "release/framework", "angee_arp_ref": "release/arpee",
+    }
     assert stack["ingress"]["domain"] == "shop.example.com"
     # An addon repository given by SSH URL: a slot, and its own deploy key.
     assert stack["sources"]["angee-shop"] == {
@@ -165,6 +169,7 @@ def test_native_dev_render_replays_its_recorded_repositories(tmp_path: Path) -> 
             "--input", "sources_home=/srv/sources",
             "--input", "roots=shop.storefront,shop.checkout",
             "--input", f"settings_file={SETTINGS_FILE}",
+            "--input", "angee_ref=release/framework", "--input", "angee_arp_ref=release/arpee",
             "--input", "postgres_mode=external", "--input", "postgres_db=shop", "--input", "postgres_user=shop",
             "--repository", "git@github.com:acme/angee-shop.git",
             "--extra-source", "acme/angee-catalog@release/1",
@@ -175,6 +180,9 @@ def test_native_dev_render_replays_its_recorded_repositories(tmp_path: Path) -> 
 
     stack = yaml.safe_load((target / "angee.yaml").read_text())
     assert stack["template"] == {"active": str(template), "answers_file": ".copier-answers.stack.yml"}
+    assert stack["workspace_defaults"]["workspaces/src"]["inputs"] == {
+        "branch_prefix": "shop", "angee_ref": "release/framework", "angee_arp_ref": "release/arpee",
+    }
     # A dev stack fetches with its owner's SSH identity: a slot, and no deploy key.
     assert stack["sources"]["angee-shop"] == {
         "kind": "git",
@@ -195,6 +203,7 @@ def test_native_dev_render_replays_its_recorded_repositories(tmp_path: Path) -> 
     workspace = yaml.safe_load((target / "pnpm-workspace.yaml").read_text())
     assert "workspaces/src/angee-shop/e2e" in workspace["packages"]
     answers = yaml.safe_load((target / stack["template"]["answers_file"]).read_text())
+    assert (answers["angee_ref"], answers["angee_arp_ref"]) == ("release/framework", "release/arpee")
     assert [entry["name"] for entry in answers["repositories"]] == ["angee-shop"]
     assert [entry["name"] for entry in answers["extra_sources"]] == ["angee-catalog"]
 

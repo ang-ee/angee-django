@@ -674,6 +674,8 @@ def _render_staging_stack(
     variables = {
         "admin_email": "admin@example.com",
         "admin_username": "admin",
+        "angee_ref": "",
+        "angee_arp_ref": "",
         "caddy_image": "caddy:2.9-alpine",
         "celery_queues": celery_queues,
         "celery_concurrency": "2",

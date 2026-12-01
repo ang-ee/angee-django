@@ -216,6 +216,18 @@ framework_path:
   default: "workspaces/src/angee"
   help: Path to the consolidated angee source slot — the editable framework checkout the rendered pyproject resolves and the stack's `framework` source points at. Default is the src workspace slot `angee dev` materializes.
 
+angee_ref:
+  type: str
+  default: ""
+  when: "{{ angee_ref }}"
+  help: Explicit ref for the framework src slot. Empty uses the workspace template default.
+
+angee_arp_ref:
+  type: str
+  default: ""
+  when: "{{ angee_arp_ref }}"
+  help: Explicit ref for the optional Arpee src slot. Empty uses the workspace template default.
+
 web_path:
   type: str
   default: "web"
