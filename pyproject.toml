@@ -48,6 +48,7 @@ dependencies = [
     "angee-messaging-templates==3.0.0",
     "angee-money==3.0.0",
     "angee-nexus==3.0.0",
+    "angee-nexus-knowledge-graph==3.0.0",
     "angee-operator==3.0.0",
     "angee-parties==3.0.0",
     "angee-parties-integrate-carddav==3.0.0",
@@ -181,6 +182,7 @@ angee-messaging-integrate-slack = {workspace = true}
 angee-messaging-templates = {workspace = true}
 angee-money = {workspace = true}
 angee-nexus = {workspace = true}
+angee-nexus-knowledge-graph = {workspace = true}
 angee-operator = {workspace = true}
 angee-parties = {workspace = true}
 angee-parties-integrate-carddav = {workspace = true}

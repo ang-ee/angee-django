@@ -1,0 +1,129 @@
+// @vitest-environment happy-dom
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import { ChatterTabsTestHost, ShellPageTestProviders, expectValidBaseAddon } from "@angee/app/testing";
+import type { NexusGraphEvidenceSearchQuery } from "@angee/gql/console/graphql";
+import { ModelMetadataProvider } from "@angee/metadata";
+import { testDataResource } from "@angee/metadata/testing";
+import { createRouteHref } from "@angee/ui/runtime";
+
+import { EvidenceGraph } from "./EvidenceGraph";
+import addon from "./index";
+
+const state = vi.hoisted(() => ({
+  read: vi.fn(),
+  refetch: vi.fn(),
+}));
+
+vi.mock("@angee/refine", async (original) => ({
+  ...await original<typeof import("@angee/refine")>(),
+  useAuthoredQuery: state.read,
+}));
+
+const citation = { model: "knowledge.page", id: "page-42", title: "Decisions Log" };
+const evidence = {
+  graph_search: {
+    hits: [
+      { id: "passage-7", rank: 1, kind: "page", citation, text: "The approved migration is staged.",
+        field: "body", heading_path: ["Rollout"] },
+      { id: "passage-8", rank: 2, kind: "message", citation: {
+        model: "messaging.Message", id: "message-13", title: "Launch recap",
+      }, text: "The launch window is open.", field: "body", heading_path: [] },
+    ],
+    nodes: [
+      { id: "source-node-17", kind: "page", label: citation.title, citation },
+      { id: "entity-node-3", kind: "concept", label: "Migration", citation: null },
+    ],
+    edges: [
+      { id: "edge-1", source: "source-node-17", target: "entity-node-3", predicate: "mentions", citations: [citation] },
+    ],
+    truncated: true,
+    failures: [{ arm: "vector" }],
+  },
+} satisfies NexusGraphEvidenceSearchQuery;
+
+beforeAll(() => {
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
+});
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+});
+
+const metadata = { types: {}, labels: {}, resources: [testDataResource("knowledge.Page")] };
+const runtime = {
+  routeHref: createRouteHref([{ name: "knowledge.page", path: "/knowledge/$id" }]),
+  routesByResource: {
+    "knowledge.Page": { collection: "knowledge.home", record: { name: "knowledge.page", param: "id" } },
+  },
+};
+
+function EvidenceTestView() {
+  return (
+    <ModelMetadataProvider metadata={metadata}>
+      <ShellPageTestProviders runtime={runtime}>
+        <EvidenceGraph />
+        <ChatterTabsTestHost />
+      </ShellPageTestProviders>
+    </ModelMetadataProvider>
+  );
+}
+
+function search() {
+  fireEvent.change(screen.getByRole("searchbox", { name: "Search evidence" }), { target: { value: " migration " } });
+  fireEvent.click(screen.getByRole("button", { name: "Search" }));
+}
+
+test("Evidence contributes through the Nexus addon contract", () => {
+  expectValidBaseAddon(addon);
+});
+
+test("search preserves rank, provider status, and the source record carried by selected evidence", async () => {
+  state.read.mockReturnValue({ data: evidence });
+  render(<EvidenceTestView />);
+  expect(state.read).not.toHaveBeenCalled();
+  search();
+  expect(state.read.mock.calls[0]?.[1]).toEqual({ query: "migration" });
+
+  const rows = within(await screen.findByRole("list", { name: "Ranked evidence" })).getAllByRole("button");
+  expect(rows).toHaveLength(2);
+  expect(rows[0]?.textContent).toContain("Decisions Log");
+  expect(rows[0]?.textContent).toContain("Knowledge page · The approved migration");
+  expect(rows[0]?.textContent).toContain("Rank 1");
+  expect(rows[1]?.textContent).toContain("Launch recap");
+  expect(rows[1]?.textContent).toContain("Message · The launch window");
+  expect(rows[1]?.textContent).toContain("Rank 2");
+  expect(screen.getByText("Some search providers failed")).toBeTruthy();
+  expect(screen.getByText("Showing a bounded evidence graph")).toBeTruthy();
+
+  fireEvent.click(rows[0]!);
+  const inspector = within(await screen.findByTestId("tab-nexus-knowledge-graph.evidence-inspector"));
+  expect(await inspector.findByText("body › Rollout")).toBeTruthy();
+  expect(await inspector.findByText("The approved migration is staged.")).toBeTruthy();
+  expect(inspector.getByRole("link", { name: "Decisions Log" }).getAttribute("href")).toBe("/knowledge/page-42");
+
+  fireEvent.click(await screen.findByTestId("rf__node-source-node-17"));
+  expect(await inspector.findByRole("link", { name: "Decisions Log" })).toBeTruthy();
+  expect(inspector.queryByText("body › Rollout")).toBeNull();
+  fireEvent.click(await screen.findByTestId("rf__node-entity-node-3"));
+  const sources = await inspector.findByRole("list", { name: "Sources for connected edges" });
+  expect(within(sources).getByRole("link", { name: "Decisions Log" }).getAttribute("href")).toBe("/knowledge/page-42");
+});
+
+test("loading, a failed read, and a completed search without evidence have distinct states", async () => {
+  state.read.mockReturnValue({ isFetching: true });
+  const view = render(<EvidenceTestView />);
+  search();
+  expect((await screen.findByText("Searching evidence")).closest('[role="status"]')).toBeTruthy();
+
+  state.read.mockReturnValue({ error: new Error("Search service unavailable"), refetch: state.refetch });
+  view.rerender(<EvidenceTestView />);
+  expect((await screen.findByRole("alert")).textContent).toContain("Search service unavailable");
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(state.refetch).toHaveBeenCalled();
+
+  state.read.mockReturnValue({ data: { graph_search: { hits: [], nodes: [], edges: [], truncated: false, failures: [] } } });
+  view.rerender(<EvidenceTestView />);
+  expect(await screen.findByText("No evidence found")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});

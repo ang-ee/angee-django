@@ -318,10 +318,11 @@ class TieQuerySet[TieT: Tie](AngeeQuerySet[TieT]):
                 if relationship.party_id not in parties:
                     continue
                 source_id = public_id(parties[relationship.party_id])
+                edge_id = public_id(relationship)
                 if relationship.other_party_id in parties:
                     target_id = public_id(parties[relationship.other_party_id])
                 elif relationship.other_party_id is None and relationship.other_name:
-                    target_id = f"relationship-target:{public_id(relationship)}"
+                    target_id = f"relationship-target:{edge_id}"
                     if target_id not in nodes:
                         if len(nodes) >= node_limit:
                             truncated = True
@@ -330,11 +331,10 @@ class TieQuerySet[TieT: Tie](AngeeQuerySet[TieT]):
                             "id": target_id,
                             "kind": "relationship_target",
                             "title": str(relationship.other_name),
-                            "meta": {"model": "parties.Relationship"},
+                            "meta": {"model": "parties.Relationship", "record_id": edge_id},
                         }
                 else:
                     continue
-                edge_id = public_id(relationship)
                 if edge_id in seen_edge_ids:
                     continue
                 kind = relationship_kinds.get(relationship.kind_id)
