@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 from urllib.parse import quote, unquote
 
@@ -40,8 +40,8 @@ def parse_wikilink_url(url: str) -> tuple[str, str] | None:
 class MarkdownLinkSpan:
     """A slice of the original source with the parsed link and rewrite metadata."""
 
-    start: int
-    end: int
+    start: int | None
+    end: int | None
     target: str
     wiki: bool = False
     display: str = ""
@@ -129,10 +129,11 @@ def source_link_spans(body: str) -> Iterator[MarkdownLinkSpan]:
     lines = _NEWLINE.split(body)
     offsets = [0, *(match.end() for match in _NEWLINE.finditer(body))]
     for block in MARKDOWN.parse(body, {"knowledge_link_spans": True}):
-        if block.map is None or not block.children:
-            continue
-        spans = [token.meta["span"] for token in block.children if "span" in token.meta]
+        spans = [token.meta["span"] for token in block.children or () if "span" in token.meta]
         if not spans:
+            continue
+        if block.map is None:
+            yield from (replace(span, start=None, end=None) for span in spans)
             continue
         first, last = block.map
         starts = {}
@@ -142,7 +143,7 @@ def source_link_spans(body: str) -> Iterator[MarkdownLinkSpan]:
             while line_index < last:
                 column = lines[line_index].find(line)
                 if column >= 0:
-                    starts[inline_offset] = offsets[line_index] + column
+                    starts[inline_offset] = line_index, offsets[line_index] + column
                     line_index += 1
                     break
                 line_index += 1
@@ -150,12 +151,20 @@ def source_link_spans(body: str) -> Iterator[MarkdownLinkSpan]:
                 break
             inline_offset += len(line) + 1
         for span in spans:
+            assert span.start is not None and span.end is not None
             begin = block.content.rfind("\n", 0, span.start) + 1
             end = block.content.rfind("\n", 0, span.end) + 1
             if begin not in starts or end not in starts:
+                yield replace(span, start=None, end=None)
                 continue
-            start_at, end_at = starts[begin] + span.start - begin, starts[end] + span.end - end
-            if _NEWLINE.sub("\n", body[start_at:end_at]) == block.content[span.start:span.end]:
-                yield MarkdownLinkSpan(
-                    start_at, end_at, span.target, span.wiki, span.display, span.reference_title,
-                )
+            first_line, first_offset = starts[begin]
+            last_line, last_offset = starts[end]
+            if last_line - first_line != block.content.count("\n", begin, end):
+                yield replace(span, start=None, end=None)
+                continue
+            # Container markers between consecutive source lines are not part
+            # of the inline token. A multiline reference suffix can replace
+            # the complete raw range, including those consumed prefixes.
+            yield replace(
+                span, start=first_offset + span.start - begin, end=last_offset + span.end - end,
+            )

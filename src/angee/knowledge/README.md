@@ -206,16 +206,18 @@ relative path's identity. The command reads UTF-8 `.md` files, skips symlinks,
 VCS metadata, binary files and other assets, and creates folders and notes in
 the vault's native hierarchy. Initial titles include the source name and path.
 Subsequent imports retain user changes to titles, locations and other metadata.
-An independently edited body, trashed page or deleted page is reported as a
-conflict. Paths missing from the directory stay in the vault.
+An independently edited body, trashed or deleted page, or a path that switches
+between folder and note is reported as a conflict. Paths missing from the directory stay in the vault.
 
 Matched relative Markdown links and directory wikilinks become native
 Knowledge links with backlinks. Bare wikilinks prefer the current directory,
-then a unique basename in the observed source. Ambiguous links, code and
-external destinations retain their source text. Navigation opens the resolved
-page and carries a supplied fragment in its URL.
+then a unique basename in the observed source. Ambiguous or missing wikilinks
+stay visible as literal source text. Code and external destinations are
+preserved. A resolved link to the current page uses a local fragment, or links
+to the top of the page. Links to other Knowledge pages carry a supplied
+fragment in the destination URL.
 
 The command emits a JSON summary with file counts, created folders and notes,
-updated and unchanged bodies, missing paths, unresolved links and relative
-conflict paths. Rerunning after an interrupted import reconciles the same
+updated and unchanged bodies, missing paths, unresolved links, unsupported
+source spans, and relative conflict paths. Rerunning after an interrupted import reconciles the same
 records.

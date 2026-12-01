@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from io import StringIO
 from typing import TYPE_CHECKING
 
@@ -15,7 +16,13 @@ from django.test.utils import CaptureQueriesContext
 from rebac import actor_context
 
 from angee.iam.testing import create_user
-from angee.knowledge.import_markdown import ImportReport, _apply_body, _DirectoryLinks, import_markdown_directory
+from angee.knowledge.import_markdown import (
+    ImportReport,
+    _apply_body,
+    _DirectoryLinks,
+    _read_markdown,
+    import_markdown_directory,
+)
 from angee.knowledge.markdown import parse_wikilink_url, parse_wikilinks, wikilink_url
 from angee.knowledge.testing import vault_for
 
@@ -56,6 +63,7 @@ def test_rewrites_only_matched_markdown_destinations_and_keeps_original_source()
         text.replace("<../Docs%20%231.md#chapter-two>", "<wikilink:Docs%20%231#chapter-two>")
         .replace("[[Guide#Welcome|Local Guide]]", "[Local Guide](<wikilink:Current%20title#Welcome>)")
         .replace("[[Unique]]", "[Unique](<wikilink:Unique>)")
+        .replace("[[Clash]]", r"\[\[Clash]]")
         .replace("[Ref *label*][ref]", '[Ref *label*](<wikilink:Current%20title#Ref> "reference title")')
     )
     assert report.unresolved == 2
@@ -89,7 +97,7 @@ def test_directory_command_preserves_metadata_edits_trash_and_missing_paths(db: 
     first = run()
     assert first == {
         "included": 3, "skipped": 4, "created_folders": 1, "created_notes": 3,
-        "updated": 3, "unchanged": 0, "missing": 0, "unresolved": 0, "conflicts": [],
+        "updated": 3, "unchanged": 0, "missing": 0, "unresolved": 0, "unsupported_links": 0, "conflicts": [],
     }
 
     with actor_context(owner):
@@ -156,3 +164,134 @@ def test_backlink_lookup_reads_only_referenced_live_titles(db: None) -> None:
         assert " IN " in title_selects[0]
         assert "'First'" in title_selects[0]
         assert Link.objects.backlinks_to(first).get().source_page_id == sample.pk
+
+
+@pytest.mark.parametrize("swap_parent", [False, True])
+def test_markdown_read_cannot_follow_a_symlink_swapped_at_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, swap_parent: bool,
+) -> None:
+    root = tmp_path / "root"
+    nested = root / "nested"
+    nested.mkdir(parents=True)
+    (nested / "page.md").write_text("inside")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "page.md").write_text("outside")
+    real_open = os.open
+    root_fd = real_open(root, os.O_RDONLY | os.O_DIRECTORY)
+    swapped = False
+
+    def raced_open(path: str, flags: int, *, dir_fd: int | None = None) -> int:
+        nonlocal swapped
+        if swap_parent and path == "nested":
+            nested.rename(root / "old-nested")
+            nested.symlink_to(outside, target_is_directory=True)
+            swapped = True
+        elif not swap_parent and path == "page.md":
+            page = nested / path
+            page.unlink()
+            page.symlink_to(outside / path)
+            swapped = True
+        return real_open(path, flags, dir_fd=dir_fd)
+
+    try:
+        monkeypatch.setattr(os, "open", raced_open)
+        assert _read_markdown(root_fd, "nested/page.md") is None
+        assert swapped
+    finally:
+        os.close(root_fd)
+
+
+def test_same_source_links_and_multiline_reference_suffixes() -> None:
+    targets = {"README.md": "Readme", "Guide.md": "Guide"}
+    report = ImportReport()
+    body = (
+        "[Intro](README.md#intro) and [[README#intro|Intro]] and [Top](README.md)\n\n"
+        "> [Quoted][multi\n> word] and *kept*.\n\n"
+        "- [Listed][multi\n  word] and kept.\n\n"
+        "[multi word]: Guide.md\n"
+    )
+    result = _DirectoryLinks(sorted(targets), targets).rewrite("README.md", body, report)
+    assert result == (
+        "[Intro](<#intro>) and [Intro](<#intro>) and [Top](<#>)\n\n"
+        "> [Quoted](<wikilink:Guide>) and *kept*.\n\n"
+        "- [Listed](<wikilink:Guide>) and kept.\n\n"
+        "[multi word]: Guide.md\n"
+    )
+    assert report.unresolved == report.unsupported_links == 0
+    assert parse_wikilinks(result) == {"Guide": "Quoted"}
+
+
+def test_directory_rewrite_does_not_bind_ambiguous_wiki_to_authored_title(db: None, tmp_path: Path) -> None:
+    owner = create_user("directory-ambiguity")
+    vault = vault_for(owner)
+    for directory in ("a", "b"):
+        (tmp_path / directory).mkdir()
+        (tmp_path / directory / "Clash.md").write_text(directory)
+    (tmp_path / "source.md").write_text("[[Clash#Fragment|Keep this label]]")
+    with actor_context(owner):
+        authored = Page.objects.create_in(vault, title="Clash")
+        report = import_markdown_directory(vault, "stable", tmp_path)
+        assert report.unresolved == 1
+        source = Entry.objects.get(source__vault=vault, path="source.md")
+        assert MarkdownPage.objects.get(pk=source.page_id).body == r"\[\[Clash#Fragment|Keep this label]]"
+        assert not Link.objects.backlinks_to(authored).exists()
+
+
+@pytest.mark.parametrize("starts_as_folder", [False, True])
+def test_kind_change_preserves_binding_and_blocks_incompatible_descendants(
+    db: None, tmp_path: Path, starts_as_folder: bool,
+) -> None:
+    owner = create_user("directory-kind")
+    vault = vault_for(owner)
+    path = tmp_path / "switch.md"
+    child = path / "child.md"
+    if starts_as_folder:
+        path.mkdir()
+        child.write_text("a child")
+    else:
+        path.write_text("a note")
+    with actor_context(owner):
+        import_markdown_directory(vault, "stable", tmp_path)
+        original = Entry.objects.get(source__vault=vault, path=path.name)
+        if starts_as_folder:
+            child.unlink()
+            path.rmdir()
+            path.write_text("now a note")
+            expected_conflicts = ["switch.md"]
+        else:
+            path.unlink()
+            path.mkdir()
+            child.write_text("now a child")
+            expected_conflicts = ["switch.md", "switch.md/child.md"]
+        report = import_markdown_directory(vault, "stable", tmp_path)
+        assert report.conflicts == expected_conflicts
+        assert report.created_notes == report.created_folders == 0
+        assert Entry.objects.get(pk=original.pk).page_id == original.page_id
+        kind = Page.PageKind.FOLDER if starts_as_folder else Page.PageKind.NOTE
+        assert Page.objects.get(pk=original.page_id).kind == kind
+
+
+def test_body_apply_rechecks_trash_at_the_page_lock(
+    db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = create_user("directory-trash-race")
+    vault = vault_for(owner)
+    (tmp_path / "guide.md").write_text("Original")
+    with actor_context(owner):
+        import_markdown_directory(vault, "stable", tmp_path)
+        entry = Entry.objects.get(source__vault=vault, path="guide.md")
+        page = Page.objects.get(pk=entry.page_id)
+        system_queryset = Page.system_queryset
+        trashed = False
+
+        def lock_after_trash(cls, *, lock: tuple[str, ...] | None = None):
+            nonlocal trashed
+            if lock == ("self",) and not trashed:
+                trashed = True
+                page.trash()
+            return system_queryset(lock=lock)
+
+        monkeypatch.setattr(Page, "system_queryset", classmethod(lock_after_trash))
+        assert _apply_body(entry, "Pending directory text") == "conflict"
+        assert MarkdownPage.objects.get(pk=page.pk).body == "Original"
