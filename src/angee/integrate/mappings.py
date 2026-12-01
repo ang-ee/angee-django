@@ -2,23 +2,24 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from decimal import InvalidOperation
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from import_export.fields import Field
-from pydantic import ConfigDict, TypeAdapter
+from pydantic import BaseModel, ConfigDict, TypeAdapter
+from pydantic import Field as ConfigField
 
 from angee.base.implementations import ImplBase
 from angee.base.serialization import canonical_json
 
 if TYPE_CHECKING:
     from django.db.models import Model
-    from pydantic import BaseModel
 
-    from angee.integrate.models import Integration, RecordLink
+    from angee.integrate.models import Integration, RecordLink, SyncStream
 
 
 _PROJECTION_ADAPTER = TypeAdapter(dict[str, Any], config=ConfigDict(ser_json_inf_nan="constants"))
@@ -30,6 +31,34 @@ class MappingProjection:
 
     values: dict[str, Any]
     dependency_digest: str = ""
+
+
+class ReplicaPartition(BaseModel):
+    """An exact stream and partition under the mapping's connection."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = ConfigField(min_length=1)
+    partition: str = ""
+
+    def target(self, integration: Integration, external_key: str) -> Model | None:
+        """Read the observing target from this partition's current generation."""
+        streams = apps.get_model("integrate", "SyncStream").objects
+        current = streams.current_for_bridge(integration, key=self.key).filter(partition=self.partition)
+        link = (
+            apps.get_model("integrate", "RecordLink").objects.live_containers()
+            .filter(stream__in=current, external_key=external_key).first()
+        )
+        return link.target if link is not None else None
+
+    @staticmethod
+    def relation_keys(value: Any) -> list[str]:
+        """Read provider-decoded relation IDs without counting repeated keys twice."""
+        if value is None:
+            return []
+        if not isinstance(value, list) or any(not isinstance(key, str) or not key for key in value):
+            raise ValueError("A relation input must be a list of source record keys.")
+        return sorted(set(value))
 
 
 class FieldMapping(ImplBase):
@@ -112,6 +141,17 @@ class FieldMapping(ImplBase):
         # The adapter retains nonfinite numbers for canonical JSON to refuse.
         canonical_json(values)
         return MappingProjection(values)
+
+    def prepare_records(
+        self, stream: SyncStream, records: Iterable[tuple[RecordLink | None, Mapping[str, Any] | None]],
+    ) -> None:
+        """Prepare native aggregate writes before any record in the application transaction.
+
+        Each pair carries the partition's existing link and the incoming
+        projection. A missing link is a new identity. No projection means
+        withdrawal. Providers may pass an iterator, and the default needs
+        no preparation.
+        """
 
     def apply_record(
         self, values: Mapping[str, Any], *, link: RecordLink, owner: Any, config: BaseModel | None,

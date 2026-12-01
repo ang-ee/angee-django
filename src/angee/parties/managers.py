@@ -83,7 +83,7 @@ from angee.base.serialization import canonical_json
 from angee.base.signals import MutedChanges, mute_changes, publish_change
 from angee.integrate.errors import IntegrationError
 from angee.integrate.models import IntegrationLifecycle, IntegrationManager
-from angee.integrate.states import LinkStatus, StreamDirection
+from angee.integrate.states import LinkStatus, StreamDirection, StreamKind
 from angee.parties.backends import (
     CONTACTS,
     AvatarReport,
@@ -4083,7 +4083,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         return lookup
 
     def lapsed_holders(self, platform: str, values: Collection[str]) -> dict[str, set[Any]]:
-        """Return, by person-matching key, the keys of the trashed people who still hold an address of ``platform``.
+        """Return, by matching key, the IDs of trashed parties who still hold an address of ``platform``.
 
         Such a person (trashed, never merged away) has an applied, current
         statement of a handle of the address in some spelling or alias: a restore makes
@@ -4102,7 +4102,6 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 handle__normalized_value__in=sorted(values),
                 subject__is_trashed=True,
                 subject__merged_into__isnull=True,
-                subject__person__isnull=False,
             )
             for value, subject_id in rows.values_list("handle__normalized_value", "subject_id"):
                 lapsed[value].add(subject_id)
@@ -4796,78 +4795,68 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         return landed
 
     def _contested_addresses(
-        self, person: Person, parsed: ParsedContact, *, source: Any, lookup: EmailLookup
+        self, party: Party, parsed: ParsedContact | ParsedOrganization, *, source: Any, lookup: EmailLookup
     ) -> tuple[set[tuple[str, str]], list[tuple[Any, Handle | None]]]:
-        """Return the contact's addresses ``source`` may only claim for ``person``, and the parties they name instead.
+        """Return contact points this source may only claim and any competing live Parties.
 
-        Claims are ``(platform, person-matching key)`` pairs. A phone number names one
-        account as an email does (``Handle.identifies_account``): one another live
-        party is linked to (:meth:`same_person_links` with ``every_address``: a
-        holding, or a standing statement by a source that states its own record)
-        is theirs unless ``person`` holds it, so it is a claim and each such party
-        comes back with its handle; a number four or more parties are linked to
-        is still only claimed, and pairs nobody.
-
-        What a contact may state about an email depends on whom ``lookup``
-        (:meth:`lookup_emails`: :meth:`people_for_emails` on any basis, and the
-        addresses a person account signs in with) finds by it. One that names a
-        person other than ``person`` is theirs, unless ``person`` holds it too:
-        stating it in full would move it, and what is attributed to it, away from
-        them, so it is a claim for review, and each such person comes back once,
-        with the handle that names them, to be proposed as ``person``'s same
-        person. An account's sign-in address is the account's, whether or not it
-        has a person yet, unless that person is ``person``: a claim too. So is an
-        address a lapsed holder keeps (trashed, its statement of it current:
-        :meth:`lapsed_holders`), which a restore gives back to them; they are
-        not proposed. One ``source`` already claims on ``person`` stays a claim
-        until ``person`` holds it through another statement or a person confirms
-        the claim (either makes ``person`` its holder), so no lapse of its holder
-        (trashed, or its statement withdrawn) and no second claimant turns the
-        claim into a holding; the same holds for a number. Any other address is
-        stated in full. Values are normalized (``Handle.normalize_value``).
+        Read the settled holders of both subtypes, standing source claims, and
+        addresses used to sign in. A lapsed holder keeps its point through trash,
+        and a source claim stays a claim until a decision grants the point. Only
+        a Person import uses the returned rivals to propose a same-person pair.
         """
-
         handle_model = apps.get_model("parties", "Handle")
         email, phone = handle_model.Platform.EMAIL, handle_model.Platform.PHONE
+        addresses = {
+            (platform, key)
+            for platform, points in ((email, parsed.emails), (phone, parsed.phones))
+            for value, _label, _preferred in points
+            if (key := handle_model.normalize_value(platform, value))
+        }
+        if not addresses:
+            return set(), []
+        handles = handle_model.objects.filter(
+            merged_into__isnull=True,
+            platform__in=(email, phone),
+            normalized_value__in=sorted({value for _platform, value in addresses}),
+            party_id=party.pk,
+        )
+        statements = self.handle_statements()
+        applied = statements.applied().filter(
+            subject_id=party.pk, handle_id=OuterRef("pk"), confidence__gte=self.model.REVIEW_CONFIDENCE,
+        )
+        held = set(handles.stored_holders().values_list("platform", "normalized_value"))
+        held.update(handles.filter(Exists(applied)).values_list("platform", "normalized_value"))
         claimed = set(
-            self.handle_statements()
-            .filter(
-                subject_id=person.pk,
+            statements.filter(
+                subject_id=party.pk,
                 asserted_by=str(to_subject_ref(source)),
-                status=self.handle_statements().model.StatementStatus.ASSERTED,
+                status=statements.model.StatementStatus.ASSERTED,
                 confidence__lt=self.model.REVIEW_CONFIDENCE,
                 handle__platform__in=(email, phone),
-            )
-            .values_list("handle__platform", "handle__normalized_value")
+            ).values_list("handle__platform", "handle__normalized_value")
         )
         claims: set[tuple[str, str]] = set()
         others: dict[Any, tuple[Any, Handle | None]] = {}
         for value, _label, _preferred in parsed.emails:
             normalized = handle_model.normalize_value(email, value)
             found = lookup.named(value)
-            if any(holder.basis == EmailBasis.HELD and holder.person.pk == person.pk for holder in found):
+            if (email, normalized) in held:
                 continue
-            rivals = [holder for holder in found if holder.person.pk != person.pk]
+            # Address lookup also names cached person pointers. Settled holders
+            # come from the live applied/stored evidence below.
+            rivals = [holder for holder in found if holder.basis != EmailBasis.HELD and holder.person.pk != party.pk]
             account = normalized in lookup.sign_in and not any(
-                holder.basis == EmailBasis.ACCOUNT and holder.person.pk == person.pk for holder in found
+                holder.basis == EmailBasis.ACCOUNT and holder.person.pk == party.pk for holder in found
             )
             if rivals or account or lookup.lapsed.get(normalized) or (email, normalized) in claimed:
                 claims.add((email, normalized))
             for holder in rivals:
                 others.setdefault(holder.person.pk, (holder.person, holder.handle))
-        numbers = {(phone, handle_model.normalize_value(phone, value)) for value, _label, _preferred in parsed.phones}
-        numbers = {address for address in numbers if address[1]}
-        if numbers:
-            linked = self.same_person_links(addresses=numbers, every_address=True)
-            held = set(
-                handle_model._base_manager.filter(
-                    platform=phone,
-                    normalized_value__in=sorted(value for _platform, value in numbers),
-                    party_id=person.pk,
-                ).values_list("platform", "normalized_value")
-            )
+        unheld = addresses - held
+        if unheld:
+            linked = self.same_person_links(addresses=unheld, every_address=True)
             rivals_by_address = {
-                address: [link for link in links if link.party != person.pk] for address, links in linked.items()
+                address: [link for link in links if link.party != party.pk] for address, links in linked.items()
             }
             parties = apps.get_model("parties", "Party")._base_manager.in_bulk(
                 sorted({link.party for links in rivals_by_address.values() for link in links})
@@ -4875,14 +4864,14 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             handles = handle_model._base_manager.in_bulk(
                 sorted({link.handle for links in rivals_by_address.values() for link in links})
             )
-            for address in sorted(numbers):
+            lapsed = self.lapsed_holders(phone, {value for platform, value in unheld if platform == phone})
+            for platform, value in sorted(unheld):
+                address = (platform, value)
                 linked_others = rivals_by_address.get(address, [])
-                if address in held:
-                    continue
-                if linked_others or address in claimed:
+                if linked_others or address in claimed or (platform == phone and lapsed.get(value)):
                     claims.add(address)
-                for link in linked_others:
-                    others.setdefault(link.party, (parties[link.party], handles[link.handle]))
+                for relation in linked_others:
+                    others.setdefault(relation.party, (parties[relation.party], handles[relation.handle]))
         return claims, list(others.values())
 
     def ingest_contact(
@@ -4949,12 +4938,61 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             or folder.directory_id != stream.integration_id
         ):
             raise ValidationError("Contact ingestion requires a link of its directory's address-book stream.")
-        parsed = self.prepare_contact(parsed)
-        people = apps.get_model("parties", "Person").objects
-        source = stream.integration
         pull = stream.direction == StreamDirection.PULL
         # The folder belongs to the stream's own directory, checked above.
         adopts = pull and cast("Directory", folder.directory).backend.adopts_existing_people()
+        return self._ingest_contact(
+            parsed, link=link, created_by_id=created_by_id, target=target,
+            replaces=replaces, through=through, lookup=lookup, adopts=adopts,
+        )
+
+    def ingest_linked_party(
+        self,
+        parsed: ParsedContact | ParsedOrganization,
+        *,
+        link: RecordLink,
+        created_by_id: Any,
+        employer: Organization | None = None,
+    ) -> Party:
+        """Land a pull replica on its own Party, keeping its bound subtype through withdrawal.
+
+        The replica must run in Integrate's trusted record-application context.
+        It may mint a contact and assert handles through the shared claim policy.
+        Only this link's own target can receive its source assertions. A
+        resolved employer is the employment owner’s tracked counterparty,
+        taking precedence over the parsed fallback name.
+        """
+        stream = link.stream
+        if stream.direction != StreamDirection.PULL or stream.kind != StreamKind.RECORD_REPLICA:
+            raise ValidationError("Linked party ingestion requires a pull replica.")
+        if isinstance(parsed, ParsedOrganization):
+            model = apps.get_model("parties", "Organization")
+            target = self._linked_party(link, model)
+            return self._ingest_organization(
+                parsed, link=link, created_by_id=created_by_id, target=target
+            )
+        target = self.contact_person(link)
+        return self._ingest_contact(
+            parsed, link=link, created_by_id=created_by_id, target=target, employer=employer
+        )
+
+    def _ingest_contact(
+        self,
+        parsed: ParsedContact,
+        *,
+        link: RecordLink,
+        created_by_id: Any,
+        target: Person | None,
+        replaces: Sequence[Any] = (),
+        through: Handle | None = None,
+        lookup: EmailLookup | None = None,
+        adopts: bool = False,
+        employer: Organization | None = None,
+    ) -> Person:
+        parsed = self.prepare_contact(parsed)
+        people = apps.get_model("parties", "Person").objects
+        source = link.asserting_source()
+        pull = link.stream.direction == StreamDirection.PULL
         with transaction.atomic():
             self.lock_contact(target, parsed=parsed)
             if adopts:
@@ -4963,7 +5001,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             if new and target is not None:
                 if not adopts:
                     raise ValidationError(
-                        "This directory binds no existing person: a contact lands on its own person, on the person "
+                        "This source binds no existing person: a contact lands on its own person, on the person "
                         "of a record it replaced, or on a new one."
                     )
                 blocker = self.adoption_blocker(target, link=link, parsed=parsed, lookup=lookup, replaces=replaces)
@@ -5015,7 +5053,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 # What the link withdrew from the person it left may have been all that held an address.
                 lookup = self.lookup_emails((value for value, _label, _preferred in parsed.emails), lookup=lookup)
             claims, others = (
-                self._contested_addresses(person, parsed, source=source, lookup=lookup)
+                self._contested_addresses(parent, parsed, source=source, lookup=lookup)
                 if pull and lookup is not None
                 else (set(), [])
             )
@@ -5054,9 +5092,10 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 created_by_id=created_by_id,
                 replaces=replaces,
             )
+            organization = employer or parsed.organization
             apps.get_model("parties", "Relationship").objects.land_employment(
                 person,
-                [Employment(parsed.organization, parsed.title, parsed.role)] if parsed.organization else [],
+                [Employment(organization, parsed.title, parsed.role)] if organization else [],
                 created_by_id=created_by_id,
                 asserted_by=source,
                 link=link,
@@ -5098,10 +5137,20 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         kind = stream.integration.declared_concrete_model()
         if link.stream_id != stream.pk or kind is None or not issubclass(kind, apps.get_model("parties", "Directory")):
             raise ValidationError("Organization ingestion requires a link of its directory's stream.")
+        return self._ingest_organization(parsed, link=link, created_by_id=created_by_id, target=target)
+
+    def _ingest_organization(
+        self,
+        parsed: ParsedOrganization,
+        *,
+        link: RecordLink,
+        created_by_id: Any,
+        target: Organization | None,
+    ) -> Organization:
         parsed = self.prepare_contact(parsed)
         organizations = apps.get_model("parties", "Organization").objects
         name = parsed.display_name or parsed.legal_name
-        source = stream.integration
+        source = link.asserting_source()
         with transaction.atomic():
             self.lock_contact(target, parsed=parsed)
             if self._target_is_new(link, organizations.model, target, readmitted=False):
@@ -5127,8 +5176,13 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 )
             else:
                 organization.statements.withdraw_unsupported(source, [], aspect="legal_identity", link=link)
+            claims = set()
+            if link.stream.direction == StreamDirection.PULL:
+                lookup = self.lookup_emails(value for value, _label, _preferred in parsed.emails)
+                claims, _ = self._contested_addresses(parent, parsed, source=source, lookup=lookup)
             self._land_handles(
-                parent, parsed, display_name=name, source=source, link=link, created_by_id=created_by_id
+                parent, parsed, display_name=name, source=source, link=link,
+                created_by_id=created_by_id, claims=claims,
             )
             apps.get_model("parties", "Address").objects.land_addresses(
                 organization, parsed.addresses, asserted_by=source, link=link, created_by_id=created_by_id

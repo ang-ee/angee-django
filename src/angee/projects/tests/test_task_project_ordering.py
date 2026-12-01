@@ -8,6 +8,7 @@ from threading import Barrier, Event
 from types import SimpleNamespace
 from unittest import skipUnless
 
+from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import connection, connections, models, transaction
 from rebac import actor_context, system_context
@@ -16,6 +17,9 @@ from rebac.schema.parser import parse_zed
 from rebac.testing import install_schema
 
 from angee.graphql.testing.documents import graphql_request
+from angee.integrate.states import StreamKind
+from angee.integrate.testing.records import current_stream, make_integration
+from angee.projects.mappings import TaskFieldMapping, TaskMappingConfig
 from angee.work.testing.fixtures import WorkCase
 
 _MOVE = """mutation Move($id: String!, $set: project_tasks_set_input!) {
@@ -353,3 +357,63 @@ class TaskProjectOrderingTests(WorkCase):
             "sort_order",
         ).values_list("sort_order", flat=True))
         self.assertEqual(ranks, [0, 2048, 3072, 4096])
+
+    @skipUnless(connection.vendor == "postgresql", "Requires native PostgreSQL transactional ordering locks.")
+    def test_reversed_replica_batch_prepares_all_scopes_before_the_board_takes_task_rows(self):
+        mapper = TaskFieldMapping()
+        config = TaskMappingConfig()
+        links = apps.get_model("integrate", "RecordLink").objects
+        directory = apps.get_model("parties", "Directory")
+        with system_context(reason="tests.task_order.replica_order_setup"):
+            source = make_integration("scope-replica", model=directory)
+            stream = current_stream(source, "tasks", kind=StreamKind.RECORD_REPLICA)
+            other = self.Project.objects.create(title="Other project", owner=self.owner)
+            first, second = sorted((self.project, other), key=lambda project: str(project.pk))
+            batch = []
+            for project in (second, first):
+                task = self.Task.objects.create(title="Before import", project=project, owner=self.owner)
+                link = links.observe(stream, str(task.pk), target=task)
+                values = {
+                    "aspects": {
+                        "identity": {"title": "After import", "note": ""},
+                        "structure": {"project": project.pk, "parent": None, "milestone": None},
+                    },
+                    "tags": [],
+                    "url": None,
+                }
+                batch.append((link, values))
+
+        waiting = Event()
+
+        def import_page():
+            try:
+                def observe(execute, sql, params, many, context):
+                    if "pg_advisory_xact_lock" in sql and params[0].endswith(f":project:{first.pk}"):
+                        waiting.set()
+                    return execute(sql, params, many, context)
+
+                with (
+                    connection.execute_wrapper(observe),
+                    system_context(reason="tests.task_order.replica_apply"),
+                    transaction.atomic(),
+                ):
+                    mapper.prepare_records(stream, batch)
+                    for link, values in batch:
+                        mapper.apply_record(values, link=link, owner=self.owner, config=config)
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with system_context(reason="tests.task_order.replica_board"), self.Task.ordering_write(
+                project_ids=(first.pk,),
+            ):
+                imported = pool.submit(import_page)
+                self.assertTrue(waiting.wait(10))
+                # Board still holds its first ordering scope and must be able to
+                # take the second one and its task before the import wakes.
+                self.Task._base_manager.filter(pk=batch[0][0].target.pk).update(sort_order=4096)
+            imported.result(timeout=10)
+        with system_context(reason="tests.task_order.replica_read"):
+            rows = self.Task.objects.filter(pk__in=[link.target.pk for link, _ in batch])
+            self.assertEqual(list(rows.values_list("title", flat=True)), ["After import", "After import"])
+            self.assertEqual(rows.get(pk=batch[0][0].target.pk).sort_order, 4096)
