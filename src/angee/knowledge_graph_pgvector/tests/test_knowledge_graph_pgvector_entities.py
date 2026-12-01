@@ -1,5 +1,8 @@
 """Native graph permissions apply to queryset and point reads for every actor."""
 
+from types import SimpleNamespace
+from unittest.mock import Mock
+
 import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -19,6 +22,7 @@ Entity = apps.get_model("knowledge_graph_pgvector", "Entity")
 EntityEdge = apps.get_model("knowledge_graph_pgvector", "EntityEdge")
 EntityMention = apps.get_model("knowledge_graph_pgvector", "EntityMention")
 InferenceModel = apps.get_model("agents", "InferenceModel")
+Passage = apps.get_model("knowledge_graph_pgvector", "Passage")
 Vault = apps.get_model("knowledge", "Vault")
 
 
@@ -82,7 +86,10 @@ def test_diff_cascades_graph_evidence_and_reconciler_collects_only_orphans(graph
         assert EntityMention.objects.filter(passage=retained, entity=entities["Shared"]).exists()
 
 
-def test_extraction_selection_requires_writer_model_access_approval_and_chat_use(graph_records, monkeypatch, settings):
+@pytest.mark.parametrize("model_use", [InferenceModelUse.CHAT, InferenceModelUse.MULTIMODAL])
+def test_extraction_selection_requires_writer_model_access_approval_and_text_use(
+    graph_records, monkeypatch, settings, model_use,
+):
     records = graph_records
     monkeypatch.setattr(
         "angee.knowledge_graph_pgvector.retrieval.PgvectorRetrievalBackend.require_database",
@@ -90,6 +97,11 @@ def test_extraction_selection_requires_writer_model_access_approval_and_chat_use
     )
     with system_context(reason="test.selection_change"):
         Vault.objects.filter(pk=records.vault.pk).update(extraction_model=None)
+        InferenceModel.objects.filter(pk=records.extraction_model.pk).update(model_use=model_use)
+        assert InferenceModel.objects.filter(
+            pk=records.extraction_model.pk,
+            **Vault._meta.get_field("extraction_model").get_limit_choices_to(),
+        ).exists()
     with actor_context(records.owner), pytest.raises(PermissionDenied, match="cannot read"):
         records.vault.clean()
     selector = records.extraction_model.provider.owner
@@ -103,6 +115,36 @@ def test_extraction_selection_requires_writer_model_access_approval_and_chat_use
         InferenceModel.objects.filter(pk=records.extraction_model.pk).update(model_use=InferenceModelUse.DECISION)
     with actor_context(selector), pytest.raises(ValueError, match="uses"):
         records.vault.clean()
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="Requires PostgreSQL graph extraction")
+@pytest.mark.django_db(transaction=True)
+def test_multimodal_text_extraction_publishes_current_evidence(graph_records, monkeypatch):
+    records = graph_records
+    passage = records.passages[0]
+    extractor = records.extraction_model
+    infer = Mock(return_value=SimpleNamespace(output={
+        "entities": [{"name": "Alpha", "kind": "concept", "description": "Alpha evidence."}],
+        "edges": [],
+    }))
+    monkeypatch.setattr(InferenceModel, "infer", infer)
+    with system_context(reason="test.pgvector.multimodal_model"):
+        InferenceModel.objects.filter(pk=extractor.pk).update(model_use=InferenceModelUse.MULTIMODAL)
+
+    assert Passage.objects.extract_passage(passage.pk) == 1
+    infer.assert_called_once()
+    with actor_context(records.owner):
+        current = Passage.objects.current_readable().graph_current()
+        with system_context(reason="test.pgvector.multimodal_publication"):
+            assert current.filter(pk=passage.pk, graph_model=extractor).exists()
+            assert EntityMention.objects.filter(passage=passage, name="Alpha").exists()
+
+    with system_context(reason="test.pgvector.unsupported_model_use"):
+        InferenceModel.objects.filter(pk=extractor.pk).update(model_use=InferenceModelUse.DECISION)
+    with actor_context(records.owner):
+        current = Passage.objects.current_readable().graph_current()
+        with system_context(reason="test.pgvector.unsupported_publication"):
+            assert not current.filter(pk=passage.pk).exists()
 
 
 def test_graph_opt_in_defaults_and_vocabulary_validation(db):

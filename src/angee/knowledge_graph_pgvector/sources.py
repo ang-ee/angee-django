@@ -19,7 +19,12 @@ from pydantic import ValidationError as OutputValidationError
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from rebac.field_backing import canonical_model
 
-from angee.agents.models import InferenceModelUnavailable, InferenceModelUse, InferenceOutputError
+from angee.agents.models import (
+    TEXT_INFERENCE_MODEL_USES,
+    InferenceModelUnavailable,
+    InferenceModelUse,
+    InferenceOutputError,
+)
 from angee.base.expressions import TextSHA256
 from angee.base.fields.text import DiagnosticTextField
 from angee.base.models.identity import public_id_for
@@ -111,8 +116,8 @@ def deployment_is_usable(model: InferenceModel, *, role: str) -> bool:
 
     try:
         model.require_approved(role)
-        use = InferenceModelUse.EMBEDDING if role == EMBEDDING_ROLE else InferenceModelUse.CHAT
-        model.require_capability({use})
+        uses = {InferenceModelUse.EMBEDDING} if role == EMBEDDING_ROLE else TEXT_INFERENCE_MODEL_USES
+        model.require_capability(uses)
     except InferenceModelUnavailable, PermissionDenied, ValueError, ImproperlyConfigured:
         return False
     return True
