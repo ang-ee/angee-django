@@ -29,6 +29,7 @@ from angee.integrate.testing.records import current_stream, make_integration
 from angee.messaging.backends import ManualChannelBackend
 from angee.messaging.testing.chatter.models import ChatterDoc
 from angee.projects.events import project_status_changed
+from angee.projects.mappings import ProjectFieldMapping, ProjectMappingConfig, TaskFieldMapping, TaskMappingConfig
 from angee.provenance.context import changeset
 from angee.provenance.schema import RecordHistory
 from angee.provenance.statements import SourceKind
@@ -534,3 +535,94 @@ def test_a_subjects_source_never_reaches_the_record_tasks_about_it() -> None:
     task.refresh_from_db()
     assert task.title == "About the person" and not task.carries_statements()
     assert not Task.objects.with_actor(source.integration).filter(pk=task.pk).exists()
+
+
+def test_pull_mapping_resolves_optional_relations_and_preserves_local_statements(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    owner = _person("mapping-owner")
+    project_mapper = ProjectFieldMapping()
+    project_config = ProjectMappingConfig(status_map={"planning": "open"})
+    task_mapper = TaskFieldMapping()
+    task_config = TaskMappingConfig.model_validate({
+        "status_map": {
+            "archive": {"done_if_completed": True},
+        },
+        "priority_map": {"important": "high"},
+        "project_source": {"key": "projects", "partition": "staff-projects"},
+        "parent_source": {"key": "tasks", "partition": "staff-tasks"},
+    })
+    with system_context(reason="tests.projects.mappings"):
+        channel = make_integration("mapping-source", model=Channel)
+        projects = current_stream(channel, "projects", partition="staff-projects", kind=StreamKind.RECORD_REPLICA)
+        tasks = current_stream(channel, "tasks", partition="staff-tasks", kind=StreamKind.RECORD_REPLICA)
+        project_link = RecordLink.objects.observe(projects, "project")
+        task_link = RecordLink.objects.observe(tasks, "child")
+        project_values = project_mapper.project(
+            {
+                "title": "Imported project",
+                "status": {"id": "planning"},
+                "dates": {"start": "2026-02-03", "end": "2026-03-06"},
+                "source_url": "https://example.test/project",
+            },
+            integration=channel, external_key="project", config=project_config,
+        )
+        project = project_mapper.apply_record(
+            project_values.values, link=project_link, owner=owner, config=project_config
+        )
+        row = {
+            "title": "Imported task",
+            "status": {"id": "archive"},
+            "priority": {"id": "important"},
+            "completed": {"start": "2026-02-10T08:30:00.123456", "time_zone": "America/Puerto_Rico"},
+            "project": ["project", "another-project"],
+            "parent": ["parent"],
+            "assignee": ["external-account"],
+        }
+        initial = task_mapper.project(row, integration=channel, external_key="child", config=task_config)
+        assert initial.values["review"] == [
+            {"field": "project", "reason": "multiple", "source_keys": ["another-project", "project"]},
+            {"field": "parent", "reason": "missing", "source_keys": ["parent"]},
+        ]
+        task = task_mapper.apply_record(initial.values, link=task_link, owner=owner, config=task_config)
+        task.refresh_from_db()
+        project.refresh_from_db()
+        assert project.target_date == date(2026, 3, 6)
+        source_url = project.links.get()
+        assert source_url.url == "https://example.test/project"
+        source_url.title = "My source"
+        source_url.metadata = {"local": True}
+        source_url.save(update_fields=("title", "metadata", "updated_at"))
+        project_mapper.apply_record(project_values.values, link=project_link, owner=owner, config=project_config)
+        source_url.refresh_from_db()
+        assert (source_url.title, source_url.metadata) == ("My source", {"local": True})
+        assert task.status == Task.TaskStatus.DONE
+        assert task.done_at.isoformat() == "2026-02-10T12:30:00.123456+00:00"
+        assert task.assignee_id is None
+        assert initial.values["people"]["assignee"] == ["external-account"]
+        assert task.parent_id is None
+        assert task.project_id is None
+
+        parent_link = RecordLink.objects.observe(tasks, "parent")
+        parent_values = task_mapper.project(
+            {"title": "Imported parent"}, integration=channel, external_key="parent", config=task_config
+        )
+        parent = task_mapper.apply_record(parent_values.values, link=parent_link, owner=owner, config=task_config)
+        resolved = task_mapper.project(
+            {**row, "project": ["project"]}, integration=channel, external_key="child", config=task_config
+        )
+        assert resolved.dependency_digest != initial.dependency_digest
+        assert not resolved.values["review"]
+        assert task_mapper.apply_record(resolved.values, link=task_link, owner=owner, config=task_config).pk == task.pk
+        task.refresh_from_db()
+        assert (task.project_id, task.parent_id) == (project.pk, parent.pk)
+        assert task.priority == Task.TaskPriority.HIGH
+
+    with actor_context(owner):
+        task.with_actor(owner).confirm_statement(aspect="identity", values={"title": "Local title", "note": ""})
+    with system_context(reason="tests.projects.mappings.withdraw"):
+        task_mapper.withdraw_record(task_link)
+        task.refresh_from_db()
+        assert task.title == "Local title"
+        assert task_link.target.pk == task.pk

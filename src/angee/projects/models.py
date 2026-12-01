@@ -960,13 +960,16 @@ class LinkManager[LinkT: Link](AngeeHistoryManager[LinkT]):
         url: str,
         title: str = "",
         metadata: Mapping[str, Any] | None = None,
+        preserve_existing: bool = False,
         **fields: Any,
     ) -> LinkT:
         """Create or update one link per canonical target and URL.
 
         The link's create requires write on the target through the relation
         its type declares; a target type without one is refused under an actor,
-        and ValueError names an unsaved or untyped target.
+        and ValueError names an unsaved or untyped target. An importer supplies
+        ``preserve_existing`` to add the URL without changing title or metadata
+        a person already set.
         """
 
         key = generic_target(target).lookups(self.model, "target")
@@ -976,7 +979,16 @@ class LinkManager[LinkT: Link](AngeeHistoryManager[LinkT]):
             if link is None:
                 link = self.model(url=url, **key, **values)
                 link.full_clean(validate_unique=False, validate_constraints=False)
-                return self.insert(link)
+                try:
+                    with transaction.atomic():
+                        return self.insert(link)
+                except IntegrityError:
+                    # A concurrent writer can create the same canonical URL after the read.
+                    link = self.filter(url=url, **key).first()
+                    if link is None:
+                        raise
+            if preserve_existing:
+                return link
             for name, value in values.items():
                 setattr(link, name, value)
             link.save(update_fields=(*values, "updated_at"))

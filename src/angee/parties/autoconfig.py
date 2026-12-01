@@ -12,6 +12,7 @@ _Settings = TypedDict(
         "CELERY_BEAT_SCHEDULE:append": dict[str, dict[str, object]],
         "ANGEE_DIRECTORY_BACKEND_CLASSES": dict[str, str],
         "ANGEE_DIRECTORY_MAPPING_CLASSES": dict[str, str],
+        "ANGEE_FIELD_MAPPING_CLASSES.party": str,
     },
 )
 
@@ -38,5 +39,6 @@ SETTINGS: _Settings = {
     # person columns (``angee.parties.backends.DirectoryMapping``), each
     # contributed under its key: ``"ANGEE_DIRECTORY_MAPPING_CLASSES.<key>"``.
     "ANGEE_DIRECTORY_MAPPING_CLASSES": {},
+    "ANGEE_FIELD_MAPPING_CLASSES.party": "angee.parties.mappings.PartyFieldMapping",
 }
 """Django settings contributed when the parties addon is installed."""
