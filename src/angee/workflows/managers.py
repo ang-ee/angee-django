@@ -38,6 +38,7 @@ from angee.base.querysets import AngeeQuerySet, by_key, query_batch_size, row_lo
 from angee.base.refs import RecordRef, generic_pointer_model, record_view_refs
 from angee.base.serialization import canonical_json_sha256
 from angee.base.signals import changes_muted, mute_changes, send_bulk_update
+from angee.base.validators import validate_value
 from angee.jobs.enqueue import enqueue_task
 from angee.jobs.timeouts import task_time_budget
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
@@ -142,7 +143,13 @@ class WorkflowManager[T: Workflow](AngeeHistoryManager[T]):
     """Own the editable document and the immutable publication sequence."""
 
     def _resolved_document(self, draft: Any, actor: Any) -> tuple[Any, list[Issue]]:
-        """Snapshot awaited contracts and config references through the publishing actor."""
+        """Snapshot awaited contracts and config references through the publishing actor.
+
+        A user's draft then validates each node's otherwise valid config again with
+        ``{"actor": actor}`` as Pydantic context, so typed fields that admit their
+        values for an actor (an inference model's role and uses) refuse them here as
+        ``config_reference`` issues. A system install has no actor and skips that pass.
+        """
         try:
             definition = Definition.model_validate(draft)
         except PydanticValidationError:
@@ -165,7 +172,45 @@ class WorkflowManager[T: Workflow](AngeeHistoryManager[T]):
                 PermissionDenied, MissingActorError, NoActorResolvedError,
             ) as error:
                 issues.append(Issue(node=key, path=list(path), code="config_reference", message=str(error)))
+        if actor is not None:
+            refused = {issue.node for issue in issues if issue.code == "config_reference"}
+            issues.extend(self._admission_issues(Definition.model_validate(document), actor, skip=refused))
         return document, issues
+
+    @staticmethod
+    def _admission_issues(definition: Definition, actor: Any, *, skip: set[str | None]) -> list[Issue]:
+        """Validate each parsable config with the actor in context; ``Definition.check`` owns the rest."""
+        issues: list[Issue] = []
+        for key, node, path in definition.declarations():
+            if key in skip:
+                continue
+            try:
+                if node.parsed_config is None:
+                    continue
+            except (ImproperlyConfigured, ValidationError):
+                continue  # A config that fails to parse at all is the definition check's issue.
+            try:
+                with actor_context(actor):
+                    validate_value(
+                        node.implementation.config_model, node.config, field="config", context={"actor": actor},
+                    )
+            except ValidationError as error:
+                issues.extend(
+                    Issue(node=key, path=[*path, *field.split(".")], code="config_reference", message=message)
+                    for field, messages in error.message_dict.items() for message in messages
+                )
+        return issues
+
+    def published_step_config(self, key: str, step: str) -> Any:
+        """Return the parsed config of ``step`` in workflow ``key``'s published version, or ``None``.
+
+        ``None`` also when the workflow is absent or unpublished. The read is a
+        system read: a published graph's configuration is deployment metadata, which
+        callers compose into an actor-scoped decision of their own.
+        """
+        workflow = self.model.system_queryset().filter(key=key).select_related("published").first()
+        published = workflow.published if workflow is not None else None
+        return published.definition.step_config(step) if published is not None else None
 
     def _resolve_awaits(self, declarations: list[tuple[str, Body, list[str | int]]], actor: Any) -> list[Issue]:
         """Resolve all awaited contracts in one read-scoped query, with per-node failures."""

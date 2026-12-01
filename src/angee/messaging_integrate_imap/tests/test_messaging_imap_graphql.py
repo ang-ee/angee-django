@@ -1012,6 +1012,38 @@ def test_a_switch_to_the_same_mailbox_keeps_the_new_mail_starting_point_even_fro
         assert after.lifecycle == "paused"
 
 
+@pytest.mark.parametrize(("login", "same_mailbox"), [("ADA@gmail.example", True), ("bob@gmail.example", False)])
+def test_an_account_switched_to_a_password_keeps_its_starting_point_only_for_the_same_mailbox(
+    google: _Google, imap_server: ImapServer, monkeypatch: pytest.MonkeyPatch, login: str, same_mailbox: bool,
+) -> None:
+    """The other direction: the ``ada`` account, then a password at its provider's server.
+
+    The same address, in any case, reads the same mailbox, so the boundary is
+    rebound; another login reads another mailbox, so the old binding stays and
+    the next sync asks for a new starting point.
+    """
+
+    _gmail_resolves(monkeypatch)
+    channel = _data(google.connect(google.account("ada")))["connect_imap_account"]
+    boundary, cursor = _set_starting_point(google.admin, imap_server, channel)
+
+    _data(execute_schema(
+        _schema(), _UPDATE_CREDENTIAL_MUTATION,
+        {"id": channel["id"], "username": login, "password": "app-password"}, user=google.admin,
+    ))
+
+    with system_context(reason="test.messaging.imap.boundary.to_password"):
+        after = Channel.objects.get(sqid=channel["id"])
+        kept = after.imap_delivery_boundary()
+        signed_in = ImapChannelBackend(after).source_identity(after.credential)
+        assert after.config["host"] == "imap.gmail.com"
+        assert current_stream(after, "messages", "INBOX").cursor == cursor
+        if same_mailbox:
+            assert kept["source_identity"] == signed_in != boundary["source_identity"]
+        else:
+            assert kept["source_identity"] == boundary["source_identity"] != signed_in
+
+
 def test_a_switch_to_another_mailbox_asks_for_a_new_starting_point(google: _Google, imap_server: ImapServer) -> None:
     """``ada@example.com`` at ``10.0.0.4`` and the ``ada`` Google account are two mailboxes: the old binding stays.
 
@@ -1096,12 +1128,23 @@ def test_a_switch_read_before_an_ownership_transfer_is_refused_on_the_locked_row
     channel, stale, successor = _transferred_after_a_stale_read(google)
     ada = google.account("ada")
     Channel.objects.with_actor(google.admin).get(sqid=channel["id"]).transfer_ownership(successor)
+    # The heir signs in: with their own account, then with their own password.
+    with system_context(reason="test.messaging.imap.transfer.heir"):
+        heirs = Channel.objects.get(sqid=channel["id"])
+    heirs.sign_in_with_account(google.account("heir", user=successor), actor=successor)
+    heirs.sign_in_with_password(username="heir@example.com", password="heir-password", actor=successor)
+    with system_context(reason="test.messaging.imap.transfer.heir.login"):
+        login = Channel.objects.get(sqid=channel["id"]).credential
 
     with pytest.raises(PermissionDenied):
-        stale.sign_in_with_account(ada, actor=google.admin)
-    with pytest.raises(PermissionDenied):
         stale.sign_in_with_password(username="ada@example.com", password="mail-password", actor=google.admin)
-    _assert_released_to(channel, successor)
+    with pytest.raises(PermissionDenied):
+        stale.sign_in_with_account(ada, actor=google.admin)
+
+    with system_context(reason="test.messaging.imap.transfer.heir.verify"):
+        after = Channel.objects.get(sqid=channel["id"])
+        assert (after.owner_id, after.credential_id) == (successor.pk, login.pk)
+        assert after.credential.reveal() == {"username": "heir@example.com", "password": "heir-password"}
 
 
 @pytest.mark.skipif(connection.vendor != "postgresql", reason="Real PostgreSQL row locks are required.")

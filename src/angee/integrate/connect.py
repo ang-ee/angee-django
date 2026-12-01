@@ -77,7 +77,8 @@ def connect_integration_target(
             user, oauth_client, external_account=account, oauth_scopes=oauth_scopes,
         )
         if credential is not None:
-            integration.attach_credential(credential)
+            # The owner is judged again on the row the attachment locks: a transfer since ``require_connect`` stands.
+            integration.attach_credential(credential, chooser=user)
             return None
         with system_context(reason="integrate.oauth.connect.granted_scopes"):
             bound_credential = account.credential

@@ -17,6 +17,13 @@ contract in the node config; execution uses that frozen contract. A child outcom
 outside it fails the await step. Publishing returns the version and the readable
 published parent workflow keys that should be republished to adopt a changed child
 contract.
+A person's draft save and publication also validate each node's config with
+`{"actor": actor}` as Pydantic validation context, so a typed config field can
+admit its value for that person (`inference_model_field` admits a configured
+model through the agents chooser); a refusal is a `config_reference` issue. Runs
+and system installs validate config without that context. Code outside a run that
+follows a step's configuration asks `Workflow.objects.published_step_config(key,
+step)` rather than walking the published graph.
 Native run fallbacks include `done`, `error`, `canceled` and `interrupted`, each
 allowing an empty output. Parents must route every frozen child outcome. Older
 publications missing a native outcome retain that contract; author the missing
