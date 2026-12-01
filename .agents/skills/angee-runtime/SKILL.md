@@ -60,11 +60,10 @@ an owner. Normal application data changes belong to their addon.
 
 ## Verify
 
-Run the finite owner checks needed by the change, then the required integrated
-verification. Distinguish distribution build, composition, native history,
-database state, schema emission and browser behavior. Preserve passing evidence
-for unchanged code and report exact absent native interfaces or integration
-prerequisites. Do not patch generated output to make a check pass.
+Apply the [verification policy](../../../docs/checks.md#verification-policy).
+Distinguish distribution build, composition, native history, database state,
+schema emission and browser behavior. Report absent native interfaces or
+integration prerequisites. Do not patch generated output to make a check pass.
 
 - [Composition owners](../../../docs/composer.md#owner-map)
 - [Migration procedures](references/migrations.md)

@@ -23,7 +23,7 @@ The write path lives on the managers.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import getaddresses
@@ -51,6 +51,7 @@ from rebac import (
     to_subject_ref,
 )
 
+from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.fields import ModelLabelField
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
@@ -954,6 +955,33 @@ class ReplyEnvelope:
 
 
 @dataclass(frozen=True)
+class ReplyAddressees:
+    """Whom an answer to a message is addressed to (``Message.reply_addressees``), at the handle level.
+
+    ``addresses`` are the ones its ``Reply-To`` names, each ``(address, display name)`` as the header first spells it;
+    with none, ``handle`` is its sender's handle, given only when it carries no ``Reply-To`` at all, and may be
+    ``None``. Each caller judges what it needs of them: whether that handle can be answered, its id or its value.
+    """
+
+    addresses: tuple[tuple[str, str], ...] = ()
+    handle: Handle | None = None
+
+
+def _reply_to_addresses(values: Iterable[str]) -> dict[str, str]:
+    """The addresses ``Reply-To`` values name, each with its display name: ``Message.reply_addresses``'s rule."""
+
+    addresses: dict[str, str] = {}
+    named: set[str] = set()
+    for name, address in getaddresses(list(values)):
+        address = address.strip(ADDRESS_WHITESPACE)
+        key = Handle.spelling_key_of(Handle.Platform.EMAIL, address)
+        if Handle.is_email_address(address) and key not in named:
+            named.add(key)
+            addresses[address] = name.strip()
+    return addresses
+
+
+@dataclass(frozen=True)
 class WebformSubmission:
     """A public form's answers and claimed email; the email proves no identity."""
 
@@ -1398,20 +1426,38 @@ class Message(
         spells it, with that entry's display name: what an answer is landed on
         (``MessageManager.compose``). An address no handle holds yet is stored and
         sent in that spelling; an address a handle holds is sent as that handle
-        stores it, with its display name, as every recipient is. An entry the
-        handle owner's predicate (``Handle.is_email_address``) rejects is no
-        address. Without a ``Reply-To`` the mapping is empty.
+        stores it, with its display name, as every recipient is. An entry is
+        trimmed of ASCII whitespace only (the folding white space and comments of
+        RFC 5322 the mail parser removes aside): one a non-ASCII space pads is
+        returned as written when the handle owner's predicate
+        (``Handle.is_email_address``) takes it as an address, a handle of its own
+        whose delivery the transport refuses, and is otherwise no address, as any
+        entry that predicate rejects. Without a ``Reply-To`` the mapping is empty;
+        whom an answer goes to without one is :meth:`reply_addressees`'s.
         """
 
-        addresses: dict[str, str] = {}
-        named: set[str] = set()
-        for name, address in getaddresses(self.source_header_values("reply-to", actor=actor)):
-            address = address.strip()
-            key = Handle.spelling_key_of(Handle.Platform.EMAIL, address)
-            if Handle.is_email_address(address) and key not in named:
-                named.add(key)
-                addresses[address] = name.strip()
-        return addresses
+        return _reply_to_addresses(self.source_header_values("reply-to", actor=actor))
+
+    def reply_addressees(self, *, actor: Any = None) -> ReplyAddressees:
+        """Return whom an answer to this message is addressed to, or refuse a ``Reply-To`` that names no address.
+
+        The one statement of the order: the addresses its ``Reply-To`` names (:meth:`reply_addresses`), else its
+        sender, only when it carries no ``Reply-To``. A ``Reply-To`` with anything but ASCII whitespace in it, a
+        non-ASCII space included, is carried; one that names no address is refused (``reply_to``,
+        ``reply_to_invalid``) rather than answered at the sender, which may be a relay. The header is read once,
+        with ``actor``'s access. Whether the sender can be answered is each caller's (:meth:`reply_envelope` asks the
+        handle owner's predicate).
+        """
+
+        values = self.source_header_values("reply-to", actor=actor)
+        addresses = _reply_to_addresses(values)
+        if addresses:
+            return ReplyAddressees(addresses=tuple(addresses.items()))
+        if any(value.strip(ADDRESS_WHITESPACE) for value in values):
+            raise ValidationError({"reply_to": ValidationError(
+                "The message's Reply-To names no address to answer.", code="reply_to_invalid",
+            )})
+        return ReplyAddressees(handle=self.sender)
 
     def require_reply(self, actor: Any) -> Channel:
         """Return the channel ``actor`` answers this message on, once they may read it and reply there.
@@ -1436,12 +1482,11 @@ class Message(
         An answer needs a saved message with a thread and a channel (``parent``,
         code ``reply_incomplete``). An email is answered from its channel's default
         sender (``Channel.outbound_sender``, whose refusal is raised as it is) under
-        ``Re: <thread title>``, to its ``Reply-To`` (:meth:`reply_addresses`, read
-        with ``actor``'s access). A ``Reply-To`` that names no address is refused
-        (``reply_to``, ``reply_to_invalid``) rather than answered at its sender,
-        which may be a relay; only a message with no ``Reply-To`` is answered at
-        its sender (``parent``, ``reply_unaddressed`` when it has none, or one the
-        handle owner's predicate does not take as an address). A
+        ``Re: <thread title>``, to whom :meth:`reply_addressees` names, read with
+        ``actor``'s access: its ``Reply-To``'s addresses, refusing one that names
+        none (``reply_to``, ``reply_to_invalid``), else its sender, refused
+        (``parent``, ``reply_unaddressed``) when it has none or one the handle
+        owner's predicate does not take as an address. A
         ``Reply-To`` naming more than :meth:`MessageManager.recipient_limit` addresses
         is refused (``reply_to``, ``too_many``), as a typed list of as many is. Any other
         kind is answered by its transport's own sender: the envelope is empty.
@@ -1459,21 +1504,19 @@ class Message(
         if channel is None:
             channel = cast(Channel, self.transport_channel(reason="messaging.reply_envelope"))
         sender = channel.outbound_sender()
-        addresses = self.reply_addresses(actor=actor)
-        _require_at_most(MessageManager.recipient_limit(), "recipients", (("reply_to", tuple(addresses)),))
-        if not addresses and any(value.strip() for value in self.source_header_values("reply-to", actor=actor)):
-            raise ValidationError({"reply_to": ValidationError(
-                "The message's Reply-To names no address to answer.", code="reply_to_invalid",
-            )})
-        if not addresses and (self.sender is None or not Handle.is_email_address(self.sender.value)):
+        addressees = self.reply_addressees(actor=actor)
+        addresses, handle = addressees.addresses, addressees.handle
+        _require_at_most(MessageManager.recipient_limit(), "recipients",
+                         (("reply_to", tuple(address for address, _name in addresses)),))
+        if not addresses and (handle is None or not Handle.is_email_address(handle.value)):
             # The sender an answer falls back to is checked as a Reply-To address is.
             raise ValidationError({"parent": ValidationError(
                 "An email answer needs a Reply-To or a sender to address.", code="reply_unaddressed",
             )})
         title = normalize_subject(cast(Thread, self.thread).display_title)
         return ReplyEnvelope(
-            addresses=tuple(addresses.items()),
-            handle_id=None if addresses else self.sender_id,
+            addresses=addresses,
+            handle_id=None if addresses or handle is None else handle.pk,
             subject=header_text(f"Re: {title}") if title else "",
             sender=sender,
         )
@@ -2218,7 +2261,7 @@ class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
 
 
 class Recipient(AuditMixin, AngeeDataModel, concrete=True):
-    """A handle a message is addressed to, in one envelope role: the queryable recipient row.
+    """One mailbox of a handle a message is addressed to, in one envelope role: the queryable recipient row.
 
     The raw To/Cc/Bcc stays in ``Message.metadata`` as the lossless source; this is
     its queryable projection, so the inbox can group and filter by recipient. The
@@ -2228,7 +2271,8 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
     handle it names; readers resolve ``handle`` through the handle's merge redirect.
     ``address`` is the spelling a writer was handed for the handle, which the
     message is mailed at (:attr:`envelope_address`); readers and search still go by
-    the handle.
+    the handle, so a system mail to two addresses merged into one handle lists that
+    handle twice in its role, a row for each address.
     """
 
     merge_policies: ClassVar[Mapping[str, Any]] = {"handle": MergePolicy.KEEP}
@@ -2282,11 +2326,13 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
         ordering = ("role", "sqid")
         rebac_resource_type = "messaging/recipient"
         constraints = (
-            # One row per envelope fact; the write path dedupes a repeated
-            # address, the constraint keeps a concurrent rebuild honest.
+            # One row per mailbox of a handle in a role. The writer
+            # (``MessageManager._write_recipients``) owns the dedup by spelling, so
+            # two spellings of one address are one row; this is the backstop on the
+            # exact text, keeping a concurrent rebuild honest.
             models.UniqueConstraint(
-                fields=("message", "handle", "role"),
-                name="uq_recipient_message_handle_role",
+                fields=("message", "handle", "role", "address"),
+                name="uq_recipient_message_handle_role_address",
             ),
         )
 
@@ -2302,10 +2348,10 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
 
         A recorded address of a handle merged into this row's handle is read once to confirm it. A recorded address
         that neither names (the merge it was written under reverted, a row written past :meth:`save`), or that carries
-        surrounding space, is read as its message's channel says. On the system channel (``Channel.system_only``,
-        asked only here, one read of the channel), and for a message whose channel is gone, which the reader cannot
-        tell from system mail, the whole message is refused, an ``IntegrationError`` settled as its stored delivery
-        reason, so system mail is exact or not sent and never reaches the kept handle's mailbox.
+        surrounding ASCII whitespace, is read as its message's channel says. On the system channel
+        (``Channel.system_only``, asked only here, one read of the channel), and for a message whose channel is gone,
+        which the reader cannot tell from system mail, the whole message is refused, an ``IntegrationError`` settled as
+        its stored delivery reason, so system mail is exact or not sent and never reaches the kept handle's mailbox.
         A person's row, which records only spellings of its own handle and follows the handle, is mailed at its
         handle's ``value`` with a warning naming the row. Mail never goes where its handle's merges do not name.
         """
@@ -2338,7 +2384,7 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
         """
 
         address, handle, owner = self.address, self.handle, self.addressed_handle
-        if address != address.strip():
+        if address != address.strip(ADDRESS_WHITESPACE):
             return False
         if handle.is_spelling_of(address):
             return True

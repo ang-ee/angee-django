@@ -57,11 +57,26 @@ invalid; a read holding more, or spanning more of the rule's periods from where 
 starts, is refused (`series_too_long`) with a `ValidationError`, never truncated; and
 at save `validate(dtstart=…, through=…)` counts a series from its start to a
 horizon against the same cap. A rule dateutil refuses at a given start is
-`invalid`; an expansion that reaches past the representable dates (years 1 to
-9999) is refused (`out_of_range`). `occurrences_after` refuses more unless the
-caller pages with `limit` and resumes after the last occurrence it got. A consumer
-whose rows must not repeat too often declares `RecurrenceField(finest_frequency=…)`
-(a calendar event repeats at most daily); other consumers keep every frequency.
+`invalid`. `occurrences_after` refuses more unless the caller pages with `limit`
+and resumes after the last occurrence it got. A consumer whose rows must not repeat
+too often declares `RecurrenceField(finest_frequency=…)` (a calendar event repeats
+at most daily); other consumers keep every frequency.
+
+**A series ends with Python's dates (years 1 to 9999)** in the rule's zone.
+Stepping a weekly rule's last week of 9999, dateutil builds that week's days in
+year 10000, and Python refuses them. A read ends quietly there, answering from the
+occurrences before it, only when it has seen every occurrence within the dates
+that can be its answer: a single rule without `BYSETPOS` read to an instant (a
+window, a save's horizon, `UNTIL`), or a single rule that has yielded its whole
+`COUNT`. Every other such read is refused (`out_of_range`): a rule with `BYSETPOS`
+or a rule set read to the end of the dates (dateutil builds a `BYSETPOS` period
+whole and reads a rule set ahead, so the refusal can hide occurrences within the
+dates), the next occurrence of a series that runs on past them, the last of a
+`COUNT` rule that does, and any read that needs a date before year 1.
+
+Known gap: dateutil stops other walks at the end of the dates without failing, so
+the next occurrence past them of an open-ended rule, and the next or last of a
+`COUNT` rule with no occurrence within them, read `None` instead of being refused.
 
 ## Due rules
 

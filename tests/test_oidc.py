@@ -27,6 +27,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import connection, transaction
+from django.db.models.signals import pre_save
 from django.test import override_settings
 from django.utils import timezone
 from rebac import system_context
@@ -861,6 +862,96 @@ def test_resolver_link_on_email_match_rejects_ambiguous_email() -> None:
         user_model._base_manager.filter(username="email-match-b").update(email="email-match-b@example.com")
         with connection.schema_editor() as editor:
             editor.add_constraint(user_model, constraint)
+
+
+@pytest.mark.parametrize("email", ["\u212aate@example.com", "kate@example.com\u3000", "\u00a0kate@example.com"])
+def test_a_verified_address_that_only_looks_like_an_accounts_is_never_linked_to_it(db: None, email: str) -> None:
+    """A Kelvin sign where an account has ``k``, or a non-ASCII space padding the account's address: another address,
+    which no account holds, so email-match login finds and links nobody and, with provisioning off, the resolution ends
+    in its final identity error."""
+
+    user_model = get_user_model()
+    kate = user_model.objects.create_user(username="kate", email="kate@example.com")
+    oauth_client = _oauth_client(link_on_email_match=True)
+
+    with pytest.raises(IdentityFlowError) as caught:
+        identity.resolve(oauth_client, sub="sub-look-alike", email=email,
+                         claims={"sub": "sub-look-alike", "email": email, "email_verified": True})
+
+    assert caught.value.code == IDENTITY_RESOLUTION_FAILED
+    with system_context(reason="test oidc assertions"):
+        assert not ExternalAccount.objects.filter(oauth_client=oauth_client, external_id="sub-look-alike").exists()
+    assert user_model._base_manager.values_list("email", flat=True).get(pk=kate.pk) == "kate@example.com"
+
+
+@pytest.mark.parametrize("email", ["new@example.com\u3000", "\u00a0new@example.com"])
+def test_create_on_login_refuses_an_address_a_non_ascii_space_pads_as_a_sign_in_error(db: None, email: str) -> None:
+    """The account owner refuses to store such an address; the sign-in fails with the identity error, never an
+    unhandled one, and no account or external account is made."""
+
+    user_model = get_user_model()
+    accounts = user_model._base_manager.count()
+    oauth_client = _oauth_client(create_on_login=True, link_on_email_match=True)
+
+    with pytest.raises(IdentityFlowError) as caught:
+        identity.resolve(oauth_client, sub="sub-padded", email=email,
+                         claims={"sub": "sub-padded", "email": email, "email_verified": True})
+
+    assert (caught.value.code, caught.value.http_status) == (IDENTITY_RESOLUTION_FAILED, 403)
+    # The account owner's refusal of the address is the cause, chained.
+    assert isinstance(caught.value.__cause__, ValidationError)
+    assert list(caught.value.__cause__.error_dict) == ["email"]
+    assert user_model._base_manager.count() == accounts
+    with system_context(reason="test oidc assertions"):
+        assert not ExternalAccount.objects.filter(oauth_client=oauth_client, external_id="sub-padded").exists()
+
+
+def test_create_on_login_raises_a_refusal_that_names_no_email_as_it_is(db: None) -> None:
+    """Only the account owner's refusal of the address becomes the identity error: any other refusal of the new
+    account (here a ``pre_save`` receiver, the public seam a host has for one) reaches the caller unchanged."""
+
+    user_model = get_user_model()
+
+    def refuse(sender: Any, instance: Any, **kwargs: Any) -> None:
+        raise ValidationError({"username": ValidationError("Refused by the host.", code="invalid")})
+
+    pre_save.connect(refuse, sender=user_model, dispatch_uid="tests.oidc.refuse_username")
+    try:
+        with pytest.raises(ValidationError) as refused:
+            identity.resolve(_oauth_client(create_on_login=True), sub="sub-refused", email="new@example.com",
+                             claims={"sub": "sub-refused", "email": "new@example.com", "email_verified": True})
+    finally:
+        pre_save.disconnect(sender=user_model, dispatch_uid="tests.oidc.refuse_username")
+    assert not isinstance(refused.value, IdentityFlowError)
+    assert refused.value.message_dict == {"username": ["Refused by the host."]}
+
+
+def test_create_on_login_gives_a_kelvin_sign_identity_the_next_free_name_when_its_stored_name_is_taken(
+    db: None,
+) -> None:
+    """The free-name check reads the name as it will be stored (NFKC turns the Kelvin sign into ``K``), so a taken
+    name gets a suffix, as an ASCII one does, rather than failing the sign-in."""
+
+    user_model = get_user_model()
+    user_model.objects.create_user(username="Kate@example.com", email="someone@example.com")
+
+    user = identity.resolve(_oauth_client(create_on_login=True), sub="sub-kelvin-name", email="\u212aate@example.com",
+                            claims={"sub": "sub-kelvin-name", "email": "\u212aate@example.com", "email_verified": True})
+
+    assert (user.username, user.email) == ("Kate@example.com-1", "\u212aate@example.com")
+
+
+def test_create_on_login_gives_a_kelvin_sign_address_its_own_account(db: None) -> None:
+    """With provisioning on, the Kelvin-sign identity gets an account of its own address, never the ``k`` one's."""
+
+    kate = get_user_model().objects.create_user(username="kate", email="kate@example.com")
+    oauth_client = _oauth_client(create_on_login=True, link_on_email_match=True)
+
+    user = identity.resolve(oauth_client, sub="sub-kelvin", email="\u212aate@example.com",
+                            claims={"sub": "sub-kelvin", "email": "\u212aate@example.com", "email_verified": True})
+
+    assert user.pk != kate.pk
+    assert user.email == "\u212aate@example.com"
 
 
 def test_resolver_create_on_login_provisions_user_and_external_account(

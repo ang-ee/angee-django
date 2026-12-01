@@ -393,8 +393,8 @@ a sender is read; the message's source keeps its `From` header. See
 [the message model](../src/angee/messaging/models.py).
 
 **Recipient** — whom a message is addressed to: one concept at two levels. As
-addresses, the message's `Recipient` rows, one per handle and envelope role
-(`to`, `cc`, `bcc`), each recording the address a compose was given for it
+addresses, the message's `Recipient` rows, one per mailbox of a handle and
+envelope role (`to`, `cc`, `bcc`), each recording the address a compose was given for it
 (`Recipient.address`, empty for one no caller handed as an address), which the message
 is mailed at; as accounts, chatter's direct addressees
 (`recipient_user_ids`, `suggested_recipients`). See
@@ -549,7 +549,10 @@ full confidence. Reads follow Party authorization, with separate Handle and
 evidence gates.
 
 **Spelling key** — what makes two spellings one handle (`Handle.spelling_key_of`):
-for an email address, the address lower-cased (not case-folded) with its domain
+for an email address, the address trimmed of ASCII whitespace only, its local
+part in the one case `angee.base.email_addresses.normalize_local_part` gives
+(lower-cased, not case-folded, keeping a non-ASCII character whose lower case
+would be ASCII or of another length, such as the Kelvin sign), and its domain
 in one spelling, each label read through IDNA 2003 into Unicode (the
 domain-spelling rule, `Handle.normalize_email_domain`), so the spellings the
 email backend sends as one domain are one; none for a value
@@ -558,9 +561,9 @@ itself is the address. A live email handle is unique by it.
 
 **Person-matching key** — what groups the handles of probably one person
 (`Handle.normalize_value`), stored as a handle's `normalized_value`: derived from
-its value, trimmed and lower-cased on every platform, an email address's domain
-in one spelling with Gmail's dots and plus-tags dropped, a phone number in E.164
-(else its bare digits, a fallback that names no one number). It is read where a
+its value, for an email address its spelling key with Gmail's dots and plus-tags
+dropped, a phone number in E.164 (else its bare digits, a fallback that names no
+one number), and on any other platform the value trimmed and lower-cased. It is read where a
 person is looked up or suggested and decides which spellings or aliases a person
 may merge. Which handle an address lands on is the spelling key's, except at two
 sites still open for a ruling, where it picks the handle a provider's alias lands
@@ -616,8 +619,9 @@ recipient reads; messaging delivers what is sent. See
 **Send a message template as system work** — render an effective message
 template for one address as named system work and record it on messaging's
 system channel (`MessageTemplateManager.send_as_system`); the row's language is
-the mail's, the caller's own gate authorised the send, and the caller names the
-values the mail is useless without (`must_print`), which each body must print. See
+the mail's, the caller's own gate authorised the send, and the key's shipped
+template declares the values every mail of it is useless without (`must_print`),
+which each body must print, whichever row renders. See
 [sending as system work](../src/angee/messaging_templates/README.md#sending-as-system-work).
 
 **Test send** — an administrator's send of a message template with its sample

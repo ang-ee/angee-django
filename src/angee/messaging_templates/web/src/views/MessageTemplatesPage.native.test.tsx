@@ -77,11 +77,14 @@ function argsOf(calls: readonly MessageTemplateFixtureCall[], field: string): re
 const IDENTITY = ["form.identity", "field.kind", "field.key", "field.language"];
 const MESSAGE = ["form.message", "field.subject", "field.preheader", "field.layout"];
 const AFTER_CONTENT = ["form.variables", "field.variables", "form.details", "field.description"];
+// A template also shows, read-only under its variables, what every mail of its key must print.
+const TEMPLATE_AFTER_CONTENT = ["form.variables", "field.variables", "field.keyMustPrint", "form.details",
+  "field.description"];
 
 test.each([
   // A Markdown template: its plain text is rendered from its Markdown, so it has no plain-text source.
   ["a Markdown template override", ROW.passwordReset,
-    [...IDENTITY, ...MESSAGE, "form.content", "field.format", "field.source", ...AFTER_CONTENT]],
+    [...IDENTITY, ...MESSAGE, "form.content", "field.format", "field.source", ...TEMPLATE_AFTER_CONTENT]],
   // An HTML block: no Message section, and its plain-text source beside its HTML.
   ["an HTML block", ROW.notice,
     [...IDENTITY, "form.content", "field.format", "field.source", "field.textSource", ...AFTER_CONTENT]],

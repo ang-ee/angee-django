@@ -10,6 +10,337 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.base`, `angee.server`: **A web process can keep its repeated PostgreSQL
+  statements prepared, as a switch that is off by default.**
+  `ANGEE_DB_PREPARED_STATEMENTS`, an environment variable or a project setting,
+  sets Django's `server_side_binding` and `prepare_threshold` (1) on the
+  database a `DATABASE_URL` builds
+  (`angee.base.conf.enable_prepared_statements`), so psycopg prepares a statement
+  from its second execution on a connection. It applies where `ANGEE_DB_POOL`
+  applies: a URL of one of the four PostgreSQL engines django-environ selects,
+  never a project-defined `DATABASES`. While the switch is on, a `DATABASE_URL`
+  that names `server_side_binding` or `prepare_threshold` itself is refused
+  when settings load (`ImproperlyConfigured`), also where a project-defined
+  `DATABASES` takes precedence; while it is off, such a URL builds what it built
+  before. `ANGEE_DB_PREPARED_STATEMENTS_MAX` (100, psycopg's own default) is a
+  connection's `prepared_max` in psycopg: the cap past which psycopg drops the
+  least recently used prepared statement, one each time the connection runs a
+  statement new to it, so a connection can hold up to twice the cap.
+  `angee.server` applies it to each connection the ASGI process opens that
+  prepares statements, and the process refuses to start on a value that is not
+  a whole number of at least 1, whether the switch is on or not. Processes that
+  do not serve HTTP (Celery workers, `migrate`, other commands) keep psycopg's
+  default. Keep the switch off behind a PgBouncer that cannot route named
+  prepared statements or `DEALLOCATE ALL`.
+  [Prepared statements](docs/stack.md#prepared-statements) names the PgBouncer
+  and libpq versions, lists what server-side binding refuses that Django's
+  default binding accepts, and says when the switch pays, what it costs in
+  PostgreSQL memory for each connection, how schema changes are applied while
+  it is on, and that server-side binding is verified on the `postgresql` engine
+  only. **Upgrade:** nothing; with the switch unset, the database options are
+  what they were.
+
+- Web packages require `react-hook-form` 7.92.0 and `@base-ui/react` 1.9.0. The declared
+  floors (`^7.80.0` or `^7.81.0`, and `^1.6.0`) admitted releases the framework's code does
+  not work with, so a host whose install resolved one met the older behaviour.
+  `react-hook-form` 7.92.0 replaces a field array's errors with its resolver's answer after a
+  row operation ([#14008](https://github.com/react-hook-form/react-hook-form/pull/14008)); on
+  7.91.0 a server's reasons under a record form's lines stayed marked on the cells after a
+  line was added, duplicated, removed or moved. `@base-ui/react` 1.9.0 accepts a readonly
+  array as a multiple combobox's value ([#5710](https://github.com/mui/base-ui/pull/5710)),
+  which the resource search box passes; on 1.8.0 and earlier `@angee/ui` does not typecheck
+  (TS4104 in `SearchBox.tsx`). `@angee/app`, `@angee/ui`, `@angee/storybook` and the
+  `decisions` and `messaging_integrate_imap` web fragments declare `^7.92.0`; `@angee/ui`
+  declares `^1.9.0`. **Upgrade:** a stack's `deps` job installs with `--frozen-lockfile`,
+  which refuses a lock that still records the old ranges, so relock once at the stack root
+  (`pnpm install --lockfile-only --no-frozen-lockfile`) and run the chain; its install then
+  picks up both floors.
+
+- `angee.scheduling`: **Changed behaviour. An occurrence read near year 9999 answers where its whole answer
+  lies within Python's dates.** A recurrence ends with Python's dates (years 1 to 9999) in the rule's zone.
+  Stepping a weekly rule's last week of 9999, dateutil builds that week's days in year 10000 and Python
+  refuses them, which refused the read (`out_of_range`). For a single rule without `BYSETPOS`, a read bounded
+  by an instant now answers from the occurrences before that point: `Recurrence.occurrences`,
+  `occurrences_after` and `validate(through=…)`, and `get_occurrence_after` and `get_last_occurrence` of a
+  series `UNTIL` ends. `get_occurrence_after` and `get_last_occurrence` answer too for a single rule whose
+  whole `COUNT` lies within the dates (dateutil counts only what it yields). A weekly January rule whose weeks
+  start on Tuesday, read across January 9999, gives its four occurrences. Still refused: a rule with
+  `BYSETPOS` and a rule set read to the end of the dates (dateutil builds a `BYSETPOS` period whole and reads
+  a rule set ahead, so the refusal can hide occurrences of 9999), the next occurrence of a series that runs
+  on past the dates, the last of a `COUNT` rule that does, and any read needing a date before year 1.
+  **Newly refused:** a `COUNT` rule dateutil stops at the end of 9999 with part of its count to come.
+  `FREQ=YEARLY;COUNT=20` from 9990 answered 9999 as its last occurrence and `None` as its next after
+  June 9999; both reads are refused. Its callers receive this as any `out_of_range` refusal, uncaught:
+  `DueRule.resolve_next` passes it to `Task.resolve_due` and `Task.create_repetition`, so the save that
+  completes such a task is refused; a workflow trigger's `next_occurrence` refuses its enablement, and the
+  schedule tick logs it for that trigger and leaves its cursor, as it did for a weekly rule's refusal. Known
+  gap: the next occurrence past the dates of an open-ended rule dateutil stops at them without failing still
+  reads `None`. **Upgrade:** nothing to run.
+
+- Addons require django-zed-rebac 0.39.0, which includes security fixes; versions
+  before it are excluded. The library's changelog lists its changes under 0.39.0.
+  The framework's own `REBAC_*` settings, relationship writes and permission
+  backings meet its new refusals, and its statement ceilings and planner budgets
+  measure as they did on 0.38.0.
+  **Upgrade:** relock (`uv lock`) and run the chain; its provision syncs the
+  policy. A host may meet three changes. A `REBAC_*` setting whose value is not
+  one the library accepts is named by `manage.py check` (`rebac.E028`, or the
+  setting's own check), and one with no safe reading raises
+  `ImproperlyConfigured` when it is read; `REBAC_TRACKED_MODELS` raises at
+  `django.setup()`. A value read from the environment is a string: convert it in
+  the settings module (`"False"` is not `False`). A relationship write whose
+  subject id is empty is refused, so write the subject's saved id;
+  `manage.py rebac unset-ids` lists stored rows and subjects whose id is empty.
+  A policy filter that names a database-generated column (`GeneratedField`) is
+  refused when the checks run (`rebac.E009`). A renamed or removed permission
+  backing no longer blocks `makemigrations` or `migrate` before `rebac sync`, so
+  the manual `--skip-checks` procedure for a blocking `rebac.E009` ends: across a
+  rename run `migrate`, then `rebac sync` (with `--prune-stale` to retire what no
+  app declares any more), then `check`. Between the first two the checks judge
+  what the apps declare and report `rebac.W016` for the relations the store still
+  holds, so `check --fail-level WARNING` fails until the sync has run. This covers
+  a backed relation whose managed record names that row and still holds what the
+  sync wrote; a relation an administrator edited stays `rebac.E009`, the error
+  for a backing that does not fit the models.
+
+- `angee.parties`: **A key repair that cannot save says so.** `repair_keys`, the walk `renormalize_handles` and
+  `renormalize_domains` share, counts a row as failed only for an error of its own data, an `IntegrityError` or a
+  `DataError` (`REPAIR_ROW_ERRORS`, the two errors after which Django keeps the connection usable); any other error
+  stops the run, the batch or fold in progress is rolled back and the next run resumes it. The `renormalize_handles` and
+  `renormalize_organization_domains` commands raise `KeyRepairIncomplete` (a `CommandError`, in
+  `angee.parties.management`) after their report when a row could not be saved, so a run by hand ends non-zero where
+  it printed the count and ended 0. The provision hook catches that error alone for each key repair, writes it to the
+  provision's error output and goes on to its other repairs, so a provision still completes and logs the count. A
+  fold the merge refuses is never a failure. **Upgrade:** with provenance in strict mode (`REBAC_STRICT_MODE`), a key
+  repair run with no changeset boundary open (a `manage.py` that does not call `angee.server.management.execute`, or
+  a plain `call_command`) now stops at the first row with provenance's `ChangesetRequired`, and the host fixes its
+  entrypoint (re-render `manage.py` from the project template); before, it counted every row as failed and reported
+  success. Without strict mode such a run saves the rows, as before. A deadlock, a lock timeout or a lost connection
+  inside a row's write or a deferred fold now stops the repair, where it was counted as a failed row and the run went
+  on; one in a batch's own lock query stopped the run before too. A stopped run prints no report, only the error, so
+  the next run's report says what is left. Run by hand, the command ends non-zero and the batch or fold in progress
+  (a batch is up to `REPAIR_BATCH`, 500 rows) is resumed by the next run; in a provision, the provision fails and its
+  readiness record stays in progress, so `serve --require-provisioned` and the Celery bootstep refuse to start until
+  a provision completes.
+
+- `angee.decisions`, `angee.messaging_templates`, `angee.decisions_messaging`: **A
+  decision's fact can be a table, and decision mail shows its facts as tables.**
+  - **New in decisions.** `DecisionFact.columns` names a fact's column headings,
+    one or more; such a fact is a table (`DecisionFact.is_table`) whose value is a
+    list of rows, each one string, finite number, boolean or null per heading. A
+    table names no `widget` and no widget `row`, and the model refuses any other
+    shape, saying why. A plain fact stores no `columns` key, so contexts stored
+    before this change read unchanged. `fact_runs(facts)` is the one grouping rule
+    facts are drawn by: each run of plain facts together, each table alone; the card
+    keeps its web twin. `DecisionFact.as_text()` writes a table as its rows joined by
+    `;`, their cells by ` · `, and a table with no rows as "—"; `text_rows()` gives a
+    table's cells as text; an absent value reads "—" (`EMPTY_VALUE`, the card's
+    placeholder; it read "-"). A table with no rows reads "—" under its headings in
+    the card and the mails too.
+    `DecisionFact.authority_word` is the word for a value that is not the source's,
+    one per `FactAuthority` member, a gettext string with no catalog shipped. A table
+    is one fact with one evidence list, so `facts_for` shows it whole or not at all.
+    The console card draws a run as one grid and a table under its label through
+    `@angee/ui`'s `Table`, in a `ScrollArea` that scrolls sideways and, when it
+    overflows, takes keyboard focus with a ring and the table's name; a non-source
+    value shows its word as text. A card whose context is invalid says so once, and
+    the Related group reads the context the card reads.
+  - **New in `@angee/ui`.** `ScrollArea` takes `viewportProps` and rings itself while
+    its viewport has keyboard focus; `TableHead` and `TableCell` take `wrap`
+    (top-aligned, multi-line, as tall as their text); `JsonScalarSchema` is the JSON
+    scalar `JsonValueSchema` composes.
+  - **New in message templates.** The shipped `table` block: an optional
+    `caption` (the table's name, said once), `columns.*` headings as
+    `th scope="col"` (no heading row without them) and `rows.*.*` cells, a data
+    table as wide as the mail in the brand's colours and fonts, its columns as wide as
+    their text asks, "—" under headings with no rows, and a plain-text form of the
+    caption, then the headings and each row on a line, cells joined by ` | `. **New
+    filter:** `wbr`, a markup filter beside `linebreaksbr`, escapes a value and writes
+    `<wbr>` into each run of more than `WBR_RUN_LENGTH` (16) non-space characters,
+    never before a combining mark or beside a zero-width joiner (`breakable`, which a
+    caller cutting a value's text may use too), and leaves a literal as it is; the
+    block's headings and cells use it, so a word of up to 16 characters stays whole
+    and a longer word, link or code wraps instead of widening the mail.
+    `DJANGO_FILTERS` names the Django filters a template may use. **Changed:** the
+    walk's `LOOP_DEPTH_LIMIT` is four loops, counted through includes, where it was
+    two; the deepest admitted row adds 259 frames (under 300). **Fixed:**
+    `RenderBudget` charged a loop's output again in every loop around it, so nested
+    output spent its budget several times over; each character is now charged once.
+    `html_size` is the walker's one measure of a mail's size against Gmail's clip.
+  - **Changed in decision mail.** Asked and reminder mails show a question's facts
+    as tables, in `fact_runs` order: each run of plain facts is one two-column table,
+    each table fact its own, captioned by its label, its first `TABLE_ROW_LIMIT` (20)
+    rows within the question's `QUESTION_CELL_LIMIT` (200 headings, rows and cells),
+    with "And N more rows in the app." for the rest and "And N more facts in the
+    app." for a table whose headings and first row no longer fit. Every text is cut
+    (`cut`) to what it prints in the HTML, escapes and combining marks counted, never
+    parting a letter from its marks: plain values keep `FACT_TEXT_LIMIT`, and headings
+    and cells share what the plain facts leave of the facts' half, the longest cut
+    first. The digest keeps one line per fact, a table
+    fact as its text form. A value that is not the source's is marked "(correction)"
+    or "(unverified)" (it said "(corrected)"), now from `DecisionFact.authority_word`:
+    English until a deployment ships a catalog, and an override of the question part
+    can no longer reword it. A mail whose texts quoted-printable writes as themselves
+    (printable ASCII but `=`) stays under Gmail's clip at every limit; long text heavy
+    in `=` or outside ASCII (CJK above all) can pass it. The question part takes
+    `question.facts.*` (`label`, `value`) and `question.tables.*`;
+    `question.facts.*.authority` is gone.
+  - **Deployments:** the install tier's reload adds the `table` block and changes the
+    four decision mail rows, whose `must_print` now names the facts too
+    (`question.tables.*.rows.*.*`, `questions.*.facts.*.value`). An override of a
+    decision mail template that does not print them is refused at save, preview and
+    send; an override of the question part is refused at the next send, each run
+    failing once saying to edit the template row. An override written before this
+    change meets one of these refusals, never a mail without its facts, until it is
+    reset or rewritten from the new default.
+
+- `angee.base`, `angee.parties`, `angee.iam`, `angee.messaging`, `angee.intake`: **One rule for how an email
+  address is trimmed and how its local part compares.**
+  - **New in base.** `angee.base.email_addresses` owns `ADDRESS_WHITESPACE` (an address is trimmed of the ASCII
+    characters `str.isspace` holds, and no other) and `normalize_local_part` (the local part lower-cased, but for a
+    non-ASCII character whose lower case would be ASCII or of another length, the Kelvin sign and `İ` today, which is
+    kept as typed). Each run between kept characters is lower-cased as one string, so `ΟΔΟΣ@` keys as `οδος@`, with
+    the final sigma `str.lower` gives, and `οδοσ@` stays an address of its own. A handle's spelling key and iam's
+    account email key read both. `require_unpadded_address(value, key=...)` refuses (code `invalid`, "An email
+    address has no space at either end.") an address any whitespace still pads once ASCII whitespace is trimmed: an
+    account's email and a person's typed contact raise it, each under its own field.
+  - **Parties: the handle rule is version 3.** `Handle.NORMALIZATION_VERSION` is 3, for the final sigma. The
+    provision repair `renormalize_handles` writes every handle's keys again with the new version (one history
+    version a row, no `updated_at`); only an email or iMessage address whose local part holds a capital sigma that
+    `str.lower` makes final keys otherwise (measured on synthetic handles: 71 of 844 rows, each of them such an
+    address, and a second run writes nothing), and one whose new key a live handle already holds is folded into the
+    older of the two, as the repair folds any two live handles of one address. A redirect an earlier rule folded
+    keeps its merge, and the repair counts nothing for it: version 2 folded `ΟΔΟΣ@` and `οδοσ@` into one handle,
+    whichever way round, so both spellings are still attributed to it though version 3 reads them as two addresses.
+    The effect is attribution only: no address whose local part is outside ASCII is delivered. A person's typed
+    contact (`PartyManager.propose_manual_contact`) trims an email value of ASCII whitespace only and refuses on
+    `value` one a non-ASCII space still pads, where it trimmed it onto the plain address's handle; a phone value keeps
+    its trim. **Upgrade:** nothing to run. The next provision, while it holds the services, writes every handle stored
+    at version 2 once, even one whose keys do not move: about 14 statements a handle that folds nothing, more for one
+    it folds (measured once, on SQLite and on PostgreSQL alike: 400 email handles `person-N@example.test` made by one
+    user and stamped at version 2, with nothing else to repair, took parties' provision step 5,615 statements against
+    10 with nothing behind; the figure moves with the data). It happens once; the provision after it writes nothing.
+    After that provision, which writes the keys this reads, list the redirects version 2 folded by a capital sigma,
+    in either direction, with any merge a contact administrator made between such an address and another one (`Q`
+    from `django.db.models`):
+    `[h.pk for h in Handle._base_manager.filter(Q(value__contains="Σ") | Q(merged_into__value__contains="Σ"),
+    platform="email", merged_into__isnull=False) if h.spelling_key != h.canonical().spelling_key]`.
+  - **iam: changed behaviour.** `UserManager.normalize_email` trims ASCII whitespace only and cases the local part by
+    `normalize_local_part`; the domain is still lower-cased, never read through IDNA as a handle's is. An address
+    with the Kelvin sign is its own account, never `kate@`'s: with `link_on_email_match` on, a verified OIDC address
+    spelling an existing account's address that way, or padding it with a non-ASCII space, is no longer linked to that
+    account. `İ` stays `İ` (Django's validator admits it, where it refused the old `i` and combining dot), and
+    `ΟΔΟΣ@` is `οδος@`'s account. A non-ASCII space at either end of an email stays in its key: `User.clean` names it
+    as an `email` error, `User.save` refuses it whenever the email is written (a save whose `update_fields` leaves
+    `email` out never refuses), and `person_for_email` and `sign_in_addresses` answer nobody for such a value. The
+    person factories (`create_person`, `create_person_as_system`) refuse it first, as their one `email` error, so
+    intake returns that alone in band; OIDC create-on-login turns it into its identity error
+    (`identity_resolution_failed`, 403), and passes any other refusal of the new account on unchanged; and
+    `bootstrap_admin` turns it into a `CommandError`. A full `save()` of a row a bulk writer (`bulk_create`, queryset
+    `update()`) left so padded now raises, where it trimmed the row silently: it fails closed, and Django's own
+    `SetPasswordForm.save()` is where it shows (a 500 in a Django view). Only a row a bulk writer left padded can
+    hit it. `create_user_from_seed` looks for a free username in the NFKC form `normalize_username` stores, so an
+    identity whose stored name another account holds (the Kelvin sign stores as `K`) gets the next numeric suffix,
+    where its sign-in failed. **Upgrade:** no stored email changes: every address the old key stored is its own key
+    under the new one, so neither the person-email constraint, a sign-in link's account digest nor a lockout key
+    moves. The rows a full `save()` refuses, exactly:
+    `[user.pk for user in User._base_manager.only("email") if (key := User.objects.normalize_email(user.email)) !=
+    key.strip()]`. Check the admin email provision bootstraps (`ANGEE_BOOTSTRAP_ADMIN_EMAIL`, else
+    `DJANGO_SUPERUSER_EMAIL`) for such a space too: `bootstrap_admin` now stops on it. The change stops new wrong
+    links and removes none: an OIDC identity is found by its subject before its address, so one the released rule
+    (`.strip().lower()`) linked to an account by a Kelvin-sign or padded address still signs in to it. After upgrading,
+    a host counts the identities whose claimed address the released key made their owner's and the new key does not,
+    reading the address as the resolver does, through the client's `email_claim`:
+    `len([a.pk for a in ExternalAccount._base_manager.select_related("owner", "oauth_client").exclude(owner=None)
+    if (email := a.oauth_client.email_from_claims(a.identity_claims or {})).strip().lower() == a.owner.email !=
+    User.objects.normalize_email(email)])`. Beside the wrong links it counts every account the released rule created
+    for its own identity from a Kelvin-sign, dotted-`İ` or padded address: the account stores the address as the
+    released key made it (`kate@` for a Kelvin sign), so the rows cannot tell it from a wrong link. It never counts an
+    identity whose address differs from its owner's only in ASCII case or whitespace, claims none, or was connected
+    under another address. It cannot find a wrong link whose owner has changed address since, nor an account another
+    writer created from such an address.
+  - **messaging: changed behaviour.** A typed recipient (`MessageManager.clean_recipient`), a Reply-To entry
+    (`Message.reply_addresses`), a recorded address (`Recipient`) and the stored value the delivery writes are
+    trimmed with `ADDRESS_WHITESPACE`. A recipient a non-ASCII space pads is refused as typed (`invalid`) where it was
+    trimmed onto the plain address, and so is a channel's `from_email` or `DEFAULT_FROM_EMAIL` so padded (under
+    `channel`; the deployment then has no system mail) and a batch Django's mail API hands the system mailer with
+    such a recipient. A stored handle value so padded, a handle of its own, fails delivery with the carry reason
+    instead of going to another handle's mailbox. A lone Reply-To so padded, read from the transport's envelope, names
+    no address, so the answer is refused (`reply_to_invalid`), or, when the domain rule reads the space as a letter,
+    goes to that address of its own and fails delivery; a Reply-To that is only a non-ASCII space is carried and
+    names no address, so it is refused too. Folding white space and comments are still removed by the mail parser.
+    New: `Message.reply_addressees` (`ReplyAddressees`), whom an answer is addressed to, the one statement of
+    "its Reply-To's addresses, else its sender only when it carries no Reply-To" that `reply_envelope` and intake
+    compose; it reads the header once. The IMAP parser's
+    hashed form is unchanged. **Upgrade:** check `DEFAULT_FROM_EMAIL` and each email channel's `from_email` for a
+    non-ASCII space at either end; and, before upgrading, find the recipients of held or queued messages whose handle's
+    value or recorded address still has one once `ADDRESS_WHITESPACE` is trimmed (its ten characters are spelled out,
+    so the query runs on the version before this one):
+    `[row.pk for row in Recipient._base_manager.filter(message__status__in=("draft", "queued")).select_related("handle")
+    if any((v := value.strip("\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f ")) != v.strip() for value in (row.handle.value,
+    row.address))]`. Their delivery fails with the carry reason, unless the padded value is only a recorded address
+    that no longer names its handle (the merge it was written under has been reverted): a person's message is then
+    mailed at the handle's own value, and system mail is refused. A contact administrator can re-address such a handle
+    with `HandleManager.reidentify` before upgrading.
+  - **intake: changed behaviour.** `Need.requester_address` gives no address for an emailed request whose Reply-To
+    names none (`Message.reply_addressees`), and such a request has no requester to ask, where both fell back to its
+    sender, which may be a relay: the relay's From is neither asked nor given an account. A sender's address is the
+    value its handle stores, no longer trimmed of Unicode whitespace, so a request from a handle a non-ASCII space pads
+    is never given the plain address's account; nor is one whose Reply-To such a space pads. Its requester address is
+    then the padded value, which the account owner refuses with its one `email` error, or none where the space leaves
+    no address (at the start, or a trailing U+00A0 or U+0085).
+
+- `@angee/app`: A host that installs no theme package passes its web typecheck.
+  `angee-web-codegen` emitted that host's installed theme list in
+  `runtime/web/app.ts` as an untyped `[]`, which TypeScript reads as `never[]`,
+  so the list's sort failed the host's typecheck. The list is now
+  `Array.of<ThemeDefinition<unknown>>(...)`, its type imported from
+  `@angee/ui/theme-runtime`, which a runtime module resolves as the generated
+  GraphQL modules resolve `@angee/ui`. With theme packages installed only that
+  line's spelling changes, and the export's type becomes
+  `ThemeDefinition<unknown>[]`. A host with no addon package no longer emits the
+  check of theme contributions, which had nothing to compare.
+
+- `angee.messaging_templates`: **A shipped template declares what every mail of its key must print.**
+  `MessageTemplate.must_print`, a list of declared paths, is stated by a shipped
+  template's resource row and held for every row of the key, an override or a deployment's
+  own row in any language: `MessageTemplate.key_must_print`, the union of the key's
+  baselines', which `MessageTemplateQuerySet` reads in the statement that reads the row
+  (`with_key_must_print()`; `effective_rows` does), and the console shows read-only under
+  Variables. **Removed:** the `must_print` argument of `send_as_system` and
+  `MessageTemplate.render` (and its bare-string `TypeError`): a sender's constant moves
+  into its template's resource row (`must_print: [link]`), as `iam_messaging`'s sign-in
+  mail and `decisions_messaging`'s three mails now do; their `must_print=` arguments and
+  `QUESTION_LINK` and `DIGEST_LINKS` are gone. **New behaviour:** the send, the test send
+  and the saved preview refuse a mail that does not print a path its key must print
+  (`value_not_printed`) as a render refusal, and the preview of unsaved edits shows it as
+  Save would refuse it (`SAVE_REFUSED`); a save refuses a template whose text does not
+  declare or print such a path. A resource load checks every stored baseline of each key
+  it loads, in every language, so a shipped row that cannot print what its key must print
+  fails the load whichever load came last, the refusal naming its template and language;
+  each other row of the key that cannot print it, or does not render, is logged. "Keep
+  override" refuses such an override: its gate (`can_keep_override`, whose walks a list
+  reads in one batch, the same statements at one row as at many) and the verb, which
+  decides it on the stored row under its lock for every caller, system work among them. A
+  later resource row that omits `must_print` leaves the stored value: a row that stops
+  stating its paths states `[]`. The content hash fingerprints the column only when it
+  states a path, so only the shipped rows that state one change hash. **A host:** run
+  `makemigrations` (the column, and the baseline constraint
+  `message_template_baseline_hash` replaced by `message_template_baseline_columns`), then
+  run provision, which migrates and then reloads the resources, before serving. Do not
+  serve between a bare `migrate` and the reload: until the reload no shipped row states a
+  path, so an override that dropped the sign-in link would be sent. The reload marks every
+  existing override of the five shipped rows (four keys) that now state paths "Default
+  updated", not only those that cannot print them, because those rows' hashes now
+  fingerprint `must_print`. Regenerate the SDL and `@angee/gql` (one read-only field,
+  `MessageTemplateType.key_must_print`). No permission schema changes: the field projects
+  a fact of a row its reader already reads, and only a resource load, as system work,
+  writes the column.
+
+- `angee.resources`: **A post-load hook's refusal names its file.** A `ValidationError`
+  raised by `ResourceLoadMixin.after_resource_load` arrives as `ResourceLoadError`
+  led by the resource file (`<addon>:<path>: …`), as a refused row's does.
+
 - `angee.decisions`: **Disclosure fix: GraphQL's `context` is the question's
   context as the reader is shown it.** It returned the stored context whole to every
   reader of the question, so a reader whose read on a referenced record, or on a
@@ -27,6 +358,11 @@ live in code docstrings.
   for one row or many. Console users see the change where a proposal
   names a record they may not read: its relation value shows without that record's
   stored label.
+
+- `angee.graphql`: **`authorized_permission_target`'s `narrow` keyword is `shape`.** It
+  shapes the lookup's queryset: keep rows another verb owns out (a row shaped away reads
+  as not found), or read what the verb needs of the row in the same statement (an
+  annotation). A caller passing `narrow=` passes `shape=`; the trash verb's caller moved.
 
 - `angee.decisions`, `angee.decisions_messaging`: **Open decisions are mailed to
   the people they can be put to.**
@@ -234,8 +570,10 @@ live in code docstrings.
   (`render_failed`, values that are not JSON, a lone surrogate) as its `__cause__` or its
   `__context__`, so a caller that logs one with its traceback prints neither; `refusals_only`
   swallows the failure and its entry raises `guard.refused()` after the block. A
-  `ValidationError` that a filter, a tag or a loader raises inside a render with no source
-  is refused as `render_failed` (`unknown`), so every one a render raises carries a source.
+  `ValidationError` that a filter, a tag or a loader raises inside a render, any item of
+  which carries no source (or a `source` param that is no `RefusalSource`, which
+  `item_sources` reads as none, never raising), is refused whole as `render_failed`
+  (`unknown`), so every item of every one a render raises carries a source.
   A value of the wrong shape covers the required paths under it, in that list item alone. No refusal's
   words or `params` quote a value, nor a key of the values the row does not declare
   (`A value is over 10000 characters.`). **Changed words, which
@@ -399,8 +737,8 @@ live in code docstrings.
     (`DEFAULT_FROM_EMAIL`) from settings alone, and
     `ChannelManager.system_mail_configured()` answers whether system mail can be
     sent, as the backend the registry binds to the system key decides.
-    `MessageManager.clean_system_recipient(entry, key=...)` is system mail's
-    recipient rule, which reads nothing. `require_carried(address, key=...)`
+    `MessageManager.clean_sendable_recipient(entry, key=...)` is the recipient
+    rule every compose applies, which reads nothing. `require_carried(address, key=...)`
     (`angee.messaging.email`) is the one rule for what the transport can carry,
     refusing `cannot_carry`. With `DEBUG` off, an
     error report hides every local of the system write's frames, and of the
@@ -529,7 +867,10 @@ live in code docstrings.
   was handed fails at delivery with that reason: a recipient a reply inherits
   from its parent, the kept handle a person's address was merged into, and a
   row written before the rule. `carries_address` is removed: `require_carried`
-  is the one rule. Before, a person's compose to an address whose part before the `@` is outside
+  is the one rule. `MessageManager.clean_system_recipient` is renamed
+  `clean_sendable_recipient`, with no alias, as it is the rule of every
+  compose, a person's too: a caller of `clean_system_recipient` changes the
+  name. Before, a person's compose to an address whose part before the `@` is outside
   ASCII was written and its delivery refused; of the 19 non-ASCII spaces right
   after the `@`, 14 reached the wire as a mailbox with a space in it, one
   (U+1680) failed at delivery with "The email could not be rendered.", and 4
@@ -555,6 +896,41 @@ live in code docstrings.
     queued before it are mailed at their handle's spelling, as they would have
     been. Reversing it drops the column, which loses the given spellings and
     nothing else: the messages are then mailed at their handles' spellings.
+
+- `angee.messaging`: **Changed behaviour. A recipient row is one mailbox of one
+  handle in one role.** A system mail (`compose_as_system`, so `send_mail`) to
+  two addresses merged into one handle, in one role, wrote one row on the kept
+  handle, recorded the first address and mailed only it; the second was neither
+  recorded nor failed. Now each is a row of its own on the kept handle,
+  recording its address, and the mail goes to both, once each. The writer
+  (`MessageManager._write_recipients`) keys a row by its handle, its role and
+  its address's spelling (`Handle.spelling_key_of`), so two spellings of one
+  address are still one row recording the first one handed, and a handed
+  address still wins over the same handle inherited without one. A person's
+  mail is unchanged: an address merged into the kept handle records nothing, so
+  two typed addresses on one handle are one row and one mail to the kept
+  address. A reader of such a system mail sees the kept handle twice in that
+  role (the message's recipients, its Participants pane). Delivery stays all or
+  nothing: when one of the merges is reverted before delivery, the whole message
+  is refused with "A recipient of this message no longer names the address it
+  was written for.", and neither address is mailed. The constraint follows the
+  key: `uq_recipient_message_handle_role` becomes
+  `uq_recipient_message_handle_role_address`, on `(message, handle, role,
+  address)`, the backstop on the exact text.
+  - **Upgrade:** after compose, run `uv run --no-sync python manage.py
+    makemigrations messaging` and commit it: a `RemoveConstraint` and an
+    `AddConstraint`, on PostgreSQL `ALTER TABLE "messaging_recipient" DROP
+    CONSTRAINT "uq_recipient_message_handle_role";` and `ALTER TABLE
+    "messaging_recipient" ADD CONSTRAINT
+    "uq_recipient_message_handle_role_address" UNIQUE ("message_id",
+    "handle_id", "role", "address");`. They run in one transaction that holds
+    an `ACCESS EXCLUSIVE` lock on the recipients table, so its reads and writes
+    wait while the new unique index is built, for a time that grows with the
+    table. No existing row can violate it: it is wider than the constraint it
+    replaces. A host whose history still has `Participant` copies
+    `participants_to_recipients.py` unchanged, which ends at the old
+    constraint, and the same `makemigrations` writes this change after it.
+    Reversing it fails while a message has two rows of one handle in one role.
 
 - `@angee/ui`, projects, workflows, messaging: **Changed contract.** An inline
   action form says a refused field's reason at that field and brings the person
@@ -1209,7 +1585,7 @@ live in code docstrings.
   to show on the system channel. A missing template's refusal names no command
   ("This deployment has not installed the sign-in link's email template; its
   operator loads its resources (provision does)."). Whether an account's address can
-  receive its link is messaging's `Message.objects.clean_system_recipient`, no
+  receive its link is messaging's `Message.objects.clean_sendable_recipient`, no
   longer Django's `validate_email`: an administrator sees the account's own
   refusal for an address outside ASCII before the @ (as before) and now also for
   one messaging refuses that Django admits (a quoted local part with an escaped space),
@@ -1261,6 +1637,15 @@ live in code docstrings.
   textarea or button directly inside them and the data-attribute read-only
   path does. The public token-name list (`@angee/ui/tokens`) leaves out
   Tailwind's own `--tw-*` variables, so it is unchanged.
+- **Testing.** Framework and consumer pull requests select pytest files from
+  their checked checkout. The selector uses native app dependencies and retains
+  shared test inputs, profile readers and conservative fallbacks. Framework addons
+  can declare an isolated host with an addon-local `pytest.ini`.
+  `python -m angee.base.testing.host angee.<addon>` emits concrete models for the
+  addon's native closure and runs its tests with native pytest discovery. Uom has
+  moved to this host, and its test-only concrete model copies are removed.
+  `angee.iam.testing.create_user` owns the shared user helper and
+  `tests.conftest` re-exports it. See [checks](docs/checks.md#what-ci-actually-runs).
 - `angee.iam`: **Changed behaviour.** `angee.iam.permissions.is_platform_admin(user)`
   answers for `user`. It checked the ambient REBAC actor instead, so asking about
   someone else returned the current actor's answer, and asking outside any actor
@@ -1734,8 +2119,8 @@ live in code docstrings.
   `Handle.spelling_key` (`Handle.spelling_key_of(platform, value)`: an email
   address trimmed of ASCII whitespace, its local part lower-cased but for a
   non-ASCII character whose lower case would be ASCII or of another length,
-  which is kept (`Handle.normalize_local_part`), not case-folded, its domain in one Unicode
-  spelling of those the email backend sends as one, so a punycode label and its Unicode,
+  which is kept (`normalize_local_part` in `angee.base.email_addresses`), not case-folded, its domain in one
+  Unicode spelling of those the email backend sends as one, so a punycode label and its Unicode,
   NFD and NFC, full-width letters and their ASCII, and `ß` and `ss` are one
   domain (`Handle.normalize_email_domain` takes each label through the
   standard library's IDNA 2003 codec and keeps one it cannot read, such as
@@ -1767,11 +2152,12 @@ live in code docstrings.
   repair has not reached compares as it will, and two phone handles whose
   numbers the rule reads only as their digits (`Handle.is_fallback_key`:
   `1-800-FLOWERS` and `1-800-COLLECT` are both `1800`) are two addresses, which
-  only a contact administrator merges. `Handle.NORMALIZATION_VERSION` is 2: this rule,
-  with three amendments made before any release carries it, a domain whose spelling would
+  only a contact administrator merges. `Handle.NORMALIZATION_VERSION` is 3: this rule,
+  with three amendments made before any release carries it (a domain whose spelling would
   be longer than a domain name can be kept as typed, an email local part lower-cased
   but for a non-ASCII character whose lower case would be ASCII or of another length,
-  and an address and its domain trimmed of ASCII whitespace only. A consumer rule
+  and an address and its domain trimmed of ASCII whitespace only), and version 3's
+  final sigma (above). A consumer rule
   bound to an email handle now meets that handle for mail from every letter
   case and domain spelling of its address, and an account signing in with
   another letter case of a contact's address takes that handle as its own, as
@@ -1862,22 +2248,23 @@ live in code docstrings.
     `0.4`, the most recently updated (`.first()` over the model's `-updated_at`).
     One matching organization is suggested at `0.4` as before. Each further
     organization costs one suggestion's statements.
-  - **The handle rule's three amendments.** The domain-spelling rule keeps as typed
+  - **The handle rule's amendments.** The domain-spelling rule keeps as typed
     a name whose spelling would be longer than a domain name can be
     (`Handle.DOMAIN_NAME_LIMIT`, 253 characters: RFC 1034, as Django's
     `URLValidator` bounds a host name). A name of ligatures that each read as many
     letters (U+FDFA reads as 18) could otherwise key past the 512-character
     columns: an organization's save raised `DataError` on PostgreSQL, and a handle
     of such an address could not be stored. An email address's local part is
-    lower-cased character by character (`Handle.normalize_local_part`), but a
+    lower-cased run by run (`normalize_local_part`, now in `angee.base.email_addresses`), but a
     non-ASCII character whose lower case would be ASCII or of another length is
     kept as typed, so no non-ASCII character turns into another mailbox's ASCII
     letter: the Kelvin sign (U+212A) is no `k`, so its address is never `kate@`'s
     handle, and `İ` stays `İ`, while `JOSÉ@` and `josé@`, `MÜLLER@` and
     `müller@` stay one handle each and the Angstrom and Ohm signs still fold onto
     `å` and `ω`. The kept characters are computed from `str.lower`, and a test
-    pins today's two. An address and its domain are trimmed of ASCII whitespace
-    only (`Handle.ADDRESS_WHITESPACE`, the one rule on both sides of the `@`): a
+    pins today's two. `ΟΔΟΣ@` is `οδος@`, with the final sigma `str.lower` gives
+    (version 3, above). An address and its domain are trimmed of ASCII whitespace
+    only (`ADDRESS_WHITESPACE`, beside it, the one rule on both sides of the `@`): a
     value padded with a no-break or another non-ASCII space, at either end of the
     local part or of the domain, keeps the space in its spelling key and is a handle
     of its own, never the plain address's. Before the `@` it is no address
@@ -1942,13 +2329,13 @@ live in code docstrings.
     so neither the suggestion nor a consumer's `domain_filter` finds an
     organization by domain; provision keys them all, writing one history version
     per organization and no `updated_at`, at about 14 statements a row (5,000
-    rows took 446 seconds on a machine under load 44 to 51). The handle rule stays
-    at version 2, amended before any release: a host already keyed at 2 by the
-    unamended rule (one tracking main) keeps those keys, and only an email handle
-    whose domain reads to 254 to 512 characters, or whose local part holds a
-    Kelvin sign, an `İ` or a leading non-ASCII space, keys otherwise under the
-    amended rule. No `rebac sync` and no SDL change: the key is in no GraphQL
-    type.
+    rows took 446 seconds on a machine under load 44 to 51). The handle rule moves
+    to version 3 (above), so a host already keyed at 2, by the unamended rule or
+    not (one tracking main), has every handle's keys written again at its next
+    provision, and an email handle whose domain reads to 254 to 512 characters, or
+    whose local part holds a Kelvin sign, an `İ`, a leading non-ASCII space or a
+    final capital sigma, keyed as the rule gives it now. No `rebac sync` and no SDL
+    change: the key is in no GraphQL type.
     **Rollback:** older code runs beside the column (its database default fills
     an insert); a host leaving this code for good removes the column and its
     indexes with a reviewed migration.

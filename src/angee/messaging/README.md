@@ -30,8 +30,8 @@ fold. The pair rule principal is granted read and write on threads and messages
 like the parties statement sources.
 
 Whom a message is addressed to is one concept at two levels. As addresses it is
-the message's `Recipient` rows, one per handle and envelope role (`to`, `cc`,
-`bcc`) beside its one sender, `Message.sender`; as accounts it is chatter's direct
+the message's `Recipient` rows, one per mailbox of a handle and envelope role
+(`to`, `cc`, `bcc`) beside its one sender, `Message.sender`; as accounts it is chatter's direct
 addressees, `recipient_user_ids` when a comment is posted and
 `suggested_recipients` when one is composed. A project whose migration history
 still has messaging's `Participant` copies the template
@@ -86,14 +86,22 @@ follows the merge to the kept handle's value, which is what a merge is for and
 why only a contact administrator may merge two addresses; system mail
 (`compose_as_system`, so `send_mail`) records the address on the kept
 handle's row and goes exactly there, so a merge never redirects an account's
-or a workflow's mail. A person's compose in another spelling of the kept
+or a workflow's mail: two such addresses in one role are two rows on the kept
+handle, each mailed at its own, while two spellings of one address are one row
+(`Handle.spelling_key_of`), and a reader of the message sees the kept handle
+twice in that role. A person's compose in another spelling of the kept
 handle's own address is mailed as typed. An address no transport here can
 carry (`require_carried`: one whose part before the `@` is outside ASCII, as no
 transport here speaks SMTPUTF8, or whose domain is no host name in its IDNA
 form, such as one with a non-ASCII space right after the `@`, or longer than
 `Handle.DOMAIN_NAME_LIMIT`) is refused `cannot_carry` before anything is
-written, for a person's recipient as for a system mail's and a sender; a space
-at an entry's end is stripped by the recipient rule first. Only an address no
+written, for a person's recipient as for a system mail's and a sender. The
+recipient rule trims an entry of ASCII whitespace only (`ADDRESS_WHITESPACE` in
+`angee.base.email_addresses`, the handle owner's trim): an entry a non-ASCII
+space pads at either end is no address as written and is refused (`invalid`)
+naming it as typed, never trimmed onto the address it pads, and so is a sender
+setting so padded (under `channel`) and a batch Django's mail API hands the
+system mailer with such a recipient. Only an address no
 compose was handed fails at delivery with that reason: a recipient a reply
 inherits from its parent, the kept handle a person's address was merged into,
 and a row written before the rule. A spelling of an address the transport
@@ -120,7 +128,15 @@ cannot be delivered, as no transport here speaks SMTPUTF8: a compose handed one
 is refused (above), and the delivery of one no compose was handed fails with
 that reason stored, naming the address. One whose handle holds a domain the
 transport cannot write fails the same way with the domain's reason, never with
-the codec's error. A message takes at most
+the codec's error; a stored value a non-ASCII space pads is such a value, since
+delivery trims ASCII whitespace only, and is never written as the plain
+address. A `Reply-To` entry is trimmed the same way after the mail parser
+removes folding white space and comments: a lone entry a non-ASCII space pads
+is no address, so the answer is refused (`reply_to_invalid`), unless the domain
+rule reads the space as a letter, when the answer goes to that address of its
+own and its delivery fails. Whom an answer is addressed to is stated once,
+`Message.reply_addressees`: the Reply-To's addresses, else the sender only when no
+Reply-To is carried, which every caller composes. A message takes at most
 [`MessageManager.recipient_limit()`](managers.py) addresses across `to`, `cc`
 and `bcc` (`ANGEE_MESSAGING_MAX_RECIPIENTS`, 50) and
 `ANGEE_MESSAGING_MAX_ATTACHMENTS` attachments (20), both settings
@@ -339,7 +355,12 @@ from the deployment's `DEFAULT_FROM_EMAIL` (`AnymailEmailChannelBackend.outbound
 While that address is not one valid address the transport can carry, a send on the
 channel is refused under `channel`: the person sending reads only that the channel
 needs a valid sender address, and an operator fixes the channel's `from_email`, or
-`DEFAULT_FROM_EMAIL` when the channel names none.
+`DEFAULT_FROM_EMAIL` when the channel names none. A sender's host has two labels or
+more, or is `localhost`: Django's domain rule, which the sender rule asks, reads
+no other single label as a host, so a `DEFAULT_FROM_EMAIL` such as
+`webmaster@mailhost` leaves the deployment without system mail
+(`Channel.objects.system_mail_configured()` is false) until it names a host such
+as `mail.example.test`.
 
 Settings load refuses, naming the edit, a mailer setting that collides with the
 one messaging owns: a deployment's own `MAILERS.default` (rename it to
@@ -455,7 +476,7 @@ is that backend's own contract, which callers do not name. The sender rule is
 takes, plus `require_carried`: a sender whose part before the `@` is outside
 ASCII is refused, as no transport here speaks SMTPUTF8, and so is one whose
 domain is no host name in its IDNA form. A recipient's rule is
-`Message.objects.clean_system_recipient(entry, key=...)`, the same two, which
+`Message.objects.clean_sendable_recipient(entry, key=...)`, the same two, which
 every compose applies to each recipient it is handed and a caller asks before
 offering a send; both read nothing. A system mail is mailed exactly at the address its
 caller gave, after that rule, which its recipient row records, on whichever

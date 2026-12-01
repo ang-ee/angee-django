@@ -89,8 +89,14 @@ Anything else fails to compile.
   the same rule of a value before a run with `MessageTemplate.objects.clean_link(value, path="link")`
   ([Sending as system work](#sending-as-system-work)). Dates go through `date` (`date:"DATE_FORMAT"`), money through
   `floatformat`. A path printed with a time (`DATETIME_FORMAT`, `H:i`) takes an
-  aware `datetime`, never a bare date. `linebreaksbr` writes markup, so it is
-  the last filter of a printed value.
+  aware `datetime`, never a bare date. `linebreaksbr` and `wbr` write markup, so
+  each is the last filter of a printed value: `wbr` escapes a value and writes
+  `<wbr>` into each run of more than `WBR_RUN_LENGTH` (16) non-space characters, so
+  a word of up to 16 characters stays whole while a longer word, link, code or IBAN
+  may wrap; no break falls before a combining mark or beside a zero-width joiner
+  (`breakable`), and copied text gains no character. A value already marked safe, a
+  template literal, `wbr` leaves as it is and `linebreaksbr` does not escape again.
+  Neither writes into a plain-text form.
 - HTML is written in one strict spelling that every reader tokenises alike
   (`SpellingRule` in the [HTML checks](html_checks.py) states each rule with
   its refusal): no control character but tab and newline; a `<` only to open a
@@ -125,8 +131,8 @@ the table as a whole.
 | Dimension | The closed list | Enforced in | Test |
 |---|---|---|---|
 | Tags | `ALLOWED_TAGS`: `if`, `for`, `with`, `comment`, `block`, `include`, `extends`, `templatetag` | [engine](engine.py) `register`: anything else fails to compile | `test_the_engine_registers_exactly_the_allowlist_and_compiles_nothing_else` |
-| Filters | `ALLOWED_FILTERS`: Django's thirteen and `url`; at most four to an expression; literal arguments | `register`; walker `_RowRules.expression` | `test_the_walker_refuses_each_rule` |
-| Filter order and markup | `MARKUP_FILTERS` (`linebreaksbr`) the last filter of a printed value; `url` last, after `default` alone; `date` first; no other filter's result marked safe | `_RowRules.expression`; engine `_charged` | `test_a_cut_line_break_is_refused_since_markup_is_the_last_filter`, `test_only_a_markup_filter_returns_markup`, `test_no_chain_of_filters_lets_a_value_become_markup` |
+| Filters | `ALLOWED_FILTERS`: `DJANGO_FILTERS` (Django's thirteen), `url` and `wbr`; at most four to an expression; literal arguments | `register`; walker `_RowRules.expression` | `test_the_walker_refuses_each_rule` |
+| Filter order and markup | `MARKUP_FILTERS` (`linebreaksbr`, `wbr`) the last filter of a printed value; `url` last, after `default` alone; `date` first; no other filter's result marked safe | `_RowRules.expression`; engine `_charged` | `test_a_cut_line_break_is_refused_since_markup_is_the_last_filter`, `test_only_a_markup_filter_returns_markup`, `test_no_chain_of_filters_lets_a_value_become_markup`, `test_wbr_leaves_a_literal_as_it_is_as_linebreaksbr_does`, `test_wbr_never_breaks_inside_what_a_reader_sees_as_one_character` |
 | Literals | no `<`, `>` or `"`; at most 200 characters; never `_(…)` | walker `_literal_refusal` | `test_the_walker_refuses_each_rule` |
 | A row's characters | none of `CONTROL_CHARACTERS` and no carriage return (rule 1); every save writes a carriage return as a newline, as `clean()` does; in no column a lone surrogate, a NUL, a value nested over 64 levels, what JSON cannot write (NaN, an infinity, over 4,300 digits), nor `None` where the column is not null, refused by `clean_fields()` before anything hashes or stores it | walker `_check`, `check_html` (`SOURCE_CONTROLS`), `MessageTemplate.clean_fields`, `MessageTemplate.clean` | `test_a_row_holds_no_control_character_and_a_return_is_a_newline`, `test_the_console_stores_a_carriage_return_as_a_newline`, `test_clean_raises_only_validation_error_and_what_it_admits_saves`, `test_a_nul_is_refused_by_full_clean`, `test_the_console_refuses_what_no_column_can_store` |
 | HTML spelling | `SpellingRule` 2 to 6 and 8 | [HTML checks](html_checks.py) | `test_each_spelling_rule_refuses_with_its_message`, `test_the_strict_spelling_admits_what_every_reader_reads_alike`, `test_a_refusal_says_how_to_write_the_row` |
@@ -164,10 +170,10 @@ preview's 2 s (`review patched` in `test_preview_time`).
 | One row, before anything parses it | `SOURCE_LIMIT` (50,000 characters a column), `LINE_LIMIT`, `OPENERS_PER_LINE`, no opener that opens no template code, `NESTING_LIMIT`, `MARKDOWN_BRACKETS_PER_LINE`, `MARKDOWN_LABEL_SCAN_LIMIT` (50,000 characters of label scans, from the block pass alone); then `CONDITION_OPERATOR_LIMIT`, `FILTERS_PER_EXPRESSION`, `LITERAL_LIMIT` | `headings`, `rules`, `images`: refused before the Markdown pass; the construct table below |
 | One form, straight after the Markdown pass | `FORM_SPAN_LIMIT` (2,000 spans), `TEXT_LIMIT` characters of text, `FORM_OPENERS_PER_LINE` | `headings`, `rules`, refused before the HTML checks read them |
 | The walk, as it gathers rows | `WALK_SOURCE_LIMIT` (150,000 characters of source), each level counted from its rows' `text_length` (the database's `Length`, in characters) before their text is read; `WALK_VARIABLES_LIMIT` (100,000 characters of the rows' `variables` as JSON), each level counted from its rows' `variables_length` before their `variables` are read, and each row again in characters (`json.dumps(..., ensure_ascii=False)`): a bound, not an exact count. On PostgreSQL the two agree in length; on SQLite the level's count reads Django's stored text, which writes each non-ASCII character as a six-character escape (an astral one as twelve), so there the rows a walk includes declare at most about 16,600 non-ASCII characters together (8,300 astral), while a row's own walk counts characters; `description` and `sample` never read; each checked row's nodes, outputs and text against the tree's caps; what its rows' checks read, `WALK_READ_LIMIT` (600,000 characters of forms) and `WALK_SPAN_READ_LIMIT` (4,000 spans), comments included; no row fetched past `INCLUDE_DEPTH_LIMIT` includes below its tree's root; a saving walk's include targets resolved in one query a level | `quotes`, `single`, `fivedeep`, `thousand`: refused after one to three row checks; `combined`: refused at the read caps after four; a chain of 900 includes: 27 queries on the saving walk, 6 on the render-side judge (`test_a_chain_past_the_include_depth_is_refused_before_the_gather_reads_it`); a level of 600 parts of 48,999 characters: refused with none of its text read, in one query (`test_a_level_is_counted_before_its_text_is_read`); a tree of exactly 150,000 characters, astral ones among them, renders (`test_a_walk_at_the_source_cap_renders_and_one_character_more_is_refused_unread`); 400 parts each declaring one 40,000-character description or path: refused with none of their variables read (`test_a_level_s_variables_are_counted_before_they_are_read`); a tree declaring exactly 100,000 characters renders (`test_a_walk_at_the_variables_cap_renders_and_one_character_more_is_refused_unread`); `test_a_saving_walk_resolves_a_level_in_one_query` (24 queries: a level is two, its sizes and rows, then its text) |
-| Each tree a pass renders | `NODE_LIMIT`, `OUTPUT_LIMIT`, `TEXT_LIMIT`, `LOOP_DEPTH_LIMIT`, `INCLUDE_DEPTH_LIMIT` | `review` |
-| Each pass | `RenderBudget`: 500 loop or include renders, 200,000 characters of loop output, 500,000 of filter input; a tenth for the subject and preheader | `q11b-combined`, `review`'s render, `review-subject` |
+| Each tree a pass renders | `NODE_LIMIT`, `OUTPUT_LIMIT`, `TEXT_LIMIT`, `LOOP_DEPTH_LIMIT` (four loops, counted through includes: a table's rows and cells, a list of tables, and a listing row reaching a part that lists tables, since a part shared with a listing row is walked whole; every iteration at every depth, and each character of output once, spends the pass's `RenderBudget`), `INCLUDE_DEPTH_LIMIT` | `review`; `18-loop-depth` refuses five |
+| Each pass | `RenderBudget`: 500 loop or include renders, 200,000 characters of loop output (each once, however many loops enclose it), 500,000 of filter input; a tenth for the subject and preheader | `q11b-combined`, `review`'s render, `review-subject` |
 | The values | `prepare()` costs a constant per declared path per value; `VALUES_JSON_LIMIT`, `VALUE_STRING_LIMIT`, `VALUE_ITEMS_LIMIT` | `dated` |
-| The call stack | the caps above keep the deepest admitted row (16 nested tags in each of four rows, three includes, two loops, a ten-operator condition) 254 frames over its caller's | `test_the_deepest_admitted_row_and_values_render` (under 300) |
+| The call stack | the caps above keep the deepest admitted row (16 nested tags in each of four rows, three includes, four loops, a ten-operator condition) 259 frames over its caller's | `test_the_deepest_admitted_row_and_values_render` (under 300) |
 
 The Markdown pass and the row checks scan per opener in the inline constructs below, and nowhere else; the block
 rules scan each line once, and the HTML rules are off. Each row's worst cost is measured on one row of 49 lines of 999
@@ -210,8 +216,8 @@ float holds where `floatformat` or `pluralize` reads it, a moment the local zone
 cannot hold, a bare date printed with a time), `values_too_large` (the values
 over 50,000 characters of JSON), `message_template_refused` (the
 walk), `value_not_linkable` (a value printed through `url` that gives no link),
-`value_not_printed` (a value passed in `must_print` that a body does not
-print; see [Sending as system work](#sending-as-system-work)), `render_budget` (a pass's `RenderBudget`; the subject and preheader get a
+`value_not_printed` (a path the row's key must print, its shipped templates'
+`must_print`, that a body does not print; see [Sending as system work](#sending-as-system-work)), `render_budget` (a pass's `RenderBudget`; the subject and preheader get a
 tenth of a body's), `subject_too_long`, `no_brand_kit`, and `render_failed` for
 any other failure, which is logged first as one error record naming the row (its
 kind, key and language) and the exception's type, never its message or its traceback,
@@ -249,7 +255,8 @@ whole, a layout around a fixed body, subject and preheader, a block or part
 alone. It returns the rendered message, or none, and warnings
 (`TemplateWarningCode`): a long subject, an empty or long preheader, a declared
 value nothing reads, a declared `unsubscribe_url` the body does not show, an
-empty plain-text body, HTML near Gmail's clipping size, or a render error, one
+empty plain-text body, HTML near Gmail's clipping size (`html_size`, its UTF-8 or
+quoted-printable bytes, whichever is longer, past `SIZE_WARNING_BYTES`), or a render error, one
 for each refusal, naming the column it belongs to (`field`, none for a refusal
 of the row as a whole). A `patch` of edited columns previews the row as it
 would save. It asks `write` as well as `preview`, and what the save's own gates
@@ -268,7 +275,7 @@ permission), in the kit it names or the default one.
 
 ## Sending as system work
 
-`MessageTemplate.objects.send_as_system(row, *, reason, to, values, kit=None, must_print=())`
+`MessageTemplate.objects.send_as_system(row, *, reason, to, values, kit=None)`
 sends one effective template to one address with the caller's values, as named
 system work: system mail, which a person's button may cause when the caller's
 own permission decided the send, the causing actor recorded in the caller's
@@ -292,10 +299,29 @@ The verb takes a row: a key with no row raises `DoesNotExist` from the caller's
 own lookup, and a caller that offers the send to a person turns it into its own
 coded refusal.
 
-A caller that mails a credential or a call to action passes the paths of the
-values the mail is useless without as `must_print`, an iterable of paths
-(`["link"]`, `["person.first_name"]`; a bare string is a `TypeError`). Each is
-refused `value_not_printed`, one item per path and body, as follows. For every
+What a mail is useless without, a credential or a call to action's target, is
+its key's to declare, not the caller's: the shipped template's resource row
+states `must_print`, a list of the declared paths every mail of the key must
+print:
+
+```yaml
+- xref: template.sign_in_link.en
+  kind: template
+  key: iam_messaging.sign_in_link
+  variables:
+    link: The single-use sign-in link the server builds; whoever opens it can sign in once.
+  must_print: [link]
+```
+
+Only a shipped template states it (one constraint keeps it empty on every other
+row); an override neither copies nor edits it. Whichever row renders, an override
+or a deployment's own row in any language, is held to the union of the key's
+shipped rows' declarations in every language (`MessageTemplate.key_must_print`,
+which the console shows read-only under Variables). A later resource row that
+omits `must_print` leaves the stored value: a row that stops stating its paths states `[]`.
+Every render of a row of the key is held to it: the send, the test send and both
+previews. Each path the key must print is refused `value_not_printed`, one item per path
+and body, as follows. For every
 path, before anything renders: a path the row no longer declares, once (an
 override may edit `variables` as well as the text), and a body with no output of
 it, through any include, a condition around it or not (a value only tested, or
@@ -314,8 +340,25 @@ must-print value distinct (a link or a long code is; a two-digit number is not).
 Before a run that mails one link to many recipients, a caller asks
 `MessageTemplate.objects.clean_link(value, path="link")`: for a value as a
 render prepares it, the link a mail prints, `""` for a blank one, or exactly the
-render's `value_not_linkable` refusal. The preview's "Nothing reads …" warning stays
-a warning: it knows no caller's requirement. The row renders as the instance holds it: edits not yet saved are
+render's `value_not_linkable` refusal.
+
+A save refuses the part a save can see: a template whose text does not declare a
+path its key must print, or a body that does not print it, is refused `value_not_printed`
+(a shipped row against its own `must_print`, so a shipped row that does not
+print its declared path fails its resource load; any other row against its
+key's). What only a render can tell, a value blank or left out by a condition
+for some values, or a block or layout edited after, the previews and the send
+refuse. A resource load checks every stored baseline of each key it loads, in
+every language and whichever load stored it, so the outcome does not hang on
+which load came last; a shipped row that cannot print what its key must print
+fails the load, the refusal naming its template and language. A path a reload
+adds marks every override of the key "default updated", as its baseline's hash
+moves; an override, or a deployment's own row, that cannot print it, or does not
+render, is logged at the load, and "Keep override" refuses it until its text
+prints it: the gate, and the verb on the stored row under its lock for every
+caller, system work among them.
+
+The row renders as the instance holds it: edits not yet saved are
 sent, and a row never saved is refused `not_effective`. `to` is one entry as
 messaging's `clean_recipient` reads it; pass a bare address, since a typed name
 fills the display name of a handle that has none. Nothing is idempotent: a caller
@@ -367,15 +410,20 @@ exception's own message, so no refusal's words quote a value
 
 ### A send's refusals
 
-Every refusal item a send returns from this addon carries its source in
+Every refusal item `send_as_system` returns from this addon carries its source in
 `params["source"]` (`REFUSAL_SOURCE`), one of `RefusalSource`, set where it is
-raised. A `RefusalSource` is a string enum: it compares equal to its string
+raised, and so does each of the test send's from its row and its render. The test
+send's own refusals before any render, `no_test_address` and a claim's
+`unavailable` ([A test send](#a-test-send)), carry none: read them by their codes.
+A `RefusalSource` is a string enum: it compares equal to its string
 (`"values"`) and serializes as it. A sender reads a refusal's sources with
 `refusal_sources(error)`, exported beside `SEND_CODES`: the set of its items'
 sources, keyed or not, and empty for a refusal that is not this addon's, whose
-items carry none. Every `ValidationError` a render raises carries a source: one
-that a filter, a tag or a loader raises without one is refused as `render_failed`
-(`unknown`), logged by its type alone. The sources are named for what a sender does:
+items carry none. Every item of every `ValidationError` a render raises carries a
+source: one that a filter, a tag or a loader raises with any item that does not,
+or whose `source` is no `RefusalSource`, is refused whole as `render_failed`
+(`unknown`), logged by its type alone. `item_sources(error)` gives each item's
+source in order, `None` where it has none, and never raises. The sources are named for what a sender does:
 
 | source | what a sender does |
 |---|---|
@@ -432,8 +480,7 @@ gives it no source:
   cannot carry (`cannot_carry`), no system channel
   (`SystemChannelMissing.code`), and a system channel not connected
   (`OutboundEmailChannelMissing.code`).
-- a caller's own mistakes: `ValueError` for a blank `reason`, `TypeError` for a
-  `must_print` that is one string rather than an iterable of paths.
+- a caller's own mistake: `ValueError` for a blank `reason`.
 - `MemoryError` and `RecursionError` from the render, which pass through as
   they are.
 
@@ -447,7 +494,8 @@ row's `preview` alone, as a preview is, and the mail is named system work on
 `send_as_system`'s one path, under the reason
 `messaging_templates.message_template.send_test`, with `actor` recorded as who
 caused it (the message's `created_by`, and the actor of the changeset its rows
-join). In order:
+join). It is held to what every mail of the row's key must print, as the real
+send is, so a sample that leaves out a link its key must print refuses here first. In order:
 
 1. `MessageTemplate.send_test_refusal()`, under `actor`: without `preview`,
    `PermissionDenied` before the verb reads anything else, whatever the host's
@@ -510,9 +558,24 @@ error output unless the host configures logging otherwise; the shipped row
 refuses at render until the deployment fixes its row. Saving an included row
 does not judge the rows that include it.
 
-This addon ships the `base` layout, the `header`, `footer`, `button`, `quote` and
-`record_card` blocks and the `greeting`, `ignore_notice` and `signature` parts, in
-English and, for the parts, Spanish. The layout is one 600px column with the
+This addon ships the `base` layout, the `header`, `footer`, `button`, `quote`,
+`record_card` and `table` blocks and the `greeting`, `ignore_notice` and `signature` parts, in
+English and, for the parts, Spanish. The `table` block is a data table, not a
+presentation one: an optional `caption` above it, `columns.*` as `th scope="col"`
+headings (no heading row when there are none) and `rows.*.*` as its cells, as wide as
+the mail, its cells padded and ruled; the table's name is its caption, said once (the
+visible caption is hidden from assistive technology). Headings with no rows read "—"
+under them, in both forms. Its columns take the widths their text asks. A word of up
+to 16 characters stays whole (`overflow-wrap:break-word`; `word-break:break-word`
+would let auto table layout squeeze short columns until their words split), and its
+headings and cells go through `wbr`, so a longer word, link or code wraps at its break
+points instead of widening the mail: in a 600px mail a six-column table holding a
+120-character token stays within the column. A table whose columns' longest words,
+plus padding, pass the mail's 534px content column (six columns on a phone) overflows
+its card instead of splitting words. Its plain-text form is the caption, then the
+headings and each row on a line, cells joined by ` | `, without break points. Its loops
+nest two deep, counted toward the walk's `LOOP_DEPTH_LIMIT` of four through includes, so a row
+may list tables, and a list may hold such rows, but no deeper. The layout is one 600px column with the
 header and footer blocks around the content; it writes the light colours inline
 and sets the dark ones in `<style>` from role classes (`brand-text`,
 `brand-primary`, …), and `.brand-radius` rounds the button and the record card.
@@ -570,7 +633,9 @@ subtag); the first with a row wins, its override before its baseline. When none
 has one, the language of a baseline wins, English first and then by code.
 Callers pass languages as parties stores them, a primary subtag (`en`, `zh`), not
 a locale such as `en-us`. Both read through the caller's scope; work with no actor
-reads through `MessageTemplate.system_queryset()`.
+reads through `MessageTemplate.system_queryset()`. The same statement reads what
+every mail of each template's key must print, from all the key's baselines
+whatever the scope reads, so a chosen row's `key_must_print` costs nothing more.
 
 A key **resolves** (`resolves(kind, key)`) when it has a baseline in some language
 or a row in the default language, so every recipient finds it. A template's
@@ -630,15 +695,21 @@ read. A member's read reads and checks nothing for it.
 and return an `ActionResult` naming the override. They refuse as the framework's
 actions do: a signed-out caller gets the session's GraphQL error, and a caller
 who may not create or write the override a `PERMISSION_DENIED` GraphQL error; an
-unreadable or missing row, a row that is not a shipped default (`not_a_baseline`)
-and an override of none (`no_baseline`) come back in band as `ok: false`.
-Each verb first asks one predicate on the row,
+unreadable or missing row, a row that is not a shipped default (`not_a_baseline`),
+an override of none (`no_baseline`), and an override that does not render
+(`message_template_refused`) or cannot print a path its key must print
+(`value_not_printed`) come back in band as `ok: false`.
+Each verb asks one predicate on the row,
 `MessageTemplate.override_refusal()` and `keep_override_refusal()`, and raises
-what it answers; a row projects the same answers for its reader as
-`can_override` and `can_keep_override`, so a page offers a verb exactly where it
-runs. `can_keep_override` rides the list's statement; `can_override` decides the
-reader's `create` on the override for each row, so it is a read for one record's
-page.
+what it answers (Keep asks the predicate's walk of the text on the stored row,
+under its lock, so a row changed since it was read is judged as it is kept); a
+row projects the same answers for its reader as `can_override` and
+`can_keep_override`, so a page offers a verb exactly where it runs. `can_keep_override` rides the list's statement for a row whose key must
+print nothing; a list walks the others in one batch
+(`MessageTemplate.keep_prints_prefetch`), each step of the walks read once for
+every row in every language, so it costs the same at one row as at many.
+`can_override` decides the reader's `create` on the override for each row, so it
+is a read for one record's page.
 
 `message_template_preview(template, brand_kit, patch)` returns a row's preview,
 in the named kit or the default one, to a caller who may preview it. `patch` is

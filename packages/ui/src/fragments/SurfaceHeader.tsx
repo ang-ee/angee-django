@@ -15,7 +15,8 @@ export const surfaceHeaderVariants = tv({
     titleRow: "flex min-w-0 flex-wrap items-center gap-2",
     title: "min-w-0 truncate leading-tight",
     subtitle: "text-fg-muted",
-    actions: "flex shrink-0 flex-wrap items-center justify-end gap-2",
+    // Bottom-aligned: a labelled control (a picker under its label) and plain buttons share one baseline row.
+    actions: "flex shrink-0 flex-wrap items-end justify-end gap-2",
   },
   // Typography tracks `density` (which also drives PageHeader's padding/chrome),
   // so `density="compact"` is one coherent "compact pane header" switch: page

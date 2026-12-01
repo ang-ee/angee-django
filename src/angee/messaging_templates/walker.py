@@ -87,8 +87,8 @@ from angee.messaging_templates.engine import (
     brand_values,
     clean_link,
     filter_names,
+    item_sources,
     refusal_item,
-    refusal_sources,
     url,
 )
 from angee.messaging_templates.html_checks import (
@@ -140,7 +140,11 @@ DATE_FORMAT_NAMES = frozenset({
 })
 NODE_LIMIT = 1_000
 OUTPUT_LIMIT = 300
-LOOP_DEPTH_LIMIT = 2
+LOOP_DEPTH_LIMIT = 4
+"""The most loops one tree nests, counted through includes. A table (rows, then cells) is two and a list of tables a
+third; the fourth comes from a listing row reaching a part that lists tables, since a part shared with a listing row is
+walked whole, even through a branch the values leave empty. The work stays bounded by the pass's ``RenderBudget``,
+which charges every iteration at every depth and each character of output once."""
 INCLUDE_DEPTH_LIMIT = 3
 TEXT_LIMIT = 200_000
 FORM_SPAN_LIMIT = 2 * 1_000
@@ -161,7 +165,16 @@ splitting the line on white space having dropped tab, line feed and return."""
 SUBJECT_WARNING_LENGTH = 60
 PREHEADER_WARNING_LENGTH = 100
 SIZE_WARNING_BYTES = 104_448
-"""Gmail clips a message's HTML past about 102 KB."""
+"""Gmail clips a message's HTML past about 102 KB, measured as :func:`html_size` measures it."""
+
+
+def html_size(html: str) -> int:
+    """The bytes a mail's HTML takes as it is sent: UTF-8, or its quoted-printable form when that is longer.
+
+    The one measure of a mail's size against :data:`SIZE_WARNING_BYTES`: the preview warns on it."""
+
+    raw = html.encode()
+    return max(len(raw), len(quopri.encodestring(raw)))
 
 FLOAT_FILTERS = frozenset({"floatformat", "pluralize"})
 """The filters that read their input as a float: a number no float holds raises in them, and nowhere else."""
@@ -185,9 +198,10 @@ class refusals_only:  # a context manager named as a phrase at each entry, as co
 
     Every public entry of a walk runs inside it, so ``MessageTemplate.render``,
     ``MessageTemplate.preview`` and a sender rendering a walk itself are covered
-    whole. This addon's own refusals pass as they are: a ``ValidationError`` whose
-    items carry their source (:func:`~angee.messaging_templates.engine.refusal_sources`),
-    as every one :func:`~angee.messaging_templates.engine.refusal_item` builds does.
+    whole. This addon's own refusals pass as they are: a ``ValidationError`` each of
+    whose items carries its source (:func:`~angee.messaging_templates.engine.item_sources`),
+    as every one :func:`~angee.messaging_templates.engine.refusal_item` builds does; one
+    with a single item that does not, mixed in, is converted whole.
     ``MemoryError`` and ``RecursionError`` pass unconverted: they say the process ran
     out of room, not that the row cannot render, and no admitted row and values reach
     either. Any other exception, a ``ValidationError`` a filter, a tag or a loader
@@ -219,7 +233,7 @@ class refusals_only:  # a context manager named as a phrase at each entry, as co
     ) -> bool:
         if not isinstance(error, Exception) or isinstance(error, (MemoryError, RecursionError)):
             return False
-        if isinstance(error, ValidationError) and refusal_sources(error):
+        if isinstance(error, ValidationError) and None not in (sources := item_sources(error)) and sources:
             return False
         self.failure = type(error).__name__
         logger.error(
@@ -303,7 +317,9 @@ class RowReader(Protocol):
 
     :meth:`named_rows` returns each row with its ``text_length``, the characters its ``source`` and ``text_source``
     hold, and its ``variables_length``, the characters of its ``variables``, those three unread; :meth:`with_text`
-    reads them in one query, a row gone since absent.
+    reads them in one query, a row gone since absent. A reader serving a batch of walks may answer absent for what it
+    has not read yet, the batch walking them again once it has, so a walk's refusal through it is provisional until
+    the walk asks nothing unread.
     """
 
     def named_rows(self, names: Iterable[str], *, language: str) -> Mapping[str, Any]: ...
@@ -663,8 +679,8 @@ class TemplateWalk:
 
     @sensitive_variables()
     def render(
-        self, values: Mapping[str, Any], *, kit: BrandKit, frame: PreviewFrame | None = None,
-        must_print: Iterable[str] = (),
+        self, values: Mapping[str, Any], *, kit: BrandKit, must_print: tuple[str, ...],
+        frame: PreviewFrame | None = None,
     ) -> RenderedMessage:
         """Render the walked row with ``values``, the mail colours from ``kit``.
 
@@ -677,14 +693,14 @@ class TemplateWalk:
         HTML engine, the subject and preheader at its top level; (4) the plain-text
         body on the text engine, from the rows' text forms. ``frame`` renders a
         layout around a fixed body, subject and preheader. Raises ``ValidationError``
-        alone (:class:`refusals_only`), but ``must_print`` given as one bare string, a
-        ``TypeError``, before anything else; the paths are read once, so any iterable
-        serves both checks below. Every variable of this frame, and of every
+        alone (:class:`refusals_only`). Every variable of this frame, and of every
         frame it calls (:meth:`prepare`, the engine, Django's template frames, the
         filters), is Django's ``sensitive_variables``: the values and the text a
         report would show may hold a credential.
 
-        ``must_print`` names the declared values the mail is sent for, each refused
+        ``must_print``, what every mail of the row's key must print (``MessageTemplate.key_must_print``,
+        which every render, preview and test send passes), names the declared values
+        the mail is sent for, each refused
         with ``value_not_printed``, one item per path and body: before anything
         renders, a path the root row does not declare (once: an override may edit
         ``variables`` as well as the text), and a body that has no output of the
@@ -698,13 +714,9 @@ class TemplateWalk:
         every item's value is in this mail, so an empty list passes.
         """
 
-        if isinstance(must_print, str):
-            raise TypeError("Pass must_print as an iterable of paths, not one path.")
-        must_print = tuple(must_print)
         with refusals_only(self.root) as guard:
-            unprinted = self._unprinted(must_print)
-            if unprinted:
-                raise _refused(VALUE_NOT_PRINTED, (unprinted, RefusalSource.TEMPLATE))
+            if (refusal := self.print_refusal(must_print)) is not None:
+                raise refusal
             language = self.language
             with translation.override(language):
                 prepared = self.prepare(values)
@@ -744,6 +756,17 @@ class TemplateWalk:
                 raise _refused(VALUE_NOT_PRINTED, (blank, RefusalSource.VALUES), (hidden, RefusalSource.TEMPLATE))
             return rendered
         raise guard.refused()
+
+    def print_refusal(self, must_print: tuple[str, ...]) -> ValidationError | None:
+        """What refuses a mail of this walk that must print ``must_print``, before anything renders: one
+        ``value_not_printed`` item (source ``template``) for each path the root row does not declare, and for each
+        body that has no output of a path; ``None`` when nothing does. Asked by :meth:`render`, by a save of the row
+        (``MessageTemplate.validate_source``), by the keep gate of an override and the resource load
+        (``MessageTemplate._print_refusal``), each on a walk that has no refusals of its own; what a body shows for
+        some values only a render can tell."""
+
+        unprinted = self._unprinted(must_print)
+        return _refused(VALUE_NOT_PRINTED, (unprinted, RefusalSource.TEMPLATE)) if unprinted else None
 
     def _unprinted(self, must_print: tuple[str, ...]) -> list[str]:
         """Why the walked text cannot print each of ``must_print`` in both bodies, before anything renders."""
@@ -830,8 +853,7 @@ class TemplateWalk:
                     ))
             if not rendered.plain_text.strip():
                 warnings.append(TemplateWarning(TemplateWarningCode.PLAIN_TEXT, "The plain-text body is empty."))
-            raw = rendered.html.encode()
-            size = max(len(raw), len(quopri.encodestring(raw)))
+            size = html_size(rendered.html)
             if size > SIZE_WARNING_BYTES:
                 warnings.append(TemplateWarning(TemplateWarningCode.SIZE, f"The HTML is {size} bytes."))
             return warnings
@@ -1246,14 +1268,14 @@ class _RowRules:
                     self.refuse(f"{name} takes a quoted argument, not {value!r}")
                 if name == "date" and str(value) not in DATE_FORMAT_NAMES and len(str(value)) > DATE_FORMAT_LIMIT:
                     self.refuse(f"a date format is a format name or at most {DATE_FORMAT_LIMIT} characters")
-                if name == "linebreaksbr":
-                    self.refuse("linebreaksbr takes no argument")
+                if name in MARKUP_FILTERS:
+                    self.refuse(f"{name} takes no argument")
             if name == "date" and position:
                 self.refuse(f"date is the first filter in {expression.token}")
             if name == "url" and (position != len(names) - 1 or set(names[:position]) - {"default"}):
                 self.refuse(f"url is the last filter, after default alone, in {expression.token}")
             if name in MARKUP_FILTERS and self.text_form:
-                self.refuse(f"{name} writes <br> into plain text")
+                self.refuse(f"{name} writes markup into plain text")
             elif name in MARKUP_FILTERS and (not printed or position != len(names) - 1):
                 self.refuse(f"{name} writes markup, so it is the last filter of a printed value, in {expression.token}")
 

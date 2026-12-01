@@ -760,15 +760,15 @@ def test_clean_recipient_returns_exactly_what_compose_lands(desk: Any, entry: st
 
 @pytest.mark.parametrize("queued", [True, False], ids=["queued", "a-draft"])
 @pytest.mark.parametrize("entry", ["jörg@example.test", "kate@ex\uff3fample.test"])
-def test_a_persons_compose_refuses_what_the_transport_cannot_carry_as_clean_system_recipient_does(
+def test_a_persons_compose_refuses_what_the_transport_cannot_carry_as_clean_sendable_recipient_does(
     desk: Any, entry: str, queued: bool,
 ) -> None:
     """``clean_recipient`` reads the entry; compose, queued or held as a draft, refuses it under its role with the
-    code and words of the whole recipient rule (``clean_system_recipient``), before anything is written."""
+    code and words of the whole recipient rule (``clean_sendable_recipient``), before anything is written."""
 
     assert Message.objects.clean_recipient(entry) == ("", entry)
     with pytest.raises(ValidationError) as asked:
-        Message.objects.clean_system_recipient(entry)
+        Message.objects.clean_sendable_recipient(entry)
     with system_context(reason="tests.messaging.compose.clean_recipient"):
         handles, rows = Handle._base_manager.count(), _rows()
     with _refused(key="to", code="cannot_carry") as refused:
@@ -1461,6 +1461,29 @@ def test_a_persons_mail_to_a_merged_handles_address_follows_the_merge_to_the_kep
     assert _delivered(typed)["To"] == kept_address.upper()
 
 
+@pytest.mark.parametrize(
+    ("typed", "recorded"),
+    [(("account@example.test", "kept@example.net"), "kept@example.net"),
+     (("account@example.test", "other@example.org"), "")],
+    ids=["a-merged-address-and-the-kept-one", "two-merged-addresses"],
+)
+def test_a_persons_mail_to_two_addresses_merged_into_one_handle_is_one_row_and_one_mail_to_the_kept_address(
+    desk: Any, typed: tuple[str, str], recorded: str,
+) -> None:
+    """A merge redirects the mail a person addresses: an address merged into the kept handle records nothing, so two
+    typed addresses on one handle are one row, recording the kept handle's own address when it was typed, and one
+    mail to the kept address."""
+
+    with system_context(reason="tests.messaging.compose.merge"):
+        kept = Handle.objects.upsert(platform="email", value="kept@example.net")
+        merged = [Handle.objects.upsert(platform="email", value=value) for value in typed if value != kept.value]
+    for handle in merged:
+        _merge_as_contact_administrator(kept, handle)
+    message = Message.objects.compose(channel=desk, to=list(typed), text="Hi.", actor=desk.owner, queued=True)
+    assert _rows_and_addresses(message) == [(kept.pk, recorded)]
+    assert _delivered(message)["To"] == "kept@example.net"
+
+
 def test_a_persons_compose_to_a_merged_handles_address_reads_only_its_redirect_more(desk: Any) -> None:
     """A person's compose to a merged handle's address records nothing, so its row's check reads nothing: what it
     costs beyond one to the kept handle's own is the redirect's own two reads, as before the address was recorded."""
@@ -1573,25 +1596,39 @@ def _domain(length: int) -> str:
     return domain
 
 
+PADDED_ENTRIES = (
+    *PADDED_DOMAINS,
+    *(pytest.param(f"{space}kate@example.test", id=f"U+{ord(space):04X}-local") for space in NON_ASCII_SPACES),
+)
+
+
 @pytest.mark.parametrize("domain", PADDED_DOMAINS)
 def test_a_persons_mail_to_a_domain_padded_with_a_non_ascii_space_never_puts_it_on_the_wire(
     desk: Any, domain: str,
 ) -> None:
     """Every non-ASCII space at either end of a domain: the compose is refused before anything is written (the entry
-    is no address, ``invalid``, or its domain no host name the transport can write, ``cannot_carry``), or the
-    recipient rule strips the space at its end and the mail goes to the address it cleaned. No codec error escapes."""
+    is no address as written, ``invalid``, or its domain no host name the transport can write, ``cannot_carry``),
+    never trimmed onto the address it pads. No codec error escapes."""
 
     entry, rows = f"kate@{domain}", _rows()
-    try:
-        message = Message.objects.compose(channel=desk, to=[entry], text="Hi.", actor=desk.owner, queued=True)
-    except ValidationError as refused:
-        assert [error.code for error in refused.error_dict["to"]] in (["invalid"], ["cannot_carry"])
-        assert _rows() == rows
-        return
-    ((_handle, recorded),) = _rows_and_addresses(message)
-    assert recorded == entry.strip()
-    require_carried(recorded, key="to")
-    assert _delivered(message)["To"] == recorded
+    with pytest.raises(ValidationError) as refused:
+        Message.objects.compose(channel=desk, to=[entry], text="Hi.", actor=desk.owner, queued=True)
+    assert [error.code for error in refused.value.error_dict["to"]] in (["invalid"], ["cannot_carry"])
+    assert _rows() == rows
+
+
+@pytest.mark.parametrize("entry", PADDED_ENTRIES)
+def test_a_typed_recipient_a_non_ascii_space_pads_is_refused_as_typed_and_ascii_whitespace_still_trims(
+    desk: Any, entry: str,
+) -> None:
+    """The recipient rule trims ASCII whitespace only (``ADDRESS_WHITESPACE``): an entry another space pads is no
+    address as written, refused ``invalid`` naming the entry as typed."""
+
+    with pytest.raises(ValidationError) as refused:
+        Message.objects.clean_recipient(entry)
+    assert [error.code for error in refused.value.error_dict["to"]] == ["invalid"]
+    assert refused.value.message_dict == {"to": [f"{entry} is not one email address."]}
+    assert Message.objects.clean_recipient(" \tKate@Example.test \n") == ("", "Kate@Example.test")
 
 
 @pytest.mark.parametrize(("length", "carried"), [(253, True), (254, False)], ids=["253", "254"])
@@ -1613,10 +1650,10 @@ def test_a_persons_mail_to_a_domain_longer_than_a_domain_name_may_be_is_refused_
 
 @pytest.mark.parametrize("domain", PADDED_DOMAINS)
 def test_a_row_written_before_the_rule_to_a_padded_domain_is_refused_at_delivery(desk: Any, domain: str) -> None:
-    """A handle already holding a domain padded with a non-ASCII space (written before the rule, or by a sync): the
-    backend writes a value stripped at its ends, so a space at the domain's end leaves the address it pads, which is
-    carried; a space at its start makes the delivery refused with the carry rule's reason. Never the codec's error,
-    never a space on the wire."""
+    """A handle already holding a domain padded with a non-ASCII space (a handle of its own, written before the rule
+    or by a sync): the backend trims a stored value of ASCII whitespace only, so the space stays and the delivery is
+    refused with the carry rule's reason, at either end of the domain. Never the plain address's mailbox, never the
+    codec's error, never a space on the wire."""
 
     value = f"kate@{domain}"
     with system_context(reason="tests.messaging.compose.carry"):
@@ -1629,12 +1666,99 @@ def test_a_row_written_before_the_rule_to_a_padded_domain_is_refused_at_delivery
                                       queued=True)
     with system_context(reason="tests.messaging.compose.carry"):
         Recipient._base_manager.filter(message=message).update(handle=padded, address="")
-    try:
-        require_carried(value.strip(), key="to")
-    except ValidationError:
-        _not_sent_for_its_domain(message)
+    _not_sent_for_its_domain(message)
+
+
+def test_a_row_naming_its_padded_handle_by_its_own_value_names_it_and_ascii_padding_never_does(desk: Any) -> None:
+    """A recorded address is its handle's as written: a non-ASCII space is part of the address, ASCII whitespace
+    around it is not, and the plain handle is never named by a padded spelling."""
+
+    with system_context(reason="tests.messaging.compose.padded_row"):
+        padded = Handle.objects.upsert(platform="email", value="kate@example.test\u3000")
+        plain = Handle.objects.upsert(platform="email", value="kate@example.test")
+    assert padded.pk != plain.pk
+    assert Recipient(address="kate@example.test\u3000", handle=padded)._names_its_handle()
+    assert not Recipient(address=" kate@example.test\u3000", handle=padded)._names_its_handle()
+    assert not Recipient(address="kate@example.test\u3000", handle=plain)._names_its_handle()
+
+
+def _received_by_imap(channel: Any, key: str, reply_to: str) -> Any:
+    """Land one raw message through the IMAP parser and messaging's ingest: the adapter's envelope is kept, so the
+    Reply-To is read as received, not as the trimmed header part."""
+
+    raw = (
+        f"From: Relay <noreply@forms.example.test>\r\nTo: desk@example.test\r\nReply-To: {reply_to}\r\n"
+        f"Subject: Access request\r\nMessage-ID: <{key}@example.test>\r\n"
+        "Date: Wed, 25 Nov 2026 10:00:00 +0000\r\n\r\nPlease add me.\r\n"
+    ).encode()
+    parsed = parse_message(raw, mailbox="INBOX", uid=1, uidvalidity=1)
+    with system_context(reason="tests.messaging.compose.imap_reply_to"):
+        (message,) = Message.objects.ingest([parsed], channel=channel)
+    return Message._base_manager.get(pk=message.pk)
+
+
+@pytest.mark.parametrize("reply_to", [
+    "\u00a0ada@example.test", "ada@example.test\u00a0", "\u0085ada@example.test", "\u00a0", "\u3000", "\u00a0\u00a0",
+])
+def test_a_lone_reply_to_a_non_ascii_space_pads_into_no_address_is_answered_at_no_one(desk: Any, reply_to: str) -> None:
+    """Read as received from the IMAP envelope, the padded entry, or a Reply-To that is only a non-ASCII space, is no
+    address: the message still carries a Reply-To, which names none, so the answer is refused (``reply_to_invalid``),
+    never sent to the trimmed address nor to the relay that sent it."""
+
+    relayed = _received_by_imap(desk, f"padded-{len(reply_to)}-{ord(reply_to[0])}-{ord(reply_to[-1])}", reply_to)
+    assert relayed.reply_addresses(actor=desk.owner) == {}
+    with pytest.raises(ValidationError) as named_none:
+        relayed.reply_addressees(actor=desk.owner)
+    assert [error.code for error in named_none.value.error_dict["reply_to"]] == ["reply_to_invalid"]
+    with _refused(key="reply_to", code="reply_to_invalid"):
+        Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner)
+
+
+@pytest.mark.parametrize(("reply_to", "carried"), [
+    ("", False), (" \t", False), ("(nobody)", False), ("Nobody:;", True),
+])
+def test_an_empty_or_blank_reply_to_is_none_and_one_with_any_text_is_carried(
+    desk: Any, reply_to: str, carried: bool,
+) -> None:
+    """Read from the IMAP envelope: a Reply-To with nothing but ASCII whitespace is no Reply-To, so the answer goes to
+    the sender (the mail parser renders a lone comment as an empty header); one with any text, an empty group here, is
+    carried and names no address (``reply_to_invalid``)."""
+
+    relayed = _received_by_imap(desk, f"blank-{len(reply_to)}-{carried}", reply_to)
+    if carried:
+        with _refused(key="reply_to", code="reply_to_invalid"):
+            Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner)
         return
-    assert _delivered(message)["To"] == value.strip()
+    assert relayed.reply_addressees(actor=desk.owner).handle == relayed.sender
+    answer = Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner, queued=True)
+    assert [address.addr_spec for address in _delivered(answer)["To"].addresses] == ["noreply@forms.example.test"]
+
+
+def test_a_lone_reply_to_padded_into_an_address_of_its_own_is_answered_there_and_its_delivery_fails(desk: Any) -> None:
+    """A space the domain rule reads as a letter (U+3000) makes the padded entry an address of its own: the answer
+    goes to it as written, a handle of its own, and the delivery fails with the carry reason, never the plain
+    address's mailbox."""
+
+    relayed = _received_by_imap(desk, "padded-domain", "ada@example.test\u3000")
+    assert relayed.reply_addresses(actor=desk.owner) == {"ada@example.test\u3000": ""}
+    answer = Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner, queued=True)
+    with system_context(reason="tests.messaging.compose.imap_reply_to"):
+        assert list(Recipient._base_manager.filter(message=answer).values_list("handle__value", flat=True)) == [
+            "ada@example.test\u3000"
+        ]
+    _not_sent_for_its_domain(answer)
+
+
+@pytest.mark.parametrize("reply_to", [" \tAda <ada@example.test> (the applicant) ", "\r\n ada@example.test (Ada)"])
+def test_a_lone_reply_to_with_folding_white_space_or_a_comment_is_still_answered_at_its_address(
+    desk: Any, reply_to: str,
+) -> None:
+    """RFC 5322's folding white space and comments are syntax the mail parser removes, never part of the address."""
+
+    relayed = _received_by_imap(desk, f"folded-{len(reply_to)}", reply_to)
+    assert list(relayed.reply_addresses(actor=desk.owner)) == ["ada@example.test"]
+    answer = Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner, queued=True)
+    assert [address.addr_spec for address in _delivered(answer)["To"].addresses] == ["ada@example.test"]
 
 
 def test_a_persons_recipient_written_past_its_validation_is_mailed_at_its_handle_with_a_warning(
@@ -1664,7 +1788,7 @@ def test_a_persons_recipient_written_past_its_validation_is_mailed_at_its_handle
 def test_an_address_the_transport_cannot_carry_as_given_is_refused_before_anything_is_written(
     desk: Any, given: str, existing: str, queued: bool,
 ) -> None:
-    """A spelling of an ASCII mailbox is ASCII (``Handle.normalize_local_part`` keeps a character whose lower case
+    """A spelling of an ASCII mailbox is ASCII (``normalize_local_part`` keeps a character whose lower case
     would be ASCII), so only a name part outside ASCII is one no transport here carries. A compose to one, queued or
     held as a draft, is refused under its role as typed before anything is written, whether it would have been a
     handle of its own (the Kelvin sign) or landed on another's (``MÜLLER@`` on ``müller@``'s): no message, no

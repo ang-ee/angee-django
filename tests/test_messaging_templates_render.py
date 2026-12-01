@@ -38,6 +38,7 @@ from django.template.base import DebugLexer, Node, Parser, tag_re
 from django.template.defaulttags import TemplateLiteral
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone, translation
+from django.utils.html import escape
 from django.utils.safestring import SafeString, mark_safe
 from hypothesis import HealthCheck, event, example, given, settings
 from hypothesis import strategies as st
@@ -67,12 +68,15 @@ from angee.messaging_templates.engine import (
     RENDER_OUTPUT_LIMIT,
     SUBJECT_TOO_LONG,
     VALUE_NOT_LINKABLE,
+    WBR_RUN_LENGTH,
     MessageTemplateEngine,
     RefusalSource,
     RenderBudget,
     RenderBudgetExceeded,
+    breakable,
     register,
     url,
+    wbr,
 )
 from angee.messaging_templates.html_checks import (
     LINK_ATTRIBUTES,
@@ -305,6 +309,7 @@ GUARD_FILTERS = {
     "floatformat": ((False, None, None), "(text, arg=-1)"),
     "length": ((False, None, None), "(value)"),
     "linebreaksbr": ((True, True, None), "(value, autoescape=True)"),
+    "wbr": ((True, True, None), "(value: 'Any', autoescape: 'bool' = True) -> 'SafeString'"),
     "lower": ((False, None, None), "(value)"),
     "pluralize": ((False, None, None), "(value, arg='s')"),
     "title": ((False, None, None), "(value)"),
@@ -414,7 +419,13 @@ LONG = "a" * 1_001
         pytest.param({"source": "a {{ b", "format": "html", "text_source": "x"}, "opens no template code",
                      id="6-text-opener"),
         pytest.param({"source": "<p>{{ a }}</p>", "format": "html", "text_source": "{{ a|linebreaksbr }}",
-                      "variables": {"a": "x"}}, "writes <br> into plain text", id="7-linebreaksbr-text"),
+                      "variables": {"a": "x"}}, "linebreaksbr writes markup into plain text", id="7-linebreaksbr-text"),
+        pytest.param({"source": "{{ a|wbr:'x' }}", "variables": {"a": "x"}, "format": "html", "text_source": "x"},
+                     "wbr takes no argument", id="5-wbr-argument"),
+        pytest.param({"source": "<p>{{ a }}</p>", "format": "html", "text_source": "{{ a|wbr }}",
+                      "variables": {"a": "x"}}, "wbr writes markup into plain text", id="7-wbr-text"),
+        pytest.param({"source": "<p>{{ a|wbr|upper }}</p>", "format": "html", "text_source": "x",
+                      "variables": {"a": "x"}}, "wbr writes markup, so it is the last filter", id="7-wbr-last"),
         pytest.param({"source": "Hi{% endblock %}{% block x %}X"}, "a template writes neither", id="8-author-block"),
         pytest.param({"subject": '{% include "parts/x" only %}'}, "not used in a subject", id="8-subject-include"),
         pytest.param({"source": '{% include "layouts/plain" only %}'}, "only blocks and parts", id="9-include-kind"),
@@ -462,9 +473,8 @@ LONG = "a" * 1_001
                      "True is a name the mail", id="18-constant"),
         pytest.param({"source": "{% for lang in items %}{% endfor %}", "variables": {"items.*": "x"}},
                      "lang is a name the mail", id="18-loop-variable"),
-        pytest.param({"source": "{% for i in items %}{% for j in items %}{% for k in items %}{% endfor %}{% endfor %}"
-                                "{% endfor %}", "variables": {"items.*": "x"}}, "loops nest over 2",
-                     id="18-loop-depth"),
+        pytest.param({"source": "{% for i in items %}" * 5 + "{% endfor %}" * 5, "variables": {"items.*": "x"}},
+                     "loops nest over 4", id="18-loop-depth"),
         pytest.param({"source": "\n".join(["{{ a }}" * 25] * 13), "format": "html", "text_source": "x",
                       "variables": {"a": "x"}}, "over 300 outputs", id="18-outputs"),
     ],
@@ -608,7 +618,7 @@ OFF_THE_LIST = [
     "select", "option", "frameset", "frame", "object", "embed", "applet", "param", "form", "input", "button", "label",
     "link", "base", "video", "audio", "source", "track", "picture", "map", "area", "colgroup", "col", "caption",
     "marquee", "isindex", "image", "portal", "bgsound", "keygen", "dialog", "details", "summary", "menu", "slot",
-    "search", "nobr", "listing", "xml", "o:p", "abbr", "q", "wbr",
+    "search", "nobr", "listing", "xml", "o:p", "abbr", "q",
 ]
 """Elements off :data:`MAIL_ELEMENTS`: every mode-switching, framing, form, embedded and foreign element, and others."""
 
@@ -764,7 +774,7 @@ def test_a_mail_declares_one_character_set(kit: Any) -> None:
     utf8 = PLAIN_LAYOUT.replace("<head>", '<head><meta charset="UTF-8">')
     walk = TemplateWalker(saving=True).walk(
         template, _Rows(template, _unsaved("layout", "jp", source=utf8, text_source=PLAIN_TEXT)))
-    html = walk.render({"a": "\x1b$B", "e": "\x1b(B", "d": "x src=x onerror=alert(1) y"}, kit=kit).html
+    html = walk.render({"a": "\x1b$B", "e": "\x1b(B", "d": "x src=x onerror=alert(1) y"}, kit=kit, must_print=()).html
     assert "\x1b" not in html and 'alt="$B"' in html
 
 
@@ -1188,7 +1198,7 @@ def _reading(html: str, *, scripting: bool) -> tuple[list[tuple[Any, ...]], list
     for element in root.iter():
         if not isinstance(element.tag, str):
             markup.append(("comment", element.text))
-        elif element.tag != "br" or element.attrib:  # linebreaksbr writes a bare <br> after escaping, as it may
+        elif element.tag not in ("br", "wbr") or element.attrib:  # a bare <br> or <wbr> a markup filter writes
             markup.append(("start", element.tag, tuple(element.attrib.items())))
             if element.tag in ("style", "script"):
                 raw.append(element.text or "")
@@ -1470,11 +1480,11 @@ def test_a_value_never_becomes_markup(
         event("refused")
         return  # a refused row never renders
     event("admitted")
-    hostile = _unless_unlinkable(lambda: walk.render({"v": value}, kit=kit).html, value)
+    hostile = _unless_unlinkable(lambda: walk.render({"v": value}, kit=kit, must_print=()).html, value)
     if hostile is None:
         event("refused as a link")
         return
-    _assert_value_stays_text(walk.render({"v": _harmless(value)}, kit=kit).html, hostile, value)
+    _assert_value_stays_text(walk.render({"v": _harmless(value)}, kit=kit, must_print=()).html, hostile, value)
 
 
 _MARKDOWN = st.lists(st.sampled_from([
@@ -1500,15 +1510,15 @@ def test_a_value_never_becomes_markup_through_markdown(kit: Any, source: str, he
         walk = TemplateWalker(saving=True).walk(template, rows)
     except ValidationError:
         return
-    hostile = _unless_unlinkable(lambda: walk.render({"v": value}, kit=kit).html, value)
+    hostile = _unless_unlinkable(lambda: walk.render({"v": value}, kit=kit, must_print=()).html, value)
     if hostile is not None:
-        _assert_value_stays_text(walk.render({"v": _harmless(value)}, kit=kit).html, hostile, value)
+        _assert_value_stays_text(walk.render({"v": _harmless(value)}, kit=kit, must_print=()).html, hostile, value)
 
 
 PROPERTY_SOURCE = (
     '<p>{{ v }}|{% with w=v %}{{ w }}{% endwith %}|{% include "blocks/echo" with x=v only %}|'
     "{% for i in items %}{{ i }}{% endfor %}|{{ v|default:'d' }}|{{ v|upper }}|{{ v|lower }}|{{ v|capfirst }}|"
-    "{{ v|title }}|{{ v|truncatechars:20 }}|{{ v|truncatewords:3 }}|{{ v|linebreaksbr }}|{{ v|length }}|"
+    "{{ v|title }}|{{ v|truncatechars:20 }}|{{ v|truncatewords:3 }}|{{ v|linebreaksbr }}|{{ v|wbr }}|{{ v|length }}|"
     "{{ when|date }}|{{ v|floatformat }}|{{ v|pluralize }}|{{ v|yesno }}</p>"
 )
 PROPERTY_LINKS = (
@@ -1571,6 +1581,53 @@ def test_a_cut_line_break_is_refused_since_markup_is_the_last_filter(plain: Any,
     assert "<br>x — x onmouseover=alert(document.domain)" in html
 
 
+def test_wbr_escapes_its_value_and_breaks_only_a_long_run(plain: Any, kit: Any) -> None:
+    """A word stays whole; a run of non-space longer than WBR_RUN_LENGTH gains <wbr>, escaped piece by piece."""
+
+    del plain
+    template = _mail("<p>{{ v|wbr }}</p>", {"v": "x"}, format="html", text_source="{{ v }}", key="tests.wbr")
+    run = "a&" * (WBR_RUN_LENGTH // 2 + 2)
+    rendered = _render(template, {"v": f"short <words> {run}"}, kit)
+    head, tail = run[:WBR_RUN_LENGTH], run[WBR_RUN_LENGTH:]
+    assert f"<p>short &lt;words&gt; {escape(head)}<wbr>{escape(tail)}</p>" in rendered.html
+    assert f"short <words> {run}" in rendered.plain_text and "wbr" not in rendered.plain_text
+
+
+def test_wbr_leaves_a_literal_as_it_is_as_linebreaksbr_does(plain: Any, kit: Any) -> None:
+    """A template literal is already safe text: wbr neither escapes it again nor breaks it."""
+
+    del plain
+    template = _mail("<p>{{ 'R&amp;D'|wbr }}|{{ 'R&amp;D'|linebreaksbr }}</p>", format="html", text_source="x",
+                     key="tests.wbr_literal")
+    assert "<p>R&amp;D|R&amp;D</p>" in _render(template, {}, kit).html
+
+
+@pytest.mark.parametrize(
+    ("text", "broken"),
+    [
+        pytest.param("x" * 15 + "e\u0301" + "y" * 5, "x" * 15 + "e\u0301<wbr>" + "y" * 5, id="combining-mark"),
+        pytest.param("x" * 15 + "\u2764\ufe0f" + "y" * 5, "x" * 15 + "\u2764\ufe0f<wbr>" + "y" * 5,
+                     id="variation-selector"),
+        pytest.param("x" * 15 + "\U0001f469\u200d\U0001f467" + "y" * 5,
+                     "x" * 15 + "\U0001f469\u200d\U0001f467<wbr>" + "y" * 5, id="zero-width-joiner"),
+        pytest.param("x" * 16 + "y" * 5, "x" * 16 + "<wbr>" + "y" * 5, id="plain-run"),
+    ],
+)
+def test_wbr_never_breaks_inside_what_a_reader_sees_as_one_character(text: str, broken: str) -> None:
+    assert wbr(text) == broken
+    assert [breakable(text, index) for index in (0, len(text))] == [True, True]
+
+
+def test_loop_output_is_charged_once_however_many_loops_enclose_it(plain: Any, kit: Any, work: Any) -> None:
+    """Each character a nested loop writes is charged by that loop alone, not again by every loop around it."""
+
+    del plain
+    source = "<p>{% for a in outer %}{% for b in a %}{% for c in b %}{{ c }}{% endfor %}{% endfor %}{% endfor %}</p>"
+    template = _mail(source, {"outer.*.*.*": "x"}, format="html", text_source="x", key="tests.once")
+    _render(template, {"outer": [[["abc"] * 3] * 3] * 3}, kit)
+    assert max(budget.output_charged for budget in work["passes"]) == 27 * len("abc")
+
+
 def test_only_a_markup_filter_returns_markup(plain: Any, kit: Any) -> None:
     """A filter's result is escaped though Django's filter hands on a safe input, marks its own result safe or returns
     its literal argument; a literal printed alone holds no <, > or "."""
@@ -1588,7 +1645,7 @@ def test_only_a_markup_filter_returns_markup(plain: Any, kit: Any) -> None:
 
 CHAIN_FILTERS = [
     "default:'d'", "upper", "lower", "capfirst", "title", "truncatechars:9", "truncatechars:10", "truncatechars:11",
-    "truncatewords:2", "linebreaksbr", "length", "floatformat", "pluralize", "yesno:'a,b'",
+    "truncatewords:2", "linebreaksbr", "wbr", "length", "floatformat", "pluralize", "yesno:'a,b'",
 ]
 """Every filter that reads a string, with arguments that cut where linebreaksbr writes <br>."""
 CHAIN_MESSAGES = ["aaaaaa\nbb cc", "aaaaaaa\nbb", "aaaaaaaa\nb", "&<>\"'\n\n", "a\n\n\nb", "1.5\n2"]
@@ -1618,10 +1675,12 @@ def test_no_chain_of_filters_lets_a_value_become_markup(kit: Any, longest: int) 
                 admitted += 1
                 for message in CHAIN_MESSAGES:
                     try:
-                        marker = walk.render({"m": message, "s": _harmless(TRUNCATING_SENDER)}, kit=kit).html
+                        marker = walk.render(
+                            {"m": message, "s": _harmless(TRUNCATING_SENDER)}, kit=kit, must_print=(),
+                        ).html
                     except ValidationError:
                         continue  # floatformat or pluralize refuses a message no float holds
-                    hostile = walk.render({"m": message, "s": TRUNCATING_SENDER}, kit=kit).html
+                    hostile = walk.render({"m": message, "s": TRUNCATING_SENDER}, kit=kit, must_print=()).html
                     _assert_value_stays_text(marker, hostile, TRUNCATING_SENDER, scriptings=(False,))
                     compared += 1
     assert admitted and compared
@@ -2078,7 +2137,7 @@ def test_a_lone_surrogate_is_refused_as_invalid_values(plain: Any, kit: Any) -> 
 
 
 def test_the_deepest_admitted_row_and_values_render(plain: Any, kit: Any) -> None:
-    """Tags nested 16 deep in each of four rows, three includes, two loops, eight-segment paths and a condition of
+    """Tags nested 16 deep in each of four rows, three includes, four loops, eight-segment paths and a condition of
     ten operators: the walk and the render stay far under Python's default recursion limit, so no RecursionError,
     which stays unconverted, can arise from a row."""
 
@@ -2093,13 +2152,13 @@ def test_the_deepest_admitted_row_and_values_render(plain: Any, kit: Any) -> Non
                          ("depth1", nested('{% include "parts/depth2" with x=x only %}'))):
         _row("part", name, format="html", source=source, text_source=source, variables={"x": "x"})
     deep = "a.b.c.d.e.f.g.h"
-    body = ("{% for o in outer %}{% for i in o.inner %}{% with x=i.v %}"
-            + nested('{% include "parts/depth1" with x=x only %}', 13)
-            + "{% endwith %}{% endfor %}{% endfor %}{{ " + deep + " }}")
-    template = _mail(body, {"outer.*.inner.*.v": "x", deep: "x"}, format="html", text_source=body,
+    body = ("{% for o in outer %}{% for i in o %}{% for j in i %}{% for k in j %}{% with x=k.v %}"
+            + nested('{% include "parts/depth1" with x=x only %}', 11)
+            + "{% endwith %}{% endfor %}{% endfor %}{% endfor %}{% endfor %}{{ " + deep + " }}")
+    template = _mail(body, {"outer.*.*.*.*.v": "x", deep: "x"}, format="html", text_source=body,
                      key="tests.deepest")
     assert _refusals(template) == []
-    values: dict[str, Any] = {"outer": [{"inner": [{"v": "Deep"}] * 10}] * 10}
+    values: dict[str, Any] = {"outer": [[[[{"v": "Deep"}] * 2] * 2] * 5] * 5}
     node = values
     for segment in deep.split("."):
         node = node.setdefault(segment, {}) if segment != "h" else node.setdefault(segment, "Eight")
@@ -3104,7 +3163,7 @@ def test_the_costliest_pass_does_bounded_work(plain: Any, kit: Any, work: dict[s
     del plain
     walk, values = _pass_case(name)
     with system_context(reason="tests.messaging_templates.render.work"):
-        walk.render(values, kit=kit)
+        walk.render(values, kit=kit, must_print=())
     trees, charges = PASS_WORK[name]
     assert work["trees"] == trees and _charges(work["passes"]) == charges
     # The charges are counted against the budget's own limits: the costliest cases reach them.
@@ -3200,7 +3259,7 @@ def test_pass_time(plain: Any, kit: Any, name: str) -> None:
     walk, values = _pass_case(name)
     started = time.process_time()
     with system_context(reason="tests.messaging_templates.render.timed"):
-        walk.render(values, kit=kit)
+        walk.render(values, kit=kit, must_print=())
     spent = time.process_time() - started
     print(f"pass CPU {name} {spent:.3f}s load {os.getloadavg()[0]:.0f}")  # noqa: T201 -- the report quotes it
     assert spent < _scaled(1.0), (spent, _scaled(1.0))

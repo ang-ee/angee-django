@@ -1193,9 +1193,12 @@ data through REBAC, never a queryset bypass.
   in role-hierarchy `includes`), never `roles_of`/`roleRefs` (a direct-grants UX
   hint that under-grants).
 - `rebac sync` persists the zed into DB `Schema*` tables, and the system checks
-  gate every subcommand on that persisted state — so editing the zed can deadlock
-  the sync. Unstick with `rebac --skip-checks sync --prune-stale --yes`, then
-  `check`; never smoke-test a zed against the shared example DB.
+  gate every subcommand on that persisted state. A relation a sync stored that the
+  installed apps no longer declare so is judged as the apps declare it, with
+  `rebac.W016` naming it until the next sync, so a renamed or removed backing
+  does not block `migrate` or the sync that retires it; a relation an
+  administrator edited is checked as stored and stays `rebac.E009`. Never
+  smoke-test a zed against the shared example DB.
 - The local backend compiles permissions into queries over application tables;
   it maintains no permission index. Run `migrate` and `rebac sync` to prepare
   the database and store the schema. There is nothing to rebuild or verify.
@@ -1357,7 +1360,11 @@ enriches parties treats that work as best effort — deferred with
 IAM stores the canonical person email:
 [`UserManager.normalize_email`](../../src/angee/iam/models.py) owns the rule
 and every save that writes `email` applies it, so lookups and the person-email
-unique constraint compare the stored column without SQL transforms.
+unique constraint compare the stored column without SQL transforms. It trims
+an address and cases its local part with the names a handle's spelling key reads
+([`angee.base.email_addresses`](../../src/angee/base/email_addresses.py)); its
+domain is lower-cased by iam's own rule, and the save refuses an email a
+non-ASCII space pads.
 
 [`ChecklistMixin`](../../src/angee/checklists/models.py) declares a model's checks:
 the `checklist()` classmethod lists ordered categories and items, which composed

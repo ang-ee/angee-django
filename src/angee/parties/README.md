@@ -361,13 +361,16 @@ Unicode, NFD and NFC, full-width letters and their ASCII, `ß` and `ss`. A label
 the standard library's `idna` codec cannot read or write stays as typed, so
 `xn--strae-oqa` (IDNA 2008's spelling of `straße`) is a domain of its own. A
 value with no `@` is no address and has no spelling key. A local part is
-lower-cased character by character (`Handle.normalize_local_part`), but a
-non-ASCII character whose lower case would be ASCII or of another length is kept
-as typed, so that no non-ASCII character turns into another mailbox's ASCII
-letter: the Kelvin sign is no `k`, so its address is never `kate@`'s handle, and
-`İ` stays `İ`, while `JOSÉ@` and `josé@` are one handle. The kept characters are
-computed from `str.lower`, never listed; a test pins today's two. An address and
-its domain are trimmed of ASCII whitespace only (`Handle.ADDRESS_WHITESPACE`), so a
+lower-cased (`normalize_local_part` in `angee.base.email_addresses`, which iam's
+account email key reads too), but a non-ASCII character whose lower case would be
+ASCII or of another length is kept as typed, so that no non-ASCII character turns
+into another mailbox's ASCII letter: the Kelvin sign is no `k`, so its address is
+never `kate@`'s handle, and `İ` stays `İ`, while `JOSÉ@` and `josé@` are one
+handle. Each run between kept characters is lower-cased whole, so `ΟΔΟΣ@` is
+`οδος@`, with the final sigma `str.lower` gives, and `οδοσ@` an address of its
+own. The kept characters are computed from `str.lower`, never listed; a test pins
+today's two. An address and its domain are trimmed of ASCII whitespace only
+(`ADDRESS_WHITESPACE`, beside it), so a
 value padded with a non-ASCII space, at either end of the local part or the domain,
 keeps the space in its key and is a handle of its own, never the plain address's.
 Before the `@` such a value is no address (`Handle.is_email_address`); after it, it
@@ -428,9 +431,12 @@ load 44 to 51). A host that provisions before it has authored the migration
 adding the column fails on the missing column.
 
 Both key repairs walk through `repair_keys` (batches of `REPAIR_BATCH`, a
-savepoint per row: a row whose write raises is logged and counted, and the rest
-are written); the handle repair selects by its version's index, the organization
-repair by a full scan, since `domain` is written like any field. A repair is no
+savepoint per row: a row whose write meets an error of its own data, an integrity
+or data error, is logged and counted, and the rest are written; any other error,
+a missing changeset boundary or a lost connection among them, stops the run, the
+batch or fold in progress is rolled back, and the next run resumes it); the
+handle repair selects by its version's index, the organization repair by a full
+scan, since `domain` is written like any field. A repair is no
 edit: each writes its key columns alone, by a queryset update that records one
 version of the row in the run's changeset, so `updated_at` (which orders lists)
 stays as it was. A queryset update sends no `post_save`: a repaired handle key (the
@@ -472,9 +478,12 @@ makes a second row. It saves in batches of `REPAIR_BATCH` (500) rows
 (`repair_keys`), each in its own transaction, so an interrupted provision keeps what it
 saved and the next one resumes. Every batch starts after the last key the run
 selected, so a run selects no row twice and ends: a row deleted or already
-saved by another process is passed, and a row whose write raises is rolled
-back alone, logged, counted ("The keys of N handle(s) could not be saved;
-...") and left for the next run while the rest are saved. A live email handle
+saved by another process is passed, and a row whose write meets an error of
+its own data is rolled back alone, logged, counted ("The keys of N handle(s)
+could not be saved; ...") and left for the next run while the rest are saved,
+and the command then ends non-zero (`KeyRepairIncomplete`), which a provision
+writes to its error output before it goes on to its other repairs; any other
+error stops the run. A live email handle
 that spells the address of another live one (two rows an earlier rule kept
 apart) is deferred from its batch and, after the batch commits, folded in a
 transaction of its own: the two rows are locked in the identity order, the

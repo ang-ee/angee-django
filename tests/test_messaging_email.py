@@ -211,6 +211,23 @@ def test_a_default_sender_the_transport_cannot_carry_is_refused_before_any_mail_
         require_carried("jörg@example.test", key="channel")
 
 
+@override_settings(MAILERS=TRANSPORT)
+@pytest.mark.parametrize("sender", [
+    "desk@example.test\u00a0", "Desk <desk@example.test>\u00a0", "\u3000desk@example.test", "desk@example.test\u3000",
+])
+def test_a_sender_setting_a_non_ascii_space_pads_is_refused_not_trimmed(sender: str) -> None:
+    """Only ASCII whitespace trims an address: a channel's ``from_email`` or ``DEFAULT_FROM_EMAIL`` padded with another
+    space is refused under ``channel``, and the deployment then has no system mail."""
+
+    backend = AnymailEmailChannelBackend(SimpleNamespace(config={"from_email": sender}))
+    with pytest.raises(ValidationError, match="Configure a valid sender address"):
+        backend.outbound_sender()
+    with override_settings(DEFAULT_FROM_EMAIL=sender):
+        assert not SystemChannelBackend.system_mail_configured()
+    trimmed = AnymailEmailChannelBackend(SimpleNamespace(config={"from_email": f" {sender.strip()}\t"}))
+    assert trimmed.outbound_sender()[1] == "desk@example.test"
+
+
 @override_settings(MAILERS=NO_TRANSPORT)
 def test_default_sender_requires_a_configured_transport() -> None:
     backend = AnymailEmailChannelBackend(SimpleNamespace(config={"from_email": "sender@example.test"}))

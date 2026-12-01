@@ -12,13 +12,7 @@ from django.apps import apps
 from rebac import system_context
 
 from angee.brandkit.testing.models import BrandKit
-from angee.decisions_messaging.models import (
-    DIGEST_LINKS,
-    DIGEST_TEMPLATE_KEY,
-    QUESTION_LINK,
-    DecisionNoticeOccasion,
-    mail_reason,
-)
+from angee.decisions_messaging.models import DIGEST_TEMPLATE_KEY, DecisionNoticeOccasion, mail_reason
 from angee.decisions_messaging.testing.drivers import MAIL_ADDONS, install_decision_mail, load_mail_templates
 from angee.messaging_templates.testing.models import MessageTemplate
 from angee.resources.testing.models import Resource
@@ -54,6 +48,29 @@ def test_the_shipped_rows_load_as_baselines_and_a_reload_changes_nothing(library
     assert (result.created, result.updated) == (0, 0)
 
 
+@pytest.mark.parametrize(
+    ("key", "declared"),
+    [
+        pytest.param(DecisionNoticeOccasion.ASKED.template_key, ("question.tables.*.rows.*.*", "question.url"),
+                     id="asked"),
+        pytest.param(DecisionNoticeOccasion.REMINDER.template_key, ("question.tables.*.rows.*.*", "question.url"),
+                     id="reminder"),
+        pytest.param(DIGEST_TEMPLATE_KEY, ("questions.*.facts.*.value", "questions.*.url"), id="digest"),
+    ],
+)
+def test_each_shipped_occasion_declares_the_link_and_the_facts_every_mail_must_print(
+    library: Any, key: str, declared: tuple[str, ...],
+) -> None:
+    """No code states what a decision mail must print: each loaded baseline of its key does, in every language.
+
+    The question's link, and its facts as the mail shows them (an asked or reminder mail's table cells, a digest's
+    lines), so an override that leaves the facts out is refused rather than mailing without them."""
+
+    shipped = [row for (kind, row_key, _), row in library["rows"].items() if (kind, row_key) == ("template", key)]
+    assert shipped and all(tuple(row.must_print) == declared for row in shipped), key
+    assert MessageTemplate.objects.key_must_print("template", key) == declared
+
+
 def test_every_shipped_row_renders_its_sample_with_no_warning(library: Any) -> None:
     with system_context(reason="tests.decisions_messaging.templates"):
         for row in library["rows"].values():
@@ -68,17 +85,18 @@ def test_every_shipped_row_renders_its_sample_with_no_warning(library: Any) -> N
 
 
 @pytest.mark.parametrize(
-    ("key", "must_print"),
+    "key",
     [
-        pytest.param(DecisionNoticeOccasion.ASKED.template_key, QUESTION_LINK, id="asked"),
-        pytest.param(DecisionNoticeOccasion.REMINDER.template_key, QUESTION_LINK, id="reminder"),
-        pytest.param(DIGEST_TEMPLATE_KEY, DIGEST_LINKS, id="digest"),
+        pytest.param(DecisionNoticeOccasion.ASKED.template_key, id="asked"),
+        pytest.param(DecisionNoticeOccasion.REMINDER.template_key, id="reminder"),
+        pytest.param(DIGEST_TEMPLATE_KEY, id="digest"),
     ],
 )
 def test_each_shipped_occasion_sends_its_sample_through_the_system_send_in_the_default_kit(
-    library: Any, settings: Any, key: str, must_print: tuple[str, ...],
+    library: Any, settings: Any, key: str,
 ) -> None:
-    """The rows the resource loader installed, sent as the bridge sends them: named work, ``must_print``, no kit."""
+    """The rows the resource loader installed, sent as the bridge sends them: named work, no kit, each held to what
+    its key's shipped rows declare it must print."""
 
     settings.MAILERS = MAILERS
     settings.DEFAULT_FROM_EMAIL = "Angee <noreply@example.test>"
@@ -88,6 +106,6 @@ def test_each_shipped_occasion_sends_its_sample_through_the_system_send_in_the_d
     with system_context(reason=mail_reason(key)):
         row = templates.effective("template", key)
     message = templates.send_as_system(
-        row, reason=mail_reason(key), to="reader@example.test", values=row.sample, must_print=must_print,
+        row, reason=mail_reason(key), to="reader@example.test", values=row.sample,
     )
     assert message.pk is not None

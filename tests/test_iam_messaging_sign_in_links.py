@@ -256,6 +256,17 @@ def _redeem(token: str, ip: str = "198.51.100.1") -> Any:
     return authenticate(_at(ip), **sign_in_credentials(token))
 
 
+def test_every_language_of_the_shipped_mail_declares_the_link_it_must_print(deliverable):
+    """No code states what the sign-in mail must print: its loaded baselines do, in each language they ship."""
+
+    del deliverable
+    key = "iam_messaging.sign_in_link"
+    shipped = MessageTemplate._base_manager.filter(kind="template", key=key, is_baseline=True)
+    assert sorted(row.language for row in shipped) == ["en", "es"]
+    assert all(row.must_print == ["link"] for row in shipped)
+    assert MessageTemplate.objects.key_must_print("template", key) == ("link",)
+
+
 def test_issue_records_one_system_mail_to_the_account_and_stores_only_its_digest(deliverable, iam_admin, sent, caplog):
     target = _person("guest-ada")
     with caplog.at_level(logging.DEBUG):
@@ -383,6 +394,8 @@ def test_issue_requires_the_permission_and_an_actor_or_the_system(
         ({"email": "jörg@example.com"}, "no valid email address"),
         # ... and refuses a quoted local part holding an escaped space, which Django's own validator admits (invalid).
         ({"email": '"a\\ b"@example.com'}, "no valid email address"),
+        # ... and the Kelvin sign, which the account keeps as typed, never the k one's mailbox.
+        ({"email": "\u212aate@example.com"}, "no valid email address"),
     ],
 )
 def test_issue_refuses_ineligible_accounts_and_sends_nothing(deliverable, iam_admin, attrs, refusal):

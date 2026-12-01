@@ -25,6 +25,7 @@
     link: The single-use sign-in link the server builds; whoever opens it can sign in once.
     expires_at: When the link stops working.
     person.first_name: The recipient's first name; may be empty.
+  must_print: [link]
   sample:
     link: https://app.example.test/sign-in-link#token=usr_sample.not-a-real-secret
     expires_at: '2026-11-28T09:30:00+00:00'
@@ -54,6 +55,7 @@
     link: The single-use sign-in link the server builds; whoever opens it can sign in once.
     expires_at: When the link stops working.
     person.first_name: The recipient's first name; may be empty.
+  must_print: [link]
   sample:
     link: https://app.example.test/sign-in-link#token=usr_sample.not-a-real-secret
     expires_at: '2026-11-28T09:30:00+00:00'

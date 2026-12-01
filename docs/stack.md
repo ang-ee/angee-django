@@ -73,7 +73,7 @@ It has no task or scheduler dependency.
 | python-dateutil | RFC-5545 recurrence-rule parsing and expansion (`rrulestr`); calendar arithmetic (`relativedelta`) | `angee.scheduling` owns recurrence — `RecurrenceField` (a validated RRULE column) + `Recurrence.occurrences(window, zone=)` and `Recurrence.get_occurrence_after`, bounded, timezone-aware expansion in a named zone or the project `TIME_ZONE` — and due rules: a `DueRule` in a `DueRuleField`, whose calendar offsets and alignments are `relativedelta` steps |
 | phonenumbers | Region-aware telephone parsing, validation, matching, and E.164 formatting | `parties.Handle.normalize_value` parses phone/WhatsApp values with `region=None`, so canonical E.164 input requires a leading `+country` code; invalid, impossible, or region-unknown values use the digit-only comparison fallback, and signature evidence mines only `PhoneNumberMatcher` matches through the same owner |
 | channels + channels-redis + uvicorn | ASGI/WebSocket transport and serving; Redis-backed channel layer for cross-process fanout | The GraphQL Channels owner validates WebSocket Origins against the request origin and Django CSRF trusted origins, with loopback allowed in DEBUG; GraphQL subscription mounting; uvicorn serves the composed ASGI app and sends the host lifespan that enters explicit addon contexts; MCP contributes FastMCP's public `app.lifespan(app)` in every worker. GraphQL selects `CHANNEL_REDIS_URL`, then `REDIS_URL`, then a Redis `CELERY_BROKER_URL`; in-memory delivery is allowed for DEBUG hosts without a Celery broker or explicit isolated tests (`angee.graphql.E003`; `enqueue_task` sends through `send_task`, which never runs eagerly). Change-group membership is a lease each live subscriber renews, so members orphaned by a restart expire, and the layer's Redis socket reads outlast its blocking receive because redis-py 8 defaults every read to 5 s (`angee.graphql.constants`) |
-| django-zed-rebac >= 0.38.0, < 0.39 | Native REBAC engine, Zed composition/introspection, actor-scoped reads and writes over live ORM-backed relations compiled into one actor-independent statement, kept per process including reads bounded to the ids they name (the ids bound in power-of-two slots) (equal permission id sets across embedded SELECT scopes share one outer `WITH RECURSIVE` in dependency order; differently bound templates and writes retain nested definitions; parametric embeddings share one application-clock instant per outer SELECT; `django-cte>=5.0.1,<5.1`, tested at 5.0.1), a permission's constant arms, its own and those inherited through single-path field arrows, decided per arm by one witness statement inside an evaluator scope, so permissions whose arms overlap share answers (a positive inherited answer compiles the target as its constant recheck with live-target membership, so an administrator's inherited reads skip whole-table enumeration; once per request per distinct arm and database alias wherever the decision cache may keep it: for a type none of whose decisions reads a model column, following the compiler's dependency graph; where one does, as through Angee's field-backed `auth/user#person`, an actor who holds an arm is decided again at each read), statements inside an evaluator scope compiled for the stored grants their actor can hold (one profile statement per scope, actor and database reads which stored relations name the actor, directly, by wildcard or through stored subject sets; an arm outside that profile is left out in granting positions only, never under a subtraction; on PostgreSQL a constant arm left out keeps `(SELECT FALSE)` in its place, so the planner sizes each id set as the full statement does; the profile reads at most 1,000 rows that name the actor and 1,000 that name its subject sets, and past that knows a relation by name on every type, so its cost does not grow with the one grant a [Changeset](../src/angee/provenance/models.py) writes for its actor; a point check reads the profile again before it answers no; the profile is read again after a library relationship write, and at each compile while the transaction holds uncommitted relationship writes, until that transaction ends; `REBAC_ACTOR_PROFILES`, on by default), gated-field projections decided once per batch, the lazy explicit-actor `permission_expression` row projection, batched candidate checks (`held`, `held_many`), memberships and stored relationship cleanup; declared base-manager preservation and one schema snapshot per queryset fetch; save-authorized Django uniqueness/constraint validation; public `proposed_forward_relationships`, `generic_target`, `model_identities`, `resource_id_attr` and `user_subject_type` identity/projection owners; shared stored-relationship `referencing()` queries; native database-alias and manager checks | The [base addon](../src/angee/base/pyproject.toml) owns the dependency; GraphQL adds its compatible native extra and the dev group adds CEL validation fixtures. REBAC SELECT roots share id sets automatically; the [timeline](../src/angee/timeline/reading.py) opts its plain `with_cte` roots in through public `rebac.share_id_sets`, preserving each branch's authorization and one statement per read. Addon schema composition, caveat refusal (`angee.E024`), [filtered visibility](backend/guidelines.md#rebac), resource grant policy and IAM product surfaces compose those public owners; [GraphQL permission projections](../src/angee/graphql/capabilities.py) and roster readability compose `permission_expression`; change-subscription field redaction composes the batched field visibility (`visible_id_sets`). The swappable [Changeset](../src/angee/provenance/models.py) projects admitted actor tuples from the loaded schema. A [workflow step body](../src/angee/workflows/runner.py) reads inside one evaluator scope, as a request and a GraphQL operation do. Native Django 6.1 fetch modes pass through the model construction chain |
+| django-zed-rebac >= 0.39.0, < 0.40 | Native REBAC engine, Zed composition/introspection, actor-scoped reads and writes over live ORM-backed relations compiled into one actor-independent statement, kept per process including reads bounded to the ids they name (the ids bound in power-of-two slots) (equal permission id sets across embedded SELECT scopes share one outer `WITH RECURSIVE` in dependency order; differently bound templates and writes retain nested definitions; parametric embeddings share one application-clock instant per outer SELECT; `django-cte>=5.0.1,<5.1`, tested at 5.0.1), a permission's constant arms, its own and those inherited through single-path field arrows, decided per arm by one witness statement inside an evaluator scope, so permissions whose arms overlap share answers (a positive inherited answer compiles the target as its constant recheck with live-target membership, so an administrator's inherited reads skip whole-table enumeration; once per request per distinct arm and database alias wherever the decision cache may keep it: for a type none of whose decisions reads a model column, following the compiler's dependency graph; where one does, as through Angee's field-backed `auth/user#person`, an actor who holds an arm is decided again at each read), statements inside an evaluator scope compiled for the stored grants their actor can hold (one profile statement per scope, actor and database reads which stored relations name the actor, directly, by wildcard or through stored subject sets; an arm outside that profile is left out in granting positions only, never under a subtraction; on PostgreSQL a constant arm left out keeps `(SELECT FALSE)` in its place, so the planner sizes each id set as the full statement does; the profile reads at most 1,000 rows that name the actor and 1,000 that name its subject sets, and past that knows a relation by name on every type, so its cost does not grow with the one grant a [Changeset](../src/angee/provenance/models.py) writes for its actor; a point check reads the profile again before it answers no; the profile is read again after a library relationship write, and at each compile while the transaction holds uncommitted relationship writes, until that transaction ends; `REBAC_ACTOR_PROFILES`, on by default), gated-field projections decided once per batch, the lazy explicit-actor `permission_expression` row projection, batched candidate checks (`held`, `held_many`), memberships and stored relationship cleanup; declared base-manager preservation and one schema snapshot per queryset fetch; save-authorized Django uniqueness/constraint validation; public `proposed_forward_relationships`, `generic_target`, `model_identities`, `resource_id_attr` and `user_subject_type` identity/projection owners; shared stored-relationship `referencing()` queries; native database-alias and manager checks | The [base addon](../src/angee/base/pyproject.toml) owns the dependency; GraphQL adds its compatible native extra and the dev group adds CEL validation fixtures. REBAC SELECT roots share id sets automatically; the [timeline](../src/angee/timeline/reading.py) opts its plain `with_cte` roots in through public `rebac.share_id_sets`, preserving each branch's authorization and one statement per read. Addon schema composition, caveat refusal (`angee.E024`), [filtered visibility](backend/guidelines.md#rebac), resource grant policy and IAM product surfaces compose those public owners; [GraphQL permission projections](../src/angee/graphql/capabilities.py) and roster readability compose `permission_expression`; change-subscription field redaction composes the batched field visibility (`visible_id_sets`). The swappable [Changeset](../src/angee/provenance/models.py) projects admitted actor tuples from the loaded schema. A [workflow step body](../src/angee/workflows/runner.py) reads inside one evaluator scope, as a request and a GraphQL operation do. Native Django 6.1 fetch modes pass through the model construction chain |
 | django-axes >= 9.0 | Login failure throttling at Django's `authenticate()`/auth-backend signal seam | IAM composes the app, standalone backend, and middleware so password and other credential GraphQL logins (an emailed sign-in link, `angee.iam_messaging`) stay thin `authenticate(request=...)` callers, one attempt per request (`angee.iam.auth.authenticate_once`); IAM's autoconfig owns the policy (one-hour cool-off, no reset on success, and the username and spent-credential whitelist callables, which use axes 9's `AXES_USERNAME_CALLABLE(request, credentials)` and `AXES_WHITELIST_CALLABLE` signatures) |
 | django-sqids + sqids | Opaque external IDs and the native reversible codec | The [base manifest](../src/angee/base/pyproject.toml) declares both libraries; `base.models.identity.SqidMixin` and `base.fields.identity.SqidField` own model identity and NULL-safe join decoding; GraphQL owns its boundary scalar |
 | django-simple-history >= 3.13, < 4 | Shadow history tables, field copying, and revert; the stock release is declared by the [provenance manifest](../src/angee/provenance/pyproject.toml) | [`HistoryMixin`](../src/angee/provenance/contrib/angee/history.py) and [`StatementRecords`](../src/angee/provenance/statements.py) compose source/donor tracking and typed assertions; `ModelHistory`/`ModelHistoryManager` subclass 3.13's generator and bulk-construction internals (`bulk_history_create`, `custom_historical_attrs`, the historical class's `tracked_fields` and `get_default_history_user`), which sets the floor and the major cap; `ModelHistory` wraps the native `instance` reconstruction so excluded columns load as system bookkeeping; statement registration is separate from history; [`changeset()`](../src/angee/provenance/context.py) attributes history to the Django-swappable [`Changeset`](../src/angee/provenance/models.py); captured addons declare `angee.provenance` for that default storage |
@@ -90,6 +90,7 @@ It has no task or scheduler dependency.
 | django-yamlconf | Native YAML overlays, merge syntax and source provenance | `angee.base.conf` loads bounded authored/deployment settings; `django_compose.conf` composes ordered app contributions and owns strict error handling without losing structural provenance |
 | django-environ | Typed boot environment access and URL parsers | `angee.base.conf` reads Angee deployment env vars and honors the standard service URLs a deployment injects — `DATABASE_URL`→`DATABASES`, `CACHE_URL`→`CACHES` — override-safe (an explicit project setting wins), falling back to the SQLite/Django floor when unset. |
 | psycopg pool | Bounded PostgreSQL connections per process through Django's native `OPTIONS.pool` | `angee.base.conf` maps `ANGEE_DB_POOL`, `ANGEE_DB_POOL_MIN_SIZE`, `ANGEE_DB_POOL_MAX_SIZE`, and `ANGEE_DB_POOL_TIMEOUT` into the PostgreSQL database config when enabled. The stack template enables it only for production Django workers; Celery and management jobs keep Django's short-lived connection default. |
+| psycopg prepared statements | Statements a PostgreSQL connection prepares and plans once, through Django's native `server_side_binding` and `prepare_threshold` options, and psycopg's per-connection cap on them | `angee.base.conf` sets both options on a PostgreSQL `DATABASE_URL` when `ANGEE_DB_PREPARED_STATEMENTS` is on (off by default) and refuses a URL that names them; the ASGI server applies `ANGEE_DB_PREPARED_STATEMENTS_MAX` to each connection it opens. [Prepared statements](#prepared-statements) says when it pays, what it costs and where it must stay off. |
 | sentry-sdk >= 2.71 | Error and event transport; its Django, Celery and logging integrations; `SENTRY_DSN` / `SENTRY_ENVIRONMENT` / `SENTRY_RELEASE` read from the environment | [`angee.base.conf`](../src/angee/base/conf/__init__.py) starts it when `SENTRY_DSN` is set (stack input `sentry_dsn`), after addon settings compose or before a composition failure propagates. Native integrations retain PII, frame locals and request bodies in the process. GraphQL's [autoconfig](../src/angee/graphql/autoconfig.py) excludes native Strawberry HTTP error capture through `SENTRY_DISABLED_INTEGRATIONS`, and [`AngeeSchema`](../src/angee/graphql/schema.py) writes nothing to Strawberry's `strawberry.execution` logger. Unexpected resolver errors arrive once through the logging integration as the schema sanitizer's record (class, path, frames; no exception value, request text or variable) |
 | django-silk >= 5.6, < 6 | Live request recording: headers, bodies, responses, each ORM statement with its traceback and timing, optional cProfile profiling, and the inspection UI; its own middleware, models, migrations and `SILKY_*` settings | Opt-in at the [server](../src/angee/server/autoconfig.py): the `profiling` extra installs it and a project roots `silk` in `INSTALLED_APPS`. The server then prepends silk's middleware, mounts its UI at `profiling/` (assets through Django's DEBUG-only static view) for actors the `ANGEE_PROFILING_PERMISSION` hook admits (IAM contributes platform admins) and refuses it with `DEBUG` off unless `ANGEE_PROFILING_ALLOW_PRODUCTION` is true (`angee.server.E002`). Off by default: no app, middleware, route or tables |
 | django-anymail | Vendor-neutral Django email backend API across transactional ESPs, plus the deterministic test backend | `angee.messaging` renders outbound `Message` parts and envelopes into `AnymailMessage` and delivers them through the one mailer a deployment names `MAILERS["transport"]` (an Anymail ESP backend with `ANYMAIL`/`ANYMAIL_*` settings, or Django's SMTP backend); Django's default mailer is messaging's system mailer, which records each email Django sends on the system channel as system mail. An unconfigured stack declines delivery without touching Django's implicit localhost SMTP backend |
@@ -266,6 +267,133 @@ migrations, imports, the operator's jobs and other management commands never
 load that entrypoint and keep the server's own timeout. Change it in project
 settings or through the `ANGEE_WEB_STATEMENT_TIMEOUT` environment variable.
 
+#### Prepared statements
+
+`ANGEE_DB_PREPARED_STATEMENTS` (off by default) makes a PostgreSQL connection prepare
+the statements it repeats, through Django's native `server_side_binding` and
+`prepare_threshold` options
+([`enable_prepared_statements`](../src/angee/base/conf/__init__.py)). psycopg prepares a
+statement on its second execution on a connection. PostgreSQL plans a prepared
+statement for its values on its first five executions, may then build a generic plan,
+and keeps reusing it without planning again while its estimated cost is no higher than
+the plans it replaced (`plan_cache_mode = auto`, which the framework never changes).
+
+**Set it on the web service only.** In a stack, put it in the Django web service's
+environment, beside the `ANGEE_DB_POOL` the stack template sets there. Set as a project
+setting or in an environment shared by every service, it also reaches Celery workers and
+management jobs (see *Workers and jobs* below).
+
+**Where it applies.** Only the `default` database that a `DATABASE_URL` builds with one
+of the four PostgreSQL engines django-environ selects, PostGIS among them, as with
+`ANGEE_DB_POOL` and the [JIT rule](backend/guidelines.md#rules); a project-defined
+`DATABASES` and any other engine, a custom backend path included, are left alone.
+Server-side binding is verified on the `postgresql` engine only, not on PostGIS or the
+django-prometheus engines, so a PostGIS host verifies its geometry reads and writes, and
+a django-prometheus host its reads and writes, before turning the switch on. While
+the setting is on, a `DATABASE_URL` that names `server_side_binding` or
+`prepare_threshold` stops the boot, as the pool refuses a URL's `CONN_MAX_AGE`, even where
+a project-defined `DATABASES` takes precedence. While it is off, the URL builds exactly
+what django-environ parses, with `-c jit=off` before its libpq `options`.
+
+**It pays only while each connection's working set stays under its cap.**
+`ANGEE_DB_PREPARED_STATEMENTS_MAX` (default 100, psycopg's own) is each connection's
+`prepared_max` in psycopg, which enforces it only when the connection runs a statement
+new to it: it then drops the least recently used prepared statement past the cap, one for
+each new statement. A statement prepared on its second execution is added without
+dropping any, so the cap is not a hard bound and a connection can hold up to twice as
+many. psycopg also remembers only a cap's worth of statements it has run once; one pushed
+out of that list before its second execution starts over, so above the cap only the
+statements a session repeats most are prepared, and the gain shrinks to theirs. The
+ASGI server applies the cap to every connection it opens, pooled or not, and stops at
+boot on a value that is not a whole number of at least 1; processes that do not serve
+HTTP (Celery workers, `migrate`, other commands) keep psycopg's 100. Statement text
+differs between actors with different grant profiles, so the working set grows with the
+number of such actors a connection serves.
+
+What the setting saves is PostgreSQL parsing a repeated statement again and, once it
+runs on a generic plan, planning it again. It pays where that is a large share of a
+read's time: wide statements, as permission-scoped reads are, over data on which they
+execute quickly. Planning is saved only from the execution on which a statement takes
+its generic plan, and the gain is largest while the cap holds the connection's whole
+working set.
+
+**Generic plans can be slower.** PostgreSQL chooses a generic plan on estimated cost, not
+on the values of the request, and for skewed values (one very large tenant, one very
+active user) it can be much slower than a plan made for those values. Compare the host's
+own reads with the setting on and off; if they slow down with it on, turn it off.
+
+**It costs PostgreSQL memory.** A prepared statement holds its query tree, and its
+generic plan once chosen, in the backend process of its connection for as long as it
+stays prepared, so each connection holds the trees and plans of its working set, up to
+twice its cap. Both grow with the statement, and a permission-scoped read is wide. The
+bound is
+**`serve_workers × db_pool_max_size × 2 × ANGEE_DB_PREPARED_STATEMENTS_MAX × statement size`**:
+every pooled connection of every web worker can hold twice the cap of statements, though
+a connection normally holds only what its working set needs. Raising the cap, the pool or
+the worker count raises the bound in proportion; measure the backends' memory on the host
+before raising any of them.
+
+**Schema changes need the operator's chained restart.** A migration that changes the
+type of a column a prepared statement returns (a `CharField`'s `max_length`, a
+`DecimalField`'s precision, an integer to a big integer) makes that statement fail with
+"cached plan must not change result type", on every request on each connection that
+prepared it, until that connection discards its prepared statements (the next
+paragraph), the pool closes it as idle (`max_idle`, 600 s by default) or old
+(`max_lifetime`, 3,600 s by default), or the service restarts. A
+statement that only filters on the changed column plans again and keeps working; adding
+a column, a default or an index, or dropping `NOT NULL`, is harmless. Apply schema
+changes through the operator's chained restart, which holds the services stopped while
+migrations run; never migrate against serving workers with the setting on.
+
+**A rollback or a DDL statement discards a connection's prepared statements.** A
+transaction rollback always does: Django's `connection.rollback()`, which a failed
+outermost `atomic` block runs (a permission denial or an integrity error inside one),
+makes psycopg deallocate every statement the connection prepared. A rollback to a
+savepoint, which a failed nested `atomic` block runs, and an `ALTER` or a `DROP` are
+statements psycopg executes like any other, and they discard only when their text is new
+to the connection: psycopg reads a statement's outcome when it first meets its text.
+Django numbers its savepoints, so a rollback to one is normally a new text; a text met
+before, when the connection had nothing prepared to discard, is itself prepared on its
+next run and discards nothing. Discarded statements pay their planned executions again.
+
+**Keep it off behind PgBouncer older than 1.22, or with `max_prepared_statements = 0`, or
+where psycopg runs on a libpq older than 17.** psycopg sends `DEALLOCATE ALL` when it
+discards a connection's statements, which PgBouncer accepts from 1.22, and PgBouncer
+routes a session's named prepared statements in transaction pooling only while
+`max_prepared_statements` is above 0. To drop a single statement past the cap, psycopg
+sends the protocol's Close message, which PgBouncer routes, only on libpq 17 or later; on
+an older libpq it sends `DEALLOCATE _pg3_N`, which PgBouncer does not route. The
+`psycopg[binary]` wheel the framework locks bundles libpq 18, and
+`psycopg.pq.version()` reports the one in use. psycopg's own pool (`ANGEE_DB_POOL`) is
+fine.
+
+**Server-side binding limits.** Under server-side binding PostgreSQL receives each
+parameter apart from the statement text. Four things Django's default binding accepts
+then fail:
+
+- **An untyped parameter in raw SQL.** `%s IS NULL` raises "could not determine data type
+  of parameter"; an addon's raw SQL casts it (`%s::text IS NULL`).
+- **`GROUP BY` over a nested expression that carries a parameter.** Where a parameterised
+  annotation is grouped by and also used inside another selected expression, PostgreSQL
+  does not see the two as one expression and raises "must appear in the GROUP BY clause"
+  ([Django ticket 34255](https://code.djangoproject.com/ticket/34255)). An expression
+  Django groups by its position in the select list is unaffected.
+- **More than 65,535 parameters in one statement.** Django does not split an `__in` list
+  on PostgreSQL, so `pk__in` with more values fails with the setting on and passes with
+  it off.
+- **Several commands with parameters in one raw statement.** PostgreSQL refuses it
+  ("cannot insert multiple commands into a prepared statement"); without parameters such
+  a statement still runs.
+
+**Workers and jobs.** Where the setting reaches them, Celery workers and management jobs
+(the provision job's `migrate` among them) bind parameters on the server and prepare
+repeated statements under psycopg's cap of 100. Their connections close after each task
+or command, so preparing gains them nothing and holds memory while they run. Migrations
+still pass: a statement carrying several commands, as Django's schema editor sends to add
+a foreign-key column, is never prepared, and a single-command DDL statement is prepared
+only if the same text runs twice on one connection, which is harmless. The server-side
+binding limits above apply there too.
+
 ## Frontend
 
 | Pick | Owns | Angee adds |
@@ -280,7 +408,7 @@ settings or through the `ANGEE_WEB_STATEMENT_TIMEOUT` environment variable.
 | graphql-ws 6 + 5 | GraphQL WebSocket lifecycle for the Hasura live provider and daemon-owned operator transport | Endpoint derivation, connection params, retry policy, and the operator daemon subscription + raw log socket transport — request/response now rides a Refine `operator` data provider, leaving only the intrinsically streaming surfaces on this ws transport. Two majors resolve honestly: the Hasura live provider pulls `graphql-ws@6` (the peer of `@refinedev/hasura@7`), while the operator daemon transport pins `^5.16.2` |
 | GraphQL Code Generator (client-preset) + @graphql-typed-document-node/core + graphql-tag | Generated TypeScript schema and operation types from emitted Django SDL and daemon-owned SDL, as `TypedDocumentNode` documents; `graphql-tag` parses the schema-independent core document | `@angee/app` owns the one `angee-web-codegen` CLI: it reads `runtime/web/manifest.json`, generates each Django schema from `runtime/schemas/<schema>.graphql` (routing documents by filename: `documents.ts`/`documents.console.ts` → console, `documents.public.ts` → public), derives authored action/aggregate/group/delete-preview/repair-choices/save documents, and emits the composed `runtime/web/app.ts`. The operator daemon joins the same pass as an external `web/package.json` `angee.codegen` entry — its committed SDL read straight from the operator package, scanning only `documents.daemon.ts`, with a bare `typescript` types module the console re-exports. Addon-authored operations carry no hand-written result/variables types; the framework's `BaseImplChoices` is hand-typed against its core-owned Python projection so the React packages remain independent of a composed schema fixture. |
 | TanStack Router | Type-safe routing and search params | `defineAddon` to `createApp` route composition and flat URL search codec |
-| react-hook-form >= 7.81 | Native values, dirty/touched state, validation execution, errors and submission | Angee field/relation/required policy, action dialogs, atomic line diffs and Refine core read/write transport; resetDefaultValues advances submitted defaults while preserving later edits |
+| react-hook-form >= 7.92 | Native values, dirty/touched state, validation execution, errors and submission | Angee field/relation/required policy, action dialogs, atomic line diffs and Refine core read/write transport; resetDefaultValues advances submitted defaults while preserving later edits |
 | TanStack Table | Native pagination/sorting/selection state, row models and commands, including the order of a browser list's groups | Thin adapters to `@angee/metadata`'s ResourceQuery for predicates, row accessors and group identity; Refine transport, route/favorite state and grouped/board presentation; the URL and a saved view keep the whole sort order (`sort=status:asc,rank:desc`); the table state hands the table each group axis's key ascending, ahead of that order, and the axis's column carries the direction `GroupAxis.direction` gives in its own comparator (`GroupAxis.compareGroups`), which `sortUndefined` cannot express: the library turns a missing value with a descending key and never ties two |
 | TanStack Query | One native authored-read cache, finite/infinite options, observers, retries, cancellation and mutation state | Provider/document/variables identity, canonical model invalidation interests, deduplicated Refine auth/notification policy and operator snapshot cache writes. The app's [connection boundary](../packages/app/src/providers/connection.tsx) composes one bounded recovery query over the shared transport gate; no per-request outage retry loops or mutation replay. UI event mutations use native `useMutation` terminal handling; when the surface owns error feedback, Refine's native per-call `errorNotification: false` prevents a competing notification while retaining auth error handling. Messaging owns fixed-window reads and retained-ID revalidation over native InfiniteData; see [migration notes](frontend/upstream-reuse.md) |
 | TanStack Virtual >= 3.14.10 | Row and column virtualization, native end anchoring | Long-list wiring; transcripts compose the native `anchorTo: "end"` lifecycle |
@@ -399,7 +527,8 @@ calendar.
 | sqlparse >= 0.6, < 0.7 | Django's SQL tokenizer and parser, including outer statements after CTE definitions | The `angee-base[testing]` extra declares its direct use by [`angee.base.testing.queries`](../src/angee/base/testing/queries.py); query budgets classify outer statements without counting permission CTE bodies as data loads |
 | Hypothesis | Property-based and stateful (`RuleBasedStateMachine`) tests of domain owners | Order-, time- and transition-sensitive owner contracts (state machines, planners, reconcilers) are checked against a small oracle instead of hand-picked examples; examples run inside a rolled-back transaction |
 | html5lib >= 1.1, < 2 | The WHATWG HTML tokeniser and tree construction in pure Python: a document read as a browser reads it | Test-only, in the dev group: the [message template property tests](../tests/test_messaging_templates_render.py) read every rendered message with it, independent of the standard library `html.parser` the [HTML checks](../src/angee/messaging_templates/html_checks.py) are built on, so a difference between the two readers is what they find; they read a mail's bytes in the character set it declares. Its known differences from a current browser, foreign content (`svg`, `math`) and `isindex`, have no admitted input, since none of them is on the checks' element list. The `lint-imports` contract on test support keeps it out of production sources |
-| import-linter | Declarative import-boundary contracts over the resolved import graph | Framework layering contracts live in `pyproject.toml` `[tool.importlinter]` and run as `lint-imports`, replacing hand-written AST import scans; its grimp graph also picks a pull request's [changed-path tests](checks.md#what-ci-actually-runs) |
+| import-linter + Grimp | Declarative import-boundary contracts and the native Python import graph | Framework layering contracts live in `pyproject.toml` `[tool.importlinter]` and run as `lint-imports`. Grimp also supplies import evidence for [changed-path tests](checks.md#what-ci-actually-runs) |
+| iniconfig | Pytest's native INI syntax and config values | Changed-path selection reads the addon's declared pytest test root. Pytest owns all collection and file patterns |
 | Faker | Test and seed data generation | Bulk lorem fixtures (e.g. `seed_lorem_notes`) |
 | Vitest | TypeScript and React tests | Frontend unit checks; optional peer for `@angee/refine/testing`, which owns provider spies, and the `@angee/app/vitest` config entry. Tests declare direct workspace dependencies for fixture owners such as `@angee/metadata/testing`. |
 | happy-dom | DOM environment for Vitest | Per-file env opt-in for hook and component tests |

@@ -17,7 +17,7 @@ the `issue_sign_in_link` permission, which this addon's fragment declares on
 `auth/user` (platform admins) and unions into IAM's `active_account_granted`
 and `nonstaff_account_granted`. It refuses what IAM's actions refuse (protected,
 service, the actor's own account), inactive accounts, any account whose email
-system mail cannot be sent to (messaging's `Message.objects.clean_system_recipient`:
+system mail cannot be sent to (messaging's `Message.objects.clean_sendable_recipient`:
 one address the handle owner lands, which the transport can carry; the refusal
 names no address) and a deployment that cannot deliver the link. It also refuses a
 second link within `ANGEE_IAM_MESSAGING_SIGN_IN_LINK_COOLDOWN` seconds (60 by
@@ -62,10 +62,11 @@ button, ignore notice and signature. The row a person reads is picked for them
 by `MessageTemplate.objects.effective("template", ..., person=...)`: their
 person's languages, then the deployment's default. A deployment edits the text
 as an override of the shipped row, as for any message template
-([message templates](../messaging_templates/README.md)), and the override must
-show `link` in both bodies: the send asks it (`must_print=["link"]`), so an
-override that drops the link, from either body or from a block it includes, or
-shows it only under a condition that is false for this person, is refused when a
+([message templates](../messaging_templates/README.md)), and the override is held
+to what its shipped rows say every mail of the key must print
+([`resources/install/010_messaging_templates.messagetemplate.yaml`](resources/install/010_messaging_templates.messagetemplate.yaml)),
+so an override that drops the link, from either body or from a block it includes,
+or shows it only under a condition that is false for this person, is refused when a
 link is issued. The action refuses in band ("The sign-in link's email template does
 not show the link…", code `link_not_shown`), nothing is written, the earlier link
 stays current, and a warning on this addon's logger names the template row and
