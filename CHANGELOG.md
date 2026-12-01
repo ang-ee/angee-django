@@ -59,20 +59,37 @@ live in code docstrings.
   startup. Code that took `objects.usable(...)[0]` composes `objects.choose`, and
   `usable` callers pass a role and iterate its result.
 
-- An addon installed on a running `stacks/dev` stack gets its first migration
-  written. `manage.py initial_history`, the dev chain's `initial-history` job
-  before `provision`, now decides per history label, by the compiler's rules
-  (history labels less history-only and switched-off ones): it writes, in one
-  native `makemigrations` call, the initial migration of each label that has no
-  migration files, and leaves a label with files alone. It refuses, writing
-  nothing, a label without files whose database records applied migrations for
-  it. When it has new labels to write, it also refuses while a label with files
-  has unwritten model changes, which `makemigrations` could write too for a new
-  label that depends on it: write and review that change, then run the chain
-  again. Before, any label with history stopped it, so a newly installed addon
-  reached `provision` without history and failed `check_migrations`. The
-  command stays an interim owner until django-compose has an initial-only
-  authoring mode.
+- Dev and staging stacks author their project history in one job,
+  `manage.py makemigrations --adopt --no-header --wait-db 60` (django-compose
+  0.1.0.dev15), between `compose` and `provision`. It writes every migration the
+  composition needs: a fresh host's history, an installed addon's migrations,
+  including those on the models it extends (such as `iam_integrate_oidc`,
+  `workflows_messaging` or `webforms_messaging`), and model changes. A drop of
+  stored data still stops it, with the drop guard's remedy. A database whose
+  recorded history has no migration files is adopted once the tables its
+  migrations create match it, compared through Django's introspection, and refused
+  with each difference otherwise. `manage.py initial_history` and the dev
+  `initial-history` job are deleted; staging's job gains `--adopt` and now waits for
+  its bundled PostgreSQL. Addons require django-compose 0.1.0.dev15, the first
+  release with `--adopt`. There is no compiler revision change, so hosts do not
+  re-provision for it.
+  **Upgrade:** on a stack rendered from v0.3.0 the chain stops first at `py-sync`,
+  where `uv sync --locked` reports that the lockfile needs updating, since the
+  framework's requirement moved past the locked django-compose; and once relocked,
+  its `initial-history` job would fail on a command that is gone. Keep the operator
+  running and, from the stack root:
+
+  ```sh
+  # angee.yaml: template.active: ang-ee/angee-django//templates/stacks/dev@<ref with the makemigrations job>
+  angee --root "$ANGEE_ROOT" stack update --template
+  angee --root "$ANGEE_ROOT" stop django celery-worker   # the services py-sync holds; no-op if already stopped
+  uv lock                                                # never uv sync
+  angee --root "$ANGEE_ROOT" job run deps --chained-restart
+  ```
+
+  For a full shutdown instead: `angee down`, then `uv lock`, then `angee dev`; `job
+  run` cannot follow `down` in process mode
+  ([dependency changes](docs/howto/getstarted.md#restart-the-running-stack)).
   [Project migration history](docs/composer.md#project-migration-history).
 
 - A fresh `stacks/dev` stack has a user to sign in with: like staging, its first

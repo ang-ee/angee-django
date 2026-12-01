@@ -122,10 +122,27 @@ The first provision creates an administrator, as staging's does: sign in as
 `angee --root <root> secret reveal admin-password` prints. With demo data loaded
 from the first provision (`ANGEE_RESOURCE_INCLUDE_DEMO`), the demo `admin` keeps
 its demo password instead.
-Before `provision`, every chain run writes the first migration of each history
-label that has none: a fresh host's whole initial history, and an addon installed
-later ([project migration history](../docs/composer.md#project-migration-history));
-review and commit it. Changes to labels that have history are written by hand.
+Before `provision`, every chain run's `makemigrations` job writes every migration
+the composition needs: a fresh host's whole history, an addon installed later,
+including the migration of a model it extends, and model changes. It first adopts a
+database whose recorded history has no files, once its tables match
+([project migration history](../docs/composer.md#project-migration-history));
+review and commit what it wrote. A stack rendered from v0.3.0 stops at `py-sync`
+once its framework moves past it (`uv sync --locked` reports that the lockfile needs
+updating), and then at its `initial-history` job, whose command is gone. Keep the
+operator running and, from the stack root:
+
+```sh
+# angee.yaml: template.active: ang-ee/angee-django//templates/stacks/dev@<ref with the makemigrations job>
+angee --root "$ANGEE_ROOT" stack update --template
+angee --root "$ANGEE_ROOT" stop django celery-worker   # the services py-sync holds; no-op if already stopped
+uv lock                                                # never uv sync
+angee --root "$ANGEE_ROOT" job run deps --chained-restart
+```
+
+For a full shutdown instead: `angee down`, then `uv lock`, then `angee dev`; `job run`
+cannot follow `down` in process mode.
+
 `angee stack update --template` replays the recorded lists and `roots`;
 `--repository` or `--extra-source` on the update replaces a list.
 The update keeps a source the new render omits, so remove a dropped repository's
@@ -179,8 +196,9 @@ angee --root /srv/shop secret reveal admin-password
   stack declares; `angee up` stops before cloning on an unset one and gives the
   command that sets it. `--input deploy_keys=false` falls back to the SSH identity under
   `operator_home`.
-- **Migration history.** The `makemigrations` job runs between `compose` and
-  `provision` and writes `runtime/*/migrations` on the host. That history exists
+- **Migration history.** The `makemigrations` job, the same one dev runs, sits
+  between `compose` and `provision` and writes `runtime/*/migrations` on the host,
+  after adopting a database whose history it lacks. That history exists
   only there, so the host's data is disposable: an update whose model change
   needs a reviewed data step, or drops a populated table, stops the chain. A
   deployment that keeps its data carries reviewed history in a project
