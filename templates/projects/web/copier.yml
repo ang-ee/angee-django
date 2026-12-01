@@ -120,6 +120,11 @@ settings_file:
   validator: '{% if settings_file and settings_file|first == "/" %}settings_file is a path relative to the project root, e.g. workspaces/src/<repository>/deploy/settings.yaml.{% endif %}'
   help: Settings file every entrypoint loads after settings.yaml, relative to the project root; the stack passes its own.
 
+mailpit_smtp_port:
+  type: int
+  default: 0
+  help: Host loopback SMTP port for the Mailpit transport the dev stack enables. Zero leaves the transport unconfigured.
+
 # Whether the host sits at the root of a stack that materializes the consolidated
 # framework source as workspaces/src/angee. When true, native uv sources select
 # that workspace and, per profile, the optional external bridge distributions.

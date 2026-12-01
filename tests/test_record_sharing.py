@@ -121,16 +121,17 @@ def test_share_labels_are_declared_beside_the_grant(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(Drive, "rebac_grantable", {
         "viewer": "share",
         "free_busy": "share",
-        "editor": RecordGrant("share", gettext_noop("Can edit")),
+        "editor": RecordGrant("share", gettext_noop("Delete")),
         # The composer renders a RecordGrant into the concrete model as this literal pair.
         "reviewer": ("share", "Reviewer"),
     })
 
     assert Drive.get_rebac_grantable() == dict.fromkeys(("viewer", "free_busy", "editor", "reviewer"), "share")
     with translation.override("fr"):
+        assert translation.gettext("Delete") == "Supprimer"
         # The label is never translated, so metadata emitted under any active language is the same.
         assert [Drive.record_access_label(relation) for relation in ("viewer", "free_busy", "editor", "reviewer")] == [
-            "Viewer", "Free busy", "Can edit", "Reviewer",
+            "Viewer", "Free busy", "Delete", "Reviewer",
         ]
     with pytest.raises(ValueError, match="does not declare grantable relation 'owner'"):
         Drive.record_access_label("owner")

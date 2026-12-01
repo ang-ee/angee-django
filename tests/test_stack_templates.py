@@ -582,6 +582,8 @@ def _render_dev_stack(
         "framework_path": framework_path,
         "ingress_domain": ingress_domain,
         "ingress_aliases": ingress_aliases,
+        "mailpit_smtp_port": "1025",
+        "mailpit_ui_port": "8025",
         "node_image": "node:22-bookworm-slim",
         "ollama_port": ollama_port,
         "operator_home": operator_home,
@@ -2981,6 +2983,9 @@ def test_dev_tools_render_only_for_framework_development() -> None:
     for stack in (_render_staging_stack(), _render_local_stack()):
         assert not dev_tools & set(stack["services"])
         assert "storybook" not in stack["ports"]
+        assert "mailpit" not in stack["services"]
+        assert {"mailpit_smtp", "mailpit_ui"}.isdisjoint(stack["ports"])
+        assert "ANGEE_MAILPIT_SMTP_URL" not in stack["services"]["django"]["env"]
         assert "playwright-profile" not in stack["persist"]
 
 

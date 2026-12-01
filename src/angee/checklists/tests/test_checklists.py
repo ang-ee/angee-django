@@ -421,7 +421,7 @@ def test_a_retired_key_counts_only_while_it_needs_attention(world: Any, status: 
     }
 
 
-def test_counts_group_every_record_in_one_actor_scoped_statement(world: Any) -> None:
+def test_counts_group_every_record_in_one_actor_scoped_aggregate(world: Any) -> None:
     with system_context(reason="tests.checklists.counts"):
         second = Inspection.objects.create(name="Gantry", notes="")
     _grant(second, "reader", world.writer)
@@ -432,15 +432,28 @@ def test_counts_group_every_record_in_one_actor_scoped_statement(world: Any) -> 
         summary, attention = ChecklistResult.objects.counts(rows)
     assert summary == [("conflict", 1), ("not_checked", 1)]
     assert ("identity", "Identity", "conflict", 1) in attention and len(attention) == len(CATEGORIES) * 3
-    # REBAC 0.34 pins one policy snapshot for the statement's fetch: its one revision guard
-    # serves the rows, the read proof and every scope the checklist expressions build as they
-    # compile. Then the one aggregate statement; further checklist expressions add nothing.
-    assert len(captured) <= 2
+    # The scoped existence probe and grouped fetch each need at most one
+    # revision guard. The grouped fetch shares its guard with the checklist scopes.
+    assert len(captured) <= 4
     assert len([query for query in captured if "COUNT(" in query["sql"].upper()]) == 1
-    assert ChecklistResult.objects.counts(rows.none()) == (
-        [],
-        [(key, LABELS[key], status, 0) for key in CATEGORIES for status in ("conflict", "risk", "unresolved")],
-    )
+
+
+@pytest.mark.parametrize("scope", ["none", "filtered", "invisible"])
+def test_empty_counts_skip_constructing_status_vector(world: Any, scope: str) -> None:
+    rows = Inspection.objects.with_actor(world.writer)
+    if scope == "none":
+        rows = rows.none()
+    elif scope == "filtered":
+        rows = rows.filter(name="A missing inspection")
+    else:
+        rows = Inspection.objects.with_actor(world.outsider).filter(pk=world.inspection.pk)
+
+    with patch.object(ChecklistStatuses, "for_rows") as status_vector:
+        assert ChecklistResult.objects.counts(rows) == (
+            [],
+            [(key, LABELS[key], status, 0) for key in CATEGORIES for status in ("conflict", "risk", "unresolved")],
+        )
+    status_vector.assert_not_called()
 
 
 def test_counts_group_under_primary_key_functional_dependence(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:

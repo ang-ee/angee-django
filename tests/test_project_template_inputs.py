@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -211,3 +213,70 @@ def test_native_dev_render_replays_its_recorded_repositories(tmp_path: Path) -> 
     assert replaced.returncode == 0, replaced.stdout + replaced.stderr
     assert "stack template up to date" not in replaced.stdout, replaced.stdout
     assert "pyproject.toml" in replaced.stdout, replaced.stdout
+
+
+@pytest.mark.parametrize(
+    ("runtime_mode", "runtime_url", "runtime_host", "runtime_port"),
+    [
+        ("process", "smtp://127.0.0.1:${ports.mailpit_smtp}", "127.0.0.1", 12025),
+        ("docker", "smtp://mailpit:1025", "mailpit", 1025),
+    ],
+)
+def test_native_dev_mailpit_reaches_the_host_transport(
+    tmp_path: Path, runtime_mode: str, runtime_url: str, runtime_host: str, runtime_port: int,
+) -> None:
+    operator = _native_operator()
+    target = tmp_path / "dev"
+    result = subprocess.run(
+        [
+            operator, "init", str(target), "--yes", "--template", str(ROOT / "templates/stacks/dev"),
+            "--input", f"runtime_mode={runtime_mode}", "--input", "mailpit_smtp_port=11025",
+            "--input", "mailpit_ui_port=18025", "--input", "settings_file=product.yaml",
+        ],
+        cwd=tmp_path, capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    stack = yaml.safe_load((target / "angee.yaml").read_text())
+    assert stack["ports"]["mailpit_smtp"]["value"] == 11025
+    assert stack["ports"]["mailpit_ui"]["value"] == 18025
+    assert stack["services"]["mailpit"] == {
+        "runtime": "container",
+        "image": "axllent/mailpit:v1.33.1",
+        "ports": ["127.0.0.1:${ports.mailpit_smtp}:1025", "127.0.0.1:${ports.mailpit_ui}:8025"],
+    }
+    for service in ("django", "celery-worker"):
+        assert stack["services"][service]["env"]["ANGEE_MAILPIT_SMTP_URL"] == runtime_url
+
+    environment = {
+        name: value for name, value in os.environ.items()
+        if not name.startswith(("ANGEE_", "YAMLCONF_")) and name not in {"DATABASE_URL", "PYTHONPATH"}
+    }
+    environment.update(DJANGO_SETTINGS_MODULE="settings", DJANGO_COMPOSE_MODE="write")
+    script = (
+        "import sys\n"
+        "from django.core.mail import mailers\n"
+        "from django.core.mail.backends.smtp import EmailBackend\n"
+        "transport = mailers['transport']\n"
+        "assert isinstance(transport, EmailBackend)\n"
+        "assert (transport.host, transport.port) == (sys.argv[1], int(sys.argv[2]))\n"
+    )
+
+    def check_transport(host: str, port: int) -> None:
+        configured = subprocess.run(
+            [sys.executable, "-c", script, host, str(port)],
+            cwd=target, env=environment, capture_output=True, text=True, timeout=60,
+        )
+        assert configured.returncode == 0, configured.stdout + configured.stderr
+
+    product_settings = target / "product.yaml"
+    product_settings.write_text("DEFAULT_FROM_EMAIL: shop@localhost\n")
+    check_transport("127.0.0.1", 11025)
+    environment["ANGEE_MAILPIT_SMTP_URL"] = runtime_url.replace("${ports.mailpit_smtp}", str(runtime_port))
+    check_transport(runtime_host, runtime_port)
+    product_settings.write_text(yaml.safe_dump({
+        "MAILERS": {"transport": {
+            "BACKEND": "django.core.mail.backends.smtp.EmailBackend",
+            "OPTIONS": {"host": "smtp.example.test", "port": 2525},
+        }},
+    }))
+    check_transport("smtp.example.test", 2525)
