@@ -21,7 +21,7 @@ _message_after_copy: |
      Before provision, its initial-history job (manage.py initial_history)
      writes the first migration of each history label that has none: a new
      host's whole history, and any addon installed later. It refuses a label
-     whose database already records history. Review and commit
+     without files whose database records history. Review and commit
      runtime/*/migrations: container deployments consume this same project
      history. After a model change on a label that has history, author its
      migrations yourself with

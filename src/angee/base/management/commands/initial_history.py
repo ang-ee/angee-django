@@ -9,26 +9,33 @@ from django.db import DEFAULT_DB_ALIAS, connections
 from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.recorder import MigrationRecorder
 from django_compose.management import require_serving_mode
-from django_compose.migrations import history_labels
+from django_compose.migrations import check_native_history, history_labels, history_only_labels
 from django_compose.provision import wait_for_database
 
 
 class Command(BaseCommand):
     """Author each new history label's initial migration; leave a label that has history as it is.
 
-    The composed host answers where its history lives: the compiler's history labels,
-    each routed by ``MIGRATION_MODULES`` to the package the native loader reads. The
-    rule is per label, so a fresh host gets its whole initial history and an addon
-    installed later gets its first migration:
+    The composed host answers which labels count and where their history lives, by the
+    compiler's own rules: its history labels, less the history-only labels of removed
+    addons and the labels whose ``MIGRATION_MODULES`` switches migrations off, each
+    routed to the package the native loader reads. The rule is per label, so a fresh
+    host gets its whole initial history and an addon installed later gets its first
+    migration:
 
     - a label with migration files is left alone: a changed model on it is authored
       and reviewed by hand;
     - a label with no files, whose database records no applied migration for it, is
       authored by native ``makemigrations`` under the compiler's drop guard, together
-      with the other new labels in one call, so dependencies between them resolve;
+      with the other new labels in one call;
     - a label with no files, whose database records applied migrations for it, is
-      refused, and nothing is authored: a new initial migration there would be
-      recorded as applied and never checked against the schema.
+      refused: a new initial migration there would be recorded as applied and never
+      checked against the schema.
+
+    Native ``makemigrations <labels>`` also writes the pending changes of the labels the
+    new ones depend on, so the labels that have history must first be model-clean, by
+    the same ``check_native_history`` that ``check_migrations`` and ``provision`` run.
+    A refusal authors nothing.
 
     Interim owner: initial authoring is generic composition lifecycle, which belongs to
     django-compose beside ``check_migrations``, ``retire_history`` and
@@ -48,22 +55,30 @@ class Command(BaseCommand):
 
     def handle(self, *args: Any, **options: Any) -> None:
         require_serving_mode()
-        labels = set(history_labels())
+        labels = {
+            label for label in set(history_labels()) - history_only_labels()
+            if MigrationLoader.migrations_module(label)[0] is not None
+        }
         # The files alone answer "has this label history"; building the graph would raise on a
         # partial history that depends on a missing node instead of answering.
         loader = MigrationLoader(None, ignore_no_migrations=True, load=False)
         loader.load_disk()
-        authored = {label for label, _ in loader.disk_migrations}
-        # A history-only label (its addon removed) keeps its files and is never authored.
-        new = sorted((labels - authored) & {config.label for config in apps.get_app_configs()})
+        authored = {label for label, _ in loader.disk_migrations} & labels
+        new = sorted(labels - authored)
         if not new:
             self.stdout.write("initial_history: every history label has migrations; nothing to author.")
             return
+        try:
+            check_native_history(apps, labels=sorted(authored))
+        except RuntimeError as error:
+            raise CommandError(
+                f"initial_history: {error}. Those labels have history, so write and review their "
+                "migrations first (manage.py makemigrations <label>); writing the new labels' initial "
+                "migrations would write those changes too. Nothing was authored."
+            ) from error
         alias = options["database"]
         wait_for_database(self, options["wait_db"], using=alias)
-        recorder = MigrationRecorder(connections[alias])
-        applied = recorder.applied_migrations() if recorder.has_table() else {}
-        recorded = sorted({label for label, _ in applied} & set(new))
+        recorded = sorted({label for label, _ in MigrationRecorder(connections[alias]).applied_migrations()} & set(new))
         if recorded:
             raise CommandError(
                 f"initial_history: database {alias!r} records applied migrations for {', '.join(recorded)}, "

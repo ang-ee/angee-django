@@ -309,7 +309,7 @@ jobs:
 {% if author_history %}
 {% if author_history == "initial" %}  # Provision refuses composed models without history, so each run writes, with
   # manage.py initial_history, the first migration of every label that has none: a new host's
-  # and an installed addon's. Labels with history are left; recorded database history is refused.
+  # and an installed addon's. Labels with history are left; a label without files whose database records history is refused.
 {% else %}  # This host has no repository of its own to carry reviewed migrations, so it authors
   # the project history itself before provision checks it. Its data is disposable: a
   # change that needs a reviewed data step, or drops a populated table, stops here.

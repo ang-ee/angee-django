@@ -8,20 +8,24 @@ keeps the load-bearing decisions and the deferred follow-ups that outlive the
 working plans that produced them. Principles live in `docs/`; concrete contracts
 live in code docstrings.
 
-## Unreleased — shared addon contracts, native embeddings and graph retrieval
+## Unreleased
 
 - An addon installed on a running `stacks/dev` stack gets its first migration
   written. `manage.py initial_history`, the dev chain's `initial-history` job
-  before `provision`, now decides per history label: it writes, in one native
-  `makemigrations` call, the initial migration of each label that has no
-  migration files; it leaves a label with files alone; and it refuses, writing
-  nothing, a label without files whose database records applied migrations
-  for it. Before, any label with history stopped it, so a newly installed
-  addon reached `provision` without history and failed `check_migrations`.
-  A fresh host still gets its whole initial history; changes to labels that
-  have history are still written and reviewed by hand. The command stays an
-  interim owner until django-compose has an initial-only authoring mode.
+  before `provision`, now decides per history label, by the compiler's rules
+  (history labels less history-only and switched-off ones): it writes, in one
+  native `makemigrations` call, the initial migration of each label that has no
+  migration files, and leaves a label with files alone. It refuses, writing
+  nothing, a label without files whose database records applied migrations for
+  it, and a label with files whose models have unwritten changes, which
+  `makemigrations` would otherwise write for a new label that depends on it;
+  that change is written and reviewed by hand first. Before, any label with
+  history stopped it, so a newly installed addon reached `provision` without
+  history and failed `check_migrations`. The command stays an interim owner
+  until django-compose has an initial-only authoring mode.
   [Project migration history](docs/composer.md#project-migration-history).
+
+## 0.3.0 — 2026-12-01 — shared addon contracts, native embeddings and graph retrieval
 
 - A fresh `stacks/dev` stack has a user to sign in with: like staging, its first
   provision creates an administrator from the new `admin_username` (default

@@ -17,6 +17,7 @@ class Entry(Composable, concrete=True):
         abstract = True
 '''
 RUN = "call_command(Command(), wait_db=1)\n"
+MIGRATE = "call_command('migrate', interactive=False, verbosity=0)\n"
 AUTHOR_BOOTSTRAP_APP = "call_command('makemigrations', 'bootstrap_app', interactive=False, verbosity=0)\n"
 REFUSE = '''try:
     call_command(Command(), wait_db=1)
@@ -55,12 +56,11 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
     assert built.returncode == 0, built.stdout + built.stderr
 
 
-def _host(tmp_path: Path, *, routed: bool = False) -> dict[str, str]:
+def _host(tmp_path: Path, *, routed: bool = False, routing: str = "") -> dict[str, str]:
     """Compose a two-app host on SQLite; return the environment its commands run in."""
 
     for name in APPS:
         _app(tmp_path, name)
-    routing = ""
     if routed:
         # History the project routes outside the compiler's default runtime package.
         history = tmp_path / "history" / "bootstrap_app"
@@ -121,10 +121,10 @@ def test_a_fresh_host_gets_every_label_written_once(tmp_path: Path) -> None:
 
 
 def test_an_installed_addon_gets_only_its_initial_migration(tmp_path: Path) -> None:
-    """A host with history and one new label: the new label alone is written."""
+    """A running host with history and a migrated database, and one new label: the new label alone is written."""
 
     environment = _host(tmp_path)
-    _ok(tmp_path, environment)
+    _ok(tmp_path, environment, RUN + MIGRATE)
     before = _history(tmp_path)
     _app(tmp_path, "new_app")
     _compose(tmp_path, (*APPS, "new_app"), environment)
@@ -132,6 +132,50 @@ def test_an_installed_addon_gets_only_its_initial_migration(tmp_path: Path) -> N
     after = _history(tmp_path)
     assert set(after) - set(before) == {"runtime/new_app/migrations/0001_initial.py"}
     assert {path: after[path] for path in before} == before
+    # What provision then does: the database takes the new history.
+    _ok(tmp_path, environment, MIGRATE + "call_command('check_migrations')\n")
+
+
+def _thing(target: str) -> str:
+    """A new label's model with a foreign key to ``target``."""
+
+    return ENTRY.replace("class Entry", "class Thing").replace(
+        "    value = models.CharField(max_length=40)\n",
+        "    value = models.CharField(max_length=40)\n"
+        f"    target = models.ForeignKey('{target}', on_delete=models.CASCADE)\n",
+    )
+
+
+def test_a_new_label_pointing_into_a_clean_label_is_written(tmp_path: Path) -> None:
+    environment = _host(tmp_path)
+    _ok(tmp_path, environment, RUN + MIGRATE)
+    before = _history(tmp_path)
+    _app(tmp_path, "new_app", _thing("bootstrap_app.Entry"))
+    _compose(tmp_path, (*APPS, "new_app"), environment)
+    assert "authoring the initial migrations of new_app" in _ok(tmp_path, environment)
+    after = _history(tmp_path)
+    assert set(after) - set(before) == {"runtime/new_app/migrations/0001_initial.py"}
+    assert b"('bootstrap_app', '0001_initial')" in after["runtime/new_app/migrations/0001_initial.py"]
+    _ok(tmp_path, environment, MIGRATE)
+
+
+def test_a_new_label_pointing_into_a_label_with_an_unwritten_change_is_refused(tmp_path: Path) -> None:
+    """Native makemigrations would write the target label's change too; it is written by hand first."""
+
+    environment = _host(tmp_path)
+    _ok(tmp_path, environment, RUN + MIGRATE)
+    before = _history(tmp_path)
+    _app(tmp_path, "bootstrap_app", ENTRY.replace(
+        "    value = models.CharField(max_length=40)\n",
+        "    value = models.CharField(max_length=40)\n    note = models.CharField(max_length=40, default='')\n",
+    ))
+    _app(tmp_path, "new_app", _thing("bootstrap_app.Entry"))
+    _compose(tmp_path, (*APPS, "new_app"), environment)
+    output = _ok(tmp_path, environment, REFUSE)
+    assert "REFUSED initial_history: native migration history does not match composed models: bootstrap_app:" in output
+    assert "write and review their migrations first" in output
+    assert "Nothing was authored." in output
+    assert _history(tmp_path) == before
 
 
 def test_changed_models_on_existing_labels_write_nothing(tmp_path: Path) -> None:
@@ -149,7 +193,7 @@ def test_changed_models_on_existing_labels_write_nothing(tmp_path: Path) -> None
     assert _history(tmp_path) == before
 
 
-def test_two_new_labels_with_a_dependency_are_written_in_one_call(tmp_path: Path) -> None:
+def test_two_new_labels_with_a_dependency_between_them_are_both_written(tmp_path: Path) -> None:
     environment = _host(tmp_path)
     _ok(tmp_path, environment)
     before = _history(tmp_path)
@@ -167,14 +211,14 @@ def test_two_new_labels_with_a_dependency_are_written_in_one_call(tmp_path: Path
     }
     assert b"('folder_app', '0001_initial')" in after["runtime/item_app/migrations/0001_initial.py"]
     # The new history is consistent: it applies.
-    _ok(tmp_path, environment, "call_command('migrate', interactive=False, verbosity=0)\n")
+    _ok(tmp_path, environment, MIGRATE)
 
 
 def test_a_new_label_with_recorded_history_is_refused_without_authoring(tmp_path: Path) -> None:
     """A label with no files whose database records applied migrations gets no new 0001."""
 
     environment = _host(tmp_path)
-    _ok(tmp_path, environment, RUN + "call_command('migrate', interactive=False, verbosity=0)\n")
+    _ok(tmp_path, environment, RUN + MIGRATE)
     (tmp_path / "runtime" / "other_app" / "migrations" / "0001_initial.py").unlink()
     before = _history(tmp_path)
     output = _ok(tmp_path, environment, REFUSE)
@@ -186,7 +230,7 @@ def test_a_new_label_with_recorded_history_is_refused_without_authoring(tmp_path
 
 def test_a_fresh_host_over_a_database_with_history_is_refused(tmp_path: Path) -> None:
     environment = _host(tmp_path)
-    _ok(tmp_path, environment, RUN + "call_command('migrate', interactive=False, verbosity=0)\n")
+    _ok(tmp_path, environment, RUN + MIGRATE)
     for path in _history(tmp_path):
         (tmp_path / path).unlink()
     output = _ok(tmp_path, environment, REFUSE)
@@ -222,3 +266,34 @@ def test_history_routed_outside_the_runtime_package_counts(tmp_path: Path) -> No
     assert set(_history(tmp_path)) == {
         "history/bootstrap_app/0001_initial.py", "runtime/other_app/migrations/0001_initial.py",
     }
+
+
+def test_a_label_with_migrations_switched_off_is_left_out(tmp_path: Path) -> None:
+    """A label MIGRATION_MODULES maps to None has no history to author, by the compiler's own rule."""
+
+    environment = _host(tmp_path, routing='MIGRATION_MODULES = {"other_app": None}\n')
+    assert "authoring the initial migrations of bootstrap_app." in _ok(tmp_path, environment)
+    assert set(_history(tmp_path)) == {"runtime/bootstrap_app/migrations/0001_initial.py"}
+    assert "every history label has migrations; nothing to author" in _ok(tmp_path, environment)
+
+
+def test_a_removed_addons_history_only_label_is_left_out(tmp_path: Path) -> None:
+    environment = _host(tmp_path)
+    _ok(tmp_path, environment, RUN + MIGRATE)
+    before = _history(tmp_path)
+    _compose(tmp_path, ("bootstrap_app",), environment)
+    assert "every history label has migrations; nothing to author" in _ok(tmp_path, environment)
+    assert _history(tmp_path) == before
+
+
+def test_an_addon_removed_before_its_first_migration_is_left_out(tmp_path: Path) -> None:
+    """The compiler keeps its label as history-only, without files; it is not authored."""
+
+    environment = _host(tmp_path)
+    _ok(tmp_path, environment, RUN + MIGRATE)
+    before = _history(tmp_path)
+    _app(tmp_path, "new_app")
+    _compose(tmp_path, (*APPS, "new_app"), environment)
+    _compose(tmp_path, APPS, environment)
+    assert "every history label has migrations; nothing to author" in _ok(tmp_path, environment)
+    assert _history(tmp_path) == before
