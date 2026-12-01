@@ -35,6 +35,11 @@ anchor. Then `current_for_attempt` reads the selected history and
 `retain_result(anchor=...)` captures fresh sources under the profile's
 correspondence authority.
 
+Use `with Extraction.objects.lock_current_for_attempt(anchor, ...) as current:`
+when an authorized domain mutation depends on the resolved current evidence.
+The native lineage lock prevents retention from replacing the head until the
+transaction completes. Acquire it before locking any source File or Part.
+
 `ExtractionProfile.require_retention` admits the concrete actor before capture.
 The default requires target write. A declared profile can admit derived capture
 on its own source authorization. Explicit remapping or retirement requires the

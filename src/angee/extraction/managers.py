@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -747,9 +748,27 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         self, anchor: ExtractionT, *, profile: str, schema: dict[str, Any], actor: Any,
     ) -> CurrentExtraction[ExtractionT]:
         """Read the pinned current attempt from its immutable public anchor."""
+        return self._current_for_attempt(anchor, profile=profile, schema=schema, actor=actor, lock=False)
+
+    @contextmanager
+    def lock_current_for_attempt(
+        self, anchor: ExtractionT, *, profile: str, schema: dict[str, Any], actor: Any,
+    ) -> Iterator[CurrentExtraction[ExtractionT]]:
+        """Yield the readable current attempt, preventing replacement until transaction exit.
+
+        Take this lock before source File or Part locks, as retention does. A
+        caller's enclosing transaction keeps the lock after the context exits.
+        """
+        with transaction.atomic():
+            yield self._current_for_attempt(anchor, profile=profile, schema=schema, actor=actor, lock=True)
+
+    def _current_for_attempt(
+        self, anchor: ExtractionT, *, profile: str, schema: dict[str, Any], actor: Any, lock: bool,
+    ) -> CurrentExtraction[ExtractionT]:
+        self._readable_attempt(anchor, actor)
         if str(anchor.profile) != profile or anchor.schema_digest != canonical_json_sha256(schema):
             raise ValidationError("The extraction anchor has a different evidence contract.")
-        return self._current_view(self.inference_current_head(anchor, actor=actor), actor=actor)
+        return self._current_view(self._lineage_head(anchor, lock=lock), actor=actor)
 
     def current_revision_expression(self, relation: str) -> models.Subquery:
         """The current revision of a public retained Extraction relation, for input freshness SQL."""
@@ -786,11 +805,16 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
     def inference_current_head(self, base: ExtractionT, *, actor: Any) -> ExtractionT:
         """Return this lineage's current actor-readable evidence with exactly the base contract."""
         self._readable_attempt(base, actor)
+        return self._readable_attempt(self._lineage_head(base, lock=False), actor)
+
+    def _lineage_head(self, base: ExtractionT, *, lock: bool) -> ExtractionT:
         with system_context(reason="resolve extraction lineage head"):
-            head = self.model._meta.apps.get_model("extraction.ExtractionLineage").objects.get(pk=base.lineage_id).head
+            lineage = self.model._meta.apps.get_model("extraction.ExtractionLineage").objects
+            rows = lineage.lock_if_supported() if lock else lineage
+            head = rows.get(pk=base.lineage_id).head
         if head is None or head.schema_digest != base.schema_digest or str(head.profile) != str(base.profile):
             raise ValidationError("The current evidence contract differs from the base.")
-        return self._readable_attempt(head, actor)
+        return head
 
     def reused_inference(
         self, base: ExtractionT, request_key: str, *, actor: Any, correspondence: bool = False,

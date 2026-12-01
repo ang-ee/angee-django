@@ -1,13 +1,17 @@
 """A held candidate cannot silently adopt retained document or line identities."""
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import replace
 
 import pytest
 from django.apps import apps
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import DatabaseError, connection, connections, transaction
+from rebac.actors import is_sudo
 
 from angee.extraction.contracts import ExtractionPartKind
+from angee.extraction.managers import StaleExtraction
 from angee.extraction.testing.fixtures import evidence as evidence
 from angee.storage.testing import drive as drive
 
@@ -146,6 +150,56 @@ def test_first_partial_attempt_can_own_current_facts_and_later_resolve(evidence)
     assert view.anchor == partial and view.attempt == replacement
     assert view.identity_authority == replacement
     assert [document.identity for document in view.current_documents] == [identity]
+
+
+def test_lock_current_attempt_reuses_pinned_contract_and_read_authority(evidence):
+    retain, values = evidence
+    anchor = retain()
+    args = dict(profile=values["profile"], schema=values["schema"], actor=values["actor"])
+    replacement = retain(base=anchor, request_key="replacement")
+    with Extraction.objects.lock_current_for_attempt(anchor, **args) as current:
+        assert not is_sudo()
+        assert current.anchor == anchor and current.attempt == replacement
+    with pytest.raises(PermissionDenied, match="Read access"), Extraction.objects.lock_current_for_attempt(
+        anchor, **{**args, "actor": None},
+    ):
+        pytest.fail("A missing actor must not receive a retained attempt.")
+    with (
+        pytest.raises(ValidationError, match="different evidence contract"),
+        Extraction.objects.lock_current_for_attempt(anchor, **{**args, "schema": {}}),
+    ):
+        pytest.fail("An incompatible contract must not receive a retained attempt.")
+    with pytest.raises(StaleExtraction):
+        retain(base=anchor, request_key="stale-after-lock")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_lineage_lock_blocks_retention_until_enclosing_transaction_exits(evidence):
+    if connection.vendor != "postgresql":
+        pytest.skip("The native row lock is verified on PostgreSQL.")
+    retain, values = evidence
+    anchor = retain()
+    args = dict(profile=values["profile"], schema=values["schema"], actor=values["actor"])
+
+    def replace_head() -> None:
+        try:
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute("SET LOCAL lock_timeout = '250ms'")
+                retain(base=anchor, request_key="next")
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=1) as pool, transaction.atomic():
+        with Extraction.objects.lock_current_for_attempt(anchor, **args) as current:
+            assert current.attempt == anchor
+        with pytest.raises(DatabaseError) as error:
+            pool.submit(replace_head).result(timeout=10)
+        assert getattr(error.value.__cause__, "sqlstate", None) == "55P03"
+
+    replacement = retain(base=anchor, request_key="next")
+    with Extraction.objects.lock_current_for_attempt(anchor, **args) as current:
+        assert current.attempt == replacement
 
 
 def test_a_parallel_schema_never_replaces_the_pinned_source_contract(evidence):
