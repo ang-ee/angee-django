@@ -52,6 +52,7 @@ from angee.messaging_templates.engine import (
     VALUES_JSON_LIMIT,
     RefusalSource,
     breakable,
+    fit_template_values,
     refusal_sources,
 )
 
@@ -433,7 +434,13 @@ def authority_note(fact: DecisionFact) -> str:
 def fact_text(fact: DecisionFact, *, text_limit: int) -> str:
     """A fact's value as mail writes it: ``DecisionFact.as_text`` cut to ``text_limit``, then :func:`authority_note`."""
 
-    return cut(fact.as_text(), text_limit) + authority_note(fact)
+    return _limited_fact_text(fact, text_limit)[0]
+
+
+def _limited_fact_text(fact: DecisionFact, limit: int) -> tuple[str, bool]:
+    source = fact.as_text()
+    shown = cut(source, limit)
+    return shown + authority_note(fact), shown != source
 
 
 def fact_values(fact: DecisionFact, *, text_limit: int) -> dict[str, Any]:
@@ -463,6 +470,38 @@ def _longest_within(texts: Sequence[str], budget: int, most: int) -> int:
     return most
 
 
+@dataclass(frozen=True)
+class _FactTable:
+    """The common table block's ordered rows before a caller's envelope limits."""
+
+    caption: str
+    columns: list[str]
+    rows: list[list[str]]
+    scalar_shortened: tuple[int, ...] = ()
+
+    @property
+    def scalar(self) -> bool:
+        return not self.columns
+
+    def values(self, shown: int) -> dict[str, Any]:
+        return {
+            "caption": self.caption, "columns": self.columns, "rows": self.rows[:shown],
+            "more_rows": 0 if self.scalar else len(self.rows) - shown,
+        }
+
+
+def _fact_table(run: DecisionFact | list[DecisionFact], *, text_limit: int) -> _FactTable:
+    if isinstance(run, list):
+        rows, shortened = [], []
+        for fact in run:
+            label = cut(fact.label, text_limit)
+            value, value_shortened = _limited_fact_text(fact, text_limit)
+            rows.append([label, value])
+            shortened.append(int(label != fact.label) + int(value_shortened))
+        return _FactTable("", [], rows, tuple(shortened))
+    return _FactTable(cut(run.label, text_limit) + authority_note(run), list(run.columns or ()), run.text_rows())
+
+
 def fact_tables(facts: Sequence[DecisionFact], *, text_limit: int) -> tuple[list[dict[str, Any]], int]:
     """The tables ``parts/decisions_messaging.question`` shows ``facts`` as, in order, and the facts they leave out.
 
@@ -482,20 +521,17 @@ def fact_tables(facts: Sequence[DecisionFact], *, text_limit: int) -> tuple[list
     tables: list[dict[str, Any]] = []
     left, dropped = QUESTION_CELL_LIMIT, 0
     for run in fact_runs(facts):
-        if isinstance(run, list):
-            rows = [[cut(fact.label, text_limit), fact_text(fact, text_limit=text_limit)] for fact in run]
-            tables.append({"caption": "", "columns": [], "rows": rows, "more_rows": 0})
+        table = _fact_table(run, text_limit=text_limit)
+        if table.scalar:
+            tables.append(table.values(len(table.rows)))
             continue
-        columns, rows = list(run.columns or ()), run.text_rows()
+        columns, rows = table.columns, table.rows
         if 2 * len(columns) + 1 > left:  # its headings and one row: its first, or the block's empty row
             dropped += 1
             continue
         shown = min(len(rows), TABLE_ROW_LIMIT, (left - len(columns)) // (len(columns) + 1))
         left -= len(columns) + max(shown, 1) * (len(columns) + 1)
-        tables.append({
-            "caption": cut(run.label, text_limit) + authority_note(run),
-            "columns": columns, "rows": rows[:shown], "more_rows": len(rows) - shown,
-        })
+        tables.append(table.values(shown))
     spent = sum(printed_length(table["caption"]) for table in tables) + sum(
         printed_length(text) for table in tables if not table["columns"] for row in table["rows"] for text in row
     )
@@ -506,6 +542,77 @@ def fact_tables(facts: Sequence[DecisionFact], *, text_limit: int) -> tuple[list
             table["columns"] = [cut(text, longest) for text in table["columns"]]
             table["rows"] = [[cut(text, longest) for text in row] for row in table["rows"]]
     return tables, dropped
+
+
+@dataclass(frozen=True)
+class FactPacket[SupplementT]:
+    """One bounded table packet and exact counts for content it leaves out."""
+
+    tables: list[dict[str, Any]]
+    omitted_facts: int
+    omitted_rows: int
+    omitted_cells: int
+    shortened_cells: int
+    supplements: tuple[SupplementT, ...]
+    omitted_supplements: int
+
+
+@sensitive_variables()
+def fact_packet[SupplementT](
+    facts: Sequence[DecisionFact],
+    supplements: Sequence[SupplementT],
+    *,
+    render: Callable[[dict[str, Any]], object],
+    values: Callable[[FactPacket[SupplementT]], dict[str, Any]],
+    text_limit: int = FACT_TEXT_LIMIT,
+) -> dict[str, Any]:
+    """Fit ordered evidence into the full envelope the chosen native template renders.
+
+    Scalar facts are table rows. A named table is kept with as many leading
+    rows as fit. Evidence still excluded by the caller's access policy never
+    enters these counts. Supplemental items follow the facts. The complete
+    record link and every other fixed part are passed in by `values` on each try.
+
+    Native list limits bound the prefix search even if there are thousands of
+    facts. The template's real rendering enforces JSON size, iteration, filter,
+    and output limits. Other template refusals surface to the sender.
+    """
+
+    tables = [_fact_table(run, text_limit=text_limit) for run in fact_runs(facts)]
+    capacity = min(VALUE_ITEMS_LIMIT, sum(max(1, len(table.rows)) for table in tables) + len(supplements))
+
+    def prefix(units: int) -> dict[str, Any]:
+        shown_tables = []
+        omitted_facts = omitted_rows = omitted_cells = shortened_cells = 0
+        for table in tables:
+            rows = len(table.rows)
+            shown = min(units, rows)
+            if table.scalar:
+                omitted_facts += rows - shown
+            else:
+                omitted_facts += int(units == 0)
+                omitted_rows += rows - shown
+                omitted_cells += (rows - shown) * len(table.columns)
+            if units:
+                table_values = table.values(shown)
+                if table.scalar:
+                    shortened_cells += sum(table.scalar_shortened[:shown])
+                else:
+                    columns = [cut(cell, text_limit) for cell in table.columns]
+                    shown_rows = [[cut(cell, text_limit) for cell in row] for row in table_values["rows"]]
+                    shortened_cells += sum(left != right for left, right in zip(table.columns, columns, strict=True))
+                    shortened_cells += sum(
+                        left != right
+                        for before, after in zip(table_values["rows"], shown_rows, strict=True)
+                        for left, right in zip(before, after, strict=True)
+                    )
+                    table_values["columns"], table_values["rows"] = columns, shown_rows
+                shown_tables.append(table_values)
+                units -= max(1, shown)
+        return values(FactPacket(shown_tables, omitted_facts, omitted_rows, omitted_cells, shortened_cells,
+                                 tuple(supplements[:units]), max(0, len(supplements) - units)))
+
+    return fit_template_values(render, prefix, units=capacity)
 
 
 @sensitive_variables()

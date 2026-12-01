@@ -197,6 +197,14 @@ The costliest admitted template found is `onebracket`: the review case's loop be
 emphasis runs, each opening on one `![`. It previews at 1.09 to 1.10 times the review case measured back to back
 (2.03 to 2.06 s against 1.85 to 1.89 s at load 55 to 57); `test_preview_time` holds it under 1.3 times.
 
+For a sender with an ordered optional prefix, `fit_template_values` uses the
+chosen template's actual render to fit the complete payload and its omission
+notices. Only native JSON or item-size refusals and render-work limits permit
+reducing the prefix. Invalid data, malformed links and template problems
+surface to the caller. Every accepted prefix rendered successfully. A
+conditional template can change work across prefixes, so retention need not
+be maximal.
+
 ## Rendering
 
 `row.render(values, kit=None)` walks the row, shapes `values` to what it

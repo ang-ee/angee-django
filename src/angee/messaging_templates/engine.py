@@ -179,6 +179,65 @@ def refusal_item(
     return error(literal, code=code, params={**(params or {}), REFUSAL_SOURCE: source})
 
 
+VALUE_BUDGET_REFUSAL = "value_budget"
+"""The marker on a value-structure refusal eligible for native size fitting."""
+
+
+@sensitive_variables()
+def fit_template_values[ValuesT: Mapping[str, Any]](
+    render: Callable[[ValuesT], object],
+    values_for_prefix: Callable[[int], ValuesT],
+    *,
+    units: int,
+) -> ValuesT:
+    """Fit an ordered optional prefix using the actual template renderer.
+
+    The caller supplies the complete payload, including fixed values and
+    omission notices. Removing units must not increase its optional content.
+    Only native size and render-work refusals permit shrinking. Invalid values,
+    links, template structure and unrelated failures propagate normally. Every
+    returned candidate has rendered successfully. Conditional template branches
+    can change the cost of a prefix, so maximal retention is not guaranteed.
+    """
+
+    if units < 0:
+        raise ValueError("The number of optional template units cannot be negative.")
+
+    def try_render(values: ValuesT) -> ValidationError | None:
+        try:
+            render(values)
+        except ValidationError as failure:
+            items = failure.error_list if not hasattr(failure, "error_dict") else ()
+            sources = item_sources(failure)
+            if not items or any(
+                source != RefusalSource.VALUES or (
+                    item.code not in {VALUES_TOO_LARGE, RENDER_BUDGET_EXCEEDED}
+                    and not (isinstance(item.params, Mapping) and item.params.get(VALUE_BUDGET_REFUSAL))
+                )
+                for item, source in zip(items, sources, strict=True)
+            ):
+                raise
+            return failure
+        return None
+
+    values = values_for_prefix(units)
+    if (failure := try_render(values)) is None:
+        return values
+    first, last = 0, units - 1
+    fitted = None
+    while first <= last:
+        size = (first + last) // 2
+        candidate = values_for_prefix(size)
+        if try_render(candidate) is None:
+            fitted = candidate
+            first = size + 1
+        else:
+            last = size - 1
+    if fitted is None:
+        raise failure
+    return fitted
+
+
 class RenderBudgetExceeded(ValidationError):
     """A pass spent its :class:`RenderBudget`; the render it belongs to fails."""
 

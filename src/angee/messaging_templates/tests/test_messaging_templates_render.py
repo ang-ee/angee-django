@@ -77,6 +77,7 @@ from angee.messaging_templates.engine import (
     register,
     url,
     wbr,
+    fit_template_values,
 )
 from angee.messaging_templates.html_checks import (
     LINK_ATTRIBUTES,
@@ -3704,3 +3705,30 @@ def test_the_walk_runs_in_clean_after_the_permission_is_decided(
     with system_context(reason="tests.messaging_templates.render.save"):
         assert MessageTemplate.objects.get(pk=own.pk).source == "Still {% if %}"
         assert not MessageTemplate.objects.filter(key="shipped", language="es").exists()
+
+
+def test_fit_uses_native_nested_item_limit_and_does_not_hide_bad_links(plain: Any, kit: Any) -> None:
+    del plain
+    template = _mail(
+        "{% for item in items %}{{ item }}{% endfor %} [Record]({{ link }})",
+        {"items.*": "An item.", "link": "The authenticated link."},
+    )
+    attempts = []
+
+    def render(values: dict[str, Any]) -> Any:
+        attempts.append(len(values["items"]))
+        return _render(template, values, kit)
+
+    url = "https://app.example.test/records/one"
+    result = fit_template_values(render, lambda size: {"items": ["a"] * size, "link": url}, units=1000)
+    assert result["link"] == url
+    assert len(result["items"]) <= 500
+    assert len(attempts) <= 12
+    assert "Record" in render(result).plain_text
+    attempts.clear()
+    with pytest.raises(ValidationError) as refusal:
+        fit_template_values(
+            render, lambda size: {"items": ["a"] * size, "link": "not a link"}, units=4,
+        )
+    assert {item.code for item in refusal.value.error_list} == {VALUE_NOT_LINKABLE}
+    assert attempts == [4]

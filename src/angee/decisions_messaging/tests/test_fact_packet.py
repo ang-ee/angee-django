@@ -1,0 +1,56 @@
+"""Whole-packet omission accounting is shared across scalar facts and tables."""
+
+from collections.abc import Mapping
+from typing import Any
+
+from angee.decisions.contracts import DecisionFact
+from angee.decisions_messaging.models import FactPacket, fact_packet
+from angee.messaging_templates.engine import RENDER_BUDGET_EXCEEDED, VALUE_ITEMS_LIMIT, RefusalSource, refusal_item
+from angee.provenance.evidence import FactAuthority
+
+
+def _fact(name: str, value: Any, *, columns: tuple[str, ...] | None = None) -> DecisionFact:
+    return DecisionFact(pointer=f"/{name}", label=name, value=value, columns=columns, authority=FactAuthority.SOURCE)
+
+
+def _values(packet: FactPacket[str]) -> dict[str, Any]:
+    return {"packet": packet}
+
+
+def test_packet_reports_omitted_facts_table_rows_cells_shortened_text_and_extra_evidence() -> None:
+    facts = (
+        _fact("first", "aaa"),
+        _fact("table", [["a", "bbbb"], ["c", "d"], ["e", "f"]], columns=("Name", "Value")),
+        _fact("last", "unshown"),
+        _fact("tail table", [["g", "h"]], columns=("Name", "Value")),
+    )
+
+    def render(values: Mapping[str, Any]) -> None:
+        packet = values["packet"]
+        if sum(len(table["rows"]) for table in packet.tables) > 3:
+            raise refusal_item("Over the native render budget.", RENDER_BUDGET_EXCEEDED, RefusalSource.VALUES)
+
+    packet = fact_packet(facts, ("evidence one", "evidence two"), values=_values, render=render, text_limit=3)["packet"]
+    assert [table["caption"] for table in packet.tables] == ["", "ta…"]
+    assert packet.tables[-1]["rows"] == [["a", "bb…"], ["c", "d"]]
+    assert (packet.omitted_facts, packet.omitted_rows, packet.omitted_cells) == (2, 2, 4)
+    assert packet.shortened_cells == 4
+    assert packet.supplements == ()
+    assert packet.omitted_supplements == 2
+
+
+def test_thousands_of_facts_cannot_create_thousands_of_render_attempts() -> None:
+    facts = tuple(_fact(f"field {index}", "one value") for index in range(10_000))
+    attempts = []
+
+    def render(values: Mapping[str, Any]) -> None:
+        shown = len(values["packet"].tables[0]["rows"]) if values["packet"].tables else 0
+        attempts.append(shown)
+        if shown > 20:
+            raise refusal_item("Over the native render budget.", RENDER_BUDGET_EXCEEDED, RefusalSource.VALUES)
+
+    packet = fact_packet(facts, (), values=_values, render=render)["packet"]
+    assert attempts[0] == VALUE_ITEMS_LIMIT
+    assert len(attempts) <= VALUE_ITEMS_LIMIT.bit_length() + 1
+    assert len(packet.tables[0]["rows"]) + packet.omitted_facts == len(facts)
+    assert len(packet.tables[0]["rows"]) == 20
