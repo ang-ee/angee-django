@@ -117,6 +117,13 @@ live in code docstrings.
   `angee stack update --template`; a host that already has an `admin` keeps its
   password.
 
+- Rendering and updating the framework stack templates now requires Angee 0.29
+  or later. The operator records the selected stack template and its answers
+  file in the manifest. A render-only stack initialized from an explicit
+  template path or pinned repository ref replays that template on update,
+  including before its framework workspace exists.
+  [Stack templates](templates/README.md#stacks-framework-dev-vs-local-instance).
+
 - `stacks/dev` takes `repositories`, `extra_sources`, `roots` and `settings_file`
   as `stacks/staging` does, so a consumer product's dev stack renders from its
   repositories: `angee init <dir> --repository <repo> --input roots=<apps>`.
@@ -125,13 +132,11 @@ live in code docstrings.
   fragments and, in dev, its `e2e` package. The JS workspace body moved to
   `stacks/_shared/pnpm-workspace.yaml.jinja`. A stack rendered without these
   inputs renders the same files as before; its stack answers record the new
-  inputs. It needs angee 0.28.0 or later.
+  inputs.
   [Templates](templates/README.md#develop-a-consumer-product-in-one-command).
   **Upgrade:** a dev stack that wired a repository by hand renders it once with
   `angee stack update --template --repository <repo> --input roots=<apps>`;
   preview with `--dry-run`, and replace the hand-edited files with `--overwrite`.
-  Until `angee dev` cuts the framework slot, a render-only stack updates from the
-  template registry's `main`.
 
 - `angee.base.conf.configure(globals(), settings_file=...)` loads a YAML layer the
   host's settings module declares, relative to the deployment directory, after

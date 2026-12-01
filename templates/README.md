@@ -20,6 +20,11 @@ that is the owner.
 
 ## Stacks: framework-dev vs local instance
 
+Stack templates require Angee operator 0.29 or later. The operator records
+`template.active` from the template selected at init and `template.answers_file`
+from that template's Copier configuration. `angee stack update --template`
+replays that template with its recorded answers.
+
 One `angee.yaml` describes a stack in the layouts covered by
 [Concepts](https://docs.angee.ai/guide/concepts) and the [glossary](../docs/glossary.md);
 in all of them, the root folder *is* the stack **and** the project host (`ANGEE_ROOT=.`) —
@@ -30,7 +35,7 @@ that includes it, and `{% if runtime_mode == "process" | "docker" %}` branches c
 only where the two modes differ. As in Copier, an include names its file from the
 template root (the directory holding `copier.yml`), so the stacks include
 `../_shared/…`; `_angee.include_root: "../.."` lets includes read anywhere under
-`templates/` (angee 0.21.1 or later). Write every include that way, nested ones
+`templates/`. Write every include that way, nested ones
 inside `_shared/` too (`../_shared/x.jinja`, never a bare `x.jinja`): a bare name
 resolves against the including file only by accident of today's renderer. Both chain `projects/web` to scaffold the host.
 Their manifests expose preparation as explicit jobs: framework dependency install, native runtime installation/build,
@@ -146,7 +151,7 @@ cannot follow `down` in process mode.
 `angee stack update --template` replays the recorded lists and `roots`;
 `--repository` or `--extra-source` on the update replaces a list.
 The update keeps a source the new render omits, so remove a dropped repository's
-source from `angee.yaml` by hand. The template needs angee 0.28.0 or later.
+source from `angee.yaml` by hand.
 
 ### Deploy a staging host in one command
 
@@ -214,8 +219,7 @@ angee --root /srv/shop secret reveal admin-password
   reads only that variable, never an origin authored in a settings file.
 
 Update a running host with `angee ws sync-base src`, then
-`angee job run deps --chained-restart`. The template needs angee 0.28.0 or later:
-`--repository`, slots per marked source and per-source keys are operator features.
+`angee job run deps --chained-restart`.
 
 ### Connect framework-dev stacks to shared PostgreSQL and Redis servers
 
@@ -425,10 +429,9 @@ export ANGEE_OPERATOR_TOKEN="$(angee secret reveal operator-token --root ~/.ange
 
 ### Update an existing local stack
 
-`angee stack update --template` re-renders `angee.yaml` from the stack template
-recorded in `.copier-answers.stack.yml`, then regenerates the derived runtime
-files. If the stack was initialized from an unpinned template ref such as
-`.../tree/main/templates/stacks/local`, template fixes are picked up by:
+`angee stack update --template` re-renders the selected stack template, then
+regenerates the derived runtime files. If the stack was initialized from an
+unpinned template ref such as `.../tree/main/templates/stacks/local`, run:
 
 ```sh
 angee stack update --root ~/.angee --template
@@ -437,18 +440,6 @@ angee stack update --root ~/.angee --template
 If the stack was initialized from a pinned tag, first re-render from the newer
 template tag with `angee stack init ... --force`, or update the recorded template
 ref intentionally before running `stack update --template`.
-
-Stacks rendered before `0.1.6` may record the local catalog name
-`template.active: stacks/local`; outside an Angee source checkout,
-`stack update --template` cannot resolve that name. Patch the active ref once,
-then update from the template:
-
-```sh
-sed -i.bak \
-  's#active: stacks/local#active: https://github.com/ang-ee/angee-django/tree/main/templates/stacks/local#' \
-  ~/.angee/angee.yaml
-angee stack update --root ~/.angee --template
-```
 
 For the framework-dev (`stacks/dev`) data-layout change — everything lives
 under `./data` now — stop the stack, move the cluster, and re-render (or edit
