@@ -10,7 +10,7 @@ import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.db.models import ProtectedError
 from django.utils import timezone
 from rebac import (
@@ -23,6 +23,7 @@ from rebac import (
     write_relationships,
 )
 
+from angee.base.fields.ordering import FractionalRankField
 from angee.graphql.deletion import DeletePreview
 from angee.integrate.states import StreamKind
 from angee.integrate.testing.records import current_stream, make_integration
@@ -632,3 +633,77 @@ def test_pull_mapping_resolves_optional_relations_and_preserves_local_statements
         task.refresh_from_db()
         assert task.title == "Local title"
         assert task_link.target.pk == task.pk
+
+
+def test_multiple_replica_tasks_append_in_their_destination_project_and_sibling_groups(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    owner = _person("rank-import-owner")
+    mapper = TaskFieldMapping()
+    config = TaskMappingConfig()
+    step = FractionalRankField.STEP
+    with system_context(reason="tests.projects.replica_task_ranks"), transaction.atomic():
+        source = make_integration("rank-import-source", model=Channel)
+        stream = current_stream(source, "tasks", kind=StreamKind.RECORD_REPLICA)
+        project = _project(owner)
+        unassigned = _task(owner)
+        parent = _task(owner, project=project)
+        sibling = _task(owner, project=project, parent=parent)
+        values = {
+            "aspects": {
+                "identity": {"title": "Imported task", "note": ""},
+                "structure": {"project": project.pk, "parent": parent.pk, "milestone": None},
+            },
+            "tags": [],
+            "url": None,
+        }
+        mapper.prepare_records(stream, ((None, values), (None, values)))
+        rows = []
+        for key in ("first", "second"):
+            link = RecordLink.objects.observe(stream, key)
+            rows.append((link, mapper.apply_record(values, link=link, owner=owner, config=config)))
+        for link, row in rows:
+            mapper.apply_record(values, link=link, owner=owner, config=config)
+            row.refresh_from_db()
+
+        assert [(row.sort_order, row.sub_sort_order) for _, row in rows] == [(3 * step, 2 * step), (4 * step, 3 * step)]
+        assert all((row.project_id, row.parent_id) == (project.pk, parent.pk) for _, row in rows)
+        sibling.refresh_from_db()
+        assert (sibling.sort_order, sibling.sub_sort_order) == (2 * step, step)
+
+        link, returning = rows[0]
+        unassigned_values = {
+            **values,
+            "aspects": {
+                **values["aspects"],
+                "structure": {"project": None, "parent": None, "milestone": None},
+            },
+        }
+        for _ in range(2):
+            mapper.apply_record(unassigned_values, link=link, owner=owner, config=config)
+            returning.refresh_from_db()
+            assert (returning.project_id, returning.parent_id) == (None, None)
+            assert (returning.sort_order, returning.sub_sort_order) == (unassigned.sort_order + step, step)
+
+
+def test_withdrawing_structure_appends_to_the_current_fallback_groups() -> None:
+    owner = _person("fallback-rank-owner")
+    fallback = Source("rank-fallback")
+    primary = Source("rank-primary", authoritative=True)
+    with system_context(reason="tests.projects.replica_task_fallback"), transaction.atomic():
+        first, second = _project(owner), _project(owner)
+        first_parent, second_parent = _task(owner, project=first), _task(owner, project=second)
+        child = _task(owner)
+        fallback.state(child, "structure", project=first, parent=first_parent, milestone=None)
+        first_ranks = child.sort_order, child.sub_sort_order
+        primary.state(child, "structure", project=second, parent=second_parent, milestone=None)
+        assert child.project_id == second.pk
+        occupant = _task(owner, project=first, parent=first_parent)
+        assert (occupant.sort_order, occupant.sub_sort_order) == first_ranks
+
+        TaskFieldMapping().withdraw_record(primary.link(child))
+        child.refresh_from_db()
+        step = FractionalRankField.STEP
+        assert (child.project_id, child.parent_id) == (first.pk, first_parent.pk)
+        assert (child.sort_order, child.sub_sort_order) == (occupant.sort_order + step, occupant.sub_sort_order + step)

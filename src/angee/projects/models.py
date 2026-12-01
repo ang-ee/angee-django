@@ -44,6 +44,7 @@ from angee.base.models.merge import MergeableMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.permissions import actor_user_id, candidate_relationships, require_save_allowed
 from angee.base.querysets import MergeableQuerySet
@@ -2179,6 +2180,34 @@ class Task(
             setattr(self, stamp, values[stamp])
             self.save(update_fields=(stamp, "updated_at"))
 
+    def apply_structure(self, *, member: Mapping[str, Any], values: Mapping[str, Any], statement: Any | None) -> None:
+        """Apply surviving structure and append in each changed ordering context.
+
+        A rank names a position within its project or sibling group. Moving
+        to another group cannot reuse the old rank. Omit that rank so the
+        native field allocates it under the task's ordering write lock.
+        """
+        del member
+        if statement is None or statement.snak == statement.StatementSnak.SOME_VALUE:
+            return
+        changed = set()
+        for name in ("project", "milestone", "parent"):
+            field = type(self)._meta.get_field(name)
+            assert isinstance(field, models.ForeignKey)
+            column = field.attname
+            if getattr(self, column) != values[name]:
+                setattr(self, column, values[name])
+                changed.add(name)
+        for scope, rank in (("project", "sort_order"), ("parent", "sub_sort_order")):
+            if scope in changed:
+                setattr(self, rank, None)
+                changed.add(rank)
+        if changed:
+            self.save(
+                update_fields=update_fields_with_auto_now(self, changed),
+                expected_revision=self.statement_revision,
+            )
+
     statements = StatementRecords(
         link="integrate.RecordLink",
         aspects={
@@ -2191,7 +2220,9 @@ class Task(
             "schedule": Aspect(fields=("due_date",), precedence=STATED_BY, apply=RuleDatedMixin.apply_schedule),
             "priority": Aspect(fields=("priority",), precedence=STATED_BY),
             "assignment": Aspect(fields=("assignee",), precedence=STATED_BY),
-            "structure": Aspect(fields=("project", "milestone", "parent"), precedence=STATED_BY),
+            "structure": Aspect(
+                fields=("project", "milestone", "parent"), precedence=STATED_BY, apply=apply_structure,
+            ),
         },
         sqid_prefix="tks_",
     )
