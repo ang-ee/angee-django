@@ -262,6 +262,13 @@ user eligible to enable the trigger may see it.
 linked service-account user row. The agent acts as that ordinary `auth/user`
 subject, and its reach is exactly the grants assigned to the service user.
 
+**Inference role** — the purpose an inference model serves, such as mapping or
+classification: an approval-policy name that carries the catalogue uses able to
+serve it (`InferenceRole`). A step chooses one model per role.
+
+**Approval lock** — the optional `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS` policy
+naming, per inference role, the deployments it may run. Not a row lock.
+
 **Group** — an IAM-owned named set of principals (`auth/group`). Membership
 lives in REBAC tuples and includes people and service users. The group's
 canonical subject is its `#member` set. Its public display ID is separate from

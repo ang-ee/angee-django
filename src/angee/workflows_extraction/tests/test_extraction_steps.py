@@ -18,6 +18,7 @@ from django.core.exceptions import ValidationError
 from PIL import Image
 from rebac import actor_context
 
+from angee.base.schemas.forms import relation_positions
 from angee.extraction.acquisition import (
     ExtractionConfig,
     PageCarrier,
@@ -458,6 +459,8 @@ def test_explicit_correspondence_finalizes_the_held_candidate_without_inference(
     finalized = Extraction.system_queryset().get(sqid=run.output["extraction_id"])
     assert finalized.result == held.result and finalized.revision == held.revision + 1
     assert DeterministicExtraction.calls == []
+    assert (held.model_id, held.recognition_model_id) == (None, None)
+    assert (finalized.model_id, finalized.recognition_model_id) == (None, None)
 
 
 def test_held_text_pass_is_inferred_before_identity_correspondence(evidence, step_evidence, monkeypatch):
@@ -640,6 +643,18 @@ def test_native_acquisition_retains_bounded_rasters(step_evidence, media_type):
         assert max(page.width, page.height) == 60
         assert retained.content_hash == page.image_digest and retained.upload_state == "ready"
         assert page.image(retained).image_bytes
+
+
+def test_document_extraction_start_form_offers_a_model_picker_per_role():
+    """The run input chooses the models, so its start form carries the pickers, one schema per path."""
+    path = Path(__file__).parents[1] / "resources/install/100_workflows.workflow.yaml"
+    definition, issues = Definition.check(yaml.safe_load(path.read_text())["rows"][0]["fields"]["draft"])
+    assert not issues and definition is not None
+    pickers = {
+        path: relation["filters"][0]["value"]
+        for path, relation, _ in relation_positions(definition.input_schema, {"model": "x", "recognition_model": "y"})
+    }
+    assert pickers == {("model",): ["chat", "multimodal"], ("recognition_model",): ["image", "multimodal"]}
 
 
 @pytest.mark.parametrize("with_inference", [False, True])
