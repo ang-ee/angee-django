@@ -19,6 +19,7 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
+from django.test.utils import CaptureQueriesContext
 from imapclient.exceptions import LoginError
 from rebac import PermissionDenied, actor_context, system_context
 from rebac.models import PermissionAuditEvent
@@ -752,6 +753,21 @@ def test_two_racing_connects_of_one_account_make_one_mailbox(google: _Google) ->
         assert Channel.objects.filter(backend_class="imap", credential=ada).count() == 1
 
 
+def test_the_already_connected_read_asks_only_about_the_accounts_in_question(google: _Google) -> None:
+    """One read, of the rows naming the credentials or accounts asked about, not every live mailbox."""
+
+    ada, grace = google.account("ada"), google.account("grace")
+    _data(google.connect(ada))
+    _data(google.connect(grace))
+    with system_context(reason="test.messaging.imap.already_connected.batch"):
+        candidate = Channel.objects.build(backend_class="imap", vendor=Vendor.objects.get(slug="google"))
+        with CaptureQueriesContext(connection) as queries:
+            taken = ImapChannelBackend(candidate).signed_in_elsewhere([ada])
+
+    assert taken == ({ada.pk}, {ada.external_account_id})
+    assert len(queries) == 1
+
+
 def test_a_connected_mailbox_logs_in_over_xoauth2_as_its_accounts_email(
     google: _Google, imap_server: ImapServer, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1036,12 +1052,79 @@ def test_a_channel_bound_to_an_account_lists_the_others_with_the_binding_that_re
         accounts = providers["imap_account_providers"][0]["accounts"]
         return {account["id"]: account["blocked_reason"] for account in accounts}
 
-    assert listed({"id": channel["id"]}) == {str(ada.public_id): None, str(grace.public_id): bound}
-    assert listed({}) == {str(ada.public_id): "Already connected", str(grace.public_id): None}
+    with CaptureQueriesContext(connection) as queries:
+        assert listed({"id": channel["id"]}) == {str(ada.public_id): None, str(grace.public_id): bound}
+        assert listed({}) == {str(ada.public_id): "Already connected", str(grace.public_id): None}
+    # Either list reads who each account is, never a client's secret nor an account's tokens: the binding too.
+    assert not [query["sql"] for query in queries if "client_secret" in query["sql"] or '"material"' in query["sql"]]
     refused = google.switch(channel, grace)
     assert refused.errors
     assert refused.errors[0].message == bound
     _data(google.switch(channel, ada))
+
+
+def _transferred_after_a_stale_read(google: _Google) -> tuple[dict[str, Any], Any, Any]:
+    """Connect a password channel, read it, then transfer it to another admin; return it, the stale copy, the heir."""
+
+    channel = _connect(google.admin, {**_CONNECT_VARIABLES, "mailboxes": ["INBOX"]})
+    successor = _platform_admin("msg-imap-transfer-successor")
+    with system_context(reason="test.messaging.imap.transfer.stale"):
+        stale = Channel.objects.get(sqid=channel["id"])
+    return channel, stale, successor
+
+
+def _assert_released_to(channel: dict[str, Any], successor: Any) -> None:
+    """The transfer stands: the heir owns the channel, which signs in with nothing and is bound to no account."""
+
+    with system_context(reason="test.messaging.imap.transfer.verify"):
+        after = Channel.objects.get(sqid=channel["id"])
+        assert (after.owner_id, after.credential_id, after.account_id, after.lifecycle) == (
+            successor.pk, None, None, "disconnected",
+        )
+
+
+def test_a_switch_read_before_an_ownership_transfer_is_refused_on_the_locked_row(
+    google: _Google, imap_server: ImapServer,
+) -> None:
+    """The owner rule is judged again on the row read under its lock, so a transfer committed meanwhile stands.
+
+    The transfer released the previous owner's sign-in; a switch that previous
+    owner read before it would otherwise sign the heir's channel in with the
+    previous owner's account, or overwrite the heir's password.
+    """
+
+    channel, stale, successor = _transferred_after_a_stale_read(google)
+    ada = google.account("ada")
+    Channel.objects.with_actor(google.admin).get(sqid=channel["id"]).transfer_ownership(successor)
+
+    with pytest.raises(PermissionDenied):
+        stale.sign_in_with_account(ada, actor=google.admin)
+    with pytest.raises(PermissionDenied):
+        stale.sign_in_with_password(username="ada@example.com", password="mail-password", actor=google.admin)
+    _assert_released_to(channel, successor)
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="Real PostgreSQL row locks are required.")
+def test_a_switch_waiting_on_an_ownership_transfer_is_refused_once_it_commits(
+    google: _Google, imap_server: ImapServer,
+) -> None:
+    """A switch racing a transfer waits on the channel's row lock, then reads the heir and is refused."""
+
+    channel, stale, successor = _transferred_after_a_stale_read(google)
+    ada = google.account("ada")
+
+    def contend() -> Any:
+        return stale.sign_in_with_account(ada, actor=google.admin)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            # The transfer holds the channel's row until this block commits.
+            Channel.objects.with_actor(google.admin).get(sqid=channel["id"]).transfer_ownership(successor)
+            contender, pid = submit(pool, contend)
+            wait_for_lock(pid, contender)
+        with pytest.raises(PermissionDenied):
+            contender.result(timeout=10)
+    _assert_released_to(channel, successor)
 
 
 def test_a_name_lookup_that_fails_for_now_is_reported_in_imaps_words(monkeypatch: pytest.MonkeyPatch) -> None:

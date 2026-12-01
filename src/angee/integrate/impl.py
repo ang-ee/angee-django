@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.utils.module_loading import import_string
 
 from angee.base.implementations import ImplBase
@@ -131,7 +132,7 @@ class IntegrationImpl(OAuthConnectIntent, ImplBase):
         reasons = super().credential_blockers(credentials)
         if not self.one_integration_per_account or not credentials:
             return reasons
-        taken_credentials, taken_accounts = self.signed_in_elsewhere()
+        taken_credentials, taken_accounts = self.signed_in_elsewhere(credentials)
         return [
             reason if reason is not None else (
                 "Already connected"
@@ -151,19 +152,27 @@ class IntegrationImpl(OAuthConnectIntent, ImplBase):
             row_lock_queryset(apps.get_model("integrate", "Credential")).filter(pk=credential.pk).exists()
             super().admit_credential(credential)
 
-    def signed_in_elsewhere(self) -> tuple[set[int], set[int]]:
-        """Return the credentials and external accounts the other live integrations of this key sign in with.
+    def signed_in_elsewhere(self, credentials: Sequence[Credential]) -> tuple[set[int], set[int]]:
+        """Return which of ``credentials``, and of their external accounts, other live integrations of this key use.
 
-        Read structurally (the concrete model's ``_base_manager``): another row of
-        this implementation key, not disconnected, by its credential or its bound
+        One structural read (the concrete model's ``_base_manager``) of the rows
+        naming those credentials or accounts alone: another row of this
+        implementation key, not disconnected, by its credential or its bound
         account.
         """
 
+        credential_ids = {credential.pk for credential in credentials if credential.pk is not None}
+        account_ids = {
+            credential.external_account_id for credential in credentials if credential.external_account_id is not None
+        }
+        if not credential_ids and not account_ids:
+            return set(), set()
         row = self.integration
         model = row.declared_concrete_model() or type(row)
         selector = model.capability_impl_field()
         others = (
             model._base_manager.filter(**{selector.attname: self.key})
+            .filter(Q(credential_id__in=credential_ids) | Q(account_id__in=account_ids))
             .exclude(lifecycle=model.Lifecycle.DISCONNECTED)
         )
         if row.pk is not None:

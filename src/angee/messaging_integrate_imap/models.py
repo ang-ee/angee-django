@@ -141,7 +141,7 @@ class ImapChannel(Composable, extends="messaging.Channel"):
         self._require_imap()
         material = {"username": str(username).strip(), "password": str(password)}
         with system_context(reason="messaging_integrate_imap.sign_in_with_password"), transaction.atomic():
-            row = self._locked()
+            row = self._locked(actor)
             credential = row.credential
             if credential is None:
                 raise ValidationError("This channel has no credential; connect it again.")
@@ -187,7 +187,7 @@ class ImapChannel(Composable, extends="messaging.Channel"):
                     {"credential": f"{label} offers no IMAP access. Choose an account of a provider that does."}
                 )
             with transaction.atomic():
-                row = self._locked()
+                row = self._locked(actor)
                 vendor = type(row).objects.default_vendor(row.backend_class, oauth_client.slug)
                 row._switch_sign_in(credential, vendor=vendor)
         self.refresh_from_db()
@@ -200,10 +200,19 @@ class ImapChannel(Composable, extends="messaging.Channel"):
             raise ValidationError("Only an IMAP channel signs in with a mailbox login or account.")
         return backend
 
-    def _locked(self) -> Any:
-        """Return this channel's row read under its lock, held to the caller's commit, structurally."""
+    def _locked(self, actor: Any) -> Any:
+        """Return this channel's row read under its lock, held to the caller's commit, its owner rule judged again.
 
-        return row_lock_queryset(type(self)).get(pk=self.pk)
+        Read structurally (``row_lock_queryset``). The verbs check
+        ``Integration.require_choose_credential`` early on the copy they were
+        handed, for a fast refusal; the locked row decides, so an ownership
+        transfer committed in between (which releases the previous owner's
+        sign-in) is never undone by a switch read before it.
+        """
+
+        row = row_lock_queryset(type(self)).get(pk=self.pk)
+        row.require_choose_credential(actor)
+        return row
 
     def _switch_sign_in(self, credential: Credential, *, vendor: Any, type_server: bool = False) -> None:
         """Point this locked row at ``credential`` under ``vendor``; retire the credential it replaces.

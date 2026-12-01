@@ -24,19 +24,21 @@ live in code docstrings.
   server at every sign-in (`ImapChannelBackend.server`); nothing is copied into its config, and a typed host stays
   there unread. One account reads one mailbox: an account another IMAP channel reads is refused "Already connected"
   under the credential's lock, by the rule a Google calendar source now shares
-  (`IntegrationImpl.one_integration_per_account`, one batched read and one lock, which both backends declare; their
-  copies are gone). **Sign in with a Google
+  (`IntegrationImpl.one_integration_per_account`, one read of the rows naming the credentials or accounts asked
+  about, and one lock, which both backends declare; their copies are gone). **Sign in with a Google
   account** on an IMAP channel and **Update credential** switch it between a password and an account, both on the
   channel (`ImapChannel`, formerly `ImapChannelSampling`: `sign_in_with_account`, `sign_in_with_password`), on the
   row read under its lock, both only by its owner holding `write` (`Integration.can_choose_credential`, projected as
-  `can_choose_credential`, which both record verbs wait for); the replaced username and password are retired. A
+  `can_choose_credential`, which both record verbs wait for, and judged again on the locked row, so an ownership
+  transfer committed meanwhile stands); the replaced username and password are retired. A
   new-mail starting point is rebound to the new sign-in when it reads the same mailbox (the same host and login
   name, `ImapChannelBackend.mailbox`); a switch to another mailbox stops the next sync until a new starting point is
   set. The switch's dialog lists the channel's own accounts (`imap_account_providers(id:)`), each one it cannot take
   with why: a channel stays bound to the account it was first connected as (`Integration.account_binding_blocker`,
-  also after it signs in with a password, so that account stays its own). A credential admission rule now lives on
-  the capability's implementation alone (`OAuthConnectIntent.credential_blocker`, its own refusals, and
-  `credential_blockers`, the batch answer), which `Integration` asks, the row's account binding first
+  also after it signs in with a password, so that account stays its own; the bound identity is read narrowly,
+  `Integration.bound_identity` over `ExternalAccount.identity_from`, never with its client's secret). A credential
+  admission rule now lives on the capability's implementation alone (`OAuthConnectIntent.credential_blocker`, its
+  own refusals, and `credential_blockers`, the batch answer), which `Integration` asks, the row's account binding first
   (`Integration.credential_blockers`, which the single `credential_blocker` derives from); the delegating copies on
   `CalendarSource`, `Directory` and `Channel` and their backend defaults are gone, and `Mount`'s rule moved to
   `MountBackend` (`Mount.reads_with` is gone). The account picker reads the person's accounts once, without their

@@ -998,8 +998,16 @@ class ExternalAccount(OwnerMixin, AngeeDataModel, concrete=True):
         within one client only.
         """
 
-        issuer = self.oauth_client.issuer
-        return (issuer or f"oauth_client:{self.oauth_client_id}", self.external_id)
+        return type(self).identity_from(self.oauth_client.issuer, self.oauth_client_id, self.external_id)
+
+    @staticmethod
+    def identity_from(issuer: str | None, oauth_client_id: Any, external_id: str) -> tuple[str, str]:
+        """Return :attr:`provider_identity` from its facts: the client's issuer and id, and the subject.
+
+        The one rule, for a caller that reads those columns alone (``Integration.bound_identity``).
+        """
+
+        return (issuer or f"oauth_client:{oauth_client_id}", external_id)
 
     @property
     def provider_slug(self) -> str:
@@ -2845,8 +2853,12 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         accounts = (
             credential_model.objects.connected_for(user).filter(kind=CredentialKind.OAUTH)
             .select_related("external_account__oauth_client", "oauth_client")
-            # The picker reads who each account is and whose grant it holds, never its tokens or a client secret.
-            .defer("material", "oauth_client__client_secret", "external_account__oauth_client__client_secret")
+            # The picker reads who each account is and whose grant it holds, never its tokens or a client secret;
+            # ``connected_for`` also joins the account's own credential, the same tokens.
+            .defer(
+                "material", "oauth_client__client_secret", "external_account__oauth_client__client_secret",
+                "external_account__credential__material",
+            )
             .order_by("pk")
         )
         return self.readable_credentials(accounts)
@@ -3572,10 +3584,30 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         ownership transfer releases the binding.
         """
 
-        bound = self.account if self.account_id is not None else None
-        if account is None or bound is None or bound.pk == account.pk:
+        return self._binding_refusal(account, self.bound_identity())
+
+    def bound_identity(self) -> tuple[str, str] | None:
+        """Return the provider identity of the account this row is bound to, or ``None`` while it is bound to none.
+
+        Read narrowly, structurally: the account's subject and its client's issuer
+        and id, never the client's secret (``ExternalAccount.identity_from``).
+        """
+
+        if self.account_id is None:
             return None
-        if bound.provider_identity == account.provider_identity:
+        external_account = apps.get_model("integrate", "ExternalAccount")
+        facts = (
+            external_account._base_manager.filter(pk=self.account_id)
+            .values_list("oauth_client__issuer", "oauth_client_id", "external_id").first()
+        )
+        return None if facts is None else external_account.identity_from(*facts)
+
+    def _binding_refusal(self, account: ExternalAccount | None, bound: tuple[str, str] | None) -> str | None:
+        """Refuse ``account`` when this row is bound to another identity, ``bound`` (:meth:`bound_identity`)."""
+
+        if account is None or bound is None or account.pk == self.account_id:
+            return None
+        if bound == account.provider_identity:
             return None
         return oauth_public_message(ACCOUNT_SWITCH_REFUSED)
 
@@ -3599,8 +3631,9 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
             cast("list[str | None]", self.capability_impl.credential_blockers(credentials))
             if self.has_capability else [None] * len(credentials)
         )
+        bound = self.bound_identity()
         return [
-            self.account_binding_blocker(credential.external_account) or reason
+            self._binding_refusal(credential.external_account, bound) or reason
             for credential, reason in zip(credentials, admitted, strict=True)
         ]
 
