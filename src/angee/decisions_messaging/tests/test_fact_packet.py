@@ -5,6 +5,7 @@ from typing import Any
 from unittest.mock import patch
 
 from angee.decisions.contracts import DecisionFact
+from angee.decisions_messaging import models as decision_mail
 from angee.decisions_messaging.models import FactPacket, fact_packet
 from angee.messaging_templates.engine import (
     RENDER_BUDGET_EXCEEDED,
@@ -89,3 +90,16 @@ def test_nonmonotonic_template_still_has_a_verified_mandatory_packet() -> None:
     fitted = fit_template_values(render, lambda size: {"units": size}, units=8)
     assert attempts[:2] == [8, 0]
     assert fitted["units"] in {0, 6}
+
+def test_omitted_named_tail_counts_rows_without_normalizing_captions_or_cells() -> None:
+    first = _fact("first", [["value"]] * VALUE_ITEMS_LIMIT, columns=("Line",))
+    caption = "a very long caption " * 1000
+    tail = DecisionFact(
+        pointer="/omitted", label=caption, value=[["a", "b"], ["c", "d"]],
+        columns=("A", "B"), authority=FactAuthority.SOURCE,
+    )
+    with patch.object(decision_mail, "_fact_table", wraps=decision_mail._fact_table) as normalized:
+        packet = fact_packet((first, *([tail] * 10_000)), (), values=_values, render=lambda _values: None)["packet"]
+
+    assert normalized.call_count == 1
+    assert (packet.omitted_facts, packet.omitted_rows, packet.omitted_cells) == (10_000, 20_000, 40_000)

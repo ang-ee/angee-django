@@ -590,7 +590,18 @@ def fact_packet[SupplementT](
 
     tables = []
     available = VALUE_ITEMS_LIMIT
+    tail_facts = tail_rows = tail_cells = 0
     for run in fact_runs(facts):
+        if not available:
+            if isinstance(run, list):
+                tail_facts += len(run)
+            else:
+                # DecisionFact has already validated the typed row shape.
+                assert isinstance(run.value, list)
+                tail_facts += 1
+                tail_rows += len(run.value)
+                tail_cells += len(run.value) * len(run.columns or ())
+            continue
         table = _fact_table(run, text_limit=text_limit, max_rows=available)
         available = max(0, available - max(1, table.row_count))
         tables.append(table)
@@ -598,7 +609,8 @@ def fact_packet[SupplementT](
 
     def prefix(units: int) -> dict[str, Any]:
         shown_tables = []
-        omitted_facts = omitted_rows = omitted_cells = shortened_cells = 0
+        omitted_facts, omitted_rows, omitted_cells = tail_facts, tail_rows, tail_cells
+        shortened_cells = 0
         for table in tables:
             rows = table.row_count
             shown = min(units, rows)
