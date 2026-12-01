@@ -513,6 +513,7 @@ def _render_dev_stack(
     *,
     project_path: str = ".",
     django_port: int = 8000,
+    ui_port: int = 5173,
     framework_path: str = "workspaces/src/angee",
     addons_profile: str = "base",
     include_arp: bool = False,
@@ -611,7 +612,7 @@ def _render_dev_stack(
         "sources_home": sources_home,
         "slot_mode": slot_mode,
         "storybook_port": "6006",
-        "ui_port": "5173",
+        "ui_port": str(ui_port),
         "vcs": vcs,
         "web_path": "web",
         "work_state_source": work_state_source,
@@ -1460,7 +1461,7 @@ def test_dev_stack_has_explicit_lifecycle_job_graph() -> None:
     for render in (_render_dev_stack, _render_dev_docker_stack):
         stack = render(celery_queues="reports")
         jobs = stack["jobs"]
-        assert set(jobs) == {"deps", "py-sync", "compose", "provision", "operator-schema"}
+        assert set(jobs) == {"deps", "py-sync", "compose", "makemigrations", "provision", "operator-schema"}
         assert jobs["py-sync"]["holds"] == ["django", "celery-worker", "celery-queues"]
         assert jobs["compose"]["holds"] == ["django", "celery-worker", "celery-queues"]
         assert jobs["py-sync"]["depends_on"] == ["deps"]
@@ -1470,7 +1471,8 @@ def test_dev_stack_has_explicit_lifecycle_job_graph() -> None:
             "uv", "run", "--no-sync", "python", "manage.py", "provision", "--wait-db", "60",
         ]
         assert jobs["provision"]["depends_on"] == (
-            ["compose", "postgres"] if jobs["provision"]["runtime"] == "container" else ["compose"]
+            ["compose", "makemigrations", "postgres"] if jobs["provision"]["runtime"] == "container"
+            else ["compose", "makemigrations"]
         )
         assert jobs["operator-schema"]["depends_on"] == ["operator", "compose"]
         assert "--frozen-lockfile" in " ".join(jobs["deps"]["command"])
@@ -1517,9 +1519,7 @@ def test_dev_stack_external_postgres_uses_server_without_stack_resources(
     assert "pgdata" not in stack["persist"]
     assert stack["secrets"]["db-password"] == {"required": True, "import": "env:PG_PASSWORD"}
     assert "${ports.postgres}" not in json.dumps(stack)
-    assert stack["jobs"]["provision"]["depends_on"] == (
-        ["compose"]
-    )
+    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations"]
     assert stack["services"]["redis"] == bundled["services"]["redis"]
     assert stack["ports"].get("redis") == bundled["ports"].get("redis")
 
@@ -1957,7 +1957,7 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
     assert stack["sources"]["framework"]["path"] == "workspaces/src/angee"
     assert stack["workspaces"]["src"] == {"template": "workspaces/src"}
 
-    assert set(stack["jobs"]) == {"deps", "py-sync", "compose", "provision", "operator-schema"}
+    assert set(stack["jobs"]) == {"deps", "py-sync", "compose", "makemigrations", "provision", "operator-schema"}
     operator_svc = stack["services"]["operator"]
     assert operator_svc["runtime"] == "container"
     assert operator_svc["image"] == "ghcr.io/ang-ee/angee-operator:latest"
@@ -1972,7 +1972,7 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
     assert "python manage.py runserver 0.0.0.0:8000" in django_command
     assert "angee provision" not in django_command
     assert "operator_schema" not in django_command
-    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "postgres"]
+    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations", "postgres"]
     assert stack["jobs"]["operator-schema"]["depends_on"] == ["operator", "compose"]
     assert "codegen" not in stack["jobs"]
     assert django["env"]["DATABASE_URL"] == "postgres://angee:${secret.db-password}@postgres:5432/angee"
@@ -2100,7 +2100,7 @@ def test_dev_stack_hostname_mode_secures_the_ux_ingress() -> None:
     assert frontend["env"]["ANGEE_UI_ALLOWED_HOSTS"] == "dev.example.com"
     assert stack["services"]["django"]["env"]["ANGEE_PUBLIC_ORIGIN"] == "https://dev.example.com"
     localhost_stack = _render_dev_docker_stack()
-    assert "ANGEE_PUBLIC_ORIGIN" not in localhost_stack["services"]["django"]["env"]
+    assert localhost_stack["services"]["django"]["env"]["ANGEE_PUBLIC_ORIGIN"] == "http://localhost:5173"
     assert stack["services"]["playwright-server"]["route"] == {
         "port": 3100,
         "auth": "forward",
@@ -2695,20 +2695,23 @@ def test_empty_sentry_dsns_render_no_error_reporting(stack: Any) -> None:
 
 
 _PUBLIC_INGRESS = "site.example.test"
+_LOCALHOST_ORIGIN = "http://localhost:5173"
 
 
 @pytest.mark.parametrize("sentry", ["", _WEB_DSN])
 @pytest.mark.parametrize(
     ("render", "section", "service", "origin"),
     [
-        pytest.param(lambda **inputs: _render_dev_stack(**inputs), "services", "frontend", None, id="dev-process"),
+        pytest.param(
+            lambda **inputs: _render_dev_stack(**inputs), "services", "frontend", _LOCALHOST_ORIGIN, id="dev-process",
+        ),
         pytest.param(
             lambda **inputs: _render_dev_stack(ingress_domain=_PUBLIC_INGRESS, **inputs),
             "services", "frontend", f"https://{_PUBLIC_INGRESS}", id="dev-process-public",
         ),
         pytest.param(
             lambda **inputs: _render_dev_stack(_runtime_mode="docker", **inputs),
-            "services", "frontend", None, id="dev-docker",
+            "services", "frontend", _LOCALHOST_ORIGIN, id="dev-docker",
         ),
         pytest.param(
             lambda **inputs: _render_dev_stack(_runtime_mode="docker", ingress_domain=_PUBLIC_INGRESS, **inputs),
@@ -2716,7 +2719,12 @@ _PUBLIC_INGRESS = "site.example.test"
         ),
         pytest.param(
             lambda **inputs: _render_dev_stack(_runtime_mode="docker", serve_mode="production", **inputs),
-            "jobs", "frontend-build", None, id="framework-build",
+            "jobs", "frontend-build", _LOCALHOST_ORIGIN, id="framework-build",
+        ),
+        # Staging on localhost may serve without DEBUG, where an http origin is refused (angee.E051).
+        pytest.param(
+            lambda **inputs: _render_staging_stack(ingress_domain="localhost", **inputs),
+            "jobs", "frontend-build", None, id="framework-build-staging-localhost",
         ),
         pytest.param(
             lambda **inputs: _render_staging_stack(ingress_domain=_PUBLIC_INGRESS, **inputs),
@@ -2980,7 +2988,7 @@ def test_dev_tools_render_only_for_framework_development() -> None:
 
 
 def test_first_admin_and_authored_history_follow_their_wrapper_flags() -> None:
-    """Local and staging bootstrap an administrator; only staging authors its own history."""
+    """Local and staging bootstrap an administrator; staging always authors its history, dev only a new host's."""
 
     staging = _render_staging_stack()
     local = _render_local_stack()
@@ -3001,9 +3009,70 @@ def test_first_admin_and_authored_history_follow_their_wrapper_flags() -> None:
     assert history["holds"] == ["django", "celery-worker"]
     assert history["env"] == staging["jobs"]["compose"]["env"]
     assert staging["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations", "postgres"]
-    for stack in (_render_dev_stack(), _render_dev_docker_stack(), local):
-        assert "makemigrations" not in stack["jobs"]
-        assert "makemigrations" not in stack["jobs"]["provision"]["depends_on"]
+    assert "makemigrations" not in local["jobs"]
+    assert "makemigrations" not in local["jobs"]["provision"]["depends_on"]
+
+    # Dev runs the same job at the same place in the chain: after compose, before provision.
+    for dev in (_render_dev_stack(), _render_dev_docker_stack()):
+        job = dev["jobs"]["makemigrations"]
+        assert job["depends_on"] == history["depends_on"]
+        assert job["holds"] == history["holds"]
+        assert job["env"] == dev["jobs"]["compose"]["env"]
+        assert dev["jobs"]["provision"]["depends_on"][:2] == ["compose", "makemigrations"]
+        assert job["command"][:2] == ["sh", "-c"]
+        assert job["command"][-1].endswith(" ".join(history["command"]))
+
+
+@pytest.mark.parametrize("history", ["fresh", "package-only", "authored"])
+def test_dev_history_job_authors_only_a_host_that_has_none(tmp_path: Path, history: str) -> None:
+    """A new host's first chain authors its history; a host that has history is left as it is."""
+
+    command = _render_dev_stack()["jobs"]["makemigrations"]["command"][-1]
+    # Docker mode runs the same script, its `$` escaped for Compose interpolation.
+    assert _render_dev_docker_stack()["jobs"]["makemigrations"]["command"][-1] == command.replace("$", "$$")
+    migrations = tmp_path / "runtime" / "notes" / "migrations"
+    if history != "fresh":
+        migrations.mkdir(parents=True)
+        (migrations / "__init__.py").touch()
+    if history == "authored":
+        (migrations / "0001_initial.py").write_text("# reviewed history\n")
+    calls = tmp_path / "calls"
+    uv = tmp_path / "uv"
+    uv.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >>"$PROBE_OUTPUT"\n')
+    uv.chmod(0o755)
+    result = subprocess.run(
+        ["/bin/sh", "-c", command], cwd=tmp_path,
+        env={"PATH": f"{tmp_path}:/usr/bin:/bin", "PROBE_OUTPUT": str(calls)},
+        capture_output=True, text=True, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    authored = calls.read_text().splitlines() if calls.exists() else []
+    assert authored == ([] if history == "authored" else ["run --no-sync python manage.py makemigrations --noinput"])
+
+
+def test_dev_public_origin_is_its_localhost_ui_address() -> None:
+    """On localhost a dev host's links and CSRF trust use its UI address; a public domain keeps https."""
+
+    from angee.base.origins import public_origin
+
+    for stack, origin in (
+        (_render_dev_stack(), "http://localhost:5173"),
+        (_render_dev_stack(ui_port=6173), "http://localhost:6173"),
+        (_render_dev_stack(_runtime_mode="docker", ui_port=6173), "http://localhost:6173"),
+        (_render_dev_stack(ingress_domain="dev.example.com"), "https://dev.example.com"),
+    ):
+        assert {env["ANGEE_PUBLIC_ORIGIN"] for env in _env_nodes(stack, "DATABASE_URL").values()} == {origin}
+    # The project's development host keeps DEBUG on, the only mode an http origin is valid in.
+    assert public_origin("http://localhost:5173", debug=True) == "http://localhost:5173"
+    assert public_origin("http://localhost:5173", debug=False) is None
+    # The same address the operator already allows for a production SPA on localhost.
+    production = _render_dev_stack(_runtime_mode="docker", serve_mode="production")
+    allowed = production["services"]["operator"]["command"]
+    django = production["services"]["django"]["env"]
+    assert allowed[allowed.index("--allowed-origin") + 1] == django["ANGEE_PUBLIC_ORIGIN"]
+    assert "YAMLCONF_DEBUG" not in django
+    for stack in (_render_staging_stack(ingress_domain="localhost"), _render_local_stack(serve_mode="production")):
+        assert not _env_nodes(stack, "ANGEE_PUBLIC_ORIGIN")
 
 
 def test_repositories_become_sources_with_a_slot_and_their_own_deploy_key() -> None:

@@ -5,6 +5,10 @@
 {% set stack_template = "stacks/dev" %}
 {# Storybook and the Playwright services belong to framework development. #}
 {% set dev_tools = "true" %}
+{# A new host's first chain authors its initial migration history; later model changes are authored and reviewed by hand. #}
+{% set author_history = "initial" %}
+{# A development host runs with DEBUG, so its localhost UI address is its public origin for links built without a request. #}
+{% set localhost_public_origin = "true" %}
 {% set container_project_dir = "/app" %}
 {% set ingress_domain_value = ingress_domain %}
 {# The OPERATOR owns path-input translation (copierx.ResolvePathInputs): every render #}

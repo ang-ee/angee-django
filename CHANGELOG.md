@@ -10,6 +10,26 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- A fresh `stacks/dev` stack comes up with one `angee dev`. Its chain runs
+  staging's `makemigrations` job at the same place, after `compose` and before
+  `provision`, but only on a host with no migration history yet (no
+  `runtime/*/migrations/*.py` but `__init__.py`): the first start authors the
+  initial history that `provision` then applies. A host that has history is left
+  as it is, so later model changes are still authored, reviewed and committed by
+  hand. One job serves both stacks: the wrapper flag `author_history` is
+  `always` for staging and `initial` for dev. **Upgrade:** an existing dev stack
+  gets the job with its next `angee stack update --template`; it changes nothing
+  on a host that already has history.
+
+- On localhost a `stacks/dev` stack sets `ANGEE_PUBLIC_ORIGIN` to its UI address,
+  `http://localhost:<ui_port>`, for its Python services and its frontend, so
+  links built without a request (sign-in mail, digests) and the static head
+  point at it without a product settings file restating the port. A development
+  host runs with `DEBUG`, the only mode an `http` origin is valid in
+  (`angee.E051`); staging and local on localhost render none, as before. The
+  public-host production settings (`YAMLCONF_DEBUG`, `YAMLCONF_ALLOWED_HOSTS`)
+  still follow a public `ingress_domain` alone.
+
 - `stacks/dev` takes `repositories`, `extra_sources`, `roots` and
   `settings_file` as `stacks/staging` does, so a consumer product's dev stack
   renders from its repositories in one command:

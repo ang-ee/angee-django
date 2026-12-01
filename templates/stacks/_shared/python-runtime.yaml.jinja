@@ -26,7 +26,7 @@
       CACHE_URL: "{{ redis_url }}"
       CELERY_BROKER_URL: "{{ celery_broker_url }}"
 {% if public_origin %}      ANGEE_PUBLIC_ORIGIN: "{{ public_origin }}"
-{% if effective_serve_mode == "production" %}      # A public production host overrides the project's development defaults: no
+{% endif %}{% if ingress_domain_value == "localhost" %}{% else %}{% if effective_serve_mode == "production" %}      # A public production host overrides the project's development defaults: no
       # debug pages, and only its own names (plus the compose-internal ones the MCP
       # endpoint and the readiness probe use) are accepted as Host.
       YAMLCONF_DEBUG: "false"

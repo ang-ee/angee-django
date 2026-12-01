@@ -191,19 +191,18 @@ materializes its framework sources and boots the complete stack.
    ```sh
    angee init myproject   # dev is the default template; add -y for non-interactive use
    cd myproject
-   angee job run deps     # materialize sources and install JS dependencies
-   angee job run py-sync  # install Python dependencies
-   angee job run compose  # generate runtime models and artifacts
-   uv run --no-sync python manage.py makemigrations
-   # Review and commit runtime/*/migrations before first provisioning.
-   angee dev              # apply tracked history and boot services
+   angee dev              # install, compose, author a new host's history, provision, boot
+   # Review and commit runtime/*/migrations.
    ```
 
-   Those first three jobs are explicit and ordered: a job checks its
-   prerequisites but does not start them. Do not use `--chained-restart` during
-   initial history authoring: it would advance into provisioning. On later
-   starts, the project already owns its migration history and `angee dev` is
-   sufficient. Provisioning validates and applies history; it never authors it.
+   The first `angee dev` runs the whole chain: `deps` and `py-sync` install,
+   `compose` generates the runtime, and `makemigrations` authors the initial
+   migration history because the host has none yet. `provision` then applies
+   it. Review and commit `runtime/*/migrations`; container deployments consume
+   that history. The `makemigrations` job leaves a host that already has history
+   as it is, so after a model change author its migrations yourself with
+   `uv run --no-sync python manage.py makemigrations`, review and commit them,
+   and restart. Provisioning validates and applies history; it never authors it.
 
    There is no `--dev` flag: `dev` is the default value of `-t/--template`.
    `angee dev` is the supported bring-up command for the whole local stack;
@@ -230,10 +229,10 @@ angee init shop-dev --yes \
   --input sources_home="$HOME/Work/sources" \
   --input roots=shop.storefront,shop.checkout \
   --repository acme/angee-shop
-cd shop-dev
+cd shop-dev && angee dev
 ```
 
-Then continue with the jobs of step 2. Each repository is cloned into
+The first `angee dev` brings it up as in step 2. Each repository is cloned into
 `sources_home` and gets a slot under `workspaces/src/`; the host installs it,
 adds its web fragments and its `e2e` package to the JS workspace, and enables
 only the apps `roots` names. `--input settings_file=<path>` adds a settings
@@ -250,7 +249,7 @@ that runs the stack's first command:
 read -rs PG_PASSWORD; export PG_PASSWORD
 angee init shop-dev --yes … --input postgres_mode=external \
   --input postgres_db=<db> --input postgres_user=<role>
-cd shop-dev   # then the jobs of step 2 and `angee dev`, from this shell
+cd shop-dev && angee dev   # from this shell
 ```
 
 The stack's first command stores the password in its secrets, never in
@@ -260,12 +259,12 @@ covers the host, the port and Redis.
 
 ### Containerized mode and remote hosts
 
-Author and commit initial project migration history in the development host
-before deploying its container stack. The container lifecycle consumes that
-tracked history; it does not silently create it on the first start. A brand-new
-project therefore uses the authoring steps above before switching to Docker mode.
-The exception is a [staging host](#a-staging-host-in-one-command), which authors
-its own history and treats its data as disposable.
+Commit the project's migration history from its development host before
+deploying it to a container stack such as `stacks/local`, which consumes that
+tracked history and never creates it. A dev stack authors a brand-new host's
+initial history on its first start in either runtime, Docker mode included. The
+exception is a [staging host](#a-staging-host-in-one-command), which authors
+its own history on every start and treats its data as disposable.
 
 `runtime_mode` is a template input (a recorded answer, so one stack can switch
 later): the default `process` runs Django, Celery, Vite, and Storybook as local

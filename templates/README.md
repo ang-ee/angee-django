@@ -108,9 +108,17 @@ angee init shop-dev --yes \
   [external inputs](#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers).
 - A dev stack asks for no deploy keys: git fetches every repository with your
   own SSH identity.
+- On localhost a dev stack's `ANGEE_PUBLIC_ORIGIN` is its UI address,
+  `http://localhost:<ui_port>`: links built without a request, such as
+  sign-in mail and digests, and the static head point at it, so the product's
+  settings file does not restate it. A public `ingress_domain` gives
+  `https://<ingress_domain>` instead.
 
-Bring it up as any dev stack: author and commit the host's migration history
-once, then `angee dev` ([Set it up](../docs/howto/getstarted.md#set-it-up)).
+Bring it up with `angee dev` ([Set it up](../docs/howto/getstarted.md#set-it-up)).
+On a host with no migration history yet, the first start's `makemigrations`
+job authors the initial history before `provision` applies it; review and
+commit `runtime/*/migrations`. The job leaves a host that has history as it
+is: you author later model changes yourself.
 `angee stack update --template` replays the recorded repository lists and
 `roots`; `--repository` or `--extra-source` on the update replaces a list. The
 template needs angee 0.28.0 or later.
@@ -198,8 +206,7 @@ and a database owned by that role. Stacks on one server share its
 [the stack guide](../docs/stack.md#stack-serve-mode) summed over every stack.
 
 For a new stack, put the role's password in `PG_PASSWORD`, render the stack with
-the external inputs, then run the stack's first command from the same shell
-(`angee dev`, or the jobs that author a new host's history first):
+the external inputs, then bring it up from the same shell:
 
 ```sh
 read -rs PG_PASSWORD; export PG_PASSWORD
