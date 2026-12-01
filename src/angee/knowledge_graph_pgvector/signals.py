@@ -154,7 +154,11 @@ def observe_change(sender: Any, payload: ModelChange, **kwargs: Any) -> None:
     row = payload.instance
     label = row._meta.label_lower
     using = row._state.db or DEFAULT_DB_ALIAS
-    fields = None if payload.changed_fields is None else {field.removesuffix("_id") for field in payload.changed_fields}
+    fields = (
+        None
+        if payload.changed_fields is None
+        else {name for field in payload.changed_fields for name in (field, field.removesuffix("_id"))}
+    )
     sources = source_models()
     for source_label, source in sources.items():
         if isinstance(row, source) or label == source.graph_source.citation_model:

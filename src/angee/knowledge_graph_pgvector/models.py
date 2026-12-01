@@ -141,7 +141,7 @@ class MarkdownPageGraphSource(GraphSourceMixin, Composable, extends="knowledge.M
     graph_namespace_model = "knowledge.vault"
     graph_namespace_field = "vault_id"
     graph_selection_prefix = "vault__"
-    graph_change_fields = frozenset({"vault", "is_trashed"})
+    graph_change_fields = frozenset({"is_trashed"})
     graph_namespace_change_fields = frozenset({"retrieval_class", "is_trashed"})
 
     class Meta:
@@ -167,7 +167,7 @@ class MessageGraphSource(IndexState, GraphSourceMixin, Composable, extends="mess
     graph_namespace_model = "messaging.channel"
     graph_namespace_field = "channel_id"
     graph_selection_prefix = "channel__"
-    graph_change_fields = frozenset({"channel", "status", "is_trashed", "parts"})
+    graph_change_fields = frozenset({"status", "is_trashed", "parts"})
     graph_namespace_change_fields = frozenset({"graph_index_enabled", "backend_class"})
 
     class Meta:

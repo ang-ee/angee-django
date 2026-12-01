@@ -220,7 +220,17 @@ class GraphSourceMixin(models.Model):
     def graph_watches(cls) -> frozenset[str]:
         """Observe this participant's declared source fields and own selection changes."""
 
-        fields = {*cls.graph_source.fields, cls.graph_source.title_field, *cls.graph_change_fields}
+        namespace = (
+            cls._meta.pk if cls.graph_namespace_field == "pk" else cls._meta.get_field(cls.graph_namespace_field)
+        )
+        assert isinstance(namespace, models.Field)
+        fields = {
+            *cls.graph_source.fields,
+            cls.graph_source.title_field,
+            *cls.graph_change_fields,
+            namespace.name,
+            namespace.attname,
+        }
         if not cls.graph_selection_prefix:
             fields.update(cls.graph_config_fields)
         return frozenset(fields)
