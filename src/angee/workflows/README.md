@@ -162,8 +162,9 @@ Run admission stores its origin and exactly one protected cause in the same
 insert: a parent step, a prior run, or a trigger event. Manual runs have no cause.
 A subject model may implement [`RunSubject`](subjects.py) to own admission and
 settlement of root runs about its records. The engine locks the run, then the
-declared subject, and calls `admit_run(run)` after insertion and before retry
-replanning. A refusal raises `ValidationError` and rolls back admission or retry.
+declared subject through its existing `PersistenceMixin.lock_subject()` owner.
+Plain Django subjects use a row lock. The engine calls `admit_run(run)` after
+insertion and before retry replanning. A refusal raises `ValidationError` and rolls back admission or retry.
 The single terminal writer calls `settle_run(run, status)` in the same transaction
 as the first terminal transition; the callback sees the persisted terminal output.
 Children and repeated terminal operations do not invoke these hooks.

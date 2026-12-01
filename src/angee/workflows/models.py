@@ -30,6 +30,7 @@ from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
+from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.permissions import require_rebac_queryset
@@ -472,12 +473,17 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         model = self.subject_model_class
         if model is None or not issubclass(model, RunSubject):
             return None
-        subject = model._default_manager.filter(pk=self.subject_object_id).select_for_update(
-            no_key=True, of=row_lock_paths(model),
-        ).first()
-        if subject is None and required:
-            raise ValidationError("The workflow run subject no longer exists.")
-        return cast(RunSubject | None, subject)
+        subjects = model._default_manager.filter(pk=self.subject_object_id)
+        try:
+            if issubclass(model, PersistenceMixin):
+                subject = subjects.get()
+                assert isinstance(subject, PersistenceMixin)
+                return cast(RunSubject, subject.lock_subject())
+            return cast(RunSubject, subjects.select_for_update(no_key=True, of=row_lock_paths(model)).get())
+        except model.DoesNotExist:
+            if required:
+                raise ValidationError("The workflow run subject no longer exists.") from None
+            return None
 
     def _write_state(self, *, status: str, outcome: str, output: Any, error: str = "", actor: Any = None) -> None:
         """Write this locked run's state; its first terminal transition releases its owned work.
