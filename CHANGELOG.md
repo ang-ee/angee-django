@@ -94,6 +94,14 @@ live in code docstrings.
   autocorrected or capitalised; pressing the toggle keeps focus in the field. The Email, URL, Phone and Password
   fallback labels are `ui` messages.
 
+- Addons lock django-zed-rebac 0.39.1, a patch under the existing pin.
+  **Upgrade:** relock (`uv lock --refresh --upgrade-package django-zed-rebac`)
+  and run the chain. `manage.py check` now warns `rebac.W017` for a `REBAC_*`
+  setting the library does not read, including the five 0.39.1 removed
+  (`REBAC_RELATIONSHIP_MODEL`, `REBAC_DEFAULT_CONSISTENCY`, `REBAC_CACHE_ALIAS`,
+  `REBAC_LOOKUP_CACHE_TTL` and `REBAC_GC_INTERVAL_SECONDS`), which never had an
+  effect.
+
 - `angee.base`, `angee.server`: **A web process can keep its repeated PostgreSQL
   statements prepared, as a switch that is off by default.**
   `ANGEE_DB_PREPARED_STATEMENTS`, an environment variable or a project setting,

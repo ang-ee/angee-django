@@ -12,8 +12,8 @@ from rebac import RelationshipTuple, actor_context, system_context, to_object_re
 from rebac.roles import grant as grant_role
 
 from angee.base.models.identity import public_id_of
+from angee.jobs.testing import capture_task_sends
 from angee.workflows.testing.drivers import (
-    capture_tasks,
     decide,
     deliver_decision_wakes,
     load_workflow,
@@ -35,7 +35,7 @@ class PartyWorkflowTests(TransactionTestCase):
 
     def setUp(self):
         """Create independent run actor and reviewer, intercepting transport only."""
-        self.sent = self.enterContext(capture_tasks())
+        self.sent = self.enterContext(capture_task_sends())
         call_command("rebac", "sync", verbosity=0)
         with system_context(reason="party review participants"):
             self.admin = get_user_model().objects.create_user(username="party-review-admin")

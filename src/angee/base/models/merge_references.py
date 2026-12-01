@@ -257,6 +257,13 @@ class Reference:
         return rows
 
 
+    @property
+    def merge_contract(self) -> Callable[..., Any] | None:
+        """Return the pointing model's owner callback, if declared."""
+        if issubclass(self.model, MergeContractMixin):
+            return self.model.merge_contract
+        return None
+
     def move(self, rows: models.QuerySet[Any], *, survivor: models.Model) -> None:
         """Re-point ``rows`` to ``survivor``, dropping copies of identity rows it already holds.
 
@@ -268,9 +275,9 @@ class Reference:
 
         if not self.holds(survivor):
             raise ValidationError(f"The record that is kept cannot hold {self.label}.")
-        if issubclass(self.model, MergeContractMixin) and self.model.merge_contract is not None:
-            if self.model.merge_contract(self, rows, survivor=survivor) is not NotImplemented:
-                return
+        merge_contract = self.merge_contract
+        if merge_contract is not None and merge_contract(self, rows, survivor=survivor) is not NotImplemented:
+            return
         target = self.lookup(survivor)
         held = self.model._base_manager.filter(**target)
         identity = _merge_identity(self.model)

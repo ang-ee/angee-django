@@ -21,9 +21,6 @@ from tests.composed_host import run_composed_tests
             "tests.native_intake_review.ClarifyTests",
             "tests.native_intake_review.RequestPositionTests",
             "tests.native_projects_surface.ProjectSurfaceCampaign",
-            "tests.test_work_task_access.TaskAccessTests",
-            "tests.test_work_task_removal.TaskRemovalTests",
-            "tests.test_work_record_merge.RecordMergeTests",
         ),
         "postgresql": (
             "tests.native_intake_capture.NeedAccessDecisionTests",

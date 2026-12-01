@@ -18,12 +18,12 @@ from django.test import TransactionTestCase
 from rebac import actor_context, system_context
 from rebac.roles import grant as grant_role
 
+from angee.jobs.testing import capture_task_sends
 from angee.messaging_integrate_imap import extractor
 from angee.messaging_integrate_imap.parser import parse_message
 from angee.workflows.context import StepContext
 from angee.workflows.steps import NextPage
 from angee.workflows.testing.drivers import (
-    capture_tasks,
     decide,
     deliver_decision_wakes,
     load_workflow,
@@ -56,7 +56,7 @@ def mbox_bytes(*messages):
 
 class MboxImportTests(TransactionTestCase):
     def setUp(self):
-        self.sent = self.enterContext(capture_tasks())
+        self.sent = self.enterContext(capture_task_sends())
         call_command("rebac", "sync", verbosity=0)
         self.root = Path(self.enterContext(TemporaryDirectory(prefix="mbox-import-")))
         self.enterContext(patch(

@@ -88,18 +88,18 @@ locked dependencies from `pyproject.toml`/`uv.lock`:
 
 | Scope | Command |
 |---|---|
-| Focused Python test | `uv run --locked python -m pytest -q tests/<test_file>.py` |
-| Addon host: an addon's own tests on the host the composer generates from its dependency closure; pytest arguments follow | `uv run --locked python -m angee.base.testing.host angee.<addon>` |
+| Focused shared Python test | `uv run --locked python -m pytest -q tests/<test_file>.py` |
+| Addon host: an addon's own tests on the host the composer generates from its dependency closure; pytest arguments follow | `uv run --locked python -m angee.base.testing.host angee.<addon> [./tests/<test_file>.py]` |
 | Framework test plan for an exact checkout comparison | `uv run --locked python scripts/changed_path_selection.py framework --base <base-sha> --head <checkout-sha>` |
 | Full framework test plan, including every declared addon host | `uv run --locked python scripts/changed_path_selection.py framework` |
 | Consumer selection, from its source slot and installed test environment | `python <framework-slot>/scripts/changed_path_selection.py pytest --base <base-sha> --head <checkout-sha> -- -q` |
-| PostgreSQL timing map refresh: merge a green main push run's measured durations (needs `gh` signed in) | `uv run --locked python scripts/postgres_durations.py <run-id>` |
-| Full SQLite suite: shared foundation/composition changes with suite-wide or unbounded impact | `env -u DATABASE_URL uv run --locked python -m pytest -q -n auto --dist loadfile --durations=25` |
+| PostgreSQL timing map refresh: merge measurements from a green full execution on main with timing artifacts (needs `gh` signed in) | `uv run --locked python scripts/postgres_durations.py <run-id>` |
+| Full shared SQLite suite: shared foundation/composition changes with suite-wide or unbounded impact | `env -u DATABASE_URL uv run --locked python -m pytest -q -n auto --dist loadfile --durations=25` |
 | Randomized parallel isolation proof | `uv run --locked python -m pytest -q -n auto --dist loadfile -p randomly --randomly-seed=137 --durations=25` |
-| Message template CPU-time bounds, skipped otherwise since they depend on the machine and its load: run whenever `src/angee/messaging_templates/` changes and at integration, serially, and report the times with the load | `ANGEE_TIMED_TESTS=1 env -u DATABASE_URL uv run --locked python -m pytest -q -s -n 0 tests/test_messaging_templates_render.py tests/test_messaging_templates_console.py` |
+| Message template CPU-time bounds, skipped otherwise since they depend on the machine and its load: run whenever `src/angee/messaging_templates/` changes and at integration, serially, and report the times with the load | `ANGEE_TIMED_TESTS=1 env -u DATABASE_URL uv run --locked python -m angee.base.testing.host angee.messaging_templates -q -s -n 0 ./tests/test_messaging_templates_render.py ./tests/test_messaging_templates_console.py` |
 | Message template mutations: drop or widen each rule that keeps a value text, and see that the value properties fail on generated examples alone where the mutation is a real break; run when those rules or their generator change, in a slot whose addon holds no uncommitted change (it restores the files) | `env -u DATABASE_URL uv run --locked python scripts/messaging_templates_mutations.py` |
-| Message templates console story fixture (`src/angee/messaging_templates/web/src/fixtures.recorded.json`), recorded from the test host: the test fails when the server's rows, words or schema drift from it; re-record it with the variable whenever they change, and review its diff. The recording and its check are SQLite's: a PostgreSQL host offers the `similar` and `notSimilar` filters on string fields, so the test skips there | `ANGEE_RECORD_FIXTURES=1 env -u DATABASE_URL uv run --locked python -m pytest -q tests/test_messaging_templates_console_fixture.py` |
-| Messaging composer story fixture (`src/angee/messaging/web/src/compose.fixtures.recorded.json`), recorded from the test host through the page's own documents: the test fails when the server's answers, words or schema drift from it; re-record it with the variable whenever they or a document of the page change, and review its diff; the recording and its check are SQLite's, and the module skips on PostgreSQL | `ANGEE_RECORD_FIXTURES=1 env -u DATABASE_URL uv run --locked python -m pytest -q tests/test_messaging_compose_console_fixture.py` |
+| Message templates console story fixture (`src/angee/messaging_templates/web/src/fixtures.recorded.json`), recorded from the test host: the test fails when the server's rows, words or schema drift from it; re-record it with the variable whenever they change, and review its diff. The recording and its check are SQLite's: a PostgreSQL host offers the `similar` and `notSimilar` filters on string fields, so the test skips there | `ANGEE_RECORD_FIXTURES=1 env -u DATABASE_URL uv run --locked python -m angee.base.testing.host angee.messaging_templates -q ./tests/test_messaging_templates_console_fixture.py` |
+| Messaging composer story fixture (`src/angee/messaging/web/src/compose.fixtures.recorded.json`), recorded from the test host through the page's own documents: the test fails when the server's answers, words or schema drift from it; re-record it with the variable whenever they or a document of the page change, and review its diff; the recording and its check are SQLite's, and the module skips on PostgreSQL | `ANGEE_RECORD_FIXTURES=1 env -u DATABASE_URL uv run --locked python -m angee.base.testing.host angee.messaging -q ./tests/test_messaging_compose_console_fixture.py` |
 | Python lint | `uv run --locked python -m ruff check . --no-cache` |
 | Python import boundaries | `uv run --locked lint-imports` |
 | Python types | `PYTHONPATH=src uv run --locked python -m mypy src` |
@@ -121,9 +121,9 @@ template's test adds the legacy schema to a `ProjectState` derived from the
 installed models and to the table, then applies and unapplies the template's
 `Migration` through Django's `MigrationExecutor`, so its callables run on
 historical models; fixtures and assertions may use live models (the
-[address-book template test](../tests/test_parties_addressbook_upgrade.py)). A
+[address-book template test](../src/angee/parties/tests/test_parties_addressbook_upgrade.py)). A
 template that removes storage is also copied into a project's own history
-([`tests/project_history.py`](../tests/project_history.py)) and migrated on rows that
+([`src/angee/base/testing/migrations.py`](../src/angee/base/testing/migrations.py)) and migrated on rows that
 hold data, so the drop guard judges it as `migrate` does; a copy without its
 declarations is refused there.
 The [native-history tests](../tests/test_native_initial_history.py)
@@ -143,48 +143,48 @@ closures a static graph cannot see and optional state-field declarations. The
 
 The PostgreSQL lane in [reusable checks](../.github/workflows/reusable-checks.yml)
 covers workflow definition, publication, execution,
-[settlement recovery](../tests/test_workflows_fix_round.py), authorization, concurrency,
+[settlement recovery](../src/angee/workflows/tests/test_workflows_fix_round.py), authorization, concurrency,
 test-harness and composed-consumer contracts, plus decision
-[lifecycle](../tests/test_decisions_lifecycle.py) and
-[concurrency](../tests/test_decisions_concurrency.py), and the
-[checklist status rule](../tests/test_checklists.py), whose derived input has a
+[lifecycle](../src/angee/decisions/tests/test_decisions_lifecycle.py) and
+[concurrency](../src/angee/decisions/tests/test_decisions_concurrency.py), and the
+[checklist status rule](../src/angee/checklists/tests/test_checklists.py), whose derived input has a
 PostgreSQL branch. This named file selection
-also covers [review waiters](../tests/test_workflows_review.py), their
-[locking races](../tests/test_workflows_review_concurrency.py),
-[execution links](../tests/test_workflows_review_graphql.py), and
-[inbox predicates](../tests/test_decisions_inbox.py),
-[committed timeline waits and inherited timeline subscriptions](../tests/test_timeline_workflows.py),
-[timeline stream authorization](../tests/test_timeline_subscriptions.py),
-[schedule trigger capture races](../tests/test_workflows_schedule_concurrency.py), plus the
-[agent session loop](../tests/test_agent_sessions.py) and its
-[locking races](../tests/test_agent_sessions_concurrency.py), plus
-[connection discovery races](../tests/test_integrate_discovery_concurrency.py),
+also covers [review waiters](../src/angee/workflows/tests/test_workflows_review.py), their
+[locking races](../src/angee/workflows/tests/test_workflows_review_concurrency.py),
+[execution links](../src/angee/workflows/tests/test_workflows_review_graphql.py), and
+[inbox predicates](../src/angee/decisions/tests/test_decisions_inbox.py),
+[committed timeline waits and inherited timeline subscriptions](../src/angee/timeline/tests/test_timeline_workflows.py),
+[timeline stream authorization](../src/angee/timeline/tests/test_timeline_subscriptions.py),
+[schedule trigger capture races](../src/angee/workflows/tests/test_workflows_schedule_concurrency.py), plus the
+[agent session loop](../src/angee/agents/tests/test_agent_sessions.py) and its
+[locking races](../src/angee/agents/tests/test_agent_sessions_concurrency.py), plus
+[connection discovery races](../src/angee/integrate/tests/test_integrate_discovery_concurrency.py),
 [cross-addon reply and inbound joins](../tests/test_framework_integration.py),
 [delivery contracts with their sweep, claim-fence and held-action
 races](../tests/test_composed_messaging.py), and the
 [comment reply workflow and scheduling races](../tests/test_composed_workflows.py). The selection
 also runs every remaining PostgreSQL-only contract: row locks, hierarchy, IAM,
-[OIDC disconnect admission under the user lock](../tests/test_oidc.py),
+[OIDC disconnect admission under the user lock](../src/angee/iam_integrate_oidc/tests/test_oidc.py),
 knowledge, [pgvector and autovacuum test-database readiness](../tests/test_postgresql_extensions.py),
 the test settings' [JIT-off sessions](../tests/test_postgresql_jit.py),
-[prepared statements](../tests/test_prepared_statements.py) through the deployment settings
+[prepared statements](../src/angee/server/tests/test_prepared_statements.py) through the deployment settings
 (nothing prepared while off; while on, a repeated read prepared with a generic plan, the
 per-connection cap, permission checks and a foreign-key column added by the schema editor),
-messaging with its [channel owner](../tests/test_messaging_channel_concurrency.py) races,
-parties' [same-person pair](../tests/test_parties_same_as_concurrency.py) locks and
-[handle-key repair](../tests/test_parties_handle_keys_concurrency.py) and
-[organization domain-key repair](../tests/test_parties_organization_domains_concurrency.py) races,
-[portfolio report](../tests/test_portfolio_concurrency.py) locks, proposals,
+messaging with its [channel owner](../src/angee/messaging/tests/test_messaging_channel_concurrency.py) races,
+parties' [same-person pair](../src/angee/parties/tests/test_parties_same_as_concurrency.py) locks and
+[handle-key repair](../src/angee/parties/tests/test_parties_handle_keys_concurrency.py) and
+[organization domain-key repair](../src/angee/parties/tests/test_parties_organization_domains_concurrency.py) races,
+[portfolio report](../src/angee/portfolio/tests/test_portfolio_concurrency.py) locks, proposals,
 sequences, spaces, storage with its
-[window-aligned download URLs and expiry](../tests/test_storage_access_campaign.py),
-the system queryset, the [tag category maximum's](../tests/test_tags_categories_concurrency.py)
-filing locks, work and [task ordering](../tests/test_composed_work.py) locks,
-integrate streams, [scheduler row locks](../tests/test_integrate_scheduler.py) and workflow
+[window-aligned download URLs and expiry](../src/angee/storage/tests/test_storage_access_campaign.py),
+the system queryset, the [tag category maximum's](../src/angee/tags/tests/test_tags_categories_concurrency.py)
+filing locks, work and [task ordering](../src/angee/projects/tests/test_task_project_ordering.py) locks,
+integrate streams, [scheduler row locks](../src/angee/integrate/tests/test_integrate_scheduler.py) and workflow
 integrate steps, the
-[grouped rows](../tests/test_group_rows.py) partitions, the
-messaging inbox's [explorer](../tests/test_inbox_explorer.py),
-[thread and message reads](../tests/test_messaging_inbox_read.py) and
-[part reads](../tests/test_inbox_part_reads.py), the composed member
+[grouped rows](../src/angee/graphql/tests/test_group_rows.py) partitions, the
+messaging inbox's [explorer](../src/angee/messaging/tests/test_inbox_explorer.py),
+[thread and message reads](../src/angee/messaging/tests/test_messaging_inbox_read.py) and
+[part reads](../src/angee/messaging/tests/test_inbox_part_reads.py), the composed member
 [person/projects planner budgets](../tests/test_composed_examples.py), and the composed
 [intake access decision](../tests/test_composed_intake.py). It also runs
 [task ordering](../tests/test_task_rank_allocation.py), whose rank allocation reads
@@ -197,24 +197,26 @@ covers are those [the selection](../.github/postgres-selection.txt) lists.
 SQLite-only tests, and `test_parties_directory_backend.py` its lock nodes because its strict
 expected failure would read as a skip;
 the PostgreSQL branches in `test_extraction_models.py`, the
-[resource ledger's](../tests/test_resource_ledger.py)
+[resource ledger's](../src/angee/resources/tests/test_resource_ledger.py)
 concurrent upsert, a form's submission, delivery and publication
-[races](../tests/test_webforms_concurrency.py), and the composed profiles that carry PostgreSQL contracts also run by
-node. The selection also runs the [race of two forms](../tests/test_webforms_messaging_concurrency.py)
+[races](../src/angee/webforms/tests/test_webforms_concurrency.py), and the composed profiles that carry PostgreSQL contracts also run by
+node. The selection also runs the [race of two forms](../src/angee/webforms_messaging/tests/test_webforms_messaging_concurrency.py)
 saved on one channel and slug. Every other listed file runs whole, which keeps the SQLite
-floor tests out of the PostgreSQL zero-skip gate. The six groups are assigned
-by pytest-split's `least_duration` algorithm over the
-[PostgreSQL timing map](../.test_durations_postgres); each runs with four xdist
-workers grouped by file, `--nomigrations`, a JUnit report, and a zero-skip
-gate. Pytest-django creates a separate PostgreSQL test database
-for each worker. Composed-host tests compose and boot one host per profile, run all
+floor tests out of the PostgreSQL zero-skip gate. Pytest-split assigns shared
+tests to up to six groups using `least_duration` and the
+[PostgreSQL timing map](../.test_durations_postgres). Each shared group uses
+four xdist workers grouped by file. The matrix also assigns native addon
+suites to groups. Each suite runs serially on its own host with its exact
+manifest entries. Both paths use `--nomigrations` and require a JUnit report
+with executed tests and zero skips. Pytest-django creates a separate
+PostgreSQL test database for each xdist worker. Composed-host tests compose and boot one host per profile, run all
 of the profile's labels in it with Django's test runner on worker-named secondary
 test databases, and report each test as a pytest subtest named by its Django test id;
 [`run_composed_tests`](../tests/composed_host.py) owns that run and its one hang limit.
 A profile lists its SQLite and PostgreSQL labels separately, so the PostgreSQL lane runs
-only the composed PostgreSQL contracts and a skipped one fails its zero-skip gate. The full
+only the composed PostgreSQL contracts and a skipped one fails its zero-skip gate. The shared
 suite runs on SQLite with migrations enabled and `DATABASE_URL` unset; do not
-apply the PostgreSQL lane's settings to the full suite. PostgreSQL-only modules
+apply the PostgreSQL lane's settings to the shared SQLite suite. PostgreSQL-only modules
 skip explicitly on SQLite. Report those skips separately from the PostgreSQL
 lane's executed coverage.
 
@@ -292,7 +294,7 @@ installed app registry is restored for every host loading the base fixtures (see
 
 ### Isolated Addon Test Hosts
 
-For a new framework addon, use the addon template's default composed mode.
+For a new framework addon, use the addon template's composed test host.
 It writes tests under the addon and a native `pytest.ini` in the addon
 directory. That file declares the suite to CI and tells pytest where to collect.
 The smallest configuration is `[pytest]` with `testpaths = tests` on the next
@@ -301,16 +303,20 @@ models through Django's app registry and request the usual `db` fixture.
 
 Run `uv run --locked python -m angee.base.testing.host angee.<addon>` from the
 framework slot. The compiler resolves the addon's native requirements, emits
-concrete models, and hands the host to pytest. An explicit repeatable `--app`
-includes a companion test app for a local run. The default CI invocation uses
-the declared addon's native closure. The host loads pytest-django and the base
+concrete models, and hands the host to pytest. Declare companion test roots as
+a whitespace-separated `angee_test_apps` value in the addon's `pytest.ini`.
+Those apps and their native prerequisites participate in the test host. Changes
+reaching a companion also select the declaring suite. An explicit repeatable
+`--app` adds roots for a local run. The host loads pytest-django and the base
 fixture plugin in that order. Register optional fixture plugins with
-`pytest_plugins` in the addon's root `conftest.py`, such as
+`pytest_plugins` in the addon's `tests/conftest.py`, such as
 `angee.provenance.testing.fixtures` when the suite needs attribution. The
 conftest loads after the runner's plugins so fixture overrides compose in order.
 It passes `django_find_project=false` so pytest-django uses this host's import
 path even when the addon checkout sits below an unrelated stack's `manage.py`.
-The addon's pytest configuration and conftests own collection. The runner
+The runner starts pytest from the addon directory. Pass focused paths relative
+to that directory, such as `./tests/test_models.py`. The addon's pytest
+configuration and conftests own collection. The runner
 keeps pytest's generated cache with the host artifacts.
 Selective test-only reach assumes the standard packaged `tests/` layout.
 Custom native test roots still run, with a full fallback across isolated
@@ -328,14 +334,9 @@ collection before it runs them on their own hosts.
 
 ### Source-addon Test Models
 
-The legacy bare host shares concrete test models through their owning test apps.
-[`angee.resources.testing`](../src/angee/resources/testing/__init__.py),
-[`angee.workflows.testing`](../src/angee/workflows/testing/__init__.py), and
-[`angee.integrate.testing`](../src/angee/integrate/testing/__init__.py). Their
-package docstrings own the adoption contract. Other reusable concrete
-compositions, including [`decisions`](../src/angee/decisions/testing/models.py)
-and [`messaging`](../src/angee/messaging/testing/models.py), register once
-through imports in the root conftest before database setup. Tests roll back by
+Isolated addon hosts use the composer-emitted models from Django's app
+registry. The shared source suite retains test compositions for foundation
+and cross-addon contracts. Tests roll back by
 default over a session baseline: the base plugin binds the installed addons' merged
 permission inputs (a composed host binds its generated ones), and its
 `django_db_setup` synchronizes REBAC once per worker; a host extends that fixture
@@ -381,10 +382,11 @@ are removed too.
 Workflow tests reach execution states through the shared `load_workflow`,
 `start_run`, `run_until`, `decide` and `run_factory(...).at(...)` drivers. These compose
 production admission and transition verbs; do not fabricate step runs or attempts
-to stand in for execution. The scoped `capture_tasks` and `observe(model)`
-helpers capture task sends and publications. Declared trigger sources bind
+to stand in for execution. Use the `capture_tasks` fixture or
+`angee.jobs.testing.capture_task_sends` to capture task sends and
+`angee.base.testing.signals.observe(model)` to capture publications. Declared trigger sources bind
 through their native app lifecycle. Decisions-only suites use
-`angee.decisions.testing` drivers with central concrete models. Name Python
+`angee.decisions.testing` drivers with models from the addon host. Name Python
 test modules `test_<concern>.py` and tests
 `test_<behavior>` so native discovery and focused file selection agree.
 
@@ -397,7 +399,7 @@ that body for projection assertions. Each captured entry still counts once.
 
 [`angee.graphql.testing.documents`](../src/angee/graphql/testing/documents.py) executes
 one document as one actor, as served requests do, and records the SQL Django captured
-on every configured database. The same helpers run an addon schema in the bare source
+on every configured database. The same helpers run an addon schema in the addon
 host under pytest and the composed console schema under Django's test runner:
 
 ```python
@@ -641,60 +643,82 @@ database, and these commands do not create one.
 
 The [CI workflow](../.github/workflows/ci.yml) compares each pull request's
 exact base with its checked merge commit and each push to `main` with that
-event's `before` commit. A pull request can supersede its previous run. Every
+event's `before` commit. A stacked pull request includes any runner, lockfile
+or other broad input below it until the lower change reaches the comparison
+base. A pull request can supersede its previous run. Every
 push keeps its own run because its change range can differ from the next push's.
-Use **Run workflow** for a full check in the same workflow. The framework's
+A merge can reuse successful checks from a same-repository pull request on the
+default GitHub-hosted runner when its comparison base and checked head trees
+match. The framework's history guards still run. Use **Run workflow** for a
+fresh full check in the same workflow. The framework's
 `guards` job scans history with gitleaks and rejects tracked `.work/` paths.
 
 The [selector](../scripts/changed_path_selection.py) provides the shared pytest,
-addon host, package and stack selections. Each reports `full`, `selected` or
+addon host, package, stack and static selections. Each reports `full`, `selected` or
 `empty` with a reason. Native installed app dependencies and pytest collection
 own Python reachability, including reverse consumers, explicit global readers
 and imported test helpers. Prerequisites are available to the affected tests
 through composition. Their own suites run when reached. Unknown coverage,
-unavailable comparison, removed inputs and changed common declarations keep
-the relevant checks broad. A native additive lock proof can keep a new addon
+unavailable comparison, removed executable inputs and changed common
+declarations keep the relevant checks broad. An addon AppConfig change stays
+broad when the comparison cannot rule out changes to registration,
+dependencies, ready hooks or signal setup. A proven provision-only edit
+follows the addon and its reverse dependents. Framework addon files under
+`web/` reach pnpm and composition through the normal web plan. Python checks
+reach tests that reference those files, including the SQLite recorder
+comparisons. Changes and removals of prose and
+known agent adapters reach the documentation and methodology contracts. A native additive lock proof can keep a new addon
 local even when adding its workspace membership changes the manifests.
 
 The reusable workflow's `runs-on` input accepts the `CI_RUNS_ON` JSON value.
 The framework defaults to `ubuntu-latest`, and forks use GitHub-hosted runners.
-A full fallback expands to 20 framework jobs. At most 17 are eligible
-concurrently, including the static tier and guards, because shard dispatch waits
-for selection and the two aggregate checks wait for their workers. This leaves
-room within the organization's 20 concurrent GitHub-hosted jobs.
+SQLite and PostgreSQL each use up to six worker jobs on the framework, with
+shared and isolated tests assigned within those jobs. Shard dispatch waits for
+selection. The two aggregate checks wait for their workers.
 
-- **Static:** `python-quality` runs the framework's Ruff, mypy, import contracts,
-  and source-only contract tests. Consumer lint, typing and declared source-only
-  tests run in the same role even when composed or shared test selections are
-  empty. These source-only tests are excluded from shared pytest invocations.
-- **SQLite:** only the reached shared tests start jobs. The native pytest-split
-  timings determine the number of shards, up to six on a full run. Each uses
-  `-n auto --dist loadfile`, with migrations enabled and `DATABASE_URL` unset.
+- The **static** job runs Ruff for Python edits, with mypy and import contracts
+  for production and test-support changes. Substantive changes also run
+  source-only contracts. Metadata edits run documentation and methodology
+  contracts. Consumer lint, typing and declared source-only tests follow
+  their own input scope. Shared pytest excludes the source-only tests.
+- **SQLite:** reached shared tests and standalone suites start workers. The native pytest-split
+  timings determine the number of shards, up to six on a full run. Shared pytest uses
+  `-n auto --dist loadfile` with migrations enabled and `DATABASE_URL` unset.
   A reached composed profile boots once and reports its tests as subtests.
   The [composed examples](../tests/test_composed_examples.py) profile selects
   its native Notes and Nexus roots and their prerequisites. Global emitted
   registry contracts run without provisioning a database.
 - **PostgreSQL:** [declared contracts](../.github/postgres-selection.txt) are
-  intersected with the shared selection. Each group uses pytest-split's
-  `least_duration` timings and runs with `-n 4 --dist loadfile --nomigrations`.
-  Each group writes JUnit and requires executed tests with no skips. The
+  intersected with reached shared paths and isolated addon hosts. The shared
+  invocation uses pytest-split's `least_duration` timings and runs with
+  `-n 4 --dist loadfile --nomigrations`. A group also runs assigned isolated
+  addon hosts with their exact manifest entries. Every invocation writes JUnit
+  and requires executed tests with no skips. The
   PostgreSQL 17 service enables pgvector on test databases and raises
   `max_locks_per_transaction` to 256 for one-transaction schema creation.
   The framework `uv` verdict requires selection, quality and every reached
   SQLite, PostgreSQL and isolated addon job to succeed.
-- **Addon hosts:** one job runs the selected [standalone suites](#isolated-addon-test-hosts)
-  once, including a new consumer addon outside the legacy project's activation
-  roots. Consumers with a declared `consumer-path` use the PostgreSQL 17 test
-  service with `vector` and `pg_trgm` in `template1`. Framework and bridge hosts
-  use SQLite. Framework hosts reuse generated artifacts only when the compiler's
-  native `compose --if-stale` verification accepts them.
+- **Addon hosts:** bounded workers divide the selected
+  [standalone suites](#isolated-addon-test-hosts) across their shards.
+  Framework addon hosts use `-n 2 --dist loadfile`; each consumer addon host
+  runs serially within its assigned shard. Native addon hosts use `--nomigrations`.
+  Consumers with a declared `consumer-path` use PostgreSQL 17 with `vector` and
+  `pg_trgm` in `template1`; framework and bridge hosts use SQLite. Shared consumer
+  checks retain up to five pytest-split shards. A preflight selection that defers
+  collection keeps all five because its workload is not yet known. Each suite
+  runs once, including a new consumer addon outside the legacy project's
+  activation roots. Framework hosts reuse generated artifacts when the
+  compiler's native `compose --if-stale` verification accepts them.
 - **Packages:** CI skips the framework package workspace when the plan finds no
   affected package. Reached packages and their pnpm dependents run typecheck and
   tests. The owning distribution checks use the required built package cohort.
 - **Composition:** a selected stack job composes the reached addon roots or the
   authored profile needed for changed package consumers, verifies native
   migrations and the installed SDL command, and uses the generated web manifest and pnpm's reverse
-  filters for affected fragment checks. A selected addon closure migrates its
+  filters for affected fragment checks. Changes limited to the web codegen
+  entry point, implementation and its own tests run package contracts,
+  rendered codegen and generated-document type checks. Fragment UI tests run for changes to runtime
+  inputs. A selected addon closure migrates its
   disposable database, syncs permissions, runs system checks, loads installed
   resource tiers including demo data, and exercises deferred reads and saves
   of composed models.
@@ -702,7 +726,8 @@ room within the organization's 20 concurrent GitHub-hosted jobs.
   includes the reached resource roots before loading demo data.
   The full profile provisions its database before running the same smoke check.
   A selected bridge source run can use its native
-  SQLite settings without stack composition, provisioning or Node setup.
+  SQLite settings without stack composition, provisioning or Node setup. The
+  stack verdict also requires successful framework package checks when reached.
 
 A test missing from the durations still runs: pytest-split gives it the average
 duration and places it in exactly one shard. Ties in the assignment fall back
@@ -712,7 +737,7 @@ after changing the PostgreSQL selection, or when a shard nears its limit or its
 balance drifts (the shards' printed estimates against their wall times). Both
 maps are pytest-split's store, which sums setup, call and teardown per test.
 
-Record the SQLite map with its CI invocation; `--clean-durations` drops the
+Record the shared SQLite map with its CI invocation; `--clean-durations` drops the
 entries of tests the run no longer collects, which pytest-split would otherwise
 keep when it merges into the existing map:
 
@@ -720,26 +745,34 @@ keep when it merges into the existing map:
 env -u DATABASE_URL uv run --locked python -m pytest -q -n auto --dist loadfile --store-durations --clean-durations
 ```
 
-Refresh the PostgreSQL map from a green full run on `main`. Run the workflow
-manually on `main` when no recent push required full coverage. Only full runs
-on that branch retain the complete group timings. The
+Refresh the PostgreSQL map from a green full execution on `main` with timing
+artifacts. A push that reuses successful pull request checks generates no new
+timing artifacts. Dispatch the workflow on `main` for a fresh full execution
+when the artifacts are unavailable. The
 [refresh](../scripts/postgres_durations.py) fetches the run's six
 `postgres-durations-<group>` artifacts with `gh run download`, or reads a
 directory of them, and merges their measured entries into the map: a measured
-entry replaces the map's, and an entry no group ran is kept. Review the result
-and commit it:
+entry replaces the map's, and an entry no group ran is kept. Standalone suites
+have their own JUnit reports. Review and commit the timing map after refreshing it.
 
 ```bash
 uv run --locked python scripts/postgres_durations.py <run-id>
 ```
 
-To run the PostgreSQL selection locally, on a server prepared as in
-[Local PostgreSQL Prerequisites](#local-postgresql-prerequisites):
+Use the same plan to run PostgreSQL contracts on a server prepared as in
+[Local PostgreSQL Prerequisites](#local-postgresql-prerequisites).
+Pass the shared entries to root pytest. Standalone entries are relative to
+their addon and go to its test host.
 
 ```bash
 export DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:5432/angee
-pg_tests=$(uv run --locked python scripts/postgres_selection.py --all)
-uv run --locked python -m pytest -q -n 4 --dist loadfile --nomigrations $pg_tests
+plan=$(uv run --locked python scripts/changed_path_selection.py framework)
+tests=()
+while IFS= read -r test; do tests+=("$test"); done < <(jq -r '.postgres.tests[]' <<< "$plan")
+uv run --locked python -m pytest -q -n 4 --dist loadfile --nomigrations "${tests[@]}"
+jq '.postgres.matrix[].addons | select(length > 0)' <<< "$plan"
+# Pass the entry or entries for the addon you want to run.
+uv run --locked python -m angee.base.testing.host <addon> <addon-relative-test-entry>
 ```
 
 The SQLite map came from a local macOS arm64 run of its command (with `-n 6`) on
@@ -753,9 +786,10 @@ The [staging smoke](../.github/workflows/staging-smoke.yml) deploys a staging ho
 the runner's Docker the way a host does: `angee init -t staging` and `angee up` with
 the latest released CLI, with this commit's templates and framework slot and the
 messaging bridges as a public repository. It then waits for Django behind the SPA
-and signs the administrator in. It runs on pull requests that change the stack,
-project or workspace templates, the Django base image (which it then builds instead
-of pulling) or the root JS manifests, and on demand.
+and signs the administrator in. Pull requests trigger it when they change
+executable stack, project or workspace template inputs, the Django base image
+or the root JS manifests. Template prose and rendered agent instructions run
+through their static contracts. Staging smoke also supports on-demand runs.
 
 Separate workflows enforce private-path exclusion and other repository policies.
 The [release workflow](../.github/workflows/release.yml) runs on pushes to `main`: it

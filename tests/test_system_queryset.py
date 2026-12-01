@@ -358,3 +358,15 @@ def test_reader_queryset_preserves_custom_queryset_and_filters():
     assert scoped.query.where == source.query.where
     with pytest.raises(TypeError, match="name is guarded"):
         scoped.update(name="refused")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_lock_target_finds_a_row_its_default_manager_hides(system_query_tables: None) -> None:
+    """A push judges whether its written row is still there through the base manager: a hidden row is not gone."""
+
+    from angee.integrate.testing.models import RecordLink
+
+    hidden = GuardedSystemQueryThing._base_manager.create(name="hidden", selected=False)
+    with transaction.atomic(), system_context(reason="tests.integrate.lock_target"):
+        assert RecordLink.objects.lock_target(hidden)
+        assert not RecordLink.objects.lock_target(GuardedSystemQueryThing(pk=hidden.pk + 1))

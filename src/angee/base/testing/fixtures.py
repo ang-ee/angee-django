@@ -1,10 +1,13 @@
 """Foundation registry, permission and test-database fixtures requiring pytest and pytest-django."""
 
 import gc
+import os
 import sys
 from collections.abc import Generator, Iterator
-from contextlib import contextmanager
+from contextlib import chdir, contextmanager
+from importlib.util import find_spec
 from io import StringIO
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -20,6 +23,8 @@ from pytest_django.plugin import DjangoDbBlocker
 from rebac.backends import reset_backend
 
 from angee.base.permissions import SCHEMA_BINDING
+from angee.base.testing.host import SETTINGS_MODULE, TEST_APPS_INI
+from angee.base.testing.packages import addon_fixture_resources as addon_fixture_resources
 from angee.base.testing.permissions import composed_permissions as composed_permissions
 from angee.base.testing.permissions import emit_permissions
 
@@ -197,6 +202,31 @@ def disable_autovacuum(*, sender: AppConfig, using: str, **kwargs: Any) -> None:
             cursor.execute(f"ALTER TABLE {table} SET (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
 
 
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_load_initial_conftests() -> Generator[None, None, None]:
+    """Let pytest-django initialize the generated project from its own directory.
+
+    Celery's Django fixup adds the working directory to the interpreter path.
+    The addon directory can contain names such as http.py that hide standard
+    library modules from pytest and its spawned children. Pytest retains its
+    original invocation directory to locate configs and selected nodes.
+    """
+
+    if os.environ.get("DJANGO_SETTINGS_MODULE") == SETTINGS_MODULE:
+        spec = find_spec(SETTINGS_MODULE)
+        if spec is not None and spec.origin is not None:
+            with chdir(Path(spec.origin).parent):
+                yield
+            return
+    yield
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Recognize the addon's companion roots when pytest validates its configuration."""
+
+    parser.addini(TEST_APPS_INI, "Companion app roots composed by the addon test host.")
+
+
 def pytest_configure() -> None:
     """Switch autovacuum off on each test database the session migrates (:func:`disable_autovacuum`)."""
 
@@ -312,6 +342,10 @@ def restore_composed_permission_bindings(monkeypatch: pytest.MonkeyPatch) -> Ite
     A test may install its own schema on the process backend
     (``rebac.testing.install_schema``); the next test reads the stored baseline again.
     """
+
+    if not apps.is_installed("rebac"):
+        yield
+        return
 
     for config in apps.get_app_configs():
         for key in ("rebac_schema", SCHEMA_BINDING):

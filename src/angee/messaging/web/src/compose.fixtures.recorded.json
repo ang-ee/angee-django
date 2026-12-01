@@ -858,16 +858,8 @@
        "value": "MANUAL"
       },
       {
-       "description": "Slack",
-       "value": "SLACK"
-      },
-      {
        "description": "System mail",
        "value": "SYSTEM"
-      },
-      {
-       "description": "Public Webform",
-       "value": "WEBFORM"
       }
      ],
      "widget": "select"
@@ -1223,25 +1215,6 @@
      "createOnly": false,
      "currencyField": null,
      "kind": "relation",
-     "name": "team",
-     "readable": false,
-     "relationModelLabel": "spaces.Group",
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": null,
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": true,
-     "values": [],
-     "widget": "many2one"
-    },
-    {
-     "aggregatable": false,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "relation",
      "name": "intake_queue",
      "readable": false,
      "relationModelLabel": "work.Queue",
@@ -1291,6 +1264,25 @@
      "updatable": true,
      "values": [],
      "widget": "json"
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "relation",
+     "name": "team",
+     "readable": false,
+     "relationModelLabel": "spaces.Group",
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": null,
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": true,
+     "values": [],
+     "widget": "many2one"
     }
    ],
    "grantable": [
@@ -1383,16 +1375,8 @@
          "to": "manual"
         },
         {
-         "from": "SLACK",
-         "to": "slack"
-        },
-        {
          "from": "SYSTEM",
          "to": "system"
-        },
-        {
-         "from": "WEBFORM",
-         "to": "webform"
         }
        ],
        "valueTransform": null
@@ -1620,16 +1604,8 @@
          "to": "manual"
         },
         {
-         "from": "SLACK",
-         "to": "slack"
-        },
-        {
          "from": "SYSTEM",
          "to": "system"
-        },
-        {
-         "from": "WEBFORM",
-         "to": "webform"
         }
        ],
        "values": []
@@ -1669,16 +1645,8 @@
         "value": "MANUAL"
        },
        {
-        "description": "Slack",
-        "value": "SLACK"
-       },
-       {
         "description": "System mail",
         "value": "SYSTEM"
-       },
-       {
-        "description": "Public Webform",
-        "value": "WEBFORM"
        }
       ]
      },
@@ -2619,10 +2587,10 @@
    "updateArguments": [],
    "updateFields": [
     "display_name",
-    "team",
     "intake_queue",
     "intake_field_map",
     "intake_requester_domains",
+    "team",
     "backend_class"
    ]
   },
@@ -5464,8 +5432,7 @@
    },
    "recordEdges": [
     "integrate.RecordLink",
-    "tags.TagAssignment",
-    "webforms.ResponseRecord"
+    "tags.TagAssignment"
    ],
    "recordRepresentation": "title",
    "recordSearchFields": [],

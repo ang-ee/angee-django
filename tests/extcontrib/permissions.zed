@@ -1,13 +1,6 @@
-// Generic role anchored to one team's live roster.
+// Example records for additive REBAC declarations.
 // @rebac_package: extcontrib
-// @rebac_schema_revision: 5
-
-definition extcontrib/role {
-    relation admin: angee/role // rebac:const=admin
-    relation team: spaces/group
-
-    permission effective_member = team->write + admin->member
-}
+// @rebac_schema_revision: 6
 
 definition extcontrib/record {
     relation reader: auth/user

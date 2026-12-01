@@ -18,21 +18,11 @@ from angee.graphql import sharing
 from angee.graphql.data import metadata
 from angee.graphql.sharing import RecordAccessType
 from angee.projects.models import Task
+from angee.projects.testing.fixtures import record_access_target as record_access_target
 from angee.projects.testing.models import Project
 from angee.storage.models import Drive
 from angee.workflows.models import Workflow
 from angee.workflows.testing.models import Workflow as ConcreteWorkflow
-from tests.conftest import create_user
-
-
-@pytest.fixture
-def record_access_target(db: None) -> tuple[Project, Any, Any]:
-    """Provide a real owner-backed resource with no actor pinned to its instance."""
-
-    owner, outsider = create_user("access-owner"), create_user("access-outsider")
-    with actor_context(owner):
-        project = Project.objects.create(title="Access contract")
-    return Project._base_manager.get(pk=project.pk), owner, outsider
 
 
 def test_require_access_binds_ambient_actor_until_explicitly_rebound(
