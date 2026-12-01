@@ -760,6 +760,7 @@ class NotionFixtureMapping(FieldMapping):
     """Land test observations through Knowledge's native page factory."""
 
     key = "notion_fixture"
+    prepared: list[list[tuple[str | None, str | None]]] = []
     target_model = "knowledge.Page"
     required_fields = frozenset({"title"})
     fields = {
@@ -780,6 +781,13 @@ class NotionFixtureMapping(FieldMapping):
                 parent = link.target_object_id
         return MappingProjection({**row, "parent": parent}, dependency_digest=parent or "")
 
+    def prepare_records(self, stream, records):
+        assert connection.in_atomic_block
+        self.prepared.append([
+            (link.external_key if link else None, values.get("title") if values else None)
+            for link, values in records
+        ])
+
     def apply_record(self, values, *, link, owner, config):
         del config
         title = f"Mapped {values['title']}"
@@ -795,6 +803,7 @@ class NotionFixtureMapping(FieldMapping):
 
 @pytest.fixture
 def source_binding(bridge, api, settings):
+    NotionFixtureMapping.prepared.clear()
     settings.ANGEE_FIELD_MAPPING_CLASSES = {"notion_fixture": f"{__name__}.NotionFixtureMapping"}
     data_source = node(80, "Mapped data source", source=True)
     data_source["properties"] = {
@@ -1096,3 +1105,25 @@ def test_body_mapping_reuses_unchanged_export_without_retaining_a_second_copy(br
     assert "content" not in link.source_payload
     assert sync_bridge(bridge) == 0
     assert api.requests.count(("GET", f"pages/{key}/markdown")) == 1
+
+
+def test_mapped_page_prepares_applications_and_withdrawals_through_mapper(bridge, api, source_binding):
+    binding, save = source_binding
+    first = add_mapped_row(api, binding, 81, "First")
+    second = add_mapped_row(api, binding, 82, "Second")
+    skip = add_mapped_row(api, binding, 83, "Missing")
+    del api.nodes[skip]["properties"]["Parent"]
+    bridge.config["sync_page_bound"] = 10
+    bridge.save(update_fields=["config"])
+    sync_bridge(bridge)
+    assert NotionFixtureMapping.prepared[0] == [(None, "First"), (None, "Second")]
+
+    api.sources[binding["data_source_id"]] = [second, skip]
+    NotionFixtureMapping.prepared.clear()
+    sync_bridge(bridge)
+    assert [(first, None)] in NotionFixtureMapping.prepared
+
+    save({**binding, "enabled": False})
+    NotionFixtureMapping.prepared.clear()
+    sync_bridge(bridge)
+    assert [(second, None)] in NotionFixtureMapping.prepared
