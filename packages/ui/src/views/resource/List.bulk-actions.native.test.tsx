@@ -457,12 +457,12 @@ test.each([
   { name: "read-only resource", metadata: readOnlyResource, expected: false },
   { name: "page bulk actions", metadata: readOnlyResource, bulkActions: () => "Export", expected: true },
   { name: "grantable resource", metadata: { ...readOnlyResource, grantable: [
-    { relation: "reader", permission: "share", subjects: [] },
+    { relation: "reader", label: "Reader", permission: "share", subjects: [] },
   ] }, expected: true },
   { name: "lifecycle actions", metadata: resource, expected: true },
   { name: "source ignores lifecycle", metadata: resource, source: true, expected: false },
   { name: "source ignores grants", metadata: { ...readOnlyResource, grantable: [
-    { relation: "reader", permission: "share", subjects: [] },
+    { relation: "reader", label: "Reader", permission: "share", subjects: [] },
   ] }, source: true, expected: false },
   { name: "source page bulk actions", metadata: resource, source: true, bulkActions: () => "Export", expected: true },
 ])("selection default: $name", async ({ expected, ...options }) => {

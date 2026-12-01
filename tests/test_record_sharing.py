@@ -7,6 +7,7 @@ from typing import Any, cast
 
 import pytest
 from django.core.exceptions import ValidationError
+from django.utils.translation import gettext_noop
 from rebac import PermissionDenied, SubjectRef, actor_context, system_context, to_subject_ref
 from rebac.resources import model_for_resource_type, model_resource_type
 from rebac.schema.parser import parse_zed
@@ -14,6 +15,7 @@ from rebac.schema.parser import parse_zed
 from angee.agents.models import Agent as AbstractAgent
 from angee.base.models import base as base_models
 from angee.base.models.identity import public_id_for
+from angee.base.permissions import RecordGrant
 from angee.graphql import sharing
 from angee.graphql.data import metadata
 from angee.graphql.sharing import RecordAccessType
@@ -110,6 +112,48 @@ def test_share_declarations() -> None:
     assert Workflow.get_rebac_grantable() == {
         "editor": "write", "viewer": "write", "starter": "write", "operator": "write",
     }
+
+
+def test_share_labels_are_declared_beside_the_grant(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A label is its declared message, translated when read; an unlabelled relation is named after itself."""
+
+    monkeypatch.setattr(Drive, "rebac_grantable", {
+        "viewer": "share",
+        "free_busy": "share",
+        "editor": RecordGrant("share", gettext_noop("Can edit")),
+        # The composer renders a RecordGrant into the concrete model as this literal pair.
+        "approver": ("share", "Posting approver"),
+    })
+    monkeypatch.setattr(base_models, "gettext", lambda message: f"«{message}»")
+
+    assert Drive.get_rebac_grantable() == dict.fromkeys(("viewer", "free_busy", "editor", "approver"), "share")
+    assert [Drive.record_access_label(relation) for relation in ("viewer", "free_busy", "editor", "approver")] == [
+        "Viewer", "Free busy", "«Can edit»", "«Posting approver»",
+    ]
+    with pytest.raises(ValueError, match="does not declare grantable relation 'owner'"):
+        Drive.record_access_label("owner")
+
+
+def test_resource_metadata_carries_each_grant_relations_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Share reads the label from the resource metadata, which takes it from the model's declaration."""
+
+    definition = parse_zed(
+        "definition storage/drive {\n"
+        "    relation viewer: auth/user\n"
+        "    relation editor: auth/user\n"
+        "    permission share = viewer + editor\n"
+        "}\n"
+    ).get_definition("storage/drive")
+    monkeypatch.setattr(metadata, "declared_rebac_definition", lambda model: definition)
+    monkeypatch.setattr(Drive, "rebac_grantable", {
+        "viewer": "share", "editor": RecordGrant("share", gettext_noop("Can edit")),
+    })
+
+    grantable = metadata._grantable_relations(Drive, {})
+
+    assert [(item.relation, item.label, item.permission) for item in grantable] == [
+        ("editor", "Can edit", "share"), ("viewer", "Viewer", "share"),
+    ]
 
 
 @pytest.mark.parametrize("relation,selectable", [("member", True), ("owner", False)])

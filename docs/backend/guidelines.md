@@ -2339,7 +2339,11 @@ for such a row. Compose `ThreadedModelMixin` and reverse `GenericRelation`s on
 the same canonical ancestor either way.
 
 Models opt into direct sharing with `rebac_grantable`, mapping each relation to
-the permission required to manage it. The model remains the policy owner:
+the permission required to manage it, and optionally to the label people see
+where it is granted: a [`RecordGrant`](../../src/angee/base/permissions.py)
+whose label is a message marked with `gettext_noop`, translated when it is read
+(`record_access_label`). Each donor labels the relations it declares; an
+unlabelled relation is named after itself. The model remains the policy owner:
 `direct_record_access(relations=...)` lists only the caller-authorized declared
 subset, and `validate_record_access_target()` enforces model-specific target
 rules for listing, options, grants, and revocations. For example, Workflow

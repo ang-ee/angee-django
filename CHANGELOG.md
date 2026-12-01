@@ -10,6 +10,20 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.base`, `angee.graphql`, `@angee/metadata`, `@angee/app`, `@angee/ui`: **A share
+  relation is labelled beside its grant.** A `rebac_grantable` value may be a
+  `RecordGrant(permission, gettext_noop("Label"))` (`angee.base.permissions`); a bare
+  permission still declares an unlabelled relation, which is named after itself
+  (`free_busy` is "Free busy"). Each donor labels the relations it declares, and the
+  composer refuses two different labels for one relation as it refuses two
+  permissions. The concrete model keeps the label as its untranslated message;
+  `AngeeModel.record_access_label(relation)` translates it when read, and the resource
+  metadata's `grantable` entries carry it as `label`, which Share shows. The app
+  vocabulary's `relations`, which relabelled a relation for one app and let only one
+  addon do it, is removed. **Upgrade:** a consumer that labelled relations through an
+  app vocabulary's `relations` declares the labels in `rebac_grantable` instead, then
+  recomposes and regenerates SDL and codegen.
+
 - A fresh `stacks/dev` stack has a user to sign in with: like staging, its first
   provision creates an administrator from the new `admin_username` (default
   `admin`) and `admin_email` inputs, with the generated `admin-password` secret;

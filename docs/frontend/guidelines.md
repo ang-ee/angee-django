@@ -1542,7 +1542,7 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
 - **Share is shared record chrome.** IAM contributes the generic
   [ManageAccessDialog](../../packages/ui/src/views/access/ManageAccessDialog.tsx)
   as a `form#chrome` child and a `resource#utilities` child. Models declare `rebac_grantable`; pages inherit
-  Share from their resource metadata. Saved custom record surfaces compose
+  Share from their resource metadata, which carries each relation's declared label. Saved custom record surfaces compose
   `RecordChrome`, as forms do. List actions use the enclosing saved record when
   present, otherwise the collection owner's selected ids. Subject pickers read
   the resource's declared `subjectField`; never construct a subject from a

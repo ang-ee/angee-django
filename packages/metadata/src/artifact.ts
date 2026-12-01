@@ -72,7 +72,6 @@ export interface ResourceVocabulary {
   label?: string;
   pluralLabel?: string;
   fields?: Readonly<Record<string, string | { label?: string; tones?: Readonly<Record<string, string>> }>>;
-  relations?: Readonly<Record<string, string>>;
 }
 
 /** Project validated vocabulary onto this schema's existing presentation index. */
@@ -90,9 +89,6 @@ export function schemaFieldMetadataWithVocabulary(
       label: words.label,
       pluralLabel: words.pluralLabel,
       fieldVocabulary,
-      ...(words.relations ? { resource: { ...model.resource, grantable: model.resource.grantable?.map((relation) => ({
-        ...relation, label: words.relations?.[relation.relation] ?? relation.label,
-      })) } } : {}),
       fields: Object.fromEntries(Object.entries(model.fields).map(([field, facts]) => {
         const word = fieldVocabulary[field];
         return [field, word === undefined ? facts : { ...facts, ...word }];
