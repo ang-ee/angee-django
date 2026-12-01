@@ -357,16 +357,17 @@ class DecisionProposal(BaseModel):
         keys = [alternative.key for alternative in self.alternatives]
         if len(keys) != len(set(keys)):
             raise ValueError("Alternative keys must be unique.")
-        if info.context is None:
+        # A validation context made for other validators (a workflow draft's {"actor": ...}) names no records.
+        context: dict[str, Any] = info.context or {}
+        concerned = context.get("records")
+        if concerned is None:
             return self
-        records = {
-            public_id_for(generic_pointer_model(type(record)), record.pk): record for record in info.context["records"]
-        }
+        records = {public_id_for(generic_pointer_model(type(record)), record.pk): record for record in concerned}
         for alternative in self.alternatives:
             for identity, actions in alternative.actions.items():
                 if identity not in records:
                     raise ValueError(f"Unknown concerned record: {identity}.")
-                actions.resolve(records[identity], context=info.context)
+                actions.resolve(records[identity], context=context)
         return self
 
     def choose(

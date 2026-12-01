@@ -10,38 +10,51 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
-- `angee.agents`, `angee.workflows_extraction`: **A workflow step chooses its
-  inference model with a picker, and the approval setting is an optional lock
-  written without row ids.**
-  - `inference_model_field(role, uses=...)` declares a step config's model for
-    one role. The Studio renders it as a picker of the catalogue models whose use
-    is one of `uses` and whose status is neither deprecated nor retired.
-  - `InferenceModel.objects.choose(actor, role, uses=..., model=..., configured=...)`
+- `angee.agents`, `angee.workflows`, `angee.workflows_extraction`,
+  `angee.decisions`: **A workflow step chooses its inference model with a
+  picker, and the approval setting is an optional lock written without row
+  ids.**
+  - A consumer states each inference role once, as an `InferenceRole`: a
+    `StrEnum` member whose `accepted_model_uses` names the catalogue uses that
+    may serve it, as `ExtractionRole` already does.
+  - `inference_model_field(role)` declares a step's model for that role, in its
+    config or its run input. The Studio and the start form render it as a
+    picker of the catalogue models of the role's uses that are neither
+    deprecated nor retired.
+  - `InferenceModel.objects.choose(actor, role, model=..., configured=...)`
     decides in one order: the run's model, the step's configured model, then the
-    catalogue default (`usable`, defaults first). A model given but unusable is
-    refused with the `require_usable` reason and never replaced by the next
-    choice; `choose` returns `None` when nothing is given and the catalogue has
-    no model. `catalogue_default=False` keeps an empty choice empty.
-  - `usable` admits read access through its actor-scoped read instead of a
-    permission check per model, so `choose` reads the same statements for any
-    catalogue size.
-  - `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS` entries name `backend`,
-    `native_model` and `endpoint`, all required, and may pin the `model` and
-    `provider` public ids (`InferenceDeploymentApproval`). An entry matches when
-    each of its keys equals the deployment's identity. Unset still leaves every
-    role unrestricted; a missing role, a missing or unknown key, or a value that
-    is not text fails closed.
+    catalogue default. A model given but unusable is refused with the
+    `require_usable` reason, or as missing when it no longer exists, and is never
+    replaced by the next choice; `choose` returns `None` when nothing is given and
+    the catalogue has no model. `catalogue_default=False` keeps an empty choice
+    empty. It reads two statements whatever the catalogue size.
+  - `objects.usable(actor, role)` now takes the role and yields lazily: one
+    actor-scoped read admits read access, uses and lifecycle, and the role's lock
+    is validated once per call.
+  - A person's workflow draft save and publication validate each node's config
+    with `{"actor": actor}` as Pydantic validation context, so the picker field
+    admits its configured model for that person; a refusal is a
+    `config_reference` issue. `DecisionProposal`'s validator now resolves
+    actions only for a context that names `records`, so a decision node's config
+    validates under that context too.
+  - `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS` entries are
+    `InferenceDeploymentApproval` (`angee.agents.constants`): `backend`,
+    `native_model` and `endpoint` are required, and `model` and `provider`
+    optionally pin catalogue rows; pin `provider` to bind one account. An entry
+    matches when each of its keys equals the deployment's identity, with the
+    endpoint in its canonical form. Unset still leaves every role unrestricted.
+    The `agents.E001` system check refuses a malformed lock at startup.
   - `workflows_extraction`'s steps admit their models through
     `choose(..., catalogue_default=False)`, replacing the private `_model`
     loader. The models stay run input from the composing workflow, so the
-    recorded evidence names the model the pages were recognized with.
-  - Ollama refresh keeps cataloguing a model whose capabilities include
-    `decision` as Decision, whatever else it reports: only such a deployment
-    answers `decide`, so a decision role's picker offers it and nothing else.
+    recorded evidence names the model the pages were recognized with; the input
+    fields now carry the picker.
 
-  **Upgrade:** nothing is required. Entries carrying all five keys match as
-  before; drop `model` and `provider` to approve a deployment by name. Code that
-  took `objects.usable(...)[0]` composes `objects.choose`.
+  **Upgrade:** entries carrying all five keys match as before; drop `model` and
+  `provider` to approve a deployment by name. An entry with a key outside the
+  grammar now invalidates its role at run time and fails `agents.E001` at
+  startup. Code that took `objects.usable(...)[0]` composes `objects.choose`, and
+  `usable` callers pass a role and iterate its result.
 
 - Addons lock django-zed-rebac 0.39.2, a patch under the existing pin: the first
   read of a broad actor in a process no longer recompiles every constant arm.

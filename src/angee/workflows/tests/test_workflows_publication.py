@@ -5,7 +5,7 @@ from django.apps import apps
 from django.contrib.auth.models import Group
 from django.core.exceptions import ValidationError
 from django.db import models
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 from rebac import SubjectRef, actor_context
 
 from angee.workflows.definition import DefinitionInvalid
@@ -34,6 +34,31 @@ class RevisedEcho(Step[RevisedInput, Value, None]):
 
     def run(self, ctx):
         """Complete only after the new input contract has been admitted."""
+        return ctx.done({"value": ctx.input.value})
+
+
+class AdmittedConfig(BaseModel):
+    """A config field that admits its value for the actor in its validation context."""
+
+    model_config = ConfigDict(extra="forbid")
+    target: str | None = None
+
+    @field_validator("target")
+    @classmethod
+    def admitted(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Refuse ``refused`` only when validated for an actor."""
+        if value == "refused" and (info.context or {}).get("actor") is not None:
+            raise ValueError("This actor cannot use the target.")
+        return value
+
+
+class AdmittedEcho(Step[Value, Value, AdmittedConfig]):
+    """Echo whose config admits its target for the saving actor."""
+
+    key = "admitted_echo"
+
+    def run(self, ctx):
+        """Complete with the input value."""
         return ctx.done({"value": ctx.input.value})
 
 
@@ -112,6 +137,26 @@ def test_request_key_replays_original_admission_after_publication(execution, reg
     assert WorkflowRun.system_queryset().filter(request_key="test:original").count() == 1
     with pytest.raises(ValidationError):
         WorkflowRun.objects.start(workflow, actor=actor, input={"value": 1})
+
+
+def test_saving_and_publishing_admit_config_values_for_the_actor(execution, register_step):
+    """A user's draft validates each config with the actor in context; runs and installs do not."""
+    actor, _ = execution
+    register_step(AdmittedEcho)
+    draft = {**document("entry", step="admitted_echo")}
+    draft["nodes"]["entry"]["config"] = {"target": "refused"}
+    workflow = load_workflow(document("entry", step="admitted_echo"), key="admitted_config", actor=actor, publish=False)
+    saved = Workflow.objects.save_draft(workflow, draft=draft, expected_revision=workflow.draft_revision, actor=actor)
+    assert [(issue.code, issue.path, issue.message) for issue in saved.issues] == [
+        ("config_reference", ["nodes", "entry", "config", "target"], "Value error, This actor cannot use the target."),
+    ]
+    with pytest.raises(DefinitionInvalid) as refused:
+        Workflow.objects.publish(workflow, expected_revision=saved.revision, actor=actor)
+    assert [issue.code for issue in refused.value.issues] == ["config_reference"]
+    draft["nodes"]["entry"]["config"] = {"target": "admitted"}
+    saved = Workflow.objects.save_draft(workflow, draft=draft, expected_revision=saved.revision, actor=actor)
+    assert not saved.issues
+    assert Workflow.objects.publish(workflow, expected_revision=saved.revision, actor=actor).version
 
 
 @pytest.mark.parametrize("outcome", ["done", "left", "right", "error"])

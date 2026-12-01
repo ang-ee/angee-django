@@ -72,6 +72,7 @@ from angee.agents.models import (
 from angee.agents.models import Agent as AbstractAgent
 from angee.agents.sdk_backends import SDKInferenceBackend
 from angee.agents.testing.providers import make_provider as _provider
+from angee.agents.testing.roles import Role
 from angee.agents_integrate_anthropic.backend import AnthropicInferenceBackend
 from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
 from angee.agents_integrate_openai.backend import OpenAIInferenceBackend
@@ -965,8 +966,8 @@ def test_ollama_refresh_repairs_alias_uses_and_preserves_curated_defaults(
         assert models["nomic-embed-text:latest"].model_use == InferenceModelUse.EMBEDDING
         assert models["ollama/nomic-embed-text:latest"].model_use == InferenceModelUse.EMBEDDING
         assert [model.name for model in models.values() if model.is_default] == [qwen.name]
-        mapping = InferenceModel.objects.usable(provider.owner, "mapping", uses=TEXT_INFERENCE_MODEL_USES)
-        recognition = InferenceModel.objects.usable(provider.owner, "recognition", uses=IMAGE_INFERENCE_MODEL_USES)
+        mapping = tuple(InferenceModel.objects.usable(provider.owner, Role.MAPPING))
+        recognition = tuple(InferenceModel.objects.usable(provider.owner, Role.RECOGNITION))
         assert mapping[0].pk == qwen.pk
         assert {model.name for model in mapping} == {
             glm.name, f"ollama/{glm.name}", qwen.name, f"ollama/{qwen.name}",
@@ -1516,17 +1517,13 @@ def test_usable_models_filter_access_policy_capability_and_order_defaults(db, se
     settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {
         "mapping": [row.deployment_identity() for row in (ordinary, default, retired, embedding, hidden)],
     }
-    assert InferenceModel.objects.usable(provider.owner, "mapping", uses={InferenceModelUse.CHAT}) == (
-        default, ordinary,
-    )
-    assert InferenceModel.objects.usable(provider.owner, "recognition", uses={InferenceModelUse.CHAT}) == ()
+    assert tuple(InferenceModel.objects.usable(provider.owner, Role.MAPPING)) == (default, ordinary)
+    assert tuple(InferenceModel.objects.usable(provider.owner, Role.SUMMARY)) == ()
     settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = None
-    assert InferenceModel.objects.usable(provider.owner, "mapping", uses={InferenceModelUse.CHAT}) == (
-        default, unapproved, ordinary,
-    )
+    assert tuple(InferenceModel.objects.usable(provider.owner, Role.MAPPING)) == (default, unapproved, ordinary)
     settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"mapping": ["malformed"]}
     with pytest.raises(ValueError, match="policy is invalid"):
-        InferenceModel.objects.usable(provider.owner, "mapping", uses={InferenceModelUse.CHAT})
+        next(InferenceModel.objects.usable(provider.owner, Role.MAPPING))
 
 
 @pytest.mark.parametrize("base_url", ["", "https://models.example.invalid/ollama/v1"])

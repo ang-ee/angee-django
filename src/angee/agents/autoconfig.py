@@ -5,11 +5,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import TypedDict
 
+from angee.agents.constants import InferenceDeploymentApproval
+
 _Settings = TypedDict(
     "_Settings",
     {
         "ANGEE_INFERENCE_BACKEND_CLASSES": dict[str, str],
-        "ANGEE_INFERENCE_APPROVED_DEPLOYMENTS": Mapping[str, Sequence[Mapping[str, object]]] | None,
+        "ANGEE_INFERENCE_APPROVED_DEPLOYMENTS": Mapping[str, Sequence[InferenceDeploymentApproval]] | None,
         "ANGEE_AGENT_RUNTIME_CLASSES": dict[str, str],
         "ANGEE_OPENCODE_OAUTH_ENABLED": bool,
         "ANGEE_MCP_ACTOR_VERIFIER": str,
@@ -25,12 +27,9 @@ SETTINGS: _Settings = {
     "ANGEE_INFERENCE_BACKEND_CLASSES": {
         "manual": "angee.agents.backends.ManualInferenceBackend",
     },
-    # Optional approval lock keyed by consumer-defined roles. An entry names a
-    # deployment by ``backend``, ``native_model`` and ``endpoint``, all required,
-    # and may pin the ``model`` and ``provider`` public ids too
-    # (``angee.agents.models.InferenceDeploymentApproval``). ``None`` leaves every
-    # role unrestricted; a configured mapping fails closed for a missing role, a
-    # malformed entry, or a deployment that no entry of its role matches.
+    # Optional approval lock keyed by consumer-defined roles; its entries are
+    # ``InferenceDeploymentApproval`` (``angee.agents.constants``). ``None`` leaves
+    # every role unrestricted; once set, a role it does not name admits nothing.
     "ANGEE_INFERENCE_APPROVED_DEPLOYMENTS": None,
     # An agent selects its runtime (the program it is rendered into) with a
     # ``runtime_class`` field. The runtime owns how it consumes an inference
