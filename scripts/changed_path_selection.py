@@ -524,13 +524,15 @@ def import_reach(
 
 def companion_hosts(
     root: Path, changed: Sequence[Path], affected: set[str], apps: AppGraph, suites: dict[Path, str],
+    test_dirs: dict[Path, Path | None],
 ) -> set[str]:
-    """Reach hosts through the native name and directory of every declared companion."""
+    """Reach hosts through companion app inputs. Imports govern standalone test inputs."""
     from django.apps import AppConfig
 
     from angee.base.testing.host import test_apps
 
     companions = {name: (name, root / directory) for directory, name in apps.owners.items()}
+    test_paths = {root / directory: tests for directory, tests in test_dirs.items()}
     reached = set()
     for directory, addon in suites.items():
         for entry in test_apps(root / directory / "pytest.ini"):
@@ -538,7 +540,11 @@ def companion_hosts(
                 config = AppConfig.create(entry)
                 companions[entry] = (config.name, Path(config.path).resolve())
             name, path = companions[entry]
-            if name in affected or any((root / change).is_relative_to(path) for change in changed):
+            tests = test_paths.get(path)
+            if name in affected or any(
+                (root / change).is_relative_to(path) and (tests is None or not change.is_relative_to(tests))
+                for change in changed
+            ):
                 reached.add(addon)
     return reached
 
@@ -635,7 +641,7 @@ def select(
     owner_tests.update(addon for addon in full_hosts if any(name.startswith(f"{addon}.") for name in importers))
     if isolated and not broad_hosts:
         try:
-            owner_tests.update(companion_hosts(root, changes, affected, apps, isolated))
+            owner_tests.update(companion_hosts(root, changes, affected, apps, isolated, test_dirs))
         except (ImportError, ImproperlyConfigured):
             broad_hosts = "standalone test declarations unavailable"
     if imports is None and full_hosts:
