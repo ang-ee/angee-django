@@ -4582,15 +4582,16 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 fragment = fragment_model.objects.upsert(
                     text=body, kind=fragment_model.FragmentKind.PARAGRAPH, created_by_id=created_by_id
                 )
-                part_model.objects.create(
-                    message_id=message.pk,
-                    position=position,
-                    type="text/plain",
-                    disposition=part_model.Disposition.INLINE,
-                    role=part_model.PartRole.BODY,
-                    fragment_id=fragment.pk if fragment is not None else None,
-                    created_by_id=created_by_id,
-                )
+                with _assemble_new_content(message.pk):
+                    part_model.objects.create(
+                        message_id=message.pk,
+                        position=position,
+                        type="text/plain",
+                        disposition=part_model.Disposition.INLINE,
+                        role=part_model.PartRole.BODY,
+                        fragment_id=fragment.pk if fragment is not None else None,
+                        created_by_id=created_by_id,
+                    )
                 position += 1
             lock_content_files(using=self.db, file_ids=(file.pk for file in attachments))
             for file in attachments:
