@@ -244,6 +244,7 @@ class Passage(IndexState, RecordRefMixin, AngeeDataModel, concrete=True):
     )
     graph_kinds = models.JSONField(default=list, blank=True, editable=False)
     graph_deployment = models.CharField(max_length=64, blank=True, default="", editable=False)
+    graph_input_revision = models.PositiveSmallIntegerField(default=0, editable=False)
     objects = PassageManager()
 
     class Meta:
