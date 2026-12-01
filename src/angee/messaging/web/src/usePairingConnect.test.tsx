@@ -85,8 +85,10 @@ describe("usePairingConnect", () => {
   test("invalidates channels and opens then closes pairing for the returned id", async () => {
     render(<Harness />);
 
+    // The typed secret stays out of the mutation cache.
     expect(hookMocks.mutationOptions).toEqual({
       invalidateModels: ["messaging.Channel"],
+      transient: true,
     });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
 

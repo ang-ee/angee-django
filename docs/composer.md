@@ -76,9 +76,12 @@ Custom integrations consume `django_compose.components` and
 The project owns `settings.py` and `settings.yaml`; settings are not generated.
 `angee.base.conf.configure(globals())` uses the calling module's directory as
 its source. `ANGEE_PROJECT_DIR` may select a deployment directory. Source YAML,
-deployment YAML, an explicit `YAMLCONF_CONFFILE`, and native `YAMLCONF_*`
-environment definitions retain their provenance. No ancestor settings search is
-performed. `django-environ` owns typed service URL parsing.
+deployment YAML, the `settings_file` layer `settings.py` may declare
+(`configure(globals(), settings_file=...)`, relative to the deployment
+directory, loaded by every entrypoint and refused when absent), an explicit
+`YAMLCONF_CONFFILE`, and native `YAMLCONF_*` environment definitions retain
+their provenance. No ancestor settings search is performed. `django-environ` owns
+typed service URL parsing.
 
 The compiler owns `COMPOSE_OUTPUT_DIR`, `COMPOSE_OUTPUT_MODULE`, the derived
 `COMPOSE_ROOTS` and `COMPOSE_SNAPSHOT`, and the resulting ordered registry.
@@ -202,6 +205,15 @@ Each project owns ordinary Django migration files in
 `runtime/<app_label>/migrations/`. Compose preserves that history and emits models;
 native `makemigrations` compares the generated model state with the retained
 history. Review and commit schema changes before provisioning.
+
+A `stacks/dev` host is the one exception, for its initial history only: on a host
+with no history yet, its first chain runs `manage.py initial_history`
+(`angee.base`), which authors the history through native `makemigrations` before
+provisioning applies it; review and commit it after that first start. The command
+asks the composed host where its history lives (the compiler's history labels and
+`MIGRATION_MODULES`), leaves a host that has any as it is, and refuses a host whose
+database already records applied migrations for those labels. Every later schema
+change is authored, reviewed and committed before provisioning.
 
 Data upgrades use native `RunPython` or `RunSQL` operations with explicit Django
 dependencies. Use the historical `apps` registry and the schema editor's database

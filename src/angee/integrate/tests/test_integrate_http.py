@@ -16,6 +16,7 @@ from __future__ import annotations
 import gzip
 import json
 import socket
+import threading
 import traceback
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -587,6 +588,24 @@ def test_bounded_download_connect_failure_after_redirect_remains_uncertain():
     with mock_transport(respond):
         with pytest.raises(httpx2.TransportError):
             HttpClient().download_bounded("https://provider.example/first")
+
+
+def test_a_resolver_that_outlasts_its_timeout_is_a_temporary_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``timeout`` bounds the wait for the system resolver, which has no timeout of its own."""
+
+    released = threading.Event()
+
+    def hang(*args: Any, **kwargs: Any) -> list[Any]:
+        released.wait(10)
+        return []
+
+    monkeypatch.setattr(socket, "getaddrinfo", hang)
+    try:
+        with pytest.raises(RequestNotSentError) as raised:
+            resolved_addresses("slow.example", 993, timeout=0.05)
+    finally:
+        released.set()
+    assert raised.value.transient
 
 
 def test_empty_dns_result_is_a_typed_resolution_failure(monkeypatch: pytest.MonkeyPatch):

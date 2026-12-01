@@ -9,7 +9,8 @@ import { useGoogleCalendarT } from "./i18n";
 /** The Google Calendar connect verb: one of the user's Google accounts becomes one source of all its calendars. */
 export function ConnectGoogleCalendarAction(): React.ReactElement {
   const t = useGoogleCalendarT();
-  const accounts = useConnectWithAccountQuery(GoogleCalendarAccounts);
+  // "Already connected" counts the other sources, so a connect reloads the list.
+  const accounts = useConnectWithAccountQuery(GoogleCalendarAccounts, undefined, { models: [SOURCE_MODEL] });
   // Correct as-is: calendar declares changes(CalendarSource) and changes(Calendar).
   const [connect] = useAuthoredMutation(ConnectGoogleCalendar, {
     invalidateModels: [SOURCE_MODEL, CALENDAR_MODEL],
@@ -18,7 +19,6 @@ export function ConnectGoogleCalendarAction(): React.ReactElement {
   return (
     <ConnectWithAccountAction
       facts={accounts.data?.calendar_source_backend}
-      returnRoute="calendar.sources"
       onConnected={accounts.onConnected}
       label={t("connect.button")}
       title={t("connect.title")}

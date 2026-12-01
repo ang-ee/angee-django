@@ -32,7 +32,7 @@ _message_after_copy: |
        export ANGEE_OPERATOR_TOKEN="$(angee secret reveal operator-token)"
 
   App:      http://localhost:{{ ui_port }}
-  Login:    admin / the generated admin-password secret in .env
+  Login:    admin / `angee secret reveal admin-password`
 
   The framework's notes example is NOT installed by default (INSTALLED_APPS is
   base-only). Add it later by declaring its distribution and native source override in the project's

@@ -133,10 +133,18 @@ source addon contributes one adapter class, its registry key and its tests. Refe
    autocommit. Kinds are `CredentialKind` handlers (`src/angee/integrate/credentials.py`). If the vendor already
    has a client (Google's `google` row from `src/angee/integrate_google/providers.py`) → set `oauth_client` to its
    slug and declare the adapter's extra scopes in `oauth_scopes` (`OAuthConnectIntent` in
-   `src/angee/integrate/impl.py`). If it reads with one of the user's accounts → its `credential_blocker` composes
-   `Integration.reads_with`, and its connect dialog offers `Integration.connectable_credentials` through the
-   `ConnectWithAccount` interface and `ConnectWithAccountAction` (`src/angee/integrate/README.md`), never a
-   local picker. If the vendor needs an OAuth preset → subclass `OAuthProviderType` with a
+   `src/angee/integrate/impl.py`). If the scope is each provider's own (a protocol, such as IMAP over XOAUTH2) →
+   keep the `{vendor}` client and override `oauth_scopes_for(oauth_client)` to read it from the client's provider
+   preset, answering `None` for a provider that declares none and `()` for no client (`ImapChannelBackend.oauth_scopes_for` in
+   `src/angee/messaging_integrate_imap/backend.py` over `OAuthProviderType.imap_access`). The adapter's
+   `credential_blocker` is its own refusal of a credential, reading no row; `credential_blockers`, its batch
+   answer for the picker and every attachment, is integrate's (`OAuthConnectIntent` in
+   `src/angee/integrate/impl.py`), and the model declares none. If one account must sign in at most one live row
+   of this backend → declare `one_integration_per_account = True` (`IntegrationImpl`: "Already connected", one
+   batched read and the credential's row lock), never a copy of it. If it reads with one of the user's accounts
+   → its `credential_blocker` composes `Integration.reads_with`, and its connect dialog offers
+   `Integration.connectable_credentials` through the `ConnectWithAccount` interface and
+   `ConnectWithAccountAction` (`src/angee/integrate/README.md`), never a local picker. If the vendor needs an OAuth preset → subclass `OAuthProviderType` with a
    unique `key` and contribute
    `"ANGEE_OAUTH_PROVIDER_TYPE_CLASSES.<key>"` (`src/angee/integrate/README.md`, `RefiningProvider` and `ContributedProvider` in `src/angee/integrate/testing/oauth.py`). If the
    connection must locate a remote resource first → `requires_connection_discovery = True` with
@@ -172,17 +180,17 @@ source addon contributes one adapter class, its registry key and its tests. Refe
    (`src/angee/integrate/testing/http.py`), a protocol client through the owner's in-memory server behind the
    `client_class` seam (`ImapServer` and `imap_server` in `src/angee/messaging_integrate_imap/testing/server.py`,
    whose scripted events cover withheld answers, expunges and refusals); the driver path with `make_integration(..., model=Channel,
-   backend_class="imap")` and `current_stream(bridge, "messages", partition)` (`tests/conftest.py`), then
-   `open_stream`/`advance_stream` or `Channel.run_sync` onto real tables (the `tests/test_messaging_imap.py` module docstring).
-   Generic contract tests use `MemoryAdapter`/`ReadKeysAdapter` (`tests/test_integrate_streams.py`) and the
-   `ConnectionBridge` fixture registered under `ANGEE_TEST_CONNECTION_CLASSES` (`tests/settings.py`). Live
-   loops use `FakeLiveSession` (`tests/test_integrate_live.py`). Install `angee.integrate.testing` after
+   backend_class="imap")` and `current_stream(bridge, "messages", partition)` (`src/angee/integrate/testing/records.py`), then
+   `open_stream`/`advance_stream` or `Channel.run_sync` onto real tables (the `src/angee/messaging_integrate_imap/tests/test_messaging_imap.py` module docstring).
+   Generic contract tests use `MemoryAdapter`/`ReadKeysAdapter` (`src/angee/integrate/tests/test_integrate_streams.py`) and the
+   `ConnectionBridge` fixture registered under `ANGEE_TEST_CONNECTION_CLASSES` (`src/angee/integrate/tests/autoconfig.py`). Live
+   loops use `FakeLiveSession` (`src/angee/integrate/testing/live.py`). Install `angee.integrate.testing` after
    `angee.integrate` in a bare host (`src/angee/integrate/testing/__init__.py`). **Owner rule:**
    [source-addon test models](../../../../../docs/checks.md#source-addon-test-models) own concrete adoption.
 
 8. **Expose operator surfaces through the owners.** Connection test, pause/resume/disconnect, resync and
    conflict resolution already exist on the console schema and `Streams` views (the owner table in `src/angee/integrate/README.md`); a vendor
-   addon adds only vendor-specific verbs on the donor row (`ImapChannelSampling` in `src/angee/messaging_integrate_imap/models.py`)
+   addon adds only vendor-specific verbs on the donor row (`ImapChannel` in `src/angee/messaging_integrate_imap/models.py`)
    through `angee-graphql` and `angee-pages`.
 
 ## Do not
@@ -204,8 +212,9 @@ declares each partition once, a driver round trip commits records with their cur
 idempotent, `test_connection` returns an operator message and raises only `IntegrationError`, and (live) the
 session exits within one wake on stop, shutdown and lost lock.
 
-- In a lane (jj workspace: no host, database or JS install): focused pytest on the addon's tests plus
-  `tests/test_integrate_streams.py`, ruff and mypy on touched files, `tests/test_layering.py` —
+- In a lane (jj workspace: no host, database or JS install): the addon's host
+  (`uv run --locked python -m angee.base.testing.host angee.<addon>`), integrate's host for
+  `src/angee/integrate/tests/test_integrate_streams.py`, ruff and mypy on touched files, `tests/test_layering.py` —
   [Python and composition contracts](../../../../../docs/checks.md#python-and-composition-contracts). PostgreSQL-only
   concurrency modules skip on SQLite and are reported separately.
 - Only on integrated `src`: composed host boot, resources load of the vendor row, SDL/codegen for any schema
@@ -236,7 +245,7 @@ session exits within one wake on stop, shutdown and lost lock.
 Docs: src/angee/integrate/README.md (whole); docs/backend/guidelines.md sections Record sync, Integrations and workers, Integration and worker contracts (cited by anchor and bullet title); docs/stack.md #backend (messaging-protocol rows and the implementation-registry choice); docs/checks.md #python-and-composition-contracts, #source-addon-test-models, #composition-and-schema, #frontend-packages-and-addon-fragments, #browser-verification, #what-ci-actually-runs; AGENTS.md (Repository Role).
 Code: src/angee/integrate/{impl.py,states.py,streams.py (def list),models.py (def list),session_process.py,live.py,session.py,session_runner.py,sync_runner.py,tasks.py,scheduler.py,queue.py,constants.py,autoconfig.py,pyproject.toml,credentials.py (def list),errors.py (def list),http.py (def list),discovery.py (def list),locks.py (def list),testing/*};
 src/angee/messaging/backends.py; src/angee/messaging/models.py; src/angee/messaging_integrate_imap/{pyproject.toml,autoconfig.py,README.md,backend.py,models.py};
-src/angee/platform_integrate_vcs/pyproject.toml; tests/{integrate_fixtures.py,conftest.py,settings.py,stream_adapters.py,test_integrate_streams.py,test_messaging_imap.py,test_integrate_live.py}.
+src/angee/platform_integrate_vcs/pyproject.toml; src/angee/integrate/testing/{adapters.py,streams.py}; src/angee/integrate/tests/{conftest.py,test_integrate_streams.py,test_integrate_live.py}; src/angee/messaging_integrate_imap/tests/test_messaging_imap.py; tests/{conftest.py,settings.py}.
 Doc gaps: no docs/ walkthrough for writing an adapter; the contract is in impl.py docstrings and the README; derived from IMAP and the test adapters.
 Mismatches: platform_integrate_vcs is a catalog tier, not a bridge (its bridge is integrate_vcs.VcsBridge); src/angee/integrate/README.md links owner modules by bare filename while docs/ link with paths.
 -->

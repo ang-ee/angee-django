@@ -27,7 +27,7 @@ from angee.integrate.oauth import state
 from angee.integrate.oauth.client import OAuthClientProtocol, with_query
 from angee.integrate.oauth.errors import OAuthFlowError
 from angee.integrate.oauth.providers import OAuthProviderType
-from angee.integrate.oauth.registrations import OAuthRegistrationExtension, operation_registration_slugs
+from angee.integrate.oauth.registrations import OAuthRegistrationExtension, operation_registrations
 from angee.integrate.schema import IntegrationConnectionMixin, IntegrationOAuthMixin
 from angee.integrate.testing.http import mock_transport, request_fields
 from angee.integrate.testing.records import make_integration
@@ -103,8 +103,8 @@ def test_registration_snapshot_uses_readiness_and_environment_priority_without_s
     next(operation)
     try:
         with CaptureQueriesContext(connection) as queries:
-            assert operation_registration_slugs() == frozenset()
-            assert operation_registration_slugs() == frozenset()
+            assert operation_registrations() == {}
+            assert operation_registrations() == {}
     finally:
         operation.close()
     reads = [query["sql"] for query in queries if statement_startswith(query["sql"], "SELECT")]
@@ -115,7 +115,7 @@ def test_registration_snapshot_uses_readiness_and_environment_priority_without_s
         production.save(update_fields=["is_enabled"])
         assert list(OAuthClient.objects.connectable()) == [production]
         assert OAuthClient.objects.enabled_for_slug("preferred") == production
-    assert operation_registration_slugs() == {"preferred"}
+    assert set(operation_registrations()) == {"preferred"}
 
 
 @pytest.mark.django_db

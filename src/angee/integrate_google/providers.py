@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from angee.integrate.oauth.providers import OAuthProviderType
+from angee.integrate.oauth.providers import ImapAccess, OAuthProviderType
 from angee.integrate.oauth.state import StateFlow
+
+GMAIL = "https://mail.google.com/"
+"""Gmail over IMAP and SMTP: the one scope Gmail's servers take a token with (a restricted scope)."""
 
 
 class GoogleType(OAuthProviderType):
@@ -14,14 +17,16 @@ class GoogleType(OAuthProviderType):
     The catalogue lists every scope a Google consumer may request through one
     Google client. ``include_granted_scopes`` asks Google for incremental
     authorization, so a consumer that adds a scope keeps the scopes the account
-    granted before; ``access_type=offline`` asks for a refresh token. The preset
-    carries no login policy.
+    granted before; ``access_type=offline`` asks for a refresh token. Gmail is
+    read over IMAP at ``imap.gmail.com`` with a :data:`GMAIL` token
+    (:attr:`imap_access`). The preset carries no login policy.
     """
 
     key = "google"
     label = "Google"
     category = "oidc"
     icon = "google"
+    imap_access = ImapAccess(host="imap.gmail.com", scopes=(GMAIL,))
 
     @classmethod
     def issuers(cls, issuer: str) -> tuple[str, ...]:
@@ -69,8 +74,7 @@ class GoogleType(OAuthProviderType):
             "openid",
             "email",
             "profile",
-            # Gmail over IMAP and SMTP (a restricted scope).
-            "https://mail.google.com/",
+            GMAIL,
             "https://www.googleapis.com/auth/calendar.readonly",
             "https://www.googleapis.com/auth/calendar.events",
             "https://www.googleapis.com/auth/drive.readonly",

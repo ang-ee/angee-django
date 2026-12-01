@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import logging
 import secrets
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from copy import copy, deepcopy
 from dataclasses import replace
@@ -53,7 +53,6 @@ from django.db.models import (
 from django.db.models.functions import Cast, Concat, JSONObject, NullIf
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
-from django.utils.text import capfirst
 from django.views.decorators.debug import sensitive_variables
 from django_compose.models import Composable
 from rebac import (
@@ -88,6 +87,7 @@ from angee.base.refs import generic_pointer_model, generic_pointer_target
 from angee.base.serialization import canonical_json, canonical_json_sha256, json_equal
 from angee.graphql.capabilities import held_permissions
 from angee.graphql.mixins import ImplementationChoicesMixin
+from angee.integrate import fields as credential_fields
 from angee.integrate.constants import DISCOVERY_ATTEMPT_LIMIT, DISCOVERY_TASK, DISCOVERY_TASK_EXPIRES
 from angee.integrate.credentials import CredentialKind, CredentialKindHandler
 from angee.integrate.discovery import ConnectionDiscovery, DerivedCredential
@@ -100,6 +100,7 @@ from angee.integrate.errors import (
     transient_retry_delay,
 )
 from angee.integrate.events import EventKind
+from angee.integrate.fields import OAuthClientIdField, OAuthClientSecretField
 from angee.integrate.impl import BridgeImpl, IntegrationImpl, LiveBridgeImpl, OAuthConnectIntent
 from angee.integrate.live import PairingProjection, PairingState, armed_material_key
 from angee.integrate.mixins import SyncStateMixin
@@ -117,7 +118,9 @@ from angee.integrate.oauth.errors import (
     SCOPE_NOT_IN_CATALOGUE,
     OAuthFlowError,
 )
+from angee.integrate.oauth.errors import public_message as oauth_public_message
 from angee.integrate.oauth.providers import OAuthProviderType
+from angee.integrate.oauth.registrations import operation_registrations
 from angee.integrate.oauth.state import StateFlow
 from angee.integrate.registry import models_with
 from angee.integrate.signals import discovery_finished
@@ -389,8 +392,10 @@ class OAuthClient(ImplementationChoicesMixin, ImplDefaultsMixin, AuditMixin, Ang
     icon = models.CharField(max_length=128, blank=True)
     environment = models.CharField(max_length=32, default="prod")
     display_name = models.CharField(max_length=128)
-    client_id = models.CharField(max_length=255, blank=True)
-    client_secret = EncryptedField(blank=True)
+    client_id = OAuthClientIdField(max_length=255, blank=True)
+    """The provider's identifier for this client, ``VSCHAR`` only (:class:`OAuthClientIdField`)."""
+    client_secret = OAuthClientSecretField(blank=True)
+    """The client's secret, encrypted at rest, ``VSCHAR`` only (:class:`OAuthClientSecretField`)."""
     discovery_url = models.URLField(blank=True)
     issuer = models.URLField(blank=True)
     """OIDC issuer an ID token must name; blank is filled from discovery."""
@@ -478,16 +483,56 @@ class OAuthClient(ImplementationChoicesMixin, ImplDefaultsMixin, AuditMixin, Ang
 
         return bool(self.manual_redirect_uri)
 
-    readiness_fields = ("slug", "is_enabled", "client_id", "discovery_url", "authorize_endpoint", "token_endpoint")
-    """Public facts used by the single connection readiness rule."""
+    readiness_fields = (
+        "sqid", "slug", "is_enabled", "client_id", "discovery_url", "authorize_endpoint", "token_endpoint",
+        "provider_type",
+    )
+    """Public facts the single connection readiness rule reads, the provider that says which capability it serves,
+    and the public id a connect picker names it by.
+
+    A registration is read with these alone (``OAuthClientQuerySet.ready_registrations``),
+    so readiness never loads a secret; ``Integration.served_by`` asks the provider.
+    """
+
+    def client_credential_problem(self, *, secret: bool = True) -> str | None:
+        """Why this client's stored ID or secret cannot authenticate it, the ID first; ``None`` when they can.
+
+        The columns' own rule (``angee.integrate.fields.client_credential_problem``)
+        applied to what the row holds: a row written before the rule may hold what
+        it now refuses, which a write leaving it unchanged keeps. ``secret=False``
+        judges the public client ID alone, as readiness does, which never reads a
+        secret. A public client (:attr:`is_public_client`) has no secret to judge,
+        and a secret this deployment's key cannot decrypt must be entered again
+        too. A flow start (:meth:`require_configured`) and every token request
+        (``OAuthClientProtocol``) refuse on it. The answer never quotes a value.
+        """
+
+        if problem := credential_fields.client_credential_problem(
+            OAuthClientIdField.credential_label, str(self.client_id or ""),
+        ):
+            return problem
+        if not secret or self.is_public_client:
+            return None
+        try:
+            client_secret = str(self.client_secret or "")
+        except ImproperlyConfigured:
+            label = OAuthClientSecretField.credential_label
+            return f"The {label} cannot be decrypted with this deployment's key: re-enter it."
+        return credential_fields.client_credential_problem(OAuthClientSecretField.credential_label, client_secret)
 
     @property
     def configuration_state(self) -> str:
-        """Return this OAuth client's operator-facing configuration readiness."""
+        """Return this OAuth client's operator-facing configuration readiness.
+
+        A client ID no provider can take reads as ``needs_client``, as a missing
+        one does. Readiness reads public fields only; the secret is judged where a
+        flow starts and before a token request (:meth:`require_configured`,
+        ``OAuthClientProtocol``).
+        """
 
         if not self.is_enabled:
             return "disabled"
-        if not self.client_id:
+        if not self.client_id or self.client_credential_problem(secret=False) is not None:
             return "needs_client"
         # A discovery URL resolves the transport endpoints at flow time
         # (``discover_endpoints``), so it satisfies the endpoint requirement.
@@ -496,13 +541,19 @@ class OAuthClient(ImplementationChoicesMixin, ImplDefaultsMixin, AuditMixin, Ang
         return "ready"
 
     def require_configured(self) -> None:
-        """Refuse protocol startup through the registration's one readiness rule."""
+        """Refuse protocol startup through the registration's readiness rule and its credential rule.
+
+        A client ID or secret no provider can take (:meth:`client_credential_problem`)
+        is refused with the reason before the provider is asked, so a pasted
+        bullet never reaches it as ``invalid_client``. The reason is the error's
+        detail; callers show its public message.
+        """
 
         state = self.configuration_state
-        if state != "ready":
+        problem = None if state == "disabled" else self.client_credential_problem()
+        if state != "ready" or problem is not None:
             raise OAuthFlowError(
-                CLIENT_NOT_CONFIGURED, 400,
-                f"OAuth client is not fully configured ({state}).",
+                CLIENT_NOT_CONFIGURED, 400, problem or f"OAuth client is not fully configured ({state}).",
             )
 
     def refine_grant(self, protocol: OAuthClientProtocol, tokens: dict[str, Any]) -> dict[str, Any]:
@@ -723,9 +774,10 @@ class OAuthClient(ImplementationChoicesMixin, ImplDefaultsMixin, AuditMixin, Ang
                 raise ValidationError("Set an OIDC metadata discovery URL first.")
             return {}
         discovery = oidc_metadata_document(self.discovery_url)
-        self.fill_endpoints_from_discovery(discovery)
-        if persist:
-            self.save()
+        before = {field: getattr(self, field, "") for field in self.DISCOVERY_ENDPOINT_FIELDS}
+        if self.fill_endpoints_from_discovery(discovery) and persist:
+            filled = [field for field, value in before.items() if getattr(self, field, "") != value]
+            self.save(update_fields=[*filled, "updated_at"])
         return discovery
 
 
@@ -946,8 +998,16 @@ class ExternalAccount(OwnerMixin, AngeeDataModel, concrete=True):
         within one client only.
         """
 
-        issuer = self.oauth_client.issuer
-        return (issuer or f"oauth_client:{self.oauth_client_id}", self.external_id)
+        return type(self).identity_from(self.oauth_client.issuer, self.oauth_client_id, self.external_id)
+
+    @staticmethod
+    def identity_from(issuer: str | None, oauth_client_id: Any, external_id: str) -> tuple[str, str]:
+        """Return :attr:`provider_identity` from its facts: the client's issuer and id, and the subject.
+
+        The one rule, for a caller that reads those columns alone (``Integration.bound_identity``).
+        """
+
+        return (issuer or f"oauth_client:{oauth_client_id}", external_id)
 
     @property
     def provider_slug(self) -> str:
@@ -985,8 +1045,16 @@ class ExternalAccount(OwnerMixin, AngeeDataModel, concrete=True):
 
 
 def _records_permanent_refusal(error: Exception) -> bool:
-    """Return whether a renewal refusal marks the credential failed: any refusal that is not transient."""
+    """Return whether a renewal refusal marks the credential failed: any refusal that is not transient.
 
+    A refusal of the client's own configuration (``CLIENT_NOT_CONFIGURED``: a
+    client ID or secret no provider can take, ``OAuthClient.client_credential_problem``)
+    is the deployment's fault, not the grant's: it marks nothing, so re-entering
+    the client's secret heals every grant at its next refresh.
+    """
+
+    if isinstance(error, OAuthFlowError) and error.code == CLIENT_NOT_CONFIGURED:
+        return False
     return not is_transient_failure(error)
 
 
@@ -1010,6 +1078,7 @@ class CredentialQuerySet[CredentialT: Credential](AngeeHistoryQuerySet[Credentia
                 "granted_scopes",
                 "kind",
                 "oauth_client__supports_refresh",
+                "oauth_client__provider_type",
             )
         )
 
@@ -1386,8 +1455,10 @@ class CredentialManager[CredentialT: Credential](_CredentialManagerBase[Credenti
             if require_refresh_token and refreshable_client and not stored.get("refresh_token"):
                 raise OAuthFlowError(CONSENT_REQUIRED, 409)
             if "granted_scopes" in update_values:
+                if any(not integration.served_by(oauth_client) for integration in integrations):
+                    raise OAuthFlowError(OAUTH_CLIENT_NOT_CONNECTABLE, 409)
                 needed = set(required_scopes).union(
-                    *(integration.connection_oauth_scopes for integration in integrations),
+                    *(integration.oauth_scopes_for(oauth_client) or () for integration in integrations),
                 )
                 if missing := sorted(needed - set(update_values["granted_scopes"])):
                     raise OAuthFlowError(SCOPE_NOT_GRANTED, 409, f"Scope(s) not granted: {', '.join(missing)}")
@@ -2614,6 +2685,8 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         field = model.capability_impl_field()
         key = self.__dict__.get("_connection_impl_key")
         impl = field.resolve_class(key) if key is not None else field.resolve_for(self.concrete_capability())
+        # The selector is create-only: later reads of this instance resolve the same class without a query.
+        self.__dict__.setdefault("_connection_impl_key", field.key_for(impl.key))
         return cast("type[OAuthConnectIntent]", impl)
 
     @property
@@ -2629,20 +2702,54 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         return self.capability_impl_class.oauth_client
 
     @property
-    def connection_oauth_scopes(self) -> tuple[str, ...]:
-        """Return the scopes this capability needs beyond its OAuth client's defaults; none without one."""
+    def has_capability(self) -> bool:
+        """Whether this row is a capability's (a concrete child, or declared as one), not a bare ``Integration``.
 
-        if (self.declared_concrete_model() or type(self)) is apps.get_model("integrate", "Integration"):
+        A row without a capability needs no scopes, connects through no OAuth
+        client and admits any credential.
+        """
+
+        return (self.declared_concrete_model() or type(self)) is not apps.get_model("integrate", "Integration")
+
+    def oauth_scopes_for(self, oauth_client: OAuthClient | None) -> tuple[str, ...] | None:
+        """Return the scopes this capability needs from ``oauth_client`` beyond its defaults.
+
+        ``None`` when that client cannot serve the capability at all (:meth:`served_by`);
+        the implementation decides (``OAuthConnectIntent.oauth_scopes_for``). A row
+        without a capability needs none.
+        """
+
+        if not self.has_capability:
             return ()
-        return tuple(self.capability_impl_class.oauth_scopes)
+        scopes = self.capability_impl_class.oauth_scopes_for(oauth_client)
+        return None if scopes is None else tuple(scopes)
+
+    def served_by(self, oauth_client: OAuthClient) -> bool:
+        """Whether ``oauth_client`` can serve this capability at all (:meth:`oauth_scopes_for` is not ``None``).
+
+        The one predicate the connect gate (``connect_integration_target``), the
+        readiness projection (:meth:`is_oauth_connectable`), the account picker
+        (``ConnectWithAccount``) and a grant's persistence
+        (``CredentialManager.upsert_for_user``) read, so none offers what another refuses.
+        """
+
+        return self.oauth_scopes_for(oauth_client) is not None
 
     @property
     def lacks_oauth_scopes(self) -> bool:
-        """Whether the attached grant misses scopes this capability needs, so Connect can add them."""
+        """Whether the attached grant misses scopes this capability needs, so Connect can add them.
 
-        scopes = self.connection_oauth_scopes
-        credential = self._credential_health() if scopes else None
-        return credential is not None and not credential.grants(scopes)
+        The scopes are those it needs from the grant's client
+        (:meth:`oauth_scopes_for`); a credential no client issued needs what the
+        capability asks of no client, and a client that cannot serve it at all
+        lacks nothing Connect could add.
+        """
+
+        credential = self._credential_health()
+        if credential is None:
+            return False
+        scopes = self.oauth_scopes_for(credential.oauth_client)
+        return scopes is not None and not credential.grants(scopes)
 
     def bound_account(self, oauth_client_pk: int) -> ExternalAccount | None:
         """Return the external account this integration is connected as at one OAuth client."""
@@ -2682,51 +2789,79 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
     def ready_oauth_client(self) -> Any | None:
         """Return the enabled OAuth registration another account connects through, or ``None`` while there is none.
 
-        :meth:`connect_oauth_client` under this capability's own label, its refusal
-        (no registration hint, or none enabled) read as ``None``.
+        The registration :meth:`connect_oauth_client` resolves, read from the
+        operation's readiness snapshot (``operation_registrations``) with its
+        readiness facts alone; no registration hint, or none ready, is ``None``.
         """
 
-        with system_context(reason="integrate.integration.ready_oauth_client"):
-            try:
-                return self.connect_oauth_client(capfirst(str(self._meta.verbose_name)))
-            except OAuthFlowError:
-                return None
+        try:
+            slug = self.connection_oauth_slug()
+        except OAuthFlowError:
+            return None
+        return operation_registrations().get(slug)
 
-    def reads_with(self, credential: Any) -> bool:
-        """Whether this capability reads with ``credential``: an OAuth grant of its client that covers its scopes.
+    def reads_with(self, credential: Credential) -> bool:
+        """Whether this capability reads with ``credential`` (:meth:`readable_credentials`)."""
+
+        return bool(self.readable_credentials([credential]))
+
+    def readable_credentials(self, credentials: Iterable[Credential]) -> list[Credential]:
+        """Return those of ``credentials`` this capability reads with: OAuth grants of its client covering its scopes.
 
         Only an OAuth credential of the registration this capability connects
         through (:meth:`connection_oauth_slug`) qualifies, so one vendor's token is
-        never sent to another's API, and only when its grant covers
-        :attr:`connection_oauth_scopes`. A capability without an OAuth client
-        reads with none. A capability whose reads need such a grant composes this
-        rule in its :meth:`credential_blocker`; :meth:`connectable_credentials`
-        offers the accounts it holds for.
+        never sent to another's API, and only when its grant covers the scopes the
+        capability needs from that client (:meth:`oauth_scopes_for`). A
+        capability without an OAuth client reads with none. One pass answers
+        every credential, elevating nothing: the slug once, the scopes once per client. A
+        capability whose reads need such a grant composes this rule in its
+        credential admission; :meth:`connectable_credentials` offers the accounts
+        it holds for.
         """
 
-        if credential.kind != CredentialKind.OAUTH:
-            return False
-        with system_context(reason="integrate.integration.reads_with"):
-            try:
-                oauth_slug = self.connection_oauth_slug()
-            except OAuthFlowError:
-                return False
-            scopes = self.connection_oauth_scopes
+        grants = [credential for credential in credentials if credential.kind == CredentialKind.OAUTH]
+        if not grants:
+            return []
+        try:
+            oauth_slug = self.connection_oauth_slug()
+        except OAuthFlowError:
+            return []
+        readable: list[Credential] = []
+        scopes_by_client: dict[int, tuple[str, ...] | None] = {}
+        for credential in grants:
+            # A credential's client is read through Django's base manager, as any relation's target.
             client = credential.oauth_client
-        return client is not None and client.slug == oauth_slug and credential.grants(scopes)
+            if client is None or client.slug != oauth_slug:
+                continue
+            if client.pk not in scopes_by_client:
+                scopes_by_client[client.pk] = self.oauth_scopes_for(client)
+            scopes = scopes_by_client[client.pk]
+            if scopes is not None and credential.grants(scopes):
+                readable.append(credential)
+        return readable
 
-    def connectable_credentials(self, user: Any) -> models.QuerySet[Credential]:
-        """Return ``user``'s connected accounts this capability reads with (:meth:`reads_with`).
+    def connectable_credentials(self, user: Any) -> list[Credential]:
+        """Return ``user``'s connected accounts this capability reads with (:meth:`readable_credentials`), by id.
 
         A capability offers them before it exists through an unsaved row of it
-        (:meth:`IntegrationManager.build`).
+        (:meth:`IntegrationManager.build`). One read of the accounts, with their
+        external account and client, however many the user holds; the grant's
+        scopes are judged in Python, since JSON containment is not portable to SQLite.
         """
 
         credential_model = apps.get_model("integrate", "Credential")
-        accounts = credential_model.objects.connected_for(user).filter(kind=CredentialKind.OAUTH)
-        # The grant's scopes are JSON, whose containment is not portable to SQLite; a user's accounts are few.
-        readable = [account.pk for account in accounts.select_related("oauth_client") if self.reads_with(account)]
-        return cast("models.QuerySet[Credential]", accounts.filter(pk__in=readable))
+        accounts = (
+            credential_model.objects.connected_for(user).filter(kind=CredentialKind.OAUTH)
+            .select_related("external_account__oauth_client", "oauth_client")
+            # The picker reads who each account is and whose grant it holds, never its tokens or a client secret;
+            # ``connected_for`` also joins the account's own credential, the same tokens.
+            .defer(
+                "material", "oauth_client__client_secret", "external_account__oauth_client__client_secret",
+                "external_account__credential__material",
+            )
+            .order_by("pk")
+        )
+        return self.readable_credentials(accounts)
 
     @classmethod
     def credential_projection_expressions(cls) -> dict[str, Any]:
@@ -2790,6 +2925,11 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
 
         if "_connection_vendor_branding" in self.__dict__:
             return cast(dict[str, str], self.__dict__["_connection_vendor_branding"])
+        if type(self).vendor.field.is_cached(self):
+            # A row that holds its vendor (an unsaved row ``IntegrationManager.build`` made) reads nothing.
+            held = self.vendor
+            self.__dict__["_connection_vendor_branding"] = {"slug": held.slug, "display_name": held.display_name}
+            return cast(dict[str, str], self.__dict__["_connection_vendor_branding"])
         vendor = apps.get_model("integrate", "Vendor")
         branding = (
             vendor.objects.sudo(reason="integrate.connection.public_vendor")
@@ -2804,32 +2944,35 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
 
         return self.connection_vendor_branding()["slug"]
 
-    def is_oauth_connectable(self, *, ready_slugs: Collection[str] | None = None) -> bool:
-        """Use registration readiness without constructing a runtime or loading secrets.
+    def is_oauth_connectable(self, *, ready: Mapping[str, OAuthClient] | None = None) -> bool:
+        """Whether this capability's registration is ready and serves it (:meth:`served_by`), loading no secret.
 
-        ``ready_slugs`` is a caller's readiness snapshot, such as the GraphQL
-        operation's; without one, this capability's registration is read once.
+        ``ready`` is a caller's readiness snapshot of registrations by slug, such
+        as the GraphQL operation's; without one, this capability's registration is
+        read once.
         """
 
-        if (self.declared_concrete_model() or type(self)) is apps.get_model("integrate", "Integration"):
+        if not self.has_capability:
             return False
         try:
             slug = self.connection_oauth_slug()
         except OAuthFlowError:
             return False
-        if ready_slugs is not None:
-            return slug in ready_slugs
-        with system_context(reason="integrate.oauth.public_readiness"):
-            return bool(apps.get_model("integrate", "OAuthClient").objects.filter(slug=slug).ready_registrations())
+        if ready is None:
+            with system_context(reason="integrate.oauth.public_readiness"):
+                registrations = apps.get_model("integrate", "OAuthClient").objects.filter(slug=slug)
+                ready = {row.slug: row for row in registrations.ready_registrations()}
+        registration = ready.get(slug)
+        return registration is not None and self.served_by(registration)
 
     def can_connect(
         self,
         actor: Any = None,
         *,
         write_access: bool | None = None,
-        ready_slugs: Collection[str] | None = None,
+        ready: Mapping[str, OAuthClient] | None = None,
     ) -> bool:
-        """OAuth Connect requires ownership, write, registration and a consent need.
+        """OAuth Connect requires the owner's choice of credential, a ready registration and a consent need.
 
         Consent is needed without a credential, when the grant needs renewed
         consent, or when it lacks scopes the capability now declares. A healthy
@@ -2837,13 +2980,30 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         both Retry and Connect.
         """
 
-        subject = to_subject_ref(actor) if actor is not None else instance_actor(self)
         return (
-            self.owner_id == actor_user_id(subject)
-            and (check_permission("write", self, actor=actor).allowed if write_access is None else write_access)
+            self.can_choose_credential(actor, write_access=write_access)
             and (self.credential_id is None or self.is_reconnect_required or self.lacks_oauth_scopes)
-            and self.is_oauth_connectable(ready_slugs=ready_slugs)
+            and self.is_oauth_connectable(ready=ready)
         )
+
+    def can_choose_credential(self, actor: Any = None, *, write_access: bool | None = None) -> bool:
+        """Whether ``actor`` chooses what this integration signs in with: its owner, holding ``write``.
+
+        OAuth Connect composes it (:meth:`can_connect`), and so does a capability
+        verb that points the integration at another of the owner's credentials.
+        """
+
+        subject = to_subject_ref(actor) if actor is not None else instance_actor(self)
+        return self.owner_id == actor_user_id(subject) and (
+            check_permission("write", self, actor=actor).allowed if write_access is None else write_access
+        )
+
+    def require_choose_credential(self, actor: Any) -> None:
+        """Enforce :meth:`can_choose_credential`, after the row's own ``write`` check."""
+
+        self.require_access("write", actor)
+        if not self.can_choose_credential(actor):
+            raise PermissionDenied("Only this integration's owner chooses what it signs in with.")
 
     def require_connect(self, actor: Any) -> None:
         """Enforce the same OAuth admission projected to the record client."""
@@ -3059,8 +3219,15 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         return cast(Credential | None, self.credential)
 
     def fresh_credential(self) -> Credential | None:
-        """Reload the attached credential, including changes to its FK or material."""
+        """Reload the attached credential, including changes to its FK or material.
 
+        An unsaved row (a connect's preflight, ``attach_connection`` on a row
+        ``IntegrationManager.build`` made) has nothing stored and answers the
+        credential attached to it in memory.
+        """
+
+        if self.pk is None:
+            return cast(Credential | None, self.credential)
         # Workers must observe credential rotation or repointing between operations.
         self.refresh_from_db(fields=["credential"])
         return cast(Credential | None, self.credential)
@@ -3074,6 +3241,9 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         installed child claims stays the neutral parent.
         """
 
+        if self.pk is None:
+            # An unsaved row (``IntegrationManager.build``) has no stored children to find.
+            return self
         actor, unscoped = self.effective_actor(strict=True)
         declared = self.declared_concrete_model()
         if declared is not None and declared is not type(self) and issubclass(declared, type(self)):
@@ -3385,9 +3555,8 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
             row = self.lock_capability()
             if credential is not None:
                 row.admit_credential(credential)
-            if resolved_account is not _UNSET and row.account is not None and row.account_id != resolved_account.pk:
-                if row.account.provider_identity != resolved_account.provider_identity:
-                    raise OAuthFlowError(ACCOUNT_SWITCH_REFUSED, 409)
+            if resolved_account is not _UNSET and row.account_binding_blocker(resolved_account) is not None:
+                raise OAuthFlowError(ACCOUNT_SWITCH_REFUSED, 409)
             derived_pk = row.derived_credential_id
             if discovery_generation is not None:
                 if row.discovery_generation != discovery_generation or not row.discovery_pending:
@@ -3405,31 +3574,82 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
             apps.get_model("integrate", "Credential").objects.delete_unattached_derived(derived_pk)
         self.refresh_from_db()
 
-    def credential_blocker(self, credential: Any) -> str | None:
-        """Return a public-safe refusal to attach ``credential`` to this capability, or ``None`` when admitted.
+    def account_binding_blocker(self, account: ExternalAccount | None) -> str | None:
+        """Return why this row cannot sign in as ``account``, or ``None``: it stays bound to the identity it first had.
 
-        The capability's one admission rule: :meth:`admit_credential` raises it on
-        every attachment, and the connect picker shows it beside each account the
-        user could choose (``ConnectWithAccount``), so an account the capability
-        refuses is listed as refused rather than refused only once picked. The base
-        admits any credential; a capability whose reads need its OAuth client's
-        grant refuses one it does not :meth:`reads_with`.
+        A saved row bound to an account refuses another provider identity
+        (issuer, or client without one, plus subject); :meth:`attach_connection`
+        raises it as ``account_switch_refused`` under the row lock, and the connect
+        picker lists it beside each account (:meth:`credential_blockers`). Only
+        ownership transfer releases the binding.
         """
 
-        del credential
-        return None
+        return self._binding_refusal(account, self.bound_identity())
 
-    def admit_credential(self, credential: Any) -> None:
+    def bound_identity(self) -> tuple[str, str] | None:
+        """Return the provider identity of the account this row is bound to, or ``None`` while it is bound to none.
+
+        Read narrowly, structurally: the account's subject and its client's issuer
+        and id, never the client's secret (``ExternalAccount.identity_from``).
+        """
+
+        if self.account_id is None:
+            return None
+        external_account = apps.get_model("integrate", "ExternalAccount")
+        facts = (
+            external_account._base_manager.filter(pk=self.account_id)
+            .values_list("oauth_client__issuer", "oauth_client_id", "external_id").first()
+        )
+        return None if facts is None else external_account.identity_from(*facts)
+
+    def _binding_refusal(self, account: ExternalAccount | None, bound: tuple[str, str] | None) -> str | None:
+        """Refuse ``account`` when this row is bound to another identity, ``bound`` (:meth:`bound_identity`)."""
+
+        if account is None or bound is None or account.pk == self.account_id:
+            return None
+        if bound == account.provider_identity:
+            return None
+        return oauth_public_message(ACCOUNT_SWITCH_REFUSED)
+
+    def credential_blocker(self, credential: Credential) -> str | None:
+        """Return :meth:`credential_blockers`' answer for one credential."""
+
+        return self.credential_blockers([credential])[0]
+
+    def credential_blockers(self, credentials: Sequence[Credential]) -> list[str | None]:
+        """Return the refusal of each of ``credentials`` to sign this row in, in order, or ``None`` where admitted.
+
+        The row's account binding first (:meth:`account_binding_blocker`), then the
+        capability's admission (``OAuthConnectIntent.credential_blockers``, in one
+        pass): the connect picker shows it beside each account the user could
+        choose (``ConnectWithAccount``), so an account that cannot be chosen is
+        listed as refused rather than refused only once picked. A row without a
+        capability admits any credential.
+        """
+
+        admitted = (
+            cast("list[str | None]", self.capability_impl.credential_blockers(credentials))
+            if self.has_capability else [None] * len(credentials)
+        )
+        bound = self.bound_identity()
+        return [
+            self._binding_refusal(credential.external_account, bound) or reason
+            for credential, reason in zip(credentials, admitted, strict=True)
+        ]
+
+    def admit_credential(self, credential: Credential) -> None:
         """Refuse ``credential`` before it attaches to this capability, raising ``ValidationError`` on ``credential``.
 
         :meth:`attach_connection` asks the capability row on every attachment, so
         no path (connect, the console's credential patch, a reconnect) skips it.
-        It raises :meth:`credential_blocker`, the rule; a capability overrides this
-        only to hold a lock around that rule.
+        The implementation raises its admission answer, under a lock where its
+        rule needs one (``IntegrationImpl.admit_credential``); the account binding is
+        :meth:`attach_connection`'s own.
         """
 
-        if (refusal := self.credential_blocker(credential)) is not None:
-            raise ValidationError({"credential": refusal})
+        if not self.has_capability:
+            return
+        self.capability_impl.admit_credential(credential)
 
     @transition(
         lifecycle,

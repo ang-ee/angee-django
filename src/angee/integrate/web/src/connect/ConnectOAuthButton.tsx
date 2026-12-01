@@ -73,13 +73,22 @@ export function ConnectOAuthButton(props: ConnectOAuthButtonProps): React.ReactE
   </Button>;
 }
 
+/**
+ * Where a redirect-back provider returns once an account connected: the page the
+ * user started the connect from, a record's or a list's. The one "return here"
+ * of integrate's connect verbs, record Connect and connect-with-account alike.
+ */
+export function useConnectReturnHref(): string {
+  return useRouterState({ select: (state) => state.location.href });
+}
+
 /** Public facts used by record-based connect and lifecycle actions. */
 export const CONNECT_RECORD_FIELDS = [...INTEGRATION_CONNECTION_FIELDS, "can_connect"] as const;
 
 /** The saved integration record's OAuth Connect verb; the server's `can_connect` decides whether it shows. */
 function ConnectIntegrationAction(): React.ReactElement | null {
   const context = useRecordChromeContext();
-  const here = useRouterState({ select: (state) => state.location.href });
+  const here = useConnectReturnHref();
   const models = React.useMemo(() => [context.resource, INTEGRATION_MODEL], [context.resource]);
   const invalidates = useResourceInvalidates(models);
   const [connect] = useAuthoredMutation(ConnectIntegration, { invalidateModels: models, invalidates });

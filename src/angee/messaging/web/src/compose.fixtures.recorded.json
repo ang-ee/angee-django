@@ -517,6 +517,25 @@
      "createOnly": false,
      "currencyField": null,
      "kind": "scalar",
+     "name": "can_choose_credential",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "Boolean",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
      "name": "can_resume",
      "readable": true,
      "relationModelLabel": null,
@@ -1630,6 +1649,21 @@
         "value": "SYSTEM"
        }
       ]
+     },
+     "can_choose_credential": {
+      "filter": null,
+      "kind": "scalar",
+      "nullable": false,
+      "relation": null,
+      "row": {
+       "path": "can_choose_credential",
+       "paths": [
+        "can_choose_credential"
+       ]
+      },
+      "scalar": "Boolean",
+      "sort": null,
+      "values": []
      },
      "can_connect": {
       "filter": null,

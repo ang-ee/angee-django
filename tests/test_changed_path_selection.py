@@ -69,7 +69,7 @@ def test_changes_without_shared_inputs_exclude_shared_suites(framework, changes,
 
 def test_legacy_template_readers_and_profile_references_survive(framework) -> None:
     graph, paths, profiles = framework
-    template = Path("templates/projects/web/template/settings.py")
+    template = Path("templates/projects/web/template/settings.py.jinja")
     shared, _ = select(ROOT, [template], paths, graph, legacy=True, shared_tests=profiles)
     assert {
         "tests/test_stack_templates.py", "tests/test_addon_templates.py", "tests/test_host_build.py",

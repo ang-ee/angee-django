@@ -73,7 +73,7 @@ from angee.integrate.mixins import SyncStateMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode, IntegrationManager
 from angee.integrate.oauth import flow, state
 from angee.integrate.oauth.errors import PROVIDER_UNAVAILABLE, ConsentRequired, OAuthFlowError
-from angee.integrate.oauth.registrations import OAuthRegistrationExtension, operation_registration_slugs
+from angee.integrate.oauth.registrations import OAuthRegistrationExtension, operation_registrations
 from angee.integrate.states import ConflictKeep, StreamState, SyncFailure, SyncFailureKind, SyncFailureStatus
 
 logger = logging.getLogger(__name__)
@@ -373,17 +373,21 @@ class ConnectWithAccount:
         """Project ``integration``'s connect facts for ``user``, beside the implementing type's own ``fields``."""
 
         registration = integration.ready_oauth_client()
-        accounts = integration.connectable_credentials(user).select_related("external_account").order_by("pk")
+        if registration is not None and not integration.served_by(registration):
+            # A registration that cannot serve the capability connects no account for it.
+            registration = None
+        scopes = integration.oauth_scopes_for(registration) or ()
+        accounts = integration.connectable_credentials(user)
         return cls(
             oauth_client=strawberry.ID(registration.public_id) if registration is not None else None,
-            oauth_scopes=list(integration.connection_oauth_scopes),
+            oauth_scopes=list(scopes),
             accounts=[
                 ConnectWithAccountChoice(
                     id=PublicID(public_id_of(account)),
                     display_name=account.connected_display_name,
-                    blocked_reason=integration.credential_blocker(account),
+                    blocked_reason=reason,
                 )
-                for account in accounts
+                for account, reason in zip(accounts, integration.credential_blockers(accounts), strict=True)
             ],
             **fields,
         )
@@ -457,6 +461,12 @@ class OAuthClientType(AngeeNode):
         """Return this OAuth client's operator-facing configuration readiness."""
 
         return str(cast(Any, self).configuration_state)
+
+    @strawberry_django.field(only=["client_id", "client_secret", "manual_redirect_uri"])
+    def client_credential_problem(self) -> str | None:
+        """Why the stored client ID or secret cannot authenticate this client, never quoting them; or none."""
+
+        return cast(str | None, cast(Any, self).client_credential_problem())
 
 
 @strawberry.input
@@ -1215,8 +1225,20 @@ class IntegrationConnectionMixin:
         return bool(
             cast(Any, self).can_connect(
                 write_access="write" in held_permissions(cast(Any, self), ("write",)),
-                ready_slugs=operation_registration_slugs(),
+                ready=operation_registrations(),
             )
+        )
+
+    @strawberry_django.field(only=["owner_id"], extensions=[PermissionsExtension(("write",))])
+    def can_choose_credential(self) -> bool:
+        """Project whether the session user chooses what this integration signs in with: its owner, holding write.
+
+        A capability verb that points the integration at another of the owner's
+        credentials reads it (``Integration.can_choose_credential``).
+        """
+
+        return bool(
+            cast(Any, self).can_choose_credential(write_access="write" in held_permissions(cast(Any, self), ("write",)))
         )
 
     @strawberry_django.field(
@@ -1302,7 +1324,7 @@ class IntegrationOAuthMixin:
     def is_oauth_connectable(self) -> bool:
         """Read public registration readiness without resolving protected relations."""
 
-        return bool(cast(Any, self).is_oauth_connectable(ready_slugs=operation_registration_slugs()))
+        return bool(cast(Any, self).is_oauth_connectable(ready=operation_registrations()))
 
 
 @strawberry.type

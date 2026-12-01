@@ -22,6 +22,7 @@ export {
   defineChannelBridgeAddon,
   defineChannelPollBridgeAddon,
   type ChannelBridgeAddonOptions,
+  type ChannelConnectAction,
   type ChannelPollBridgeAddonOptions,
   type ChannelRecordAction,
 } from "./channel-bridge-addon";
