@@ -1294,7 +1294,8 @@ SEND_SITES = sorted([
     ("walker.py", "prepare", "INVALID_VALUES", "VALUES"),  # not JSON
     ("walker.py", "prepare", "VALUES_TOO_LARGE", "VALUES"),
     ("walker.py", "prepare", "INVALID_VALUES", "VALUES"),  # a lone surrogate
-    ("walker.py", "prepare", "INVALID_VALUES", "VALUES"),  # sizes, a reserved name
+    ("walker.py", "prepare", "INVALID_VALUES", "VALUES"),  # a long string or a reserved name
+    ("walker.py", "prepare", "INVALID_VALUES", "VALUES"),  # aggregate list size
     ("walker.py", "prepare", "INVALID_VALUES", "VALUES"),  # a value of the wrong shape, and with it
     ("walker.py", "prepare", "INVALID_VALUES", "VALUES"),  # a path the row's text requires, null for this item
     ("walker.py", "prepare", "INVALID_VALUES", "TEMPLATE"),  # a path the row's text requires, the values never set
