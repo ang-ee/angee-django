@@ -227,7 +227,6 @@ angee-workflows-integrate = {workspace = true}
 angee-workflows-messaging = {workspace = true}
 angee-workflows-parties = {workspace = true}
 angee-workflows-posts = {workspace = true}
-django-zed-rebac = {git = "https://github.com/ang-ee/django-zed-rebac.git", rev = "756b20c98af19678f4ca6ada3c62832a02ef4614"}
 example-notes = {workspace = true}
 example-theme = {workspace = true}
 tests-blankchoices = {workspace = true}
