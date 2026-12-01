@@ -606,7 +606,9 @@ def _external_id_annotated(queryset: Any) -> Any:
     return queryset.annotate(_eid_digest=MD5("external_id"))
 
 
-def _edit_history_entry(*, edited_by_id: Any, prev_fragment_hashes: list[str]) -> dict[str, Any]:
+def _edit_history_entry(
+    *, edited_by_id: Any, prev_fragment_hashes: list[str], previous_original_author_id: Any = None,
+) -> dict[str, Any]:
     """Return one newest-first ``edit_history`` entry — the shape both edit paths share.
 
     The replaced text itself is not copied: content-addressed fragments are
@@ -619,6 +621,8 @@ def _edit_history_entry(*, edited_by_id: Any, prev_fragment_hashes: list[str]) -
     }
     if edited_by_id is not None:
         entry["edited_by_id"] = str(edited_by_id)
+    if previous_original_author_id is not None:
+        entry["previous_original_author_id"] = str(previous_original_author_id)
     return entry
 
 
@@ -2560,6 +2564,25 @@ class ReactionManager[ReactionT: Reaction](AngeeHistoryManager[ReactionT]):
 class MessageQuerySet[MessageT: Message](MergeableQuerySet[MessageT], TrashQuerySet[MessageT], AngeeQuerySet[MessageT]):
     """Chainable read scopes for chatter/ingest messages."""
 
+    def bulk_create(
+        self,
+        objs: Iterable[MessageT],
+        batch_size: int | None = None,
+        ignore_conflicts: bool = False,
+        update_conflicts: bool = False,
+        update_fields: Sequence[str] | None = None,
+        unique_fields: Sequence[str] | None = None,
+    ) -> list[MessageT]:
+        """Use native compose or chatter to stamp original author proof."""
+        rows = list(objs)
+        _, bypass = self.effective_actor(strict=True)
+        if not bypass and (
+            any(row.original_author_id is not None for row in rows)
+            or {"original_author", "original_author_id"}.intersection(update_fields or ())
+        ):
+            raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
+        return super().bulk_create(rows, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields)
+
     def trash_targets(self) -> Self:
         """Keep record chatter off the shared trash verbs; its record moderates it.
 
@@ -3702,6 +3725,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     status=self.model.MessageStatus.QUEUED if outgoing.queued else self.model.MessageStatus.DRAFT,
                     scheduled_at=outgoing.scheduled_at, message_type=outgoing.kind, external_id=external_id,
                     preview=_preview(outgoing.body), metadata=outgoing.metadata, created_by_id=created_by_id,
+                    original_author_id=created_by_id,
                     delivery_admission_kind=admission.key if admission else DeliveryAdmission.key,
                     delivery_admission=admission.stored() if admission else {},
                 )
@@ -4226,7 +4250,11 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             row.require_revision(expected_revision)
             if (error := row.delivery_resolution_error(retry=retry)) is not None:
                 raise error
-            with system_context(reason="messaging.delivery.acknowledge"):
+            reason = "messaging.delivery.acknowledge"
+            with system_context(reason=reason):
+                # The operator's action gate authorized these fields. Reload
+                # without its actor pin; generic row write is a separate grant.
+                row = self.system_context(reason=reason).get(pk=row.pk)
                 row.acknowledged_by_id = actor_user_id(to_subject_ref(actor))
                 if retry:
                     if row.is_trashed:
@@ -4350,6 +4378,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         *,
         body: str,
         created_by_id: Any = None,
+        original_author_id: Any = None,
         attachment: Any | None = None,
         record: Any | None = None,
         attachments: tuple[Any, ...] = (),
@@ -4445,6 +4474,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 preview=_preview(ParsedPart(text=body)),
                 sent_at=sent_at,
                 created_by_id=created_by_id,
+                original_author_id=original_author_id,
             )
             position = 0
             if body:
@@ -4588,12 +4618,18 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                         created_by_id=edited_by_id,
                     )
                 message.edit_history = [
-                    _edit_history_entry(edited_by_id=edited_by_id, prev_fragment_hashes=prior_hashes),
+                    _edit_history_entry(
+                        edited_by_id=edited_by_id,
+                        prev_fragment_hashes=prior_hashes,
+                        previous_original_author_id=message.original_author_id,
+                    ),
                     *(message.edit_history or []),
                 ]
                 message.preview = _preview(ParsedPart(text=body))
                 message.status = self.model.MessageStatus.EDITED
-                message.save(update_fields=("preview", "status", "edit_history", "updated_at"))
+                message.original_author_id = None
+                message.allow_immutable_save("original_author_id")
+                message.save(update_fields=("preview", "status", "edit_history", "original_author", "updated_at"))
                 return message
 
     def unlink_from_thread(self, message: Any, *, thread: Any) -> Any:

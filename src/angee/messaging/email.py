@@ -6,6 +6,7 @@ import hashlib
 import logging
 import re
 import unicodedata
+from collections.abc import Callable
 from contextvars import ContextVar
 from email.utils import formataddr, getaddresses
 from smtplib import SMTPRecipientsRefused, SMTPResponseException, SMTPServerDisconnected
@@ -151,7 +152,13 @@ class AnymailEmailChannelBackend(ChannelBackend):
 
     def deliver(self, message: Any) -> DeliveryOutcome:
         """Render and send ``message`` when an email transport is configured."""
+        return self._deliver(message, before_send=None)
 
+    def deliver_guarded(self, message: Any, *, before_send: Callable[[], None]) -> DeliveryOutcome:
+        """Invoke guarded admission after opening the connection and before sending."""
+        return self._deliver(message, before_send=before_send)
+
+    def _deliver(self, message: Any, *, before_send: Callable[[], None] | None) -> DeliveryOutcome:
         if not self.outbound_email_configured():
             logger.warning(
                 "Outbound email delivery is not configured; message %s was not sent.",
@@ -185,7 +192,8 @@ class AnymailEmailChannelBackend(ChannelBackend):
                 # RequestNotSentError names HTTP; email uses the same transient
                 # non-acceptance contract with an email-specific safe message.
                 raise IntegrationError("The email connection failed before sending.", transient=True) from error
-            type(message).objects.require_fresh_delivery_effect(message)
+            if before_send is not None:
+                before_send()
             return self._send(email, connection)
         finally:
             try:

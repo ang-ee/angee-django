@@ -445,6 +445,21 @@ LOGGING:
       propagate: false
 ```
 
+## Original authorship
+
+`Message.original_author` records the authenticated native user who composed
+the retained outgoing message or posted its original chatter content. Read
+`original_author_id` under the normal Message read policy. A null value means
+Messaging has no original-author proof for the current content. Historical
+rows, automated messages, and inbound messages with only a sender address or
+header claim have no proof. A forwarded message identifies the native author of
+the new message. Quoted text and copied headers carry no authorship proof.
+
+The comment edit owner clears current proof when it replaces the body and
+records the previous author alongside the prior content hashes in edit history.
+Delivery retries preserve the original message's content and proof. Native
+compose and chatter own stamping the proof, independently of audit attribution.
+
 ## System mail
 
 The system channel is messaging's install row `messaging.system_channel`

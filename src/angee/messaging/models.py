@@ -50,6 +50,7 @@ from rebac import (
     system_context,
     to_subject_ref,
 )
+from rebac.actors import is_sudo
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.fields import ModelLabelField
@@ -1103,6 +1104,11 @@ class Message(
         on_delete=models.SET_NULL,
         related_name="sent_messages",
     )
+    original_author = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, editable=False,
+        on_delete=models.PROTECT, related_name="+",
+    )
+    """Authenticated native author of the original content, if established."""
     parent = models.ForeignKey(
         "self",
         null=True,
@@ -1135,7 +1141,7 @@ class Message(
     delivery_admission = models.JSONField(default=dict, blank=True, editable=False)
     delivery_superseded = models.BooleanField(default=False, editable=False)
     """A retained message whose previous attempt may reconcile but cannot send again."""
-    immutable_fields = ("delivery_admission_kind", "delivery_admission")
+    immutable_fields = ("delivery_admission_kind", "delivery_admission", "original_author_id")
     delivery_claim = models.UUIDField(null=True, blank=True, editable=False)
     """Committed effect marker and settlement fence for the current provider attempt."""
     delivery_started_at = models.DateTimeField(null=True, blank=True, editable=False)
@@ -1153,6 +1159,11 @@ class Message(
     metadata = models.JSONField(blank=True, default=dict)
 
     objects = MessageManager()
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        if self._state.adding and self.original_author_id is not None and not is_sudo():
+            raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
+        super().save(*args, **kwargs)
 
     @classmethod
     def protected_local_keys(cls) -> frozenset[str]:

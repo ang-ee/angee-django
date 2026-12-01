@@ -69,6 +69,7 @@ def test_comment_mutations_match_author_post_access_or_record_moderation(comment
     for seat in ("author", "peer", "writer", "outsider"):
         with actor_context(case.author):
             message = case.record.message_post("Original comment")
+            assert message.original_author_id == case.author.pk
         actor = getattr(case, seat)
         expected = seat in {"author", "writer"}
         with actor_context(actor):
@@ -79,6 +80,8 @@ def test_comment_mutations_match_author_post_access_or_record_moderation(comment
             if expected:
                 edited = case.record.message_update_content(message, body="Revised comment")
                 assert edited.created_by_id == case.author.pk
+                assert edited.original_author_id is None
+                assert edited.edit_history[0]["previous_original_author_id"] == str(case.author.pk)
                 assert edited.edit_history[0]["edited_by_id"] == str(actor.pk)
                 case.record.message_unlink(edited)
             else:

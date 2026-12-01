@@ -350,7 +350,7 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
     @strawberry_django.field(
         only=[
             "status", "scheduled_at", "delivery_lease_until", "is_trashed", "delivery_possibly_accepted",
-            "direction", "channel", "external_id",
+            "direction", "channel", "external_id", "delivery_superseded",
         ],
         annotate=Message.local_metadata_annotation(),
         extensions=[PermissionsExtension((Message.delivery_action_permission,))],

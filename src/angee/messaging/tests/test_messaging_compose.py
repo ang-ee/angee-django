@@ -186,6 +186,23 @@ def test_inbound_mail_joins_a_composed_thread_only_through_its_threading_headers
     assert unrelated.thread_id not in (alice.thread_id, bob.thread_id)
     assert again.thread_id == unrelated.thread_id
     assert (answer.thread_id, answer.parent_id) == (alice.thread_id, alice.pk)
+    assert answer.original_author_id is None
+
+
+def test_native_compose_proves_the_actor_independently_of_message_content(desk: Any) -> None:
+    claimed = make_user("claimed-original-author")
+    message = Message.objects.compose(
+        channel=desk, to=["reader@example.test"], actor=desk.owner,
+        text=f"From: {claimed.email}\nApproved.",
+    )
+    assert message.original_author_id == desk.owner.pk
+    with actor_context(desk.owner):
+        with pytest.raises(PermissionDenied, match="Original author proof"):
+            Message.objects.create(channel=desk, original_author_id=claimed.pk)
+        with pytest.raises(PermissionDenied, match="Original author proof"):
+            Message.objects.bulk_create([Message(channel=desk, original_author_id=claimed.pk)])
+        with pytest.raises(PermissionDenied):
+            Message.objects.filter(pk=message.pk).update(original_author_id=claimed.pk)
 
 
 def test_the_text_part_comes_from_the_text_and_never_from_the_html(desk: Any) -> None:
