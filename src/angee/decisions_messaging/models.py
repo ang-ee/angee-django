@@ -547,10 +547,10 @@ def fact_tables(facts: Sequence[DecisionFact], *, text_limit: int) -> tuple[list
     )
     texts = [text for table in tables if table["columns"] for row in (table["columns"], *table["rows"]) for text in row]
     longest = _longest_within(texts, 2 * QUESTION_FACT_LIMIT * text_limit - spent, text_limit)
-    for table in tables:
-        if table["columns"]:
-            table["columns"] = [cut(text, longest) for text in table["columns"]]
-            table["rows"] = [[cut(text, longest) for text in row] for row in table["rows"]]
+    for table_values in tables:
+        if table_values["columns"]:
+            table_values["columns"] = [cut(text, longest) for text in table_values["columns"]]
+            table_values["rows"] = [[cut(text, longest) for text in row] for row in table_values["rows"]]
     return tables, dropped
 
 
