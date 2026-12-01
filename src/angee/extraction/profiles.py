@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, ClassVar
 
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from jsonpointer import JsonPointer, JsonPointerException
 from pydantic import BaseModel, ConfigDict, StrictBool, field_validator
 
@@ -40,6 +40,19 @@ class ExtractionProfile(ImplBase):
     category = "Extraction"
     label = "Extraction profile"
     evidence_layout: ClassVar[EvidenceLayout] = EvidenceLayout()
+
+    @classmethod
+    def require_retention(cls, target: Any, *, actor: Any, correspondence: bool) -> None:
+        """Admit a concrete actor to retain derived facts for this target.
+
+        The default requires target write. A profile whose declared source owner
+        admits read-derived evidence may decide capture separately. Explicit
+        remapping or retirement passes ``correspondence=True`` and calls for the
+        authority that can move retained identities. Extraction independently
+        requires readable target and source records and validates lineage.
+        """
+        if actor is None or not target.with_actor(actor).has_access("write"):
+            raise PermissionDenied("Write access to the extraction target is required.")
 
     @staticmethod
     def check_schema(schema: dict[str, Any]) -> str:

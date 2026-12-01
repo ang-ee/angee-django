@@ -68,7 +68,8 @@ def test_comment_mutations_match_author_post_access_or_record_moderation(comment
     case = comment_record
     for seat in ("author", "peer", "writer", "outsider"):
         with actor_context(case.author):
-            message = case.record.message_post("Original comment")
+            message = case.record.message_post("Original comment", authored_user=case.author)
+            assert message.original_author_id == case.author.pk
         actor = getattr(case, seat)
         expected = seat in {"author", "writer"}
         with actor_context(actor):
@@ -79,6 +80,8 @@ def test_comment_mutations_match_author_post_access_or_record_moderation(comment
             if expected:
                 edited = case.record.message_update_content(message, body="Revised comment")
                 assert edited.created_by_id == case.author.pk
+                assert edited.original_author_id is None
+                assert edited.edit_history[0]["previous_original_author_id"] == str(case.author.pk)
                 assert edited.edit_history[0]["edited_by_id"] == str(actor.pk)
                 case.record.message_unlink(edited)
             else:
@@ -87,6 +90,16 @@ def test_comment_mutations_match_author_post_access_or_record_moderation(comment
                 with pytest.raises(PermissionDenied):
                     case.record.message_unlink(message)
         assert Message._base_manager.filter(pk=message.pk).exists() is not expected, seat
+
+
+def test_actor_context_by_itself_records_chatter_attribution_only(comment_record):
+    case = comment_record
+    with actor_context(case.author):
+        message = case.record.message_post("Historical comment copied under its recorded actor.")
+        assert message.created_by_id == case.author.pk
+        assert message.original_author_id is None
+        with pytest.raises(PermissionDenied, match="same concrete user"):
+            case.record.message_post("Forged author", authored_user=case.writer)
 
 
 def test_author_who_loses_post_access_cannot_edit_or_delete_their_comment(comment_record, monkeypatch):

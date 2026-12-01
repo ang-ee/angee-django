@@ -29,6 +29,7 @@ from angee.base.build import PermissionIntegration, composed_grants
 from angee.base.models.base import AngeeModel
 from angee.base.models.roles import role_anchor
 from angee.base.permissions import RecordGrant
+from angee.base.testing.host import render_project_entrypoint
 from angee.base.testing.packages import write_addon_distribution
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import authored_documents
@@ -406,11 +407,11 @@ class _TemplateHost:
     """
 
     def __init__(self, root: Path, *installed_apps: str, project_dir: Path | None = None) -> None:
-        template = Path(__file__).resolve().parents[1] / "templates/projects/web/template"
+        source = Path(__file__).resolve().parents[1]
         root.mkdir()
-        (root / "settings.py").write_text((template / "settings.py").read_text())
+        (root / "settings.py").write_text(render_project_entrypoint(source, "settings.py"))
         (root / "manage.py").write_text(
-            (template / "manage.py.jinja").read_text().replace("{{ project_name }}", "compose-probe")
+            render_project_entrypoint(source, "manage.py", project_name="compose-probe"),
         )
         self.root = root
         self.authored = {

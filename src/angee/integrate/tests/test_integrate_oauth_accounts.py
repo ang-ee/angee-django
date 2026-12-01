@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from django.apps import apps
 from django.db import connection, transaction
-from rebac import actor_context, system_context
+from rebac import PermissionDenied, actor_context, system_context
 
 from angee.base.testing.locks import submit, wait_for_lock
 from angee.graphql.testing.documents import graphql_request
@@ -248,6 +248,143 @@ def test_ownership_transfer_hands_the_recipient_an_unbound_integration(transfero
     assert bridge.lifecycle == "disconnected"
     with actor_context(recipient):
         assert bridge.can_connect(recipient)
+
+
+def _bound_and_detached(slug: str) -> tuple[ConnectionBridge, OAuthClient, Any]:
+    """A bridge bound to its owner's ``account-one``, detached from its credential, so Connect reuses that grant."""
+
+    bridge, client = _bridge(slug)
+    first = _connect(client, bridge.owner, "account-one")
+    bridge.attach_credential(first.credential)
+    with system_context(reason="test detach bound integration"):
+        ConnectionBridge.objects.filter(pk=bridge.pk).update(credential=None, lifecycle="disconnected")
+    bridge.refresh_from_db()
+    return bridge, client, first
+
+
+def _transfer(bridge: ConnectionBridge, recipient: Any) -> None:
+    """An admin transfers ``bridge`` to ``recipient``, which releases its owner's sign-in and binding."""
+
+    admin = create_platform_admin(f"{recipient.username}-transfer-admin")
+    with system_context(reason="test transfer race row"):
+        row = Integration.objects.get(pk=bridge.pk)
+    row.with_actor(admin).transfer_ownership(recipient)
+
+
+def _transfer_at_the_attachment(monkeypatch, bridge: ConnectionBridge, recipient: Any) -> None:
+    """Commit the transfer when the verb attaches, after it judged the owner on its own read: the race's window."""
+
+    attach = Integration.attach_credential
+
+    def transferred_first(self: Any, credential: Any, **options: Any) -> None:
+        monkeypatch.setattr(ConnectionBridge, "attach_credential", attach)
+        _transfer(bridge, recipient)
+        attach(self, credential, **options)
+
+    monkeypatch.setattr(ConnectionBridge, "attach_credential", transferred_first)
+
+
+def _assert_released_to(bridge: ConnectionBridge, recipient: Any) -> None:
+    """The transfer stands: the recipient's row signs in with nothing and is bound to no account."""
+
+    bridge.refresh_from_db()
+    assert (bridge.owner_id, bridge.credential_id, bridge.account_id, bridge.lifecycle) == (
+        recipient.pk, None, None, "disconnected",
+    )
+
+
+def test_connect_reusing_the_bound_grant_after_a_transfer_is_refused_on_the_locked_row(monkeypatch) -> None:
+    """Connect judges the owner again on the row its attachment locks, so a transfer since its own check stands."""
+
+    bridge, client, _first = _bound_and_detached("transfer-reuse")
+    recipient = create_user("transfer-reuse-recipient")
+    _transfer_at_the_attachment(monkeypatch, bridge, recipient)
+
+    with pytest.raises(PermissionDenied):
+        _start(bridge, client)
+    _assert_released_to(bridge, recipient)
+
+
+def test_a_completed_connect_after_a_transfer_is_refused_on_the_locked_row(monkeypatch) -> None:
+    """The OAuth completion judges the owner again on the row it locks: the previous owner's grant stays theirs."""
+
+    bridge, client = _bridge("transfer-complete")
+    user = bridge.owner
+    started = _start(bridge, client)
+    completed = _connect(client, user, "account-one", state_token=started.state)
+    recipient = create_user("transfer-complete-recipient")
+    _transfer_at_the_attachment(monkeypatch, bridge, recipient)
+
+    with actor_context(user), pytest.raises(PermissionDenied):
+        Integration.objects.attach_completed_connect(
+            completed.integration_id, user, completed.credential, exposed_model_labels={ConnectionBridge._meta.label},
+        )
+    _assert_released_to(bridge, recipient)
+
+
+def test_an_attachment_for_a_chooser_refuses_a_credential_of_another_user() -> None:
+    """A person attaches only their own credential, judged on the locked row with their choice."""
+
+    bridge, client = _bridge("chooser-credential")
+    owners = _connect(client, bridge.owner, "account-one").credential
+    stranger = create_user("chooser-credential-stranger")
+    strangers = _connect(client, stranger, "stranger-account").credential
+
+    # The bridge is bound to no account, so only the chooser rule refuses: not the owner's choice, not their grant.
+    with pytest.raises(PermissionDenied):
+        bridge.attach_credential(owners, chooser=stranger)
+    with pytest.raises(PermissionDenied):
+        bridge.attach_credential(strangers, chooser=bridge.owner)
+    bridge.refresh_from_db()
+    assert (bridge.credential_id, bridge.account_id) == (None, None)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_connect_waiting_on_a_transfer_is_refused_once_it_commits_on_postgresql() -> None:
+    """Connect's reuse waits on the transfer's row lock, then reads the recipient and is refused."""
+
+    if connection.vendor != "postgresql":
+        pytest.skip("PostgreSQL row locks")
+    bridge, client, _first = _bound_and_detached("transfer-reuse-race")
+    recipient = create_user("transfer-reuse-race-recipient")
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            # The transfer holds the bridge's row until this block commits.
+            _transfer(bridge, recipient)
+            contender, pid = submit(pool, lambda: _start(bridge, client))
+            wait_for_lock(pid, contender)
+        with pytest.raises(PermissionDenied):
+            contender.result(timeout=10)
+    _assert_released_to(bridge, recipient)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_completed_connect_waiting_on_a_transfer_is_refused_once_it_commits_on_postgresql() -> None:
+    """The completion reads its target before the transfer commits, waits on its row lock, then is refused."""
+
+    if connection.vendor != "postgresql":
+        pytest.skip("PostgreSQL row locks")
+    bridge, client = _bridge("transfer-complete-race")
+    user = bridge.owner
+    completed = _connect(client, user, "account-one", state_token=_start(bridge, client).state)
+    recipient = create_user("transfer-complete-race-recipient")
+
+    def complete() -> None:
+        with actor_context(user):
+            Integration.objects.attach_completed_connect(
+                completed.integration_id, user, completed.credential,
+                exposed_model_labels={ConnectionBridge._meta.label},
+            )
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            _transfer(bridge, recipient)
+            contender, pid = submit(pool, complete)
+            wait_for_lock(pid, contender)
+        with pytest.raises(PermissionDenied):
+            contender.result(timeout=10)
+    _assert_released_to(bridge, recipient)
 
 
 def test_the_binding_cannot_be_patched_away_or_switched(monkeypatch) -> None:

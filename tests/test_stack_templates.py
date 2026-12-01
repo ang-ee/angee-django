@@ -30,6 +30,8 @@ from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from uvicorn._types import ASGIReceiveCallable, ASGISendCallable, ASGISendEvent, HTTPRequestEvent, HTTPScope, Scope
 
+from angee.base.testing.host import render_project_entrypoint
+
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_GITIGNORE = ROOT / ".gitignore"
 LOCAL_COPIER = ROOT / "templates" / "stacks" / "local" / "copier.yml"
@@ -65,7 +67,6 @@ PNPM_LOCK = ROOT / "pnpm-lock.yaml"
 PROJECT_GITIGNORE = ROOT / "templates" / "projects" / "web" / "template" / ".gitignore.jinja"
 PROJECT_PYPROJECT_TEMPLATE = ROOT / "templates" / "projects" / "web" / "template" / "pyproject.toml.jinja"
 PROJECT_SETTINGS_TEMPLATE = ROOT / "templates" / "projects" / "web" / "template" / "settings.yaml.jinja"
-PROJECT_SETTINGS_MODULE_TEMPLATE = PROJECT_SETTINGS_TEMPLATE.with_name("settings.py.jinja")
 
 # Services both stack templates render from the one shared body.
 SHARED_SERVICES = {"operator", "postgres", "redis", "django", "celery-worker"}
@@ -787,16 +788,6 @@ def _render_project_pyproject(
     return text, tomllib.loads(text)
 
 
-def _render_settings_module(settings_file: str = "") -> str:
-    """Render the project's settings.py, which declares the host's settings_file layer when given."""
-
-    template = PROJECT_SETTINGS_MODULE_TEMPLATE.read_text(encoding="utf-8")
-    rendered = _render_conditionals(template, {"settings_file": settings_file})
-    rendered = rendered.replace("{{ settings_file }}", settings_file)
-    assert "{{" not in rendered and "{%" not in rendered
-    return rendered
-
-
 def _render_project_settings_conditionals(text: str, *, conditions: dict[str, bool]) -> str:
     """Evaluate the settings-template line conditionals these tests need."""
 
@@ -1437,7 +1428,7 @@ def _run_probe_command(tmp_path: Path, manage_source: str) -> subprocess.Complet
 def test_rendered_management_command_closes_its_changeset(tmp_path: Path) -> None:
     """A real one-shot command attributes its captured write through rendered manage.py."""
 
-    rendered = (PROJECT_SETTINGS_TEMPLATE.parent / "manage.py.jinja").read_text().replace("{{ project_name }}", "probe")
+    rendered = render_project_entrypoint(ROOT, "manage.py", project_name="probe")
     assert "from angee.server.management import execute" in rendered
     result = _run_probe_command(tmp_path, rendered)
     assert result.returncode == 0, f"rendered management command failed:\n{result.stdout}\n{result.stderr}"
@@ -1473,7 +1464,7 @@ def test_dev_stack_has_explicit_lifecycle_job_graph() -> None:
     for render in (_render_dev_stack, _render_dev_docker_stack):
         stack = render(celery_queues="reports")
         jobs = stack["jobs"]
-        assert set(jobs) == {"deps", "py-sync", "compose", "initial-history", "provision", "operator-schema"}
+        assert set(jobs) == {"deps", "py-sync", "compose", "makemigrations", "provision", "operator-schema"}
         assert jobs["py-sync"]["holds"] == ["django", "celery-worker", "celery-queues"]
         assert jobs["compose"]["holds"] == ["django", "celery-worker", "celery-queues"]
         assert jobs["py-sync"]["depends_on"] == ["deps"]
@@ -1483,8 +1474,8 @@ def test_dev_stack_has_explicit_lifecycle_job_graph() -> None:
             "uv", "run", "--no-sync", "python", "manage.py", "provision", "--wait-db", "60",
         ]
         assert jobs["provision"]["depends_on"] == (
-            ["compose", "initial-history", "postgres"] if jobs["provision"]["runtime"] == "container"
-            else ["compose", "initial-history"]
+            ["compose", "makemigrations", "postgres"] if jobs["provision"]["runtime"] == "container"
+            else ["compose", "makemigrations"]
         )
         assert jobs["operator-schema"]["depends_on"] == ["operator", "compose"]
         assert "--frozen-lockfile" in " ".join(jobs["deps"]["command"])
@@ -1531,7 +1522,7 @@ def test_dev_stack_external_postgres_uses_server_without_stack_resources(
     assert "pgdata" not in stack["persist"]
     assert stack["secrets"]["db-password"] == {"required": True}
     assert "${ports.postgres}" not in json.dumps(stack)
-    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "initial-history"]
+    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations"]
     assert stack["services"]["redis"] == bundled["services"]["redis"]
     assert stack["ports"].get("redis") == bundled["ports"].get("redis")
 
@@ -1969,7 +1960,7 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
     assert stack["sources"]["framework"]["path"] == "workspaces/src/angee"
     assert stack["workspaces"]["src"] == {"template": "workspaces/src"}
 
-    assert set(stack["jobs"]) == {"deps", "py-sync", "compose", "initial-history", "provision", "operator-schema"}
+    assert set(stack["jobs"]) == {"deps", "py-sync", "compose", "makemigrations", "provision", "operator-schema"}
     operator_svc = stack["services"]["operator"]
     assert operator_svc["runtime"] == "container"
     assert operator_svc["image"] == "ghcr.io/ang-ee/angee-operator:latest"
@@ -1984,7 +1975,7 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
     assert "python manage.py runserver 0.0.0.0:8000" in django_command
     assert "angee provision" not in django_command
     assert "operator_schema" not in django_command
-    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "initial-history", "postgres"]
+    assert stack["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations", "postgres"]
     assert stack["jobs"]["operator-schema"]["depends_on"] == ["operator", "compose"]
     assert "codegen" not in stack["jobs"]
     assert django["env"]["DATABASE_URL"] == "postgres://angee:${secret.db-password}@postgres:5432/angee"
@@ -2871,12 +2862,12 @@ def test_py_sync_cold_bootstrap_needs_only_native_uv(tmp_path: Path) -> None:
 
 
 def test_project_template_delegates_native_bootstrap() -> None:
-    directory = PROJECT_SETTINGS_TEMPLATE.parent
-    launcher = (directory / "manage.py.jinja").read_text()
+    launcher = render_project_entrypoint(ROOT, "manage.py", project_name="host-probe")
     assert "from angee.server.management import execute" in launcher
     assert 'os.environ.setdefault("DJANGO_SETTINGS_MODULE", "settings")' in launcher
     assert 'angee.management' not in launcher
-    assert _render_settings_module() == "from angee.base.conf import configure\n\nconfigure(globals())\n"
+    settings_module = render_project_entrypoint(ROOT, "settings.py")
+    assert settings_module == "from angee.base.conf import configure\n\nconfigure(globals())\n"
 
 
 def test_python_jobs_and_services_share_the_selected_platform_environment() -> None:
@@ -3020,36 +3011,29 @@ def test_first_admin_and_authored_history_follow_their_wrapper_flags() -> None:
     dev = _render_dev_stack()
     assert {name for name, env in _env_nodes(dev, "YAMLCONF_ANGEE_BOOTSTRAP_ADMIN_PASSWORD").items()} == {"provision"}
 
-    # A host with no repository of its own authors the history provision then checks.
-    history = staging["jobs"]["makemigrations"]
-    assert history["command"] == ["uv", "run", "--no-sync", "python", "manage.py", "makemigrations", "--noinput"]
-    assert history["depends_on"] == ["compose"]
-    assert history["holds"] == ["django", "celery-worker"]
-    assert history["env"] == staging["jobs"]["compose"]["env"]
-    assert staging["jobs"]["provision"]["depends_on"] == ["compose", "makemigrations", "postgres"]
+    # Dev and staging author the history provision then checks with one job, after compose and
+    # before provision: it adopts a database whose history has no files, then writes every pending
+    # migration. Like provision it waits for the database, and in Docker on the bundled server.
+    # The local stack carries reviewed history and authors none.
     assert "makemigrations" not in local["jobs"]
     assert "makemigrations" not in local["jobs"]["provision"]["depends_on"]
-    assert "initial-history" not in staging["jobs"] and "initial-history" not in local["jobs"]
-
-    # Dev runs its history job at the same place in the chain, after compose and before provision,
-    # named after its own command.
-    # Its command asks the composed host (angee.base's initial_history); like provision it
-    # waits for the database, and in Docker it waits on the bundled server.
-    for dev, depends_on in (
+    for stack, depends_on in (
+        (staging, ["compose", "postgres"]),
         (_render_dev_stack(), ["compose"]),
         (_render_dev_docker_stack(), ["compose", "postgres"]),
         (_render_dev_stack(_runtime_mode="docker", postgres_mode="external"), ["compose"]),
     ):
-        job = dev["jobs"]["initial-history"]
-        assert "makemigrations" not in dev["jobs"]
+        job = stack["jobs"]["makemigrations"]
+        assert "initial-history" not in stack["jobs"]
         assert job["command"] == [
-            "uv", "run", "--no-sync", "python", "manage.py", "initial_history", "--wait-db", "60",
+            "uv", "run", "--no-sync", "python", "manage.py",
+            "makemigrations", "--adopt", "--no-header", "--wait-db", "60",
         ]
         assert job["depends_on"] == depends_on
-        assert job["holds"] == history["holds"]
-        assert job["env"] == dev["jobs"]["compose"]["env"]
-        assert dev["jobs"]["provision"]["depends_on"][:2] == ["compose", "initial-history"]
-        assert dev["jobs"]["provision"]["command"][-2:] == job["command"][-2:]
+        assert job["holds"] == stack["jobs"]["compose"]["holds"]
+        assert job["env"] == stack["jobs"]["compose"]["env"]
+        assert stack["jobs"]["provision"]["depends_on"][:2] == ["compose", "makemigrations"]
+        assert stack["jobs"]["provision"]["command"][-2:] == job["command"][-2:]
 
 
 def test_dev_public_origin_is_its_localhost_ui_address_in_process_mode() -> None:
@@ -3296,7 +3280,8 @@ def test_a_hand_run_entrypoint_loads_the_products_settings_file(tmp_path: Path) 
     """The host's settings.py declares settings_file, so a process without the operator's environment loads it."""
 
     product = "workspaces/src/angee-shop/deploy/settings.yaml"
-    assert _render_settings_module(product) == (
+    settings_module = render_project_entrypoint(ROOT, "settings.py", settings_file=product)
+    assert settings_module == (
         f'from angee.base.conf import configure\n\nconfigure(globals(), settings_file="{product}")\n'
     )
     # The stacks no longer carry the layer in their processes' environment.
@@ -3307,7 +3292,7 @@ def test_a_hand_run_entrypoint_loads_the_products_settings_file(tmp_path: Path) 
     (host / product).parent.mkdir(parents=True)
     settings = _render_project_settings(addon_installer_backend="operator", include_operator_installer=True)
     (host / "settings.yaml").write_text(yaml.safe_dump(settings))
-    (host / "settings.py").write_text(_render_settings_module(product))
+    (host / "settings.py").write_text(settings_module)
     (host / product).write_text("SESSION_COOKIE_NAME: shop_session\nDEFAULT_FROM_EMAIL: Shop <shop@example.com>\n")
     # As `uv run python manage.py <command>` from the stack root loads settings: none of the operator's
     # variables; configure-time loading needs only the build-mode marker, not a composed runtime.
@@ -3404,7 +3389,6 @@ def test_a_product_settings_file_is_a_relative_layer_the_host_declares() -> None
         question = yaml.safe_load(path.read_text(encoding="utf-8"))["settings_file"]
         assert question["default"] == ""
         assert 'settings_file|first == "/"' in question["validator"]
-    assert _render_settings_module() == "from angee.base.conf import configure\n\nconfigure(globals())\n"
 
 
 @pytest.mark.parametrize(

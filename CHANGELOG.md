@@ -25,6 +25,88 @@ live in code docstrings.
   app vocabulary's `relations` declares the labels in `rebac_grantable` instead, then
   recomposes and regenerates SDL and codegen.
 
+- `angee.agents`, `angee.workflows`, `angee.workflows_extraction`,
+  `angee.decisions`: **A workflow step chooses its inference model with a
+  picker, and the approval setting is an optional lock written without row
+  ids.**
+  - A consumer states each inference role once, as an `InferenceRole`: a
+    `StrEnum` member whose `accepted_model_uses` names the catalogue uses that
+    may serve it, as `ExtractionRole` already does.
+  - `inference_model_field(role)` declares a step's model for that role, in its
+    config or its run input. The Studio and the start form render it as a
+    picker of the catalogue models of the role's uses that are neither
+    deprecated nor retired.
+  - `InferenceModel.objects.choose(actor, role, model=..., configured=...)`
+    decides in one order: the run's model, the step's configured model, then the
+    catalogue default. A model given but unusable is refused with the
+    `require_usable` reason, or as missing when it no longer exists, and is never
+    replaced by the next choice; `choose` returns `None` when nothing is given and
+    the catalogue has no model. `catalogue_default=False` keeps an empty choice
+    empty. It reads two statements whatever the catalogue size.
+  - `objects.usable(actor, role)` now takes the role and yields lazily: one
+    actor-scoped read admits read access, uses and lifecycle, and the role's lock
+    is validated once per call.
+  - A person's workflow draft save and publication validate each node's config
+    with `{"actor": actor}` as Pydantic validation context, so the picker field
+    admits its configured model for that person; a refusal is a
+    `config_reference` issue. `DecisionProposal`'s validator now resolves
+    actions only for a context that names `records`, so a decision node's config
+    validates under that context too. `Workflow.objects.published_step_config(key,
+    step)` (over `Definition.step_config(step)`) answers a published step's parsed
+    config, or `None`, for consumers that follow a step's configuration elsewhere.
+  - `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS` entries are
+    `InferenceDeploymentApproval` (`angee.agents.constants`): `backend`,
+    `native_model` and `endpoint` are required, and `model` and `provider`
+    optionally pin catalogue rows; pin `provider` to bind one account. An entry
+    matches when each of its keys equals the deployment's identity, with the
+    endpoint in its canonical form. Unset still leaves every role unrestricted.
+    The `agents.E001` system check refuses a malformed lock at startup, naming
+    the role and entry it refuses (`mapping.0.native_model`).
+  - `workflows_extraction`'s steps admit their models through
+    `choose(..., catalogue_default=False)`, replacing the private `_model`
+    loader. The models stay run input from the composing workflow, so the
+    recorded evidence names the model the pages were recognized with; the input
+    fields now carry the picker.
+
+  **Upgrade:** entries carrying all five keys match as before; drop `model` and
+  `provider` to approve a deployment by name. An entry with a key outside the
+  grammar now invalidates its role at run time and fails `agents.E001` at
+  startup. Code that took `objects.usable(...)[0]` composes `objects.choose`, and
+  `usable` callers pass a role and iterate its result.
+
+- Dev and staging stacks author their project history in one job,
+  `manage.py makemigrations --adopt --no-header --wait-db 60` (django-compose
+  0.1.0.dev15), between `compose` and `provision`. It writes every migration the
+  composition needs: a fresh host's history, an installed addon's migrations,
+  including those on the models it extends (such as `iam_integrate_oidc`,
+  `workflows_messaging` or `webforms_messaging`), and model changes. A drop of
+  stored data still stops it, with the drop guard's remedy. A database whose
+  recorded history has no migration files is adopted once the tables its
+  migrations create match it, compared through Django's introspection, and refused
+  with each difference otherwise. `manage.py initial_history` and the dev
+  `initial-history` job are deleted; staging's job gains `--adopt` and now waits for
+  its bundled PostgreSQL. Addons require django-compose 0.1.0.dev15, the first
+  release with `--adopt`. There is no compiler revision change, so hosts do not
+  re-provision for it.
+  **Upgrade:** on a stack rendered from v0.3.0 the chain stops first at `py-sync`,
+  where `uv sync --locked` reports that the lockfile needs updating, since the
+  framework's requirement moved past the locked django-compose; and once relocked,
+  its `initial-history` job would fail on a command that is gone. Keep the operator
+  running and, from the stack root:
+
+  ```sh
+  # angee.yaml: template.active: ang-ee/angee-django//templates/stacks/dev@<ref with the makemigrations job>
+  angee --root "$ANGEE_ROOT" stack update --template
+  angee --root "$ANGEE_ROOT" stop django celery-worker   # the services py-sync holds; no-op if already stopped
+  uv lock                                                # never uv sync
+  angee --root "$ANGEE_ROOT" job run deps --chained-restart
+  ```
+
+  For a full shutdown instead: `angee down`, then `uv lock`, then `angee dev`; `job
+  run` cannot follow `down` in process mode
+  ([dependency changes](docs/howto/getstarted.md#restart-the-running-stack)).
+  [Project migration history](docs/composer.md#project-migration-history).
+
 - A fresh `stacks/dev` stack has a user to sign in with: like staging, its first
   provision creates an administrator from the new `admin_username` (default
   `admin`) and `admin_email` inputs, with the generated `admin-password` secret;
@@ -108,8 +190,10 @@ live in code docstrings.
   account** on an IMAP channel and **Update credential** switch it between a password and an account, both on the
   channel (`ImapChannel`, formerly `ImapChannelSampling`: `sign_in_with_account`, `sign_in_with_password`), on the
   row read under its lock, both only by its owner holding `write` (`Integration.can_choose_credential`, projected as
-  `can_choose_credential`, which both record verbs wait for, and judged again on the locked row, so an ownership
-  transfer committed meanwhile stands); the replaced username and password are retired. A
+  `can_choose_credential`, which both record verbs wait for, and judged again on the locked row by
+  `Integration.lock_for_credential_choice`, as OAuth Connect's reuse and completion now are through
+  `attach_connection(chooser=)`, so an ownership transfer committed meanwhile stands and a person attaches only
+  their own credential); the replaced username and password are retired. A
   new-mail starting point is rebound to the new sign-in when it reads the same mailbox (the same host and login
   name, `ImapChannelBackend.mailbox`); a switch to another mailbox stops the next sync until a new starting point is
   set. The switch's dialog lists the channel's own accounts (`imap_account_providers(id:)`), each one it cannot take

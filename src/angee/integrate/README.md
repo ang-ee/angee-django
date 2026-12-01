@@ -221,7 +221,11 @@ account another live integration of its key signs in with, under the credential'
 row lock), `Integration.has_capability` (a bare `Integration` row admits any
 credential and needs no scope),
 `Integration.can_choose_credential` (only the owner, holding `write`, chooses what
-an integration signs in with; OAuth Connect composes it),
+an integration signs in with; OAuth Connect composes it, and
+`Integration.lock_for_credential_choice` judges it again on the row an attachment
+locks, with the chosen credential the chooser's own, so a transfer committed
+meanwhile stands: `attach_connection(chooser=)` for OAuth Connect's reuse and
+completion, and a capability's own sign-in verbs),
 `Integration.reads_with` (an OAuth grant of the capability's
 client covering its scopes), `Integration.connectable_credentials` (the user's
 accounts it reads with, offered from an unsaved row before the capability

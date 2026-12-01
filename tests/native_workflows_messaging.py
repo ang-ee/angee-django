@@ -15,7 +15,7 @@ from rebac import actor_context, system_context
 from rebac.roles import grant as grant_role
 
 from angee.base.fields.implementation import impl_choices_enum
-from angee.base.querysets import AngeeQuerySet
+from angee.base.querysets import AngeeQuerySet, row_lock_paths
 from angee.graphql.deletion import DeletePreview
 from angee.graphql.schema import GraphQLSchemas
 from angee.jobs.enqueue import celery_app
@@ -382,7 +382,7 @@ class MessageTriggerTests(TransactionTestCase):
         self.assertFalse(StepWatch.system_queryset().filter(step_run=step).exists())
 
     def test_refined_source_shares_the_one_capture_of_each_ingested_message(self):
-        """One ingested message is locked and observed once while both keys admit it."""
+        """Source capture locks and observes an ingested message once while both keys admit it."""
         registry = {
             **settings.ANGEE_WORKFLOW_TRIGGER_SOURCE_CLASSES,
             RefinedMessageIngested.key: f"{__name__}.RefinedMessageIngested",
@@ -401,7 +401,8 @@ class MessageTriggerTests(TransactionTestCase):
         lock = AngeeQuerySet.select_for_update
 
         def count_lock(rows, **kwargs):
-            locked.append(rows.model)
+            if rows.model is Message and kwargs.get("no_key"):
+                locked.append(kwargs)
             return lock(rows, **kwargs)
 
         with (
@@ -409,7 +410,8 @@ class MessageTriggerTests(TransactionTestCase):
             patch.object(StepWatch.objects, "record_change") as observed,
         ):
             self.ingest()
-        self.assertEqual(locked.count(Message), 1)
+        # Source capture requests a no-key lock. Part writes check the original author's proof under a full lock.
+        self.assertEqual(locked, [{"no_key": True, "of": row_lock_paths(Message)}])
         self.assertEqual(observed.call_count, 1)
         events = TriggerEvent.system_queryset().order_by("trigger_id")
         self.assertEqual([event.trigger_id for event in events], [base.pk, refined.pk])

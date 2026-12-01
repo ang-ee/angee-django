@@ -180,6 +180,7 @@ _DEFAULT_TOKEN_LIFETIME = timedelta(minutes=5)
 # The material key under which a kind that mints per scope set caches its tokens.
 _SCOPED_TOKENS = "scoped_tokens"
 _UNSET = object()
+_CHOOSER_REFUSAL = "Only this integration's owner chooses what it signs in with."
 _INTEGRATION_FAILURE_MESSAGE = INTEGRATION_FAILURE_MESSAGE
 _WEBHOOK_FAILURE_MESSAGE = "Webhook delivery failed."
 _DISCOVERY_RETRY_EXHAUSTED_MESSAGE = "Connection discovery exhausted its retries; retry discovery to continue."
@@ -2463,7 +2464,8 @@ class IntegrationManager[IntegrationT: Integration](_IntegrationManagerBase[Inte
         except (PermissionDenied, ValueError) as error:
             raise OAuthFlowError(INVALID_STATE, 400) from error
         if credential.pk != target.credential_id or target.lifecycle == IntegrationLifecycle.DISCONNECTED:
-            target.attach_credential(credential)
+            # The owner is judged again on the row the attachment locks: a transfer since these reads stands.
+            target.attach_credential(credential, chooser=user)
 
     def build(self, *, impl_defaults: bool = True, **fields: Any) -> IntegrationT:
         """Return an unsaved capability row of ``fields``, as a saved one would answer before anything is created.
@@ -2999,11 +3001,34 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         )
 
     def require_choose_credential(self, actor: Any) -> None:
-        """Enforce :meth:`can_choose_credential`, after the row's own ``write`` check."""
+        """Enforce :meth:`can_choose_credential`, after the row's own ``write`` check.
+
+        A caller's early, fast refusal on the row it read; the attachment judges
+        the rule again on the row it locks (:meth:`lock_for_credential_choice`).
+        """
 
         self.require_access("write", actor)
         if not self.can_choose_credential(actor):
-            raise PermissionDenied("Only this integration's owner chooses what it signs in with.")
+            raise PermissionDenied(_CHOOSER_REFUSAL)
+
+    def lock_for_credential_choice(self, actor: Any, credential: Credential | None = None) -> Self:
+        """Lock this capability (:meth:`lock_capability`) and judge, on the locked row, that ``actor`` chooses for it.
+
+        Call inside an atomic block. :meth:`can_choose_credential` is judged on the
+        row read under its lock, so an ownership transfer committed after the
+        caller's own read (which released the previous owner's sign-in) stands;
+        ``credential``, when given, must be ``actor``'s own. Nothing is pinned on
+        the returned row: its writes keep the caller's authority. Every verb that
+        attaches what a person chose composes it: OAuth Connect's reuse and its
+        completion (through :meth:`attach_connection`'s ``chooser``) and a
+        capability's own sign-in verbs.
+        """
+
+        row = self.lock_capability()
+        chooser = actor_user_id(to_subject_ref(actor))
+        if not row.can_choose_credential(actor) or (credential is not None and credential.user_id != chooser):
+            raise PermissionDenied(_CHOOSER_REFUSAL)
+        return row
 
     def require_connect(self, actor: Any) -> None:
         """Enforce the same OAuth admission projected to the record client."""
@@ -3524,8 +3549,13 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         account: Any = _UNSET,
         connect_disconnected: bool = True,
         discovery_generation: int | None = None,
+        chooser: Any = None,
     ) -> None:
         """Own every credential attachment, including a fenced derived credential.
+
+        ``chooser`` is the person whose choice the attachment carries (OAuth
+        Connect's user): the row is then locked and judged for them
+        (:meth:`lock_for_credential_choice`), not on a copy read before the lock.
 
         The row stays bound to the provider identity it was connected as: under
         the row lock, a credential or ``account`` of another identity (issuer, or
@@ -3552,7 +3582,9 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
                 )
             return
         with system_context(reason="integrate.connection.attach"), transaction.atomic():
-            row = self.lock_capability()
+            row = (
+                self.lock_for_credential_choice(chooser, credential) if chooser is not None else self.lock_capability()
+            )
             if credential is not None:
                 row.admit_credential(credential)
             if resolved_account is not _UNSET and row.account_binding_blocker(resolved_account) is not None:
@@ -3934,11 +3966,11 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         self.refresh_from_db()
         return True
 
-    def attach_credential(self, credential: Any | None) -> None:
-        """Route parent-addressed attachment through the concrete capability owner."""
+    def attach_credential(self, credential: Any | None, *, chooser: Any = None) -> None:
+        """Route parent-addressed attachment through the concrete capability owner, judged for ``chooser`` if given."""
 
         with system_context(reason="integrate.integration.attach_credential"), transaction.atomic():
-            self.concrete_capability().attach_connection(credential)
+            self.concrete_capability().attach_connection(credential, chooser=chooser)
         self.refresh_from_db()
 
     def run_discovery(self, *, credential_pk: int | None, generation: int) -> dict[str, Any]:

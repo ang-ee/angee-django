@@ -37,7 +37,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, ValidationError
-from django.db import models, transaction
+from django.db import models, router, transaction
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import MD5, Coalesce
 from django.utils import timezone
@@ -50,6 +50,7 @@ from rebac import (
     system_context,
     to_subject_ref,
 )
+from rebac.actors import current_sudo_reason
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.fields import ModelLabelField
@@ -58,7 +59,7 @@ from angee.base.fields.state import StateField
 from angee.base.locks import task_locks_are_cross_process
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel, AngeeModel
-from angee.base.models.locks import OptimisticLockMixin
+from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
@@ -78,24 +79,33 @@ from angee.integrate.live import (
     skipped_password_marker,
 )
 from angee.integrate.models import Bridge, IntegrationCreateMode, IntegrationLifecycle, IntegrationRuntimeStatus
+from angee.messaging.authorship import (
+    PART_CONTENT_FIELDS,
+    invalidate_author_proof,
+    is_new_message_content,
+    lock_content_files,
+)
 from angee.messaging.backends import (
     ChannelBackend,
     OutboundEmailChannelMissing,
     PairingActionError,
 )
-from angee.messaging.constants import DELIVERY_TASK_EXPIRES
-from angee.messaging.delivery import queue_message_delivery
+from angee.messaging.constants import DELIVERY_TASK_EXPIRES, ORIGINAL_AUTHOR_WRITE_REASON
+from angee.messaging.delivery import DeliveryAdmission, DeliveryAdmissionRef, queue_message_delivery
 from angee.messaging.email import header_text
 from angee.messaging.managers import (
     ChannelManager,
     DeliveryReconciliationBusy,
     FragmentManager,
+    FragmentUnscopedManager,
     MessageEdgeManager,
     MessageManager,
     MessagePointers,
     MessageStarManager,
     MessageSubtypeManager,
+    MessageUnscopedManager,
     PartManager,
+    PartUnscopedManager,
     ReactionManager,
     ThreadAttachmentManager,
     ThreadFollowerManager,
@@ -130,10 +140,12 @@ from angee.messaging.source_copies import SourceCopyMixin
 from angee.parties.models import Handle
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryMergeableUnscopedManager
+from angee.provenance.evidence import EvidenceReference
 from angee.provenance.statements import (
     SourceKind,
 )
 from angee.resources.mixins import ResourceLoadMixin
+from angee.storage.models import UploadState
 from angee.tags.models import TaggedModel
 
 logger = logging.getLogger(__name__)
@@ -995,6 +1007,7 @@ class Message(
     ResourceLoadMixin,
     TaggedModel,
     TrashMixin,
+    ImmutableFieldsMixin,
     OptimisticLockMixin,
     AuditMixin,
     AngeeDataModel,
@@ -1101,6 +1114,11 @@ class Message(
         on_delete=models.SET_NULL,
         related_name="sent_messages",
     )
+    original_author = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, editable=False,
+        on_delete=models.PROTECT, related_name="+",
+    )
+    """Authenticated native author of the original content, if established."""
     parent = models.ForeignKey(
         "self",
         null=True,
@@ -1127,6 +1145,13 @@ class Message(
     """Draft release, queued retry, or idle UNCERTAIN recovery horizon."""
     delivery_lease_until = models.DateTimeField(null=True, blank=True)
     """Pending dispatch or live claim deadline; unleased queues stay inert."""
+    delivery_admission_kind = ImplClassField(
+        DeliveryAdmission, default=DeliveryAdmission.key, create_only=True, editable=False,
+    )
+    delivery_admission = models.JSONField(default=dict, blank=True, editable=False)
+    delivery_superseded = models.BooleanField(default=False, editable=False)
+    """A retained message whose previous attempt may reconcile but cannot send again."""
+    immutable_fields = ("delivery_admission_kind", "delivery_admission", "original_author_id")
     delivery_claim = models.UUIDField(null=True, blank=True, editable=False)
     """Committed effect marker and settlement fence for the current provider attempt."""
     delivery_started_at = models.DateTimeField(null=True, blank=True, editable=False)
@@ -1144,6 +1169,39 @@ class Message(
     metadata = models.JSONField(blank=True, default=dict)
 
     objects = MessageManager()
+    unscoped_objects = MessageUnscopedManager()
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        if current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON:
+            fields = kwargs.get("update_fields")
+            if fields is not None:
+                fields = frozenset(fields)
+                kwargs["update_fields"] = fields
+            if (
+                (self._state.adding and self.original_author_id is not None)
+                or "original_author_id" in self._allowed_immutable_fields
+                or (fields is not None and {"original_author", "original_author_id"}.intersection(fields))
+            ):
+                raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
+            if not self._state.adding and fields is None:
+                # Preserve Django's deferred-field behavior without including a
+                # stale proof value when another transaction has invalidated it.
+                kwargs["update_fields"] = {
+                    field.attname for field in self._meta.concrete_fields
+                    if not field.primary_key and not field.generated and field.attname in self.__dict__
+                    and field.attname != "original_author_id"
+                }
+        super().save(*args, **kwargs)
+
+    def _record_original_author(self, author_id: Any) -> None:
+        """Stamp completed native content inside the transaction that created it."""
+        if author_id is not None:
+            if self.parts.filter(file__isnull=False).exclude(file__upload_state=UploadState.READY).exists():
+                return
+        with system_context(reason=ORIGINAL_AUTHOR_WRITE_REASON):
+            self.original_author_id = author_id
+            self.allow_immutable_save("original_author_id")
+            self.save(update_fields=("original_author",))
 
     @classmethod
     def protected_local_keys(cls) -> frozenset[str]:
@@ -1242,10 +1300,21 @@ class Message(
         return bool(self.delivery_possibly_accepted)
 
     @property
+    def delivery_admission_ref(self) -> DeliveryAdmissionRef | None:
+        """Return the durable fresh-effect policy and its subject, if one was declared."""
+        if self.delivery_admission_kind == DeliveryAdmission.key:
+            return None
+        return DeliveryAdmissionRef(
+            str(self.delivery_admission_kind),
+            EvidenceReference.model_validate(self.delivery_admission["subject"]),
+            self.delivery_admission["context"],
+        )
+
+    @property
     def delivery_blocked(self) -> bool:
         """Whether removal, discard, or a provider identity collision prevents a send."""
 
-        if self.is_trashed and not self.delivery_needs_reconciliation:
+        if (self.is_trashed or self.delivery_superseded) and not self.delivery_needs_reconciliation:
             return True
         return bool(self.local_fact("delivery_conflict"))
 
@@ -1297,7 +1366,7 @@ class Message(
         allowed = (
             (self.MessageStatus.UNCERTAIN, self.MessageStatus.FAILED) if retry else (self.MessageStatus.UNCERTAIN,)
         )
-        if self.status not in allowed or self.delivery_blocked:
+        if self.status not in allowed or self.delivery_blocked or retry and self.delivery_superseded:
             return ValidationError(
                 "Retry requires a retained failed or uncertain delivery; acknowledgement requires uncertainty."
             )
@@ -1344,6 +1413,7 @@ class Message(
         """Django model options for the message source model."""
 
         abstract = True
+        base_manager_name = "unscoped_objects"
         ordering = ("-sent_at", "sqid")
         rebac_resource_type = "messaging/message"
         constraints = (
@@ -1358,6 +1428,11 @@ class Message(
             ),
         )
         indexes = (
+            models.Index(
+                fields=("delivery_admission_kind", "-id"),
+                condition=~models.Q(delivery_admission_kind=DeliveryAdmission.key),
+                name="ix_message_delivery_admit",
+            ),
             models.Index(
                 fields=("id",), condition=models.Q(status="uncertain", delivery_operator_only=False),
                 name="ix_message_uncertain",
@@ -2029,7 +2104,7 @@ class ThreadNotification(AuditMixin, AngeeDataModel, concrete=True):
         return prefetched(self, _MESSAGE_POINTER, lambda: type(self).message_pointers_prefetch(actor))
 
 
-class Fragment(AuditMixin, AngeeDataModel, concrete=True):
+class Fragment(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
     """A content-addressed text node shared across messages.
 
     Email threads re-quote the same paragraphs in every reply; a hashed shared row
@@ -2070,14 +2145,22 @@ class Fragment(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     objects = FragmentManager()
+    unscoped_objects = FragmentUnscopedManager()
+    immutable_fields = ("text", "hash", "kind")
 
     class Meta:
         """Django model options for the fragment source model."""
 
         abstract = True
+        base_manager_name = "unscoped_objects"
         # No rebac_resource_type: a content-addressed shared row is unscoped
         # substrate, gated through the owning Part/Message (see the class docstring).
         indexes = (GinIndex(fields=("search",), name="ix_fragment_search"),)
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        if self._allowed_immutable_fields.intersection(self.immutable_fields):
+            raise ValidationError("Fragment content is immutable.")
+        super().save(*args, **kwargs)
 
     def part_count(self) -> int:
         """Return how many actor-readable parts use this fragment."""
@@ -2169,11 +2252,13 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
     )
 
     objects = PartManager()
+    unscoped_objects = PartUnscopedManager()
 
     class Meta:
         """Django model options for the part source model."""
 
         abstract = True
+        base_manager_name = "unscoped_objects"
         ordering = ("message", "position", "sqid")
         rebac_resource_type = "messaging/part"
         constraints = (
@@ -2183,6 +2268,32 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
                 name="uq_part_message_title",
             ),
         )
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        if self._state.adding and self.file_id is None and is_new_message_content(self.message_id):
+            super().save(*args, **kwargs)
+            return
+        fields = kwargs.get("update_fields")
+        if fields is not None and PART_CONTENT_FIELDS.isdisjoint(fields):
+            super().save(*args, **kwargs)
+            return
+        using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=using):
+            previous = (
+                type(self)._base_manager.using(using).filter(pk=self.pk).values_list(
+                    "message_id", "parent_id", "file_id",
+                ).first()
+                if not self._state.adding else None
+            )
+            old_message, old_parent, old_file = previous or (None, None, None)
+            if self.file_id != old_file:
+                lock_content_files(using=using, file_ids=(self.file_id,))
+            invalidate_author_proof(
+                using=using,
+                message_ids=(old_message, self.message_id),
+                parent_ids=(old_parent, self.parent_id),
+            )
+            super().save(*args, **kwargs)
 
     def __str__(self) -> str:
         """Return the part type for Django displays."""

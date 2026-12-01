@@ -6,6 +6,7 @@ import { decisionConcernsGroup, recordDecisionsGroup } from "./related";
 
 export { DECISION_MODEL } from "./documents.console";
 export { DecisionCard, type DecisionCardProps } from "./DecisionCard";
+export { DecisionContext, parseDecisionContext, type ParsedDecisionContext } from "./DecisionContext";
 export { decisionFieldMarks } from "./proposal";
 export { useDecision } from "./origin";
 export { type Decision } from "./documents.console";

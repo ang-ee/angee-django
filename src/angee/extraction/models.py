@@ -235,6 +235,28 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
             )
         return replace(candidate, value=value, claims=claims, provider_metadata=metadata)
 
+    def fresh_authority_matches(
+        self, result: Any, claims: Mapping[str, Any], documents: Iterable[Mapping[str, Any]],
+        retired: Mapping[str, str],
+    ) -> bool:
+        """Require a fresh read to prove the retained facts at their mapped identities."""
+        mapping = {
+            ref["selector"]: ref["identity"] for document in documents for ref in (document, *document["lines"])
+        }
+        for pointer, entries in self.claims.items():
+            if not entries:
+                continue
+            try:
+                destination = self._authority_destination(pointer, mapping, retired)
+                if destination is not None and (
+                    not claims.get(destination)
+                    or canonical_json(self.fact(pointer)) != canonical_json(json_pointer_value(result, destination))
+                ):
+                    return False
+            except (KeyError, ValidationError):
+                return False
+        return True
+
     def _authority_destination(
         self, pointer: str, mapping: Mapping[str, str], retired: Mapping[str, str]
     ) -> str | None:
@@ -255,8 +277,14 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
         )
         if matched is not None and matched.identity in retired:
             return None
-        if any(ref.selector and ref.selector.startswith(f"{pointer}/") for ref in references):
-            raise ValidationError("An authoritative fact cannot cover a document or line identity container.")
+        contained = {
+            ref.selector: ref.identity for ref in references
+            if ref.selector and ref.selector.startswith(f"{pointer}/")
+        }
+        if contained and contained != {
+            selector: identity for selector, identity in mapping.items() if selector.startswith(f"{pointer}/")
+        }:
+            raise ValidationError("An authoritative identity container has different correspondence.")
         if matched is None:
             return pointer
         destination = next((selector for selector, identity in mapping.items() if identity == matched.identity), None)
@@ -264,9 +292,16 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
             raise ValidationError("Authoritative facts require explicit identity correspondence.")
         return destination + pointer[len(matched.selector) :]
 
+    @property
+    def current_document_refs(self) -> tuple[DocumentRef, ...]:
+        """Return only identities bound to this attempt's candidate values."""
+        if self.awaiting_correspondence or self.outcome.get("identity_correspondence"):
+            return ()
+        return self.document_refs
+
     def selected_document(self, identity: str) -> tuple[Mapping[str, Any], DocumentRef]:
         """Resolve a document identity to its object and retained reference."""
-        if self.awaiting_correspondence:
+        if self.awaiting_correspondence or self.outcome.get("identity_correspondence"):
             raise ValueError("The candidate requires correspondence before identity-based access.")
         reference = self.document_ref(identity)
         value = self.fact(reference.selector)

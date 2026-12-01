@@ -3,6 +3,7 @@ import type {
   Row as TableRowModel,
   RowSelectionState,
   SortingState,
+  VisibilityState,
 } from "@tanstack/react-table";
 
 import type { ColumnDescriptor } from "../page";
@@ -30,6 +31,7 @@ export function requestedFieldPaths<TRow extends Row>(
   modelMetadata: ModelMetadata | null | undefined,
   laneSource: LaneFieldSource | null | undefined = null,
   groups: readonly ResourceViewGroup[] = [],
+  columnVisibility?: VisibilityState,
 ): readonly string[] {
   // Render-only columns are not real GraphQL fields. When metadata is present,
   // keep only paths whose head belongs to the resource.
@@ -54,6 +56,7 @@ export function requestedFieldPaths<TRow extends Row>(
     }
   };
   for (const column of columns) {
+    if (columnVisibility?.[column.id ?? column.field] === false) continue;
     addSelections(column.field, column.selectionPaths);
     if (column.sublineColumn) {
       addSelections(column.sublineColumn.field, column.sublineColumn.selectionPaths);

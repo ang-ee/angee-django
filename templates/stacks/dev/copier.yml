@@ -18,13 +18,13 @@ _message_after_copy: |
 
   1. Bring the stack up (also the command for every later start):
        angee dev
-     On a host with no migration history yet, its initial-history job
-     (manage.py initial_history) authors the initial history before provision
-     applies it, and refuses a database that already records history. Review
-     and commit runtime/*/migrations: container deployments consume this same
-     project history. After a model change, author its migrations yourself with
-       uv run --no-sync python manage.py makemigrations
-     and review them; the job leaves a host that has history as it is.
+     Before provision, its makemigrations job (manage.py makemigrations
+     --adopt) writes every migration the composition needs: a new host's
+     whole history, an addon installed later, and your model changes. A
+     database whose recorded history has no files is adopted once its tables
+     match, and refused with the differences otherwise. Review and commit
+     runtime/*/migrations: container deployments consume this same project
+     history.
   2. Point an external CLI shell at the tokenized local operator (run from this
      root; `angee secret reveal` reads the stack's secrets backend):
        export ANGEE_OPERATOR_URL=http://127.0.0.1:{{ operator_port }}
@@ -61,7 +61,7 @@ _angee:
     process- or Docker-mode manifest against the framework source slot and the
     optional external slots its `src` workspace materializes under
     workspaces/src/. `angee dev` owns the whole bring-up: caches, the src
-    workspace cut, dependency installation, a new host's initial migration
+    workspace cut, dependency installation, the project's migration
     history, provision, and frontend boot.
     PostgreSQL and Redis are bundled as per-stack containers by default;
     `postgres_mode: external` and `redis_mode: external` point the stack at
