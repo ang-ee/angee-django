@@ -197,22 +197,29 @@ whose one client serves several capabilities has its own addon
 One client serves every consumer of a provider: a capability declares its client,
 its scopes and the credentials it admits once (`OAuthConnectIntent` in
 [`impl.py`](impl.py)), and integrate reads them through
-`Integration.oauth_scopes_for(oauth_client)` and `Integration.credential_blocker`.
+`Integration.oauth_scopes_for(oauth_client)` and `Integration.credential_blockers`.
 A protocol capability whose scope is each provider's own reads it from the
 client's provider instead and answers `None` for a client whose provider declares
 none: an IMAP mailbox asks for the scope of `OAuthProviderType.imap_access`
 ([`oauth/providers.py`](oauth/providers.py)), Gmail's `https://mail.google.com/`.
 `Integration.served_by` is the one predicate for that `None`: the readiness
-projection, the connect gate, the account picker and a grant's persistence all
-read it. Provider presets own facts about reaching their services (Google's IMAP
-server and scope); the alternative, a glue addon per vendor and protocol
-contributing to an IMAP-owned registry, is the architect's to choose. The owners of the
+projection, the connect gate (which refuses a client handed to it that cannot
+serve, `oauth_client_not_connectable`), the account picker and a grant's
+persistence all read it. Provider presets own facts about reaching their
+services (Google's IMAP server and scope). The owners of the
 connect rules are `OAuthClient.requested_scopes` (scopes),
 `CredentialManager.upsert_for_user` (one credential per external account and the
-grant checks), `Integration.attach_connection` (the account binding),
-`Integration.credential_blocker` (which credentials a capability accepts, its
-implementation's rule: the refusal `admit_credential` raises on every attachment,
-under the implementation's lock where it holds one, and the connect picker shows),
+grant checks), `Integration.attach_connection` and `Integration.account_binding_blocker`
+(the account binding: a saved row bound to an account refuses another identity,
+also after it signs in with a password),
+`Integration.credential_blockers` (which credentials a row accepts: its binding,
+then its implementation's `OAuthConnectIntent.credential_blockers`, the refusal
+`admit_credential` raises on every attachment and the connect picker shows, in
+one pass; an implementation declares its own refusals in `credential_blocker`,
+and `IntegrationImpl.one_integration_per_account` adds "Already connected" for an
+account another live integration of its key signs in with, under the credential's
+row lock), `Integration.has_capability` (a bare `Integration` row admits any
+credential and needs no scope),
 `Integration.can_choose_credential` (only the owner, holding `write`, chooses what
 an integration signs in with; OAuth Connect composes it),
 `Integration.reads_with` (an OAuth grant of the capability's
@@ -227,16 +234,21 @@ serves without a binding bind to the first account that connects.
 
 A capability connected with one of the user's accounts projects its connect facts
 through the `ConnectWithAccount` GraphQL interface ([`schema.py`](schema.py)),
-built with `ConnectWithAccount.of` from an unsaved row (`IntegrationManager.build`).
-Its query spreads the `ConnectWithAccountFields` fragment and is read through
-`useConnectWithAccountQuery`, which reloads it as the user's accounts change; its
-dialog composes `ConnectWithAccountAction` (given the capability's authored connect
-mutation over `{ credentialId }`, which its `MutationDialog` runs), or
+built with `ConnectWithAccount.of` from an unsaved row (`IntegrationManager.build`)
+for a new one, or from the saved row a record verb changes. Its query spreads the
+`ConnectWithAccountFields` fragment and is read through `useConnectWithAccountQuery`,
+which reloads it as the user's accounts change and as the capability's own
+`models` change (the rows "Already connected" counts); its dialog composes
+`ConnectWithAccountAction` (given the capability's authored connect mutation over
+`{ credentialId }`, which its `MutationDialog` runs), or
 `useConnectWithAccountField` among its other fields
 ([`ConnectWithAccountAction.tsx`](web/src/connect/ConnectWithAccountAction.tsx)):
-the account choice and "Connect another account" with the capability's scopes.
-An account the capability refuses (its `blocked_reason`, the capability's
-`credential_blocker`) is listed with that reason and cannot be chosen.
+the account choice and "Connect another account" with the capability's scopes,
+which returns to the page the connect started from, as record Connect does
+(`useConnectReturnHref`). The action is a toolbar verb that adds a record, or a
+record-menu verb that changes one, which passes its own `glyph` and its result's
+`successMessage`. An account the row refuses (its `blocked_reason`,
+`Integration.credential_blockers`) is listed with that reason and cannot be chosen.
 While the capability has no ready OAuth client (`oauth_client` is null) and the
 user holds no account it reads with, the field says the connection is not
 configured instead, and links an administrator to the OAuth providers page.

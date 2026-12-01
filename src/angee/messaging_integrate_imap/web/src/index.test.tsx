@@ -18,11 +18,15 @@ describe("messaging_integrate_imap addon manifest", () => {
     ]);
   });
 
-  test("waits for the server's admission before the account switch verb renders", () => {
+  test("waits for the server's admission before either sign-in verb renders", () => {
     const verbs = containerChildren(messagingIntegrateImap, `${CHANNEL_MODEL}#actions-menu`);
     expect(verbs.find(([id]) => id === "messaging-integrate-imap.account")?.[1]).toMatchObject({
       impl: "imap",
       requiredFields: ["can_choose_credential"],
+    });
+    expect(verbs.find(([id]) => id === "messaging-integrate-imap.credential")?.[1]).toMatchObject({
+      impl: "imap",
+      requiredFields: ["can_disconnect", "can_choose_credential"],
     });
   });
 });

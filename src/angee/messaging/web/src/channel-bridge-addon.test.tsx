@@ -97,6 +97,17 @@ function liveBridge(options: Partial<Parameters<typeof defineChannelBridgeAddon>
 }
 
 describe("defineChannelBridgeAddon live bridges", () => {
+  test("a live bridge's further connect verbs join the toolbar too", () => {
+    const manifest = liveBridge({
+      connectActions: [{ id: `${VENDOR}.connect-account`, sequence: 23, content: <span>Connect with an account</span> }],
+    });
+
+    expect(channelToolbar(manifest)).toEqual([
+      { id: `${VENDOR}.connect`, sequence: 22 },
+      { id: `${VENDOR}.connect-account`, sequence: 23 },
+    ]);
+  });
+
   afterEach(() => {
     cleanup();
     mocks.disconnect.length = 0;
@@ -220,6 +231,17 @@ describe("defineChannelPollBridgeAddon poll bridges", () => {
       `${VENDOR}.credential`,
     ]);
     expect(channelVerbs(manifest, "imap").menu.map((child) => child.id)).not.toContain(`${VENDOR}.credential`);
+  });
+
+  test("refuses a further connect verb whose id is already a child, rather than replacing it", () => {
+    expect(() => defineChannelPollBridgeAddon({
+      id: VENDOR,
+      key: "example",
+      sequence: 22,
+      connectAction: <span>Connect example</span>,
+      connectActions: [{ id: `${VENDOR}.connect`, sequence: 23, content: <span>Connect with an account</span> }],
+      i18n: { messaging: {} },
+    })).toThrow(`Channel bridge "${VENDOR}" declares the connect verb "${VENDOR}.connect" twice.`);
   });
 
   test("gives each further connect verb a toolbar child of its own, beside the main one", () => {

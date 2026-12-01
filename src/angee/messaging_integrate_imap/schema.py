@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
@@ -106,25 +107,45 @@ class MessagingImapQuery:
     """Explicit read-only mailbox probes, admitted by the channel's write owner."""
 
     @strawberry.field(permission_classes=ADMIN_PERMISSION_CLASSES)
-    def imap_account_providers(self, info: strawberry.Info) -> list[ImapAccountProviderType]:
-        """Describe connecting a mailbox with an account of each provider that reads mail over IMAP.
+    def imap_account_providers(
+        self, info: strawberry.Info, id: PublicID | None = None,
+    ) -> list[ImapAccountProviderType]:
+        """Describe signing a mailbox in with an account of each provider that reads mail over IMAP.
 
         One entry per vendor whose ready OAuth client's provider declares IMAP
-        access (``imap_account_vendors``), built from an unsaved channel of it, so
-        its accounts are the session user's that hold the provider's IMAP scope
-        (``Integration.connectable_credentials``) and connecting another asks for it.
+        access (``imap_account_vendors``). Its accounts are the session user's that
+        hold the provider's IMAP scope (``Integration.connectable_credentials``),
+        and connecting another asks for it. Without ``id`` they are a new channel's,
+        built unsaved. With ``id`` they are that IMAP channel's, which its writer
+        reads: the channel as it would sign in through the vendor, so each account
+        carries the channel's own refusal (``Integration.credential_blockers``: the
+        account it stays bound to, an account another channel reads), which the
+        switch would raise.
         """
 
         user = session_user(info)
-        return [
-            ImapAccountProviderType.of(
-                Channel.objects.build(backend_class=ImapChannelBackend.key, vendor=vendor),
-                user,
-                vendor=vendor.slug,
-                label=vendor.display_name,
+        if id is None:
+            return [
+                ImapAccountProviderType.of(
+                    Channel.objects.build(backend_class=ImapChannelBackend.key, vendor=vendor),
+                    user,
+                    vendor=vendor.slug,
+                    label=vendor.display_name,
+                )
+                for vendor in imap_account_vendors()
+            ]
+        channel = authorized_action_target(info, Channel, id, "write")
+        if channel.backend_class != ImapChannelBackend.key:
+            raise GraphQLError(
+                "Only an IMAP channel signs in with a mailbox account.", extensions={"code": "BAD_USER_INPUT"},
             )
-            for vendor in imap_account_vendors()
-        ]
+        entries: list[ImapAccountProviderType] = []
+        for vendor in imap_account_vendors():
+            # The channel as the switch would leave it: a copy of the row, through the vendor's client; never saved.
+            candidate = copy.copy(channel)
+            candidate.vendor = vendor
+            entries.append(ImapAccountProviderType.of(candidate, user, vendor=vendor.slug, label=vendor.display_name))
+        return entries
 
     @strawberry.field(permission_classes=ADMIN_PERMISSION_CLASSES, graphql_type=ImapSamplePreviewType)
     def preview_imap_sample(

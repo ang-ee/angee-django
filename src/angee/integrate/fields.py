@@ -9,8 +9,9 @@ without the whitespace around it and refuse a written value the rule refuses,
 on ``full_clean`` and on every write that reaches the database (a save, an
 insert, ``QuerySet.update``); an expression is refused, since the database
 would compute it past the rule. A value a stored row already holds is not
-judged again by a write that leaves it as it is: a row written before the rule
-saves its other fields, and ``OAuthClient.client_credential_problem`` reports it.
+judged again by a write that leaves it as it is (``HeldValueMixin``, the
+mechanism implementation selectors share): a row written before the rule saves
+its other fields, and ``OAuthClient.client_credential_problem`` reports it.
 """
 
 from __future__ import annotations
@@ -23,9 +24,9 @@ from django.core.exceptions import FieldError, ValidationError
 from django.db import models
 from django.db.models.expressions import Col
 from django.utils.deconstruct import deconstructible
-from rebac import system_context
 
 from angee.base.fields.encrypted import EncryptedField
+from angee.base.fields.held import HeldValueMixin, LoadedValues
 from angee.graphql.field_types import register_field_type
 
 
@@ -74,16 +75,18 @@ class ClientCredentialValidator:
         return hash((type(self), self.label))
 
 
-class OAuthClientCredentialMixin(models.Field):
+class OAuthClientCredentialMixin(HeldValueMixin, models.Field):
     """The write contract of an OAuth client credential column, over the concrete field it narrows.
 
     :meth:`to_python` strips for ``full_clean`` and :meth:`pre_save` for a save;
     ``default_validators`` (:class:`ClientCredentialValidator`) judge the value,
     and :meth:`get_db_prep_save` runs them on every write that reaches the
-    database. A stored row that holds a value the rule refuses (:meth:`holds`)
-    keeps it through a ``full_clean`` and a save that leave it unchanged: the
-    save writes the column as itself. Migrations record the narrowed field
-    (:meth:`deconstruct`), so the rule adds no schema change.
+    database. A stored row that holds a value the rule refuses keeps it through
+    a ``full_clean`` and a save that leave it unchanged (``HeldValueMixin``,
+    :meth:`refuses`). An update that leaves the value the row was loaded with
+    writes the column as itself: nothing is judged again or re-encrypted, so a
+    settings sync without a secret writes none. Migrations record the narrowed
+    field (:meth:`deconstruct`), so the rule adds no schema change.
     """
 
     credential_label: ClassVar[str]
@@ -91,32 +94,10 @@ class OAuthClientCredentialMixin(models.Field):
     migration_path: ClassVar[str]
     """The narrowed field's import path, which migrations record."""
 
-    def holds(self, instance: models.Model, value: Any) -> bool:
-        """Whether ``instance``, a stored row, already holds ``value`` in this column, so leaving it unchanged keeps it.
+    def refuses(self, value: Any) -> bool:
+        """Whether :func:`client_credential_problem` refuses ``value``."""
 
-        Asked only of a value the rule refuses: the column is read as it stands,
-        under REBAC's system context, one statement with the context's audit row.
-        A new row holds nothing.
-        """
-
-        if instance._state.adding or instance.pk is None or not isinstance(value, str):
-            return False
-        with system_context(reason="integrate.oauth_client.held_credential"):
-            stored = (
-                type(instance)._base_manager.using(instance._state.db).filter(pk=instance.pk)
-                .values_list(self.attname, flat=True).first()
-            )
-        return isinstance(stored, str) and stored == value
-
-    def _keeps(self, instance: models.Model | None, value: Any) -> bool:
-        """Whether ``value`` is one the rule refuses that ``instance``'s stored row already holds."""
-
-        return (
-            instance is not None
-            and isinstance(value, str)
-            and client_credential_problem(self.credential_label, value) is not None
-            and self.holds(instance, value)
-        )
+        return isinstance(value, str) and client_credential_problem(self.credential_label, value) is not None
 
     def to_python(self, value: Any) -> Any:
         """Return the value without the whitespace a paste brings around it."""
@@ -124,20 +105,13 @@ class OAuthClientCredentialMixin(models.Field):
         value = super().to_python(value)
         return value.strip() if isinstance(value, str) else value
 
-    def clean(self, value: Any, model_instance: models.Model | None) -> Any:
-        """Clean ``value`` as input, except one the rule refuses that the stored row holds (:meth:`holds`)."""
-
-        if self._keeps(model_instance, value):
-            return value
-        return super().clean(value, model_instance)
-
     def pre_save(self, model_instance: models.Model, add: bool) -> Any:
-        """Write the stripped value, or, on an update leaving a held refused value, the column as itself."""
+        """Write the stripped value; on an update leaving the loaded or a held value, the column as itself."""
 
         value = super().pre_save(model_instance, add)
         if not isinstance(value, str):
             return value
-        if not add and self._keeps(model_instance, value):
+        if not add and isinstance(model_instance, LoadedValues) and model_instance.loaded_value(self) == value:
             return models.F(self.attname)
         value = value.strip()
         setattr(model_instance, self.attname, value)

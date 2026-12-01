@@ -25,29 +25,41 @@ asking for the scope. Each account becomes its own channel, named by its email,
 with the provider's vendor, whose client it connects through; the login is the
 account's email unless the channel's config names one. One account reads one
 mailbox: an account another channel already reads is listed and refused "Already
-connected" (`ImapChannelBackend.credential_blockers`, under the credential's lock).
+connected", under the credential's lock (integrate's rule, which the backend
+declares: `IntegrationImpl.one_integration_per_account`). The list reloads when
+a channel is created or switched.
 
 A channel read with an account reads its provider's server at every sign-in
 (`ImapChannelBackend.server`); the server is never copied into the channel. A
 typed host stays in the config, unread while the account signs in.
 
 Switching is the channel's own, one owner each way
-(`ImapChannelSampling.sign_in_with_account`, `sign_in_with_password`), and only
-its owner, holding `write`, switches it (`Integration.can_choose_credential`,
-projected as `can_choose_credential`, which the record verb waits for):
+(`ImapChannel.sign_in_with_account`, `sign_in_with_password`), on the row read
+under its lock. Only its owner, holding `write`, switches it
+(`Integration.can_choose_credential`, projected as `can_choose_credential`), and
+both record verbs wait for that projection, so a writer who is not the owner sees
+neither:
 
 - **Sign in with a Google account** on an IMAP channel points it at one of the
   owner's own accounts in place; the username and password it replaces are
-  retired (`CredentialManager.retire_unattached`).
+  retired (`CredentialManager.retire_unattached`). Its dialog lists the accounts
+  for this channel (`imap_account_providers(id:)`): one the channel cannot take is
+  listed with why, never refused only once chosen.
 - **Update credential** re-enters a password in place, or signs a channel read
   with an account in with a new username and password, with the `imap` vendor
   back; a channel that read its provider's server and typed none now types that
   server, which a password needs. The account's own credential stays the account's.
-- Either way the mailboxes, cursors and a new-mail starting point stay: the
-  starting point is rebound to the new sign-in (`ImapChannelBackend.source_identity`).
+- Either way the mailboxes and cursors stay. A new-mail starting point stays when
+  the new sign-in reads the same mailbox (`ImapChannelBackend.mailbox`: the same
+  host and login name, port and security apart): it is rebound to the new
+  sign-in. A switch to another mailbox keeps the old binding, so the next sync
+  stops and asks for a new starting point.
 
-A channel stays bound to the account it was first connected as
-(`Integration.attach_connection`). A channel connected through an account without
+A channel stays bound to the account it was first connected as, through a switch
+to a password too (`Integration.account_binding_blocker`): it may sign in with
+that account again, its dialog lists every other account with "This integration
+is connected to another account", and another channel lists that account
+"Already connected". A channel connected through an account without
 the scope (before mailboxes asked for it) offers integrate's **Connect**, which
 asks for it, as a calendar does (`Integration.lacks_oauth_scopes`); a channel
 signed in with a password lacks nothing and is not offered it. A provider whose

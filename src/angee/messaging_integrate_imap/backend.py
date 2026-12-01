@@ -59,14 +59,12 @@ from time import monotonic
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from django.core.exceptions import ValidationError
-from django.db import transaction
 from imapclient import IMAPClient
 from imapclient.exceptions import IMAPClientAbortError, IMAPClientError, LoginError
 from pydantic import BaseModel, ConfigDict
-from rebac import system_context
 
 from angee.integrate.credentials import CredentialKind
-from angee.integrate.errors import IntegrationError
+from angee.integrate.errors import IntegrationError, RequestNotSentError
 from angee.integrate.net import is_unsafe_address, resolved_addresses
 from angee.integrate.oauth.providers import ImapAccess
 from angee.integrate.states import StreamDefinition
@@ -254,64 +252,27 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
         access = cls.imap_access(oauth_client)
         return None if access is None else access.scopes
 
+    one_integration_per_account = True
+    """One account is one mailbox: an account another live IMAP channel signs in with is "Already connected"."""
+
     def credential_blocker(self, credential: Credential) -> str | None:
-        """Return :meth:`credential_blockers`' answer for one credential."""
-
-        return self.credential_blockers([credential])[0]
-
-    def credential_blockers(self, credentials: Sequence[Credential]) -> list[str | None]:
-        """Admit a username/password login, or an OAuth account this mailbox reads with that no other channel reads.
+        """Admit a username/password login, or an OAuth account this mailbox reads with.
 
         An OAuth account qualifies only as a grant of the client the channel's
         vendor names that holds its provider's IMAP scope
-        (``Integration.readable_credentials``), so a token is never sent to another
-        provider's server, nor one the server would refuse. One account is one
-        mailbox: an account (by its credential, or any credential of its external
-        account) another connected IMAP channel signs in with is "Already
-        connected", as a Google calendar's is. One pass answers every credential.
+        (``Integration.reads_with``), so a token is never sent to another
+        provider's server, nor one the server would refuse. That another channel
+        already reads the account is integrate's rule, which this backend declares
+        (:attr:`one_integration_per_account`), as a Google calendar does.
         """
 
-        oauth = [credential for credential in credentials if credential.kind == CredentialKind.OAUTH]
-        readable = {id(credential) for credential in self.bridge.readable_credentials(oauth)} if oauth else set()
-        taken_credentials, taken_accounts = self._signed_in_elsewhere() if oauth else (set(), set())
-        reasons: list[str | None] = []
-        for credential in credentials:
-            if credential.kind == CredentialKind.BASIC_AUTH:
-                reasons.append(None)
-            elif credential.kind != CredentialKind.OAUTH:
-                reasons.append(f"IMAP cannot sign in with a {CredentialKind(credential.kind).label} credential.")
-            elif id(credential) not in readable:
-                reasons.append("This account cannot read this mailbox; connect it again with mail access.")
-            elif credential.pk in taken_credentials or credential.external_account_id in taken_accounts:
-                reasons.append("Already connected")
-            else:
-                reasons.append(None)
-        return reasons
-
-    def admit_credential(self, credential: Credential) -> None:
-        """Admit by :meth:`credential_blocker` under the credential's row lock, held to the caller's commit.
-
-        Integrate asks on every attachment, so one account is one mailbox on
-        every path: two racing attachments of one account serialize, and the
-        second is refused "Already connected".
-        """
-
-        with system_context(reason="messaging_integrate_imap.admit_credential"), transaction.atomic():
-            if credential.pk is not None:
-                type(credential).objects.lock_if_supported().get(pk=credential.pk)
-            super().admit_credential(credential)
-
-    def _signed_in_elsewhere(self) -> tuple[set[int], set[int]]:
-        """Return the credentials and accounts another connected IMAP channel signs in with, read structurally."""
-
-        channels = (
-            type(self.bridge)._base_manager.filter(backend_class=self.key)
-            .exclude(lifecycle=type(self.bridge).Lifecycle.DISCONNECTED)
-        )
-        if self.bridge.pk is not None:
-            channels = channels.exclude(pk=self.bridge.pk)
-        pairs = list(channels.values_list("credential_id", "account_id"))
-        return {pk for pk, _ in pairs if pk is not None}, {pk for _, pk in pairs if pk is not None}
+        if credential.kind == CredentialKind.BASIC_AUTH:
+            return None
+        if credential.kind != CredentialKind.OAUTH:
+            return f"IMAP cannot sign in with a {CredentialKind(credential.kind).label} credential."
+        if not self.bridge.reads_with(credential):
+            return "This account cannot read this mailbox; connect it again with mail access."
+        return None
 
     @staticmethod
     def login_credential_name(display_name: str, channel_id: str) -> str:
@@ -327,7 +288,6 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
         super().__init__(integration)
         self._client: IMAPClient | None = None
         self._selected = ""
-        self._login_name = ""
         self._work: deque[_MailboxWork] | None = None
         self._own_addresses: frozenset[str] = frozenset()
         self._stream_identity: tuple[str, int] | None = None
@@ -932,7 +892,7 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
 
         client = self._open()
         try:
-            self._login_name = self._login(client)
+            self._login(client)
         except BaseException:
             self.close()
             raise
@@ -1019,6 +979,12 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
             addresses = resolved_addresses(host, port, timeout=self._timeout())
         except ValidationError:
             raise ImapError(f"IMAP host {host!r} could not be resolved.") from None
+        except RequestNotSentError as error:
+            # A temporary resolver failure or a lookup past the timeout: IMAP's words, not HTTP's.
+            raise ImapError(
+                f"The name lookup for IMAP host {host!r} failed for now or took too long. Try again.",
+                transient=True,
+            ) from error
         for address in addresses:
             if is_unsafe_address(address, allow_private=True):
                 raise ImapError(f"IMAP host {host!r} resolves to a forbidden address.")
@@ -1094,6 +1060,17 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
 
         return str(self.bridge.config.get("username") or "").strip()
 
+    def mailbox(self, credential: Credential) -> tuple[str, str]:
+        """Return which mailbox a sign-in with ``credential`` reads: its server's host and its login name, casefolded.
+
+        Port and security are left out: a typed ``993``/``ssl`` and a provider's
+        implicit TLS reach the same mailbox. A switch between a password and an
+        account keeps a held new-mail starting point only when this answer is the
+        same before and after (``ImapChannel``).
+        """
+
+        return self.server(credential)[0].casefold(), self.login_name(credential).casefold()
+
     def source_identity(self, credential: Credential) -> str:
         """Return a non-secret binding for the mailbox a sign-in with ``credential`` reads: its server and login name.
 
@@ -1101,8 +1078,9 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
         the same login keeps the boundary. :meth:`login_name` owns the name and
         :meth:`server` the server, so a host, login or transport change asks the
         operator to set the starting point again. A switch between a password and
-        an account reads the same mailbox under another binding, and the switch
-        rebinds a held boundary to it (``ImapChannelSampling``).
+        an account to the same :meth:`mailbox` rebinds a held boundary to the new
+        sign-in; a switch to another mailbox keeps the old binding, so the guard
+        asks for a new starting point (``ImapChannel``).
         """
 
         host, port, security = self.server(credential)
@@ -1169,7 +1147,6 @@ class ImapChannelBackend(AnymailEmailChannelBackend):
         finally:
             self._client = None
             self._selected = ""
-            self._login_name = ""
             # Successful logout closes the socket. On failure, including worker
             # cancellation, local cleanup runs without suppressing cancellation.
             if not logged_out:

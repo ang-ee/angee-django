@@ -9,7 +9,7 @@ import stat as stat_module
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO, ClassVar, cast
+from typing import TYPE_CHECKING, Any, BinaryIO, ClassVar, cast
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -18,6 +18,9 @@ from angee.base.exceptions import exception_text
 from angee.integrate.impl import BridgeImpl
 from angee.storage.exceptions import UploadError
 from angee.storage.uploads import MIME_SNIFF_BYTES, detect_mime, sha256_stream
+
+if TYPE_CHECKING:
+    from angee.integrate.models import Credential
 
 logger = logging.getLogger(__name__)
 
@@ -99,16 +102,18 @@ class MountBackend(BridgeImpl):
 
         raise NotImplementedError
 
-    def credential_blocker(self, credential: Any) -> str | None:
-        """Refuse an account this mount does not read with (``Mount.reads_with``).
+    def credential_blocker(self, credential: Credential) -> str | None:
+        """Refuse an account this mount does not read with: a backend that requires one, by integrate's rule.
 
-        Integrate admits by it on every attachment, so neither the console's
-        credential patch nor a re-attachment can point a Mount at a token of
-        another vendor or one that lacks the backend's scopes. One account reads
-        any number of mounts.
+        Only a backend that :attr:`requires_credential` reads with an account,
+        and only one integrate's rule admits (``Integration.reads_with``: its OAuth
+        client, holding the backend's scopes). Integrate admits by it on every
+        attachment, so neither the console's credential patch nor a re-attachment
+        can point a Mount at a token of another vendor or one that lacks the
+        backend's scopes. One account reads any number of mounts.
         """
 
-        if self.bridge.reads_with(credential):
+        if self.requires_credential and self.bridge.reads_with(credential):
             return None
         return f"This account cannot read a {self.label}."
 

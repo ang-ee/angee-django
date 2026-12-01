@@ -6,6 +6,7 @@ import type { DescriptorField, DescriptorFieldControlProps } from "@angee/ui";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+  here: "/calendar/sources",
   connectAnother: vi.fn(),
   dialogProps: null as Record<string, unknown> | null,
   query: vi.fn(),
@@ -21,6 +22,12 @@ vi.mock("@angee/refine", async (original) => ({
   },
 }));
 
+vi.mock("@tanstack/react-router", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@tanstack/react-router")>()),
+  useRouterState: ({ select }: { select: (state: { location: { href: string } }) => string }) =>
+    select({ location: { href: mocks.here } }),
+}));
+
 vi.mock("./ConnectAccountButton", () => ({
   ConnectAccountButton: (props: { label?: string }) => {
     mocks.connectAnother(props);
@@ -33,9 +40,7 @@ vi.mock("@angee/ui", async (importOriginal) => {
   const { createMutationDialogTestDouble } = await import("@angee/ui/testing");
   return {
     ...original,
-    useRouteHref: () => Object.assign((name: string, params?: { id?: string }) => (
-      params?.id ? `/routes/${name}/${params.id}` : `/routes/${name}`
-    ), {
+    useRouteHref: () => Object.assign((name: string) => `/routes/${name}`, {
       maybe: (name: string) => `/routes/${name}`,
     }),
     useRuntimeAuth: () => ({ hasRole: (role: string) => mocks.roles.includes(role) }),
@@ -89,7 +94,7 @@ function controlProps(overrides: Partial<DescriptorFieldControlProps> = {}): Des
 
 function renderAction(facts: ConnectWithAccountFacts | undefined, connect = vi.fn(async () => ({ id: "src_1" }))) {
   render(
-    <ConnectWithAccountAction facts={facts} returnRoute="calendar.sources" label="Connect Google Calendar"
+    <ConnectWithAccountAction facts={facts} label="Connect Google Calendar"
       title="Connect a Google account" connect={connect} />,
   );
   return connect;
@@ -98,6 +103,7 @@ function renderAction(facts: ConnectWithAccountFacts | undefined, connect = vi.f
 describe("ConnectWithAccountAction", () => {
   beforeEach(() => {
     mocks.connectAnother.mockClear();
+    mocks.here = "/calendar/sources";
     mocks.dialogProps = null;
     mocks.roles = [];
   });
@@ -129,27 +135,28 @@ describe("ConnectWithAccountAction", () => {
     expect(mocks.connectAnother).toHaveBeenCalledWith(expect.objectContaining({
       oauthClientId: "ocl_google",
       scopes: [SCOPE],
-      next: "/routes/calendar.sources",
+      next: "/calendar/sources",
       label: "Connect another account",
       disabled: false,
     }));
   });
 
-  test("connecting another account from a record returns to that record", () => {
+  test("connecting another account returns to the page the connect started on, a record's included", () => {
+    mocks.here = "/messaging/channels/int_mail?tab=messages";
     render(
-      <ConnectWithAccountAction facts={FACTS} returnRoute="messaging.channels.record" returnParams={{ id: "int_mail" }}
+      <ConnectWithAccountAction facts={FACTS}
         label="Sign in with a Google account" glyph="auth" title="Read this mailbox" connect={vi.fn()} />,
     );
     render(accountField().control!(controlProps()));
 
     expect(mocks.connectAnother).toHaveBeenCalledWith(expect.objectContaining({
-      next: "/routes/messaging.channels.record/int_mail",
+      next: "/messaging/channels/int_mail?tab=messages",
     }));
   });
 
   test("a record verb draws its own glyph and reports its own message; a create verb reports none", () => {
     render(
-      <ConnectWithAccountAction facts={FACTS} returnRoute="messaging.channels.record" returnParams={{ id: "int_mail" }}
+      <ConnectWithAccountAction facts={FACTS}
         label="Sign in with a Google account" glyph="auth" title="Read this mailbox"
         connect={vi.fn(async () => ({ message: "Signed in with ada." }))}
         successMessage={(result) => result.message} />,
@@ -235,5 +242,14 @@ describe("useConnectWithAccountQuery", () => {
     expect(result.current.data).toEqual({ facts: "loaded" });
     result.current.onConnected();
     expect(mocks.refetch).toHaveBeenCalledOnce();
+  });
+
+  test("reloads too as the capability's own rows change, which its listed refusals read", () => {
+    const document = { kind: "Document" } as unknown as Parameters<typeof useConnectWithAccountQuery>[0];
+    renderHook(() => useConnectWithAccountQuery(document, { id: "int_mail" }, { models: ["messaging.Channel"] }));
+
+    expect(mocks.query).toHaveBeenCalledWith(document, { id: "int_mail" }, {
+      models: ["integrate.Credential", "messaging.Channel"],
+    });
   });
 });

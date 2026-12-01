@@ -19,7 +19,7 @@ export const enMessagingImapMessages: Record<string, string> = {
   "channel.imap.account.description": "Choose one of your {provider} accounts. Its mailbox syncs into a new channel; the server and sign-in come from {provider}.",
   "channel.imap.account.switchButton": "Sign in with a {provider} account",
   "channel.imap.account.switchTitle": "Read this mailbox with a {provider} account",
-  "channel.imap.account.switchDescription": "Choose one of your {provider} accounts. This channel then signs in with it, at {provider}'s server, and keeps its mailboxes and its new-mail starting point.",
+  "channel.imap.account.switchDescription": "Choose one of your {provider} accounts. This channel then signs in with it, at {provider}'s server, and keeps its mailboxes; a new-mail starting point stays if it is the same mailbox.",
   "channel.imap.account.error": "Could not connect the mailbox with this account.",
   "channel.imap.newMail.button": "Set new-mail starting point",
   "channel.imap.newMail.confirm.title": "Skip the mail currently in these mailboxes?",

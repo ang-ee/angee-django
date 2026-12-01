@@ -137,11 +137,14 @@ source addon contributes one adapter class, its registry key and its tests. Refe
    keep the `{vendor}` client and override `oauth_scopes_for(oauth_client)` to read it from the client's provider
    preset, answering `None` for a provider that declares none and `()` for no client (`ImapChannelBackend.oauth_scopes_for` in
    `src/angee/messaging_integrate_imap/backend.py` over `OAuthProviderType.imap_access`). The adapter's
-   `credential_blocker` (and `credential_blockers` for the picker's one pass) is the capability's admission rule
-   (`OAuthConnectIntent` in `src/angee/integrate/impl.py`); the model declares none. If it reads with one of the user's accounts → its `credential_blocker` composes
-   `Integration.reads_with`, and its connect dialog offers `Integration.connectable_credentials` through the
-   `ConnectWithAccount` interface and `ConnectWithAccountAction` (`src/angee/integrate/README.md`), never a
-   local picker. If the vendor needs an OAuth preset → subclass `OAuthProviderType` with a
+   `credential_blocker` is its own refusal of a credential, reading no row; `credential_blockers`, its batch
+   answer for the picker and every attachment, is integrate's (`OAuthConnectIntent` in
+   `src/angee/integrate/impl.py`), and the model declares none. If one account must sign in at most one live row
+   of this backend → declare `one_integration_per_account = True` (`IntegrationImpl`: "Already connected", one
+   batched read and the credential's row lock), never a copy of it. If it reads with one of the user's accounts
+   → its `credential_blocker` composes `Integration.reads_with`, and its connect dialog offers
+   `Integration.connectable_credentials` through the `ConnectWithAccount` interface and
+   `ConnectWithAccountAction` (`src/angee/integrate/README.md`), never a local picker. If the vendor needs an OAuth preset → subclass `OAuthProviderType` with a
    unique `key` and contribute
    `"ANGEE_OAUTH_PROVIDER_TYPE_CLASSES.<key>"` (`src/angee/integrate/README.md`, `RefiningProvider` and `ContributedProvider` in `tests/integrate_fixtures.py`). If the
    connection must locate a remote resource first → `requires_connection_discovery = True` with
@@ -187,7 +190,7 @@ source addon contributes one adapter class, its registry key and its tests. Refe
 
 8. **Expose operator surfaces through the owners.** Connection test, pause/resume/disconnect, resync and
    conflict resolution already exist on the console schema and `Streams` views (the owner table in `src/angee/integrate/README.md`); a vendor
-   addon adds only vendor-specific verbs on the donor row (`ImapChannelSampling` in `src/angee/messaging_integrate_imap/models.py`)
+   addon adds only vendor-specific verbs on the donor row (`ImapChannel` in `src/angee/messaging_integrate_imap/models.py`)
    through `angee-graphql` and `angee-pages`.
 
 ## Do not

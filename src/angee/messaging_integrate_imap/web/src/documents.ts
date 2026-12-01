@@ -31,10 +31,13 @@ export const ConnectImapChannel = graphql(`
   }
 `);
 
-/** The session user's accounts of each provider whose server reads mail over IMAP, and how another one connects. */
+/**
+ * The session user's accounts of each provider whose server reads mail over IMAP, and how another one connects:
+ * a new channel's, or, given `id`, that channel's, each account with the channel's own refusal of it.
+ */
 export const ImapAccountProviders = graphql(`
-  query ImapAccountProviders {
-    imap_account_providers {
+  query ImapAccountProviders($id: ID) {
+    imap_account_providers(id: $id) {
       vendor
       label
       ...ConnectWithAccountFields

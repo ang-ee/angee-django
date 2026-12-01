@@ -28,6 +28,7 @@ from angee.graphql.testing.documents import result_data as _data
 from angee.integrate import connect as integrate_connect
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.oauth import flow
+from angee.integrate.oauth.errors import OAuthFlowError
 from angee.integrate.streams import CursorInvalid, advance_stream
 from angee.integrate_google.providers import GMAIL, GoogleType
 from angee.messaging_integrate_imap.backend import ImapChannelBackend
@@ -860,6 +861,15 @@ def test_a_provider_without_imap_is_refused_at_connect(google: _Google) -> None:
                 channel, github, user=google.admin, request=graphql_request(google.admin, session=True),
                 redirect_uri="https://console.example/integrate/oauth/callback", next_path="/",
             )
+    # A mailbox whose own registration serves it still refuses another client handed to its gate.
+    with system_context(reason="test.messaging.imap.no_imap_provider.google_mail"):
+        mail = Channel.objects.create_disconnected(google.admin, name="Mail", backend_class="imap", vendor="google")
+    with actor_context(google.admin), pytest.raises(OAuthFlowError) as raised:
+        integrate_connect.connect_integration_target(
+            mail, github, user=google.admin, request=graphql_request(google.admin, session=True),
+            redirect_uri="https://console.example/integrate/oauth/callback", next_path="/",
+        )
+    assert raised.value.code == "oauth_client_not_connectable"
 
 
 def test_a_password_channel_switches_to_a_google_account_and_back(
@@ -946,20 +956,39 @@ def test_only_the_channels_owner_switches_how_it_signs_in(google: _Google, imap_
         assert saved.credential.user_id == google.admin.pk
 
 
-def test_a_switch_keeps_the_new_mail_starting_point(google: _Google, imap_server: ImapServer) -> None:
-    """Same mailbox, same cursors: the boundary is rebound to the new sign-in, so the next sync keeps it."""
+def _set_starting_point(admin: Any, imap_server: ImapServer, channel: dict[str, Any]) -> tuple[dict[str, Any], Any]:
+    """Pause a channel reading INBOX and set its new-mail starting point; return its boundary and INBOX cursor."""
 
-    channel = _connect(google.admin, {**_CONNECT_VARIABLES, "mailboxes": ["INBOX"]})
     imap_server.folders["INBOX"] = mailbox(*(_eml(subject=str(uid)) for uid in range(1, 4)))
     with system_context(reason="test.messaging.imap.boundary.pause"):
         Channel.objects.get(sqid=channel["id"]).pause()
-    _data(execute_schema(_schema(), _PREPARE_NEW_MAIL_MUTATION, {"id": channel["id"]}, user=google.admin))
+    _data(execute_schema(_schema(), _PREPARE_NEW_MAIL_MUTATION, {"id": channel["id"]}, user=admin))
     with system_context(reason="test.messaging.imap.boundary.before"):
         before = Channel.objects.get(sqid=channel["id"])
-        boundary = before.imap_delivery_boundary()
-        cursor = current_stream(before, "messages", "INBOX").cursor
+        return dict(before.imap_delivery_boundary()), current_stream(before, "messages", "INBOX").cursor
 
-    _data(google.switch(channel, google.account("ada")))
+
+def test_a_switch_to_the_same_mailbox_keeps_the_new_mail_starting_point_even_from_a_stale_read(
+    google: _Google, imap_server: ImapServer, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A password at ``imap.gmail.com`` switched to that same address's account reads the same mailbox.
+
+    The switch writes the config the locked row holds, not the caller's copy read
+    before the starting point was set, and rebinds the boundary to the new
+    sign-in: same host, same login name (port and security apart), same cursors.
+    """
+
+    _gmail_resolves(monkeypatch)
+    channel = _connect(google.admin, {
+        **_CONNECT_VARIABLES, "host": "imap.gmail.com", "port": 993, "username": "ada@gmail.example",
+        "mailboxes": ["INBOX"],
+    })
+    with system_context(reason="test.messaging.imap.boundary.stale"):
+        stale = Channel.objects.get(sqid=channel["id"])
+    boundary, cursor = _set_starting_point(google.admin, imap_server, channel)
+    assert "delivery_mode" not in stale.config
+
+    stale.sign_in_with_account(google.account("ada"), actor=google.admin)
 
     with system_context(reason="test.messaging.imap.boundary.after"):
         after = Channel.objects.get(sqid=channel["id"])
@@ -969,6 +998,72 @@ def test_a_switch_keeps_the_new_mail_starting_point(google: _Google, imap_server
         assert kept["source_identity"] == ImapChannelBackend(after).source_identity(after.credential)
         assert current_stream(after, "messages", "INBOX").cursor == cursor
         assert after.lifecycle == "paused"
+
+
+def test_a_switch_to_another_mailbox_asks_for_a_new_starting_point(google: _Google, imap_server: ImapServer) -> None:
+    """``ada@example.com`` at ``10.0.0.4`` and the ``ada`` Google account are two mailboxes: the old binding stays.
+
+    The next sync's guard compares it with the new sign-in's and stops: "The IMAP
+    account changed. Pause the channel and set the starting point again."
+    """
+
+    channel = _connect(google.admin, {**_CONNECT_VARIABLES, "mailboxes": ["INBOX"]})
+    boundary, _cursor = _set_starting_point(google.admin, imap_server, channel)
+
+    _data(google.switch(channel, google.account("ada")))
+
+    with system_context(reason="test.messaging.imap.boundary.other"):
+        after = Channel.objects.get(sqid=channel["id"])
+        kept = after.imap_delivery_boundary()
+        assert kept["source_identity"] == boundary["source_identity"]
+        assert kept["source_identity"] != ImapChannelBackend(after).source_identity(after.credential)
+
+
+def test_a_channel_bound_to_an_account_lists_the_others_with_the_binding_that_refuses_them(google: _Google) -> None:
+    """The switch's accounts are the channel's: one it cannot take is listed with why, as the switch refuses it.
+
+    A channel connected with ``ada`` stays bound to ``ada`` after it signs in with
+    a password (``Integration.account_binding_blocker``), so ``ada`` is still its
+    own: another channel lists it "Already connected".
+    """
+
+    ada, grace = google.account("ada"), google.account("grace")
+    channel = _data(google.connect(ada))["connect_imap_account"]
+    _data(execute_schema(
+        _schema(), _UPDATE_CREDENTIAL_MUTATION,
+        {"id": channel["id"], "username": "ada@gmail.example", "password": "app-password"}, user=google.admin,
+    ))
+    bound = "This integration is connected to another account; add a new integration for this one."
+
+    def listed(variables: dict[str, Any]) -> dict[str, str | None]:
+        providers = _data(execute_schema(_schema(), _ACCOUNT_PROVIDERS_QUERY, variables, user=google.admin))
+        accounts = providers["imap_account_providers"][0]["accounts"]
+        return {account["id"]: account["blocked_reason"] for account in accounts}
+
+    assert listed({"id": channel["id"]}) == {str(ada.public_id): None, str(grace.public_id): bound}
+    assert listed({}) == {str(ada.public_id): "Already connected", str(grace.public_id): None}
+    refused = google.switch(channel, grace)
+    assert refused.errors
+    assert refused.errors[0].message == bound
+    _data(google.switch(channel, ada))
+
+
+def test_a_name_lookup_that_fails_for_now_is_reported_in_imaps_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    admin = _platform_admin("msg-imap-lookup-admin")
+    _seed_imap_vendor()
+
+    def again(*args: Any, **kwargs: Any) -> list[Any]:
+        raise socket.gaierror(socket.EAI_AGAIN, "Temporary failure in name resolution")
+
+    monkeypatch.setattr(socket, "getaddrinfo", again)
+    refused = execute_schema(_schema(), _CONNECT_MUTATION, {**_CONNECT_VARIABLES, "host": "mail.example"}, user=admin)
+
+    assert refused.errors
+    assert refused.errors[0].message == (
+        "The name lookup for IMAP host 'mail.example' failed for now or took too long. Try again."
+    )
+    with system_context(reason="test.messaging.imap.lookup.verify"):
+        assert not Channel.objects.exists()
 
 
 def test_connecting_a_typed_mailbox_tests_it_outside_any_transaction(
@@ -1022,8 +1117,8 @@ def test_a_credential_no_imap_login_uses_is_refused_by_the_channel(google: _Goog
 
 
 _ACCOUNT_PROVIDERS_QUERY = """
-query {
-  imap_account_providers {
+query ImapAccountProviders($id: ID) {
+  imap_account_providers(id: $id) {
     vendor
     label
     oauth_client

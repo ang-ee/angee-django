@@ -323,12 +323,6 @@ class Mount(Bridge, inherits="integrate.Integration"):
 
         return cast(MountBackend, self.live_impl)
 
-    def reads_with(self, credential: Any) -> bool:
-        """Whether the backend reads with ``credential``: only a backend that requires one, by integrate's rule."""
-
-        requires = type(self).objects.backend_impl(self.backend_class).requires_credential
-        return requires and super().reads_with(credential)
-
     def _next_sync_at(self, *, now: Any) -> Any:
         """Keep manual mounts unscheduled unless polling is explicitly enabled."""
 

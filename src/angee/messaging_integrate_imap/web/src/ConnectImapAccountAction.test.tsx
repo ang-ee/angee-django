@@ -30,8 +30,8 @@ vi.mock("@angee/integrate", async (original) => ({
     mocks.actions.set((props.facts as { vendor: string }).vendor, props);
     return null;
   },
-  useConnectWithAccountQuery: (document: unknown) => {
-    mocks.queried(document);
+  useConnectWithAccountQuery: (document: unknown, variables: unknown, options: unknown) => {
+    mocks.queried(document, variables, options);
     return { data: { imap_account_providers: mocks.providers }, onConnected: mocks.onConnected };
   },
 }));
@@ -89,10 +89,13 @@ describe("ConnectImapAccountAction", () => {
   test("offers one create verb per provider, each with its own accounts and mail scope", () => {
     render(<ConnectImapAccountAction />);
 
+    // A new channel's accounts, reloaded as channels change: "Already connected" counts them.
+    expect(mocks.queried).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "ImapAccountProviders" }), undefined, { models: ["messaging.Channel"] },
+    );
     expect([...mocks.actions.keys()]).toEqual(["google", "microsoft"]);
     expect(mocks.actions.get("google")).toMatchObject({
       facts: google,
-      returnRoute: "messaging.channels",
       onConnected: mocks.onConnected,
       label: "channel.imap.account.button:Google",
       title: "channel.imap.account.title:Google",
@@ -140,17 +143,19 @@ describe("SwitchImapAccountAction", () => {
     expect(mocks.actions.size).toBe(0);
   });
 
-  test("signs the channel in with the chosen account, returns to the channel, and says so", async () => {
+  test("lists this channel's accounts, signs it in with the chosen one, and says so", async () => {
     mocks.record = { recordId: "int_mail", record: { can_choose_credential: true } };
     render(<SwitchImapAccountAction />);
 
+    // The channel's own facts: each account it cannot take carries why.
+    expect(mocks.queried).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "ImapAccountProviders" }), { id: "int_mail" }, { models: ["messaging.Channel"] },
+    );
     const action = mocks.actions.get("google")!;
     expect(action).toMatchObject({
       label: "channel.imap.account.switchButton:Google",
       glyph: "auth",
       title: "channel.imap.account.switchTitle:Google",
-      returnRoute: "messaging.channels.record",
-      returnParams: { id: "int_mail" },
     });
     const result = await action.connect({ credentialId: "crd_google" }, {});
 

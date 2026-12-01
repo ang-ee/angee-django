@@ -20,13 +20,13 @@ import {
   type DescriptorField,
   type DescriptorFieldControlProps,
   type MutationDialogValues,
-  type RouteHrefParams,
 } from "@angee/ui";
 import * as React from "react";
 
 import { ConnectWithAccountFields } from "../documents";
 import { useIntegrateT } from "../i18n";
 import { ConnectAccountButton } from "./ConnectAccountButton";
+import { useConnectReturnHref } from "./ConnectOAuthButton";
 
 /** What connecting with one of the session user's accounts asks for: a consumer query's `ConnectWithAccountFields`. */
 export type ConnectWithAccountFacts = DocumentType<typeof ConnectWithAccountFields>;
@@ -50,17 +50,29 @@ export interface ConnectWithAccountQuery<TDocument extends AuthoredDocument> {
   onConnected: () => void;
 }
 
+/** What else a consumer's connect facts read, so a change to it reloads them. */
+export interface ConnectWithAccountQueryOptions {
+  /**
+   * The capability's own models its accounts' refusals read (`blocked_reason`):
+   * "Already connected" counts the capability's other rows, so creating or
+   * switching one reloads the list.
+   */
+  models?: readonly string[];
+}
+
 /**
  * Read a consumer's connect facts (a query spreading `ConnectWithAccountFields`)
- * as the session user's accounts change: the query depends on their credentials,
- * so a connected or removed account reloads it, and `onConnected` reloads it at
- * once after a manual-code connect.
+ * as the session user's accounts, and the capability's `models`, change: the
+ * query depends on their credentials and on those rows, so a connected or
+ * removed account, or a created or switched row, reloads it, and `onConnected`
+ * reloads it at once after a manual-code connect.
  */
 export function useConnectWithAccountQuery<TDocument extends AuthoredDocument>(
   document: TDocument,
   variables?: AuthoredVariables<TDocument>,
+  { models = [] }: ConnectWithAccountQueryOptions = {},
 ): ConnectWithAccountQuery<TDocument> {
-  const query = useAuthoredQuery(document, variables, { models: [CREDENTIAL_MODEL] });
+  const query = useAuthoredQuery(document, variables, { models: [CREDENTIAL_MODEL, ...models] });
   const refetch = query.refetch;
   const onConnected = React.useCallback(() => { void refetch(); }, [refetch]);
   return { data: query.data, onConnected };
@@ -69,10 +81,6 @@ export function useConnectWithAccountQuery<TDocument extends AuthoredDocument>(
 export interface ConnectWithAccountFieldOptions {
   /** The consumer's connect facts (its `ConnectWithAccount` query); none while they load. */
   facts: ConnectWithAccountFacts | null | undefined;
-  /** The consumer's route a redirect-back provider returns to once another account connected. */
-  returnRoute: string;
-  /** That route's params, when it names one record (the channel a switch signs in). */
-  returnParams?: RouteHrefParams;
   /** Called once another account connected in place (a manual-code provider), so the consumer reloads its facts. */
   onConnected?: () => void;
 }
@@ -81,22 +89,21 @@ export interface ConnectWithAccountFieldOptions {
  * The account field of a connect-with-account dialog: choose one of the session
  * user's accounts the consumer reads with (`Integration.connectable_credentials`),
  * or connect another through its OAuth client asking for its `oauth_scopes`
- * ({@link ConnectAccountButton}). A dialog with more fields composes it among
- * them; {@link ConnectWithAccountAction} is the dialog that asks for nothing else.
+ * ({@link ConnectAccountButton}), which a redirect-back provider ends on the page
+ * the user started from, as the record Connect does ({@link useConnectReturnHref}).
+ * A dialog with more fields composes it among them;
+ * {@link ConnectWithAccountAction} is the dialog that asks for nothing else.
  */
 export function useConnectWithAccountField({
   facts,
-  returnRoute,
-  returnParams,
   onConnected,
 }: ConnectWithAccountFieldOptions): DescriptorField {
   const t = useIntegrateT();
   const control = React.useCallback(
     (props: DescriptorFieldControlProps) => (
-      <AccountPicker {...props} facts={facts} returnRoute={returnRoute} returnParams={returnParams}
-        onConnected={onConnected} />
+      <AccountPicker {...props} facts={facts} onConnected={onConnected} />
     ),
-    [facts, returnRoute, returnParams, onConnected],
+    [facts, onConnected],
   );
   return React.useMemo<DescriptorField>(
     () => ({
@@ -111,7 +118,7 @@ export function useConnectWithAccountField({
 }
 
 export interface ConnectWithAccountActionProps<TResult> extends ConnectWithAccountFieldOptions {
-  /** The toolbar button's label. */
+  /** The trigger's label: a toolbar verb that adds a record, or a record-menu verb that changes one. */
   label: string;
   /** The trigger's glyph: `plus` for a verb that adds a record, another for one that changes it. */
   glyph?: string;
@@ -133,10 +140,12 @@ export interface ConnectWithAccountActionProps<TResult> extends ConnectWithAccou
 export type ConnectWithAccountVariables = { credentialId: string };
 
 /**
- * A toolbar connect verb whose dialog asks only which account to connect with,
- * then runs the consumer's connect mutation with it. The consumer supplies its
- * facts, copy and mutation; the account choice and "Connect another account" are
- * this owner's.
+ * A connect verb, on a toolbar or a record menu, whose dialog asks only which
+ * account to connect with, then runs the consumer's connect mutation with it.
+ * The consumer supplies its facts, copy and mutation; the account choice and
+ * "Connect another account" are this owner's. A toolbar verb that adds a record
+ * keeps the `plus` glyph and no notice; a record verb that changes its record
+ * passes its own `glyph` and `successMessage`.
  */
 export function ConnectWithAccountAction<TResult>({
   label,
@@ -191,8 +200,6 @@ type AccountPickerProps = DescriptorFieldControlProps & ConnectWithAccountFieldO
  */
 function AccountPicker({
   facts,
-  returnRoute,
-  returnParams,
   onConnected,
   readOnly,
   invalid,
@@ -203,6 +210,7 @@ function AccountPicker({
 }: AccountPickerProps): React.ReactElement {
   const t = useIntegrateT();
   const routeHref = useRouteHref();
+  const here = useConnectReturnHref();
   const auth = useRuntimeAuth();
   const selected = mutationDialogValueCodecs.string(value) ?? "";
   const accounts = facts?.accounts ?? [];
@@ -243,7 +251,7 @@ function AccountPicker({
       {oauthClientId ? (
         <div>
           <ConnectAccountButton oauthClientId={oauthClientId} scopes={facts?.oauth_scopes ?? []}
-            next={routeHref(returnRoute, returnParams)} label={t("connectWithAccount.connect")}
+            next={here} label={t("connectWithAccount.connect")}
             onConnected={onConnected} disabled={readOnly} />
         </div>
       ) : null}

@@ -22,8 +22,10 @@ from django.core.exceptions import FieldError, ValidationError
 from django.db import connection
 from django.db.models import F, Value
 from django.db.models.functions import Concat
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rebac import system_context
+from rebac.models import PermissionAuditEvent
 
 from angee.graphql.testing.documents import execute_schema
 from angee.graphql.testing.documents import result_data as _data
@@ -246,6 +248,47 @@ def test_a_stored_bad_secret_survives_writes_that_do_not_set_it() -> None:
     # Setting a new bad value is still refused.
     with pytest.raises(ValidationError, match="U\\+2022 BULLET"):
         OAuthClient.objects.sync_from_settings([{**entry, "client_secret": "\u2022 another-secret"}])
+
+
+def _ciphertext(client: Any) -> str:
+    """The secret column as stored: its ciphertext, which a re-encryption of the same value changes."""
+
+    column = connection.ops.quote_name(client._meta.get_field("client_secret").column)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"SELECT {column} FROM {connection.ops.quote_name(client._meta.db_table)} WHERE id = %s", [client.pk],
+        )
+        return str(cursor.fetchone()[0])
+
+
+def test_the_settings_sync_writes_no_secret_it_was_not_given() -> None:
+    """An entry without ``client_secret`` leaves the stored ciphertext as it is: the column is written as itself."""
+
+    client = _client("sync-keeps", client_secret="kept-secret")
+    stored = _ciphertext(client)
+    entry = {"slug": "sync-keeps", "display_name": "From settings", "client_id": "cid", **_ENDPOINTS}
+
+    OAuthClient.objects.sync_from_settings([entry])
+
+    assert _ciphertext(client) == stored
+    assert _stored_secret(client) == "kept-secret"
+
+
+def test_a_held_value_is_answered_from_the_row_as_loaded_reading_and_auditing_nothing() -> None:
+    """A rename of a row holding a bad secret reads its secret column no further and writes no audit row."""
+
+    client = _junk_row("held-memo")
+    column = client._meta.get_field("client_secret").column
+    with system_context(reason="tests.oauth_client_credentials.held_memo"):
+        audited = PermissionAuditEvent.objects.count()
+        with CaptureQueriesContext(connection) as queries:
+            client.display_name = "Renamed"
+            client.full_clean()
+            client.save()
+        assert PermissionAuditEvent.objects.count() == audited
+    reads = [query["sql"] for query in queries if query["sql"].lstrip().upper().startswith("SELECT")]
+    assert not [sql for sql in reads if column in sql and client._meta.db_table in sql]
+    assert _stored_secret(client) == "\u2022 synthetic-secret"
 
 
 def test_the_console_disables_a_client_holding_a_bad_secret() -> None:

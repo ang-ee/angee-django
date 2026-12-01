@@ -1,5 +1,6 @@
 """Transport-independent domain refusals."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from django.core.exceptions import NON_FIELD_ERRORS, BadRequest, ObjectDoesNotExist, PermissionDenied, ValidationError
@@ -20,20 +21,24 @@ class ErrorClassification:
         return self.code != "INTERNAL"
 
 
-def validation_error(error: BaseException | None) -> ValidationError | None:
-    """Find an authored validation refusal in an exception chain.
+def _chain(error: BaseException | None) -> Iterator[BaseException]:
+    """Walk an exception chain as Python reports it: each error, then its cause, else its unsuppressed context.
 
-    The chain is Python's own: an explicit cause, else the context, unless the
-    raise suppressed it (``raise … from None``), as :func:`exception_text` reads it.
+    A raise that suppressed its context (``raise … from None``) ends the chain,
+    and a cycle is walked once.
     """
 
     seen: set[int] = set()
     while error is not None and id(error) not in seen:
-        if isinstance(error, ValidationError):
-            return error
         seen.add(id(error))
+        yield error
         error = error.__cause__ or (error.__context__ if not error.__suppress_context__ else None)
-    return None
+
+
+def validation_error(error: BaseException | None) -> ValidationError | None:
+    """Find an authored validation refusal in an exception chain (:func:`_chain`)."""
+
+    return next((link for link in _chain(error) if isinstance(link, ValidationError)), None)
 
 
 def classify_error(error: BaseException | None) -> ErrorClassification:
@@ -57,12 +62,9 @@ def classify_error(error: BaseException | None) -> ErrorClassification:
 
 
 def exception_text(error: BaseException, *, diagnostic: bool = False) -> str:
-    """Render resolved messages, optionally retaining exception types and causes."""
-    seen: set[int] = set()
+    """Render resolved messages, optionally retaining exception types and causes (:func:`_chain`)."""
     details: list[str] = []
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
+    for current in _chain(error):
         if not isinstance(current, ValidationError):
             message = str(current)
         # Django ValidationError has error_dict only for field-keyed errors.
@@ -76,7 +78,6 @@ def exception_text(error: BaseException, *, diagnostic: bool = False) -> str:
         if not diagnostic:
             return message
         details.append(f"{type(current).__name__}: {message}")
-        current = current.__cause__ or (current.__context__ if not current.__suppress_context__ else None)
     return "; caused by ".join(details)
 
 

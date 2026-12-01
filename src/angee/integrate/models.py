@@ -118,6 +118,7 @@ from angee.integrate.oauth.errors import (
     SCOPE_NOT_IN_CATALOGUE,
     OAuthFlowError,
 )
+from angee.integrate.oauth.errors import public_message as oauth_public_message
 from angee.integrate.oauth.providers import OAuthProviderType
 from angee.integrate.oauth.registrations import operation_registrations
 from angee.integrate.oauth.state import StateFlow
@@ -2692,6 +2693,16 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
 
         return self.capability_impl_class.oauth_client
 
+    @property
+    def has_capability(self) -> bool:
+        """Whether this row is a capability's (a concrete child, or declared as one), not a bare ``Integration``.
+
+        A row without a capability needs no scopes, connects through no OAuth
+        client and admits any credential.
+        """
+
+        return (self.declared_concrete_model() or type(self)) is not apps.get_model("integrate", "Integration")
+
     def oauth_scopes_for(self, oauth_client: OAuthClient | None) -> tuple[str, ...] | None:
         """Return the scopes this capability needs from ``oauth_client`` beyond its defaults.
 
@@ -2700,7 +2711,7 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         without a capability needs none.
         """
 
-        if (self.declared_concrete_model() or type(self)) is apps.get_model("integrate", "Integration"):
+        if not self.has_capability:
             return ()
         scopes = self.capability_impl_class.oauth_scopes_for(oauth_client)
         return None if scopes is None else tuple(scopes)
@@ -2833,7 +2844,10 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         credential_model = apps.get_model("integrate", "Credential")
         accounts = (
             credential_model.objects.connected_for(user).filter(kind=CredentialKind.OAUTH)
-            .select_related("external_account", "oauth_client").order_by("pk")
+            .select_related("external_account__oauth_client", "oauth_client")
+            # The picker reads who each account is and whose grant it holds, never its tokens or a client secret.
+            .defer("material", "oauth_client__client_secret", "external_account__oauth_client__client_secret")
+            .order_by("pk")
         )
         return self.readable_credentials(accounts)
 
@@ -2926,7 +2940,7 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         read once.
         """
 
-        if (self.declared_concrete_model() or type(self)) is apps.get_model("integrate", "Integration"):
+        if not self.has_capability:
             return False
         try:
             slug = self.connection_oauth_slug()
@@ -3529,9 +3543,8 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
             row = self.lock_capability()
             if credential is not None:
                 row.admit_credential(credential)
-            if resolved_account is not _UNSET and row.account is not None and row.account_id != resolved_account.pk:
-                if row.account.provider_identity != resolved_account.provider_identity:
-                    raise OAuthFlowError(ACCOUNT_SWITCH_REFUSED, 409)
+            if resolved_account is not _UNSET and row.account_binding_blocker(resolved_account) is not None:
+                raise OAuthFlowError(ACCOUNT_SWITCH_REFUSED, 409)
             derived_pk = row.derived_credential_id
             if discovery_generation is not None:
                 if row.discovery_generation != discovery_generation or not row.discovery_pending:
@@ -3549,38 +3562,59 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
             apps.get_model("integrate", "Credential").objects.delete_unattached_derived(derived_pk)
         self.refresh_from_db()
 
-    def credential_blocker(self, credential: Credential) -> str | None:
-        """Return a public-safe refusal to attach ``credential`` to this capability, or ``None`` when admitted.
+    def account_binding_blocker(self, account: ExternalAccount | None) -> str | None:
+        """Return why this row cannot sign in as ``account``, or ``None``: it stays bound to the identity it first had.
 
-        The capability's one admission rule, its implementation's
-        (``OAuthConnectIntent.credential_blocker``): :meth:`admit_credential` raises
-        it on every attachment, and the connect picker shows it beside each account
-        the user could choose (``ConnectWithAccount``), so an account the capability
-        refuses is listed as refused rather than refused only once picked. A row
-        without a capability admits any credential.
+        A saved row bound to an account refuses another provider identity
+        (issuer, or client without one, plus subject); :meth:`attach_connection`
+        raises it as ``account_switch_refused`` under the row lock, and the connect
+        picker lists it beside each account (:meth:`credential_blockers`). Only
+        ownership transfer releases the binding.
         """
 
-        if (self.declared_concrete_model() or type(self)) is apps.get_model("integrate", "Integration"):
+        bound = self.account if self.account_id is not None else None
+        if account is None or bound is None or bound.pk == account.pk:
             return None
-        return cast("str | None", self.capability_impl.credential_blocker(credential))
+        if bound.provider_identity == account.provider_identity:
+            return None
+        return oauth_public_message(ACCOUNT_SWITCH_REFUSED)
+
+    def credential_blocker(self, credential: Credential) -> str | None:
+        """Return :meth:`credential_blockers`' answer for one credential."""
+
+        return self.credential_blockers([credential])[0]
 
     def credential_blockers(self, credentials: Sequence[Credential]) -> list[str | None]:
-        """Return :meth:`credential_blocker` for each of ``credentials``, in order, in one implementation pass."""
+        """Return the refusal of each of ``credentials`` to sign this row in, in order, or ``None`` where admitted.
 
-        if (self.declared_concrete_model() or type(self)) is apps.get_model("integrate", "Integration"):
-            return [None] * len(credentials)
-        return cast("list[str | None]", self.capability_impl.credential_blockers(credentials))
+        The row's account binding first (:meth:`account_binding_blocker`), then the
+        capability's admission (``OAuthConnectIntent.credential_blockers``, in one
+        pass): the connect picker shows it beside each account the user could
+        choose (``ConnectWithAccount``), so an account that cannot be chosen is
+        listed as refused rather than refused only once picked. A row without a
+        capability admits any credential.
+        """
+
+        admitted = (
+            cast("list[str | None]", self.capability_impl.credential_blockers(credentials))
+            if self.has_capability else [None] * len(credentials)
+        )
+        return [
+            self.account_binding_blocker(credential.external_account) or reason
+            for credential, reason in zip(credentials, admitted, strict=True)
+        ]
 
     def admit_credential(self, credential: Credential) -> None:
         """Refuse ``credential`` before it attaches to this capability, raising ``ValidationError`` on ``credential``.
 
         :meth:`attach_connection` asks the capability row on every attachment, so
         no path (connect, the console's credential patch, a reconnect) skips it.
-        The implementation raises its :meth:`credential_blocker`, under a lock where
-        its rule needs one (``OAuthConnectIntent.admit_credential``).
+        The implementation raises its admission answer, under a lock where its
+        rule needs one (``IntegrationImpl.admit_credential``); the account binding is
+        :meth:`attach_connection`'s own.
         """
 
-        if (self.declared_concrete_model() or type(self)) is apps.get_model("integrate", "Integration"):
+        if not self.has_capability:
             return
         self.capability_impl.admit_credential(credential)
 

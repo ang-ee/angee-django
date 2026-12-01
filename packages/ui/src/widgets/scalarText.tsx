@@ -131,7 +131,7 @@ function PasswordEdit({
     input.current = element;
     controlRef?.(element);
   }, [controlRef]);
-  // A shown value is masked again before its form submits, so the browser never submits it as text.
+  // A shown value is masked again before its form's DOM submit (a dialog's), so the browser never submits it as text.
   useEffect(() => {
     const form = input.current?.form;
     if (!shown || !form) return undefined;
@@ -207,8 +207,9 @@ export const phoneWidget = {
  * standard hint that keeps a browser from filling the person's saved sign-in into
  * it, when the field declares none. Beside it a toggle button ("Show <label>",
  * its state in `aria-pressed`) shows the value as typed, so a person can check
- * what they pasted; each control starts masked, is masked again before its form
- * submits, and is never spell-checked, autocorrected or capitalised. Showing it
+ * what they pasted; each control starts masked, is masked again before a dialog
+ * form's submit event (a record form saves without one, and keeps it shown), and
+ * is never spell-checked, autocorrected or capitalised. Showing it
  * keeps the field's focus and does not commit it. The read form masks a value
  * and shows nothing for none.
  */

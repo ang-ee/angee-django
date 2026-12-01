@@ -6,7 +6,7 @@ login or one of the user's OAuth accounts. Base ``messaging`` owns only the
 neutral ``Channel`` model and list/detail surface; the provider of an OAuth
 account owns its IMAP server and scope (``OAuthProviderType.imap_access``). A
 channel's switch between the two sign-ins is the channel's own
-(``ImapChannelSampling.sign_in_with_account``, ``sign_in_with_password``); these
+(``ImapChannel.sign_in_with_account``, ``sign_in_with_password``); these
 functions create the channel and dispatch to it.
 """
 
@@ -114,7 +114,7 @@ def connect_imap_account(user: Any, credential: Any) -> Any:
     """Create a channel reading ``credential``, one of ``user``'s OAuth accounts, and sign it in.
 
     The channel is named by the account's email and signed in by the channel's
-    own verb (``ImapChannelSampling.sign_in_with_account``), which checks that
+    own verb (``ImapChannel.sign_in_with_account``), which checks that
     the account is ``user``'s own, that its provider reads mail over IMAP and
     that no other channel reads it, in the same transaction: a refusal saves no
     channel. Nothing is fetched here.

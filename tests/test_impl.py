@@ -1808,7 +1808,7 @@ def test_a_create_only_selector_moves_off_a_key_not_registered_once_carrying_its
 def test_a_row_loaded_through_its_model_answers_holds_from_its_loaded_key_reading_nothing(
     django_assert_num_queries: Any,
 ) -> None:
-    """The loaded key decides; a row built without loading reads the stored column, with the context's audit row."""
+    """The loaded key decides; a row built without loading reads the stored column structurally, auditing nothing."""
 
     bridge = _retired_bridge("holds-loaded")
     field = VcsBridge._meta.get_field("backend_class")
@@ -1821,7 +1821,7 @@ def test_a_row_loaded_through_its_model_answers_holds_from_its_loaded_key_readin
     with django_assert_num_queries(0):
         assert field.holds(loaded, "retired")
         assert not field.holds(loaded, "other")
-    with django_assert_num_queries(2):
+    with django_assert_num_queries(1):
         assert field.holds(built, "retired")
 
 

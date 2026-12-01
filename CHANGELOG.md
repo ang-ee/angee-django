@@ -23,29 +23,49 @@ live in code docstrings.
   with the `google` vendor, whose client it connects through. A channel read with an account reads its provider's
   server at every sign-in (`ImapChannelBackend.server`); nothing is copied into its config, and a typed host stays
   there unread. One account reads one mailbox: an account another IMAP channel reads is refused "Already connected"
-  under the credential's lock, as a Google calendar's is. **Sign in with a Google account** on an IMAP channel and
-  **Update credential** switch it between a password and an account, both on the channel
-  (`ImapChannelSampling.sign_in_with_account`, `sign_in_with_password`), both only by its owner holding `write`
-  (`Integration.can_choose_credential`, projected as `can_choose_credential`); the replaced username and password
-  are retired, and a new-mail starting point is rebound to the new sign-in. A credential admission rule now lives
-  on the capability's implementation alone (`OAuthConnectIntent.credential_blocker`, `credential_blockers`,
-  `admit_credential`), which `Integration` asks; the delegating copies on `CalendarSource`, `Directory` and their
-  backend defaults are gone, and `Mount`'s rule moved to `MountBackend`. The account picker reads the person's
-  accounts once and judges them in one pass (`Integration.readable_credentials`): a constant number of statements,
-  and no audit row per account. **Connect IMAP** with a typed host tests the
+  under the credential's lock, by the rule a Google calendar source now shares
+  (`IntegrationImpl.one_integration_per_account`, one batched read and one lock, which both backends declare; their
+  copies are gone). **Sign in with a Google
+  account** on an IMAP channel and **Update credential** switch it between a password and an account, both on the
+  channel (`ImapChannel`, formerly `ImapChannelSampling`: `sign_in_with_account`, `sign_in_with_password`), on the
+  row read under its lock, both only by its owner holding `write` (`Integration.can_choose_credential`, projected as
+  `can_choose_credential`, which both record verbs wait for); the replaced username and password are retired. A
+  new-mail starting point is rebound to the new sign-in when it reads the same mailbox (the same host and login
+  name, `ImapChannelBackend.mailbox`); a switch to another mailbox stops the next sync until a new starting point is
+  set. The switch's dialog lists the channel's own accounts (`imap_account_providers(id:)`), each one it cannot take
+  with why: a channel stays bound to the account it was first connected as (`Integration.account_binding_blocker`,
+  also after it signs in with a password, so that account stays its own). A credential admission rule now lives on
+  the capability's implementation alone (`OAuthConnectIntent.credential_blocker`, its own refusals, and
+  `credential_blockers`, the batch answer), which `Integration` asks, the row's account binding first
+  (`Integration.credential_blockers`, which the single `credential_blocker` derives from); the delegating copies on
+  `CalendarSource`, `Directory` and `Channel` and their backend defaults are gone, and `Mount`'s rule moved to
+  `MountBackend` (`Mount.reads_with` is gone). The account picker reads the person's accounts once, without their
+  tokens or a client secret, and judges them in one pass (`Integration.readable_credentials`): a constant number of
+  statements, and no audit row per account, for a mailbox and a calendar source alike. **Connect IMAP** with a
+  typed host tests the
   unsaved channel and login outside any transaction, resolving the host within the backend's timeout, before
   anything is saved: a host that does not resolve or a refused login fails the connect with the backend's message.
-  `validation_error` honours `raise … from None`, as `exception_text` does, so a public refusal raised that way
-  keeps its words in GraphQL. Messaging's typed channel connects are `transient`. **Changed contract:** the
+  A name lookup that fails for now or outlasts the timeout is reported in IMAP's words. `validation_error` honours
+  `raise … from None`, as `exception_text` does (one chain walk), so a public refusal raised that way keeps its
+  words in GraphQL. `connect_integration_target` refuses a client handed to it that cannot serve the capability
+  (`oauth_client_not_connectable`). Messaging's channel connects, typed and pairing, are `transient`; a further
+  connect verb on the Channels toolbar is a child of its own (`connectActions`, on poll and live bridges alike; a
+  colliding id fails). **Changed contract:** the
   `Integration.connection_oauth_scopes` property is replaced by `Integration.oauth_scopes_for(oauth_client)`;
   `Integration.connectable_credentials` returns a list ordered by id, not a queryset; `is_oauth_connectable` and
   `can_connect` take `ready`, the registrations by slug
   (`angee.integrate.oauth.registrations.operation_registrations`), for `ready_slugs`; `connect_imap_channel`
-  refuses to run inside a transaction; `ChannelManager.create_disconnected` takes `vendor`.
-  **Upgrade:** regenerate the console SDL and `@angee/gql` (`imap_account_providers`, `connect_imap_account`,
+  refuses to run inside a transaction; `ChannelManager.create_disconnected` takes `vendor`; an implementation's
+  `credential_blocker` is its own refusal, and a model-level override of `Integration.credential_blocker` is no
+  longer consulted; `@angee/integrate`'s `ConnectWithAccountAction` and `useConnectWithAccountField` drop
+  `returnRoute` (another account connects back to the page the connect started on, `useConnectReturnHref`), and
+  `useConnectWithAccountQuery` takes `{ models }`.
+  **Upgrade:** regenerate the console SDL and `@angee/gql` (`imap_account_providers(id:)`, `connect_imap_account`,
   `update_imap_channel_account`, `can_choose_credential`, `OAuthClientType.client_credential_problem`); a channel
-  connected through Google before this offers **Connect** to add the mail scope. No Microsoft preset ships yet,
-  so Outlook mailboxes still sign in with a password.
+  connected through Google before this offers **Connect** to add the mail scope. An OAuth-read channel that held a
+  new-mail starting point under a typed port or a security mode other than `ssl` now binds it to its provider's
+  server (`imap.gmail.com`, implicit TLS), so its next sync asks for the starting point again. No Microsoft preset
+  ships yet, so Outlook mailboxes still sign in with a password.
 
 - `angee.integrate`: **An OAuth client's id and secret hold printable ASCII only.** RFC 6749 defines both as
   `VSCHAR` (`%x20-7E`); `client_credential_problem` is the one rule. Their columns (`OAuthClientIdField`,
@@ -60,12 +80,17 @@ live in code docstrings.
   (`OAuthClientProtocol`), so it never reaches the provider as `invalid_client`, and that refusal
   (`client_not_configured`) marks no user's grant failed. The console form shows `client_credential_problem`,
   which says which value to re-enter. Readiness still reads no secret.
-  **Upgrade:** nothing to run. The columns deconstruct to their former fields; `makemigrations --check` on the
-  AP stack reports no change. Re-enter a secret the form reports.
+  A write that leaves a value as loaded writes the column as itself: a settings sync without a secret neither
+  re-encrypts nor audits it. The held-value mechanism is `ImplClassField`'s, lifted into `angee.base.fields`
+  (`HeldValueMixin`, with its loaded-value memo, `ImplDefaultsMixin.loaded_value`, formerly `loaded_impl_key`) and
+  composed by both columns; its stored-value read is structural, writing no audit row.
+  **Upgrade:** nothing to run. The columns deconstruct to their former fields, so no migration is needed. Re-enter a
+  secret the form reports.
 
 - `@angee/ui`: **A password field can be shown.** `PasswordEdit` carries a labelled toggle button ("Show <label>",
   its state in `aria-pressed`) that shows the value as typed, so a person can check what they pasted. Every field
-  starts masked, is masked again before its form submits, keeps its autocomplete hint, and is never spell-checked,
+  starts masked, is masked again before a dialog form submits (a record form's Save sends no submit event, so a
+  value shown there stays shown), keeps its autocomplete hint, and is never spell-checked,
   autocorrected or capitalised; pressing the toggle keeps focus in the field. The Email, URL, Phone and Password
   fallback labels are `ui` messages.
 
