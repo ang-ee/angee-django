@@ -94,6 +94,11 @@ live in code docstrings.
   autocorrected or capitalised; pressing the toggle keeps focus in the field. The Email, URL, Phone and Password
   fallback labels are `ui` messages.
 
+- Addons lock django-zed-rebac 0.39.2, a patch under the existing pin: the first
+  read of a broad actor in a process no longer recompiles every constant arm.
+  **Upgrade:** relock (`uv lock --refresh --upgrade-package django-zed-rebac`)
+  and run the chain.
+
 - Addons lock django-zed-rebac 0.39.1, a patch under the existing pin.
   **Upgrade:** relock (`uv lock --refresh --upgrade-package django-zed-rebac`)
   and run the chain. `manage.py check` now warns `rebac.W017` for a `REBAC_*`
