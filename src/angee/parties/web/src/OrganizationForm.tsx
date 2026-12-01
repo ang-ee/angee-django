@@ -41,7 +41,7 @@ export function useOrganizationFields(): React.ReactElement {
       </Group>
       {containerContents(extraFields)}
       <Group label={t("common.notes")} pane="notes" columns={1}>
-        <Field name="notes" />
+        <Field name="notes" widget="textarea" />
       </Group>
     </>
   );

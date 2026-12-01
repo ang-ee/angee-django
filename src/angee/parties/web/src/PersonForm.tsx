@@ -71,7 +71,7 @@ export function personFields(t: ReturnType<typeof usePartiesT>, extraFields: Rea
     </Group>
     {extraFields}
     <Group label={t("common.notes")} pane="notes" columns={1}>
-      <Field name="notes" />
+      <Field name="notes" widget="textarea" />
     </Group>
   </>;
 }
