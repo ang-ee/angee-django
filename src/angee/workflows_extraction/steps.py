@@ -9,7 +9,7 @@ from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from angee.agents.models import InferenceModelUnavailable
+from angee.agents.models import InferenceModelUnavailable, inference_model_field
 from angee.base.implementations import resolve_impl_class
 from angee.extraction.acquisition import (
     ExtractionConfig,
@@ -137,7 +137,7 @@ class RecognizePageInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     page: PageCarrier
-    model_id: str | None = None
+    model_id: str | None = inference_model_field(ExtractionRole.RECOGNITION)
 
 
 class RecognizePageStep(_IOStep, Step[RecognizePageInput, RecognitionOutput, InferenceConfig]):
@@ -151,7 +151,9 @@ class RecognizePageStep(_IOStep, Step[RecognizePageInput, RecognitionOutput, Inf
         """Validate access and retain typed text bound to the requested page."""
         value = ctx.input
         file = ctx.load(apps.get_model("storage.File"), value.page.image_file_id)
-        model = _model(ctx, value.model_id, ExtractionRole.RECOGNITION)
+        model = apps.get_model("agents.InferenceModel").objects.choose(
+            ctx.actor, ExtractionRole.RECOGNITION, model=value.model_id, catalogue_default=False,
+        )
         ctx.heartbeat()
         ctx.begin_effect()
         try:
@@ -180,8 +182,8 @@ class ProcessEvidenceInput(BaseModel):
     recognition: list[MapItem[RecognitionOutput]]
     target_model: str
     target_id: str
-    model_id: str | None = None
-    recognition_model_id: str | None = None
+    model_id: str | None = inference_model_field(ExtractionRole.MAPPING)
+    recognition_model_id: str | None = inference_model_field(ExtractionRole.RECOGNITION)
     identity_mapping: dict[str, str] = Field(default_factory=dict)
     retired_identities: dict[str, str] = Field(default_factory=dict)
 
@@ -307,6 +309,7 @@ class ProcessEvidenceStep(_IOStep, Step[ProcessEvidenceInput, ProcessEvidenceOut
             result = replace(
                 result, provider_metadata={**(result.provider_metadata or {}), "unresolved_reasons": holds}
             )
+        inference_models = apps.get_model("agents.InferenceModel").objects
         evidence = model.objects.retain_result(
             sources=sources,
             pages=value.prepared.pages,
@@ -317,8 +320,12 @@ class ProcessEvidenceStep(_IOStep, Step[ProcessEvidenceInput, ProcessEvidenceOut
             profile=ctx.config.profile,
             profile_config=profile_config,
             schema=ctx.config.schema_,
-            model=_model(ctx, value.model_id, ExtractionRole.MAPPING),
-            recognition_model=_model(ctx, value.recognition_model_id, ExtractionRole.RECOGNITION),
+            model=inference_models.choose(
+                ctx.actor, ExtractionRole.MAPPING, model=value.model_id, catalogue_default=False,
+            ),
+            recognition_model=inference_models.choose(
+                ctx.actor, ExtractionRole.RECOGNITION, model=value.recognition_model_id, catalogue_default=False,
+            ),
             request_key=ctx.idempotency_key,
             failure=failure,
             error_code="source_hold" if holds else None,
@@ -339,7 +346,7 @@ class InferEvidenceInput(BaseModel):
     base_extraction_id: str
     base_revision: int = Field(ge=1)
     allow_inference: bool = True
-    model_id: str | None = None
+    model_id: str | None = inference_model_field(ExtractionRole.MAPPING)
     target_model: str
     target_id: str
     identity_mapping: dict[str, str] = Field(default_factory=dict)
@@ -424,10 +431,14 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
                     "stage": "inference", "code": "model_unavailable", "reason": "Select an inference model.",
                 },
             ), outcome="inference_failed")
+        inference_models = apps.get_model("agents.InferenceModel").objects
         try:
-            inference_model = _model(ctx, selected_model_id, ExtractionRole.MAPPING)
-            recognition_model = _model(
-                ctx, str(base.recognition_model.sqid) if base.recognition_model_id else "", ExtractionRole.RECOGNITION
+            inference_model = inference_models.choose(
+                ctx.actor, ExtractionRole.MAPPING, model=selected_model_id, catalogue_default=False,
+            )
+            recognition_model = inference_models.choose(
+                ctx.actor, ExtractionRole.RECOGNITION, catalogue_default=False,
+                model=str(base.recognition_model.sqid) if base.recognition_model_id else None,
             )
         except (PermissionDenied, InferenceModelUnavailable) as error:
             return ctx.done(InferEvidenceOutput(
@@ -509,11 +520,3 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
             ),
             outcome=outcome,
         )
-
-
-def _model(ctx: Any, public_id: str | None, role: ExtractionRole) -> Any:
-    if not public_id:
-        return None
-    model = ctx.load(apps.get_model("agents.InferenceModel"), public_id)
-    model.require_usable(ctx.actor, role, uses=role.accepted_model_uses)
-    return model
