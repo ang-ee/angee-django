@@ -17,6 +17,25 @@ use `agents.InferenceModel.infer`. Consumers hold a protected reference to
 its typed accessors. An absent fact raises `KeyError`; a retained JSON null stays
 `None`. Candidates awaiting identity correspondence cannot be read by identity.
 
+Use `Extraction.objects.current_for(target, profile=..., schema=..., actor=...)`
+to resolve a pinned source contract. The returned `CurrentExtraction.anchor` is
+the first retained evidence row of the contract, suitable for a stable reference
+alongside the logical document identity. `current_for_attempt(anchor, ...)` resolves
+its current attempt. `current_documents` denotes identities whose selectors refer
+to values in that attempt, including partial reads with proven correspondence.
+A fresh attempt that cannot prove continuity of a previously grounded fact is
+held for review. If a failed or held attempt retained an earlier map, those selectors
+belong to `identity_authority`. Historical selectors cannot read current candidate
+values. Profiles and schemas keep independent authority, with compatible retained
+history reused. A different profile or schema cannot replace an anchored head.
+
+`ExtractionProfile.require_retention` admits the concrete actor before capture.
+The default requires target write. A declared profile can admit derived capture
+on its own source authorization. Explicit remapping or retirement requires the
+profile's correspondence authority. Extraction independently verifies the
+readability of the target and sources and validates their retained digests and
+carrier identities.
+
 The `workflows_extraction` adapter's `document_extraction` definition prepares
 pages once, maps recognition over raster pages, collects partial results, and
 retains processed evidence or a source hold. `infer_evidence` consumes that

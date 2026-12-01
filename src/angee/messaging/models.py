@@ -58,7 +58,7 @@ from angee.base.fields.state import StateField
 from angee.base.locks import task_locks_are_cross_process
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel, AngeeModel
-from angee.base.models.locks import OptimisticLockMixin
+from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
@@ -84,7 +84,7 @@ from angee.messaging.backends import (
     PairingActionError,
 )
 from angee.messaging.constants import DELIVERY_TASK_EXPIRES
-from angee.messaging.delivery import queue_message_delivery
+from angee.messaging.delivery import DeliveryAdmission, DeliveryAdmissionRef, queue_message_delivery
 from angee.messaging.email import header_text
 from angee.messaging.managers import (
     ChannelManager,
@@ -130,6 +130,7 @@ from angee.messaging.source_copies import SourceCopyMixin
 from angee.parties.models import Handle
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryMergeableUnscopedManager
+from angee.provenance.evidence import EvidenceReference
 from angee.provenance.statements import (
     SourceKind,
 )
@@ -995,6 +996,7 @@ class Message(
     ResourceLoadMixin,
     TaggedModel,
     TrashMixin,
+    ImmutableFieldsMixin,
     OptimisticLockMixin,
     AuditMixin,
     AngeeDataModel,
@@ -1127,6 +1129,13 @@ class Message(
     """Draft release, queued retry, or idle UNCERTAIN recovery horizon."""
     delivery_lease_until = models.DateTimeField(null=True, blank=True)
     """Pending dispatch or live claim deadline; unleased queues stay inert."""
+    delivery_admission_kind = ImplClassField(
+        DeliveryAdmission, default=DeliveryAdmission.key, create_only=True, editable=False,
+    )
+    delivery_admission = models.JSONField(default=dict, blank=True, editable=False)
+    delivery_superseded = models.BooleanField(default=False, editable=False)
+    """A retained message whose previous attempt may reconcile but cannot send again."""
+    immutable_fields = ("delivery_admission_kind", "delivery_admission")
     delivery_claim = models.UUIDField(null=True, blank=True, editable=False)
     """Committed effect marker and settlement fence for the current provider attempt."""
     delivery_started_at = models.DateTimeField(null=True, blank=True, editable=False)
@@ -1242,10 +1251,21 @@ class Message(
         return bool(self.delivery_possibly_accepted)
 
     @property
+    def delivery_admission_ref(self) -> DeliveryAdmissionRef | None:
+        """Return the durable fresh-effect policy and its subject, if one was declared."""
+        if self.delivery_admission_kind == DeliveryAdmission.key:
+            return None
+        return DeliveryAdmissionRef(
+            str(self.delivery_admission_kind),
+            EvidenceReference.model_validate(self.delivery_admission["subject"]),
+            self.delivery_admission["context"],
+        )
+
+    @property
     def delivery_blocked(self) -> bool:
         """Whether removal, discard, or a provider identity collision prevents a send."""
 
-        if self.is_trashed and not self.delivery_needs_reconciliation:
+        if (self.is_trashed or self.delivery_superseded) and not self.delivery_needs_reconciliation:
             return True
         return bool(self.local_fact("delivery_conflict"))
 
@@ -1297,7 +1317,7 @@ class Message(
         allowed = (
             (self.MessageStatus.UNCERTAIN, self.MessageStatus.FAILED) if retry else (self.MessageStatus.UNCERTAIN,)
         )
-        if self.status not in allowed or self.delivery_blocked:
+        if self.status not in allowed or self.delivery_blocked or retry and self.delivery_superseded:
             return ValidationError(
                 "Retry requires a retained failed or uncertain delivery; acknowledgement requires uncertainty."
             )
@@ -1358,6 +1378,11 @@ class Message(
             ),
         )
         indexes = (
+            models.Index(
+                fields=("delivery_admission_kind", "-id"),
+                condition=~models.Q(delivery_admission_kind=DeliveryAdmission.key),
+                name="ix_message_delivery_admit",
+            ),
             models.Index(
                 fields=("id",), condition=models.Q(status="uncertain", delivery_operator_only=False),
                 name="ix_message_uncertain",

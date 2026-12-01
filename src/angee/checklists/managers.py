@@ -23,7 +23,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import cached_property
+from functools import cached_property, reduce
+from operator import and_
 from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 from django.apps import apps
@@ -45,10 +46,16 @@ from angee.base.expressions import JSONArraySubquery
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_for
-from angee.base.permissions import _arrows, effective_rebac_definition, require_rebac_queryset
+from angee.base.permissions import _arrows, candidate_relationships, effective_rebac_definition, require_rebac_queryset
 from angee.base.prefetch import InstancePrefetch
-from angee.base.querysets import AngeeQuerySet
-from angee.checklists.contracts import ATTENTION_STATUSES, PASSING_STATUSES, Checklist, ChecklistStatus
+from angee.base.querysets import AngeeQuerySet, row_lock_queryset
+from angee.checklists.contracts import (
+    ATTENTION_STATUSES,
+    PASSING_STATUSES,
+    Checklist,
+    ChecklistFinding,
+    ChecklistStatus,
+)
 from angee.provenance.evidence import EvidenceReference, readable_records
 
 if TYPE_CHECKING:
@@ -395,8 +402,23 @@ class ChecklistStatuses(models.Func):
             default=self._value(models.F("status"), False),
             output_field=output,
         )
-        latest = self._results().filter(key=key).annotate(_item=item).order_by(*LATEST_ORDER)
-        return Coalesce(models.Subquery(latest.values("_item")[:1]), not_checked, output_field=output)
+        return Coalesce(self._latest_item(key, item), not_checked, output_field=output)
+
+    def _latest_item(self, key: str, value: models.Expression, *, record: str = "pk") -> models.Subquery:
+        latest = self._results(record).filter(key=key).annotate(_item=value).order_by(*LATEST_ORDER)
+        return models.Subquery(latest.values("_item")[:1])
+
+    def _replacement_is_current(self, key: str) -> models.Q:
+        latest = self._latest_item(
+            key,
+            models.Case(
+                models.When(self._shown() & self._fresh(), then=models.Value(True)),
+                default=models.Value(False),
+                output_field=models.BooleanField(),
+            ),
+            record="object_id",
+        )
+        return models.Q(Coalesce(latest, models.Value(False), output_field=models.BooleanField()))
 
     def _retired_status(self) -> models.Subquery:
         """The strongest attention status among the readable latest results of retired keys."""
@@ -417,6 +439,10 @@ class ChecklistStatuses(models.Func):
             .annotate(_strength=strength)
             .order_by("_strength")
         )
+        for key, replacements in sorted(self.checklist.supersessions.items()):
+            if replacements:
+                complete = reduce(and_, (self._replacement_is_current(item) for item in replacements))
+                alerting = alerting.exclude(models.Q(key=key) & complete)
         return models.Subquery(alerting.values("status")[:1], output_field=models.CharField(null=True))
 
     def _columns(self) -> tuple[list[models.Expression], _InputColumn | None, list[models.Expression]]:
@@ -690,6 +716,11 @@ def assessment(
         )
         for key, entry in sorted(by_key.items())
         if checklist.item(key) is None and entry.result.status in ATTENTION_STATUSES
+        and not (
+            (replacements := checklist.supersessions.get(key))
+            and all(item_statuses.get(item, ChecklistStatus.NOT_CHECKED) != ChecklistStatus.NOT_CHECKED
+                    and not stale.get(item) for item in replacements)
+        )
     )
     categories = statuses.get("categories") or {}
     groups = tuple(
@@ -749,6 +780,10 @@ class ChecklistResultQuerySet[ResultT: ChecklistResult](AppendOnlyQuerySet[Resul
 _ChecklistResultManagerBase = AngeeManager.from_queryset(ChecklistResultQuerySet)
 
 
+class StaleChecklistRevision(ValidationError):
+    """The evaluated checklist inputs are no longer current."""
+
+
 class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBase[ResultT]):
     """Records results and reads them through the one status rule."""
 
@@ -774,16 +809,79 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         result's own ``create`` gate requires the record type's declared write.
         """
 
-        model = type(record)
+        finding = ChecklistFinding(key, status, detail, evidence)
+        checklist = self._checklist(record)
+        with transaction.atomic():
+            token = self.revision(record)
+            return self._append(record, checklist, finding, token or "")
+
+    @staticmethod
+    def _checklist(record: ChecklistMixin) -> Checklist:
         if not isinstance(record, _mixin()):
-            raise TypeError(f"{model._meta.label} does not compose ChecklistMixin.")
-        if model.checklist().item(key) is None:
-            raise ValidationError({"key": f"{model._meta.label} declares no checklist item {key!r}."})
-        if status not in ChecklistStatus.values:
-            raise ValidationError({"status": f"{status!r} is not a checklist status."})
-        if status == ChecklistStatus.NOT_CHECKED:
+            raise TypeError(f"{type(record)._meta.label} does not compose ChecklistMixin.")
+        return type(record).checklist()
+
+    def _require_evaluation(self, record: ChecklistMixin) -> None:
+        if is_sudo():
+            return
+        actor = current_actor()
+        if actor is not None:
+            candidate = self.model(**generic_target(record).lookups(self.model, "record"))
+            policy = candidate_relationships(candidate, "target_write")
+            if policy is not None and policy.allows(actor, "target_write"):
+                return
+        raise PermissionDenied("The actor cannot evaluate this record's checklist.")
+
+    def revision(self, record: ChecklistMixin) -> str | None:
+        """Capture the exact canonical read token in the authorized evaluation snapshot."""
+        self._checklist(record)
+        self._require_evaluation(record)
+        return self._revision(record)
+
+    @staticmethod
+    def _revision(record: ChecklistMixin) -> str | None:
+        model = type(record)
+        expression = model.checklist_revision_expression()
+        if expression is None:
+            return None
+        return model._base_manager.filter(pk=record.pk).annotate(
+            _checklist_revision=expression,
+        ).values_list("_checklist_revision", flat=True).get()
+
+    def record_batch(
+        self, record: ChecklistMixin, *, revision: str | None, results: Iterable[ChecklistFinding],
+    ) -> tuple[ResultT, ...]:
+        """Compare and publish every declared result together.
+
+        The caller captures the revision in the snapshot its evaluators read.
+        An evaluator failure is an explicit unresolved finding, so its siblings
+        still publish. The caller's reference writers share the subject lock
+        or contribute versions/query membership to the canonical revision.
+        """
+        checklist = self._checklist(record)
+        self._require_evaluation(record)
+        findings = tuple(results)
+        by_key = {finding.key: finding for finding in findings}
+        if len(by_key) != len(findings) or by_key.keys() != set(checklist.keys):
+            raise ValidationError({"results": "A batch requires exactly one finding for every declared item."})
+        model = type(record)
+        with transaction.atomic():
+            row_lock_queryset(model, no_key=True).get(pk=record.pk)
+            self._require_evaluation(record)
+            if revision is None or revision != self._revision(record):
+                raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")
+            return tuple(self._append(record, checklist, by_key[key], revision) for key in checklist.keys)
+
+    def _append(
+        self, record: ChecklistMixin, checklist: Checklist, finding: ChecklistFinding, token: str,
+    ) -> ResultT:
+        if checklist.item(finding.key) is None:
+            raise ValidationError({"key": f"{type(record)._meta.label} declares no checklist item {finding.key!r}."})
+        if finding.status not in ChecklistStatus.values:
+            raise ValidationError({"status": f"{finding.status!r} is not a checklist status."})
+        if finding.status == ChecklistStatus.NOT_CHECKED:
             raise ValidationError({"status": "A result records an outcome; not checked is the absence of one."})
-        links = list(dict.fromkeys(evidence))
+        links = list(dict.fromkeys(finding.evidence))
         evidence_model = _evidence_model()
         for link in links:
             evidence_model.validate_target(link)
@@ -793,33 +891,21 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
                 readable_records([EvidenceReference.of(link) for link in links], [actor])
         elif not is_sudo():
             raise PermissionDenied("Recording a checklist result without an actor requires a named system context.")
-        revision = model.checklist_revision_expression()
-        token = (
-            ""
-            if revision is None
-            else model._base_manager.filter(pk=record.pk)
-            .annotate(
-                _checklist_revision=revision,
-            )
-            .values_list("_checklist_revision", flat=True)
-            .get()
+        result = self.create(
+            key=finding.key,
+            status=finding.status,
+            detail=finding.detail,
+            revision=token,
+            **generic_target(record).lookups(self.model, "record"),
         )
-        with transaction.atomic():
-            result = self.create(
-                key=key,
-                status=status,
-                detail=detail,
-                revision=token or "",
-                **generic_target(record).lookups(self.model, "record"),
-            )
-            if links:
-                with system_context(reason="checklists.record_evidence"):
-                    evidence_model.objects.bulk_create(
-                        [
-                            evidence_model(result=result, **generic_target(link).lookups(evidence_model, "record"))
-                            for link in links
-                        ]
-                    )
+        if links:
+            with system_context(reason="checklists.record_evidence"):
+                evidence_model.objects.bulk_create(
+                    [
+                        evidence_model(result=result, **generic_target(link).lookups(evidence_model, "record"))
+                        for link in links
+                    ]
+                )
         return result
 
     def delete_for_record(self, record: models.Model) -> int:

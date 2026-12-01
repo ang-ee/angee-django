@@ -526,6 +526,27 @@ def test_read_only_target_access_cannot_retain_or_advance_lineage(evidence, exis
         assert ExtractionLineage.objects.get(pk=base.lineage_id).head_id == base.pk
 
 
+def test_profile_can_admit_derived_capture_without_admitting_correspondence(evidence, monkeypatch):
+    retain, values = evidence
+    owner = values["actor"]
+    target = values["target"]
+    reader = get_user_model().objects.create_user(username="derived-capture-reader")
+    target.with_actor(owner).grant_record_access("viewer", reader)
+    default = NotesProfile.require_retention
+
+    def derived_capture(cls, source, *, actor, correspondence):
+        if correspondence:
+            default(source, actor=actor, correspondence=True)
+        else:
+            source.require_access("read", actor=actor)
+
+    monkeypatch.setattr(NotesProfile, "require_retention", classmethod(derived_capture))
+    retained = retain(actor=reader)
+    assert retained.created_by_id == reader.pk
+    with pytest.raises(PermissionDenied, match="Write access"):
+        retain(actor=reader, request_key="replace-identities", identity_mapping={"/documents/0": "new"})
+
+
 def test_actor_scoped_carrier_reads_do_not_join_guarded_sources_around_an_elevated_base_copy(evidence):
     """The reader's carrier and page reads stay in its scope; retaining over its base copies the base as system work."""
     retain, values = evidence

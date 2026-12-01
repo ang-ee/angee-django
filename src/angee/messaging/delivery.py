@@ -10,21 +10,72 @@ Advisory task locks reduce contention; the persisted row fence is authoritative.
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from contextlib import ExitStack
+from dataclasses import dataclass
 from typing import Any
 
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.views.decorators.debug import sensitive_variables
 from rebac import system_context
 
+from angee.base.implementations import ImplBase
 from angee.base.locks import record_lock_key, task_lock
 from angee.integrate.errors import IntegrationError, safe_integration_failure
 from angee.jobs.enqueue import celery_app, enqueue_task
 from angee.messaging.backends import DeliveryOutcome, DeliveryUncertain
 from angee.messaging.constants import DELIVER_MESSAGE_TASK, DELIVERY_TASK_EXPIRES
+from angee.provenance.evidence import EvidenceReference
 
 logger = logging.getLogger(__name__)
+
+
+class DeliveryDeferred(Exception):
+    """The owner's admission is busy; native queue recovery may try it again."""
+
+
+class ConfirmedDeliveryAbsent(Exception):
+    """Reconciliation confirmed absence and already settled denied or deferred admission."""
+
+    def __init__(self, status: str) -> None:
+        self.status = status
+
+
+@dataclass(frozen=True, slots=True)
+class DeliveryAdmissionRef:
+    """A declared policy and the stable argument retained for each fresh send."""
+
+    key: str
+    subject: EvidenceReference
+    context: Mapping[str, Any]
+
+    def stored(self) -> dict[str, Any]:
+        """Serialize the canonical subject and the admission owner's own context."""
+        if self.subject.pointer:
+            raise ValidationError("Delivery admission requires a whole subject record.")
+        return {"subject": self.subject.model_dump(mode="json"), "context": dict(self.context)}
+
+
+class DeliveryAdmission(ImplBase):
+    """A declared send policy, selected once on a native Message.
+
+    ``admit`` runs inside the claim transaction before Messaging locks the
+    Message. Acquire domain locks in the same order as the producing owner,
+    then recheck the current fact revision, readiness and actual recipient.
+    Return to permit a fresh effect, raise DeliveryDeferred for temporary
+    contention, or raise PermissionDenied/ValidationError to supersede it.
+    The durable subject and arguments are on ``message.delivery_admission_ref``.
+    """
+
+    registry_setting = "ANGEE_MESSAGING_DELIVERY_ADMISSION_CLASSES"
+    key = "unguarded"
+    label = "Unguarded delivery"
+
+    @classmethod
+    def admit(cls, message: Any, context: Mapping[str, Any]) -> None:
+        """The default envelope has no opt-in product admission policy."""
 
 
 def queue_message_delivery(message: Any) -> bool:
@@ -49,7 +100,9 @@ def queue_message_delivery(message: Any) -> bool:
     return True
 
 
-def _record_failed_delivery(model: Any, pk: Any, *, token: str, claim: Any, error: Exception) -> str:
+def _record_failed_delivery(
+    model: Any, pk: Any, *, token: str, claim: Any, error: Exception, fresh_claim: bool,
+) -> str:
     """Record ``error`` as the delivery's settlement; called outside any handler of it.
 
     A transport's exception can quote the mail (a server's reply echoing a recipient, a line or a
@@ -59,7 +112,7 @@ def _record_failed_delivery(model: Any, pk: Any, *, token: str, claim: Any, erro
     """
 
     try:
-        return model.objects.record_delivery(pk, token=token, claim=claim, error=error)
+        return model.objects.record_delivery(pk, token=token, claim=claim, error=error, fresh_claim=fresh_claim)
     except Exception as settlement:
         failed = settlement
     kinds = type(error).__name__ + (f" ({type(error.__cause__).__name__})" if error.__cause__ is not None else "")
@@ -87,22 +140,26 @@ def run_message_delivery(model_label: str, pk: Any, external_id: str) -> dict[st
     with system_context(reason="messaging.delivery.run"), task_lock(lock_key) as acquired:
         if not acquired:
             return {"ok": True, "skipped": True, "reason": "delivery-already-running"}
-        message = model.objects.claim_delivery(pk, token=external_id)
+        candidate = model.objects.sudo(reason="messaging.delivery.candidate").filter(
+            pk=pk, external_id=external_id, status__in=("queued", "uncertain"),
+        ).first()
+        skipped = {"ok": True, "skipped": True, "reason": "missing-or-stale-or-held"}
+        if candidate is None:
+            return skipped
+        reconcile = candidate.status == "uncertain"
+        if candidate.delivery_held or candidate.delivery_blocked:
+            return skipped
+
+        def claim() -> Any:
+            return model.objects.claim_delivery(pk, token=external_id, reconcile=reconcile)
+
+        skipped = {"ok": True, "delivered": False, "status": "uncertain"} if reconcile else skipped
         backend: Any = None
-        if message is None:
-            uncertain = model.objects.sudo(reason="messaging.delivery.reconcile").filter(
-                pk=pk, external_id=external_id, status="uncertain",
-            ).first()
-            if uncertain is None:
-                return {"ok": True, "skipped": True, "reason": "missing-or-stale-or-held"}
-            message = model.objects.claim_delivery(pk, token=external_id, reconcile=True)
-            if message is None:
-                return {"ok": True, "delivered": False, "status": "uncertain"}
-        reconciling = message.delivery_needs_reconciliation
+        reconciling = candidate.delivery_needs_reconciliation
         try:
             refusal: Exception | None = None
             try:
-                channel = message.transport_channel(reason="messaging.delivery.channel")
+                channel = candidate.transport_channel(reason="messaging.delivery.channel")
                 backend = channel.backend
             except Exception as error:
                 # Backend construction precedes any possible provider effect.
@@ -111,8 +168,13 @@ def run_message_delivery(model_label: str, pk: Any, external_id: str) -> dict[st
                     else IntegrationError(safe_integration_failure(error).message)
                 )
             if refusal is not None:
-                result = _record_failed_delivery(model, pk, token=external_id, claim=message.delivery_claim,
-                                                 error=refusal)
+                message = claim()
+                if message is None:
+                    return skipped
+                result = _record_failed_delivery(
+                    model, pk, token=external_id, claim=message.delivery_claim,
+                    error=refusal, fresh_claim=not reconciling,
+                )
                 return {"ok": False, "delivered": False, "status": result}
             unready: IntegrationError | None = None
             try:
@@ -133,16 +195,23 @@ def run_message_delivery(model_label: str, pk: Any, external_id: str) -> dict[st
                         channel.require_stored_discovery_ready()
                     except IntegrationError as refusal:
                         unready, locked = refusal, False
+                # Commit the permission/effect fence only after transport preparation.
+                message = claim()
+                if message is None:
+                    return skipped
+                if message.channel_id != candidate.channel_id:
+                    unready, locked = None, False
+                reconciling = message.delivery_needs_reconciliation
                 if unready is not None and not unready.transient:
                     result = model.objects.record_delivery(
-                        pk, token=external_id, claim=message.delivery_claim, error=unready,
+                        pk, token=external_id, claim=message.delivery_claim, error=unready, fresh_claim=not reconciling,
                     )
                 elif not locked:
                     result = model.objects.record_delivery(
                         pk, token=external_id, claim=message.delivery_claim,
                         error=(DeliveryUncertain("The prior delivery still needs reconciliation.")
                                if reconciling else None),
-                        contention=not reconciling,
+                        contention=not reconciling, fresh_claim=not reconciling,
                     )
                 else:
                     failure: Exception | None = None
@@ -152,14 +221,20 @@ def run_message_delivery(model_label: str, pk: Any, external_id: str) -> dict[st
                             outcome = DeliveryOutcome(accepted=False)
                         if not isinstance(outcome, DeliveryOutcome):
                             raise TypeError("ChannelBackend.deliver must return DeliveryOutcome.")
+                    except ConfirmedDeliveryAbsent as settled:
+                        result = settled.status
+                        return {"ok": result != "failed", "delivered": False, "status": result}
                     except Exception as error:
                         failure = error
                     if failure is not None:
-                        result = _record_failed_delivery(model, pk, token=external_id, claim=message.delivery_claim,
-                                                         error=failure)
+                        result = _record_failed_delivery(
+                            model, pk, token=external_id, claim=message.delivery_claim,
+                            error=failure, fresh_claim=not message.delivery_needs_reconciliation,
+                        )
                     else:
                         result = model.objects.record_delivery(
                             pk, token=external_id, claim=message.delivery_claim, outcome=outcome,
+                            fresh_claim=not message.delivery_needs_reconciliation,
                         )
         finally:
             if backend is not None:

@@ -455,7 +455,7 @@ system work; absent, it refuses with `SystemChannelMissing`
 (`SYSTEM_CHANNEL_MISSING`, under `channel`).
 
 [`MessageManager.compose_as_system`](managers.py) writes system mail there:
-one queued email per call, through `compose`'s own writer, in the caller's
+one queued email per new request, through `compose`'s own writer, in the caller's
 transaction, from the deployment's `DEFAULT_FROM_EMAIL`
 (`AnymailEmailChannelBackend.default_sender`; the channel names no sender of its own).
 It takes a named `reason` and `to`, `cc`, `bcc`, `subject`, `text` and `html`,
@@ -465,7 +465,22 @@ changeset, under the causing user. A handle it creates, the sender's or a
 recipient's, has no creator: the handles are written under messaging's non-user
 attribution (`messaging/system:outgoing`), so their history is a changeset of
 its own beside the caller's, with the caller's change reason, naming no user.
-Each call mints its own Message-ID.
+Each new request mints its own Message-ID. An optional `idempotency_key` names one
+admitted send in the calling reason's scope, and retrying its exact request
+returns the original Message.
+
+A system sender that must recheck facts or audience at delivery declares a
+[`DeliveryAdmission`](delivery.py) in `ANGEE_MESSAGING_DELIVERY_ADMISSION_CLASSES`
+and passes a `DeliveryAdmissionRef` with the subject and bounded JSON arguments.
+The owner acquires its domain locks and rechecks the actual retained recipient
+and its current authority before the Message claim. The same gate applies
+when lookup proves a previous attempt absent and a fresh provider call would
+follow. `DeliveryDeferred` uses native queue recovery without consuming a delivery
+attempt. A permanent refusal supersedes the retained Message. The sender can
+also call `supersede_delivery` from its named system admission transaction.
+Supersession fences new queue and operator attempts. A possibly accepted attempt
+can still reconcile, and accepted messages remain historical. Read the subject's
+guarded mail with `for_delivery_admission` under its normal Messaging scope.
 `Channel.objects.system_mail_configured()` (`ChannelManager`) is the one
 answer callers ask, from settings alone, whether system mail can be sent: the
 backend the registry binds to the system key decides (a transport and a default

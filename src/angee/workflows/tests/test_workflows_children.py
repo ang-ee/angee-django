@@ -4,8 +4,10 @@ from datetime import timedelta
 
 import pytest
 from django.apps import apps
+from django.core.exceptions import PermissionDenied
 from django.db.models.functions import Now
 from pydantic import BaseModel
+from rebac import system_context
 
 from angee.iam.testing import create_user
 from angee.jobs.testing import capture_task_sends
@@ -246,3 +248,21 @@ def test_child_delivery_failures_cannot_suppress_parent_publication(child_graph,
         assert parent.status == "succeeded"
         assert sum(payload.id == str(parent.sqid) for payload in published) == 3
     assert "Broker unavailable during child delivery" in caplog.text
+
+
+@pytest.mark.parametrize("relation", ["owned", "continuation"])
+def test_observed_and_frozen_tree_includes_each_native_child_relation(child_graph, relation):
+    actor, _, admitted, build = child_graph
+    parent, _ = build(relation=relation)
+    run_until(parent)
+    child = admitted[0]
+    assert parent.status == "waiting" and child.status == "running"
+    readable = WorkflowRun.objects.with_actor(actor)
+    descendants = readable.filter(pk=parent.pk).with_descendants()
+    ancestors = readable.filter(pk=child.pk).with_ancestors()
+    assert list(descendants.order_by("pk").values_list("pk", flat=True)) == [parent.pk, child.pk]
+    assert list(ancestors.order_by("pk").values_list("pk", flat=True)) == [parent.pk, child.pk]
+    with pytest.raises(PermissionDenied), readable.lock_run_tree((parent.pk,)):
+        pytest.fail("A reader cannot lock a structural run forest.")
+    with system_context(reason="tests.workflows.freeze"), WorkflowRun.objects.lock_run_tree((parent.pk,)) as runs:
+        assert [(run.pk, run.status) for run in runs] == [(parent.pk, "waiting"), (child.pk, "running")]

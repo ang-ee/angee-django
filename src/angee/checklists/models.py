@@ -49,7 +49,7 @@ from angee.base.models.merge_references import MergePolicy
 from angee.base.models.refs import RecordRefMixin
 from angee.base.permissions import declared_rebac_definition
 from angee.base.refs import RecordRef, record_view_refs
-from angee.checklists.contracts import Checklist, ChecklistStatus
+from angee.checklists.contracts import Checklist, ChecklistFinding, ChecklistStatus
 from angee.checklists.managers import (
     ChecklistAssessment,
     ChecklistEvidenceManager,
@@ -111,6 +111,16 @@ class ChecklistMixin(models.Model):
         """Record one result for item ``key`` under the ambient actor; see :meth:`ChecklistResultManager.record`."""
 
         return _result_model().objects.record(self, key, status, detail, evidence=evidence)
+
+    def checklist_revision(self) -> str | None:
+        """Capture the canonical revision in the snapshot used for evaluation."""
+        return _result_model().objects.revision(self)
+
+    def checklist_record_batch(
+        self, *, revision: str | None, results: Iterable[ChecklistFinding],
+    ) -> tuple[ChecklistResult, ...]:
+        """Publish all evaluated findings atomically if their revision remains current."""
+        return _result_model().objects.record_batch(self, revision=revision, results=results)
 
     def checklist_assessment(self) -> ChecklistAssessment:
         """Assess this row's checklist for the ambient actor, as its list cells and filters do."""
