@@ -320,11 +320,23 @@ def test_companion_reaches_test_host_without_selecting_forward_prerequisites(add
     )
     assert hosts.paths == ("fixture_addons.base",)
 
+    leaf_test = Path("fixture_addons/leaf/tests/test_contract.py")
+    _, hosts = select(root, [leaf_test], paths, graph, isolated=isolated)
+    assert hosts.paths == ("fixture_addons.leaf",)
 
-def test_declared_companion_config_reaches_python_and_permission_changes(addon_repo) -> None:
+    (root / "fixture_addons/base/tests/test_contract.py").write_text(
+        "from fixture_addons.leaf.tests import test_contract\n"
+    )
+    _, hosts = select(root, [leaf_test], paths, graph, isolated=isolated)
+    assert hosts.paths == ("fixture_addons.base", "fixture_addons.leaf")
+
+
+@pytest.mark.parametrize("suffix", ["", ".tests"])
+def test_declared_companion_config_reaches_python_and_permission_changes(addon_repo, suffix: str) -> None:
     root, graph, paths = addon_repo
     (root / "fixture_addons/mixed/tests/test_contract.py").write_text("def test_contract(): pass\n")
-    companion = Path("fixture_addons/leaf/chatter")
+    name = f"fixture_addons.leaf{suffix}.chatter"
+    companion = Path(*name.split("."))
     (root / companion).mkdir()
     (root / companion / "__init__.py").touch()
     config = companion / "apps.py"
@@ -332,13 +344,13 @@ def test_declared_companion_config_reaches_python_and_permission_changes(addon_r
     (root / config).write_text(
         "from django.apps import AppConfig\n"
         "class ChatterConfig(AppConfig):\n"
-        "    name = 'fixture_addons.leaf.chatter'\n"
+        f"    name = {name!r}\n"
     )
     (root / permissions).touch()
     suites = isolated_suites(root, graph.owners)
     suite_config = root / "fixture_addons/base/pytest.ini"
     original = suite_config.read_text()
-    for entry in ("fixture_addons.leaf.chatter", "fixture_addons.leaf.chatter.apps.ChatterConfig"):
+    for entry in (name, f"{name}.apps.ChatterConfig"):
         suite_config.write_text(original + f"angee_test_apps = {entry}\n")
         for change in (permissions, config):
             _, hosts = select(root, [change], paths, graph, isolated=suites)
