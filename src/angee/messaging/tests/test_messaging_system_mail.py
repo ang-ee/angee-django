@@ -1627,10 +1627,12 @@ def test_the_guard_is_evaluated_after_transport_discovery(guarded_mail, monkeypa
 
 
 class OpeningTransport(LocmemEmailBackend):
-    opened = False
+    def __init__(self, *, on_open: Callable[[], None], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self.on_open = on_open
 
     def open(self) -> None:
-        self.opened = True
+        self.on_open()
 
 
 @pytest.mark.parametrize("possible_prior", [False, True], ids=["fresh", "operator-retry"])
@@ -1655,16 +1657,23 @@ def test_guarded_smtp_rechecks_access_after_open(guarded_mail, settings, mailout
         message.retry_delivery(actor=desk.owner, expected_revision=message.revision)
         message.refresh_from_db()
         assert message.status == message.MessageStatus.QUEUED and message.delivery_needs_reconciliation
-    settings.MAILERS = {"transport": {"BACKEND": f"{__name__}.OpeningTransport"}}
-    transport = mail.mailers["transport"]
+    opened = False
+
+    def mark_opened() -> None:
+        nonlocal opened
+        opened = True
 
     def refuse_after_open(cls, candidate, context):
-        if transport.opened:
+        if opened:
             raise PermissionDenied("Access was revoked while opening SMTP.")
 
+    settings.MAILERS = {"transport": {
+        "BACKEND": f"{__name__}.OpeningTransport",
+        "OPTIONS": {"on_open": mark_opened},
+    }}
     monkeypatch.setattr(ReportDeliveryAdmission, "admit", classmethod(refuse_after_open))
     outcome = deliver_message(message._meta.label_lower, message.pk, message.external_id)
-    assert transport.opened and not mailoutbox and not outcome["delivered"]
+    assert opened and not mailoutbox and not outcome["delivered"]
     message.refresh_from_db()
     expected = message.MessageStatus.UNCERTAIN if possible_prior else message.MessageStatus.FAILED
     assert message.delivery_superseded and message.status == expected
