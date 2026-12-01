@@ -335,6 +335,8 @@ def test_celery_command_loads_declared_roots_before_importing_jobs(
         if not key.startswith(("ANGEE_", "COMPOSE_", "YAMLCONF_", "SENTRY_"))
         and key not in {"DJANGO_SETTINGS_MODULE", "DJANGO_COMPOSE_MODE", "DATABASE_URL", "PYTHONPATH"}
     }
+    # The child needs its own settings even when Python's safe-path mode is inherited.
+    environment["PYTHONPATH"] = str(tmp_path)
     built = subprocess.run(
         [sys.executable, str(tmp_path / "manage.py"), "compose"],
         cwd=tmp_path,
