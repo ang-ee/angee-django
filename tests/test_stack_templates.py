@@ -484,7 +484,6 @@ def _render_local_stack(
     """Render the docker-mode local stack enough for YAML contract tests."""
 
     variables = {
-        "_src_path": "https://github.com/ang-ee/angee-django/tree/main/templates/stacks/local",
         "caddy_image": "caddy:2.9-alpine",
         "celery_queues": celery_queues,
         "celery_concurrency": "2",
@@ -828,6 +827,7 @@ def test_every_stack_renders_from_one_shared_body() -> None:
 
     for stack in (_render_dev_stack(), _render_dev_docker_stack(), _render_local_stack(), _render_staging_stack()):
         assert SHARED_SERVICES <= set(stack["services"])
+        assert "template" not in stack  # The operator records it after rendering.
 
 
 def test_every_stack_renders_shared_root_agent_instructions() -> None:
@@ -942,8 +942,6 @@ def test_local_stack_renders_single_caddy_frontend_ingress() -> None:
     assert set(stack["jobs"]) == {"py-sync", "compose", "provision", "operator-schema", "frontend-build"}
     assert "frontend-build" not in stack["services"]
     assert "caddy" in stack["services"]
-    assert stack["template"]["active"].endswith("/templates/stacks/local")
-    assert stack["template"]["active"] != "stacks/local"
     assert "ports" not in stack["services"]["django"]
     assert stack["services"]["django"]["env"]["ANGEE_BUILTIN_MCP_URL"] == "http://django:8000/mcp"
     assert stack["persist"]["pgdata"]["subpath"] == "./data/pgdata"
@@ -2581,11 +2579,10 @@ def test_dev_stack_keeps_absolute_source_paths_verbatim() -> None:
 
 
 def test_dev_stack_keeps_stack_answers_separate_from_workspace_answers() -> None:
-    manifest = yaml.safe_load(DEV_COPIER.read_text(encoding="utf-8"))
-
-    assert manifest["_answers_file"] == ".copier-answers.stack.yml"
-    for stack in (_render_dev_stack(), _render_dev_docker_stack()):
-        assert stack["template"]["answers_file"] == ".copier-answers.stack.yml"
+    for path in (DEV_COPIER, STAGING_COPIER, LOCAL_COPIER):
+        assert yaml.safe_load(path.read_text(encoding="utf-8"))["_answers_file"] == ".copier-answers.stack.yml"
+    for path in (PROJECT_COPIER, SRC_WORKSPACE_COPIER):
+        assert yaml.safe_load(path.read_text(encoding="utf-8"))["_answers_file"] == ".copier-answers.yml"
 
 
 def test_dev_stack_prunes_dead_playwright_inputs() -> None:
@@ -2601,8 +2598,6 @@ def test_dev_stack_prunes_dead_playwright_inputs() -> None:
 def test_stack_answer_files_are_ignored_where_stacks_overlay_project_roots() -> None:
     for path in (ROOT_GITIGNORE, PROJECT_GITIGNORE, LOCAL_STACK_GITIGNORE, DEV_STACK_GITIGNORE):
         assert "/.copier-answers.stack.yml" in path.read_text(encoding="utf-8")
-    for stack in (_render_dev_stack(), _render_dev_docker_stack(), _render_local_stack()):
-        assert stack["template"]["answers_file"] == ".copier-answers.stack.yml"
 
 
 def test_dev_stack_local_processes_do_not_depend_on_container_services() -> None:
@@ -2948,8 +2943,6 @@ def test_staging_stack_is_the_containerized_dev_shape_with_production_serving() 
     """One wrapper sets what a deployment does not choose; the body renders the rest."""
 
     stack = _render_staging_stack()
-    assert stack["template"] == {"active": "stacks/staging", "answers_file": ".copier-answers.stack.yml"}
-    assert _render_dev_stack()["template"]["active"] == "stacks/dev"
     assert set(stack["sources"]) == {"app", "framework", "angee"}
     assert stack["workspaces"]["src"] == {"template": "workspaces/src"}
     assert "vcs" not in stack

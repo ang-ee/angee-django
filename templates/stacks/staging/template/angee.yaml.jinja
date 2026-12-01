@@ -3,7 +3,6 @@
 {# not make fixed here instead of asked: containers, production serving, bundled #}
 {# Postgres and Redis, and the framework slot of the src workspace. #}
 {% set stack_flavor = "framework" %}
-{% set stack_template = "stacks/staging" %}
 {% set runtime_mode = "docker" %}
 {% set serve_mode = "production" %}
 {# A host with no repository of its own: first administrator at provision, and its own migration history. #}
