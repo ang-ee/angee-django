@@ -191,24 +191,21 @@ materializes its framework sources and boots the complete stack.
    ```sh
    angee init myproject   # dev is the default template; add -y for non-interactive use
    cd myproject
-   angee dev              # install, compose, author a new host's history, provision, boot
+   angee dev              # install, compose, author the history, provision, boot
    # Review and commit runtime/*/migrations.
    angee secret reveal admin-password   # sign in as admin with this password
    ```
 
    The first `angee dev` runs the whole chain: `deps` and `py-sync` install,
-   `compose` generates the runtime, `initial-history` writes the first migration
-   of every history label that has none (on a new host, all of them), and
-   `provision` applies it. Review and commit `runtime/*/migrations`; container
-   deployments consume that history. Every later chain run does the same for an
-   addon you install, so its first migration is written for you. A label that
-   already has history is left as it is: after a model change, author its
-   migrations with `uv run --no-sync python manage.py makemigrations`, review and
-   commit them, and restart. When the job has new labels to write, it writes
-   nothing and says why while a label with history has such an unwritten change;
-   it also refuses a label with no history files whose database already records
-   applied migrations
-   ([project migration history](../composer.md#project-migration-history)).
+   `compose` generates the runtime, `makemigrations` writes every migration the
+   composition needs (on a new host, the whole history), and `provision` applies
+   it. Review and commit `runtime/*/migrations`; container deployments consume
+   that history. Every later chain run does the same for an addon you install,
+   including the migration of a model it extends, and for your model changes, so
+   restarting is enough. A change that would drop stored data stops the chain
+   with the drop guard's remedy. A database that already records history the
+   files lack is adopted when its tables match, and refused with each difference
+   otherwise ([project migration history](../composer.md#project-migration-history)).
    The first provision also creates the administrator you sign in as:
    `admin_username` (`admin` by default) with the generated `admin-password`
    secret.

@@ -1794,7 +1794,10 @@ retains its native routing contract.
 
 - **Each project owns durable native Django migration history.** After compose,
   native `makemigrations` compares composed models with retained history.
-  Review and commit the result. `compose --check` checks generated artifacts;
+  Review and commit the result. Dev and staging hosts author it in their chain
+  with `makemigrations --adopt`
+  ([project migration history](../composer.md#project-migration-history)); on dev,
+  review and commit what it wrote. `compose --check` checks generated artifacts;
   `check_migrations` checks native history. Packaging creates archives and
   provisioning applies history without authoring it. Released names and bodies
   are immutable; corrections use forward migrations and retain the original

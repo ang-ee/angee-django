@@ -206,20 +206,19 @@ Each project owns ordinary Django migration files in
 native `makemigrations` compares the generated model state with the retained
 history. Review and commit schema changes before provisioning.
 
-A `stacks/dev` host is the one exception, for initial migrations only: every chain
-runs `manage.py initial_history` (`angee.base`) before provisioning. It asks the
-composed host where history lives (the compiler's history labels and
-`MIGRATION_MODULES`, less history-only and switched-off labels) and, per label,
-authors through native `makemigrations` the first migration of each label that has
-no migration files, in one call. So a fresh host gets its whole initial history,
-and an addon installed later gets its first migration. A label that has files is
-left as it is. It refuses, authoring nothing, a label without files whose database
-records applied migrations for it. When it has new labels to write, it also
-refuses while labels with files have unwritten model changes, since native
-`makemigrations` could write those changes too for a new label that depends on
-them; with no new labels it authors nothing, and `provision` reports such a change
-itself. Review and commit what it wrote. Every change to a label that has history
-is authored, reviewed and committed before provisioning.
+Hosts that author their own history, `stacks/dev` and `stacks/staging`, run one job
+before provisioning: `manage.py makemigrations --adopt --no-header --wait-db 60`.
+It first [adopts](https://github.com/ang-ee/django-compose/blob/main/docs/migrations.md#adopt-a-database-whose-history-has-no-files) a database whose recorded history has no migration files:
+it writes the label's initial migration, `0001_adopted`, builds what that creates
+beside the real tables in a transaction it always rolls back, and compares the two
+through Django's introspection. On a match it records the migration as applied and
+removes the label's old rows; otherwise it stops with each difference and writes and
+records nothing. It then writes every pending migration of the compiler's history
+labels (less history-only and switched-off labels) under the drop guard, without
+prompting: a fresh host's whole history, an installed addon's migrations, including
+those on the models it extends, and model changes. A drop of stored data stops it.
+On dev, review and commit what it wrote; staging's history lives only on its host.
+`stacks/local` carries reviewed history and authors none.
 
 Data upgrades use native `RunPython` or `RunSQL` operations with explicit Django
 dependencies. Use the historical `apps` registry and the schema editor's database
@@ -257,7 +256,10 @@ may exempt only rows proved seeded by the retiring owner through its ledger;
 other rows remain protected. Database aliases and routing remain Django-owned.
 `check_migrations`, `retire_history` and `reset_migration_history` are explicit
 native commands; retirement/reset require their owner-defined applied-history
-and dependency proofs. They are never routine startup repair. Preserve any
+and dependency proofs. They are never routine startup repair. The authoring job's
+`makemigrations --adopt` is the one authoring path that writes recorder rows: only
+for a label whose recorded history its files lack, only after the tables its
+migrations create match the database, and nothing at all when no label needs it. Preserve any
 historical imports still required by live migrations through narrow aliases.
 See [migration policy](backend/guidelines.md#migration-history) and the
 [migration procedure](../.agents/skills/angee-runtime/references/migrations.md).
