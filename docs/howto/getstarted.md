@@ -197,14 +197,17 @@ materializes its framework sources and boots the complete stack.
    ```
 
    The first `angee dev` runs the whole chain: `deps` and `py-sync` install,
-   `compose` generates the runtime, `initial-history` authors the initial
-   migration history because the host has none yet, and `provision` applies it.
-   Review and commit `runtime/*/migrations`; container deployments consume that
-   history. A host that already has history is left as it is, so after a model
-   change author its migrations with
-   `uv run --no-sync python manage.py makemigrations`, review and commit them,
-   and restart. A host with no history files whose database already records
-   applied migrations is refused rather than given a new initial history
+   `compose` generates the runtime, `initial-history` writes the first migration
+   of every history label that has none (on a new host, all of them), and
+   `provision` applies it. Review and commit `runtime/*/migrations`; container
+   deployments consume that history. Every later chain run does the same for an
+   addon you install, so its first migration is written for you. A label that
+   already has history is left as it is: after a model change, author its
+   migrations with `uv run --no-sync python manage.py makemigrations`, review and
+   commit them, and restart. When the job has new labels to write, it writes
+   nothing and says why while a label with history has such an unwritten change;
+   it also refuses a label with no history files whose database already records
+   applied migrations
    ([project migration history](../composer.md#project-migration-history)).
    The first provision also creates the administrator you sign in as:
    `admin_username` (`admin` by default) with the generated `admin-password`
@@ -263,10 +266,11 @@ secrets tool into the same command:
 
 Commit the project's migration history from its development host before
 deploying it to a container stack such as `stacks/local`, which consumes that
-tracked history and never creates it. A dev stack authors a brand-new host's
-initial history on its first start in either runtime, Docker mode included. The
-exception is a [staging host](#a-staging-host-in-one-command), which authors
-its own history on every start and treats its data as disposable.
+tracked history and never creates it. A dev stack writes the first migration of
+each new history label on every chain run, in either runtime, Docker mode
+included. The exception is a [staging host](#a-staging-host-in-one-command),
+which authors its own history on every chain run and treats its data as
+disposable.
 
 `runtime_mode` is a template input (a recorded answer, so one stack can switch
 later): the default `process` runs Django, Celery, Vite, and Storybook as local

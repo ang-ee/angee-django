@@ -16,7 +16,7 @@
 {# wrapper's own copier inputs, which its copier.yml declares; an input a template does not declare reads as unset here. #}
 {# Four more wrapper-set flags, each empty unless a wrapper sets it: bootstrap_admin (with admin_username and admin_email) renders the first-admin secret and its provision values; #}
 {# dev_tools renders Storybook and the Playwright services of a containerized framework stack; author_history renders the history job: makemigrations, authoring on every run ("always"), #}
-{# or initial-history, running manage.py initial_history only on a host with no history yet ("initial"); localhost_public_origin makes a process-mode stack's localhost UI origin its ANGEE_PUBLIC_ORIGIN (http is valid under DEBUG only). #}
+{# or initial-history, running manage.py initial_history for each history label that has none ("initial"); localhost_public_origin makes a process-mode stack's localhost UI origin its ANGEE_PUBLIC_ORIGIN (http is valid under DEBUG only). #}
 {# stack_template is the ref a framework-flavored wrapper records as template.active. #}
 {# Process mode always renders development, even if a caller bypasses the Copier validator. #}
 {% set effective_serve_mode = "development" %}{% if runtime_mode == "docker" %}{% set effective_serve_mode = serve_mode %}{% endif %}{% set database_url = "postgres://"|add:postgres_user|add:":${secret.db-password}@"|add:postgres_address|add:"/"|add:postgres_db %}{% set redis_url = "redis://"|add:redis_address|add:"/"|add:redis_db %}{% set celery_broker_url = "redis://"|add:redis_address|add:"/"|add:redis_broker_db %}
@@ -307,9 +307,9 @@ jobs:
     depends_on: [py-sync]
 
 {% if author_history %}
-{% if author_history == "initial" %}  # A new host has no migration history, and provision refuses composed models without it,
-  # so the first run authors the initial history with manage.py initial_history. A host that
-  # has history is left as it is; a database that already records history is refused.
+{% if author_history == "initial" %}  # Provision refuses composed models without history, so each run writes, with
+  # manage.py initial_history, the first migration of every label that has none: a new host's
+  # and an installed addon's. Labels with history are left; a label without files whose database records history is refused.
 {% else %}  # This host has no repository of its own to carry reviewed migrations, so it authors
   # the project history itself before provision checks it. Its data is disposable: a
   # change that needs a reviewed data step, or drops a populated table, stops here.
