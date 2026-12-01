@@ -1030,8 +1030,10 @@ def test_explicit_supersession_needs_current_readable_replacement_findings(world
 
 
 def test_capturing_or_publishing_a_checklist_token_requires_evaluation_authority(world: Any) -> None:
-    with actor_context(world.reader):
+    with actor_context(world.outsider):
         with pytest.raises(PermissionDenied):
             world.inspection.checklist_revision()
+    with actor_context(world.reader):
+        assert world.inspection.checklist_revision()
         with pytest.raises(PermissionDenied):
             world.inspection.checklist_record_batch(revision=None, results=())

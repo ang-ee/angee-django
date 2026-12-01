@@ -812,7 +812,8 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         finding = ChecklistFinding(key, status, detail, evidence)
         checklist = self._checklist(record)
         with transaction.atomic():
-            token = self.revision(record)
+            self._require_policy(record, "create", (finding,))
+            token = self._revision(record)
             return self._append(record, checklist, finding, token or "")
 
     @staticmethod
@@ -821,21 +822,28 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             raise TypeError(f"{type(record)._meta.label} does not compose ChecklistMixin.")
         return type(record).checklist()
 
-    def _require_evaluation(self, record: ChecklistMixin) -> None:
+    def _require_policy(
+        self, record: ChecklistMixin, action: str, findings: tuple[ChecklistFinding, ...] = (),
+    ) -> None:
         if is_sudo():
             return
         actor = current_actor()
-        if actor is not None:
-            candidate = self.model(**generic_target(record).lookups(self.model, "record"))
-            policy = candidate_relationships(candidate, "target_write")
-            if policy is not None and policy.allows(actor, "target_write"):
-                return
-        raise PermissionDenied("The actor cannot evaluate this record's checklist.")
+        if actor is None:
+            raise PermissionDenied("The actor cannot access this checklist operation.")
+        target = generic_target(record).lookups(self.model, "record")
+        for finding in findings or (None,):
+            fields = {} if finding is None else {
+                "key": finding.key, "status": finding.status, "detail": finding.detail,
+            }
+            candidate = self.model(**target, **fields)
+            policy = candidate_relationships(candidate, action)
+            if policy is None or not policy.allows(actor, action):
+                raise PermissionDenied("The actor cannot access this checklist operation.")
 
     def revision(self, record: ChecklistMixin) -> str | None:
         """Capture the exact canonical read token in the authorized evaluation snapshot."""
         self._checklist(record)
-        self._require_evaluation(record)
+        self._require_policy(record, "target_read")
         return self._revision(record)
 
     @staticmethod
@@ -859,15 +867,15 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         or contribute versions/query membership to the canonical revision.
         """
         checklist = self._checklist(record)
-        self._require_evaluation(record)
         findings = tuple(results)
+        self._require_policy(record, "create", findings)
         by_key = {finding.key: finding for finding in findings}
         if len(by_key) != len(findings) or by_key.keys() != set(checklist.keys):
             raise ValidationError({"results": "A batch requires exactly one finding for every declared item."})
         model = type(record)
         with transaction.atomic():
             row_lock_queryset(model, no_key=True).get(pk=record.pk)
-            self._require_evaluation(record)
+            self._require_policy(record, "create", findings)
             if revision is None or revision != self._revision(record):
                 raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")
             return tuple(self._append(record, checklist, by_key[key], revision) for key in checklist.keys)

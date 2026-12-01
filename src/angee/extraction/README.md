@@ -28,6 +28,12 @@ held for review. If a failed or held attempt retained an earlier map, those sele
 belong to `identity_authority`. Historical selectors cannot read current candidate
 values. Profiles and schemas keep independent authority, with compatible retained
 history reused. A different profile or schema cannot replace an anchored head.
+If two older lineages match one target and contract, `current_for` raises
+`ExtractionSourceAmbiguity` with the actor-readable retained candidates. A
+consumer reports unresolved correspondence until an authorized owner proves an
+anchor. Then `current_for_attempt` reads the selected history and
+`retain_result(anchor=...)` captures fresh sources under the profile's
+correspondence authority.
 
 `ExtractionProfile.require_retention` admits the concrete actor before capture.
 The default requires target write. A declared profile can admit derived capture
