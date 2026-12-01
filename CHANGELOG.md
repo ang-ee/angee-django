@@ -109,8 +109,10 @@ live in code docstrings.
   account** on an IMAP channel and **Update credential** switch it between a password and an account, both on the
   channel (`ImapChannel`, formerly `ImapChannelSampling`: `sign_in_with_account`, `sign_in_with_password`), on the
   row read under its lock, both only by its owner holding `write` (`Integration.can_choose_credential`, projected as
-  `can_choose_credential`, which both record verbs wait for, and judged again on the locked row, so an ownership
-  transfer committed meanwhile stands); the replaced username and password are retired. A
+  `can_choose_credential`, which both record verbs wait for, and judged again on the locked row by
+  `Integration.lock_for_credential_choice`, as OAuth Connect's reuse and completion now are through
+  `attach_connection(chooser=)`, so an ownership transfer committed meanwhile stands and a person attaches only
+  their own credential); the replaced username and password are retired. A
   new-mail starting point is rebound to the new sign-in when it reads the same mailbox (the same host and login
   name, `ImapChannelBackend.mailbox`); a switch to another mailbox stops the next sync until a new starting point is
   set. The switch's dialog lists the channel's own accounts (`imap_account_providers(id:)`), each one it cannot take
