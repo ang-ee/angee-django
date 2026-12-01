@@ -651,7 +651,8 @@ A merge can reuse successful checks from a same-repository pull request on the
 default GitHub-hosted runner when its comparison base and checked head trees
 match. The framework's history guards still run. Use **Run workflow** for a
 fresh full check in the same workflow. The framework's
-`guards` job scans history with gitleaks and rejects tracked `.work/` paths.
+`guards` job scans history with gitleaks, including the changes a merge commit
+makes itself, and rejects tracked `.work/` paths at any depth.
 
 The [selector](../scripts/changed_path_selection.py) provides the shared pytest,
 addon host, package, stack and static selections. Each reports `full`, `selected` or

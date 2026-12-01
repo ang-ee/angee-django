@@ -211,3 +211,16 @@ users list's last sign-in column (`iam.last-login`) requires
 `iam.User#read__last_login`, so it shows to people managers; its `self` arm is
 row-dependent and holds at no type level. The users menu entry requires
 `iam.User#list`.
+
+## Demo accounts
+
+Demo resources use predictable credentials for disposable development and test
+hosts. The resource ledger identifies accounts created by the demo. If a
+username or person email is already in use by an unrelated account, the demo
+load fails and rolls back. A reload preserves existing credentials, profiles,
+and account flags for its recorded accounts. Deleting an account through
+Django detaches its demo ledger target so a later account at the same primary
+key cannot receive demo grants through that ledger. Review the existing
+account and ledger links when upgrading databases previously loaded with
+username adoption or restored with reused account IDs. Database restores
+bypass Django's deletion receivers.
