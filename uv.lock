@@ -49,6 +49,7 @@ members = [
     "angee-messaging-templates",
     "angee-money",
     "angee-nexus",
+    "angee-nexus-knowledge-graph",
     "angee-operator",
     "angee-parties",
     "angee-parties-integrate-carddav",
@@ -180,6 +181,7 @@ dependencies = [
     { name = "angee-messaging-templates" },
     { name = "angee-money" },
     { name = "angee-nexus" },
+    { name = "angee-nexus-knowledge-graph" },
     { name = "angee-operator" },
     { name = "angee-parties" },
     { name = "angee-parties-integrate-carddav" },
@@ -313,6 +315,7 @@ requires-dist = [
     { name = "angee-messaging-templates", editable = "src/angee/messaging_templates" },
     { name = "angee-money", editable = "src/angee/money" },
     { name = "angee-nexus", editable = "src/angee/nexus" },
+    { name = "angee-nexus-knowledge-graph", editable = "src/angee/nexus_knowledge_graph" },
     { name = "angee-operator", editable = "src/angee/operator" },
     { name = "angee-parties", editable = "src/angee/parties" },
     { name = "angee-parties-integrate-carddav", editable = "src/angee/parties_integrate_carddav" },
@@ -1435,6 +1438,21 @@ requires-dist = [
     { name = "angee-spaces", editable = "src/angee/spaces" },
     { name = "angee-timeline", editable = "src/angee/timeline" },
     { name = "angee-web", editable = "src/angee/web" },
+]
+
+[[package]]
+name = "angee-nexus-knowledge-graph"
+version = "3.0.0"
+source = { editable = "src/angee/nexus_knowledge_graph" }
+dependencies = [
+    { name = "angee-knowledge-graph-pgvector" },
+    { name = "angee-nexus" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-knowledge-graph-pgvector", editable = "src/angee/knowledge_graph_pgvector" },
+    { name = "angee-nexus", editable = "src/angee/nexus" },
 ]
 
 [[package]]
