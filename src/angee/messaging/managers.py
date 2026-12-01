@@ -64,13 +64,13 @@ from rebac import (
     system_context,
     to_subject_ref,
 )
-from rebac.actors import is_anonymous_actor, is_sudo
+from rebac.actors import current_sudo_reason, is_anonymous_actor, is_sudo
 from rebac.backends import backend
 from rebac.resources import model_resource_type
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.locks import task_locks_are_cross_process
-from angee.base.managers import AngeeManager
+from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instances_from_public_ids
 from angee.base.models.ownership import OwnerQuerySet
@@ -78,7 +78,7 @@ from angee.base.models.trash import TrashQuerySet
 from angee.base.pagination import InvalidKeysetCursor, KeysetOrder, KeysetPage
 from angee.base.permissions import actor_user_id, purpose_read_holds, reader_queryset, require_rebac_queryset
 from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched_objects
-from angee.base.querysets import AngeeQuerySet, MergeableQuerySet, row_lock_queryset
+from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, MergeableQuerySet, row_lock_queryset
 from angee.base.refs import generic_pointer_model, generic_pointer_target
 from angee.base.search import SEARCH_CONFIG, stamp_search_vector
 from angee.base.serialization import STRINGIFIED_JSON, canonical_json, strip_null_bytes
@@ -90,6 +90,7 @@ from angee.integrate.live import session_store_path
 from angee.integrate.models import IntegrationLifecycle, IntegrationManager, IntegrationQuerySet
 from angee.integrate.net import AddressNotAllowedError
 from angee.jobs.timeouts import task_claim_lease
+from angee.messaging.authorship import PART_CONTENT_FIELDS, invalidate_author_proof, lock_content_files
 from angee.messaging.backends import (
     DeliveryOutcome,
     DeliveryUncertain,
@@ -103,6 +104,7 @@ from angee.messaging.constants import (
     DELIVERY_TASK_EXPIRES,
     MAX_DELIVERY_ATTEMPTS,
     MAX_RECONCILE_ATTEMPTS,
+    ORIGINAL_AUTHOR_WRITE_REASON,
     RECONCILE_BACKOFF,
     SYSTEM_CHANNEL_BACKEND,
     SYSTEM_CHANNEL_XREF,
@@ -110,6 +112,7 @@ from angee.messaging.constants import (
 from angee.messaging.delivery import ConfirmedDeliveryAbsent, DeliveryAdmission, DeliveryAdmissionRef, DeliveryDeferred
 from angee.messaging.email import header_text, require_carried
 from angee.messaging.events import message_ingested
+from angee.messaging.evidence import authenticated_author_id
 from angee.messaging.expressions import AttachedFileSkipReason
 from angee.messaging.mixins import NotificationPreference, ThreadedModelMixin
 from angee.messaging.source_copies import observe_email_identity
@@ -726,7 +729,33 @@ def _first_body_text(part: ParsedPart | None, *, html: bool) -> str:
 _SYNC_HASH_KEY = "sync_hash"
 
 
-class FragmentManager[FragmentT: Fragment](AngeeManager[FragmentT]):
+class _FragmentContentWrites(models.QuerySet):
+    """Preserve the content-addressed identity on both collection paths."""
+
+    def update(self, **kwargs: Any) -> int:
+        if {"text", "hash", "kind"}.intersection(kwargs):
+            raise ValidationError("Fragment content is immutable.")
+        return super().update(**kwargs)
+
+    def bulk_create(self, objs: Iterable[Any], *args: Any, **kwargs: Any) -> list[Any]:
+        if kwargs.get("update_conflicts") or (len(args) >= 3 and args[2]):
+            raise ValidationError("Fragment content cannot be replaced on conflict.")
+        return super().bulk_create(objs, *args, **kwargs)
+
+
+class FragmentQuerySet[FragmentT: Fragment](_FragmentContentWrites, AngeeQuerySet[FragmentT]):
+    """The scoped shared fragment collection."""
+
+
+class FragmentUnscopedQuerySet[FragmentT: Fragment](_FragmentContentWrites, AngeeUnscopedQuerySet[FragmentT]):
+    """The native base collection also preserves shared fragments."""
+
+
+FragmentUnscopedManager = AngeeUnscopedManager.from_queryset(FragmentUnscopedQuerySet)
+_FragmentManagerBase = AngeeManager.from_queryset(FragmentQuerySet)
+
+
+class FragmentManager[FragmentT: Fragment](_FragmentManagerBase[FragmentT]):
     """Content-addressed text store: one row per distinct (null-stripped) text."""
 
     def search_query(self, term: str, *, search_type: str = "plain") -> SearchQuery:
@@ -2561,27 +2590,53 @@ class ReactionManager[ReactionT: Reaction](AngeeHistoryManager[ReactionT]):
         return len(rows)
 
 
-class MessageQuerySet[MessageT: Message](MergeableQuerySet[MessageT], TrashQuerySet[MessageT], AngeeQuerySet[MessageT]):
-    """Chainable read scopes for chatter/ingest messages."""
+class _MessageProofWrites(models.QuerySet):
+    """Keep Message proof owner-only even when row policy is disabled."""
 
     def bulk_create(
         self,
-        objs: Iterable[MessageT],
+        objs: Iterable[Any],
         batch_size: int | None = None,
         ignore_conflicts: bool = False,
         update_conflicts: bool = False,
         update_fields: Sequence[str] | None = None,
         unique_fields: Sequence[str] | None = None,
-    ) -> list[MessageT]:
+    ) -> list[Any]:
         """Use native compose or chatter to stamp original author proof."""
         rows = list(objs)
-        _, bypass = self.effective_actor(strict=True)
-        if not bypass and (
+        if current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON and (
             any(row.original_author_id is not None for row in rows)
             or {"original_author", "original_author_id"}.intersection(update_fields or ())
         ):
             raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
         return super().bulk_create(rows, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields)
+
+    def update(self, **kwargs: Any) -> int:
+        self._require_proof_write(kwargs)
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs: Iterable[Any], fields: Iterable[str], batch_size: int | None = None) -> int:
+        fields = tuple(fields)
+        self._require_proof_write(fields)
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    @staticmethod
+    def _require_proof_write(fields: Iterable[str]) -> None:
+        if ({"original_author", "original_author_id"}.intersection(fields)
+                and current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON):
+            raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
+
+class MessageUnscopedQuerySet[MessageT: Message](_MessageProofWrites, AngeeUnscopedQuerySet[MessageT]):
+    """Django base-manager writes also respect reserved Message proof."""
+
+
+MessageUnscopedManager = AngeeUnscopedManager.from_queryset(MessageUnscopedQuerySet)
+
+
+class MessageQuerySet[MessageT: Message](
+    _MessageProofWrites, MergeableQuerySet[MessageT], TrashQuerySet[MessageT], AngeeQuerySet[MessageT],
+):
+    """Chainable read scopes for chatter/ingest messages."""
 
     def trash_targets(self) -> Self:
         """Keep record chatter off the shared trash verbs; its record moderates it.
@@ -3252,6 +3307,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         self,
         *,
         actor: Any,
+        authored_user: Any = None,
         parent: Message | None = None,
         channel: Channel | None = None,
         record: ThreadedModelMixin | None = None,
@@ -3302,6 +3358,9 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             raise RuntimeError("Compose runs under its actor, outside system_context.")
         if actor is None:
             raise PermissionDenied("Composing a message requires an actor.")
+        author_id = (
+            authenticated_author_id(authored_user, actor=actor) if authored_user is not None else None
+        )
         if parent is not None and (channel is not None or record is not None):
             raise ValidationError({"channel" if channel is not None else "record": ValidationError(
                 "An answer is sent on its parent's channel and thread.", code="reply_anchored",
@@ -3340,6 +3399,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             )
             return self._write_outgoing(
                 outgoing, actor=actor, fingerprint=intent, idempotency_key=idempotency_key, admit=admit,
+                original_author_id=author_id,
             )
 
     # System mail carries credentials: an error report (Django's filter, with DEBUG off) hides
@@ -3645,6 +3705,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         idempotency_key: str | None,
         admit: Callable[[], None] | None,
         reason: str = "messaging.compose",
+        original_author_id: Any = None,
     ) -> MessageT:
         """Claim, replay, read what present state decides, admit, write and hand off; it consults no grant.
 
@@ -3725,7 +3786,6 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     status=self.model.MessageStatus.QUEUED if outgoing.queued else self.model.MessageStatus.DRAFT,
                     scheduled_at=outgoing.scheduled_at, message_type=outgoing.kind, external_id=external_id,
                     preview=_preview(outgoing.body), metadata=outgoing.metadata, created_by_id=created_by_id,
-                    original_author_id=created_by_id,
                     delivery_admission_kind=admission.key if admission else DeliveryAdmission.key,
                     delivery_admission=admission.stored() if admission else {},
                 )
@@ -3739,6 +3799,8 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 with actor_context(_OUTGOING_ACTOR) if actor is None else nullcontext():
                     rows = self._land_addressees(recipients, actor=actor, created_by_id=created_by_id)
                 self._write_recipients(message, rows, created_by_id=created_by_id)
+                if original_author_id is not None:
+                    message._record_original_author(original_author_id)
                 self.advance_thread(message)
                 if outgoing.queued:
                     message.deliver()
@@ -4474,7 +4536,6 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 preview=_preview(ParsedPart(text=body)),
                 sent_at=sent_at,
                 created_by_id=created_by_id,
-                original_author_id=original_author_id,
             )
             position = 0
             if body:
@@ -4491,11 +4552,14 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     created_by_id=created_by_id,
                 )
                 position += 1
+            lock_content_files(using=self.db, file_ids=(file.pk for file in attachments))
             for file in attachments:
                 part_model.objects.attach_file(
                     message, file, position=position, name=file.filename or "attachment", created_by_id=created_by_id,
                 )
                 position += 1
+            if original_author_id is not None:
+                message._record_original_author(original_author_id)
             notification_model.objects.fanout_for_message(
                 message,
                 attachment=attachment,
@@ -4627,9 +4691,9 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 ]
                 message.preview = _preview(ParsedPart(text=body))
                 message.status = self.model.MessageStatus.EDITED
-                message.original_author_id = None
-                message.allow_immutable_save("original_author_id")
-                message.save(update_fields=("preview", "status", "edit_history", "original_author", "updated_at"))
+                if message.original_author_id is not None:
+                    message._record_original_author(None)
+                message.save(update_fields=("preview", "status", "edit_history", "updated_at"))
                 return message
 
     def unlink_from_thread(self, message: Any, *, thread: Any) -> Any:
@@ -5429,7 +5493,90 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 row.save(force_insert=True)
 
 
-class PartQuerySet[PartT: Part](AngeeQuerySet[PartT]):
+class _PartContentWrites(models.QuerySet):
+    """Serialize Part collection mutations with native Message authorship."""
+
+    def update(self, **kwargs: Any) -> int:
+        if PART_CONTENT_FIELDS.isdisjoint(kwargs):
+            return super().update(**kwargs)
+
+        def related_key(name: str) -> Any:
+            value = kwargs.get(name, kwargs.get(f"{name}_id", models.F(f"{name}_id")))
+            if isinstance(value, models.Model):
+                value = value.pk
+            return value if hasattr(value, "resolve_expression") else models.Value(
+                value, output_field=self.model._meta.pk,
+            )
+
+        with transaction.atomic(using=self.db):
+            selected = list(self.order_by().annotate(
+                proof_message=related_key("message"),
+                proof_parent=related_key("parent"),
+                proof_file=related_key("file"),
+            ).values("pk", "message_id", "parent_id", "file_id", "proof_message", "proof_parent", "proof_file"))
+            if "file" in kwargs or "file_id" in kwargs:
+                lock_content_files(
+                    using=self.db,
+                    file_ids=(row["proof_file"] for row in selected if row["proof_file"] != row["file_id"]),
+                )
+            invalidate_author_proof(
+                using=self.db,
+                message_ids=(key for row in selected for key in (row["message_id"], row["proof_message"])),
+                parent_ids=(key for row in selected for key in (row["parent_id"], row["proof_parent"])),
+            )
+            if not selected:
+                return 0
+            for name in ("message", "parent", "file"):
+                for argument in (name, f"{name}_id"):
+                    if hasattr(kwargs.get(argument), "resolve_expression"):
+                        target_field = self.model._meta.get_field(name).target_field
+                        kwargs[argument] = models.Case(*[
+                            models.When(
+                                pk=row["pk"], then=models.Value(row[f"proof_{name}"], output_field=target_field),
+                            )
+                            for row in selected
+                        ], output_field=target_field)
+            selected_rows = self.filter(pk__in=[row["pk"] for row in selected])
+            return super(_PartContentWrites, selected_rows).update(**kwargs)
+
+    def delete(self) -> tuple[int, dict[str, int]]:
+        with transaction.atomic(using=self.db):
+            selected = list(self.order_by().values_list("pk", "message_id"))
+            invalidate_author_proof(using=self.db, message_ids=(message_id for _, message_id in selected))
+            return super(_PartContentWrites, self.filter(pk__in=[key for key, _ in selected])).delete()
+
+    def bulk_create(
+        self,
+        objs: Iterable[Any],
+        batch_size: int | None = None,
+        ignore_conflicts: bool = False,
+        update_conflicts: bool = False,
+        update_fields: Sequence[str] | None = None,
+        unique_fields: Sequence[str] | None = None,
+    ) -> list[Any]:
+        if update_conflicts and not PART_CONTENT_FIELDS.isdisjoint(update_fields or ()):
+            raise ValidationError("Replace message parts through their owning message.")
+        parts = list(objs)
+        with transaction.atomic(using=self.db):
+            lock_content_files(using=self.db, file_ids=(part.file_id for part in parts))
+            invalidate_author_proof(
+                using=self.db,
+                message_ids=(part.message_id for part in parts),
+                parent_ids=(part.parent_id for part in parts),
+            )
+            return super().bulk_create(
+                parts, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields,
+            )
+
+
+class PartUnscopedQuerySet[PartT: Part](_PartContentWrites, AngeeUnscopedQuerySet[PartT]):
+    """Django's unscoped Part collection uses the same mutation owner."""
+
+
+PartUnscopedManager = AngeeUnscopedManager.from_queryset(PartUnscopedQuerySet)
+
+
+class PartQuerySet[PartT: Part](_PartContentWrites, AngeeQuerySet[PartT]):
     """Chainable read scopes for message body parts."""
 
     def inbox(self) -> Self:
@@ -5549,6 +5696,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         """
 
         with transaction.atomic():
+            lock_content_files(using=self.db, file_ids=(file.pk,))
             type(message).system_queryset(lock=("self",)).get(pk=message.pk)
             return self._append_file(message, file, position=position, name=name, created_by_id=created_by_id)
 
@@ -5563,6 +5711,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
 
         parts: list[PartT] = []
         with transaction.atomic():
+            lock_content_files(using=self.db, file_ids=(file.pk for file in files))
             type(message).system_queryset(lock=("self",)).get(pk=message.pk)
             for file in files:
                 part = self._append_file(message, file, position=position, name=None, created_by_id=created_by_id)

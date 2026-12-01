@@ -77,3 +77,8 @@ permanently removes it. Folders retain their resource delete surface.
 Folders compose the native hierarchy and transferable ownership, scoped to their
 drive. Files, folders and FileAttachment edges retain changeset history; a merge
 can restore an attachment's former target without moving the file's bytes.
+Ready files keep their verified content identity through ordinary model and
+collection writes. Filename and metadata can continue to change. External
+indexing is the native exception for storage that owns a mutable source key.
+It emits `file_content_replacing` under the File row lock before replacing
+bytes, so dependent owners can invalidate evidence in the same transaction.

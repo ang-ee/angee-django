@@ -50,7 +50,7 @@ from django.core.exceptions import (
 )
 from django.core.files.base import ContentFile
 from django.core.files.base import File as DjangoFile
-from django.db import IntegrityError, models, transaction
+from django.db import IntegrityError, models, router, transaction
 from django.db.models import ProtectedError, Q
 from django.db.models.signals import post_save
 from django.urls import reverse
@@ -68,6 +68,7 @@ from rebac import (
     to_object_ref,
     to_subject_ref,
 )
+from rebac.actors import current_sudo_reason
 from rebac.backends import backend as rebac_backend
 from rebac.field_backing import resolve_field_backing
 from rebac.resources import model_resource_type
@@ -88,11 +89,11 @@ from angee.base.permissions import DirectRecordAccess, actor_user_id, user_subje
 from angee.base.querysets import row_lock_queryset
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager, AngeeHistoryUnscopedManager
-from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
+from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
 from angee.resources.mixins import ResourceLoadMixin
 from angee.storage import exceptions
 from angee.storage.backends import DOWNLOAD_URL_TTL_SECONDS, StorageBackend
-from angee.storage.signals import file_finalized
+from angee.storage.signals import file_content_replacing, file_finalized
 from angee.storage.uploads import (
     DOWNLOAD_TOKEN_MAX_AGE,
     DOWNLOAD_TOKEN_SALT,
@@ -712,7 +713,52 @@ class MimeType(ResourceLoadMixin, AngeeDataModel, concrete=True):
         return self.mime_type
 
 
-class FileQuerySet[FileT: File](TrashQuerySet[FileT], OwnerQuerySet[FileT], AngeeHistoryQuerySet[FileT]):
+_EXTERNAL_FILE_CONTENT_WRITE = "storage.file.index_external"
+_READY_CONTENT_FIELDS = {
+    "content_hash": "content_hash", "size_bytes": "size_bytes", "storage_path": "storage_path",
+    "drive": "drive_id", "drive_id": "drive_id", "upload_state": "upload_state",
+}
+
+
+class _ReadyFileContentWrites(models.QuerySet):
+    """Keep finalized byte identity stable on both File collections."""
+
+    def update(self, **kwargs: Any) -> int:
+        if _READY_CONTENT_FIELDS.keys().isdisjoint(kwargs):
+            return super().update(**kwargs)
+        with transaction.atomic(using=self.db):
+            locked = list(
+                self.select_for_update(of=("self",)).order_by("pk").values_list("pk", "upload_state")
+            )
+            if any(state == UploadState.READY for _, state in locked):
+                raise ValidationError("Ready file content identity is immutable.")
+            selection = self.filter(pk__in=[key for key, _ in locked])
+            return super(_ReadyFileContentWrites, selection).update(**kwargs)
+
+    def bulk_create(
+        self,
+        objs: Collection[Any],
+        batch_size: int | None = None,
+        ignore_conflicts: bool = False,
+        update_conflicts: bool = False,
+        update_fields: Sequence[str] | None = None,
+        unique_fields: Sequence[str] | None = None,
+    ) -> list[Any]:
+        if update_conflicts and not _READY_CONTENT_FIELDS.keys().isdisjoint(update_fields or ()):
+            raise ValidationError("Replace draft content through file finalization.")
+        return super().bulk_create(objs, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields)
+
+
+class FileUnscopedQuerySet[FileT: File](_ReadyFileContentWrites, AngeeHistoryUnscopedQuerySet[FileT]):
+    """Django's native File base manager also preserves finalized byte identity."""
+
+
+_FileUnscopedManager = AngeeHistoryUnscopedManager.from_queryset(FileUnscopedQuerySet)
+
+
+class FileQuerySet[FileT: File](
+    _ReadyFileContentWrites, TrashQuerySet[FileT], OwnerQuerySet[FileT], AngeeHistoryQuerySet[FileT],
+):
     """REBAC-scoped reads for file rows; ``trashed()`` backs the Trash smart folder."""
 
     def trash_missing_external(self, drive: Any, present_paths: Collection[str]) -> int:
@@ -1073,7 +1119,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         if not path:
             raise exceptions.UploadError("storage_path is required")
         digest = _normalized_hash(content_hash)
-        with system_context(reason="storage.file.index_external"), transaction.atomic():
+        with system_context(reason=_EXTERNAL_FILE_CONTENT_WRITE), transaction.atomic():
             mime = self._cached_mime_row(mime_type, cache=mime_cache)
             row = None
             if existing_pk is not None:
@@ -1371,7 +1417,7 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
     )
 
     objects = FileManager()
-    unscoped_objects = AngeeHistoryUnscopedManager()
+    unscoped_objects = _FileUnscopedManager()
 
     class Meta:
         """Django model options for files."""
@@ -1392,6 +1438,28 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
         """Return the display title or original filename."""
 
         return self.title or self.filename
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        submitted = kwargs.get("update_fields")
+        fields = sorted({_READY_CONTENT_FIELDS[key] for key in (
+            _READY_CONTENT_FIELDS if submitted is None else submitted
+        ) if key in _READY_CONTENT_FIELDS})
+        fields = [name for name in fields if name in self.__dict__]
+        if self._state.adding or not fields:
+            super().save(*args, **kwargs)
+            return
+        using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=using):
+            current = type(self)._base_manager.using(using).lock_if_supported(no_key=True).filter(
+                pk=self.pk,
+            ).values(*sorted(set(fields).union({"upload_state"}))).first()
+            if current is not None and current["upload_state"] == UploadState.READY and any(
+                current[name] != getattr(self, name) for name in fields
+            ):
+                if current_sudo_reason() != _EXTERNAL_FILE_CONTENT_WRITE:
+                    raise ValidationError("Ready file content identity is immutable.")
+                file_content_replacing.send(sender=type(self), instance=self, using=using)
+            super().save(*args, **kwargs)
 
     def clean(self) -> None:
         """Reject placement in a smart folder or a folder outside this drive."""

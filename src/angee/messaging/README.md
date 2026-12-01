@@ -447,18 +447,21 @@ LOGGING:
 
 ## Original authorship
 
-`Message.original_author` records the authenticated native user who composed
-the retained outgoing message or posted its original chatter content. Read
-`original_author_id` under the normal Message read policy. A null value means
-Messaging has no original-author proof for the current content. Historical
-rows, automated messages, and inbound messages with only a sender address or
-header claim have no proof. A forwarded message identifies the native author of
-the new message. Quoted text and copied headers carry no authorship proof.
+`Message.original_author` records the concrete user who submitted the
+content through the authenticated native compose or chatter action. Python
+callers supplying explicit authenticated intent pass `authored_user` and
+the same user actor. An ambient actor sets attribution only. Read
+`original_author_id` under the ordinary Message read policy. A null value
+means Messaging has no original-author proof for the current content, including
+historical imports and messages with only sender headers. Quoted text and
+copied headers carry no authorship proof.
 
-The comment edit owner clears current proof when it replaces the body and
-records the previous author alongside the prior content hashes in edit history.
-Delivery retries preserve the original message's content and proof. Native
-compose and chatter own stamping the proof, independently of audit attribution.
+Native compose and chatter stamp proof after assembling their content. Each
+attachment must be ready to retain proof. The Part owner invalidates proof for
+affected Messages when parts are replaced, moved, or removed. Removing a file
+or fragment, or replacing an indexed file's bytes, also clears proof. A comment
+edit retains its previous author alongside the prior content hashes. Delivery
+retries preserve the unchanged message and its proof.
 
 ## System mail
 

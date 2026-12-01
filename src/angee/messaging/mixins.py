@@ -38,6 +38,7 @@ from angee.base.fields.relations import RetainedGenericRelation
 from angee.base.models.identity import instance_from_public_id
 from angee.base.permissions import actor_user_id
 from angee.base.refs import generic_pointer_model
+from angee.messaging.evidence import authenticated_author_id
 
 if TYPE_CHECKING:
     from django.contrib.auth.base_user import AbstractBaseUser
@@ -345,6 +346,7 @@ class ThreadedModelMixin(models.Model):
         self,
         body: str,
         *,
+        authored_user: Any = None,
         attachments: tuple[models.Model, ...] = (),
         recipient_user_ids: tuple[Any, ...] = (),
         autofollow_recipients: bool = False,
@@ -372,7 +374,7 @@ class ThreadedModelMixin(models.Model):
             subtype_key=subtype_key,
             parent=parent,
             autofollow_author=self.thread_autofollow_author,
-            attest_author=True,
+            authored_user=authored_user,
             idempotency_key=idempotency_key,
             idempotency_actor=idempotency_actor,
         )
@@ -560,7 +562,7 @@ class ThreadedModelMixin(models.Model):
         recipient_user_ids: tuple[Any, ...],
         autofollow_recipients: bool,
         autofollow_author: bool,
-        attest_author: bool = False,
+        authored_user: Any = None,
         idempotency_key: str | None = None,
         idempotency_actor: SubjectRef | None = None,
     ) -> Message:
@@ -573,7 +575,14 @@ class ThreadedModelMixin(models.Model):
         """
 
         self.require_post()
-        author_id = _actor_user_id(self) if attest_author and not is_sudo() else None
+        author_id = None
+        if authored_user is not None:
+            if is_sudo():
+                raise PermissionDenied("Original authorship requires an ordinary user post.")
+            actor = self.actor() if isinstance(self, RebacMixin) else None
+            author_id = authenticated_author_id(
+                authored_user, actor=actor if actor is not None else current_actor(),
+            )
         return self._write_thread_post(
             original_author_id=author_id,
             body=body,

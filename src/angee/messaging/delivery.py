@@ -218,7 +218,7 @@ def run_message_delivery(model_label: str, pk: Any, external_id: str) -> dict[st
                     failure: Exception | None = None
                     try:
                         if message.delivery_admission_ref is None or (
-                            reconciling and backend.reconciles_delivery()
+                            reconciling and channel.can_reconcile_delivery()
                         ):
                             # Lookup may settle an earlier effect. The reconciliation owner
                             # admits a fresh effect itself after confirming absence.
