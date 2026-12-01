@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from django.db import models
+from django.db import models, transaction
 
 from angee.base.fields.state import StateField
 from angee.base.fields.text import ModelLabelField
@@ -19,23 +19,44 @@ from angee.resources.tiers import ResourceTier
 
 def move_seed_ledger(
     apps: Any, schema_editor: Any, *, xrefs: Iterable[str], from_addon: str, to_addon: str,
+    allow_same_target: bool = False,
 ) -> None:
     """Hand seed rows' ledger identities to the addon that now ships them, in a data migration.
 
     A seed file that moves between addons keeps its ledger row, target and content
     hash, so the next load skips the row instead of adopting and re-applying it.
     Refuses, before changing anything, an xref the receiving addon already ledgers.
+    With ``allow_same_target``, an xref both addons already ledger to the same
+    nonempty target is no clash: both rows stay as they are.
     """
 
-    ledger = apps.get_model("resources", "Resource")._base_manager.using(schema_editor.connection.alias)
-    moved = ledger.filter(source_addon=from_addon, xref__in=tuple(xrefs))
-    clashes = sorted(ledger.filter(source_addon=to_addon, xref__in=moved.values("xref")).values_list("xref", flat=True))
-    if clashes:
-        raise RuntimeError(
-            f"Both {from_addon} and {to_addon} own {', '.join(clashes)}; reconcile the ledger identities "
-            "before applying this migration. No resource target was changed."
+    alias = schema_editor.connection.alias
+    ledger = apps.get_model("resources", "Resource")._base_manager.using(alias)
+    with transaction.atomic(using=alias):
+        sources: dict[str, Any] = {}
+        destinations: dict[str, Any] = {}
+        for row in ledger.select_for_update().filter(
+            source_addon__in=(from_addon, to_addon), xref__in=tuple(xrefs),
+        ).order_by("pk"):
+            (sources if row.source_addon == from_addon else destinations)[row.xref] = row
+        clashes = sorted(
+            xref
+            for xref in sources.keys() & destinations.keys()
+            if not (
+                allow_same_target
+                and sources[xref].target_id
+                and (sources[xref].target_model, sources[xref].target_id)
+                == (destinations[xref].target_model, destinations[xref].target_id)
+            )
         )
-    moved.update(source_addon=to_addon)
+        if clashes:
+            raise RuntimeError(
+                f"Both {from_addon} and {to_addon} own {', '.join(clashes)}; reconcile the ledger identities "
+                "before applying this migration. No resource target was changed."
+            )
+        ledger.filter(pk__in=[sources[xref].pk for xref in sources.keys() - destinations.keys()]).update(
+            source_addon=to_addon,
+        )
 
 
 class Resource(AngeeModel, concrete=True):

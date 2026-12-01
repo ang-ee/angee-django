@@ -182,7 +182,7 @@ sources:
     cache_path: {% if sources_home %}{{ sources_home }}/angee-messaging-bridges{% else %}sources/angee-messaging-bridges{% endif %}
 {% endif %}
 {% if include_arp %}
-  # arpee, the ARP product (arp.* consumer addons; PRIVATE repo — opt-in).
+  # arpee, the ARP product (opt-in arp.* consumer addons).
   angee-arp:
     kind: git
     repo: {{ arp_repo }}
