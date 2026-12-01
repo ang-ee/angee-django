@@ -200,8 +200,8 @@ class IndexState(models.Model):
     def cleared_index_failure() -> dict[str, Any]:
         return {"index_failure": {}, "index_attempts": 0, "index_retry_at": None, "index_error": ""}
 
-    def record_index_failure(self, snapshot: dict[str, Any], error: Exception) -> datetime | None:
-        """Persist the failure and return its ETA within the short task retry window."""
+    def record_index_failure(self, snapshot: dict[str, Any], error: Exception) -> IndexRetry | None:
+        """Persist the failure and return the eligible short-delay retry signal."""
 
         using = self._state.db
         with transaction.atomic(using=using):
@@ -218,8 +218,8 @@ class IndexState(models.Model):
                 index_retry_at=retry_at,
                 index_error=type(error).__name__,
             )
-        if isinstance(error, TransientInferenceError) and attempts <= INDEX_TASK_RETRIES:
-            return retry_at
+        if retry_at is not None and isinstance(error, TransientInferenceError) and attempts <= INDEX_TASK_RETRIES:
+            return IndexRetry(retry_at, error)
         return None
 
 

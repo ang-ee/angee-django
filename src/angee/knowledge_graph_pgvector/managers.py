@@ -20,7 +20,6 @@ from pydantic_ai.exceptions import UnexpectedModelBehavior
 from rebac import system_context
 from semantic_text_splitter import MarkdownSplitter
 
-from angee.agents.backends import TransientInferenceError
 from angee.agents.models import TEXT_INFERENCE_MODEL_USES, InferenceModelUse
 from angee.base.managers import AngeeManager
 from angee.base.querysets import AngeeQuerySet
@@ -53,7 +52,6 @@ from angee.knowledge_graph_pgvector.extraction import (
 from angee.knowledge_graph_pgvector.options import GraphOptions
 from angee.knowledge_graph_pgvector.sources import (
     GraphSourceMixin,
-    IndexRetry,
     SourceKey,
     SourceSection,
     SourceSnapshot,
@@ -83,9 +81,9 @@ def _record_current_failure(
         current = snapshots_for((source.key,), using=using).get(source.key)
         if current is None or current.index_input() != source.index_input():
             return
-        retry_at = owner.record_index_failure(failure, error)
-    if retry_at is not None and isinstance(error, TransientInferenceError):
-        raise IndexRetry(retry_at, error) from error
+        retry = owner.record_index_failure(failure, error)
+    if retry is not None:
+        raise retry from error
 
 
 def _namespace_fields(namespace: SourceKey, using: str) -> dict[str, int]:

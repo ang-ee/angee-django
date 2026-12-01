@@ -1,5 +1,8 @@
 """Jobs dispatch to index owners; provider retries are explicitly classified."""
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+
 from celery import Task, shared_task
 from django.apps import apps
 
@@ -13,13 +16,25 @@ from angee.knowledge_graph_pgvector.constants import (
 from angee.knowledge_graph_pgvector.sources import INDEX_TASK_RETRIES, IndexRetry, SourceKey
 
 
-def _embed_source(task: Task, key: SourceKey) -> int:
+@contextmanager
+def _retry_index_failure(task: Task) -> Iterator[None]:
+    """Publish the persisted ETA after index locks release, without the initial expiry."""
+
     try:
-        with task_lock(LockKey("knowledge_graph_pgvector", ("embed_source", key.model, str(key.pk))), blocking=True):
-            return apps.get_model("knowledge_graph_pgvector", "PassageEmbedding").objects.embed_source(key)
+        yield
     except IndexRetry as retry:
         scheduled = retry
+    else:
+        return
     raise task.retry(eta=scheduled.retry_at, exc=scheduled.error, expires=None)
+
+
+def _embed_source(task: Task, key: SourceKey) -> int:
+    with (
+        _retry_index_failure(task),
+        task_lock(LockKey("knowledge_graph_pgvector", ("embed_source", key.model, str(key.pk))), blocking=True),
+    ):
+        return apps.get_model("knowledge_graph_pgvector", "PassageEmbedding").objects.embed_source(key)
 
 
 @shared_task(bind=True, name=EMBED_SOURCE_TASK, max_retries=INDEX_TASK_RETRIES)
@@ -40,14 +55,13 @@ def embed_page(self: Task, pk: int) -> int:
 def extract_passage(self: Task, pk: int) -> int:
     """Only the reconciler schedules idle passages; the owner rechecks that gate."""
 
-    try:
-        with task_lock(LockKey("knowledge_graph_pgvector", ("extract_passage", str(pk)))) as acquired:
-            if not acquired:
-                return 0
-            return apps.get_model("knowledge_graph_pgvector", "Passage").objects.extract_passage(pk)
-    except IndexRetry as retry:
-        scheduled = retry
-    raise self.retry(eta=scheduled.retry_at, exc=scheduled.error, expires=None)
+    with (
+        _retry_index_failure(self),
+        task_lock(LockKey("knowledge_graph_pgvector", ("extract_passage", str(pk)))) as acquired,
+    ):
+        if not acquired:
+            return 0
+        return apps.get_model("knowledge_graph_pgvector", "Passage").objects.extract_passage(pk)
 
 
 @shared_task(name=RECONCILE_TASK)
