@@ -1,4 +1,4 @@
-"""The step that runs one declared checklist item of the run's record."""
+"""The steps that run a record's checklist items inside one mapped workflow run."""
 
 from __future__ import annotations
 
@@ -9,15 +9,21 @@ from django.core.exceptions import ValidationError
 from pydantic import BaseModel, ConfigDict, Field
 
 from angee.base.models.identity import public_id_of
+from angee.base.models.persistence import lock_record
+from angee.checklists.contracts import ChecklistStatus
 from angee.checklists.managers import StaleChecklistRevision
 from angee.checklists.models import ChecklistMixin
-from angee.workflows.decision_steps import DecisionStep
-from angee.workflows.steps import RetryPolicy, Settlement, Step
+from angee.workflows.decision_steps import DecisionStep, apply_proposals
+from angee.workflows.maps import MapItem
+from angee.workflows.states import ERROR_OUTCOME
+from angee.workflows.steps import EmptyOutput, RetryPolicy, Settlement, Step
 from angee.workflows_checklists.subjects import ChecklistRunSubject, ItemOutcome
+
+UNCHECKED_DETAIL = "This item could not be checked."
 
 
 class ItemInput(BaseModel):
-    """The item to run and the content token the run was started for."""
+    """One item to run and the content token its run was started for."""
 
     model_config = ConfigDict(extra="forbid")
     key: str = Field(min_length=1)
@@ -25,19 +31,29 @@ class ItemInput(BaseModel):
 
 
 class ItemOutput(BaseModel):
-    """The result this run recorded last."""
+    """The result this item recorded last."""
 
     model_config = ConfigDict(extra="forbid")
     result: str
 
 
+def checked_record(ctx: Any) -> Any:
+    """Return the run's subject, which must opt in to running its checklist as steps."""
+    record = ctx.subject
+    if not isinstance(record, ChecklistRunSubject) or not isinstance(record, ChecklistMixin):
+        raise ValidationError("A checklist item runs about a record that composes ChecklistRunSubject.")
+    return record
+
+
 class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
     """Resolve, evaluate and record one item, asking its question at most once.
 
-    The record owns every rule: this step calls ``checklist_resolve``,
-    ``checklist_finding`` and ``checklist_question_basis`` and records through
-    the checklist owner. A run records and asks only at the content token it was
-    started for; the owner's comparison when recording is the fence.
+    The body of a map over a record's items. The record owns every rule: this
+    step calls ``checklist_resolve``, ``checklist_finding`` and
+    ``checklist_question_basis`` and records through the checklist owner. An
+    item records and asks only at the content token its run was started for;
+    the owner's comparison when recording is what refuses a moved record. An
+    answer is applied as the person who gave it, under their own write access.
     """
 
     key = "checklist_item"
@@ -57,35 +73,44 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         if record.checklist_revision() != ctx.input.revision:
             return ctx.done(outcome=ItemOutcome.STALE)
         request = record.checklist_resolve(ctx.input.key, actor=ctx.actor)
+        # The resolution wrote through the record's own verbs; evaluate what it left.
+        record = self._record(ctx)
         recorded = self._record_finding(ctx, record)
         if request is None or recorded.outcome != ItemOutcome.DONE:
             return recorded
+        if any(alternative.outcome != ItemOutcome.DONE for alternative in request.proposal.alternatives):
+            raise ValidationError("Every alternative of a checklist item's question carries the outcome done.")
         basis = record.checklist_question_basis(ctx.input.key, actor=ctx.actor)
         return ctx.ask(request, state={"basis": basis})
 
     def _answered(self, ctx: Any, record: Any) -> Settlement:
-        """Apply the one answer this run asked for, if its question still stands."""
+        """Apply the one answer this item asked for, if its question still stands."""
         decision = ctx.step_run.decision.with_actor(ctx.actor)
         withdrawn = not decision.is_open and decision.verdict == []
+        # Hold the record from the test to the write, so no edit lands between them.
+        record = lock_record(record)
         if withdrawn or not record.checklist_question_stands(
             ctx.input.key, revision=ctx.input.revision, basis=ctx.state.get("basis"), actor=ctx.actor,
         ):
             return ctx.done(outcome=ItemOutcome.STALE)
         self.apply(ctx, decision)
-        return self._record_finding(ctx, record)
+        # The answer was applied through the record's write owner; evaluate what it left.
+        return self._record_finding(ctx, self._record(ctx))
+
+    def apply(self, ctx: Any, decision: Any) -> str:
+        """Apply the verdict as the person who answered; a system answer applies as the run's actor."""
+        return apply_proposals(decision, actor=decision.answered_by or ctx.actor, ctx=ctx)
 
     @staticmethod
     def _record(ctx: Any) -> Any:
-        record = ctx.subject
-        if not isinstance(record, ChecklistRunSubject) or not isinstance(record, ChecklistMixin):
-            raise ValidationError("A checklist item runs about a record that composes ChecklistRunSubject.")
+        record = checked_record(ctx)
         if type(record).checklist().item(ctx.input.key) is None:
             raise ValidationError(f"{type(record)._meta.label} declares no checklist item {ctx.input.key!r}.")
         return record
 
     @staticmethod
     def _record_finding(ctx: Any, record: Any) -> Any:
-        """Record the item's finding at the run's token; a moved token ends the run ``advanced``."""
+        """Record the item's finding at its token; a moved token ends the item ``advanced``."""
         finding = record.checklist_finding(ctx.input.key, actor=ctx.actor)
         if finding.key != ctx.input.key:
             raise ValidationError(f"The finding for {ctx.input.key!r} names item {finding.key!r}.")
@@ -97,3 +122,37 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
             return ctx.done(outcome=ItemOutcome.ADVANCED)
         ctx.record(result, "Checklist result", operation="created")
         return ctx.done(ItemOutput(result=public_id_of(result)))
+
+
+class UncheckedInput(BaseModel):
+    """The items a map ran and what the map collected for each, in the same order."""
+
+    model_config = ConfigDict(extra="forbid")
+    items: list[ItemInput]
+    results: list[MapItem[ItemOutput | EmptyOutput]]
+
+
+class RecordUncheckedItems(Step[UncheckedInput, None, None]):
+    """Record that each failed item could not be checked, from the map's partial results.
+
+    Route the map's ``failed`` outcome here. A map whose failure is routed
+    collects it and lets its other items go on; this step turns each collected
+    failure into a recorded result, so the checklist can still complete.
+    """
+
+    key = "checklist_unchecked"
+    label = "Record unchecked items"
+
+    def run(self, ctx: Any) -> Settlement:
+        record = checked_record(ctx)
+        for item, result in zip(ctx.input.items, ctx.input.results, strict=True):
+            if result.outcome != ERROR_OUTCOME:
+                continue
+            try:
+                recorded = record.checklist_record(
+                    item.key, ChecklistStatus.UNRESOLVED, UNCHECKED_DETAIL, revision=item.revision,
+                )
+            except StaleChecklistRevision:
+                continue
+            ctx.record(recorded, "Checklist result", operation="created")
+        return ctx.done()

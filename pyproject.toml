@@ -323,6 +323,15 @@ forbidden_modules = [
 ]
 
 [[tool.importlinter.contracts]]
+name = "The checklist run subject does not import the workflow engine"
+type = "forbidden"
+source_modules = ["angee.workflows_checklists.subjects"]
+forbidden_modules = [
+  "angee.workflows", "angee.workflows_checklists.models", "angee.workflows_checklists.refresh",
+  "angee.workflows_checklists.steps", "angee.workflows_checklists.tasks",
+]
+
+[[tool.importlinter.contracts]]
 name = "Checklists do not import workflows"
 type = "forbidden"
 source_modules = ["angee.checklists"]

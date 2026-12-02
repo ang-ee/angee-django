@@ -82,3 +82,15 @@ class PersistenceMixin(models.Model):
         if lock is None:
             return queryset
         return queryset.select_for_update(of=row_lock_paths(model, lock))
+
+
+def lock_record[RecordT: models.Model](record: RecordT) -> RecordT:
+    """Lock and reload ``record`` through its own lock owner, or its row when it has none.
+
+    A model whose ``lock_subject`` locks a parent first keeps that order for
+    every caller, so writers that lock through here cannot deadlock with it.
+    """
+
+    if isinstance(record, PersistenceMixin):
+        return record.lock_subject()
+    return row_lock_queryset(type(record), no_key=True).get(pk=record.pk)

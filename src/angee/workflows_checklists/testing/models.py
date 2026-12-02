@@ -8,6 +8,7 @@ from django.db import models
 from django.db.models.functions import Cast, Concat
 
 from angee.base.expressions import TextSHA256
+from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import public_id_of
 from angee.checklists.contracts import Checklist, ChecklistFinding, ChecklistItem, ChecklistStatus
@@ -18,7 +19,7 @@ from angee.workflows_checklists.subjects import ChecklistRunSubject
 SEPARATOR = models.Value("\x1f")
 
 
-class Survey(ChecklistRunSubject, ChecklistMixin, AngeeDataModel):
+class Survey(ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeDataModel):
     """A record with a title that must be present and an owner that may have to be asked for.
 
     ``title``, ``owner_name`` and ``churn`` are its content; the other fields

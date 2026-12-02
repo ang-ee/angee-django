@@ -46,8 +46,9 @@ from angee.base.expressions import JSONArraySubquery
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_for
+from angee.base.models.persistence import lock_record
 from angee.base.permissions import _arrows, candidate_relationships, effective_rebac_definition, require_rebac_queryset
-from angee.base.querysets import AngeeQuerySet, row_lock_queryset
+from angee.base.querysets import AngeeQuerySet
 from angee.checklists.contracts import (
     ATTENTION_STATUSES,
     PASSING_STATUSES,
@@ -783,8 +784,8 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         recording actor; actorless recording requires a named system context. The
         result's own ``create`` gate requires the record type's declared write.
 
-        With ``revision``, the token the caller read its facts at, the recorder takes
-        the record's row lock, compares the canonical token and appends, as
+        With ``revision``, the token the caller read its facts at, the recorder locks
+        the record through its lock owner, compares the canonical token and appends, as
         :meth:`record_batch` does for a whole checklist; a changed token raises
         :class:`StaleChecklistRevision` and records nothing. Without it the record's
         current token is read here and stored, so the caller holds the record's row
@@ -794,11 +795,10 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
 
         finding = ChecklistFinding(key, status, detail, evidence)
         checklist = self._checklist(record)
-        model = type(record)
         with transaction.atomic():
             self._require_policy(record, "create", (finding,))
-            if revision is not None or checklist_completed.has_listeners(model):
-                row_lock_queryset(model, no_key=True).get(pk=record.pk)
+            if revision is not None or checklist_completed.has_listeners(type(record)):
+                lock_record(record)
             token = self._revision(record)
             if revision is not None and revision != token:
                 raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")
@@ -824,19 +824,26 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             return False
         return self._announce_completion(record, checklist, self._revision(record))
 
+    def latest_results(self, record: ChecklistMixin) -> dict[str, ResultT]:
+        """Return each declared item's latest result, whoever could read it.
+
+        The structural fact the status rule starts from, for the owner's own
+        completion test and for system callers that decide what to evaluate. It
+        applies no reader's scope, so its rows are never handed to a reader.
+        """
+
+        checklist = self._checklist(record)
+        latest = self.model._base_manager.filter(
+            **generic_target(record).lookups(self.model, "record"), key__in=checklist.keys,
+        ).first_per_group("key", order_by=LATEST_ORDER, limit=1)
+        return {result.key: result for result in latest}
+
     def _announce_completion(self, record: ChecklistMixin, checklist: Checklist, token: str | None) -> bool:
         model = type(record)
         if not token or not checklist.keys or not checklist_completed.has_listeners(model):
             return False
-        results = self.model._base_manager.filter(
-            **generic_target(record).lookups(self.model, "record"), key__in=checklist.keys,
-        )
-        newer = results.filter(key=models.OuterRef("key")).filter(
-            models.Q(created_at__gt=models.OuterRef("created_at"))
-            | models.Q(created_at=models.OuterRef("created_at"), pk__gt=models.OuterRef("pk")),
-        )
-        current = results.filter(revision=token).exclude(models.Exists(newer)).values("key").distinct().count()
-        if current != len(checklist.keys):
+        latest = self.latest_results(record)
+        if any(key not in latest or latest[key].revision != token for key in checklist.keys):
             return False
         transaction.on_commit(
             partial(
@@ -903,9 +910,8 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         by_key = {finding.key: finding for finding in findings}
         if len(by_key) != len(findings) or by_key.keys() != set(checklist.keys):
             raise ValidationError({"results": "A batch requires exactly one finding for every declared item."})
-        model = type(record)
         with transaction.atomic():
-            row_lock_queryset(model, no_key=True).get(pk=record.pk)
+            lock_record(record)
             self._require_policy(record, "create", findings)
             if revision is None or revision != self._revision(record):
                 raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")

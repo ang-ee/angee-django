@@ -2690,11 +2690,7 @@ bridge advisory lock as polling and delivery settlement.
   [`SyncCycleBridge`](../../src/angee/workflows_integrate/sync.py), while
   integrate retains scheduling, queue tokens, advisory locks and dispatch
   compare-and-set. Consumer bridges supply scope locks and an input snapshot;
-  they do not create another subject lifecycle receiver. A record whose
-  checklist items run as steps composes it through
-  [`ChecklistRunSubject`](../../src/angee/workflows_checklists/subjects.py),
-  whose settlement asks for one pass after a run that left its item unfinished;
-  a model with its own hooks calls `super()` in both. Run-owned auxiliary
+  they do not create another subject lifecycle receiver. Run-owned auxiliary
   resources use the engine's [`run_stopping`](../../src/angee/workflows/signals.py)
   cleanup seam for terminal transitions. Deferred cancellation schedules the
   transition after the caller releases its locks. Decorate receivers with

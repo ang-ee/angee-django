@@ -11,12 +11,12 @@ from rebac import system_context
 from angee.workflows_checklists.steps import RunChecklistItem
 
 
-class ChecklistQuestionFence(Composable, extends="decisions.Decision"):
+class StandingChecklistQuestion(Composable, extends="decisions.Decision"):
     """Tell the person at once when the record moved on from the question they are answering.
 
-    The step applies the same test before it applies an answer; that one is the
-    fence that counts. This one only spares the person an answer that would be
-    discarded.
+    The step makes the same test, under the record's lock, before it applies an
+    answer; that one decides. This one only spares the person an answer that
+    would be discarded.
     """
 
     class Meta:

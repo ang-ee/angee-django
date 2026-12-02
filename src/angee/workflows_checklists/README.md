@@ -1,9 +1,10 @@
 # Workflow checklists
 
-Runs each declared checklist item of a record as its own short workflow run and
-keeps those runs current as the record changes. The record owns every rule; this
-addon owns only the running. It ships a step, a record-side base and one worker
-pass. It ships no workflow: each record type declares its own.
+Runs a record's declared checklist items together in one workflow run per
+content token. The record owns every rule and the workflow engine does the
+running: its map runs each item, collects a failed one and reports every item's
+outcome on the run. This addon ships two steps, a record-side base and a small
+starter. It ships no workflow: each record type declares its own.
 
 ## Opt a record in
 
@@ -27,13 +28,16 @@ class Inspection(ChecklistRunSubject, ChecklistMixin, AngeeDataModel, concrete=T
         ...
 ```
 
-`angee.workflows_checklists.subjects` imports the engine's record-side contract
-module, `angee.workflows.subjects`, and nothing else from the engine, so a
-model may import it. `workflows_checklists.E001` to `E003` reject a model that
-opts in without a checklist, an item rule or a workflow key.
+`angee.workflows_checklists.subjects` imports nothing from the workflow engine,
+so a model may import it; an import contract in the root manifest keeps it so.
+`workflows_checklists.E001` to `E003` reject a model that opts in without a
+checklist, an item rule or a workflow key.
 
-The check workflow is one node whose step is `checklist_item`; the entry node
-takes the run's input:
+## Declare the check workflow
+
+A map over the items the run was started with, and a step for the ones that
+failed. The map is the entry node, so it takes the run's input without a
+binding, and each item is its body's input:
 
 ```yaml
 - xref: inspection_checklist
@@ -44,17 +48,31 @@ takes the run's input:
     publish: true
     draft:
       nodes:
-        evaluate: {step: checklist_item}
+        items:
+          step: map
+          body: {step: checklist_item}
+          next: {failed: unchecked}
+        unchecked:
+          step: checklist_unchecked
+          input:
+            items: {from: input, path: [items]}
+            results: {from: items}
+      results:
+        - {from: items, when: [done, failed]}
 ```
+
+Routing the map's `failed` outcome is what lets one failing item leave the
+others running: the map collects it, and `checklist_unchecked` records "could
+not be checked" for it. Unrouted, a failing item fails the whole run.
 
 ## One principal
 
-Every run of a record's checklist is started as its check workflow's own
-service user. The workflows schema already lets that user start its workflow
-and cancel its own runs. The record type grants it reach on its records: read,
-the checklist's `target_write`, read on the evidence its findings cite, and
-write on what its answers apply. One way to declare it is a relation whose
-subject is the workflow, with arms through the workflow's `principal`:
+Every run of a record's checklist acts as its check workflow's own service
+user. The workflows schema already lets that user start its workflow and cancel
+its own runs. The record type grants it reach on its records: read, the
+checklist's `target_write`, read on the evidence its findings cite, and write on
+what a resolution changes. One way to declare it is a relation whose subject is
+the workflow, with arms through the workflow's `principal`:
 
 ```zed
 definition inspections/inspection {
@@ -64,46 +82,62 @@ definition inspections/inspection {
 }
 ```
 
+An answer is applied as the person who gave it, so that person needs write on
+what the answer changes.
+
 ## Keep a record current
 
 Call `record.refresh_checklist()` when a record is created and whenever
-something its content token covers changes. It sends one pass to a worker after
-the caller's commit and returns at once. A pass, for each declared item at the
-record's current token:
+something its content token covers changes, including a change the record's own
+checklist run made. It sends one task after the caller's commit and returns at
+once. The task:
 
-1. The latest run failed or is held on an error: start nothing; record
-   "could not be checked" if the item has no current result.
-2. A run is open: nothing.
-3. The item has a current result that no run at this token produced: nothing.
-4. The latest run ended `done` and the item's latest result is current: nothing.
-5. Otherwise start a run.
+1. does nothing while a run for the record's current token is open;
+2. cancels a run left waiting at an earlier token, which withdraws its
+   questions;
+3. starts one run carrying the items whose latest result is not at the current
+   token, as the workflow's principal;
+4. asks the checklist owner to announce completion.
 
-Before starting, it cancels runs left waiting at another token, which withdraws
-their questions. It ends by asking the checklist owner to announce completion.
-A run that ends in any way except `done` asks for the next pass itself, through
-the record's `settle_run`; a model with its own `admit_run` or `settle_run`
-calls `super()` in both.
+So a repeated call is harmless, an item recorded another way at the current
+token is left out, and a record that returns to earlier content is run again.
 
 A resolution must converge: called again on unchanged facts it writes nothing.
-An item whose runs ended `advanced` `ANGEE_WORKFLOW_CHECKLIST_MAX_ADVANCES`
-times (default 10) since its latest result is recorded as not checkable and left
-alone until its record changes.
+An item that ended `advanced` in `ANGEE_WORKFLOW_CHECKLIST_MAX_ADVANCES` runs
+(default 10) since its latest result is recorded as not checkable and left out
+until its record changes.
 
-## What a run does
+## What an item does in its run
 
-A run records and asks only at the content token it was started for.
+An item records and asks only at the content token its run was started for.
 
 - It ends `stale` if the record has already moved on.
 - It calls `checklist_resolve`, then `checklist_finding`, and records the
-  finding against its token. The checklist owner's comparison is the fence: a
-  refused recording ends the run `advanced`.
+  finding against its token. The checklist owner compares under the record's
+  lock; a refused recording ends the item `advanced`.
 - If the item has a question, it asks once and waits. When the answer comes it
-  checks that the question still stands (its kept basis, or the token when it
-  has none), applies the answer and records again. It never asks twice.
+  locks the record, checks that the question still stands (its kept basis, or
+  the token when it has none), applies the answer and records again. It never
+  asks twice.
 - The same test refuses an answer when it is given, so a person is told at once.
 
-Every alternative of a question carries the outcome `done`. Only a run that
-ended `done` finished its item; read that from the step's outcome.
+Every alternative of a question carries the outcome `done`. Only an item that
+ended `done` is finished; the run's output lists each item's outcome.
+
+## Limits
+
+- **At most `ANGEE_WORKFLOW_MAP_CONCURRENCY` items of one run are unfinished at
+  a time** (default 10, shared by every map). An item waiting on a person holds
+  its place, so with ten questions open on one record the next item starts when
+  one is answered.
+- **A failed item is recorded when the map collects,** which is once every
+  other item of the run has finished. While another item waits on a person the
+  failed item has no result, and the checklist is not complete.
+- **A question does not outlive a change of the token** unless its answer
+  arrives first and its basis still matches: the waiting run is cancelled and
+  the question asked again by the next run.
+- **A lost task is not recovered here.** The record's owner calls
+  `refresh_checklist()` again from its own recovery.
 
 ## Tests
 

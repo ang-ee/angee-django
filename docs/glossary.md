@@ -538,16 +538,17 @@ the record's current content token. The checklist owner tests it at each
 recording and sends `checklist_completed` after commit, at least once, with the
 record's model label, id and token.
 
-**Checklist run subject** — a record whose declared items run as steps of its
-own check workflow, through `ChecklistRunSubject`. It names the workflow, may
-resolve an item or ask a person about it, and asks for a **checklist pass** with
-`refresh_checklist()`: one worker pass that starts the items needing a run at
-the current token and cancels runs left waiting on another.
+**Checklist run subject** — a record whose declared items run together in one
+workflow run per content token, through `ChecklistRunSubject`. It names its
+check workflow, may resolve an item or ask a person about it, and asks for a
+run with `refresh_checklist()`. The run is a map over the items that have no
+current result; a run left waiting at an earlier token is cancelled first.
 
-**Item outcome** — how one item's run ended: `done` (its last act recorded a
-result at its own token), `advanced` (the token moved while it resolved or
+**Item outcome** — how one item ended in its run: `done` (its last act recorded
+a result at its own token), `advanced` (the token moved while it resolved or
 applied an answer) or `stale` (the token had already moved, or its question no
-longer stood). Only `done` finished the item.
+longer stood). Only `done` finished the item. The run reports every item's
+outcome as its own output.
 
 ## Extraction
 
