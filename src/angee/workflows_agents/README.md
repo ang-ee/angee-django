@@ -5,8 +5,8 @@ selects an agent by public id and a plain `prompt_template`. The engine binds
 JSON into input `data`; `str.format_map` exposes only `subject` (`type`, `sqid`)
 and that JSON as `input`. For example: `Answer {subject[sqid]} in
 {input[language]}.` No model instances or workflow rows enter the template.
-The agent runtime renders subject content through `render_view_context` under
-the turn poster's REBAC scope.
+The agent runtime renders the subject identity through `render_view_context`.
+Tools read the subject under the agent service user's permissions.
 
 Input may name a `session` to continue; omission opens a session whose user is
 the run actor. Continuations must have the same agent and subject context. Output
@@ -17,8 +17,8 @@ Config `grounding` may require evidence before a non-empty answer counts. For
 example, `grounding: {search: [web_search], fetch: [fetch_url]}` names, for each
 requirement, the tools that satisfy it, by the name the agent calls them. One
 completed call to a named tool meets a requirement; failed calls beside it do not
-count against it. The step reads the completed turn's saved calls through
-`AgentTurn.tool_calls`, so what agents store is the evidence. A requirement that
+count against it. The workflow authorizes the saved tool names and statuses
+through `AgentTurn.tool_progress` as the run actor. A requirement that
 names no tool asks nothing, which is the default, and an empty answer takes its
 `no_reply` route without the check.
 
