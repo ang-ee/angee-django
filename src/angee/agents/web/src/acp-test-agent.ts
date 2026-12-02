@@ -45,6 +45,7 @@ export class FakeAcpAgent {
   startWork = true;
   failPrompt = false;
   repeatCursor = false;
+  beforeModelChange?: () => Promise<void>;
   private turn = 0;
 
   constructor(readonly version: 1 | 2, readonly capabilities = { list: true, load: true, resume: false }) {}
@@ -73,7 +74,19 @@ export class FakeAcpAgent {
         })
         .onRequest(v2.methods.agent.session.new, ({ params }) => {
           this.created.push(params);
-          const sessionId = this.create(); peer.sessionId = sessionId; return { sessionId };
+          const sessionId = this.create();
+          peer.sessionId = sessionId;
+          return {
+            sessionId,
+            configOptions: this.beforeModelChange ? [{
+              type: "select", configId: "model", category: "model", name: "Model", currentValue: "default",
+              options: [{ value: "alternate", name: "Alternate" }],
+            }] : undefined,
+          };
+        })
+        .onRequest(v2.methods.agent.session.setConfigOption, async () => {
+          await this.beforeModelChange?.();
+          return { configOptions: [] };
         })
         .onRequest(v2.methods.agent.session.resume, async ({ params, client }) => {
           this.restored.push({ method: "session/resume", sessionId: params.sessionId, replayFrom: params.replayFrom });

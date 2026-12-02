@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ActionMenu, ActionTrigger, Alert, Button, ChatBar, ChatBubble, ChatTypingIndicator, ContextBlock, Dialog, DropdownMenu, ErrorBanner, Glyph, InlineEmpty, MessageActions, MessageAttachmentChip, MessageComposer, MessageComposerHint, MessageReasoningFrame, MetaGrid, StatusBadge, StatusDot, Textarea, ToolFallback, titleCase, useStatusTone } from "@angee/ui";
+import { ActionMenu, ActionTrigger, Alert, Button, ChatBar, ChatBubble, ChatTypingIndicator, ContextBlock, Dialog, DropdownMenu, ErrorBanner, Glyph, InlineEmpty, MessageActions, MessageAttachmentChip, MessageComposer, MessageComposerHint, MessageReasoningFrame, MetaGrid, StatusBadge, StatusDot, Textarea, ToolFallback, titleCase, useStatusTone, useUiT } from "@angee/ui";
 import {
   ActionBarPrimitive,
   AssistantRuntimeProvider,
@@ -20,7 +20,7 @@ import { code } from "@streamdown/code";
 import { Streamdown } from "streamdown";
 
 import { useAcpRuntime, type AcpRuntime } from "../useAcpRuntime";
-import type { AcpSessionNavigation } from "../acp-session";
+import type { AcpSessionCreation, AcpSessionNavigation } from "../acp-session";
 import { useAgentsT } from "../i18n";
 import { AgentChooser } from "./AgentChooser";
 import { SlashCommandComposer } from "./slash-commands";
@@ -31,8 +31,7 @@ import type { AgentChatView, AgentRosterItem, McpServerConfig } from "../documen
 export interface AgentChatProps {
   agentId: string;
   agentName?: string;
-  view: AgentChatView;
-  includeViewContext?: boolean;
+  view?: AgentChatView;
   presentation?: "panel" | "page";
   welcome?: React.ReactNode;
   modelHandle?: string;
@@ -40,10 +39,10 @@ export interface AgentChatProps {
   selectedAgentId?: string;
   onSelectAgent?: (id: string) => void;
   fallbackName?: string;
-  sessionId?: string | null;
+  sessionId?: string;
   protocolVersion?: 1 | 2;
-  onSessionChange?: (id: string) => void;
-  /** The sessions page supplies its rail; the ACP runtime owns the session operations. */
+  onSessionCreated?: (id: string, origin: AcpSessionCreation, previousId: string | null) => void;
+  /** A routed conversation supplies the sessions rail; the ACP runtime owns the session operations. */
   renderSessionNavigation?: (sessions: AcpSessionNavigation) => React.ReactNode;
 }
 
@@ -63,9 +62,8 @@ export interface AgentChatProps {
  */
 export function AgentChat(props: AgentChatProps): React.ReactElement {
   const runtimeState = useAcpRuntime({ agentId: props.agentId, view: props.view, knownSessionId: props.sessionId,
-    includeViewContext: props.includeViewContext,
     protocolVersion: props.protocolVersion, showSessions: props.renderSessionNavigation !== undefined,
-    onSessionChange: props.onSessionChange });
+    onSessionCreated: props.onSessionCreated });
   return <AssistantRuntimeProvider runtime={runtimeState.runtime}>
     {props.renderSessionNavigation?.(runtimeState.sessions)}
     <AgentChatContent {...props} runtimeState={runtimeState} />
@@ -77,7 +75,6 @@ function AgentChatContent({
   agentId,
   agentName,
   view,
-  includeViewContext = true,
   presentation = "panel",
   welcome,
   modelHandle,
@@ -89,11 +86,14 @@ function AgentChatContent({
 }: AgentChatProps & { runtimeState: AcpRuntime }): React.ReactElement {
   const statusTone = useStatusTone();
   const t = useAgentsT();
-  const empty = useAuiState(({ thread }) => thread.messages.length === 0);
+  const uiT = useUiT();
+  const empty = useAuiState(({ thread }) => thread.isEmpty);
   const page = presentation === "page";
   const placeholder = agentName ? t("chat.namedPlaceholder", { name: agentName }) : t("chat.placeholder");
   const {
     status,
+    readOnly,
+    operationPending,
     error,
     reconnect,
     clear,
@@ -106,8 +106,8 @@ function AgentChatContent({
     renderContext,
   } = runtimeState;
   const effectiveModelHandle = runtimeState.modelHandle || modelHandle;
-  const ready = status === "ready";
-  const statusLabel = t(`chat.status.${status}`);
+  const ready = !readOnly && status === "ready";
+  const statusLabel = readOnly ? uiT("viewAs.readOnly") : t(`chat.status.${status}`);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const composerRef = React.useRef<HTMLTextAreaElement>(null);
   const permissionCount = React.useRef(0);
@@ -119,7 +119,7 @@ function AgentChatContent({
   }, [runtimeState.permissions.length]);
 
   return (
-    <div className="flex h-full min-h-[28rem] flex-col bg-sheet">
+    <div className={page ? "flex h-full min-h-0 flex-col bg-sheet" : "flex h-full min-h-[28rem] flex-col bg-sheet"}>
       <ChatBar
         start={
           <>
@@ -162,19 +162,19 @@ function AgentChatContent({
             <ActionTrigger glyph="settings" onClick={() => setSettingsOpen(true)}>
               {t("chat.settings")}
             </ActionTrigger>
-            <ActionTrigger glyph="link" onClick={reconnect}>
+            <ActionTrigger glyph="link" onClick={reconnect} disabled={operationPending}>
               {t("chat.reconnect")}
             </ActionTrigger>
             {/* Clear is destructive → last, after a separator. */}
             <DropdownMenu.Separator />
-            <ActionTrigger variant="danger" glyph="trash" onClick={clear}>
+            <ActionTrigger variant="danger" glyph="trash" onClick={clear} disabled={operationPending}>
               {t("chat.clear")}
             </ActionTrigger>
             <SettingsDialog
               open={settingsOpen}
               onOpenChange={setSettingsOpen}
               modelHandle={effectiveModelHandle}
-              view={view}
+              view={readOnly ? undefined : view}
               mcpServers={mcpServers}
               renderContext={renderContext}
             />
@@ -189,7 +189,7 @@ function AgentChatContent({
               {welcome ?? <InlineEmpty label={t("chat.empty")} />}
             </ThreadPrimitive.Empty>
             <Transcript />
-            {runtimeState.permissions.map((permission) => (
+            {!readOnly && runtimeState.permissions.map((permission) => (
               <AgentPermission key={permission.id} permission={permission} answer={runtimeState.answerPermission} />
             ))}
           </ThreadPrimitive.Viewport>
@@ -208,28 +208,28 @@ function AgentChatContent({
                   ref={composerRef}
                   render={<Textarea size={page ? "lg" : "md"} presentation={page ? "document" : undefined} resize="none" />}
                   rows={3}
-                  placeholder={ready ? placeholder : t(`chat.status.${status}`)}
+                  placeholder={ready ? placeholder : statusLabel}
                   aria-label={placeholder}
                   disabled={!ready}
                 />
               }
               attachments={
                 <>
-                  {includeViewContext ? <RecordAttachmentChip
+                  {view && !readOnly ? <RecordAttachmentChip
                     attached={recordAttached}
                     attachRecord={attachRecord}
                     clearRecord={clearRecord}
                     renderContext={renderContext}
                   /> : null}
                   <ComposerPrimitive.Attachments>
-                    {() => <ComposerImageAttachment />}
+                    {() => <ComposerImageAttachment readOnly={readOnly} />}
                   </ComposerPrimitive.Attachments>
                 </>
               }
               hint={<MessageComposerHint />}
               actions={
                 <>
-                  {imageSupported ? (
+                  {imageSupported && !readOnly ? (
                     <ComposerPrimitive.AddAttachment asChild>
                       <Button type="button" variant="ghost" size="iconSm" aria-label={t("chat.attach")}>
                         <Glyph name="attachment" />
@@ -237,7 +237,7 @@ function AgentChatContent({
                     </ComposerPrimitive.AddAttachment>
                   ) : null}
                   <ThreadPrimitive.If running={runtimeState.protocolVersion === 2 ? undefined : false}>
-                    <ComposerPrimitive.Send asChild disabled={!ready}>
+                    <ComposerPrimitive.Send asChild disabled={!ready || operationPending}>
                       <Button type="submit" variant="primary" size="sm">{t("chat.send")}</Button>
                     </ComposerPrimitive.Send>
                   </ThreadPrimitive.If>
@@ -286,7 +286,7 @@ const UserImagePart: ImageMessagePartComponent = ({ image, filename }) => (
  *  `useAttachment`) turned into an object URL. When a file is present it renders a real thumbnail
  *  with an overlaid remove control; it falls back to the labelled chip for any future non-image
  *  (file) adapter. The `display:contents` root supplies the attachment context without adding a box. */
-function ComposerImageAttachment(): React.ReactElement {
+function ComposerImageAttachment({ readOnly }: { readOnly: boolean }): React.ReactElement {
   const t = useAgentsT();
   const file = useAttachment((a) => a.file);
   const name = useAttachment((a) => a.name);
@@ -296,23 +296,23 @@ function ComposerImageAttachment(): React.ReactElement {
       {previewUrl !== null ? (
         <div className="relative">
           <img src={previewUrl} alt={name} title={name} className="h-12 w-12 rounded-6 object-cover" />
-          <AttachmentPrimitive.Remove asChild>
+          {!readOnly && <AttachmentPrimitive.Remove asChild>
             <Button type="button" variant="secondary" size="iconSm" aria-label={t("chat.removeAttachment")}
               className="absolute -right-1 -top-1 rounded-full">
               <Glyph name="x" />
             </Button>
-          </AttachmentPrimitive.Remove>
+          </AttachmentPrimitive.Remove>}
         </div>
       ) : (
         <MessageAttachmentChip
           icon={<Glyph name="attachment" className="h-3 w-3" />}
-          remove={
+          remove={readOnly ? undefined : (
             <AttachmentPrimitive.Remove asChild>
               <Button type="button" variant="ghost" size="iconSm" aria-label={t("chat.removeAttachment")}>
                 <Glyph name="x" />
               </Button>
             </AttachmentPrimitive.Remove>
-          }
+          )}
         >
           <AttachmentPrimitive.Name />
         </MessageAttachmentChip>
@@ -476,7 +476,7 @@ function SettingsDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   modelHandle?: string;
-  view: AgentChatView;
+  view?: AgentChatView;
   mcpServers: Record<string, McpServerConfig>;
   renderContext: () => Promise<string>;
 }): React.ReactElement {
@@ -510,22 +510,22 @@ function SessionInfo({
   renderContext,
 }: {
   modelHandle?: string;
-  view: AgentChatView;
+  view?: AgentChatView;
   mcpServers: Record<string, McpServerConfig>;
   renderContext: () => Promise<string>;
 }): React.ReactElement {
   const t = useAgentsT();
-  const context = useRenderedContext(renderContext);
+  const context = useRenderedContext(renderContext, view !== undefined);
 
   const servers = Object.keys(mcpServers);
   return (
     <div className="space-y-3">
       <MetaGrid rows={[
         [t("chat.model"), modelHandle || "—"],
-        [t("chat.viewLabel"), t("chat.viewOf", { kind: titleCase(view.kind), type: view.type })],
+        ...(view ? [[t("chat.viewLabel"), t("chat.viewOf", { kind: titleCase(view.kind), type: view.type })] as const] : []),
         [t("chat.mcpServers"), servers.length === 0 ? "—" : servers.join(", ")],
       ]} />
-      <ContextBlock label={t("chat.context")}>{context || "—"}</ContextBlock>
+      {view && <ContextBlock label={t("chat.context")}>{context || "—"}</ContextBlock>}
     </div>
   );
 }

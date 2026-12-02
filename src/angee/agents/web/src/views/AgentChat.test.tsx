@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { AppRuntimeProvider } from "@angee/ui";
+import { AppRuntimeProvider, type RuntimeViewAs } from "@angee/ui";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { FakeAcpAgent } from "../acp-test-agent";
-import { createAcpTestProviders } from "../acp-test-providers";
+import { createAcpTestProviders, type AcpProviderOptions } from "../acp-test-providers";
 
 import type { AgentRosterItem } from "../documents";
 import { AgentChat } from "./AgentChat";
@@ -17,9 +17,8 @@ vi.mock("../acp-transport", async (original) => ({
 const disposals: Array<() => void> = [];
 afterEach(() => { cleanup(); disposals.splice(0).forEach((dispose) => dispose()); });
 
-function native() {
-  const agent = new FakeAcpAgent(1);
-  const providers = createAcpTestProviders(agent);
+function native(agent = new FakeAcpAgent(1), options: AcpProviderOptions = {}) {
+  const providers = createAcpTestProviders(agent, agent.version, options);
   disposals.push(() => agent.close(), providers.clearClients);
   transport.open.mockImplementation(agent.open);
   return providers.Provider;
@@ -44,6 +43,67 @@ describe("agent chat composition", () => {
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(options));
+  });
+
+  test("general chat settings omit the view and context inspector", async () => {
+    const renderPrompt = vi.fn(async () => "Unexpected context");
+    const Provider = native(undefined, { renderPrompt });
+    render(<Provider><AgentChat agentId="agt-1" /></Provider>);
+    await screen.findByPlaceholderText("Message the agent…");
+    expect(screen.queryByText("Current view")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Attach current view" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Conversation options" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Session settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Session settings" });
+    expect(dialog.textContent).toContain("MCP servers");
+    expect(dialog.textContent).not.toContain("System context");
+    expect(dialog.textContent).toContain("Model");
+    expect(dialog.textContent).not.toContain("View");
+    expect(renderPrompt).not.toHaveBeenCalled();
+  });
+
+  test("pending and active View As pause ACP and returning restores the real conversation", async () => {
+    const agent = new FakeAcpAgent(2);
+    const saved = await agent.history("Real conversation", "Real answer");
+    const mint = vi.fn(async () => undefined);
+    const Provider = native(agent, { mint, sessionBootstrap: { session_id: saved } });
+    const person = { id: "real", name: "Real person" };
+    const chat = (pending: boolean, viewAs: RuntimeViewAs["viewAs"]) => (
+      <Provider>
+        <AppRuntimeProvider runtime={{ auth: {
+          user: person, status: "authenticated", hasRole: () => false,
+          viewAs: { pending, viewAs, currentUser: person, realUser: person, viewablePeople: [], enter: vi.fn(), exit: vi.fn() },
+        } }}>
+          <AgentChat agentId="agt-1" />
+        </AppRuntimeProvider>
+      </Provider>
+    );
+    const mounted = render(chat(true, null));
+    await act(async () => undefined);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").disabled).toBe(true);
+    expect(mint).not.toHaveBeenCalled();
+    expect(agent.opened).toHaveLength(0);
+
+    mounted.rerender(chat(false, null));
+    await screen.findByText("Real answer");
+    const input = await screen.findByPlaceholderText("Message the agent…");
+    fireEvent.change(input, { target: { value: "Keep my draft" } });
+    expect(mint).toHaveBeenCalledOnce();
+
+    mounted.rerender(chat(true, null));
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").disabled).toBe(true);
+    await waitFor(() => expect(agent.peers.size).toBe(0));
+    mounted.rerender(chat(false, { userId: "preview" }));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(true);
+    mounted.rerender(chat(true, { userId: "preview" }));
+    expect(mint).toHaveBeenCalledOnce();
+
+    mounted.rerender(chat(false, null));
+    const ready = await screen.findByPlaceholderText<HTMLTextAreaElement>("Message the agent…");
+    expect(ready).toBe(input);
+    expect(ready.value).toBe("Keep my draft");
+    expect(agent.restored.map(({ sessionId }) => sessionId)).toEqual([saved, saved]);
+    expect(mint).toHaveBeenCalledTimes(2);
   });
 
   test("an explicit protocol the agent does not speak fails clearly", async () => {

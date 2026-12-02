@@ -8,6 +8,8 @@
 import type { AvailableCommand, SessionInfo, SessionNotification } from "@agentclientprotocol/sdk";
 import { SessionUpdate, StateUpdate, type UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2";
 
+export type AcpSessionCreation = "first-send" | "new";
+
 /** Session navigation consumes ACP facts and commands; the host Query cache owns the list. */
 export interface AcpSessionNavigation {
   currentId: string | null;
@@ -19,7 +21,7 @@ export interface AcpSessionNavigation {
   hasMore: boolean;
   loadingMore: boolean;
   loadMore: () => void;
-  select: (id: string, cwd: string) => void;
+  select: (id: string, cwd?: string) => boolean;
   create: () => void;
   refresh: () => void;
 }

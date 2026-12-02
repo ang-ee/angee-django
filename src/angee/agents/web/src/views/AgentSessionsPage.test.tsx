@@ -20,8 +20,7 @@ const routerMocks = vi.hoisted(() => ({
   search: {} as Record<string, unknown>,
 }));
 
-const sdkMocks = vi.hoisted(() => ({
-  useAuthoredQuery: vi.fn(), navigation: true }));
+const sdkMocks = vi.hoisted(() => ({ useAuthoredQuery: vi.fn() }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@tanstack/react-router")>();
@@ -53,7 +52,7 @@ vi.mock("@angee/ui", async (importOriginal) => {
 vi.mock("./AgentChat", () => ({
   AgentChat: ({ agentId, renderSessionNavigation }: AgentChatProps) => (
     <>
-      {sdkMocks.navigation ? renderSessionNavigation?.({ currentId: null, available: false, ready: true, items: [], loading: false, error: null, hasMore: false, loadingMore: false, loadMore: vi.fn(), select: vi.fn(), create: vi.fn(), refresh: vi.fn() }) : null}
+      {renderSessionNavigation?.({ currentId: null, available: false, ready: false, items: [], loading: false, error: null, hasMore: false, loadingMore: false, loadMore: vi.fn(), select: vi.fn(() => false), create: vi.fn(), refresh: vi.fn() })}
       <div data-testid="agent-chat" data-agent-id={agentId} />
     </>
   ), }));
@@ -106,7 +105,6 @@ beforeEach(() => {
   routerMocks.routeHref.mockImplementation(routeHref);
   Object.assign(routerMocks.routeHref, { maybe: routeHref.maybe });
   sdkMocks.useAuthoredQuery.mockReset();
-  sdkMocks.navigation = true;
 });
 
 describe("AgentSessionsPage", () => {
@@ -116,15 +114,6 @@ describe("AgentSessionsPage", () => {
     routerMocks.params = { id: "a1" };
     renderPage();
     expect(screen.getByRole("link", { current: "page" }).getAttribute("href")).toBe("/agents/sessions/a1?keep=scope");
-  });
-  test("retains agent navigation for a transport without ACP session navigation", () => {
-    sdkMocks.navigation = false;
-    sdkMocks.useAuthoredQuery.mockReturnValue(queryResult({ agents: [agent("a1", "Scout")] }));
-    routerMocks.params = { id: "a1" };
-    renderPage();
-    expect(screen.getByRole("navigation", { name: "Running agents" })).toBeTruthy();
-    expect(screen.getByRole("link", { current: "page" }).getAttribute("href")).toBe("/agents/sessions/a1");
-    expect(screen.queryByRole("navigation", { name: "Sessions" })).toBeNull();
   });
   test("loading renders skeleton rail rows and no chat", () => {
     sdkMocks.useAuthoredQuery.mockReturnValue(queryResult(undefined, true));
@@ -252,5 +241,7 @@ describe("AgentSessionsPage", () => {
     // the selected one is shown.
     expect(a1?.parentElement?.hasAttribute("hidden")).toBe(true);
     expect(a2?.parentElement?.hasAttribute("hidden")).toBe(false);
+    expect(screen.getAllByRole("navigation", { name: "Running agents" })).toHaveLength(1);
+    expect(screen.getAllByRole("navigation", { name: "Sessions" })).toHaveLength(1);
   });
 });
