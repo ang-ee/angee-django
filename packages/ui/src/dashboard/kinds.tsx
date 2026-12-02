@@ -6,8 +6,6 @@ import * as v from "valibot";
 import { MetricTile } from "../fragments/MetricStrip";
 import { ErrorBanner } from "../fragments/ErrorBanner";
 import { InlineEmpty } from "../fragments/InlineEmpty";
-import { LazyBoundary } from "../fragments/LazyBoundary";
-import { LoadingPanel } from "../fragments/LoadingPanel";
 import { NavLink } from "../ui/nav-link";
 import { Skeleton, SkeletonStatus } from "../ui/skeleton";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
@@ -130,11 +128,7 @@ function TableWidget(props: DashboardWidgetRenderProps): React.ReactElement {
 
 function AuthoredWidget(props: DashboardWidgetRenderProps): React.ReactElement {
   const t = useDashboardT();
-  const unavailable = <InlineEmpty label={t("widget.authoredUnavailable")} />;
-  if (!props.authored) return unavailable;
-  return <LazyBoundary pending={<LoadingPanel loadingLabel={t("widget.loading")} />} fallback={unavailable}>
-    {props.authored}
-  </LazyBoundary>;
+  return <>{props.authored ?? <InlineEmpty label={t("widget.authoredUnavailable")} />}</>;
 }
 
 function ResourceViewWidget({ spec, hostedView: View, onCountChange, pageScope }: DashboardWidgetRenderProps): React.ReactElement {

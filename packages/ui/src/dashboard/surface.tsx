@@ -12,12 +12,12 @@ import { Input } from "../ui/input";
 import { NavLink } from "../ui/nav-link";
 import { ErrorBanner } from "../fragments/ErrorBanner";
 import { InlineEmpty } from "../fragments/InlineEmpty";
+import { LazyBoundary } from "../fragments/LazyBoundary";
 import { LoadingPanel } from "../fragments/LoadingPanel";
 import { SurfaceHeader, type SurfaceHeaderProps } from "../fragments/SurfaceHeader";
 import { PageBody } from "../page/PageBody";
 import { Skeleton, SkeletonStatus, SkeletonText } from "../ui/skeleton";
 import type {
-  AuthoredDashboardWidgetProps,
   DashboardDefinition,
   DashboardPageScope,
   DashboardLoadState,
@@ -26,9 +26,10 @@ import type {
   DashboardStoreBinding,
   DashboardTarget,
   DashboardWidgetKind,
+  DashboardWidgetRenderProps,
   WidgetSpec,
 } from "./headless";
-import { DASHBOARD_SCHEMA_VERSION, parseDashboardSnapshot } from "./headless";
+import { dashboardDefinitionForTarget, dashboardDefinitionSnapshot, parseDashboardSnapshot } from "./headless";
 import { firstDashboardSlot, moveDashboardRect, packDashboardLayout, projectDashboardLayout, resizeDashboardRect } from "./layout";
 import { useDashboardWidgetData } from "./data";
 import { useUnsavedChangesNavigationGuard } from "../views/form/use-unsaved-changes-navigation-guard";
@@ -56,32 +57,6 @@ export interface DashboardSurfaceProps {
   toolbar?: React.ReactNode;
 }
 
-function snapshotForDefinition(definition: DashboardDefinition | undefined): DashboardSnapshot | null {
-  if (!definition) return null;
-  if (definition.presentation === "page" && (
-    definition.editable !== false || definition.widgets.length !== 1 || definition.widgets[0]?.isArchived
-  )) {
-    throw new Error(`Page dashboard "${definition.key}" must be locked and declare one active widget.`);
-  }
-  return parseDashboardSnapshot({
-    schemaVersion: DASHBOARD_SCHEMA_VERSION,
-    columns: definition.columns ?? 12,
-    widgets: definition.widgets.map((widget) => ({
-      ...widget,
-      definitionRef: widget.definitionRef ?? widget.id,
-    })),
-  });
-}
-
-function definitionForTarget(registry: DashboardRegistry, target: DashboardTarget): DashboardDefinition | undefined {
-  if (target.scope === "addon") return registry.definitions[target.key];
-  if (target.scope === "resource") {
-    const key = registry.resourceDefaults[target.key];
-    return key ? registry.definitions[key] : undefined;
-  }
-  return undefined;
-}
-
 /** The committed layout presented by a ready dashboard, including a newer declaration.
  * @kind null
  * @reason Codec and transport infrastructure: translates runtime data and addresses.
@@ -90,8 +65,8 @@ export function visibleDashboardSnapshot(
   registry: DashboardRegistry,
   target: DashboardTarget,
   state: Extract<DashboardLoadState, { status: "ready" }>,
-  definition = definitionForTarget(registry, target),
-  baseline = snapshotForDefinition(definition),
+  definition = dashboardDefinitionForTarget(registry, target),
+  baseline = definition ? dashboardDefinitionSnapshot(definition) : null,
 ): DashboardSnapshot {
   return definition && baseline && (definition.presentation === "page" || definition.revision !== state.declarationRevision)
     ? baseline : state.snapshot;
@@ -102,16 +77,26 @@ export function visibleDashboardSnapshot(
  */
 export function DashboardSurface(props: DashboardSurfaceProps): React.ReactElement {
   const registry = useDashboardRegistry();
-  const definition = props.definition ?? definitionForTarget(registry, props.target);
-  const baseline = definition?.presentation === "page"
-    ? snapshotForDefinition(definition)
-    : props.fallbackSnapshot ?? snapshotForDefinition(definition);
+  const { className, pageScope } = props;
+  const definition = props.definition ?? dashboardDefinitionForTarget(registry, props.target);
+  if (definition?.presentation === "page") {
+    const snapshot = dashboardDefinitionSnapshot(definition);
+    return (
+      <PageBody gutter="none" scroll="hidden" className={cn("flex flex-col", className)}>
+        <DashboardWidgets snapshot={snapshot} registry={registry} render={([widget]) => widget ? (
+          <ResolvedWidget key={widget.id} widget={widget} registry={registry} definition={definition}
+            editing={false} pageScope={pageScope} presentation="page" />
+        ) : <DashboardEmpty />} />
+      </PageBody>
+    );
+  }
+  const baseline = props.fallbackSnapshot ?? (definition ? dashboardDefinitionSnapshot(definition) : null);
   if (registry.store) {
     return <StoredDashboardSurface {...props} registry={registry} definition={definition} baseline={baseline} />;
   }
   if (!baseline) return <DashboardUnavailable />;
   return (
-    <DashboardContent
+    <DashboardEditor
       {...props}
       registry={registry}
       definition={definition}
@@ -132,7 +117,6 @@ function StoredDashboardSurface(
   const state = binding.state;
   const t = useDashboardT();
   if (state.status === "loading") {
-    if (props.definition?.presentation === "page") return <LoadingPanel loadingLabel={t("surface.loading")} />;
     return (
       <DashboardSkeleton
         className={props.className}
@@ -147,7 +131,7 @@ function StoredDashboardSurface(
   if (state.status === "absent") {
     if (!props.baseline) return <DashboardUnavailable message={t("surface.absent")} />;
     return (
-      <DashboardContent
+      <DashboardEditor
         {...props}
         committed={props.baseline}
         capabilities={{ canEdit: state.capabilities.canEdit && props.definition?.editable !== false, canReset: false }}
@@ -219,7 +203,7 @@ function ReadyDashboardSurface(
   const declared = visible !== state.snapshot;
   const canEdit = state.capabilities.canEdit && props.definition?.editable !== false;
   return (
-    <DashboardContent
+    <DashboardEditor
       {...props}
       title={props.title ?? (declared ? props.definition?.title : state.name)}
       committed={visible}
@@ -248,7 +232,7 @@ function DashboardUnavailable({ message }: { message?: string }): React.ReactEle
   return <ErrorBanner className="m-4" description={message ?? t("surface.unavailable")} />;
 }
 
-type DashboardContentProps = DashboardSurfaceProps & {
+type DashboardEditorProps = DashboardSurfaceProps & {
   registry: DashboardRegistry;
   definition?: DashboardDefinition;
   committed: DashboardSnapshot;
@@ -257,19 +241,6 @@ type DashboardContentProps = DashboardSurfaceProps & {
   onReset?: () => Promise<void>;
   onReload?: () => Promise<void>;
 };
-
-function DashboardContent(props: DashboardContentProps): React.ReactElement {
-  if (props.definition?.presentation !== "page") return <DashboardEditor {...props} />;
-  const { committed, registry, definition, pageScope, className } = props;
-  return (
-    <PageBody gutter="none" scroll="hidden" className={cn("flex flex-col", className)}>
-      <DashboardWidgets snapshot={committed} registry={registry} render={([widget]) => widget ? (
-        <ResolvedWidget key={widget.id} widget={widget} registry={registry} definition={definition}
-          editing={false} pageScope={pageScope} presentation="page" />
-      ) : <DashboardEmpty />} />
-    </PageBody>
-  );
-}
 
 function DashboardEditor({
   registry,
@@ -287,7 +258,7 @@ function DashboardEditor({
   headingLevel = 2,
   headerActions,
   toolbar,
-}: DashboardContentProps): React.ReactElement {
+}: DashboardEditorProps): React.ReactElement {
   const t = useDashboardT();
   const [editing, setEditing] = React.useState(false);
   const [draft, setDraft] = React.useState(committed);
@@ -627,7 +598,7 @@ interface ResolvedWidgetProps {
   pageScope?: DashboardPageScope;
   titleId?: string;
   onCountChange?: (count: number | null) => void;
-  presentation?: AuthoredDashboardWidgetProps["presentation"];
+  presentation?: DashboardWidgetRenderProps["presentation"];
 }
 
 function ResolvedWidget(props: ResolvedWidgetProps): React.ReactElement {
@@ -647,7 +618,7 @@ function normalizeDashboardWidgetTitle(title: string, resource: string, resource
   return title;
 }
 
-function WidgetDataBody({ widget, kind, registry, definition, editing, pageScope, titleId, onCountChange, presentation = "embedded" }: ResolvedWidgetProps & {
+function WidgetDataBody({ widget, kind, definition, editing, pageScope, titleId, onCountChange, presentation = "embedded" }: Omit<ResolvedWidgetProps, "registry"> & {
   kind: DashboardWidgetKind;
 }): React.ReactElement {
   const t = useDashboardT();
@@ -658,17 +629,19 @@ function WidgetDataBody({ widget, kind, registry, definition, editing, pageScope
     }
   }, [data.count, data.value, onCountChange, widget.data.shape, widget.kind]);
   const Component = kind.Component;
-  const binding = widget.data.shape === "none" ? widget.data.binding : null;
-  const Authored = binding
-    ? (definition?.key === binding.dashboardKey ? definition : registry.definitions[binding.dashboardKey])
-      ?.authored?.[binding.widgetId]
-    : undefined;
+  const Authored = definition?.authored?.[widget.id];
   const HostedView = widget.data.shape === "resourceView" ? definition?.views?.[widget.data.preset] : undefined;
   const body = (
     <div className={cn("min-h-0 flex-1", kind.shape === "rows" || kind.shape === "resourceView" ? "overflow-auto" : "overflow-hidden")}>
-      <Component spec={widget} data={data} titleId={titleId} pageScope={pageScope}
-        authored={Authored ? <Authored presentation={presentation} /> : undefined}
-        hostedView={HostedView} onCountChange={onCountChange} />
+      <LazyBoundary
+        pending={<LoadingPanel loadingLabel={t("widget.loading")} />}
+        fallback={<ErrorBanner description={t("surface.widgetKindUnavailable", { kind: kind.id, version: kind.version })} />}
+        resetKey={`${kind.id}:${kind.version}`}
+      >
+        <Component spec={widget} data={data} titleId={titleId} pageScope={pageScope}
+          authored={Authored ? <Authored /> : undefined} presentation={presentation}
+          hostedView={HostedView} onCountChange={onCountChange} />
+      </LazyBoundary>
     </div>
   );
   if (presentation === "page") return body;
@@ -748,8 +721,7 @@ export function DashboardCollectionSurface({
   const t = useDashboardT();
   const metadata = useModelMetadata(resource);
   const registry = useDashboardRegistry();
-  const declaredKey = registry.resourceDefaults[resource];
-  const definition = declaredKey ? registry.definitions[declaredKey] : undefined;
+  const definition = dashboardDefinitionForTarget(registry, { scope: "resource", key: resource });
   const fallback = React.useMemo<DashboardSnapshot | undefined>(() => {
     if (definition || !metadata?.resource) return undefined;
     const count: WidgetSpec = {

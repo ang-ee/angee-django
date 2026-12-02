@@ -1,26 +1,33 @@
 import { lazy } from "react";
-import { DASHBOARD_SCHEMA_VERSION, type DashboardDefinition } from "@angee/ui";
+import { DASHBOARD_SCHEMA_VERSION, type DashboardDefinition, type DashboardWidgetKind } from "@angee/ui";
 
-const key = "agents.home";
-const title = "Angee";
-const widgetId = "angee";
+export const angeeWidget = {
+  id: "agents.angee",
+  contributionId: "agents.angee",
+  label: "Angee",
+  version: 1,
+  shape: "none",
+  defaultSize: { w: 6, h: 8 },
+  minSize: { w: 2, h: 4 },
+  pickerSection: "Assistants",
+  Component: lazy(() => import("./widgets/AngeeWidget")),
+} satisfies DashboardWidgetKind;
 
 export const angeeDashboard: DashboardDefinition = {
-  key,
-  title,
+  key: "agents.home",
+  title: angeeWidget.label,
   revision: "1",
   editable: false,
   presentation: "page",
   widgets: [{
     schemaVersion: DASHBOARD_SCHEMA_VERSION,
-    id: widgetId,
-    title,
-    kind: "authored",
-    kindVersion: 1,
-    data: { shape: "none", binding: { dashboardKey: key, widgetId } },
+    id: "angee",
+    title: angeeWidget.label,
+    kind: angeeWidget.id,
+    kindVersion: angeeWidget.version,
+    data: { shape: angeeWidget.shape },
     options: {},
-    x: 0, y: 0, w: 12, h: 8,
+    x: 0, y: 0, ...angeeWidget.defaultSize,
     isArchived: false,
   }],
-  authored: { [widgetId]: lazy(() => import("./widgets/AngeeWidget")) },
 };

@@ -41,18 +41,19 @@ newer declared baseline, into an independent personal snapshot.
 
 Addons can register code-owned dashboards through `defineBaseAddon.dashboards`
 and link to them with the `dashboards.addon` route and the definition's `key`.
-Use `presentation: "page"` with `editable: false` and one active widget to fill
-the page body without dashboard headings, layout controls or grid cards. A
-page dashboard always displays its code declaration. Other dashboards default
-to the grid. Both presentations apply the same visibility policy.
+Use `presentation: "page"` with `editable: false` and exactly one unarchived
+widget to fill the page body without dashboard headings, layout controls or
+grid cards. A page dashboard loads its code declaration directly. Other
+dashboards default to the grid. Both presentations apply the same visibility
+policy.
 
-Authored (`shape: none`) panels resolve their component by
-`data.binding.dashboardKey` and `widgetId`. Registered bindings survive
-changes to the widget instance ID, such as when copying to a personal
-dashboard. A dashboard with a direct definition can resolve its own authored
-panels locally. Each component receives `presentation: "page"` when filling
-the page or `"embedded"` in a grid. Authored panels provide their own refresh
-controls when needed.
+Reusable widgets own their renderer through `defineBaseAddon.dashboardWidgetKinds`.
+A source-free kind uses `data: {shape: "none"}` and can declare a
+`pickerSection` when users can add it independently. The dashboard passes
+`presentation: "page"` or `"embedded"` to the kind renderer. The built-in
+`authored` kind requires `data.binding` and displays components supplied
+locally by the active definition. These panels provide their own refresh controls
+when needed.
 Hosted list views retain their declared row actions, filter chrome, and row
 links. Hosted Gantt views retain the declaration's lane label content, including
 secondary text and people avatars.

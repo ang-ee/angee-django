@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import type { DashboardDefinition, DashboardLoadState, DashboardRegistry, DashboardWidgetData, WidgetSpec } from "./headless";
+import type { DashboardDefinition, DashboardLoadState, DashboardRegistry, DashboardWidgetData, DashboardWidgetKind, WidgetSpec } from "./headless";
 import { BUILTIN_DASHBOARD_WIDGET_KINDS } from "./kinds";
 import { DashboardSurface, visibleDashboardSnapshot } from "./surface";
 import { Page } from "../page/Page";
@@ -48,6 +48,12 @@ const definition: DashboardDefinition = {
 };
 const unused = async (): Promise<never> => { throw new Error("Unused dashboard write"); };
 
+const conversationKind: DashboardWidgetKind = {
+  id: "example.conversation", contributionId: "example.conversation", label: "Conversation",
+  version: 1, shape: "none", defaultSize: { w: 6, h: 4 }, minSize: { w: 2, h: 2 },
+  pickerSection: "Collaboration",
+  Component: ({ presentation }) => <div data-presentation={presentation}>Conversation body</div>,
+};
 const pageDefinition: DashboardDefinition = {
   key: "overview",
   title: "Overview",
@@ -58,12 +64,9 @@ const pageDefinition: DashboardDefinition = {
     ...widget,
     id: "conversation",
     title: "Conversation widget",
-    kind: "authored",
-    data: { shape: "none", binding: { dashboardKey: "overview", widgetId: "conversation" } },
+    kind: conversationKind.id,
+    data: { shape: "none" },
   }],
-  authored: {
-    conversation: ({ presentation }) => <div data-presentation={presentation}>Conversation body</div>,
-  },
 };
 
 beforeEach(() => {
@@ -75,12 +78,12 @@ beforeEach(() => {
   loadState = { status: "absent", capabilities: { canEdit: false, canReset: false, canTrash: false } };
   registry = {
     definitions: { overview: definition }, resourceDefaults: {},
-    widgetKinds: Object.fromEntries(BUILTIN_DASHBOARD_WIDGET_KINDS.map((kind) => [kind.id, kind])),
+    widgetKinds: Object.fromEntries([...BUILTIN_DASHBOARD_WIDGET_KINDS, conversationKind].map((kind) => [kind.id, kind])),
     store: {
-      useDashboard: () => ({
+      useDashboard: vi.fn(() => ({
         state: loadState, reload: unused, save: unused, reset: unused,
         createPersonal: unused, duplicate: unused,
-      }),
+      })),
       useCatalogue: () => ({ summaries: [], loading: false, error: null, refresh: () => {}, createPersonal: unused }),
       useWidgetVisibility: () => ({ allowed: state.allowed, loading: state.loading, error: state.error }),
     },
@@ -139,16 +142,17 @@ test("a page dashboard renders the visible widget in the filling page body", () 
   expect(screen.queryByRole("heading", { name: "Overview" })).toBeNull();
   expect(screen.queryByRole("heading", { name: "Conversation widget" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+  expect(registry.store?.useDashboard).not.toHaveBeenCalled();
 });
 
-test("a copied authored widget resolves its registered binding in the grid", () => {
-  registry.definitions = { overview: pageDefinition };
-  loadState = {
-    status: "ready", capabilities: { canEdit: true, canReset: false, canTrash: false },
-    persistedId: "1", revision: 1, declarationRevision: "", name: "Personal copy",
-    snapshot: { schemaVersion: 1, columns: 12, widgets: [{ ...pageDefinition.widgets[0]!, id: "copy-1", visibility: undefined }] },
-  };
-  renderDashboard(<DashboardSurface target={{ scope: "personal", id: "1" }} />);
+test("the picker adds a contributed source-free kind through the normal grid editor", async () => {
+  loadState = { status: "absent", capabilities: { canEdit: true, canReset: false, canTrash: false } };
+  renderDashboard(<DashboardSurface target={{ scope: "addon", key: "overview" }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  fireEvent.click(screen.getByRole("button", { name: "Add widget" }));
+  const dialog = await screen.findByRole("dialog", { name: "Add a widget" });
+  const section = within(dialog).getByRole("heading", { name: "Collaboration" }).parentElement!;
+  fireEvent.click(within(section).getByRole("button", { name: /Conversation/ }));
   const conversation = screen.getByText("Conversation body");
   expect(conversation.getAttribute("data-presentation")).toBe("embedded");
   expect(conversation.closest("article")).toBeTruthy();
@@ -172,7 +176,7 @@ test.each([
   { ...pageDefinition, widgets: [{ ...pageDefinition.widgets[0]!, isArchived: true }] },
 ])("rejects invalid page dashboard declarations", (invalid) => {
   expect(() => renderDashboard(<DashboardSurface target={{ scope: "addon", key: "overview" }} definition={invalid} />))
-    .toThrow('Page dashboard "overview" must be locked and declare one active widget.');
+    .toThrow('Page dashboard "overview" must be locked and declare exactly one unarchived widget.');
 });
 
 test("query widgets keep refresh in their menu and never show a status footer", async () => {
@@ -186,6 +190,7 @@ test("query widgets keep refresh in their menu and never show a status footer", 
   };
   renderDashboard(<DashboardSurface target={{ scope: "addon", key: "overview" }} definition={authored} />);
   const authoredCell = screen.getByRole("heading", { name: "Summary" }).closest("article")!;
+  expect(within(authoredCell).getByText("Authored results")).toBeTruthy();
   expect(within(authoredCell).queryByRole("button", { name: "Summary options" })).toBeNull();
   const dataCell = screen.getByRole("heading", { name: "Shared work" }).closest("article")!;
   expect(dataCell.querySelector("footer")).toBeNull();

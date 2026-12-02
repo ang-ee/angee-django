@@ -2,7 +2,7 @@ import type { ReactElement } from "react";
 import { useAuthoredQuery } from "@angee/refine";
 import {
   EmptyState, ErrorBanner, LoadingPanel, NavLink, buttonVariants,
-  useRouteHref, useRuntimeAuth, type AuthoredDashboardWidgetProps,
+  useRouteHref, useRuntimeAuth, type DashboardWidgetRenderProps,
 } from "@angee/ui";
 
 import { HomeAgent } from "../documents";
@@ -11,7 +11,7 @@ import { AgentChat } from "../views/AgentChat";
 import { RoutedAgentChat } from "../views/RoutedAgentChat";
 
 /** The installed chief of staff in either the dashboard page or a grid widget. */
-export default function AngeeWidget({ presentation }: AuthoredDashboardWidgetProps): ReactElement {
+export default function AngeeWidget({ presentation }: DashboardWidgetRenderProps): ReactElement {
   const t = useAgentsT();
   const { user } = useRuntimeAuth();
   const routeHref = useRouteHref();

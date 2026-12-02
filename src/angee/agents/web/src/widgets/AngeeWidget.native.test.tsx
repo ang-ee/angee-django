@@ -2,15 +2,15 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
+import { composeAddons } from "@angee/app";
 import { PrimaryPaneTestHost, ShellPageTestProviders } from "@angee/app/testing";
 import { authoredQueryKey, type DataProvider } from "@angee/refine";
-import { createRouteHref, type AuthoredDashboardWidgetProps } from "@angee/ui";
+import { createRouteHref, DashboardSurface, Page, type DashboardWidgetRenderProps } from "@angee/ui";
 
 import { FakeAcpAgent } from "../acp-test-agent";
 import { createAcpTestProviders, type AcpProviderOptions } from "../acp-test-providers";
 import { HomeAgent } from "../documents";
 import agents from "../index";
-import AngeeWidget from "./AngeeWidget";
 
 const transport = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("../acp-transport", async (original) => ({
@@ -18,6 +18,9 @@ vi.mock("../acp-transport", async (original) => ({
 }));
 const disposals: Array<() => void> = [];
 afterEach(() => { cleanup(); disposals.splice(0).forEach((dispose) => dispose()); transport.open.mockClear(); });
+
+const dashboards = composeAddons([agents], { canonicalModelLabel: (label) => label }).dashboards;
+const home = dashboards.definitions["agents.home"]!;
 
 const ready = { agent_id: "agt-1", agent_name: "Angee", can_chat: true, can_configure: false };
 
@@ -27,7 +30,7 @@ function mount({
   homeError,
 }: {
   homeAgent?: AcpProviderOptions["homeAgent"];
-  presentation?: AuthoredDashboardWidgetProps["presentation"];
+  presentation?: DashboardWidgetRenderProps["presentation"];
   homeError?: Error;
 } = {}) {
   const agent = new FakeAcpAgent(2);
@@ -48,13 +51,20 @@ function mount({
     getParentRoute: () => root,
     path: "/dashboards/addon/$key",
     validateSearch: (search: Record<string, unknown>) => search,
-    component: () => <><AngeeWidget presentation={presentation} /><PrimaryPaneTestHost /></>,
+    component: () => <><Page>
+      {presentation === "page"
+        ? <DashboardSurface target={{ scope: "addon", key: home.key }} />
+        : <DashboardSurface target={{ scope: "personal", id: "personal" }} fallbackSnapshot={{
+            schemaVersion: 1, columns: 12, widgets: home.widgets.map((widget) => ({ ...widget, id: "personal-widget" })),
+          }} />}
+    </Page><PrimaryPaneTestHost /></>,
   });
   const router = createRouter({
     routeTree: root.addChildren([route]),
     history: createMemoryHistory({ initialEntries: ["/dashboards/addon/agents.home?keep=scope"] }),
   });
   render(<providers.Provider dataProvider={dataProvider}><ShellPageTestProviders runtime={{
+    dashboards,
     routeHref: createRouteHref(agents.routes ?? []),
     auth: { user: { id: "person-1", name: "Sam" }, status: "authenticated", hasRole: () => false },
   }}><RouterProvider router={router} /></ShellPageTestProviders></providers.Provider>);

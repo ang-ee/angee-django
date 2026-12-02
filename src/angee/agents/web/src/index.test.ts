@@ -15,12 +15,12 @@ describe("agents addon manifest", () => {
     const home = dashboards.definitions["agents.home"]!;
     expect(home).toMatchObject({ title: "Angee", presentation: "page", editable: false });
     expect(home.widgets).toHaveLength(1);
+    const kind = dashboards.widgetKinds["agents.angee"]!;
+    expect(kind).toMatchObject({ label: "Angee", shape: "none", pickerSection: expect.any(String) });
     expect(home.widgets[0]).toMatchObject({
-      id: "angee",
-      kind: "authored",
-      data: { shape: "none", binding: { dashboardKey: home.key, widgetId: "angee" } },
+      id: "angee", kind: kind.id, kindVersion: kind.version, data: { shape: kind.shape },
     });
-    expect(home.authored?.angee).toBeDefined();
+    expect(home.authored).toBeUndefined();
     const root = menus[0]!;
     expect(root.id).toBe("agents");
     expect(root.children?.[0]).toMatchObject({

@@ -4,7 +4,7 @@ import { useActiveChatterView } from "@angee/ui";
 import { lazyRouteComponent } from "@tanstack/react-router";
 import { Box, Cpu, GitBranch, LayoutTemplate, Server, Sparkles, Wrench } from "lucide-react";
 
-import { angeeDashboard } from "./dashboard";
+import { angeeDashboard, angeeWidget } from "./dashboard";
 import { enAgentsMessages } from "./i18n";
 import { AgentChatterPane } from "./views/AgentChatterPane";
 import { inferenceProviderForm } from "./views/InferenceProviderForm";
@@ -57,6 +57,7 @@ const agents = defineBaseAddon({
   id: AGENTS_ID,
   routes: agentsRoutes,
   dashboards: [angeeDashboard],
+  dashboardWidgetKinds: [angeeWidget],
   menus: agentsMenu,
   i18n: { agents: enAgentsMessages },
   forms: { "agents.InferenceProvider": inferenceProviderForm },
