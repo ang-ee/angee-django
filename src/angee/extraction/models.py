@@ -21,6 +21,7 @@ from angee.base.serialization import canonical_json
 from angee.extraction.contracts import (
     DocumentPart,
     DocumentRef,
+    ExtractionDiagnostic,
     ExtractionPartKind,
     LineRef,
     Result,
@@ -425,6 +426,11 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
     def unresolved_reasons(self) -> tuple[str, ...]:
         """Return explicit reasons a retained candidate requires attention."""
         return tuple(self.outcome.get("unresolved_reasons", ()))
+
+    @property
+    def diagnostics(self) -> tuple[ExtractionDiagnostic, ...]:
+        """Read the safe diagnostics recorded with this immutable evidence."""
+        return tuple(ExtractionDiagnostic.model_validate(item) for item in self.outcome.get("diagnostics") or ())
 
     @property
     def awaiting_correspondence(self) -> bool:

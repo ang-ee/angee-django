@@ -869,7 +869,8 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
             )
         except self.request_error_types() as error:
             if self.is_transient_error(error):
-                raise TransientInferenceError("Inference transport failed.") from error
+                diagnostic = InferenceBackend.failure_diagnostic(error, transient=True)
+                raise TransientInferenceError(diagnostic.message, diagnostic=diagnostic) from error
             raise
         usage = self.record_usage(response.usage, operation="infer")
         try:

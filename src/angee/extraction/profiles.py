@@ -67,6 +67,10 @@ class ExtractionProfile(ImplBase):
         """Return format-specific evidence before generic acquisition, without I/O."""
         return ()
 
+    def mapping_instructions(self, *, config: Mapping[str, Any]) -> str:
+        """Return trusted profile instructions to supplement the generic mapping prompt."""
+        return ""
+
     def inference_required(self, result: Mapping[str, Any], unresolved_reasons: Sequence[str]) -> bool:
         """Whether retained unresolved facts require an inference call."""
         return bool(unresolved_reasons)

@@ -1617,11 +1617,14 @@ class PartyQuerySet[PartyT: Party](MergeableQuerySet[PartyT], StatementSubjectQu
         candidates = self.canonical()
         if isinstance(candidates, ArchiveQuerySet):
             candidates = candidates.unarchived()
-        actor = self.actor() or current_actor()
-        organizations = reader_queryset(apps.get_model("parties", "Organization"), actor).filter(
-            legal_name__iregex=pattern,
+        actor, _unscoped = self.effective_actor()
+        organization = apps.get_model("parties", "Organization")
+        # The outer queryset already admits and audits this structural read.
+        organizations = (
+            organization._base_manager.all() if self.is_sudo()
+            else reader_queryset(organization, actor).scoped_for_aggregate()
         )
-        legal_name_ids = organizations.scoped_for_aggregate().values("pk")
+        legal_name_ids = organizations.filter(legal_name__iregex=pattern).values("pk")
         return candidates.filter(
             Q(display_name__iregex=pattern) | Q(pk__in=Subquery(legal_name_ids)),
         )
