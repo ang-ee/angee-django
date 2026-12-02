@@ -15,13 +15,13 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import models
-from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
+from rebac import system_context
 
 from angee.checklists.models import ChecklistMixin
 from angee.checklists.signals import checklist_completed
 from angee.decisions.contracts import Alternative, DecisionProposal, DecisionRequest
 from angee.workflows.states import RunOrigin, RunStatus, StepRunStatus
-from angee.workflows.testing.drivers import decide, deliver_decision_wakes, load_workflow, run_until
+from angee.workflows.testing.drivers import decide, deliver_decision_wakes, run_until
 from angee.workflows_checklists.steps import UNCHECKED_DETAIL
 from angee.workflows_checklists.subjects import (
     REFRESH_TASK,
@@ -36,43 +36,6 @@ ChecklistResult = apps.get_model("checklists", "ChecklistResult")
 Decision = apps.get_model("decisions", "Decision")
 StepRun = apps.get_model("workflows", "StepRun")
 WorkflowRun = apps.get_model("workflows", "WorkflowRun")
-
-DEFINITION = {
-    "nodes": {
-        "items": {"step": "map", "body": {"step": "checklist_item"}, "next": {"failed": "unchecked"}},
-        "unchecked": {
-            "step": "checklist_unchecked",
-            "input": {"items": {"from": "input", "path": ["items"]}, "results": {"from": "items"}},
-        },
-    },
-    "results": [{"from": "items", "when": ["done", "failed"]}],
-}
-"""What a product declares: a map over the items, and a routed step for the ones that failed."""
-
-
-class World:
-    """The administrator who installs and answers, the workflow, and what the worker was sent."""
-
-    def __init__(self, admin: Any, sent: list[Any], committing: Any) -> None:
-        self.admin = admin
-        self.sent = sent
-        self.committing = committing
-        self.workflow = load_workflow(
-            DEFINITION, key=Survey.checklist_workflow_key, actor=admin, subject_model=Survey._meta.label,
-        )
-
-    def survey(self, **fields: Any) -> Any:
-        """Create a survey its check workflow's principal can read and write."""
-        with system_context(reason="tests.workflows_checklists.survey"):
-            survey = Survey.objects.create(**{"title": "Harbour survey", **fields})
-        write_relationships([RelationshipTuple(to_object_ref(survey), "checker", to_subject_ref(self.workflow))])
-        return survey
-
-
-@pytest.fixture
-def world(execution: tuple[Any, list[Any]], django_capture_on_commit_callbacks: Any) -> World:
-    return World(*execution, django_capture_on_commit_callbacks)
-
 
 @pytest.fixture
 def completions() -> Any:
@@ -96,13 +59,13 @@ def _revise(survey: Any, **fields: Any) -> None:
         Survey.objects.filter(pk=survey.pk).update(**fields)
 
 
-def _refresh(world: World, survey: Any) -> None:
+def _refresh(world: Any, survey: Any) -> None:
     """The task a refresh sends, with its after-commit work done."""
     with world.committing(execute=True):
         refresh(Survey._meta.label, survey.pk)
 
 
-def _refreshes_asked(world: World, survey: Any) -> int:
+def _refreshes_asked(world: Any, survey: Any) -> int:
     wanted = {"model_label": Survey._meta.label, "object_id": survey.pk}
     return sum(name == REFRESH_TASK and envelope["kwargs"] == wanted for name, envelope in world.sent)
 
@@ -111,7 +74,7 @@ def _runs(survey: Any) -> list[Any]:
     return list(WorkflowRun.system_queryset().for_subject(survey).order_by("pk"))
 
 
-def _execute(world: World, survey: Any) -> None:
+def _execute(world: Any, survey: Any) -> None:
     """Run every ready step of the survey's open runs, with its after-commit work done."""
     with world.committing(execute=True):
         for run in _runs(survey):
@@ -148,21 +111,21 @@ def _open_question(survey: Any) -> Any:
         return Decision.objects.open_for(survey).get()
 
 
-def _wake(world: World, survey: Any, decision: Any) -> None:
+def _wake(world: Any, survey: Any, decision: Any) -> None:
     """Deliver a closed question's wake and run the item it resumes."""
     with world.committing(execute=True):
         deliver_decision_wakes(world.sent, decision.pk)
     _execute(world, survey)
 
 
-def _answer(world: World, survey: Any, chosen: str) -> None:
+def _answer(world: Any, survey: Any, chosen: str) -> None:
     decision = _open_question(survey)
     with world.committing(execute=True):
         decide(decision, actor=world.admin, chosen=[chosen])
     _wake(world, survey, decision)
 
 
-def test_a_refresh_starts_one_run_for_the_record_as_the_workflow_principal(world: World) -> None:
+def test_a_refresh_starts_one_run_for_the_record_as_the_workflow_principal(world: Any) -> None:
     survey = world.survey()
     principal = world.workflow.user
     assert not principal.is_superuser and principal != world.admin
@@ -186,7 +149,7 @@ def test_a_refresh_starts_one_run_for_the_record_as_the_workflow_principal(world
     assert len(_runs(survey)) == 1
 
 
-def test_asking_for_a_refresh_sends_one_task_after_commit(world: World) -> None:
+def test_asking_for_a_refresh_sends_one_task_after_commit(world: Any) -> None:
     survey = world.survey()
     with world.committing(execute=True):
         survey.refresh_checklist()
@@ -194,7 +157,7 @@ def test_asking_for_a_refresh_sends_one_task_after_commit(world: World) -> None:
     assert _refreshes_asked(world, survey) == 1
 
 
-def test_two_refreshes_before_anything_ran_start_one_run(world: World) -> None:
+def test_two_refreshes_before_anything_ran_start_one_run(world: Any) -> None:
     survey = world.survey()
     _refresh(world, survey)
     _refresh(world, survey)
@@ -202,7 +165,7 @@ def test_two_refreshes_before_anything_ran_start_one_run(world: World) -> None:
 
 
 def test_an_answer_that_moves_the_token_ends_the_item_advanced_and_the_next_run_finishes(
-    world: World, completions: list[str],
+    world: Any, completions: list[str],
 ) -> None:
     survey = world.survey()
     first = _token(survey)
@@ -228,7 +191,7 @@ def test_an_answer_that_moves_the_token_ends_the_item_advanced_and_the_next_run_
     assert completions[0] == first and set(completions[1:]) == {_token(survey)}
 
 
-def test_an_answer_that_changes_nothing_finishes_at_its_token_and_is_not_asked_again(world: World) -> None:
+def test_an_answer_that_changes_nothing_finishes_at_its_token_and_is_not_asked_again(world: Any) -> None:
     survey = world.survey()
     _refresh(world, survey)
     _execute(world, survey)
@@ -242,7 +205,7 @@ def test_an_answer_that_changes_nothing_finishes_at_its_token_and_is_not_asked_a
     assert len(_runs(survey)) == 1
 
 
-def test_a_resolution_that_writes_ends_advanced_without_asking(world: World) -> None:
+def test_a_resolution_that_writes_ends_advanced_without_asking(world: Any) -> None:
     survey = world.survey(suggested_owner="Port Authority")
     _refresh(world, survey)
     _execute(world, survey)
@@ -259,7 +222,7 @@ def test_a_resolution_that_writes_ends_advanced_without_asking(world: World) -> 
     assert _results(survey, "owner") == [("passed", "Owner on file.")]
 
 
-def test_a_changed_record_cancels_the_waiting_run_and_asks_once_more(world: World) -> None:
+def test_a_changed_record_cancels_the_waiting_run_and_asks_once_more(world: Any) -> None:
     survey = world.survey()
     _refresh(world, survey)
     _execute(world, survey)
@@ -276,7 +239,7 @@ def test_a_changed_record_cancels_the_waiting_run_and_asks_once_more(world: Worl
     assert _history(survey)[-1] == {"title": ItemOutcome.DONE, "owner": str(StepRunStatus.WAITING)}
 
 
-def test_a_run_started_before_the_record_changed_ends_every_item_stale(world: World) -> None:
+def test_a_run_started_before_the_record_changed_ends_every_item_stale(world: Any) -> None:
     survey = world.survey(owner_name="Harbour Board")
     _refresh(world, survey)
     _revise(survey, title="Dock survey")
@@ -289,7 +252,7 @@ def test_a_run_started_before_the_record_changed_ends_every_item_stale(world: Wo
     assert _history(survey)[-1] == {"title": ItemOutcome.DONE, "owner": ItemOutcome.DONE}
 
 
-def test_a_failing_item_is_recorded_as_unchecked_and_does_not_stop_the_others(world: World) -> None:
+def test_a_failing_item_is_recorded_as_unchecked_and_does_not_stop_the_others(world: Any) -> None:
     survey = world.survey(broken=True)
     _refresh(world, survey)
     _execute(world, survey)
@@ -313,7 +276,7 @@ def test_a_failing_item_is_recorded_as_unchecked_and_does_not_stop_the_others(wo
     assert _results(survey, "title")[-1] == ("passed", "Title present.")
 
 
-def test_a_resolution_that_never_converges_is_left_out_at_the_cap(world: World, settings: Any) -> None:
+def test_a_resolution_that_never_converges_is_left_out_at_the_cap(world: Any, settings: Any) -> None:
     settings.ANGEE_WORKFLOW_CHECKLIST_MAX_ADVANCES = 3
     survey = world.survey(restless=True)
     for _ in range(8):
@@ -331,7 +294,7 @@ def test_a_resolution_that_never_converges_is_left_out_at_the_cap(world: World, 
     assert _history(survey)[-1] == {"title": ItemOutcome.DONE, "owner": ItemOutcome.DONE}
 
 
-def test_a_record_back_at_earlier_content_runs_its_items_again(world: World) -> None:
+def test_a_record_back_at_earlier_content_runs_its_items_again(world: Any) -> None:
     survey = world.survey(owner_name="Harbour Board")
     first = _token(survey)
     for title in ("Harbour survey", "Dock survey", "Harbour survey"):
@@ -347,7 +310,7 @@ def test_a_record_back_at_earlier_content_runs_its_items_again(world: World) -> 
     assert latest.revision == first
 
 
-def test_an_item_recorded_another_way_at_the_token_is_left_out_of_the_run(world: World) -> None:
+def test_an_item_recorded_another_way_at_the_token_is_left_out_of_the_run(world: Any) -> None:
     survey = world.survey(owner_name="Harbour Board")
     with system_context(reason="tests.workflows_checklists.other_path"):
         survey.checklist_record("title", "risk", "Recorded by another path.", revision=_token(survey))
@@ -357,7 +320,7 @@ def test_an_item_recorded_another_way_at_the_token_is_left_out_of_the_run(world:
     assert _results(survey, "title") == [("risk", "Recorded by another path.")]
 
 
-def test_an_answer_is_refused_when_given_once_the_record_has_moved(world: World) -> None:
+def test_an_answer_is_refused_when_given_once_the_record_has_moved(world: Any) -> None:
     survey = world.survey()
     _refresh(world, survey)
     _execute(world, survey)
@@ -369,7 +332,7 @@ def test_an_answer_is_refused_when_given_once_the_record_has_moved(world: World)
     assert decision.is_open
 
 
-def test_a_question_with_a_basis_outlives_another_change_until_its_basis_moves(world: World) -> None:
+def test_a_question_with_a_basis_outlives_another_change_until_its_basis_moves(world: Any) -> None:
     survey = world.survey(basis_note="first reading")
     _refresh(world, survey)
     _execute(world, survey)
@@ -385,7 +348,7 @@ def test_a_question_with_a_basis_outlives_another_change_until_its_basis_moves(w
     assert _history(survey) == [{"title": ItemOutcome.DONE, "owner": ItemOutcome.STALE}]
 
 
-def test_a_question_with_an_unchanged_basis_is_applied_after_another_change(world: World) -> None:
+def test_a_question_with_an_unchanged_basis_is_applied_after_another_change(world: Any) -> None:
     survey = world.survey(basis_note="first reading")
     _refresh(world, survey)
     _execute(world, survey)
@@ -396,7 +359,7 @@ def test_a_question_with_an_unchanged_basis_is_applied_after_another_change(worl
     assert _history(survey) == [{"title": ItemOutcome.DONE, "owner": ItemOutcome.ADVANCED}]
 
 
-def test_a_withdrawn_question_ends_its_item_stale_and_the_run_finishes(world: World) -> None:
+def test_a_withdrawn_question_ends_its_item_stale_and_the_run_finishes(world: Any) -> None:
     survey = world.survey()
     _refresh(world, survey)
     _execute(world, survey)
@@ -430,7 +393,7 @@ def test_the_check_names_what_an_opted_in_model_is_missing(db: None) -> None:
 
 
 def test_a_question_whose_alternative_names_another_outcome_is_not_asked(
-    world: World, monkeypatch: pytest.MonkeyPatch,
+    world: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def resolve(self: Any, key: str, *, actor: Any) -> DecisionRequest | None:
         del actor
@@ -449,7 +412,7 @@ def test_a_question_whose_alternative_names_another_outcome_is_not_asked(
     assert _results(survey, "owner") == [("unresolved", UNCHECKED_DETAIL)]
 
 
-def test_an_answer_is_applied_as_the_person_who_gave_it(world: World) -> None:
+def test_an_answer_is_applied_as_the_person_who_gave_it(world: Any) -> None:
     survey = world.survey()
     _refresh(world, survey)
     _execute(world, survey)
