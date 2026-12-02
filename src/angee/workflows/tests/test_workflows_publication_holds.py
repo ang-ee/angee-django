@@ -111,6 +111,7 @@ def test_async_child_uses_held_live_publication(child_graph):
     assert admitted[0].version_id == expected[child.pk]
 
 
+@pytest.mark.django_db(transaction=True)
 def test_history_cannot_restore_a_different_held_publication(execution):
     actor, _ = execution
     workflow = load_workflow(document("entry"), key="held_history", actor=actor)
