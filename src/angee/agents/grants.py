@@ -54,7 +54,7 @@ def accessible_tool_grant_ids(principal: SubjectRef) -> frozenset[str]:
     )
 
 
-def allowed_tool_names(
+def allowed_tools(
     principal: SubjectRef,
     server_sqid: str,
     names: Iterable[str],
@@ -62,8 +62,8 @@ def allowed_tool_names(
     advertised_ids: Collection[str] | None = None,
     selected_only: bool = False,
     allows_approval: bool = True,
-) -> frozenset[str]:
-    """Intersect enabled catalogue rows with the selected/approved REBAC grants.
+) -> dict[str, bool]:
+    """Return each permitted enabled tool's name and approval requirement.
 
     An invocation omits the advertisement snapshot and gets a fresh decision.
     The catalogue records which tools require approval; transports unable to
@@ -75,13 +75,16 @@ def allowed_tool_names(
         rows = rows.filter(agents__user_id=actor_user_id(principal))
     if not allows_approval:
         rows = rows.filter(requires_approval=False)
-    names_by_id = {str(key): str(name) for name, key in rows.values_list("name", "pk")}
+    tools_by_id = {
+        str(key): (str(name), bool(requires_approval))
+        for key, name, requires_approval in rows.values_list("pk", "name", "requires_approval")
+    }
     if advertised_ids is None:
         with evaluator_scope():
             advertised_ids = backend().held(
-                subject=principal, action="use", resource_type=TOOL_GRANT_RESOURCE_TYPE, ids=names_by_id,
+                subject=principal, action="use", resource_type=TOOL_GRANT_RESOURCE_TYPE, ids=tools_by_id,
             )
-    return frozenset(name for key, name in names_by_id.items() if key in advertised_ids)
+    return {name: requires_approval for key, (name, requires_approval) in tools_by_id.items() if key in advertised_ids}
 
 
 def http_tool_names(principal: SubjectRef, names: tuple[str, ...]) -> frozenset[str]:
@@ -92,7 +95,7 @@ def http_tool_names(principal: SubjectRef, names: tuple[str, ...]) -> frozenset[
         server = server_model.objects.builtin()
     except ImproperlyConfigured:
         return frozenset()
-    return allowed_tool_names(principal, str(server.sqid), names, allows_approval=False)
+    return frozenset(allowed_tools(principal, str(server.sqid), names, allows_approval=False))
 
 
 def sync_resource_reader_grants(server: Any, registered: Sequence[Tool]) -> None:
