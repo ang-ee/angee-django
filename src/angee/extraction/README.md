@@ -67,6 +67,8 @@ reader-facing reason so the graph can route to review; implementation failures
 still fail the step. Provider refusals retain safe diagnostic codes under the
 outcome without replacing the evidence or source-hold decision. Recovery and
 replay can show the same reason without exposing provider response content.
+An output-limit finish is a failure for mapping and recognition, even when
+the returned JSON parses or the transcription contains valid text.
 Transient requests retain a safe reason on the workflow attempt and retry hold.
 Retry and duplicate-effect acknowledgement follow the usual workflow policy.
 

@@ -27,16 +27,25 @@ def _request(model: Any, messages: Any, *, stage: str, **kwargs: Any) -> Any:
     if model is None:
         raise ValidationError("Select an inference model.")
     try:
-        return model.infer(messages, **kwargs)
+        result = model.infer(messages, **kwargs)
     except TransientInferenceError as error:
         diagnostic = InferenceBackend.failure_diagnostic(error, transient=True)
         raise TransientInferenceError(diagnostic.message, diagnostic=diagnostic) from None
-    except InferenceOutputError:
-        diagnostic = InferenceDiagnostic.INVALID_RESPONSE
-        raise PipelineError(diagnostic.message, stage=stage, code="invalid_response", diagnostic=diagnostic) from None
+    except InferenceOutputError as error:
+        response, usage = error.response, error.usage
     except model.request_error_types() as error:
         diagnostic = InferenceBackend.failure_diagnostic(error)
         raise PipelineError(diagnostic.message, stage=stage, code="request_failed", diagnostic=diagnostic) from None
+    else:
+        response, usage = result.response, result.usage
+        if response.finish_reason != "length":
+            return result
+    diagnostic = (
+        InferenceDiagnostic.OUTPUT_LIMIT if response.finish_reason == "length" else InferenceDiagnostic.INVALID_RESPONSE
+    )
+    raise PipelineError(
+        diagnostic.message, stage=stage, code=diagnostic.code, usage_delta=usage, diagnostic=diagnostic,
+    )
 
 
 def recognize_page(page: PageCarrier, file: Any, model: Any, *, config: ExtractionRequestConfig) -> RecognitionResult:

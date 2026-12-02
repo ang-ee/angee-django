@@ -89,6 +89,7 @@ class InferenceDiagnostic(StrEnum):
     REQUEST_FAILED = "request_failed"
     REQUEST_REJECTED = "request_rejected"
     CONTEXT_LIMIT = "context_limit"
+    OUTPUT_LIMIT = "output_limit"
     REPETITION_LIMIT = "repetition_limit"
     TEMPORARY_FAILURE = "temporary_failure"
     INVALID_RESPONSE = "invalid_response"
@@ -103,6 +104,7 @@ class InferenceDiagnostic(StrEnum):
             self.REQUEST_FAILED: "Inference request failed.",
             self.REQUEST_REJECTED: "The model rejected the inference request.",
             self.CONTEXT_LIMIT: "The model could not fit this request in its context window.",
+            self.OUTPUT_LIMIT: "The model stopped at its output limit.",
             self.REPETITION_LIMIT: "The model stopped at its repetition limit.",
             self.TEMPORARY_FAILURE: "The inference service was temporarily unavailable.",
             self.INVALID_RESPONSE: "The model did not return a usable response.",
