@@ -1630,6 +1630,42 @@ def test_requests_revalidate_cookie_and_active_user(chat: Any, version: int, inv
 
 
 @pytest.mark.parametrize("version", [1, 2])
+def test_passive_participant_stops_receiving_after_logout(chat: Any, runner: FakeRunner, version: int) -> None:
+    agent, owner, application, _ = chat
+    participant = get_user_model().objects.create_user(username="passive-session-reader")
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    session.grant_record_access("reader", participant)
+    owner_cookie, participant_cookie = _cookie(owner), _cookie(participant)
+    session_key = participant_cookie.decode().split("=", 1)[1]
+    sid = str(session.sqid)
+
+    async def scenario() -> None:
+        reader = Peer(application, agent, participant_cookie, version)
+        author = Peer(application, agent, owner_cookie, version)
+        await reader.connect()
+        await author.connect()
+        await reader.resume(sid, replay=False)
+        await author.resume(sid, replay=False)
+        store = import_module(settings.SESSION_ENGINE).SessionStore
+        await database_sync_to_async(store(session_key=session_key).delete)()
+        request = await author.prompt(sid, "Continue the shared conversation")
+        if version == 2:
+            await author.response(request)
+        await _wait_turn(session)
+        await _worker(session)
+        assert await reader.socket.receive_output(timeout=5) == {"type": "websocket.close", "code": 4401}
+        if version == 2:
+            await author.state("idle", "end_turn")
+        else:
+            assert (await author.response(request))["result"] == {"stopReason": "end_turn"}
+        await reader.socket.disconnect()
+        await author.socket.disconnect()
+
+    asyncio.run(scenario())
+    assert runner.prompts == ["Continue the shared conversation"]
+
+
+@pytest.mark.parametrize("version", [1, 2])
 def test_follower_failure_logs_closes_and_fails_waiters(
     chat: Any, monkeypatch: pytest.MonkeyPatch, caplog: Any, version: int
 ) -> None:
