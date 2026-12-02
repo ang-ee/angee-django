@@ -295,7 +295,7 @@ test("choosing from an empty drawer transfers keyboard focus to the chat trigger
   const chooser = await screen.findByRole("combobox", { name: "Choose an agent" });
   chooser.focus();
   fireEvent.keyDown(chooser, { key: "ArrowDown" });
-  const scout = await screen.findByRole("option", { name: "Scout" });
+  const scout = await screen.findByRole("option", { name: /Scout/ });
   await waitFor(() => expect(document.activeElement).toBe(scout));
   fireEvent.keyDown(scout, { key: "Enter" });
 

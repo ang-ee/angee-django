@@ -145,7 +145,6 @@ function AgentChatContent({
                 value={agentId}
                 onSelect={onSelectAgent}
                 triggerRef={chooserTriggerRef}
-                handoffFocusOnSelect={Boolean(chooserTriggerRef)}
                 status={status}
                 statusLabel={statusLabel}
                 modelHandle={effectiveModelHandle}

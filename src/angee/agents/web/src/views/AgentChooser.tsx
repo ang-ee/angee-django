@@ -12,7 +12,7 @@ export function AgentChooser({
   value,
   onSelect,
   triggerRef,
-  handoffFocusOnSelect = false,
+  handoffFocusOnSelect = triggerRef !== undefined,
   status,
   statusLabel,
   modelHandle,
