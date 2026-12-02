@@ -297,7 +297,9 @@ disables it, with its reason.
 **Named gap: a draft staff hold across a release.** A changed workflow row installs
 its declared `draft` over any draft staff saved, whatever `publish` says: `publish:
 false` only leaves the served version as it was. No owner keeps staff's draft across a
-release.## Scoped publication holds
+release.
+
+## Scoped publication holds
 
 A trusted operator can use `Workflow.objects.acquire_publication_hold` with a map
 of workflow primary keys to their exact published version primary keys, a UUID
@@ -314,5 +316,3 @@ to another version is refused atomically. Keep the token in the operator's
 private checkpoint. It is absent from authored resources and history snapshots.
 A hold preserves the live publication. Reconcile previously retained runs and
 model/deployment inputs separately.
-
-

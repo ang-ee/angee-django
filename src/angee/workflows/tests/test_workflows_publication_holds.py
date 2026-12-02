@@ -40,8 +40,18 @@ def test_publication_hold_is_exact_atomic_authorized_and_explicitly_released(exe
     assert Workflow.system_queryset().get(pk=first.pk).publication_hold is None
     Workflow.objects.release_publication_hold({second.pk: second.published_id}, token=competing, actor=actor)
 
+    subset = {first.pk: first.published_id}
+    Workflow.objects.acquire_publication_hold(subset, token=token, actor=actor)
+    with pytest.raises(PublicationHeld, match="different workflow publication selection"):
+        Workflow.objects.acquire_publication_hold(expected, token=token, actor=actor)
+    Workflow.objects.release_publication_hold(subset, token=token, actor=actor)
+
     Workflow.objects.acquire_publication_hold(expected, token=token, actor=actor)
     Workflow.objects.acquire_publication_hold(expected, token=token, actor=actor)
+    with pytest.raises(PublicationHeld, match="different workflow publication selection"):
+        Workflow.objects.release_publication_hold(subset, token=token, actor=actor)
+    with pytest.raises(PublicationHeld, match="different workflow publication selection"):
+        Workflow.objects.verify_publication_hold(subset, token=token, actor=actor)
     with pytest.raises(PublicationHeld):
         Workflow.objects.release_publication_hold(expected, token=competing, actor=actor)
     Workflow.objects.verify_publication_hold(expected, token=token, actor=actor)
@@ -170,3 +180,50 @@ def test_concurrent_publication_cannot_overtake_acquired_hold(execution):
             attempt.result(timeout=10)
     Workflow.objects.verify_publication_hold(expected, token=token, actor=actor)
     assert WorkflowVersion.system_queryset().filter(workflow=workflow).count() == 1
+
+
+def test_scoped_collection_ignores_nonwritable_held_matches(execution):
+    admin, _ = execution
+    actor = create_user("scoped-workflow-writer")
+    visible = load_workflow(document("entry"), key="writable_workflow", actor=admin)
+    hidden = load_workflow(document("entry"), key="hidden_held_workflow", actor=admin)
+    with actor_context(admin):
+        visible.with_actor(admin).grant_record_access("editor", actor)
+    assert not hidden.with_actor(actor).has_access("read")
+    expected, token = {hidden.pk: hidden.published_id}, uuid4()
+    Workflow.objects.acquire_publication_hold(expected, token=token, actor=admin)
+    with actor_context(actor), changeset(fresh=True, change_reason="Synthetic scoped collection edit"):
+        count = Workflow.objects.with_actor(actor).with_action("write").filter(
+            pk__in=(visible.pk, hidden.pk),
+        ).update(key="renamed_writable_workflow")
+    assert count == 1
+    Workflow.objects.verify_publication_hold(expected, token=token, actor=admin)
+    assert Workflow.system_queryset().get(pk=hidden.pk).key == "hidden_held_workflow"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_disjoint_selection_cannot_share_token(execution):
+    if connection.vendor != "postgresql":
+        pytest.skip("Native advisory-lock concurrency requires PostgreSQL.")
+    actor, _ = execution
+    first = load_workflow(document("entry"), key="same_token_first", actor=actor)
+    second = load_workflow(document("entry"), key="same_token_second", actor=actor)
+    token, started = uuid4(), Event()
+
+    def acquire_other_selection():
+        try:
+            started.set()
+            Workflow.objects.acquire_publication_hold(
+                {second.pk: second.published_id}, token=token, actor=actor,
+            )
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=1) as executor:
+        with transaction.atomic():
+            Workflow.objects.acquire_publication_hold({first.pk: first.published_id}, token=token, actor=actor)
+            attempt = executor.submit(acquire_other_selection)
+            assert started.wait(timeout=5)
+        with pytest.raises(PublicationHeld, match="different workflow publication selection"):
+            attempt.result(timeout=10)
+    assert Workflow.system_queryset().get(pk=second.pk).publication_hold is None

@@ -18,7 +18,7 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
-from django.db import IntegrityError, OperationalError, connection, transaction
+from django.db import IntegrityError, OperationalError, connection, connections, transaction
 from django.db.models import NOT_PROVIDED, Count, Exists, F, Max, Model, OuterRef, Q, QuerySet, Sum, Value
 from django.db.models.deletion import ProtectedError, RestrictedError
 from django.db.models.functions import Concat, Least, Now
@@ -32,6 +32,7 @@ from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
 
 from angee.base.fields.text import ModelLabelField
+from angee.base.locks import LockKey
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_of
@@ -48,6 +49,7 @@ from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
 from angee.provenance.evidence import EvidenceReference, readable_records
+from angee.provenance.querysets import HistoryQuerySet
 from angee.workflows.definition import (
     MAP_BODY_SUFFIX,
     Body,
@@ -151,7 +153,7 @@ class PublicationHeld(ValidationError):
     """A workflow publication cannot change during an explicit hold."""
 
 
-class _WorkflowPublicationWrites[T: Workflow](QuerySet[T]):
+class _WorkflowPublicationWrites[T: Workflow](HistoryQuerySet[T]):
     """Keep every ordinary collection write out of a held publication."""
 
     def _update_publication_hold(self, token: UUID | None) -> int:
@@ -163,19 +165,32 @@ class _WorkflowPublicationWrites[T: Workflow](QuerySet[T]):
         if not WORKFLOW_PUBLICATION_FIELDS.intersection(kwargs):
             return super().update(**kwargs)
         with transaction.atomic(using=self.db):
-            rows = list(self.capture_queryset().order_by("pk").values_list("pk", "publication_hold"))
+            targets = self.with_action("write").for_write().scoped() if isinstance(self, RebacQuerySet) else self
+            rows = list(targets.order_by("pk").select_for_update(
+                of=row_lock_paths(self.model), no_key=True,
+            ).values_list("pk", "publication_hold"))
             if any(token is not None for _, token in rows):
                 raise PublicationHeld("Release the workflow publication hold before changing its identity or version.")
             return super(_WorkflowPublicationWrites, self.filter(pk__in=[pk for pk, _ in rows])).update(**kwargs)
 
     def bulk_create(
-        self, objs: Iterable[T], *, update_fields: Any = None, **kwargs: Any,
+        self,
+        objs: Iterable[T],
+        batch_size: int | None = None,
+        ignore_conflicts: bool = False,
+        update_conflicts: bool = False,
+        update_fields: Iterable[str] | None = None,
+        unique_fields: Iterable[str] | None = None,
     ) -> list[T]:
         rows = list(objs)
+        fields = None if update_fields is None else list(update_fields)
         protected = WORKFLOW_PUBLICATION_FIELDS | {"publication_hold"}
-        if any(row.publication_hold is not None for row in rows) or protected.intersection(update_fields or ()):
+        if any(row.publication_hold is not None for row in rows) or protected.intersection(fields or ()):
             raise PublicationHeld("Use the workflow publication owner for protected fields.")
-        return super().bulk_create(rows, update_fields=update_fields, **kwargs)
+        return super().bulk_create(
+            rows, batch_size=batch_size, ignore_conflicts=ignore_conflicts, update_conflicts=update_conflicts,
+            update_fields=fields, unique_fields=unique_fields,
+        )
 
 
 class WorkflowQuerySet[T: Workflow](_WorkflowPublicationWrites[T], AngeeHistoryQuerySet[T]):
@@ -193,19 +208,32 @@ _WorkflowManagerBase = AngeeManager.from_queryset(WorkflowQuerySet)
 class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
     """Own the editable document and the immutable publication sequence."""
 
+    def _publication_rows(self) -> WorkflowQuerySet[T]:
+        return cast("WorkflowQuerySet[T]", self.model.system_queryset().using(self.db))
+
     def _publication_hold_rows(self, publications: Mapping[int, int], token: UUID, actor: Any) -> list[T]:
         if actor is None:
             raise PermissionDenied("A publication hold requires an explicit workflow writer.")
         if not isinstance(token, UUID) or not publications:
             raise ValidationError("A publication hold requires a token and an exact version selection.")
-        rows = list(self.model.system_queryset().using(self.db).filter(pk__in=publications)
-                    .order_by("pk").lock_if_supported(no_key=True))
+        # Serialize claims on the same token even if their row selections
+        # are disjoint. The durable membership stays on the Workflow rows.
+        database = connections[self.db]
+        if database.vendor == "postgresql":
+            with database.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                               [LockKey("workflow-publication-hold", (str(token),)).name])
+        accessible = self._publication_rows()
+        rows = list(accessible.filter(pk__in=publications).order_by("pk").lock_if_supported(no_key=True))
         if len(rows) != len(publications):
             raise ValidationError("A selected workflow is unavailable.")
         for row in rows:
             row.require_access("write", actor=actor)
         if any(row.published_id is None or row.published_id != publications[row.pk] for row in rows):
             raise PublicationHeld("A selected workflow no longer has the expected publication.")
+        members = set(accessible.filter(publication_hold=token).values_list("pk", flat=True))
+        if members and members != set(publications):
+            raise PublicationHeld("The token identifies a different workflow publication selection.")
         return rows
 
     def acquire_publication_hold(self, publications: Mapping[int, int], *, token: UUID, actor: Any) -> None:
@@ -214,7 +242,7 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
             rows = self._publication_hold_rows(publications, token, actor)
             if any(row.publication_hold not in (None, token) for row in rows):
                 raise PublicationHeld("A selected workflow already has a publication hold.")
-            self.model.system_queryset().using(self.db).filter(
+            self._publication_rows().filter(
                 pk__in=[row.pk for row in rows if row.publication_hold is None],
             )._update_publication_hold(token)
 
@@ -229,7 +257,7 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         """Release an exact, authorized held selection; a mismatch writes nothing."""
         with transaction.atomic(using=self.db):
             self.verify_publication_hold(publications, token=token, actor=actor)
-            self.model.system_queryset().using(self.db).filter(pk__in=publications)._update_publication_hold(None)
+            self._publication_rows().filter(pk__in=publications)._update_publication_hold(None)
 
     def _resolved_document(self, draft: Any, actor: Any) -> tuple[Any, list[Issue]]:
         """Snapshot awaited contracts and config references through the publishing actor.
