@@ -82,7 +82,7 @@ test("New conversation starts an independent ACP session and keeps the earlier h
   const earlierId = await agent.history("Earlier question", "Earlier answer");
   const onSessionChange = vi.fn();
   const chat = (sessionId: string) => <Provider>
-    <AgentChat agentId="agt-1" view={props.view} sessionId={sessionId} onSessionChange={onSessionChange} />
+    <AgentChat agentId="agt-1" view={props.view} sessionId={sessionId} prepareSessionChange={() => onSessionChange} />
   </Provider>;
   const mounted = render(chat(earlierId));
   await screen.findByText("Earlier answer");

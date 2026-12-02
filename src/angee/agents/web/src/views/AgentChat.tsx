@@ -19,7 +19,7 @@ import {
 import { code } from "@streamdown/code";
 import { Streamdown } from "streamdown";
 
-import { useAcpRuntime, type AcpRuntime } from "../useAcpRuntime";
+import { useAcpRuntime, type AcpRuntime, type AcpRuntimeOptions } from "../useAcpRuntime";
 import type { AcpSessionNavigation } from "../acp-session";
 import { useAgentsT } from "../i18n";
 import { AgentChooser } from "./AgentChooser";
@@ -39,7 +39,7 @@ export interface AgentChatProps {
   /** Null is an authoritative fresh session; undefined permits ACP discovery. */
   sessionId?: string | null;
   protocolVersion?: 1 | 2;
-  onSessionChange?: (id: string) => void;
+  prepareSessionChange?: AcpRuntimeOptions["prepareSessionChange"];
   /** The sessions page supplies its rail; the ACP runtime owns the session operations. */
   renderSessionNavigation?: (sessions: AcpSessionNavigation) => React.ReactNode;
 }
@@ -57,7 +57,7 @@ export interface AgentChatProps {
 export function AgentChat(props: AgentChatProps): React.ReactElement {
   const runtimeState = useAcpRuntime({ agentId: props.agentId, view: props.view, knownSessionId: props.sessionId,
     protocolVersion: props.protocolVersion, showSessions: props.renderSessionNavigation !== undefined,
-    onSessionChange: props.onSessionChange });
+    prepareSessionChange: props.prepareSessionChange });
   return <>
     {props.renderSessionNavigation?.(runtimeState.sessions)}
     <AgentChatContent {...props} runtimeState={runtimeState} />

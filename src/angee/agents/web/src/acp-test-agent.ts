@@ -44,6 +44,7 @@ export class FakeAcpAgent {
   echoBeforeResponse = true;
   startWork = true;
   failPrompt = false;
+  beforeCreate?: () => Promise<void>;
   repeatCursor = false;
   private turn = 0;
 
@@ -71,8 +72,9 @@ export class FakeAcpAgent {
           this.initialized.push(params.protocolVersion);
           return { protocolVersion: 2, info: { name: "test-agent", version: "1" }, capabilities: { session: {} } };
         })
-        .onRequest(v2.methods.agent.session.new, ({ params }) => {
+        .onRequest(v2.methods.agent.session.new, async ({ params }) => {
           this.created.push(params);
+          if (this.beforeCreate) await this.beforeCreate();
           const sessionId = this.create(); peer.sessionId = sessionId; return { sessionId };
         })
         .onRequest(v2.methods.agent.session.resume, async ({ params, client }) => {
@@ -135,8 +137,9 @@ export class FakeAcpAgent {
             sessionCapabilities: { ...(this.capabilities.list ? { list: {} } : {}), ...(this.capabilities.resume ? { resume: {} } : {}) },
           } };
         })
-        .onRequest(v1.methods.agent.session.new, ({ params }) => {
+        .onRequest(v1.methods.agent.session.new, async ({ params }) => {
           this.created.push(params);
+          if (this.beforeCreate) await this.beforeCreate();
           const sessionId = this.create(); peer.sessionId = sessionId; return { sessionId };
         })
         .onRequest(v1.methods.agent.session.load, ({ params, client }) => restore(params.sessionId, client, "session/load"))

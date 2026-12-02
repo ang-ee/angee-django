@@ -28,7 +28,8 @@ export interface AcpRuntimeOptions {
   knownSessionId?: string | null;
   protocolVersion?: 1 | 2;
   showSessions?: boolean;
-  onSessionChange?: (id: string) => void;
+  /** Capture the caller's selection at dispatch. Return false to decline binding the result. */
+  prepareSessionChange?: () => (id: string) => boolean | void;
 }
 export interface AcpRuntime {
   runtime: ReturnType<typeof useExternalStoreRuntime>;
@@ -284,8 +285,6 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     if (connectionRef.current !== connection) throw new Error(t("chat.responseFailed"));
     await selectSessionModel(connection, created, config.model_handle, t("chat.modelUnavailable", { model: config.model_handle }));
     if (connectionRef.current !== connection) throw new Error(t("chat.responseFailed"));
-    sessionIdRef.current = created.sessionId;
-    sessionCwdRef.current = "/workspace";
     refreshRef.current();
     return created.sessionId;
   }, [t]);
@@ -332,6 +331,10 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     let consumedOverride: RecordOverride | undefined;
     try {
       const sessionId = sessionIdRef.current ?? await createSession();
+      if (sessionIdRef.current === null) {
+        sessionIdRef.current = sessionId;
+        sessionCwdRef.current = "/workspace";
+      }
       setActiveSessionId(sessionId);
       const context = connection.protocolVersion === 1 && attached ? await fetchSystemContext(renderPrompt, agentId, promptView) : "";
       if (connectionRef.current !== connection || sessionIdRef.current !== sessionId) throw new Error();
@@ -402,17 +405,22 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   }, [bindSession, reconnect]);
   const newSession = React.useCallback(() => {
     if (sendingRef.current || statusRef.current !== "ready") return;
+    const confirmSelection = optionsRef.current.prepareSessionChange?.();
     sendingRef.current = true;
     setSending(true);
     setError(null);
     void createSession().then((id) => {
+      if (confirmSelection?.(id) === false) {
+        // The remote peer changed sessions even though local navigation won.
+        reconnect();
+        return;
+      }
       bindSession(id, "/workspace");
-      optionsRef.current.onSessionChange?.(id);
     }).catch(() => setError(t("chat.responseFailed"))).finally(() => {
       sendingRef.current = false;
       setSending(false);
     });
-  }, [createSession, bindSession, t]);
+  }, [createSession, bindSession, reconnect, t]);
   const answerPermission = React.useCallback((id: number, optionId: string, reason?: string) => {
     const pending = pendingPermissions.current.get(id);
     if (!pending) return;
