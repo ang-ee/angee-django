@@ -175,7 +175,7 @@ class AgentType(AngeeNode):
     """Admin projection of an agent (or, when ``is_template``, an agent template)."""
 
     owner: UserType | None
-    permissions = permissions_field(("call",))
+    permissions = permissions_field(("call", "delete", "transfer", "write", *Agent.get_rebac_grantable().values()))
 
     @strawberry.field
     def assignment_subject(self) -> str:
