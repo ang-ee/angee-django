@@ -107,8 +107,7 @@ describe("agent chat composition", () => {
     await waitFor(() => expect(agent.configChanges[0]).toMatchObject({ sessionId: "s-1", configId: "model", value: "imodel-2" }));
     await waitFor(() => expect(model.textContent).toContain("Model B"));
 
-    const toolsButton = settings.getByRole("button", { name: "Choose tools" });
-    fireEvent.click(toolsButton);
+    fireEvent.click(settings.getByRole("combobox", { name: "Choose tools" }));
     fireEvent.change(await screen.findByLabelText("Search tools"), { target: { value: "journal" } });
     const selectedTool = await screen.findByRole("option", { name: "Read journal" });
     expect(screen.queryByRole("option", { name: "Search knowledge" })).toBeNull();
@@ -128,7 +127,7 @@ describe("agent chat composition", () => {
     await screen.findByPlaceholderText("Message the agent…");
     const restored = await openSettings();
     expect((await restored.findByRole("combobox", { name: "Model" })).textContent).toContain("Model B");
-    fireEvent.click(restored.getByRole("button", { name: "Choose tools" }));
+    fireEvent.click(restored.getByRole("combobox", { name: "Choose tools" }));
     expect((await screen.findByRole("option", { name: "Read journal" })).getAttribute("aria-selected")).toBe("false");
     expect(screen.getByRole("option", { name: "Search knowledge" }).getAttribute("aria-selected")).toBe("true");
 
@@ -139,7 +138,7 @@ describe("agent chat composition", () => {
     await waitFor(() => expect(agent.configChanges[2]).toMatchObject({ sessionId: "s-1", value: true }));
     reopened.rerender(chat(null));
     expect(restored.queryByRole("combobox", { name: "Model" })).toBeNull();
-    expect(restored.queryByRole("button", { name: "Choose tools" })).toBeNull();
+    expect(restored.queryByRole("combobox", { name: "Choose tools" })).toBeNull();
     await act(async () => { finishLate(); await late; });
     expect(restored.queryByText("Model B")).toBeNull();
     const otherId = agent.create("Other conversation");
@@ -148,7 +147,7 @@ describe("agent chat composition", () => {
     await screen.findByPlaceholderText("Message the agent…");
     const other = await openSettings();
     expect((await other.findByRole("combobox", { name: "Model" })).textContent).toContain("Agent default (Model A)");
-    fireEvent.click(other.getByRole("button", { name: "Choose tools" }));
+    fireEvent.click(other.getByRole("combobox", { name: "Choose tools" }));
     expect((await screen.findByRole("option", { name: "Read journal" })).getAttribute("aria-selected")).toBe("true");
   });
 
