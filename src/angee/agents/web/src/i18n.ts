@@ -6,9 +6,10 @@
 import { createNamespaceT } from "@angee/ui/i18n";
 
 export const enAgentsMessages: Record<string, string> = {
-  // AgentsPage — bespoke form-section labels and record tabs.
+  // AgentsPage — bespoke column and form-section labels and record tabs.
   "agent.eyebrow": "Agent",
   "agent.eyebrowTemplate": "Agent template",
+  "agent.columnRuntime": "Runtime",
   "agent.modelTemplates": "Model & operator templates",
   "agent.modelPrivate": "Model configured (details restricted)",
   "agent.provisioningInputs": "Provisioning inputs",

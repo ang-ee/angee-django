@@ -1,9 +1,10 @@
 import * as React from "react";
-import { usePrincipalAccessRecordTab } from "@angee/iam";
-import { holdsPermission, rowPublicId, type Row } from "@angee/metadata";
+import { USER_MODEL, usePrincipalAccessRecordTab } from "@angee/iam";
+import { holdsPermission, rowPublicId, rowValueAtPath, type Row } from "@angee/metadata";
 import { useAuthoredQuery } from "@angee/refine";
 import {
-  Column, ErrorBanner, InlineEmpty, LoadingPanel, ResourceList, Field, Form, Group, List,
+  Column, ErrorBanner, InlineEmpty, LoadingPanel, RecordReference, ResourceList, Field, Form, Group, List,
+  relationValueId,
   useRecordChromeContextMaybe, type RecordPanelContext, type RecordTabDescriptor,
 } from "@angee/ui";
 
@@ -64,6 +65,7 @@ function AgentChatPanel({ agentId, record }: { agentId: string; record: Row | nu
 interface AgentLabels {
   eyebrowAgent: string;
   eyebrowTemplate: string;
+  columnRuntime: string;
   modelTemplates: string;
   provisioningInputs: string;
   tabService: string;
@@ -76,6 +78,7 @@ function useAgentLabels(): AgentLabels {
   return {
     eyebrowAgent: t("agent.eyebrow"),
     eyebrowTemplate: t("agent.eyebrowTemplate"),
+    columnRuntime: t("agent.columnRuntime"),
     modelTemplates: t("agent.modelTemplates"),
     provisioningInputs: t("agent.provisioningInputs"),
     tabService: t("agent.tabService"),
@@ -134,6 +137,14 @@ function AgentResourceListPage({
     >
       <List resource={MODEL} pageSize={50}>
         <Column field="name" />
+        {!isTemplate && <>
+          <Column field="user" selectionPaths={["user.id", "user.display_name"]} interactive render={(row) => {
+            const id = relationValueId(row.user);
+            const label = rowValueAtPath(row, "user.display_name");
+            return id ? <RecordReference model={USER_MODEL} id={id} label={typeof label === "string" && label ? label : id} /> : null;
+          }} />
+          <Column field="runtime_class" header={labels.columnRuntime} />
+        </>}
         <Column field="lifecycle" widget="statusBadge" />
         <Column field="runtime_status" />
         <Column field="updated_at" />
