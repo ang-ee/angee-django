@@ -11,6 +11,7 @@ import logging
 import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import wraps
 from importlib import metadata
@@ -101,6 +102,7 @@ class SessionAgent(ABC):
     """Shared mapping and per-connection delivery, without session policy."""
 
     schema: Any
+    notification_schema: Any
     config_id_key: str
 
     def __init__(self, connection: Any, user: Any, agent: Any, close_socket: Callable[..., Any]) -> None:
@@ -430,9 +432,11 @@ class SessionAgent(ABC):
     async def _user_message(self, session_id: str, turn: Any) -> None:
         raise NotImplementedError
 
-    @abstractmethod
     async def _update(self, session_id: str, update: dict[str, Any]) -> None:
-        raise NotImplementedError
+        note = self.notification_schema.model_validate({"sessionId": session_id, "update": update})
+        # The SDK can close its connection between authorization and delivery.
+        with suppress(ConnectionError):
+            await self.connection.session_update(session_id=session_id, update=note.update)
 
     async def _status_changed(self, session_id: str, turn: Any, *, replay: bool) -> None:
         pass
@@ -460,6 +464,7 @@ class V1SessionAgent(SessionAgent):
     """Native v1 prompt completion; router advertises load, not unstable resume/close."""
 
     schema = v1
+    notification_schema = v1.SessionNotification
     config_id_key = "id"
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -512,10 +517,6 @@ class V1SessionAgent(SessionAgent):
             session_id, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": turn.prompt}}
         )
 
-    async def _update(self, session_id: str, update: dict[str, Any]) -> None:
-        note = v1.SessionNotification.model_validate({"sessionId": session_id, "update": update})
-        await self.connection.session_update(session_id=session_id, update=note.update)
-
     async def _status_changed(self, session_id: str, turn: Any, *, replay: bool) -> None:
         waiter = self.waiters.get(str(turn.sqid))
         if turn.status in STOP_REASONS and waiter is not None and not waiter[1].done():
@@ -539,6 +540,7 @@ class V2SessionAgent(SessionAgent):
     """Bracket each foreground turn in session order, for live delivery and replay."""
 
     schema = v2
+    notification_schema = v2.UpdateSessionNotification
     config_id_key = "configId"
 
     @rpc_operation
@@ -681,10 +683,6 @@ class V2SessionAgent(SessionAgent):
                 return {**update, "sessionUpdate": "tool_call_update"}
             case _:
                 return update
-
-    async def _update(self, session_id: str, update: dict[str, Any]) -> None:
-        note = v2.UpdateSessionNotification.model_validate({"sessionId": session_id, "update": update})
-        await self.connection.session_update(session_id=session_id, update=note.update)
 
     async def _report_state(self, session_id: str) -> None:
         attachment = self.attachments[session_id]
