@@ -11,11 +11,12 @@ import {
 import { AgentCataloguePermissions, type AgentChatView } from "../documents";
 import { useAgentsT } from "../i18n";
 import { AGENT_LIFECYCLE_FIELDS, AGENT_MODEL as MODEL, useAgentInstantiateAction, useAgentLifecycleActions } from "./agent-actions";
-import { booleanField, stringField } from "./agent-record";
+import { AGENT_TOOLS_TAB, booleanField, stringField } from "./agent-record";
 import { AgentChat } from "./AgentChat";
 import { AgentProvisioning } from "./AgentProvisioning";
 
 const CREATE_PERMISSION = `${MODEL}#create`;
+const NATIVE_READ_TOOLS = [{ field: "native_read_eligible", operator: "eq", value: true }] as const;
 const CATALOGUE_RECORD_FIELDS = ["permissions", "model_configured"] as const;
 const AGENT_RECORD_FIELDS = [
   ...CATALOGUE_RECORD_FIELDS,
@@ -38,6 +39,14 @@ function canConnect(record: Row): boolean {
 
 function defaultAgentRecordTab(record: Row): string | undefined {
   return canConnect(record) && booleanField(record, "can_chat") ? "chat" : undefined;
+}
+
+function toolFieldAccess(values: Row): { readOnly: boolean } {
+  return { readOnly: !holdsPermission(values, "configure_tools") };
+}
+
+function showsAdditionalToolSettings(values: Row): boolean {
+  return values.native_read_tools_only === false;
 }
 
 /** Describe the saved assignment without changing the editable relation's visibility. */
@@ -63,39 +72,14 @@ function AgentChatPanel({ agentId, record }: { agentId: string; record: Row | nu
   return <AgentChat agentId={agentId} agentName={stringField(record, "name")} view={view} />;
 }
 
-interface AgentLabels {
-  eyebrowAgent: string;
-  eyebrowTemplate: string;
-  columnRuntime: string;
-  modelTemplates: string;
-  provisioningInputs: string;
-  tabService: string;
-  tabWorkspace: string;
-  tabChat: string;
-}
-
-function useAgentLabels(): AgentLabels {
-  const t = useAgentsT();
-  return {
-    eyebrowAgent: t("agent.eyebrow"),
-    eyebrowTemplate: t("agent.eyebrowTemplate"),
-    columnRuntime: t("agent.columnRuntime"),
-    modelTemplates: t("agent.modelTemplates"),
-    provisioningInputs: t("agent.provisioningInputs"),
-    tabService: t("agent.tabService"),
-    tabWorkspace: t("agent.tabWorkspace"),
-    tabChat: t("agent.tabChat"),
-  };
-}
-
 // One model, two list tabs. Templates create personal instances. Agents carry
-// the lifecycle actions and the Service/Workspace/Chat tabs.
+// the lifecycle actions and their own status and chat panes.
 function AgentResourceListPage({
   isTemplate,
 }: {
   isTemplate: boolean;
 }): React.ReactElement {
-  const labels = useAgentLabels();
+  const t = useAgentsT();
   const userLabelPath = useModelMetadata(MODEL)?.resource.query.fields.user?.relation?.labelPath;
   const accessTab = usePrincipalAccessRecordTab();
   const lifecycleActions = useAgentLifecycleActions();
@@ -107,19 +91,19 @@ function AgentResourceListPage({
     : [
         {
           id: "service",
-          label: labels.tabService,
+          label: t("agent.tabService"),
           visibleWhen: (record) => booleanField(record, "expects_service"),
           render: (panel) => <AgentProvisioning agent={panelRecord(panel)} pane="service" />,
         },
         {
           id: "workspace",
-          label: labels.tabWorkspace,
+          label: t("agent.tabWorkspace"),
           visibleWhen: (record) => record.runs_in_process === false,
           render: (panel) => <AgentProvisioning agent={panelRecord(panel)} pane="workspace" />,
         },
         {
           id: "chat",
-          label: labels.tabChat,
+          label: t("agent.tabChat"),
           visibleWhen: canConnect,
           render: (panel) => <AgentChatPanel agentId={panel.recordId} record={panelRecord(panel)} />,
         },
@@ -146,17 +130,20 @@ function AgentResourceListPage({
             const label = userLabelPath ? rowValueAtPath(row, userLabelPath) : null;
             return id ? <RecordReference model={USER_MODEL} id={id} label={typeof label === "string" && label ? label : id} /> : null;
           }} />
-          <Column field="runtime_class" header={labels.columnRuntime} />
+          <Column field="runtime_class" header={t("agent.columnRuntime")} />
         </>}
         <Column field="lifecycle" widget="statusBadge" />
         <Column field="runtime_status" />
         <Column field="updated_at" />
       </List>
-      <Form resource={MODEL} eyebrow={isTemplate ? labels.eyebrowTemplate : labels.eyebrowAgent} deleteVisibleWhen={isTemplate ? undefined : canDeleteAgent}>
+      <Form resource={MODEL} eyebrow={t(isTemplate ? "agent.eyebrowTemplate" : "agent.eyebrow")} deleteVisibleWhen={isTemplate ? undefined : canDeleteAgent}>
         {isTemplate ? instantiateAction : lifecycleActions}
         <Field name="name" title />
         <Field name="lifecycle" widget="statusbar" status readOnly />
-        {/* Description then instructions lead the Overview tab as full-width
+        <Field name="permissions" hidden readOnly />
+        <Field name="native_read_tools_only" hidden readOnly />
+        <Field name="runs_in_process" hidden readOnly />
+        {/* Description then instructions lead the sheet as full-width
             textareas; `body={false}` keeps `description` a normal field rather than
             the form's auto-detected body. */}
         <Group columns={1}>
@@ -165,13 +152,27 @@ function AgentResourceListPage({
         <Group columns={1}>
           <Field name="instructions" widget="textarea" body={false} />
         </Group>
-        <Group label={labels.modelTemplates} columns={2} hint={<ModelConfigurationHint />}>
+        <Group label={t("agent.modelTemplates")} columns={2} hint={<ModelConfigurationHint />}>
           <Field name="model" />
           <Field name="inference_credential" />
           <Field name="runtime_class" />
           <Field name="workspace_template" />
         </Group>
-        <Group label={labels.provisioningInputs} columns={2}>
+        <Group label={t("agent.tools")} columns={1} pane={AGENT_TOOLS_TAB} savedOnly>
+          <Field name="mcp_tools" resolve={(values) => {
+            const nativeReadsOnly = booleanField(values, "native_read_tools_only");
+            return {
+              ...toolFieldAccess(values),
+              filters: nativeReadsOnly ? NATIVE_READ_TOOLS : undefined,
+              description: `${t(nativeReadsOnly ? "agent.nativeReadToolsOnly" : "agent.toolRuntimeEligibility")} ${t("agent.toolDataAccess")}`,
+            };
+          }} />
+          <Field name="mcp_servers" description={t("agent.mcpServersDescription")}
+            resolve={toolFieldAccess} showWhen={showsAdditionalToolSettings} />
+          <Field name="resource_reader" description={t("agent.resourceReaderDescription")}
+            resolve={toolFieldAccess} showWhen={(values) => showsAdditionalToolSettings(values) && booleanField(values, "runs_in_process")} />
+        </Group>
+        <Group label={t("agent.provisioningInputs")} columns={2}>
           <Field name="service_inputs" widget="json" />
           <Field name="workspace_inputs" widget="json" />
         </Group>

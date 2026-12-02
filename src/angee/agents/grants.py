@@ -70,11 +70,12 @@ def allowed_tools(
     ask for it must not advertise or run those tools.
     """
 
-    rows = apps.get_model("agents", "MCPTool").objects.named_for_server(server_sqid, names).filter(enabled=True)
+    tool_model = apps.get_model("agents", "MCPTool")
+    rows = tool_model.objects.named_for_server(server_sqid, names).filter(
+        tool_model.invocation_rule(allows_approval=allows_approval),
+    )
     if selected_only:
         rows = rows.filter(agents__user_id=actor_user_id(principal))
-    if not allows_approval:
-        rows = rows.filter(requires_approval=False)
     tools_by_id = {
         str(key): (str(name), bool(requires_approval))
         for key, name, requires_approval in rows.values_list("pk", "name", "requires_approval")
