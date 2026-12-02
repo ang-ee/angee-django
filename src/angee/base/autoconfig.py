@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
+from angee.base.conf import sqlite_connection_options
 from angee.base.origins import public_origin
 from angee.base.paths import resolve_path
 
@@ -96,11 +97,7 @@ def settings(namespace: Mapping[str, Any]) -> _DerivedSettings:
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": data / "db.sqlite3",
-            "OPTIONS": {
-                "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
-                "transaction_mode": "IMMEDIATE",
-                "timeout": 20,
-            },
+            "OPTIONS": sqlite_connection_options(),
         },
     })
     engine = databases.get("default", {}).get("ENGINE")

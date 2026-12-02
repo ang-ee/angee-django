@@ -43,7 +43,7 @@ def test_deleted_creator_leaves_the_shared_transcript_readable(session: AgentSes
     session.grant_record_access("reader", viewer)
     turn = session.post("A retained prompt")
     creator = session.user
-    with system_context(reason="tests.agent_session.delete_creator"):
+    with actor_context(viewer), system_context(reason="tests.agent_session.delete_creator"):
         creator.delete()
     with actor_context(viewer):
         remaining = AgentSession.objects.get(pk=session.pk)
@@ -168,7 +168,8 @@ def test_running_turn_is_never_reclaimed(session: AgentSession, runner: FakeRunn
     second = session.post("Second")
     claimed = session.claim_turn()
     assert claimed is not None and claimed.pk == first.pk
-    assert claimed.append_updates([_chunk("Retain this")])
+    with actor_context(session.agent.principal_subject()):
+        assert claimed.append_updates([_chunk("Retain this")])
 
     assert session.claim_turn() is None
     run_session.run(session.pk)
@@ -198,12 +199,8 @@ def test_session_delete_refuses_a_hidden_turn_claimed_after_collection(session: 
     """A collected pending turn may become active before the session delete guard runs."""
 
     pending = session.post("Claim after collection")
-    other = get_user_model().objects.create_user(username="hidden-claim-session-user")
     with system_context(reason="test.agents.hidden_claim.user"):
-        # Simulate a pending turn whose original conversation the deleting actor cannot read.
-        session.user = other
-        session.allow_immutable_save("user_id")
-        session.save(update_fields=["user"])
+        session.system_revoke_record_access("contributor", session.user)
     target = AgentSession.objects.with_action("delete").get(pk=session.pk)
     assert not target.turns.exists()
     collector = Collector(using=connection.alias, origin=target)
@@ -436,13 +433,13 @@ def test_append_updates_publishes_and_keeps_the_final_stopped_batch(session: Age
     already_wired = disconnect_publishers(AgentTurn)
     connect_publishers(AgentTurn, readable_fields=("updates", "status"))
     try:
-        with observe(AgentTurn) as published:
+        with actor_context(session.agent.principal_subject()), observe(AgentTurn) as published:
             assert turn.append_updates([_chunk("First"), _chunk(" second")])
         assert len(published) == 1
         turn.refresh_from_db()
         assert turn.updates == [_chunk("First"), _chunk(" second")]
         session.cancel_turn(turn)
-        with observe(AgentTurn) as published:
+        with actor_context(session.agent.principal_subject()), observe(AgentTurn) as published:
             assert turn.append_updates([_chunk("Before observing stop")]) is False
         assert len(published) == 1
         turn.refresh_from_db()
@@ -537,7 +534,7 @@ def test_start_requires_an_available_in_process_runtime(
     runtime_status: str,
 ) -> None:
     with system_context(reason="test unavailable agent"):
-        agent = session.agent
+        agent = Agent.objects.get(pk=session.agent_id)
         agent.runtime_class = runtime_class
         agent.runtime_status = runtime_status
         agent.save(update_fields=["runtime_class", "runtime_status"])

@@ -11,6 +11,7 @@ import logging
 import traceback
 from abc import ABC, abstractmethod
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import wraps
 from importlib import metadata
@@ -101,6 +102,7 @@ class SessionAgent(ABC):
     """Shared mapping and per-connection delivery, without session policy."""
 
     schema: Any
+    notification_schema: Any
     config_id_key: str
 
     def __init__(self, connection: Any, user: Any, agent: Any, close_socket: Callable[..., Any]) -> None:
@@ -110,10 +112,12 @@ class SessionAgent(ABC):
         self.close_socket = close_socket
         self.session_model = apps.get_model("agents", "AgentSession")
         self.turn_model = apps.get_model("agents", "AgentTurn")
+        self.group_model = apps.get_model("iam", "Group")
         self.attachments: dict[str, _Attachment] = {}
         self.lock = asyncio.Lock()
         self.ready = asyncio.Event()
         self.session_ready = asyncio.Event()
+        self.group_ready = asyncio.Event()
         self.follower: asyncio.Task[None] | None = None
 
     @staticmethod
@@ -281,7 +285,7 @@ class SessionAgent(ABC):
     async def _attach(self, session: Any, *, replay: bool, current_state: bool = False) -> None:
         if self.follower is None:
             self.follower = asyncio.create_task(self._follow(), name="angee-acp-changes")
-        ready = asyncio.gather(self.ready.wait(), self.session_ready.wait())
+        ready = asyncio.gather(self.ready.wait(), self.session_ready.wait(), self.group_ready.wait())
         try:
             await asyncio.wait((ready, self.follower), return_when=asyncio.FIRST_COMPLETED)
             if self.follower.done():
@@ -320,6 +324,7 @@ class SessionAgent(ABC):
             async with asyncio.TaskGroup() as group:
                 group.create_task(self._follow_turns())
                 group.create_task(self._follow_session_access())
+                group.create_task(self._follow_group_membership())
         except asyncio.CancelledError:
             raise
         except Exception as error:
@@ -366,20 +371,34 @@ class SessionAgent(ABC):
 
     async def _follow_session_access(self) -> None:
         async for payload in subscribe(self.session_model, ready=self.session_ready):
-            if payload.action != "update" or payload.changed_fields != ():
-                continue
-            async with self.lock:
-                attachment = self.attachments.get(payload.id)
-                if attachment is None:
-                    continue
-                visible = await self._db(
-                    lambda: self._sessions().filter(pk=attachment.session.pk).exists(),
-                    thread_sensitive=False,
-                )
-                if visible:
-                    await self._notify_access(payload.id, "changed")
+            if payload.action == "update" and payload.changed_fields == ():
+                await self._reevaluate_access(payload.id)
+
+    async def _follow_group_membership(self) -> None:
+        async for payload in subscribe(self.group_model, ready=self.group_ready):
+            if (payload.action == "update" and payload.changed_fields == ()) or payload.action == "delete":
+                await self._reevaluate_access()
+
+    async def _reevaluate_access(self, session_id: str | None = None) -> None:
+        """Recheck attached sessions affected by a direct grant or group membership."""
+
+        async with self.lock:
+            candidates = {
+                sid: attachment.session.pk
+                for sid, attachment in self.attachments.items()
+                if session_id is None or sid == session_id
+            }
+            if not candidates:
+                return
+            visible = await self._db(
+                lambda: set(self._sessions().filter(pk__in=candidates.values()).values_list("pk", flat=True)),
+                thread_sensitive=False,
+            )
+            for sid, pk in candidates.items():
+                if pk in visible:
+                    await self._notify_access(sid, "changed")
                 else:
-                    await self._revoke_attachment(payload.id)
+                    await self._revoke_attachment(sid)
 
     async def _notify_access(self, session_id: str, access: str) -> None:
         await self._update(session_id, {
@@ -430,9 +449,11 @@ class SessionAgent(ABC):
     async def _user_message(self, session_id: str, turn: Any) -> None:
         raise NotImplementedError
 
-    @abstractmethod
     async def _update(self, session_id: str, update: dict[str, Any]) -> None:
-        raise NotImplementedError
+        note = self.notification_schema.model_validate({"sessionId": session_id, "update": update})
+        # The SDK can close its connection between authorization and delivery.
+        with suppress(ConnectionError):
+            await self.connection.session_update(session_id=session_id, update=note.update)
 
     async def _status_changed(self, session_id: str, turn: Any, *, replay: bool) -> None:
         pass
@@ -460,6 +481,7 @@ class V1SessionAgent(SessionAgent):
     """Native v1 prompt completion; router advertises load, not unstable resume/close."""
 
     schema = v1
+    notification_schema = v1.SessionNotification
     config_id_key = "id"
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -512,10 +534,6 @@ class V1SessionAgent(SessionAgent):
             session_id, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": turn.prompt}}
         )
 
-    async def _update(self, session_id: str, update: dict[str, Any]) -> None:
-        note = v1.SessionNotification.model_validate({"sessionId": session_id, "update": update})
-        await self.connection.session_update(session_id=session_id, update=note.update)
-
     async def _status_changed(self, session_id: str, turn: Any, *, replay: bool) -> None:
         waiter = self.waiters.get(str(turn.sqid))
         if turn.status in STOP_REASONS and waiter is not None and not waiter[1].done():
@@ -539,6 +557,7 @@ class V2SessionAgent(SessionAgent):
     """Bracket each foreground turn in session order, for live delivery and replay."""
 
     schema = v2
+    notification_schema = v2.UpdateSessionNotification
     config_id_key = "configId"
 
     @rpc_operation
@@ -681,10 +700,6 @@ class V2SessionAgent(SessionAgent):
                 return {**update, "sessionUpdate": "tool_call_update"}
             case _:
                 return update
-
-    async def _update(self, session_id: str, update: dict[str, Any]) -> None:
-        note = v2.UpdateSessionNotification.model_validate({"sessionId": session_id, "update": update})
-        await self.connection.session_update(session_id=session_id, update=note.update)
 
     async def _report_state(self, session_id: str) -> None:
         attachment = self.attachments[session_id]

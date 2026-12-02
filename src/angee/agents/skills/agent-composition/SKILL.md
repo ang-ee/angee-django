@@ -142,6 +142,8 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    `SessionRunner.run_turn`, streaming ACP `session/update` payloads; the WebSocket route is `ACP_PATH` (`acp_server.py`).
    Sessions grant reader, contributor and inspector access independently of agent Call.
    The contributor can post and stop work. The creator manages sharing and closure.
+   Committed direct grant and group membership changes refresh attached sessions.
+   Earlier prompts stay with the conversation after a participant loses access.
    Raw updates, replay and diagnostics require Inspect. Both ACP versions read
    `AgentTurn.public_updates`, which discloses settled replies, safe tool status
    and expressly published sources. A native `GraphQLTool` can opt into source

@@ -345,6 +345,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
         }
       };
       let replayLog: ChatMessage[] | null = null;
+      let revokedAttachment = false;
       if (!silent) {
         setStatus("connecting");
         setClient(null);
@@ -366,6 +367,12 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
         // Watch closures during initialize/restore as well as after ready.
         void opened.closed.then((code) => {
           if (!current() || transport !== opened) return;
+          if (code === 4403 && revokedAttachment) {
+            // The notification already disposed of the named attachment. The
+            // current selection may have moved on before its socket closed.
+            void connect();
+            return;
+          }
           if (code === 4403 || code === 4401) {
             stopForDenial(code === 4403 && connectionRef.current !== null);
             return;
@@ -381,6 +388,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
           if (accessChange) {
             const { sessionId } = note.params;
             if (accessChange === "revoked") {
+              revokedAttachment = true;
               if (sessionId === bindingRef.current?.sessionId) replayLog = null;
               forgetSession(sessionId);
             } else {

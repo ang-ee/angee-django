@@ -311,7 +311,7 @@ class AgentChatTarget:
     session_id: PublicID | None = None
 
     @classmethod
-    def from_agent(cls, agent: AgentModel, *, model_handle: str, session: Any) -> AgentChatTarget:
+    def from_agent(cls, agent: AgentModel, *, model_handle: str, session_id: str | None) -> AgentChatTarget:
         """Project an already admitted chat target for the current caller."""
 
         return cls(
@@ -321,7 +321,7 @@ class AgentChatTarget:
             model_handle=model_handle,
             runs_in_process=agent.runs_in_process,
             can_start=agent.has_access("call"),
-            session_id=PublicID(str(session.sqid)) if session is not None else None,
+            session_id=PublicID(session_id) if session_id is not None else None,
         )
 
 
@@ -595,9 +595,9 @@ class AgentSessionQuery:
         user = session_user(info)
         agents = tuple(Agent.objects.callable_for_user(user, permission="connect"))
         handles = Agent.objects.readable_model_handles(agents, actor=user)
-        sessions = AgentSessionModel.objects.current_for_agents(agents, actor=user)
+        sessions = AgentSessionModel.objects.current_ids_for_agents(agents, actor=user)
         return [
-            AgentChatTarget.from_agent(agent, model_handle=handles.get(agent.pk, ""), session=sessions.get(agent.pk))
+            AgentChatTarget.from_agent(agent, model_handle=handles.get(agent.pk, ""), session_id=sessions.get(agent.pk))
             for agent in agents
         ]
 
@@ -612,9 +612,9 @@ class AgentSessionQuery:
         agent = Agent.objects.chat_for_actor()
         if agent is None:
             return None
-        session = AgentSessionModel.objects.current_for_agent(agent)
+        session_id = AgentSessionModel.objects.current_id_for_agent(agent)
         return AgentChatTarget.from_agent(
-            agent, model_handle=agent.readable_model_handle(current_actor()), session=session,
+            agent, model_handle=agent.readable_model_handle(current_actor()), session_id=session_id,
         )
 
 
@@ -650,12 +650,11 @@ class AgentChatPermission(BasePermission):
         return agent.runtime_backend.allows_chat_for(session_user(info))
 
 
-def _provisioning_result(verb: Callable[[Any], str], id: PublicID, *, reason: str) -> ActionResult:
+def _provisioning_result(verb: Callable[[], str]) -> ActionResult:
     """Run one provisioning verb on the addressed agent and format its outcome in band."""
 
-    agent = resolve_action_target(Agent, id, reason=reason)
     try:
-        return ActionResult(ok=True, message=verb(agent))
+        return ActionResult(ok=True, message=verb())
     except provisioning.ProvisioningError as error:
         return ActionResult(ok=False, message=str(error))
 
@@ -676,12 +675,11 @@ class AgentActionMutation:
         return ActionResult(ok=True, message="Created the agent.", id=strawberry.ID(str(agent.sqid)))
 
     @strawberry.mutation
-    @action_guard("Could not provision the agent.", errors=(provisioning.ProvisioningError,))
     def provision_agent(self, info: strawberry.Info, id: PublicID) -> ActionResult:
         """Provision an owned in-process agent or an administrator's external deployment."""
 
         agent = authorized_permission_target(info, Agent, id, "provision")
-        return ActionResult(ok=True, message=provisioning.provision_agent(agent, actor=session_user(info)))
+        return _provisioning_result(lambda: provisioning.provision_agent(agent, actor=session_user(info)))
 
     @strawberry.mutation
     @action_guard("Could not close the conversation.")
@@ -696,19 +694,22 @@ class AgentActionMutation:
     def reprovision_agent(self, id: PublicID) -> ActionResult:
         """Recreate the agent service over its existing workspace."""
 
-        return _provisioning_result(provisioning.reprovision_agent, id, reason="agents.graphql.reprovision_agent")
+        agent = resolve_action_target(Agent, id, reason="agents.graphql.reprovision_agent")
+        return _provisioning_result(lambda: provisioning.reprovision_agent(agent))
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
     def adopt_agent(self, id: PublicID) -> ActionResult:
         """Record the conflicting instance as the agent's own, keeping its container as it is."""
 
-        return _provisioning_result(provisioning.adopt_agent, id, reason="agents.graphql.adopt_agent")
+        agent = resolve_action_target(Agent, id, reason="agents.graphql.adopt_agent")
+        return _provisioning_result(lambda: provisioning.adopt_agent(agent))
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
     def replace_agent(self, id: PublicID) -> ActionResult:
         """Destroy the conflicting instance, then provision the agent afresh."""
 
-        return _provisioning_result(provisioning.replace_agent, id, reason="agents.graphql.replace_agent")
+        agent = resolve_action_target(Agent, id, reason="agents.graphql.replace_agent")
+        return _provisioning_result(lambda: provisioning.replace_agent(agent))
 
     @strawberry.mutation(permission_classes=[AgentChatPermission])
     def agent_chat_endpoint(self, info: strawberry.Info, id: PublicID) -> AgentChatEndpoint:
@@ -743,7 +744,8 @@ class AgentActionMutation:
     def deprovision_agent(self, id: PublicID) -> ActionResult:
         """Tear down the agent's operator workspace and service."""
 
-        return _provisioning_result(provisioning.deprovision_agent, id, reason="agents.graphql.deprovision_agent")
+        agent = resolve_action_target(Agent, id, reason="agents.graphql.deprovision_agent")
+        return _provisioning_result(lambda: provisioning.deprovision_agent(agent))
 
 
 _CONSOLE_TYPES: list[object] = [

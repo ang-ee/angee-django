@@ -138,11 +138,11 @@ definition agents/session {
     permission read = participate + inspect
     permission inspect = inspector & active->active_actor
     permission post = (contributor + operate) & active->active_actor
-    permission operate = (agent->operate - closed_agent->operate) & inspect
-    permission manage = (user - closed_user) & contributor
-    permission close = manage + (execution - closed_agent->actor) + operate
+    permission operate = agent->operate & inspect
+    permission manage = user & contributor
+    permission close = manage + (execution & inspect) + operate
     permission cancel = contributor + (execution - closed_agent->actor) + operate
-    permission share = manage + operate
+    permission share = (manage - closed_user) + (operate - closed_agent->operate)
     permission share_inspection = share & inspect
     permission execution = agent->actor
     permission write = close

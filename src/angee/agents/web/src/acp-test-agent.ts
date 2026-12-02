@@ -206,8 +206,10 @@ export class FakeAcpAgent {
       .map((peer) => peer.sendV2?.(note) ?? peer.sendV1?.(note)));
   }
 
-  disconnect(code: number): void {
-    for (const peer of this.peers) peer.disconnect(code);
+  disconnect(code: number, sessionId?: string): void {
+    for (const peer of this.peers) {
+      if (sessionId === undefined || peer.sessionId === sessionId) peer.disconnect(code);
+    }
   }
 
   async state(sessionId: string, state: FakeSession["state"], stopReason?: string): Promise<void> {
