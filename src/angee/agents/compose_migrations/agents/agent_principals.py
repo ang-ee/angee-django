@@ -20,6 +20,7 @@ from django_compose.operations import IntendedRemoveField
 from rebac import ObjectRef, SubjectRef, app_settings, backend, user_subject_type
 from rebac.models import active_relationship_model
 
+from angee.agents.compose_migrations.agents.agent_runtime_history import migrate_agent_runtime_keys
 from angee.base.models.audit import retained_set_null
 
 _SESSION = "agents/session"
@@ -42,7 +43,6 @@ def migrate_principals(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor)
     content_types = apps.get_model("contenttypes", "ContentType")._base_manager.using(alias)
     sessions = apps.get_model("agents", "AgentSession")._base_manager.using(alias).order_by("pk")
     turns = apps.get_model("agents", "AgentTurn")._base_manager.using(alias).order_by()
-    agents = apps.get_model("agents", "Agent")._base_manager.using(alias).order_by()
     user_type = user_subject_type()
     admin_role = (
         ObjectRef.parse(configured_admin) if (configured_admin := app_settings.REBAC_UNIVERSAL_ADMIN_ROLE) else None
@@ -114,7 +114,6 @@ def migrate_principals(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor)
         status="canceled", updated_at=now,
     )
     retired.exclude(status="closed").update(status="closed", updated_at=now)
-    agents.filter(runtime_class="pydantic_user").update(runtime_class="pydantic_restricted")
 
 
 class Migration(migrations.Migration):
@@ -124,6 +123,7 @@ class Migration(migrations.Migration):
     ]
     operations = [
         migrations.RunPython(migrate_principals),
+        migrations.RunPython(migrate_agent_runtime_keys),
         IntendedRemoveField("agentsession", "protected_deployment"),
         migrations.AlterField(
             "agentsession", "user",
