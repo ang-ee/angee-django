@@ -110,6 +110,40 @@ describe("route-owned chrome", () => {
     }
   });
 
+  test("removing the only menu link to one dashboard leaves the shared route available", async () => {
+    function Dashboard(): ReactNode {
+      const params: Record<string, unknown> = useParams({ strict: false });
+      return createElement("p", null, `Dashboard ${String(params.key)}`);
+    }
+    history.replaceState(null, "", "/dashboards/addon/another");
+    const app = createApp(testAppInput([
+      { id: "dashboards", routes: [
+        { name: "dashboards.index", path: "/dashboards", component: EmptyPage },
+        { name: "dashboards.addon", path: "/dashboards/addon/$key", component: Dashboard, menu: "dashboards" },
+      ], menus: { dashboards: { route: "dashboards.index" } } },
+      { id: "reports", menus: {
+        reports: {},
+        "reports.summary": { parent: "reports", route: "dashboards.addon", params: { key: "summary" } },
+      } },
+      { id: "trim", dependsOn: ["reports"], menus: { "reports.summary": { remove: true } } },
+    ]));
+    expect(app.explain.menus.removed).toContainEqual({
+      id: "reports.summary", parent: "reports", route: "dashboards.addon", params: { key: "summary" }, by: "trim",
+    });
+    expect(app.explain.menus.unavailable["dashboards.addon"]).toBeUndefined();
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = app.mount(host);
+    try {
+      await within(host).findByText("Dashboard another");
+      expect(window.location.pathname).toBe("/dashboards/addon/another");
+    } finally {
+      root.unmount();
+      host.remove();
+    }
+  });
+
   test.each([
     { owner: "workflows", label: "Workflows", menu: "workflows.runs", itemLabel: "Runs",
       route: "workflows.runs", path: "/workflows/runs", model: "workflows.WorkflowRun",

@@ -44,14 +44,7 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.output import OutputContext, OutputSpec
 from pydantic_ai.toolsets import ApprovalRequiredToolset
 from pydantic_ai.toolsets.function import FunctionToolset
-from rebac import (
-    RelationshipTuple,
-    actor_context,
-    current_actor,
-    system_context,
-    to_object_ref,
-    write_relationships,
-)
+from rebac import actor_context, current_actor, system_context
 
 from angee.agents.context import render_view_context
 from angee.agents.models import AgentLifecycle, MCPPlacement, RuntimeStatus, SessionStatus, TurnStatus
@@ -62,7 +55,7 @@ from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
 from angee.agents_integrate_openai.backend import OpenAIInferenceBackend
 from angee.agents_runtime_pydantic import runner as pydantic_runner
 from angee.agents_runtime_pydantic.acp import updates_for_event
-from angee.agents_runtime_pydantic.runner import PydanticAISessionRunner, SessionOutput, _ProtectedRun, _usage_limits
+from angee.agents_runtime_pydantic.runner import PydanticAISessionRunner, SessionOutput, _usage_limits
 from angee.agents_runtime_pydantic.toolsets import _transport_for
 from angee.iam.testing import create_platform_admin
 from angee.integrate.credentials import CredentialKind
@@ -313,11 +306,11 @@ def test_buffered_run_publishes_accepted_output_after_function_tools(output_firs
         instructions="",
         inference_model=FunctionModel(lambda _messages, _info: next(responses)),
         toolsets=[FunctionToolset([read_note])],
-        limits=_usage_limits(protected=True),
+        limits=_usage_limits(bounded=True),
         emit=saved.append,
         deadline=monotonic() + 30,
         search_tools=False,
-        protected_run=_ProtectedRun(SimpleNamespace(require_running_caller=lambda _turn: None), object()),
+        bounded=True,
     )
 
     assert (outcome.kind, outcome.text) == ("completed", "Rendered answer")
@@ -364,11 +357,11 @@ def test_buffered_final_waits_for_provider_cleanup_and_serialization(
             instructions="",
             inference_model=model(),
             toolsets=[FunctionToolset([read_note])],
-            limits=_usage_limits(protected=True),
+            limits=_usage_limits(bounded=True),
             emit=saved.append,
             deadline=monotonic() + 30,
             search_tools=False,
-            protected_run=_ProtectedRun(SimpleNamespace(require_running_caller=lambda _turn: None), object()),
+            bounded=True,
         )
 
     assert [item["status"] for item in saved] == ["pending", "in_progress", "completed"]
@@ -411,11 +404,11 @@ def test_buffered_skipped_and_resumed_deferred_calls_preserve_real_status() -> N
             instructions="",
             inference_model=FunctionModel(lambda _messages, _info: ModelResponse(parts=parts)),
             toolsets=[FunctionToolset([Tool(read_note, requires_approval=True)])],
-            limits=_usage_limits(protected=True),
+            limits=_usage_limits(bounded=True),
             emit=saved.append,
             deadline=monotonic() + 30,
             search_tools=False,
-            protected_run=_ProtectedRun(SimpleNamespace(require_running_caller=lambda _turn: None), object()),
+            bounded=True,
         )
 
     read = ToolCallPart("read_note", {}, tool_call_id="read-1")
@@ -467,11 +460,11 @@ def test_buffered_runner_rejects_an_output_outside_its_text_contract() -> None:
                 lambda _messages, _info: ModelResponse(parts=[ToolCallPart("render_number", {})])
             ),
             toolsets=[],
-            limits=_usage_limits(protected=True),
+            limits=_usage_limits(bounded=True),
             emit=saved.append,
             deadline=monotonic() + 30,
             search_tools=False,
-            protected_run=_ProtectedRun(SimpleNamespace(require_running_caller=lambda _turn: None), object()),
+            bounded=True,
         )
 
     assert saved == []
@@ -505,9 +498,7 @@ def test_retried_tool_call_of_a_real_turn_is_saved_failed(db: Any, protected: bo
         emit=saved.append,
         deadline=monotonic() + 30,
         search_tools=not protected,
-        protected_run=(
-            _ProtectedRun(SimpleNamespace(require_running_caller=lambda _turn: None), object()) if protected else None
-        ),
+        bounded=protected,
     )
 
     assert (outcome.kind, len(searches)) == ("completed", 2)
@@ -665,7 +656,7 @@ def test_view_context_persists_in_native_history_at_its_turn(
         for index, (prompt, context) in enumerate(zip(prompts, contexts, strict=True)):
             block = render_view_context(None, context)
             if block:
-                assert agent.name in block
+                assert agent.name not in block
             expected.append([block, prompt] if block else prompt)
             turn = session.post(prompt, context=context)
             run_session.run(session.pk)
@@ -693,20 +684,24 @@ def test_view_context_persists_in_native_history_at_its_turn(
 
 @pytest.mark.parametrize(
     ("poster_kind", "poster_can_read"),
-    [("owner", True), ("owner", False), ("admin", True), ("unattributed", True)],
+    [("owner", True), ("owner", False), ("admin", True), ("deleted_contributor", True)],
 )
-def test_view_context_uses_the_poster_read_scope_and_tools_stay_agent_scoped(
+def test_view_identity_and_agent_tool_access_are_independent(
     capture_tasks: list[Any],
     monkeypatch: pytest.MonkeyPatch,
     poster_kind: str,
     poster_can_read: bool,
 ) -> None:
-    """Only the render step uses the poster; native tools retain the agent's reach."""
+    """View context discloses identity only and tools use the service principal."""
 
     del capture_tasks
     owner = get_user_model().objects.create_user(username="render-owner")
     stranger = get_user_model().objects.create_user(username="record-owner")
-    poster = create_platform_admin("render-admin") if poster_kind == "admin" else owner
+    poster = owner
+    if poster_kind == "admin":
+        poster = create_platform_admin("render-admin")
+    elif poster_kind == "deleted_contributor":
+        poster = get_user_model().objects.create_user(username="render-contributor")
     with system_context(reason="test view context actors"):
         agent = Agent.objects.create(
             name="Rendering agent",
@@ -718,29 +713,27 @@ def test_view_context_uses_the_poster_read_scope_and_tools_stay_agent_scoped(
         principal = agent.principal_subject()
         record = Agent.objects.create(
             name="Attached record contents",
-            owner=owner if poster_kind != "admin" and poster_can_read else stranger,
+            owner=poster if poster_kind != "admin" and poster_can_read else stranger,
         )
         if not poster_can_read:
-            write_relationships(
-                [RelationshipTuple(resource=to_object_ref(record), relation="reader", subject=principal)]
-            )
+            record.system_grant_record_access("reader", principal)
     with actor_context(poster):
         assert Agent.objects.filter(pk=record.pk).exists() == poster_can_read
     with actor_context(owner):
         if poster_kind == "admin":
             assert not Agent.objects.filter(pk=record.pk).exists()
         session = AgentSession.objects.start(agent, user=owner, context={})
+        if poster_kind == "deleted_contributor":
+            session.grant_record_access("contributor", poster)
         turn = session.post(
             "Read the attached record.",
             context={"kind": "record", "type": "agents/agent", "sqid": str(record.sqid)},
             actor=poster,
         )
     assert turn.created_by_id == poster.pk
-    if poster_kind == "unattributed":
-        with system_context(reason="test unattributed historical turn"):
-            turn.created_by = None
-            turn.allow_immutable_save("created_by_id")
-            turn.save(update_fields=["created_by"])
+    if poster_kind == "deleted_contributor":
+        with system_context(reason="test contributor leaves attributed history"):
+            poster.delete()
     calls: list[tuple[Any, list[str]]] = []
 
     def read_record() -> list[str]:
@@ -765,11 +758,10 @@ def test_view_context_uses_the_poster_read_scope_and_tools_stay_agent_scoped(
     prior_actor = current_actor()
     run_session.run(session.pk)
     assert current_actor() == prior_actor
-    with actor_context(owner):
-        turn.refresh_from_db()
-        session.refresh_from_db()
+    turn = AgentTurn.objects.with_actor(principal).get(pk=turn.pk)
+    session = AgentSession.objects.with_actor(principal).get(pk=session.pk)
     assert turn.status == TurnStatus.COMPLETED
-    assert turn.created_by_id == (None if poster_kind == "unattributed" else poster.pk)
+    assert turn.created_by_id == (None if poster_kind == "deleted_contributor" else poster.pk)
     assert calls == [(principal, [] if poster_can_read else [record.name])]
     retained = ModelMessagesTypeAdapter.validate_python(session.replay_state)
     prompts = [
@@ -779,15 +771,11 @@ def test_view_context_uses_the_poster_read_scope_and_tools_stay_agent_scoped(
         for part in message.parts
         if isinstance(part, UserPromptPart)
     ]
-    if poster_kind == "unattributed":
-        assert prompts == [turn.prompt]
-    else:
-        assert len(prompts) == 1
-        block, text = prompts[0]
-        assert text == turn.prompt
-        assert (record.name in block) == poster_can_read
-        assert ("Selected rows (1):" in block) == poster_can_read
-        assert ("No rows selected." in block) != poster_can_read
+    assert len(prompts) == 1
+    block, text = prompts[0]
+    assert text == turn.prompt
+    assert str(record.sqid) in block
+    assert record.name not in block
 
 
 def test_stream_sink_can_stop_the_native_model_loop() -> None:

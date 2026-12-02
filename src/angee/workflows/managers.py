@@ -3,21 +3,22 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cached_property
+from heapq import heapify, heappop, heappush
 from itertools import batched
-from typing import TYPE_CHECKING, Annotated, Any, cast
-from uuid import uuid4
+from typing import TYPE_CHECKING, Annotated, Any, Self, cast
+from uuid import UUID, uuid4
 
 from django.apps import apps
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
-from django.db import IntegrityError, OperationalError, connection, transaction
+from django.db import IntegrityError, OperationalError, connection, connections, transaction
 from django.db.models import NOT_PROVIDED, Count, Exists, F, Max, Model, OuterRef, Q, QuerySet, Sum, Value
 from django.db.models.deletion import ProtectedError, RestrictedError
 from django.db.models.functions import Concat, Least, Now
@@ -25,24 +26,30 @@ from django_cte import CTE, with_cte
 from pydantic import Field, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
 from rebac import actor_context, generic_target, system_context, to_subject_ref
+from rebac.actors import is_sudo
 from rebac.errors import MissingActorError, NoActorResolvedError
 from rebac.managers import RebacQuerySet
+from rebac.relation_loading import relation_actor
 
 from angee.base.fields.text import ModelLabelField
-from angee.base.managers import AngeeManager
+from angee.base.locks import LockKey
+from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_of
 from angee.base.models.locks import StaleRevisionError, require_revision
-from angee.base.permissions import actor_user_id, relation_read_queryset
+from angee.base.permissions import actor_user_id, reader_queryset, relation_read_queryset
 from angee.base.querysets import AngeeQuerySet, by_key, query_batch_size, row_lock_paths
 from angee.base.refs import RecordRef, generic_pointer_model, record_view_refs
 from angee.base.serialization import canonical_json_sha256
 from angee.base.signals import changes_muted, mute_changes, send_bulk_update
+from angee.base.validators import validate_value
 from angee.jobs.enqueue import enqueue_task
 from angee.jobs.timeouts import task_time_budget
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
+from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
 from angee.provenance.evidence import EvidenceReference, readable_records
+from angee.provenance.querysets import HistoryQuerySet
 from angee.workflows.definition import (
     MAP_BODY_SUFFIX,
     Body,
@@ -52,6 +59,7 @@ from angee.workflows.definition import (
     SourcedWorkflowExtension,
 )
 from angee.workflows.runner import runner
+from angee.workflows.signals import notify_run_state_after_commit
 from angee.workflows.states import (
     ERROR_OUTCOME,
     AttemptResult,
@@ -138,11 +146,127 @@ _CONFIGURATIONS: TypeAdapter[list[StepConfiguration]] = TypeAdapter(
 )
 
 
-class WorkflowManager[T: Workflow](AngeeHistoryManager[T]):
+WORKFLOW_PUBLICATION_FIELDS = frozenset({"published", "published_id", "key", "subject_model"})
+
+
+class PublicationHeld(ValidationError):
+    """A workflow publication cannot change during an explicit hold."""
+
+
+class _WorkflowPublicationWrites[T: Workflow](HistoryQuerySet[T]):
+    """Keep every ordinary collection write out of a held publication."""
+
+    def _update_publication_hold(self, token: UUID | None) -> int:
+        return super().update(publication_hold=token)
+
+    def update(self, **kwargs: Any) -> int:
+        if "publication_hold" in kwargs:
+            raise PublicationHeld("Use the workflow publication hold owner.")
+        if not WORKFLOW_PUBLICATION_FIELDS.intersection(kwargs):
+            return super().update(**kwargs)
+        with transaction.atomic(using=self.db):
+            targets = self.with_action("write").for_write().scoped() if isinstance(self, RebacQuerySet) else self
+            rows = list(targets.order_by("pk").select_for_update(
+                of=row_lock_paths(self.model), no_key=True,
+            ).values_list("pk", "publication_hold"))
+            if any(token is not None for _, token in rows):
+                raise PublicationHeld("Release the workflow publication hold before changing its identity or version.")
+            return super(_WorkflowPublicationWrites, self.filter(pk__in=[pk for pk, _ in rows])).update(**kwargs)
+
+    def bulk_create(
+        self,
+        objs: Iterable[T],
+        batch_size: int | None = None,
+        ignore_conflicts: bool = False,
+        update_conflicts: bool = False,
+        update_fields: Iterable[str] | None = None,
+        unique_fields: Iterable[str] | None = None,
+    ) -> list[T]:
+        rows = list(objs)
+        fields = None if update_fields is None else list(update_fields)
+        protected = WORKFLOW_PUBLICATION_FIELDS | {"publication_hold"}
+        if any(row.publication_hold is not None for row in rows) or protected.intersection(fields or ()):
+            raise PublicationHeld("Use the workflow publication owner for protected fields.")
+        return super().bulk_create(
+            rows, batch_size=batch_size, ignore_conflicts=ignore_conflicts, update_conflicts=update_conflicts,
+            update_fields=fields, unique_fields=unique_fields,
+        )
+
+
+class WorkflowQuerySet[T: Workflow](_WorkflowPublicationWrites[T], AngeeHistoryQuerySet[T]):
+    """Authorized workflow queries with the publication hold write guard."""
+
+
+class WorkflowUnscopedQuerySet[T: Workflow](_WorkflowPublicationWrites[T], AngeeHistoryUnscopedQuerySet[T]):
+    """Keep native base-manager writes subject to the same publication guard."""
+
+
+WorkflowUnscopedManager = AngeeUnscopedManager.from_queryset(WorkflowUnscopedQuerySet)
+_WorkflowManagerBase = AngeeManager.from_queryset(WorkflowQuerySet)
+
+
+class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
     """Own the editable document and the immutable publication sequence."""
 
+    def _publication_rows(self) -> WorkflowQuerySet[T]:
+        return cast("WorkflowQuerySet[T]", self.model.system_queryset().using(self.db))
+
+    def _publication_hold_rows(self, publications: Mapping[int, int], token: UUID, actor: Any) -> list[T]:
+        if actor is None:
+            raise PermissionDenied("A publication hold requires an explicit workflow writer.")
+        if not isinstance(token, UUID) or not publications:
+            raise ValidationError("A publication hold requires a token and an exact version selection.")
+        # Serialize claims on the same token even if their row selections
+        # are disjoint. The durable membership stays on the Workflow rows.
+        database = connections[self.db]
+        if database.vendor == "postgresql":
+            with database.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                               [LockKey("workflow-publication-hold", (str(token),)).name])
+        accessible = self._publication_rows()
+        rows = list(accessible.filter(pk__in=publications).order_by("pk").lock_if_supported(no_key=True))
+        if len(rows) != len(publications):
+            raise ValidationError("A selected workflow is unavailable.")
+        for row in rows:
+            row.require_access("write", actor=actor)
+        if any(row.published_id is None or row.published_id != publications[row.pk] for row in rows):
+            raise PublicationHeld("A selected workflow no longer has the expected publication.")
+        members = set(accessible.filter(publication_hold=token).values_list("pk", flat=True))
+        if members and members != set(publications):
+            raise PublicationHeld("The token identifies a different workflow publication selection.")
+        return rows
+
+    def acquire_publication_hold(self, publications: Mapping[int, int], *, token: UUID, actor: Any) -> None:
+        """Hold these exact publications atomically until the same token is released."""
+        with transaction.atomic(using=self.db):
+            rows = self._publication_hold_rows(publications, token, actor)
+            if any(row.publication_hold not in (None, token) for row in rows):
+                raise PublicationHeld("A selected workflow already has a publication hold.")
+            self._publication_rows().filter(
+                pk__in=[row.pk for row in rows if row.publication_hold is None],
+            )._update_publication_hold(token)
+
+    def verify_publication_hold(self, publications: Mapping[int, int], *, token: UUID, actor: Any) -> None:
+        """Require a complete existing hold without reacquiring released rows."""
+        with transaction.atomic(using=self.db):
+            rows = self._publication_hold_rows(publications, token, actor)
+            if any(row.publication_hold != token for row in rows):
+                raise PublicationHeld("The exact workflow publication hold is missing.")
+
+    def release_publication_hold(self, publications: Mapping[int, int], *, token: UUID, actor: Any) -> None:
+        """Release an exact, authorized held selection; a mismatch writes nothing."""
+        with transaction.atomic(using=self.db):
+            self.verify_publication_hold(publications, token=token, actor=actor)
+            self._publication_rows().filter(pk__in=publications)._update_publication_hold(None)
+
     def _resolved_document(self, draft: Any, actor: Any) -> tuple[Any, list[Issue]]:
-        """Snapshot awaited contracts and config references through the publishing actor."""
+        """Snapshot awaited contracts and config references through the publishing actor.
+
+        A user's draft then validates each node's otherwise valid config again with
+        ``{"actor": actor}`` as Pydantic context, so typed fields that admit their
+        values for an actor (an inference model's role and uses) refuse them here as
+        ``config_reference`` issues. A system install has no actor and skips that pass.
+        """
         try:
             definition = Definition.model_validate(draft)
         except PydanticValidationError:
@@ -165,7 +289,45 @@ class WorkflowManager[T: Workflow](AngeeHistoryManager[T]):
                 PermissionDenied, MissingActorError, NoActorResolvedError,
             ) as error:
                 issues.append(Issue(node=key, path=list(path), code="config_reference", message=str(error)))
+        if actor is not None:
+            refused = {issue.node for issue in issues if issue.code == "config_reference"}
+            issues.extend(self._admission_issues(Definition.model_validate(document), actor, skip=refused))
         return document, issues
+
+    @staticmethod
+    def _admission_issues(definition: Definition, actor: Any, *, skip: set[str | None]) -> list[Issue]:
+        """Validate each parsable config with the actor in context; ``Definition.check`` owns the rest."""
+        issues: list[Issue] = []
+        for key, node, path in definition.declarations():
+            if key in skip:
+                continue
+            try:
+                if node.parsed_config is None:
+                    continue
+            except (ImproperlyConfigured, ValidationError):
+                continue  # A config that fails to parse at all is the definition check's issue.
+            try:
+                with actor_context(actor):
+                    validate_value(
+                        node.implementation.config_model, node.config, field="config", context={"actor": actor},
+                    )
+            except ValidationError as error:
+                issues.extend(
+                    Issue(node=key, path=[*path, *field.split(".")], code="config_reference", message=message)
+                    for field, messages in error.message_dict.items() for message in messages
+                )
+        return issues
+
+    def published_step_config(self, key: str, step: str) -> Any:
+        """Return the parsed config of ``step`` in workflow ``key``'s published version, or ``None``.
+
+        ``None`` also when the workflow is absent or unpublished. The read is a
+        system read: a published graph's configuration is deployment metadata, which
+        callers compose into an actor-scoped decision of their own.
+        """
+        workflow = self.model.system_queryset().filter(key=key).select_related("published").first()
+        published = workflow.published if workflow is not None else None
+        return published.definition.step_config(step) if published is not None else None
 
     def _resolve_awaits(self, declarations: list[tuple[str, Body, list[str | int]]], actor: Any) -> list[Issue]:
         """Resolve all awaited contracts in one read-scoped query, with per-node failures."""
@@ -346,6 +508,8 @@ class WorkflowManager[T: Workflow](AngeeHistoryManager[T]):
             if published is not None and published.content_hash == digest:
                 version = published
             else:
+                if current.publication_hold is not None:
+                    raise PublicationHeld("Release the workflow publication hold before publishing a new version.")
                 with system_context(reason="workflows.publish"):
                     number = current.versions.aggregate(number=Max("number"))["number"] or 0
                     version = current.versions.create(
@@ -457,6 +621,22 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
             rows = self.filter(pk__in=rows._tree_ids(ancestors=True))
         return rows.order_by("created_at", "pk").distinct()
 
+    def with_ancestors(self) -> Self:
+        """Return these runs and all readable ancestors of either relation."""
+        return self._with_tree(ancestors=True)
+
+    def with_descendants(self) -> Self:
+        """Return these runs and all readable owned and continuation descendants."""
+        return self._with_tree(ancestors=False)
+
+    def _with_tree(self, *, ancestors: bool) -> Self:
+        if self.query.is_empty():
+            return cast("Self", reader_queryset(self.model, relation_actor(self)).none())
+        seeds = self if self.query.is_sliced else self.order_by()
+        return cast("Self", relation_read_queryset(self.model, self).filter(
+            pk__in=seeds._tree_ids(ancestors=ancestors),
+        ))
+
     def concerns[M: Model](self, model: type[M], *, descendants: bool = True) -> RebacQuerySet[M]:
         """The ``model`` records these runs and their readable descendants are about: the inverse of :meth:`about`.
 
@@ -481,7 +661,7 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         rows = self if self.query.is_sliced else self.order_by()
         runs: Any = rows.values("pk")
         if descendants:
-            runs = relation_read_queryset(self.model, self).filter(pk__in=rows._tree_ids(ancestors=False)).values("pk")
+            runs = rows.with_descendants().values("pk")
         content_type = ContentType.objects.get_for_model(generic_pointer_model(model))
         links = apps.get_model("workflows", "StepRecord")._base_manager.filter(run__in=runs, content_type=content_type)
         subjects = self.model._base_manager.filter(pk__in=runs, subject_content_type=content_type)
@@ -499,7 +679,10 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         parent = F("parent_step__run_id")
 
         def walk(tree: CTE) -> QuerySet[T, dict[str, Any]]:
-            start = base.filter(pk__in=self.values("pk")).values("pk", parent=parent)
+            # Django prunes a statically empty UNION branch. Keep the
+            # nonrecursive term syntactically present even for an empty seed.
+            seed = Q(pk__in=self.values("pk")) | Q(pk__isnull=True)
+            start = base.filter(seed).values("pk", parent=parent)
             reached = (tree.join(base, pk=tree.col.parent) if ancestors
                        else tree.join(base, parent_step__run_id=tree.col.pk))
             return start.union(reached.values("pk", parent=parent))
@@ -594,19 +777,52 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
     def lock_owned_runs(
         self, run_id: int, *, skip_locked: bool = False, timeout: timedelta | None = None,
     ) -> Iterator[Any]:
-        """Lock an owned tree ancestor first, admitting no new child behind a locked parent."""
-        with ExitStack() as stack, system_context(reason="workflows.lock_owned_runs"):
-            root = stack.enter_context(self.lock_run(run_id, skip_locked=skip_locked, timeout=timeout))
-            runs = [] if root is None else [root]
-            for run in runs:
-                children = list(self.filter(parent_step__run=run, relation=RunRelation.OWNED)
-                                .order_by("pk").values_list("pk", flat=True))
+        """Freeze a run and the owned descendants its terminal cleanup may close."""
+        with self._lock_run_tree((run_id,), owned_only=True, skip_locked=skip_locked, timeout=timeout) as runs:
+            yield runs
+
+    @contextmanager
+    def lock_run_tree(
+        self, run_ids: Iterable[int], *, skip_locked: bool = False, timeout: timedelta | None = None,
+    ) -> Iterator[list[T]]:
+        """Freeze admitted root runs and all descendants as named system work.
+
+        The domain owner authorizes admission before it calls this complete
+        structural read and locks the subject only after the forest. Child admission
+        takes its parent lock, so it cannot introduce hidden work behind a held ancestor.
+        Recheck root membership under the subject's admission gate. An unavailable requested run leaves
+        this snapshot incomplete and yields an empty list.
+        """
+        if not is_sudo():
+            raise PermissionDenied("Freezing an entire run forest requires named system work.")
+        rows = self.model.system_queryset()
+        with rows._lock_run_tree(run_ids, owned_only=False, skip_locked=skip_locked, timeout=timeout) as runs:
+            yield runs
+
+    @contextmanager
+    def _lock_run_tree(
+        self, run_ids: Iterable[int], *, owned_only: bool, skip_locked: bool, timeout: timedelta | None,
+    ) -> Iterator[list[T]]:
+        pending = list(set(run_ids))
+        heapify(pending)
+        seen = set(pending)
+        relations = {"relation": RunRelation.OWNED} if owned_only else {}
+        with ExitStack() as stack, system_context(reason="workflows.lock_run_tree"):
+            runs: list[T] = []
+            while pending:
+                run_id = heappop(pending)
+                run = stack.enter_context(self.lock_run(run_id, skip_locked=skip_locked, timeout=timeout))
+                if run is None:
+                    yield []
+                    return
+                runs.append(run)
+                # Admission inserts a child only after its parent exists and
+                # locks the parent before allocating the child's id.
+                children = self.filter(parent_step__run_id=run_id, **relations).order_by().values_list("pk", flat=True)
                 for child_id in children:
-                    child = stack.enter_context(self.lock_run(child_id, skip_locked=skip_locked, timeout=timeout))
-                    if child is None:
-                        yield []
-                        return
-                    runs.append(child)
+                    if child_id not in seen:
+                        seen.add(child_id)
+                        heappush(pending, child_id)
             yield runs
 
     def retention_candidates(self) -> Any:
@@ -772,6 +988,11 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             with self.lock_run(run.pk) as locked:
                 locked.admit_subject()
                 runner.advance(locked)
+                if locked.status == RunStatus.RUNNING:
+                    notify_run_state_after_commit(
+                        type(locked), run_id=locked.pk, previous_status=None,
+                        status=locked.status, using=locked._state.db,
+                    )
             return locked.with_actor(actor)
 
     def cancel_abandoned(self, run_id: int) -> None:
@@ -1196,7 +1417,10 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         """Retry or fail this selected claim under its persisted effect and retry policy."""
         retries = step_run.retries + 1
         if attempt.retryable and step_run.requires_duplicate_acknowledgement:
-            return self.to_waiting(kind=WaitingKind.ERROR, reason="possible duplicate effect", retries=retries)
+            reason = "possible duplicate effect"
+            if attempt.retry_reason:
+                reason = f"{reason}: {attempt.retry_reason}"
+            return self.to_waiting(kind=WaitingKind.ERROR, reason=reason, retries=retries)
         if attempt.retryable and retries < step_run.step.retry.max_attempts:
             return self.to_waiting(
                 until=Now() + step_run.step.retry.delay_for(retries), state=step_run.state, retries=retries,

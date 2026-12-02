@@ -771,13 +771,12 @@ data through REBAC, never a queryset bypass.
   readers access to triggered runs; per-reader record references remain redacted
   when their target is no longer readable.
   [`Agent.principal_subject()`](../../src/angee/agents/models.py) names the
-  agent's linked service user. Service-user runtimes use that account for
-  permission checks and audit stamps. In protected chat,
-  [`AgentSession.execution_actor()`](../../src/angee/agents/models.py)
-  requires the original active human caller. The linked service user
-  identifies selected tool grants through
-  [`allowed_tool_names()`](../../src/angee/agents/grants.py), and the tool
-  body reads as the caller. Service users satisfy `authenticated` and
+  agent's linked service user. That subject holds the agent's tool and record
+  grants and performs every inference turn. `AgentTurn.created_by` retains the
+  submitting person for attribution and trusted domain context. Session
+  record-access grants separate conversation readers, contributors and inspectors.
+  Opening a published source record still requires the viewer's own read access.
+  Service users satisfy `authenticated` and
   `auth/user:*` like other users. `actor_user_id` converts the canonical PK
   subject ID to its FK type without a database lookup. See the glossary's
   Principal, Actor and Service account entries.
@@ -1801,7 +1800,10 @@ retains its native routing contract.
 
 - **Each project owns durable native Django migration history.** After compose,
   native `makemigrations` compares composed models with retained history.
-  Review and commit the result. `compose --check` checks generated artifacts;
+  Review and commit the result. Dev and staging hosts author it in their chain
+  with `makemigrations --adopt`
+  ([project migration history](../composer.md#project-migration-history)); on dev,
+  review and commit what it wrote. `compose --check` checks generated artifacts;
   `check_migrations` checks native history. Packaging creates archives and
   provisioning applies history without authoring it. Released names and bodies
   are immutable; corrections use forward migrations and retain the original
@@ -2346,7 +2348,13 @@ for such a row. Compose `ThreadedModelMixin` and reverse `GenericRelation`s on
 the same canonical ancestor either way.
 
 Models opt into direct sharing with `rebac_grantable`, mapping each relation to
-the permission required to manage it. The model remains the policy owner:
+the permission required to manage it, and optionally to the label people see
+where it is granted: a [`RecordGrant`](../../src/angee/base/permissions.py)
+whose label is a message marked with `gettext_noop`. The label is the
+source-language message: the composer renders it and the resource metadata
+emits it as declared, never translated at composition (`record_access_label`).
+Each donor labels the relations it declares; an unlabelled relation is named
+after itself. The model remains the policy owner:
 `direct_record_access(relations=...)` lists only the caller-authorized declared
 subset, and `validate_record_access_target()` enforces model-specific target
 rules for listing, options, grants, and revocations. For example, Workflow

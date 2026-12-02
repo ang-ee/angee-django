@@ -6,7 +6,7 @@ from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from os import PathLike
 from pathlib import Path
-from typing import Any, overload
+from typing import Any, NamedTuple, overload
 
 from django.apps import AppConfig, apps
 from django.contrib.auth import get_user_model
@@ -24,21 +24,52 @@ from rebac.schema.introspection import relation_dependencies
 from rebac.schema.parser import parse_zed
 
 
-def declared_grants(model: type[models.Model]) -> dict[str, str]:
-    """Validate the record-share relations declared on this model itself."""
+class RecordGrant(NamedTuple):
+    """One relation on a record's share surface: the permission that manages it and the label people see.
+
+    A ``rebac_grantable`` value is a bare permission or this pair, its label a
+    message marked with ``gettext_noop``: ``{"reader": "share", "reviewer":
+    RecordGrant("share", gettext_noop("Reviewer"))}``. The label is the
+    source-language message. The composer renders it into the concrete model as a
+    literal and the resource metadata emits it as declared, never translated at
+    composition (:meth:`AngeeModel.record_access_label`); a lazy translation is
+    refused, since rendering it would fix whatever language composed the host. A
+    relation declared without a label is named after itself, as Django names a
+    field without a ``verbose_name``.
+    """
+
+    permission: str
+    label: str | None = None
+
+
+def declared_grants(model: type[models.Model]) -> dict[str, RecordGrant]:
+    """Validate the record-share relations declared on this model itself.
+
+    Each value is a permission name, or a ``(permission, label)`` pair such as a
+    :class:`RecordGrant` or the composer's rendering of one, its label a message or ``None``.
+    """
 
     raw = model.__dict__.get("rebac_grantable", {})
     if not isinstance(raw, Mapping):
         raise ImproperlyConfigured(f"{model._meta.label}.rebac_grantable must be a mapping.")
-    declaration: dict[str, str] = {}
-    for relation, permission in raw.items():
+    declaration: dict[str, RecordGrant] = {}
+    for relation, value in raw.items():
         if not isinstance(relation, str) or not relation:
             raise ImproperlyConfigured(
                 f"{model._meta.label}.rebac_grantable relation names must be non-empty strings."
             )
-        if not isinstance(permission, str) or not permission:
+        if isinstance(value, tuple) and len(value) == 2:
+            grant = RecordGrant(*value)
+        else:
+            grant = RecordGrant(value)
+        if not isinstance(grant.permission, str) or not grant.permission:
             raise ImproperlyConfigured(f"{model._meta.label}.rebac_grantable[{relation!r}] must name a permission.")
-        declaration[relation] = permission
+        if grant.label is not None and (type(grant.label) is not str or not grant.label):
+            raise ImproperlyConfigured(
+                f"{model._meta.label}.rebac_grantable[{relation!r}] label must be a non-empty message "
+                "marked with gettext_noop."
+            )
+        declaration[relation] = grant
     return declaration
 
 

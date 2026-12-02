@@ -10,7 +10,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext, isolate_apps
-from rebac import system_context
+from rebac import actor_context, system_context
 
 from angee.base.managers import AngeeManager
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet
@@ -357,6 +357,29 @@ def test_named_respects_the_legal_name_owners_read_scope(owner: Any) -> None:
 
     assert list(Party.objects.with_actor(owner).named("Northstar")) == [parent]
     assert not Party.objects.with_actor(owner).named("Northstar Studio").exists()
+
+
+def test_structural_named_keeps_hidden_legal_name_competitor(owner: Any) -> None:
+    """An explicit structural lookup sees both names without widening a reader's lookup."""
+
+    other = get_user_model().objects.create_user(username="hidden-legal-name-owner")
+    with system_context(reason="test competing legal name"):
+        visible = Party.objects.create(display_name="Example Studio", created_by=owner)
+        hidden = Organization.objects.create(
+            display_name="Other name",
+            legal_name="Example Studio",
+            created_by=other,
+        )
+
+    with actor_context(owner):
+        assert list(Party.objects.named("Example Studio").values_list("pk", flat=True)) == [visible.pk]
+        assert set(Party.system_queryset().named("Example Studio").values_list("pk", flat=True)) == {
+            visible.pk, hidden.pk,
+        }
+    with system_context(reason="test pinned party name reader"):
+        assert list(Party.objects.with_actor(owner).named("Example Studio").values_list("pk", flat=True)) == [
+            visible.pk,
+        ]
 
 
 @pytest.mark.django_db(transaction=True)

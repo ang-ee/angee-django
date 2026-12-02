@@ -350,7 +350,7 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
     @strawberry_django.field(
         only=[
             "status", "scheduled_at", "delivery_lease_until", "is_trashed", "delivery_possibly_accepted",
-            "direction", "channel", "external_id",
+            "direction", "channel", "external_id", "delivery_superseded",
         ],
         annotate=Message.local_metadata_annotation(),
         extensions=[PermissionsExtension((Message.delivery_action_permission,))],
@@ -1417,7 +1417,7 @@ class MessagingMutation:
             else Message(pk=public_pk_decoder(Message)(parent))
         )
         message = Message.objects.compose(
-            actor=actor,
+            actor=actor, authored_user=actor,
             parent=answered,
             channel=None if channel is None else Channel(pk=public_pk_decoder(Channel)(channel)),
             to=to or (), cc=cc or (), bcc=bcc or (), subject=subject, text=text,
@@ -1508,6 +1508,7 @@ class MessagingMutation:
             else:
                 message = cast(Any, record).message_post(
                     input.body,
+                    authored_user=session_user(info),
                     attachments=attachments,
                     recipient_user_ids=recipient_user_ids,
                     autofollow_recipients=input.autofollow_recipients,
@@ -1905,6 +1906,10 @@ _MESSAGE_RESOURCE = hasura_model_resource(
     name="messages",
     filterable=[
         "id",
+        "title",
+        "preview",
+        "sender_name",
+        "thread_title",
         "status",
         "message_type",
         "subtype",
@@ -1920,6 +1925,12 @@ _MESSAGE_RESOURCE = hasura_model_resource(
         # The transcript's keyset "load older" cursors on (sent_at, created_at).
         "created_at",
     ],
+    filter_expressions={
+        "title": lambda queryset: cast(MessageQuerySet, queryset).title_text_expression(),
+        "sender_name": lambda queryset: cast(MessageQuerySet, queryset).sender_name_expression(),
+        "thread_title": lambda queryset: cast(MessageQuerySet, queryset).thread_title_expression(),
+    },
+    record_search_fields=("title", "preview", "sender_name", "thread_title"),
     sortable=[
         "sent_at",
         "received_at",
@@ -1976,7 +1987,8 @@ _THREAD_RESOURCE = hasura_model_resource(
     ThreadType,
     model=Thread,
     name="threads",
-    filterable=["id", "platform", "modality", "visibility", "channel", "last_message_at"],
+    filterable=["id", "title__text", "platform", "modality", "visibility", "channel", "last_message_at"],
+    record_search_fields=("title__text",),
     sortable=["last_message_at", "message_count", "created_at"],
     aggregatable=["id", "message_count"],
     groupable=["channel", "channel__display_name", "modality", "visibility", "last_message_at"],
@@ -1992,7 +2004,8 @@ _PART_RESOURCE = hasura_model_resource(
     PartType,
     model=Part,
     name="parts",
-    filterable=["id", "message", "parent", "role", "type", "disposition", "fragment"],
+    filterable=["id", "name", "fragment__text", "message", "parent", "role", "type", "disposition", "fragment"],
+    record_search_fields=("name", "fragment__text"),
     sortable=["position", "created_at"],
     aggregatable=["id"],
     groupable=[

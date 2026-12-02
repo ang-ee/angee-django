@@ -533,8 +533,12 @@ def test_the_mutation_executes_what_compose_executes(console: Any, desk: Any) ->
 
     known = [f"known-{index}@example.test" for index in range(20)]
     request = _receive(desk, "measured")
-    Message.objects.compose(channel=desk, to=known, text="Hi.", actor=desk.owner, idempotency_key="warm")
-    Message.objects.compose(parent=request, text="Hi.", actor=desk.owner, idempotency_key="warm-answer")
+    Message.objects.compose(
+        channel=desk, to=known, text="Hi.", actor=desk.owner, authored_user=desk.owner, idempotency_key="warm",
+    )
+    Message.objects.compose(
+        parent=request, text="Hi.", actor=desk.owner, authored_user=desk.owner, idempotency_key="warm-answer",
+    )
     cases: dict[int | str, tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = {
         **{size: ({"channel": desk}, {"channel": desk.public_id}, {"to": known[:size]}) for size in (1, 20)},
         "answer": ({"parent": request}, {"parent": request.public_id}, {}),
@@ -546,12 +550,16 @@ def test_the_mutation_executes_what_compose_executes(console: Any, desk: Any) ->
             direct_anchor = {"parent": Message._base_manager.get(pk=request.pk)}
         reset_queries()
         with evaluator_scope(), CaptureQueriesContext(connection) as direct:
-            Message.objects.compose(**direct_anchor, **values, text="Hi.", actor=desk.owner,
-                                    idempotency_key=f"direct-{case}")
+            authored = Message.objects.compose(
+                **direct_anchor, **values, text="Hi.", actor=desk.owner, authored_user=desk.owner,
+                idempotency_key=f"direct-{case}",
+            )
         with CaptureQueriesContext(connection) as mutation:
-            _compose(console, desk.owner, **mutation_anchor, **values, text="Hi.", queued=False,
-                     idempotency_key=f"mutation-{case}")
+            result = _compose(console, desk.owner, **mutation_anchor, **values, text="Hi.", queued=False,
+                              idempotency_key=f"mutation-{case}")
         assert len(direct) and len(mutation), case
+        retained = Message._base_manager.get(sqid=result["id"])
+        assert authored.original_author_id == retained.original_author_id == desk.owner_id
         counts[case] = (len(direct), len(mutation))
     added = {case: mutation - direct for case, (direct, mutation) in counts.items()}
     assert added == {1: 0, 20: 0, "answer": PARENT_READ_STATEMENTS}, counts

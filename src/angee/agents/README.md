@@ -1,27 +1,31 @@
 # Agents and Angee home
 
 The Agents addon installs **Angee**, a configurable chief-of-staff assistant,
-and contributes `/home` as the first navigation destination. A person's saved
-home/default app and a selected app's declared home retain precedence. Dashboards
-remain available in navigation.
+and declares the `agents.home` dashboard at `/dashboards/addon/agents.home`.
+**Agents → Angee** opens it, and it is the default landing destination when
+the person and their selected app have no higher-priority home. The dashboard
+catalogue remains available in navigation.
 
-Home uses the signed-in person's display name and the existing ACP chat and
-conversation history. It resolves the assistant through the stable
-`agents.angee` install resource, so renaming it or updating a specialist does not
-change which assistant opens. General home conversations attach no current view.
+The dashboard greets the signed-in person by name and uses the existing ACP
+chat and conversation history. Home resolves the assistant by its stable
+`agents.angee` install resource, which preserves its identity across renames
+and updates to other agents. Home conversations carry no current view.
 
-Installation leaves the model and runtime unconfigured and grants no business
-or chat access. An administrator opens **Set up Angee**, chooses the runtime and
-model, selects the intended tools, provisions it, and shares Chat access with
-the intended people. Prefer the read-as-caller runtime with an explicitly
-approved local deployment for protected business reads. The native agent form
-owns configuration and provisioning. Install reloads preserve these edits and
-the assistant's customized name and instructions.
+Installation leaves the model and runtime unconfigured and adds no tool or
+business grants. An administrator opens **Set up Angee**, selects a runtime
+and model, configures the intended tools, and provisions the agent in the
+native agent form. Install reloads preserve those edits and the assistant's
+customized name and instructions. The in-process **PydanticAI** runtime, when
+installed, runs tools as the agent's service user with that user's configured
+grants.
 
-Home presents setup only to editors and chat only to admitted callers. It never
-falls back to an unrelated agent when Angee is unavailable. The default prompt
-describes a chief of staff; actual capabilities are the configured tools and
-grants, and unavailable actions are not presented as completed work.
+Home offers setup to people with write access. An active person needs Chat
+access to a running Angee to open a conversation. Angee's owner or a platform
+administrator can share Chat access. Call opens a new session. A reader or
+contributor can open a shared session from the same Django login. A session's
+inspector grant controls its raw execution data. Container chat requires
+platform-admin membership.
+[Agent permissions](permissions.zed)
 
 See the [agent composition guide](skills/agent-composition/SKILL.md) for runtimes,
 models, tool selection, permissions and resource declarations.

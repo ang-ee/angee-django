@@ -177,21 +177,26 @@ def canonical_dashboard_snapshot(value: Any) -> dict[str, Any]:
         data = raw.get("data")
         if not isinstance(data, dict) or data.get("shape") not in {"value", "series", "rows", "none", "resourceView"}:
             raise ValidationError({"snapshot": f"{path}.data has an invalid shape."})
-        if data["shape"] == "resourceView":
-            if set(data) != {"shape", "preset"} or not isinstance(data.get("preset"), str) or not data["preset"]:
-                raise ValidationError({"snapshot": f"{path}.data requires a resource-view preset."})
-            route = raw["options"].get("fullViewRoute")
-            if not isinstance(route, str) or not route.strip():
-                raise ValidationError({"snapshot": f"{path}.options.fullViewRoute is required."})
-        elif data["shape"] == "none":
+        shape = data["shape"]
+        if raw["kind"] == "authored" or (shape == "none" and "binding" in data):
             binding = data.get("binding")
             if (
-                set(data) != {"shape", "binding"}
+                shape != "none"
+                or set(data) != {"shape", "binding"}
                 or not isinstance(binding, dict)
                 or set(binding) != {"dashboardKey", "widgetId"}
                 or not all(isinstance(binding.get(key), str) and binding[key] for key in ("dashboardKey", "widgetId"))
             ):
                 raise ValidationError({"snapshot": f"{path}.data requires a binding and no source."})
+        elif shape == "none":
+            if set(data) != {"shape"}:
+                raise ValidationError({"snapshot": f"{path}.data accepts only shape for source-free widgets."})
+        elif shape == "resourceView":
+            if set(data) != {"shape", "preset"} or not isinstance(data.get("preset"), str) or not data["preset"]:
+                raise ValidationError({"snapshot": f"{path}.data requires a resource-view preset."})
+            route = raw["options"].get("fullViewRoute")
+            if not isinstance(route, str) or not route.strip():
+                raise ValidationError({"snapshot": f"{path}.options.fullViewRoute is required."})
         elif (
             set(data) != {"shape", "source"}
             or not isinstance(data.get("source"), dict)

@@ -98,6 +98,11 @@ export async function connectAcp(
   };
 }
 
+/** The native restore error covers both missing and inaccessible sessions. */
+export function isAcpResourceNotFound(error: unknown): boolean {
+  return error instanceof v1.RequestError && error.code === v1.RequestError.resourceNotFound().code;
+}
+
 /** Apply the agent row's model through the SDK's native session config option. */
 export async function selectSessionModel(
   connection: { setSessionConfigOption?: (request: v1.SetSessionConfigOptionRequest) => Promise<unknown> },

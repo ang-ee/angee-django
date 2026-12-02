@@ -382,7 +382,7 @@ dev = [
     { name = "angee-mypy", specifier = "==2.1.0" },
     { name = "angee-server", extras = ["profiling"], editable = "src/angee/server" },
     { name = "daphne", specifier = ">=4.0" },
-    { name = "django-zed-rebac", extras = ["caveats"], specifier = ">=0.39.2,<0.40" },
+    { name = "django-zed-rebac", extras = ["caveats"], specifier = ">=0.40.0,<0.41" },
     { name = "example-notes", editable = "examples/src/example/notes" },
     { name = "example-theme", editable = "examples/src/example/theme" },
     { name = "faker", specifier = ">=30.0" },
@@ -410,6 +410,7 @@ source = { editable = "src/angee/agents" }
 dependencies = [
     { name = "agent-client-protocol" },
     { name = "angee-base" },
+    { name = "angee-dashboards" },
     { name = "angee-graphql" },
     { name = "angee-iam" },
     { name = "angee-integrate" },
@@ -430,6 +431,7 @@ dependencies = [
 requires-dist = [
     { name = "agent-client-protocol", specifier = "==1.0.0rc2" },
     { name = "angee-base", editable = "src/angee/base" },
+    { name = "angee-dashboards", editable = "src/angee/dashboards" },
     { name = "angee-graphql", editable = "src/angee/graphql" },
     { name = "angee-iam", editable = "src/angee/iam" },
     { name = "angee-integrate", editable = "src/angee/integrate" },
@@ -440,7 +442,7 @@ requires-dist = [
     { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-resources", editable = "src/angee/resources" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "httpx", specifier = ">=0.28.1,<0.29" },
     { name = "pydantic-ai-slim", specifier = ">=2.66" },
     { name = "typesafe-sdk", specifier = ">=0.7.5,<0.8" },
@@ -596,11 +598,11 @@ requires-dist = [
     { name = "cryptography", specifier = ">=44" },
     { name = "django", specifier = ">=6.1.2,<6.2" },
     { name = "django-choices-field", git = "https://github.com/ang-ee/django-choices-field.git?rev=b02c1488660d0bf1f4483d2e73bc842b41b70632" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "django-environ", specifier = ">=0.12" },
     { name = "django-sqids", specifier = ">=0.1" },
     { name = "django-yamlconf", specifier = ">=1.5.0" },
-    { name = "django-zed-rebac", specifier = ">=0.39.2,<0.40" },
+    { name = "django-zed-rebac", specifier = ">=0.40.0,<0.41" },
     { name = "iniconfig", marker = "extra == 'testing'", specifier = ">=2.3" },
     { name = "jsonschema", extras = ["format-nongpl"], specifier = ">=4.26" },
     { name = "packaging", marker = "extra == 'testing'", specifier = ">=24" },
@@ -918,8 +920,8 @@ requires-dist = [
     { name = "angee-server", editable = "src/angee/server" },
     { name = "channels", specifier = ">=4.0" },
     { name = "channels-redis", specifier = ">=4.2" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
-    { name = "django-zed-rebac", extras = ["strawberry-django"], specifier = ">=0.39.2,<0.40" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
+    { name = "django-zed-rebac", extras = ["strawberry-django"], specifier = ">=0.40.0,<0.41" },
     { name = "graphql-core", specifier = ">=3.3.1,<3.4" },
     { name = "pydantic", specifier = ">=2.14" },
     { name = "sentry-sdk", specifier = ">=2.71.0" },
@@ -970,7 +972,7 @@ requires-dist = [
     { name = "angee-integrate-google", editable = "src/angee/integrate_google" },
     { name = "angee-parties", editable = "src/angee/parties" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -997,7 +999,7 @@ requires-dist = [
     { name = "angee-messaging-templates", editable = "src/angee/messaging_templates" },
     { name = "angee-parties", editable = "src/angee/parties" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -1030,7 +1032,7 @@ requires-dist = [
     { name = "angee-resources", editable = "src/angee/resources" },
     { name = "angee-web", editable = "src/angee/web" },
     { name = "angee-work", editable = "src/angee/work" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -1047,6 +1049,7 @@ dependencies = [
     { name = "angee-web" },
     { name = "authlib" },
     { name = "django-compose" },
+    { name = "django-import-export" },
     { name = "httpcore2" },
     { name = "httpx2" },
     { name = "joserfc" },
@@ -1064,7 +1067,8 @@ requires-dist = [
     { name = "angee-resources", editable = "src/angee/resources" },
     { name = "angee-web", editable = "src/angee/web" },
     { name = "authlib", specifier = ">=1.8.0" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
+    { name = "django-import-export", specifier = ">=4.4" },
     { name = "httpcore2", specifier = ">=2.10,<3" },
     { name = "httpx2", specifier = ">=2.10,<3" },
     { name = "joserfc", specifier = ">=1.6.8" },
@@ -1138,7 +1142,7 @@ requires-dist = [
     { name = "billiard", specifier = ">=4.2.1,<4.3" },
     { name = "celery", extras = ["redis"], specifier = ">=5.5" },
     { name = "django-celery-beat", git = "https://github.com/celery/django-celery-beat.git?rev=b5e3443d647baf910c0168f25b512dd388ba669e" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -1168,7 +1172,7 @@ requires-dist = [
     { name = "angee-resources", editable = "src/angee/resources" },
     { name = "angee-tags", editable = "src/angee/tags" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "markdown-it-py", specifier = ">=4.2" },
 ]
 
@@ -1238,7 +1242,7 @@ requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-iam", editable = "src/angee/iam" },
     { name = "angee-server", editable = "src/angee/server" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "fastmcp", specifier = ">=3.4.7,<4" },
     { name = "mcp", specifier = ">=1.2" },
 ]
@@ -1279,7 +1283,7 @@ requires-dist = [
     { name = "angee-timeline", editable = "src/angee/timeline" },
     { name = "angee-web", editable = "src/angee/web" },
     { name = "django-anymail", specifier = ">=15.1" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "requests", specifier = ">=2.32" },
     { name = "urllib3", specifier = ">=2.2" },
 ]
@@ -1308,7 +1312,7 @@ requires-dist = [
     { name = "angee-storage", editable = "src/angee/storage" },
     { name = "angee-web", editable = "src/angee/web" },
     { name = "angee-workflows-integrate", editable = "src/angee/workflows_integrate" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "imapclient", specifier = ">=3.1.0" },
     { name = "mail-parser-reply", specifier = ">=1.36" },
 ]
@@ -1470,6 +1474,7 @@ dependencies = [
     { name = "angee-web" },
     { name = "django-compose" },
     { name = "django-countries" },
+    { name = "django-import-export" },
     { name = "phonenumbers" },
     { name = "pycountry" },
 ]
@@ -1485,8 +1490,9 @@ requires-dist = [
     { name = "angee-storage", editable = "src/angee/storage" },
     { name = "angee-tags", editable = "src/angee/tags" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "django-countries", specifier = ">=9,<10" },
+    { name = "django-import-export", specifier = ">=4.4" },
     { name = "phonenumbers", specifier = ">=9.0" },
     { name = "pycountry", specifier = ">=26,<27" },
 ]
@@ -1550,7 +1556,7 @@ requires-dist = [
     { name = "angee-iam", editable = "src/angee/iam" },
     { name = "angee-resources", editable = "src/angee/resources" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "ruamel-yaml", specifier = ">=0.18" },
 ]
 
@@ -1589,7 +1595,7 @@ requires-dist = [
     { name = "angee-integrate-vcs", editable = "src/angee/integrate_vcs" },
     { name = "angee-platform", editable = "src/angee/platform" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -1635,7 +1641,7 @@ requires-dist = [
     { name = "angee-projects", editable = "src/angee/projects" },
     { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -1662,7 +1668,7 @@ requires-dist = [
     { name = "angee-parties", editable = "src/angee/parties" },
     { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -1683,6 +1689,7 @@ dependencies = [
     { name = "angee-timeline" },
     { name = "angee-web" },
     { name = "django-compose" },
+    { name = "django-import-export" },
 ]
 
 [package.metadata]
@@ -1699,7 +1706,8 @@ requires-dist = [
     { name = "angee-tags", editable = "src/angee/tags" },
     { name = "angee-timeline", editable = "src/angee/timeline" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
+    { name = "django-import-export", specifier = ">=4.4" },
 ]
 
 [[package]]
@@ -1751,7 +1759,7 @@ requires-dist = [
     { name = "angee-spaces", editable = "src/angee/spaces" },
     { name = "angee-storage", editable = "src/angee/storage" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -1770,7 +1778,7 @@ requires-dist = [
     { name = "angee-proposals", editable = "src/angee/proposals" },
     { name = "angee-web", editable = "src/angee/web" },
     { name = "angee-work", editable = "src/angee/work" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -1792,7 +1800,7 @@ requires-dist = [
     { name = "angee-graphql", editable = "src/angee/graphql" },
     { name = "angee-timeline", editable = "src/angee/timeline" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "django-simple-history", specifier = ">=3.13,<4" },
 ]
 
@@ -1811,7 +1819,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "django-import-export", specifier = ">=4.4" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "tablib", specifier = ">=3" },
@@ -1869,7 +1877,7 @@ profiling = [
 [package.metadata]
 requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "django-silk", marker = "extra == 'profiling'", specifier = ">=5.6,<6" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
@@ -1899,7 +1907,7 @@ requires-dist = [
     { name = "angee-parties", editable = "src/angee/parties" },
     { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -2153,7 +2161,7 @@ dependencies = [
 requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-server", editable = "src/angee/server" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -2226,7 +2234,7 @@ requires-dist = [
     { name = "angee-sequence", editable = "src/angee/sequence" },
     { name = "angee-spaces", editable = "src/angee/spaces" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -2260,7 +2268,7 @@ requires-dist = [
     { name = "angee-scheduling", editable = "src/angee/scheduling" },
     { name = "angee-timeline", editable = "src/angee/timeline" },
     { name = "angee-web", editable = "src/angee/web" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "django-cte", specifier = ">=5,<6" },
 ]
 
@@ -2341,7 +2349,7 @@ requires-dist = [
     { name = "angee-messaging", editable = "src/angee/messaging" },
     { name = "angee-web", editable = "src/angee/web" },
     { name = "angee-workflows", editable = "src/angee/workflows" },
-    { name = "django-compose", specifier = ">=0.1.0.dev14,<0.2" },
+    { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
 ]
 
 [[package]]
@@ -3176,16 +3184,16 @@ dependencies = [
 
 [[package]]
 name = "django-compose"
-version = "0.1.0.dev14"
+version = "0.1.0.dev15"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
     { name = "django-yamlconf" },
     { name = "packaging" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/21/d6/5e8165fcb4a87117ca6c2b9a1697cbf4baa60c979829e598be9ce43188da/django_compose-0.1.0.dev14.tar.gz", hash = "sha256:600543f68e03367fbfe6866d72d4518d52025d97c646368037da1298cc6a9c8d", size = 342033, upload-time = "2026-11-25T16:38:32.95Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/44/f4/ea1df4b43f62ce7e979e4f8ad52455e148b22002e4f76d9f2a63101eacb7/django_compose-0.1.0.dev15.tar.gz", hash = "sha256:fdf42ca6756576693a035d9053578f61edf2e88e5bcf37f051586f3f671a11c6", size = 367545, upload-time = "2026-12-01T16:02:00.943Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/1f/40/73c5f0a3a5fe71a0329c7a4060bb129273a998ac6a466cff466afa890242/django_compose-0.1.0.dev14-py3-none-any.whl", hash = "sha256:342407d57b78399a10f5c462bb0fb937316f27ba045c966546e039a6e9d31933", size = 115409, upload-time = "2026-11-25T16:38:31.78Z" },
+    { url = "https://files.pythonhosted.org/packages/93/59/437d9f277b08e70e2c347fdeff10f9407295a60e8884c8b95d6375aab497/django_compose-0.1.0.dev15-py3-none-any.whl", hash = "sha256:71cc3bbbf35a17e2fb52a07a6c69dfba0bd4283f9f3c1c4c9c5a31fe42d1112d", size = 125029, upload-time = "2026-12-01T16:01:59.782Z" },
 ]
 
 [[package]]
@@ -3299,15 +3307,15 @@ wheels = [
 
 [[package]]
 name = "django-zed-rebac"
-version = "0.39.3"
+version = "0.40.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "django" },
     { name = "django-cte" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d3/b5/2000bc947bc545ec1efa5f33beee883239e1320436fe1786424d35cc5f3a/django_zed_rebac-0.39.3.tar.gz", hash = "sha256:57e61ee4d393f844fe328410884c0a562f0f86a15c26c5fab41089ddc51a4549", size = 905459, upload-time = "2026-12-01T03:08:58.624Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/c5/cd/84421225be287f41d4e791e48a936dbc11c89e00659f7e739597b36c2ee1/django_zed_rebac-0.40.0.tar.gz", hash = "sha256:571752fa956c3620a24adf4407ea37693542f10dc96e4c1e2bde3bc215578f7c", size = 909164, upload-time = "2026-12-01T19:04:29.739Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8f/83/ca4c6460f7e80663850ec4c1b097b2be9b775754777b50600cbbac72996b/django_zed_rebac-0.39.3-py3-none-any.whl", hash = "sha256:e267f468517fc9ca7764bac8e8cdca1da9a59f4673d6b9309e0c5f8a4ed80006", size = 413607, upload-time = "2026-12-01T03:08:57.14Z" },
+    { url = "https://files.pythonhosted.org/packages/8d/44/716d6c1f12cce4783683b5aafb01427f76a9017f0f03f29a8d17b9aad8fd/django_zed_rebac-0.40.0-py3-none-any.whl", hash = "sha256:f252e89fca5423de0c157576e126f6eff62240f918b7b6dcd4e9e77460ce1128", size = 415882, upload-time = "2026-12-01T19:04:28.364Z" },
 ]
 
 [package.optional-dependencies]

@@ -270,7 +270,10 @@ def test_templates_stay_out_of_attention_overdue_and_ordinary_lists(template: Si
     assert {row["title"] for row in result.data["project_tasks"]} == {"Live step", "Loose step"}
 
 
-def test_graphql_creates_from_a_template_and_hands_a_date_back_to_its_rule(template: SimpleNamespace) -> None:
+def test_graphql_creates_from_a_template_and_hands_a_date_back_to_its_rule(
+    template: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(timezone, "now", lambda: datetime(2026, 12, 1, 12, tzinfo=UTC))
     producer = _user("graphql-producer")
     schema = GraphQLSchemas.from_discovery().build("console")
 
@@ -314,7 +317,8 @@ def test_graphql_creates_from_a_template_and_hands_a_date_back_to_its_rule(templ
         {"id": reminder.sqid},
     )["project_tasks"][0]
     assert (data["due_date"], data["due_at"], data["assignee_role"]) == ("2026-12-01", None, "host")
-    assert data["due_status"] in {"ok", "overdue"} and data["due_basis"]["at"] == "2026-12-08T19:00:00Z"
+    assert data["due_status"] == "due"
+    assert data["due_basis"]["at"] == "2026-12-08T19:00:00Z"
 
     reset = run("""mutation($id: ID!) { reset_task_due_to_rule(id: $id) { ok } }""", {"id": reminder.sqid})
     assert reset["reset_task_due_to_rule"]["ok"]

@@ -18,7 +18,12 @@ from django.core.exceptions import ImproperlyConfigured
 from strawberry_django_hasura import hasura_config
 from strawberry_django_hasura.comparisons import IntComparison, StringComparison
 
-from angee.graphql.data.contracts import DataResourceRoots, DataResourceSubtitleMetadata, DataResourceTypeNames
+from angee.graphql.data.contracts import (
+    DataResourceMetadata,
+    DataResourceRoots,
+    DataResourceSubtitleMetadata,
+    DataResourceTypeNames,
+)
 from angee.graphql.data.metadata import (
     DataResourceContribution,
     DataResourcePolicy,
@@ -36,6 +41,11 @@ class SubtitleBodyType:
     """Nested projection used by subtitle selection-path tests."""
 
     word_count: int
+
+
+@strawberry.type
+class SearchLabelType:
+    friendly_name: str = strawberry.field(name="friendly_label")
 
 
 @strawberry.type
@@ -61,7 +71,7 @@ def _finalize_data_resource(
     extra_types: tuple[type, ...] = (),
     type_names: DataResourceTypeNames,
     **kwargs: object,
-) -> object:
+) -> DataResourceMetadata:
     """Project a focused fixture through a real graphql-core schema."""
 
     active_type_names = type_names
@@ -187,6 +197,43 @@ def test_resource_metadata_projects_validated_record_search_fields() -> None:
     assert metadata.record_search_fields == ("friendly_label",)
     assert search_filter is not None
     assert "iContains" in search_filter.operators
+
+
+def test_resource_search_uses_the_query_owners_nested_aliases() -> None:
+    """A readable nested filter is searchable under its canonical output path."""
+
+    @strawberry.type
+    class NestedSearchProbe:
+        id: strawberry.ID
+        owner: SearchLabelType
+
+    @strawberry.input
+    class NestedSearchWhere:
+        owner__friendly_name: StringComparison | None = None
+        hidden: StringComparison | None = None
+
+    def metadata(search_fields: tuple[str, ...]) -> DataResourceMetadata:
+        return _finalize_data_resource(
+            model=None,
+            model_label="platform.nested_search",
+            node_type=NestedSearchProbe,
+            extra_types=(NestedSearchWhere,),
+            roots=DataResourceRoots(list_name="nested_search"),
+            type_names=DataResourceTypeNames(query="NestedSearchQuery", filter="NestedSearchWhere"),
+            capabilities=("list",),
+            public_id_field="id",
+            filter_fields=("owner__friendly_name", "hidden"),
+            record_search_fields=search_fields,
+        )
+
+    resource = metadata(("owner__friendly_name",))
+    assert resource.record_search_fields == ("owner.friendly_label",)
+    field = resource.query.fields["owner.friendly_label"]
+    assert field.row.path == "owner.friendly_label"
+    assert field.filter.field == "owner__friendly_name"
+    assert "iContains" in field.filter.operators
+    with pytest.raises(ImproperlyConfigured, match="hidden.*not a readable, filterable String"):
+        metadata(("hidden",))
 
 
 def test_resource_metadata_projects_validated_context_fields() -> None:

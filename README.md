@@ -70,7 +70,7 @@ are.*
 
 - **Python ≥ 3.14** and [uv](https://docs.astral.sh/uv/)
 - **Node ≥ 22.13** and [pnpm](https://pnpm.io/)
-- The **`angee` CLI** — `brew install ang-ee/tap/angee`, or use the release
+- The **`angee` CLI ≥ 0.29** — `brew install ang-ee/tap/angee`, or use the release
   installer below
 - **Docker** (container Services), **process-compose** (local Services), and
   **git** (git Sources)
@@ -90,13 +90,12 @@ source inside a framework-dev stack's `src` workspace.
 brew install ang-ee/tap/angee      # or: curl -fsSL https://raw.githubusercontent.com/ang-ee/angee-operator/main/scripts/install.sh | sh
 angee init myproject               # dev is the default template; add -y for non-interactive use
 cd myproject
-angee job run deps                 # install JS dependencies
-angee job run py-sync              # install Python dependencies
-angee job run compose              # generate runtime models and artifacts
-uv run --no-sync python manage.py makemigrations
-# Review and commit runtime/*/migrations before first provisioning.
-angee dev                          # provision tracked history and start services
+angee dev                          # install, compose, author a new host's history, provision, start
+# Review and commit runtime/*/migrations.
 ```
+
+The first `angee dev` authors a new host's initial migration history before it
+provisions it ([project migration history](docs/composer.md#project-migration-history)).
 
 On macOS, create the stack in a normal working directory, not under `/tmp`:
 that symlinked path currently fails the operator's persistence check. `angee

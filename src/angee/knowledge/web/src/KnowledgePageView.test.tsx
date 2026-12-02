@@ -1,17 +1,19 @@
 // @vitest-environment happy-dom
 
+import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
 import { ResourceQuery } from "@angee/metadata";
 import { testDataResource } from "@angee/metadata/testing";
 import type { RefineTestDataProvider } from "@angee/refine/testing";
-import { AppRuntimeProvider, ModalsHost, ToastProvider, defaultWidgets, createRouteHref, type WidgetDefinition } from "@angee/ui";
+import { AppRuntimeProvider, Button, ModalsHost, ToastProvider, defaultWidgets, createRouteHref, type WidgetDefinition } from "@angee/ui";
+import { containersFromChildren } from "@angee/ui/runtime";
 import { createUiTestProviders } from "@angee/ui/testing";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { markdownPreviewWidget } from "@angee/ui/widgets/markdown";
 
-import { KnowledgePageView } from "./KnowledgePageView";
+import { KnowledgePageView, type KnowledgePageContentProps } from "./KnowledgePageView";
 import { KnowledgePages, KnowledgeUpdatePageBody, PAGE_MODEL, type KnowledgePageDetail } from "./data/documents";
 
 const resource = testDataResource(PAGE_MODEL, {
@@ -44,7 +46,12 @@ function detail(overrides: Partial<KnowledgePageDetail> = {}): KnowledgePageDeta
     markdown: { body: "Published instructions", body_hash: "original-hash", word_count: 2 }, ...overrides };
 }
 
-async function fixture(initial = detail(), editor = markdownWidget) {
+async function fixture(
+  initial = detail(), editor = markdownWidget, content?: React.ComponentType<KnowledgePageContentProps>,
+) {
+  const containers = content ? containersFromChildren([{ address: "knowledge#page-content", models: true }], {
+    "knowledge.Page#page-content": { "test.page-content": { content } },
+  }) : undefined;
   let record = initial;
   let failure: Error | null = null;
   let readFailure: Error | null = null;
@@ -85,7 +92,7 @@ async function fixture(initial = detail(), editor = markdownWidget) {
   });
   const router = createRouter({ routeTree: createRootRoute(), history: createMemoryHistory({ initialEntries: ["/"] }) });
   const renderPage = (pageId = record.id) => <Provider dataProvider={{ custom, update }} queryClient={client}>
-    <RouterContextProvider router={router}><ModalsHost><ToastProvider><AppRuntimeProvider runtime={{ routeHref: createRouteHref([{ name: "knowledge.page", path: "/knowledge/$id" }]), widgets: {
+    <RouterContextProvider router={router}><ModalsHost><ToastProvider><AppRuntimeProvider runtime={{ routeHref: createRouteHref([{ name: "knowledge.page", path: "/knowledge/$id" }]), containers, widgets: {
       ...defaultWidgets, "markdown.editor": editor,
     } }}><KnowledgePageView pageId={pageId} />
     </AppRuntimeProvider></ToastProvider></ModalsHost></RouterContextProvider>
@@ -147,6 +154,23 @@ test("native form saves title and body together and advances the hash for the ne
   await save();
   await waitFor(() => expect(f.record.markdown?.body).toBe("Second body"));
   expect(f.writes).toHaveBeenLastCalledWith(expect.objectContaining({ expected_hash: "hash-1", expected_revision: 2 }));
+});
+
+test("asynchronously composed content precedes the same Markdown editor and preserves its pending edit", async () => {
+  function ReadOnlyContent({ render }: KnowledgePageContentProps) {
+    const [available, setAvailable] = useState(false);
+    return render({ beforeBody: available ? <p>Imported properties</p> :
+      <Button type="button" onClick={() => setAvailable(true)}>Load properties</Button> });
+  }
+  const f = await fixture(detail(), markdownWidget, ReadOnlyContent);
+  const editor = screen.getByRole("textbox", { name: "Page body" });
+  edit("Page body", "Updated page body");
+  fireEvent.click(screen.getByRole("button", { name: "Load properties" }));
+  const details = await screen.findByText("Imported properties");
+  expect(screen.getByRole("textbox", { name: "Page body" })).toBe(editor);
+  expect(details.compareDocumentPosition(editor) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await save();
+  await waitFor(() => expect(f.writes).toHaveBeenCalledWith(expect.objectContaining({ body: "Updated page body" })));
 });
 
 test("Discard restores the native form baseline without a write", async () => {

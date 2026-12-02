@@ -4,14 +4,18 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from django.db.models import TextChoices
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from angee.agents.backends import InferenceDiagnostic
 from angee.base.models.identity import public_id_of
 from angee.extraction.enums import ExtractionRole, ExtractionSourceKind
 from angee.provenance.evidence import EvidenceReference
+
+if TYPE_CHECKING:
+    from angee.extraction.models import Extraction
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +44,33 @@ class DocumentRef:
     lines: tuple[LineRef, ...] = ()
 
 
+@dataclass(frozen=True, slots=True)
+class CurrentExtraction[ExtractionT: Extraction]:
+    """The current result for a pinned source contract and its identity authority.
+
+    The anchor is the first retained attempt for this contract. Current document
+    references point into the attempt. A held attempt may instead retain an
+    earlier identity map whose selectors belong only to identity_authority.
+    """
+
+    anchor: ExtractionT
+    attempt: ExtractionT
+    current_documents: tuple[DocumentRef, ...]
+    identity_authority: ExtractionT | None
+
+
+class ExtractionDiagnostic(BaseModel):
+    """One reader-safe inference reason at a retained processing stage."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    stage: str
+    code: InferenceDiagnostic
+
+    @property
+    def message(self) -> str:
+        return self.code.message
+
+
 class _Outcome(BaseModel):
     """Facts shared by the two exclusive retained revision outcomes."""
 
@@ -50,6 +81,7 @@ class _Outcome(BaseModel):
     document: dict[str, Any] = Field(default_factory=dict)
     request_digest: str
     identity_correspondence: dict[str, Any] | None = None
+    diagnostics: tuple[ExtractionDiagnostic, ...] | None = None
 
 
 class SucceededOutcome(_Outcome):
@@ -181,6 +213,7 @@ class PipelineError(RuntimeError):
         code: str = "",
         metadata: dict[str, Any] | None = None,
         usage_delta: Mapping[str, int] | None = None,
+        diagnostic: InferenceDiagnostic | None = None,
     ) -> None:
         super().__init__(message)
         self.parts = tuple(parts)
@@ -188,3 +221,4 @@ class PipelineError(RuntimeError):
         self.code = code
         self.metadata = dict(metadata or {})
         self.usage_delta = dict(usage_delta or {})
+        self.diagnostic = diagnostic

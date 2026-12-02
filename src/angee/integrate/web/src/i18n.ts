@@ -24,7 +24,14 @@ export const enIntegrateMessages: Record<string, string> = {
   "connectWithAccount.submitting": "Connecting…",
   "connection.retryDiscovery": "Retry discovery",
   "connection.test": "Test connection",
-  "sync.runStage": "Last run",
+  "sync.status": "Sync status",
+  "sync.activity": "Current activity",
+  "sync.observedCount": "Records observed",
+  "sync.currentCount": "Records current",
+  "sync.nextSync": "Next scheduled sync",
+  "sync.runStage": "Run stage",
+  "sync.lastRunItems": "Items in last successful run",
+  "sync.lastCompleted": "Last successful sync",
   "sync.diagnostics": "Diagnostics",
   "streams.source": "Source",
   "streams.problem": "Problem",
@@ -102,6 +109,7 @@ export const enIntegrateMessages: Record<string, string> = {
   // Integrate owns outbound account connection; login copy belongs to its login addon.
   // OAuth providers page — form-section labels and actions.
   "providers.group.client": "Client",
+  "providers.clientCredentialProblem": "Why this client cannot connect",
   "providers.group.endpoints": "Endpoints",
   "providers.group.behavior": "Behavior",
   "providers.group.scopes": "Scopes",

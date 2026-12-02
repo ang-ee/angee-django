@@ -23,6 +23,7 @@ interface Peer {
   sendV2?: (note: v2.UpdateSessionNotification) => Promise<void>;
   ask: (sessionId: string) => Promise<v1.RequestPermissionResponse | v2.RequestPermissionResponse>;
   close: () => void;
+  disconnect: (code: number) => void;
 }
 
 const choices: v1.PermissionOption[] = [
@@ -44,14 +45,16 @@ export class FakeAcpAgent {
   echoBeforeResponse = true;
   startWork = true;
   failPrompt = false;
-  beforeCreate?: () => Promise<void>;
   repeatCursor = false;
+  imageSupported = false;
+  beforeModelChange?: () => Promise<void>;
+  private session = 0;
   private turn = 0;
 
   constructor(readonly version: 1 | 2, readonly capabilities = { list: true, load: true, resume: false }) {}
 
   create(title = "New conversation", cwd = "/workspace"): string {
-    const id = `s-${this.sessions.size + 1}`;
+    const id = `s-${++this.session}`;
     this.sessions.set(id, { id, title, cwd, v1History: [], v2History: [], state: "idle", messageIds: [], updatedAt: "2026-10-02T12:00:00Z" });
     return id;
   }
@@ -61,26 +64,39 @@ export class FakeAcpAgent {
     const toClient = new TransformStream<Uint8Array>();
     let resolveClosed: (code: number) => void = () => undefined;
     const closed = new Promise<number>((resolve) => { resolveClosed = resolve; });
-    const peer: Peer = { ask: async () => ({ outcome: { outcome: "cancelled" } }), close: () => undefined };
+    const peer: Peer = { ask: async () => ({ outcome: { outcome: "cancelled" } }), close: () => undefined, disconnect: () => undefined };
     this.peers.add(peer);
-    const close = () => { this.peers.delete(peer); peer.close(); resolveClosed(1000); };
+    const close = (code = 1000) => { this.peers.delete(peer); resolveClosed(code); peer.close(); };
+    peer.disconnect = close;
     const lifecycle = { ready: Promise.resolve(), closed, close };
     let transport: AcpTransport;
     if (version === 2) {
       const connection = v2.agent({ name: "test-agent" })
         .onRequest(v2.methods.agent.initialize, ({ params }) => {
           this.initialized.push(params.protocolVersion);
-          return { protocolVersion: 2, info: { name: "test-agent", version: "1" }, capabilities: { session: {} } };
+          return { protocolVersion: 2, info: { name: "test-agent", version: "1" }, capabilities: { session: this.imageSupported ? { prompt: { image: {} } } : {} } };
         })
-        .onRequest(v2.methods.agent.session.new, async ({ params }) => {
+        .onRequest(v2.methods.agent.session.new, ({ params }) => {
           this.created.push(params);
-          if (this.beforeCreate) await this.beforeCreate();
-          const sessionId = this.create(); peer.sessionId = sessionId; return { sessionId };
+          const sessionId = this.create();
+          peer.sessionId = sessionId;
+          return {
+            sessionId,
+            configOptions: this.beforeModelChange ? [{
+              type: "select", configId: "model", category: "model", name: "Model", currentValue: "default",
+              options: [{ value: "alternate", name: "Alternate" }],
+            }] : undefined,
+          };
+        })
+        .onRequest(v2.methods.agent.session.setConfigOption, async () => {
+          await this.beforeModelChange?.();
+          return { configOptions: [] };
         })
         .onRequest(v2.methods.agent.session.resume, async ({ params, client }) => {
           this.restored.push({ method: "session/resume", sessionId: params.sessionId, replayFrom: params.replayFrom });
-          peer.sessionId = params.sessionId;
-          const session = this.get(params.sessionId);
+          const session = this.sessions.get(params.sessionId);
+          if (!session) throw v2.RequestError.resourceNotFound(params.sessionId);
+          peer.sessionId = session.id;
           if (params.replayFrom?.type === "start") {
             for (const note of session.v2History) await client.notify(v2.methods.client.session.update, note);
           }
@@ -126,7 +142,9 @@ export class FakeAcpAgent {
       const restore = async (sessionId: string, client: v1.AgentContext, method: string) => {
         peer.sessionId = sessionId;
         this.restored.push({ method, sessionId });
-        if (method === "session/load") for (const note of this.get(sessionId).v1History) await client.notify(v1.methods.client.session.update, note);
+        const session = this.sessions.get(sessionId);
+        if (!session) throw v1.RequestError.resourceNotFound(sessionId);
+        if (method === "session/load") for (const note of session.v1History) await client.notify(v1.methods.client.session.update, note);
         return {};
       };
       const connection = v1.agent({ name: "test-agent" })
@@ -134,12 +152,12 @@ export class FakeAcpAgent {
           this.initialized.push(params.protocolVersion);
           return { protocolVersion: 1, agentCapabilities: {
             loadSession: this.capabilities.load,
+          promptCapabilities: { image: this.imageSupported },
             sessionCapabilities: { ...(this.capabilities.list ? { list: {} } : {}), ...(this.capabilities.resume ? { resume: {} } : {}) },
           } };
         })
-        .onRequest(v1.methods.agent.session.new, async ({ params }) => {
+        .onRequest(v1.methods.agent.session.new, ({ params }) => {
           this.created.push(params);
-          if (this.beforeCreate) await this.beforeCreate();
           const sessionId = this.create(); peer.sessionId = sessionId; return { sessionId };
         })
         .onRequest(v1.methods.agent.session.load, ({ params, client }) => restore(params.sessionId, client, "session/load"))
@@ -180,6 +198,18 @@ export class FakeAcpAgent {
 
   async update(sessionId: string, update: v2.SessionUpdate): Promise<void> {
     await this.emitV2({ sessionId, update });
+  }
+
+  async notifyAccess(sessionId: string, access: "changed" | "revoked"): Promise<void> {
+    const note = { sessionId, update: { sessionUpdate: "session_info_update" as const, _meta: { angee: { access } } } };
+    await Promise.all([...this.peers].filter((peer) => peer.sessionId === sessionId)
+      .map((peer) => peer.sendV2?.(note) ?? peer.sendV1?.(note)));
+  }
+
+  disconnect(code: number, sessionId?: string): void {
+    for (const peer of this.peers) {
+      if (sessionId === undefined || peer.sessionId === sessionId) peer.disconnect(code);
+    }
   }
 
   async state(sessionId: string, state: FakeSession["state"], stopReason?: string): Promise<void> {

@@ -10,6 +10,7 @@ from django.apps import AppConfig
 from django.core.exceptions import ImproperlyConfigured
 
 from angee.base.conf import configure
+from angee.base.testing.host import sqlite_database
 from angee.base.testing.packages import write_addon_distribution
 
 BASE_APP = "angee.base"
@@ -564,6 +565,14 @@ def test_data_directory_belongs_to_base_defaults(tmp_path: Path) -> None:
     assert namespace["DATABASES"]["default"]["NAME"] == tmp_path / ".angee/data/db.sqlite3"
     assert namespace["STATIC_ROOT"] == tmp_path / ".angee/data/static"
     assert namespace["MEDIA_ROOT"] == tmp_path / ".angee/data/media"
+
+
+def test_sqlite_test_hosts_use_the_application_connection_policy(tmp_path: Path) -> None:
+    namespace: dict[str, Any] = {"INSTALLED_APPS": ["angee.base"]}
+    _configure(namespace, tmp_path)
+    options = namespace["DATABASES"]["default"]["OPTIONS"]
+    assert options["transaction_mode"] == "IMMEDIATE"
+    assert sqlite_database(tmp_path / "test.sqlite3")["OPTIONS"] == {**options, "timeout": 30}
 
 
 def test_graphql_ide_rejects_competing_defaults_and_preserves_authored_choice(

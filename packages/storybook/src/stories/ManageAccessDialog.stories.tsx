@@ -77,6 +77,7 @@ function DialogStory({
       targetIds={["project-1"]}
       grantable={[{
         relation: "reader",
+        label: "Reader",
         permission: "share",
         subjects: [{ type: "example/subject", relation: null, resource: "example.Subject" }],
       }]}

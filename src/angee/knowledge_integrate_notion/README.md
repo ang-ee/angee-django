@@ -41,7 +41,9 @@ status, and the Streams panel for record-level issues and retries.
 
 The bridge combines Notion search with data-source queries, imports database rows
 as pages and data sources as folders, and attaches hierarchy after the identities
-exist. Knowledge owns page creation, permissions, body history, hashing and
+exist. Knowledge shows the Notion database schema and its paged child rows on the
+existing data-source page. A row page shows its Notion properties beside its
+Markdown, including properties that are absent from the current source schema. Knowledge owns page creation, permissions, body history, hashing and
 backlinks. Integrate owns resumable cursors, source identity, retries and conflict
 resolution; rerunning the sync updates the same pages.
 
@@ -65,9 +67,21 @@ Fenced code remains literal. Embed placeholders in otherwise complete exports
 become labeled links back to the Notion block; the bridge does not claim to
 reproduce the embedded content. Media links keep Notion's own URL, so a
 Notion-hosted file link expires as Notion's signed URLs do.
-Incomplete exports and inaccessible pages are quarantined without replacing an
-existing body. Database properties remain in the retained source observation;
-this bridge does not turn them into Knowledge fields or copy remote media files.
+When Notion omits blocks from an export, the bridge follows the listed block
+IDs within a bounded request and size budget. It places retrievable subtrees
+only at their matching Markdown placeholders. A first import with remaining
+omissions shows an incomplete-import notice and links to Notion, and its
+source link retains a retryable issue. Incomplete refreshes preserve existing
+bodies. Once Notion can return a complete document, the bridge applies it
+through the usual local-edit conflict checks.
+
+The database and row views use the last successfully applied source evidence.
+A retained snapshot may be marked stale when a later revision is pending or
+failed. Readers need access to both the Knowledge page and its source record.
+The view shows unavailable or truncated values explicitly. Property views use
+retained evidence, never fetch Notion on open, and show Notion-hosted files by
+name because their download URLs expire. Knowledge edits and Markdown retain
+their usual history and conflict checks.
 
 This is a pull-only connection. Local edits become explicit conflicts; **Keep
 remote** applies a fresh Notion read through the shared conflict action. No
@@ -87,3 +101,57 @@ provide a page-sharing ACL to mirror. Access to imported pages follows the
 private vault's native Knowledge permissions; source access does not grant
 other Angee users access. Retained source observations preserve any author IDs
 returned by Notion without provisioning local accounts or inventing grants.
+
+## Map data sources to native models
+
+**Data source mappings** on the Notion connection form accepts one binding per
+Notion data-source UUID. Use the data source ID from the API, and use each
+property's opaque ID rather than its display name. A renamed Notion column
+keeps its binding. The destination addon supplies the registered mapping key,
+the names of its input slots, and its translator configuration.
+
+```json
+[
+  {
+    "data_source_id": "1b05a3ea-5dd6-437e-a203-80f09d381019",
+    "mapping": "example_mapping",
+    "field_map": {"title": "title", "description": "%3Fabc"},
+    "translator_config": {},
+    "sequence": 100,
+    "enabled": true
+  }
+]
+```
+
+Lower sequence numbers run first. Put the data sources that other records
+reference before the records that reference them. The sequence and destination
+mapping are fixed for an existing source partition. Field bindings and
+translator settings can be updated and replay using the same native record
+links. If a sync is running, retry the mapping change after it finishes. Set
+`enabled` to false or remove the binding to withdraw that mapping's source
+assertions. The native model and its local assertions are retained.
+When a link is pinned or held by a conflict, resolve the hold to complete
+withdrawal. Reenable the matching binding to resume imports into those same records.
+
+Mapped streams check the selected data source's property IDs on the first run
+and whenever the binding changes. They query the data source directly and retain
+only selected values, including option IDs and relation UUIDs, for the
+destination translator. A present null differs from a missing property.
+Bind an input slot to `$body` only when it needs Notion's Markdown export.
+An incomplete or inaccessible export blocks that mapped row only when the
+binding uses it. A bounded reference pass over the current inventory resolves
+forward references using the retained observations.
+
+Notion read failures cannot establish absence. A confirmed move or trash
+withdraws that source record's assertions. The native absence threshold applies
+to rows missing from complete, nonempty inventories. An empty inventory checks
+retained page identities directly, withdrawing confirmed moves or trash and
+reporting unresolved access or contradictory inventory. Each mapped link retains
+its Notion page identity and source URL. Knowledge has its own pages stream and
+continues to import the shared pages independently of these bindings.
+
+Enable `bind_knowledge` on a mapping to attach its source page to the mapped
+record as a related Knowledge page. The page must belong to this connection,
+have text or live children, and be editable by the connection owner along with
+the mapped record. The binding references the existing Knowledge page, and
+existing bindings stay in place when a mapping is disabled.

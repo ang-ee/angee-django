@@ -5,11 +5,11 @@ from types import SimpleNamespace
 import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import transaction
 from rebac import system_context
 
-from angee.base.querysets import row_lock_paths
 from angee.workflows import subjects
+from angee.workflows.signals import run_state_changed
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.steps import Echo, document
@@ -53,15 +53,15 @@ def test_system_check_rejects_missing_hook(monkeypatch, missing):
 def test_request_replay_admits_once_and_settlement_reads_terminal_output(execution, subject, monkeypatch):
     actor, _ = execution
     workflow = workflow_for(actor)
-    lock = models.QuerySet.select_for_update
+    lock = RunSubjectRecord.lock_subject
     locked = []
 
-    def capture_lock(rows, **kwargs):
-        if rows.model is RunSubjectRecord:
-            locked.append(kwargs)
-        return lock(rows, **kwargs)
+    def capture_lock(record):
+        assert not record._state.adding
+        locked.append(record.pk)
+        return lock(record)
 
-    monkeypatch.setattr(models.QuerySet, "select_for_update", capture_lock)
+    monkeypatch.setattr(RunSubjectRecord, "lock_subject", capture_lock)
     run = WorkflowRun.objects.start(workflow, actor=actor, subject=subject, input={"value": 4}, request_key="one")
     replay = WorkflowRun.objects.start(workflow, actor=actor, subject=subject, input={"value": 4}, request_key="one")
     assert replay.pk == run.pk
@@ -70,8 +70,31 @@ def test_request_replay_admits_once_and_settlement_reads_terminal_output(executi
 
     subject.refresh_from_db()
     assert subject.admissions == 1
-    assert locked and all(options == {"no_key": True, "of": row_lock_paths(RunSubjectRecord)} for options in locked)
+    assert locked == [subject.pk, subject.pk]
     assert subject.settlements == [{"run": run.pk, "status": RunStatus.SUCCEEDED, "output": {"value": 4}}]
+
+
+def test_subject_disappearing_under_its_owner_lock_refuses_admission_but_allows_settlement(
+    execution, subject, monkeypatch,
+):
+    actor, _sent = execution
+    workflow = workflow_for(actor)
+    run = WorkflowRun.objects.start(workflow, actor=actor, subject=subject, request_key="may-settle")
+
+    def missing_after_lookup(record):
+        assert record.pk == subject.pk
+        raise RunSubjectRecord.DoesNotExist
+
+    monkeypatch.setattr(RunSubjectRecord, "lock_subject", missing_after_lookup)
+    with pytest.raises(ValidationError, match="workflow run subject no longer exists"):
+        WorkflowRun.objects.start(workflow, actor=actor, subject=subject, request_key="must-refuse")
+    assert not WorkflowRun.system_queryset().filter(request_key="must-refuse").exists()
+
+    run_until(run)
+    run.refresh_from_db()
+    subject.refresh_from_db()
+    assert run.status == RunStatus.SUCCEEDED
+    assert subject.settlements == []
 
 
 def test_admission_refusal_rolls_back_run_evidence_and_dispatch(
@@ -185,3 +208,32 @@ def test_child_runs_do_not_admit_or_settle_parent_subject(execution, subject, re
         run_until(child)
     subject.refresh_from_db()
     assert subject.admissions == 0 and subject.settlements == []
+
+
+def test_run_state_wakes_after_commit_and_ignores_rolled_back_admission(
+    execution, subject, django_capture_on_commit_callbacks,
+):
+    actor, _ = execution
+    workflow = workflow_for(actor)
+    transitions = []
+
+    def receive(sender, *, run_id, previous_status, status, **kwargs):
+        assert sender is WorkflowRun
+        transitions.append((run_id, previous_status, status))
+        assert sender.system_queryset().get(pk=run_id).status == status
+
+    run_state_changed.connect(receive, sender=WorkflowRun)
+    try:
+        with django_capture_on_commit_callbacks(execute=True):
+            with transaction.atomic():
+                WorkflowRun.objects.start(workflow, actor=actor, subject=subject)
+                transaction.set_rollback(True)
+            run = WorkflowRun.objects.start(workflow, actor=actor, subject=subject)
+            assert transitions == []
+        assert transitions == [(run.pk, None, RunStatus.RUNNING)]
+        with django_capture_on_commit_callbacks(execute=True):
+            run_until(run)
+            assert len(transitions) == 1
+        assert transitions[-1] == (run.pk, RunStatus.RUNNING, RunStatus.SUCCEEDED)
+    finally:
+        run_state_changed.disconnect(receive, sender=WorkflowRun)

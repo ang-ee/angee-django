@@ -205,7 +205,7 @@ function AccessContents({
                 aria-labelledby={relationLabelId}
                 value={relation?.relation ?? ""}
                 disabled={pending || fetching || Boolean(error)}
-                options={grantable.map((item) => ({ value: item.relation, label: item.label ?? item.relation.toLowerCase() }))}
+                options={grantable.map((item) => ({ value: item.relation, label: item.label }))}
                 onValueChange={(value) => { setRelationName(value ?? ""); setSelectedSubjectTypeKey(""); setSubject(""); }}
               />
             </FieldRoot>
@@ -288,7 +288,7 @@ function PeopleContents({
     ...grantable.flatMap((relation) => relation.subjects.flatMap((subjectType) => subjectType.resource ? [{
       id: `direct:${relation.relation}:${subjectTypeKey(subjectType)}`, kind: "direct" as const,
       relation: relation.relation,
-      label: `${t("access.direct")} · ${relation.label ?? relation.relation.toLowerCase()} · ${titleCase(modelLabelSegment(subjectType.resource))}`,
+      label: `${t("access.direct")} · ${relation.label} · ${titleCase(modelLabelSegment(subjectType.resource))}`,
       resource: subjectType.resource,
     }] : [])),
   ];

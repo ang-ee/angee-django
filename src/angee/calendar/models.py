@@ -1795,7 +1795,7 @@ class CalendarSourceManager[SourceT: "CalendarSource"](IntegrationManager[Source
         the quota and the rate). The source is built from ``backend_class``
         (``IntegrationManager.build``: its defaults name its vendor), its credential attached
         through integrate, which asks the backend to admit it
-        (``CalendarBackend.admit_credential``), then saved and its first sync
+        (``OAuthConnectIntent.admit_credential``), then saved and its first sync
         requested: a bridge enters the poll loop once its first sync records a result.
         """
 
@@ -1970,22 +1970,6 @@ class CalendarSource(Bridge, inherits="integrate.Integration"):
         """
 
         return key is None or cls.backend_class_for(key).direction != StreamDirection.PULL
-
-    def credential_blocker(self, credential: Any) -> str | None:
-        """Refuse a credential this source's backend does not use (``CalendarBackend.credential_blocker``).
-
-        Integrate admits by it on every attachment, so neither a connect, the
-        console's credential patch nor a re-attachment points a source at a
-        credential its backend would send to another vendor; the connect picker
-        shows it beside each account.
-        """
-
-        return self.backend.credential_blocker(credential)
-
-    def admit_credential(self, credential: Any) -> None:
-        """Admit through the backend (``CalendarBackend.admit_credential``), which may lock around its rule."""
-
-        self.backend.admit_credential(credential)
 
     @classmethod
     def admit_subscription(cls, owner: Any) -> None:

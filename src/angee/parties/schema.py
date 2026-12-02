@@ -975,7 +975,8 @@ _ADDRESS_RESOURCE = hasura_model_resource(
     AddressType,
     model=Address,
     name="addresses",
-    filterable=["id", "party", "label", "created_at"],
+    filterable=["id", "street", "city", "region", "postal_code", "party", "label", "created_at"],
+    record_search_fields=("label", "street", "city", "region", "postal_code"),
     sortable=["party", "label", "is_primary", "created_at", "updated_at"],
     aggregatable=["id"],
     insertable=[
@@ -1023,6 +1024,7 @@ _PARTY_STATEMENT_RESOURCE = hasura_model_resource(
         "created_at",
         "to_review",
     ],
+    record_search_fields=("asserted_by",),
     filter_expressions={
         "to_review": Exists(Party.statements.to_review().filter(pk=OuterRef("pk"))),
     },
@@ -1089,7 +1091,8 @@ _RELATIONSHIP_RESOURCE = hasura_model_resource(
     PartyRelationshipType,
     model=Relationship,
     name="party_relationships",
-    filterable=["id", "party", "other_party", "kind", "started_at", "ended_at", "created_at"],
+    filterable=["id", "title", "other_name", "party", "other_party", "kind", "started_at", "ended_at", "created_at"],
+    record_search_fields=("title", "other_name"),
     sortable=["kind", "started_at", "created_at"],
     aggregatable=["id"],
     groupable=["kind", "kind__name"],

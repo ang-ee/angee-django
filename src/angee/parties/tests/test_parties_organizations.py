@@ -15,12 +15,15 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from rebac import system_context
+from rebac import actor_context, system_context
 
 from angee.integrate.states import StreamKind
 from angee.integrate.testing.records import current_stream, make_integration
+from angee.messaging.backends import ManualChannelBackend
 from angee.parties.backends import ParsedAddress, ParsedOrganization, organization_projection
 from angee.parties.managers import Employment
+from angee.parties.mappings import PartyFieldMapping, PartyMappingConfig
+from angee.provenance.statements import SourceKind
 
 Address = apps.get_model("parties", "Address")
 Channel = apps.get_model("messaging", "Channel")
@@ -520,3 +523,231 @@ def test_two_links_naming_one_organization_share_its_edge_and_claim(employment: 
     assert claims() == [(e.first.pk, again.pk, "asserted")]
     _land(e)
     assert claims() == [(e.first.pk, again.pk, "asserted")]
+
+
+@pytest.mark.parametrize(
+    ("first_kind", "second_kind"), [("person", "organization"), ("organization", "organization"),
+                                   ("organization", "person")],
+)
+def test_linked_replica_keeps_existing_handle_holders_and_its_party_type(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, first_kind: str, second_kind: str,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig(kind_by_option={"business": "organization"}, kind_by_key={"second": second_kind})
+
+    with system_context(reason="tests.linked_parties"):
+        channel = make_integration("linked-party-replica", model=Channel)
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        first_link = RecordLink.objects.observe(stream, "first")
+        second_link = RecordLink.objects.observe(stream, "second")
+        options = [{"id": "business"}] if first_kind == "organization" else []
+        incoming = {
+            "display_name": "First",
+            "email": "shared@example.test",
+            "work_email": "Shared@example.test",
+            "phone": "+15035550100",
+            "work_phone": "+15035550100",
+        }
+        first = mapper.project(
+            {**incoming, "kind_options": options}, integration=channel, external_key="first", config=config
+        )
+        second = mapper.project(incoming, integration=channel, external_key="second", config=config)
+        first_party = mapper.apply_record(first.values, link=first_link, owner=channel.owner, config=config)
+        second_party = mapper.apply_record(second.values, link=second_link, owner=channel.owner, config=config)
+
+        assert first_party.pk != second_party.pk
+        child = Organization if second_kind == "organization" else Person
+        assert child._base_manager.filter(pk=second_party.pk).exists()
+        handles = Handle._base_manager.filter(value__in=[incoming["work_email"], incoming["work_phone"]])
+        assert set(handles.values_list("party_id", "label")) == {(first_party.pk, "work")}
+        assert handles.count() == 2
+        mapper.apply_record(first.values, link=first_link, owner=channel.owner, config=config)
+        assert set(handles.values_list("party_id", flat=True)) == {first_party.pk}
+        claims = list(Party.statements.model._base_manager.filter(
+            link=second_link, aspect="handle"
+        ).values_list("confidence", flat=True))
+        assert claims == [Party.CLAIM_CONFIDENCE] * 2
+
+        mapper.withdraw_record(second_link)
+        restored = mapper.apply_record(second.values, link=second_link, owner=channel.owner, config=config)
+        assert restored.pk == second_party.pk
+        wrong_kind = "person" if second_kind == "organization" else "organization"
+        with pytest.raises(ValidationError, match=f"kind {wrong_kind.title()}"):
+            mapper.apply_record(
+                {**second.values, "kind": wrong_kind}, link=second_link, owner=channel.owner, config=config
+            )
+        assert second_link.target.pk == second_party.pk
+
+
+def test_linked_company_relation_replaces_its_own_fallback_on_reference_pass(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig.model_validate({
+        "company_source": {"key": "contacts", "partition": "business-directory"},
+        "kind_by_key": {"company": "organization"},
+    })
+    with system_context(reason="tests.linked_party_company"):
+        channel = make_integration("linked-company-replica", model=Channel)
+        stream = current_stream(
+            channel, "contacts", partition="business-directory", kind=StreamKind.RECORD_REPLICA
+        )
+        link = RecordLink.objects.observe(stream, "person")
+        row = {"display_name": "Contact", "company": "Employer from text", "company_relation": ["company"]}
+        initial = mapper.project(row, integration=channel, external_key="person", config=config)
+        assert initial.values["review"] == [
+            {"field": "company_relation", "reason": "missing", "source_keys": ["company"]},
+        ]
+        contact = mapper.apply_record(initial.values, link=link, owner=channel.owner, config=config)
+        fallback = Relationship._base_manager.get(party_id=contact.pk)
+        assert (fallback.other_party_id, fallback.other_name) == (None, "Employer from text")
+
+        company_link = RecordLink.objects.observe(stream, "company")
+        company_record = mapper.project(
+            {"display_name": "Company"}, integration=channel, external_key="company", config=config
+        )
+        company = mapper.apply_record(company_record.values, link=company_link, owner=channel.owner, config=config)
+        resolved = mapper.project(row, integration=channel, external_key="person", config=config)
+        assert resolved.dependency_digest != initial.dependency_digest
+        assert not resolved.values["review"]
+        assert mapper.apply_record(resolved.values, link=link, owner=channel.owner, config=config).pk == contact.pk
+        edge = Relationship._base_manager.get(party_id=contact.pk, other_party_id=company.pk)
+        assert edge.statements.current().get(link=link).status == "asserted"
+        assert fallback.statements.current().get(link=link).status == "withdrawn"
+
+
+def test_linked_organization_replays_stale_claims_below_the_competing_holds(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig(default_kind="organization")
+    with system_context(reason="tests.stale_party_holders"):
+        channel = make_integration("stale-party-holder", model=Channel)
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        holder_link = RecordLink.objects.observe(stream, "holder")
+        claimant_link = RecordLink.objects.observe(stream, "claimant")
+        holder_points = {"email": "replica+holder@gmail.com", "phone": "+15035550100"}
+        claim_points = {"email": "replica+claimant@gmail.com", "phone": "+1 (503) 555-0100"}
+        holder = mapper.project(
+            {"display_name": "Real holder", **holder_points}, integration=channel, external_key="holder", config=config
+        )
+        claimant = mapper.project(
+            {"display_name": "Claimant", **claim_points}, integration=channel, external_key="claimant", config=config
+        )
+        first = mapper.apply_record(holder.values, link=holder_link, owner=channel.owner, config=config)
+        second = mapper.apply_record(claimant.values, link=claimant_link, owner=channel.owner, config=config)
+        claims = Party.statements.model._base_manager.filter(link=claimant_link, aspect="handle")
+        assert list(claims.values_list("confidence", flat=True)) == [Party.CLAIM_CONFIDENCE] * 2
+
+        # Simulate an old cached holder pointer left behind after those claims lost.
+        cached = Handle._base_manager.filter(value__in=claim_points.values())
+        assert cached.update(party_id=second.pk) == 2
+
+        mapper.apply_record(claimant.values, link=claimant_link, owner=channel.owner, config=config)
+        assert list(claims.values_list("confidence", flat=True)) == [Party.CLAIM_CONFIDENCE] * 2
+        resolved = Handle._base_manager.filter(value__in=holder_points.values())
+        assert list(resolved.values_list("party_id", flat=True)) == [first.pk, first.pk]
+
+
+@pytest.mark.parametrize(
+    ("kind", "description"), [("organization", "Service description: Repairs"), ("person", "")],
+)
+def test_linked_party_composes_only_supplied_notes_in_each_subtype(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, kind: str, description: str,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig.model_validate({"default_kind": kind})
+    row = {
+        "title": "Imported contact",
+        "description": "Repairs",
+        "supplier": " Example supplier ",
+        "place": "North region, available by appointment",
+        "site": "example.test/services?region=north",
+        "hours": "Weekdays",
+        "preferences": "Email for booking",
+        "enabled": False,
+    }
+    field_map = {
+        "display_name": "title", "organization_description": "description", "company": "supplier",
+        "location": "place", "website": "site", "working_hours": "hours",
+        "work_preferences": "preferences", "active_provider": "enabled",
+    }
+    mapper.validate_field_map(field_map)
+    with system_context(reason="tests.linked_party_composed_notes"):
+        channel = make_integration("linked-party-notes", model=Channel)
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        link = RecordLink.objects.observe(stream, "party")
+        cleaned = mapper.clean(row, field_map, config=config)
+        projected = mapper.project(cleaned, integration=channel, external_key="party", config=config)
+        target = mapper.apply_record(projected.values, link=link, owner=channel.owner, config=config)
+        target.refresh_from_db()
+        lines = [
+            "Location: North region, available by appointment",
+            "Website: example.test/services?region=north",
+            "Working hours: Weekdays",
+            "Work preferences: Email for booking",
+            "Active provider: No",
+        ]
+        if description:
+            lines[:0] = [description, "Company:  Example supplier "]
+            assert target.display_name == "Imported contact"
+            assert Organization._base_manager.get(pk=target.pk).legal_name == ""
+            assert not Relationship._base_manager.filter(party_id=target.pk).exists()
+        else:
+            employment = Relationship._base_manager.get(party_id=target.pk)
+            assert employment.other_name == " Example supplier "
+            assert employment.other_party_id is None
+        assert target.notes == "\n\n".join(lines)
+        assert not Address._base_manager.filter(party_id=target.pk).exists()
+        assert not Handle._base_manager.filter(party_id=target.pk).exists()
+
+
+@pytest.mark.parametrize("kind", ["person", "organization"])
+def test_contact_notes_retain_local_blank_and_distinguish_null_from_unbound(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig.model_validate({"default_kind": kind})
+    with system_context(reason="tests.linked_party_contact_coverage"):
+        channel = make_integration("linked-party-coverage", model=Channel)
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        link = RecordLink.objects.observe(stream, "party")
+        row = {"display_name": "Contact"}
+        unbound = mapper.project(row, integration=channel, external_key="party", config=config)
+        assert "notes" not in unbound.values
+        target = mapper.apply_record(unbound.values, link=link, owner=channel.owner, config=config)
+        contact = target.statements.current().filter(aspect="contact", link=link)
+        assert not contact.exists()
+
+        slot = "company" if kind == "organization" else "active_provider"
+        bound_null = mapper.project(
+            {**row, slot: None}, integration=channel, external_key="party", config=config
+        )
+        assert bound_null.values["notes"] == ""
+        mapper.apply_record(bound_null.values, link=link, owner=channel.owner, config=config)
+        assert contact.get().applied
+
+    with actor_context(channel.owner):
+        target.with_actor(channel.owner).confirm_statement(aspect="contact", values={"notes": "", "avatar": None})
+
+    with system_context(reason="tests.linked_party_contact_replay"):
+        supplied = {"company": "Example company"} if kind == "organization" else {"location": "Another region"}
+        later = mapper.project(
+            {**row, **supplied}, integration=channel, external_key="party", config=config
+        )
+        assert mapper.apply_record(later.values, link=link, owner=channel.owner, config=config).pk == target.pk
+        target.refresh_from_db()
+        assert target.notes == ""
+        source_notes = "Company: Example company" if kind == "organization" else "Location: Another region"
+        assert contact.get().notes == source_notes
+        assert not contact.get().applied
+
+        mapper.apply_record(unbound.values, link=link, owner=channel.owner, config=config)
+        assert contact.get().status == "withdrawn"
+        target.refresh_from_db()
+        assert target.notes == ""

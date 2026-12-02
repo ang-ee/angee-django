@@ -7,19 +7,28 @@
 
 import type { AvailableCommand, SessionInfo, SessionNotification } from "@agentclientprotocol/sdk";
 import { SessionUpdate, StateUpdate, type UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2";
+import { jsonObjectFromUnknown } from "@angee/ui";
+
+import { ACP_META_NAMESPACE } from "./acp-client";
+
+export type AcpSessionCreation = "first-send" | "new";
 
 /** Session navigation consumes ACP facts and commands; the host Query cache owns the list. */
 export interface AcpSessionNavigation {
   currentId: string | null;
+  /** Restore rejected this selection; the route can remove the stale id. */
+  unavailableId?: string;
   available: boolean;
   ready: boolean;
+  canCreate: boolean;
   items: readonly SessionInfo[];
   loading: boolean;
   error: string | null;
   hasMore: boolean;
   loadingMore: boolean;
   loadMore: () => void;
-  select: (id: string, cwd: string) => void;
+  /** Select a saved session or clear the selection to a local draft. */
+  select: (id: string | null, cwd?: string) => boolean;
   create: () => void;
   refresh: () => void;
 }
@@ -34,6 +43,14 @@ export interface AcpSession {
 
 /** The session state before the agent advertises anything. */
 export const emptySession: AcpSession = { availableCommands: [], state: "idle" };
+
+/** Native session-info signals invalidate the record projection and attachment. */
+export function sessionAccessChange(note: SessionNotification | UpdateSessionNotification): "changed" | "revoked" | undefined {
+  const update = note.update;
+  if (update.sessionUpdate !== "session_info_update") return;
+  const access = jsonObjectFromUnknown(update._meta?.[ACP_META_NAMESPACE])?.access;
+  if (access === "changed" || access === "revoked") return access;
+}
 
 /**
  * Fold one session update into `session`, returning a NEW snapshot when it carries latent

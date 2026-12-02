@@ -44,7 +44,7 @@ from angee.messaging_integrate_imap.backend import (
     ImapError,
     ImapSamplePreviewRequest,
 )
-from angee.messaging_integrate_imap.models import ImapChannelSampling
+from angee.messaging_integrate_imap.models import ImapChannel
 from angee.messaging_integrate_imap.parser import (
     fallback_message,
     html_to_text,
@@ -663,7 +663,7 @@ class _BridgeStub:
         self.credential = credential
         self._state = SimpleNamespace(adding=False, db="default")
 
-    imap_delivery_boundary = ImapChannelSampling.imap_delivery_boundary
+    imap_delivery_boundary = ImapChannel.imap_delivery_boundary
 
     def fresh_credential(self) -> Any:
         """Supply the integration credential contract without a database."""
@@ -682,10 +682,11 @@ class _BasicCredentialStub:
 
 
 class _OAuthCredentialStub:
-    """A refreshable OAuth credential without the database."""
+    """A refreshable OAuth credential, of no provider that declares IMAP access, without the database."""
 
     kind = CredentialKind.OAUTH
     external_account = None
+    oauth_client = None
 
     def __init__(self) -> None:
         self.freshened = 0

@@ -197,6 +197,16 @@ The costliest admitted template found is `onebracket`: the review case's loop be
 emphasis runs, each opening on one `![`. It previews at 1.09 to 1.10 times the review case measured back to back
 (2.03 to 2.06 s against 1.85 to 1.89 s at load 55 to 57); `test_preview_time` holds it under 1.3 times.
 
+For a sender with an ordered optional prefix, `fit_template_values` uses the
+chosen template's actual render to fit the complete payload and its omission
+notices. The mandatory envelope must render on its own. Only native size and
+render-work refusals permit reducing the prefix. Other errors in any attempted
+render surface to the caller. Content outside the attempted prefix is not
+validated by fitting. Callers validate any supplemental links they require to
+be well-formed even when omitted. Every accepted prefix rendered successfully.
+Conditional rendering can change work across prefixes, so retention need not
+be maximal.
+
 ## Rendering
 
 `row.render(values, kit=None)` walks the row, shapes `values` to what it
@@ -275,7 +285,7 @@ permission), in the kit it names or the default one.
 
 ## Sending as system work
 
-`MessageTemplate.objects.send_as_system(row, *, reason, to, values, kit=None)`
+`MessageTemplate.objects.send_as_system(row, *, reason, to, values, kit=None, idempotency_key=None, delivery_admission=None)`
 sends one effective template to one address with the caller's values, as named
 system work: system mail, which a person's button may cause when the caller's
 own permission decided the send, the causing actor recorded in the caller's
@@ -361,8 +371,11 @@ caller, system work among them.
 The row renders as the instance holds it: edits not yet saved are
 sent, and a row never saved is refused `not_effective`. `to` is one entry as
 messaging's `clean_recipient` reads it; pass a bare address, since a typed name
-fills the display name of a handle that has none. Nothing is idempotent: a caller
-that retries sends again. In order:
+fills the display name of a handle that has none. Each unkeyed send is a new
+request. A key names one admitted send in the reason's scope. Its exact replay
+returns the retained Message before rendering. Pass a native
+`DeliveryAdmissionRef` when the sender has a declared fresh-effect policy to
+apply in Messaging's worker. For a new send, in order:
 
 1. a blank `reason` is a `ValueError`, before anything is read;
 2. the row's side, `MessageTemplate.send_refusal()`: a layout, block or part is
@@ -380,8 +393,8 @@ that retries sends again. In order:
 
 The render comes before every one of compose's refusals, so only a render
 refusal leaves the render's audit row. No message row is written before a
-refusal. The audit rows commit or roll back with the caller's transaction, and
-`reason` is recorded in them alone, never on the message. Each call records one message with its own Message-ID and hands it
+refusal. The audit rows commit or roll back with the caller's transaction.
+A new send records one message with its own Message-ID and hands it
 to delivery once, when the outermost transaction commits; the message is
 returned unbound, with the causing actor, if any, as its `created_by`, which
 grants nothing.

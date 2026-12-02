@@ -29,6 +29,7 @@ from angee.integrate.oauth.errors import (
     CONSENT_REQUIRED,
     EXTERNAL_ACCOUNT_RESOLUTION_FAILED,
     INVALID_STATE,
+    OAUTH_CLIENT_NOT_CONNECTABLE,
     REDIRECT_URI_REQUIRED,
     ConsentRequired,
     OAuthFlowError,
@@ -52,16 +53,22 @@ def connect_integration_target(
     """Attach the bound account's live credential, or start the owner's OAuth flow.
 
     Only the credential of the account the integration is connected as is
-    reused, and only when it holds the capability's ``oauth_scopes``; that
-    account hints the flow, whose scopes keep what its grant already holds. An
-    integration not yet connected as an account always starts the flow. None
-    means attachment completed. OAuthStart is the existing native browser flow
-    contract; transports own authentication/exposure and result projection.
+    reused, and only when it holds the scopes the capability needs from
+    ``oauth_client`` (``Integration.oauth_scopes_for``); that account hints the
+    flow, whose scopes keep what its grant already holds. ``oauth_client`` must
+    serve the capability (``Integration.served_by``, the predicate its projection
+    and ``Integration.require_connect`` read): another is refused
+    ``oauth_client_not_connectable``, never started asking for no scope. An integration not
+    yet connected as an account always starts the flow. None means attachment
+    completed. OAuthStart is the existing native browser flow contract;
+    transports own authentication/exposure and result projection.
     """
 
     integration.require_connect(user)
     oauth_client.require_configured()
-    oauth_scopes = integration.connection_oauth_scopes
+    oauth_scopes = integration.oauth_scopes_for(oauth_client)
+    if oauth_scopes is None:
+        raise OAuthFlowError(OAUTH_CLIENT_NOT_CONNECTABLE, 409)
     account = integration.bound_account(oauth_client.pk)
     granted: tuple[str, ...] = ()
     if account is not None:
@@ -70,7 +77,8 @@ def connect_integration_target(
             user, oauth_client, external_account=account, oauth_scopes=oauth_scopes,
         )
         if credential is not None:
-            integration.attach_credential(credential)
+            # The owner is judged again on the row the attachment locks: a transfer since ``require_connect`` stands.
+            integration.attach_credential(credential, chooser=user)
             return None
         with system_context(reason="integrate.oauth.connect.granted_scopes"):
             bound_credential = account.credential

@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 import email.policy
+import hashlib
 import logging
 import string
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from email import message_from_bytes
 from email.message import EmailMessage
 from pathlib import Path
+from threading import Event
 from typing import Any
 
 import pytest
 from django.apps import apps
 from django.core import mail
 from django.core.exceptions import ValidationError
-from django.db import connection, transaction
+from django.db import connection, connections, transaction
 from django.test.utils import CaptureQueriesContext, override_settings
 from django.utils import timezone
 from hypothesis import example, given
@@ -52,6 +55,7 @@ from angee.messaging_integrate_imap.parser import parse_message
 from angee.parties.testing.contacts import merge_as_contact_administrator as _merge_as_contact_administrator
 from angee.provenance.context import changeset, changeset_model
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
+from angee.storage.signals import file_content_replacing
 
 Channel = apps.get_model("messaging", "Channel")
 File = apps.get_model("storage", "File")
@@ -186,6 +190,212 @@ def test_inbound_mail_joins_a_composed_thread_only_through_its_threading_headers
     assert unrelated.thread_id not in (alice.thread_id, bob.thread_id)
     assert again.thread_id == unrelated.thread_id
     assert (answer.thread_id, answer.parent_id) == (alice.thread_id, alice.pk)
+    assert answer.original_author_id is None
+
+
+def test_native_compose_proves_the_actor_independently_of_message_content(desk: Any) -> None:
+    claimed = make_user("claimed-original-author")
+    message = Message.objects.compose(
+        channel=desk, to=["reader@example.test"], actor=desk.owner, authored_user=desk.owner,
+        text=f"From: {claimed.email}\nApproved.",
+    )
+    assert message.original_author_id == desk.owner.pk
+    with actor_context(desk.owner):
+        with pytest.raises(PermissionDenied, match="Original author proof"):
+            Message.objects.create(channel=desk, original_author_id=claimed.pk)
+        with pytest.raises(PermissionDenied, match="Original author proof"):
+            Message.objects.bulk_create([Message(channel=desk, original_author_id=claimed.pk)])
+        with pytest.raises(PermissionDenied):
+            Message.objects.filter(pk=message.pk).update(original_author_id=claimed.pk)
+
+
+@override_settings(REBAC_ENABLED=False)
+def test_ordinary_message_writes_cannot_forge_proof_with_rebac_disabled(desk: Any) -> None:
+    message = Message.objects.compose(channel=desk, to=["reader@example.test"], actor=desk.owner, text="Historical.")
+    assert message.created_by_id == desk.owner.pk
+    assert message.original_author_id is None
+    for manager in (Message.objects, Message._base_manager):
+        with pytest.raises(PermissionDenied, match="Original author proof"):
+            manager.create(channel=desk, original_author_id=desk.owner_id)
+        with pytest.raises(PermissionDenied, match="Original author proof"):
+            manager.bulk_create([Message(channel=desk, original_author_id=desk.owner_id)])
+        with pytest.raises(PermissionDenied, match="Original author proof"):
+            manager.filter(pk=message.pk).update(original_author_id=desk.owner_id)
+        message.original_author_id = desk.owner_id
+        with pytest.raises(PermissionDenied, match="Original author proof"):
+            manager.bulk_update([message], fields=("original_author",))
+    message.refresh_from_db()
+    assert message.original_author_id is None
+
+
+def test_public_thread_post_cannot_accept_a_raw_author_id(desk: Any) -> None:
+    message = Message.objects.compose(channel=desk, to=["reader@example.test"], actor=desk.owner, text="Thread root.")
+    with system_context(reason="tests.messaging.unattested_thread"):
+        with pytest.raises(TypeError, match="original_author_id"):
+            Message.objects.post_to_thread(message.thread, body="Forged", original_author_id=desk.owner_id)
+        post = Message.objects.post_to_thread(message.thread, body="Imported", created_by_id=desk.owner_id)
+    assert post.original_author_id is None
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("deferred", [False, True], ids=["full", "deferred"])
+def test_ordinary_save_cannot_restore_proof_invalidated_during_save(desk: Any, deferred: bool) -> None:
+    message = Message.objects.compose(
+        channel=desk, to=["reader@example.test"], actor=desk.owner, authored_user=desk.owner, text="Original body.",
+    )
+    assert message.original_author_id == desk.owner_id
+    loaded, release = Event(), Event()
+
+    def save_preview() -> None:
+        try:
+            with system_context(reason="tests.messaging.concurrent_ordinary_save"):
+                rows = Message._base_manager
+                if deferred:
+                    rows = rows.only("preview", "original_author")
+                stale = rows.get(pk=message.pk)
+                assert stale.original_author_id == desk.owner_id
+                loaded.set()
+                assert release.wait(10)
+                stale.preview = "Ordinary update"
+                stale.save()
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(save_preview)
+        try:
+            assert loaded.wait(10)
+            with system_context(reason="tests.messaging.concurrent_content_change"):
+                Part.objects.create(message=message, role="header", name="Added content")
+        finally:
+            release.set()
+        pending.result(timeout=10)
+
+    message.refresh_from_db()
+    assert message.preview == "Ordinary update"
+    assert message.original_author_id is None
+    with system_context(reason="tests.messaging.explicit_authorship_assignment"):
+        with pytest.raises(PermissionDenied, match="Original author proof"):
+            message.save(update_fields=("original_author",))
+
+
+@pytest.mark.parametrize(
+    "mutation", ["create", "bulk_create", "save", "update", "bulk_update", "delete", "move", "attach"],
+)
+def test_part_mutations_clear_current_author_proof(desk: Any, mutation: str) -> None:
+    message, other = (
+        Message.objects.compose(
+            channel=desk, to=["reader@example.test"], actor=desk.owner, authored_user=desk.owner, text=body,
+        )
+        for body in ("Native body", "Other authored message")
+    )
+    assert message.original_author_id == other.original_author_id == desk.owner_id
+    with system_context(reason="tests.messaging.part.authorship"):
+        part = Part.objects.get(message=message, role="body")
+        if mutation == "create":
+            Part.objects.create(message=message, role="header", name="Extra")
+        elif mutation == "bulk_create":
+            Part.objects.bulk_create([Part(message=message, role="header", name="Extra")])
+        elif mutation == "save":
+            part.role = "header"
+            part.save(update_fields=("role",))
+        elif mutation == "update":
+            Part._base_manager.filter(pk=part.pk).update(role="header")
+        elif mutation == "bulk_update":
+            part.role = "header"
+            Part.objects.bulk_update([part], fields=("role",))
+        elif mutation == "delete":
+            Part.objects.filter(pk=part.pk).delete()
+        elif mutation == "move":
+            Part.objects.filter(pk=part.pk).update(message=other)
+        else:
+            Part.objects.attach_files(message, [_file(desk.owner, b"additional attachment")])
+    message.refresh_from_db()
+    other.refresh_from_db()
+    assert message.original_author_id is None
+    assert other.original_author_id == (None if mutation == "move" else desk.owner_id)
+
+
+@pytest.mark.parametrize("referent", ["fragment", "file"])
+def test_removing_a_content_referent_clears_proof(desk: Any, referent: str) -> None:
+    attachment = _file(desk.owner, b"native attachment")
+    message = Message.objects.compose(
+        channel=desk, to=["reader@example.test"], actor=desk.owner, authored_user=desk.owner,
+        text="Native message with file.", attachments=[attachment],
+    )
+    assert message.original_author_id == desk.owner_id
+    with system_context(reason="tests.messaging.removed.content"):
+        if referent == "file":
+            attachment.purge()
+        else:
+            part = Part.objects.get(message=message, fragment__isnull=False)
+            fragment = part.fragment
+            with pytest.raises(ValidationError, match="Fragment content is immutable"):
+                type(fragment)._base_manager.filter(pk=fragment.pk).update(text="Forged")
+            fragment.delete()
+    message.refresh_from_db()
+    assert message.original_author_id is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_external_file_replacement_serializes_with_native_attachment_authorship(desk: Any) -> None:
+    file = _file(desk.owner, b"version one")
+    replacement_digest = hashlib.sha256(b"version two").hexdigest()
+    replacing, release, composing = Event(), Event(), Event()
+    with system_context(reason="tests.messaging.external.authorship"):
+        drive = file.drive
+
+    def compose() -> Any:
+        return Message.objects.compose(
+            channel=desk, to=["reader@example.test"], actor=desk.owner, authored_user=desk.owner,
+            text="This native approval includes its attachment.", attachments=[file],
+        )
+
+    original = compose()
+    assert original.original_author_id == desk.owner_id
+
+    def pause_replacement(sender: Any, instance: Any, **kwargs: Any) -> None:
+        if instance.pk == file.pk:
+            replacing.set()
+            assert release.wait(10)
+
+    def replace() -> Any:
+        try:
+            return File.objects.index_external(
+                drive=drive, storage_path=file.storage_path, filename=file.filename,
+                content_hash=replacement_digest, size_bytes=len(b"version two"), owner_id=desk.owner_id,
+            )
+        finally:
+            connections.close_all()
+
+    def compose_during_replacement() -> Any:
+        try:
+            composing.set()
+            return compose()
+        finally:
+            connections.close_all()
+
+    file_content_replacing.connect(pause_replacement, sender=File)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending_file = pool.submit(replace)
+            try:
+                assert replacing.wait(10)
+                pending_message = pool.submit(compose_during_replacement)
+                assert composing.wait(10)
+                assert not pending_message.done()
+            finally:
+                release.set()
+            assert pending_file.result(timeout=10).content_hash == replacement_digest
+            retained = pending_message.result(timeout=10)
+    finally:
+        file_content_replacing.disconnect(pause_replacement, sender=File)
+
+    original.refresh_from_db()
+    assert original.original_author_id is None
+    assert retained.original_author_id == desk.owner_id
+    with system_context(reason="tests.messaging.external.authorship.read"):
+        assert retained.parts.get(file__isnull=False).file.content_hash == replacement_digest
 
 
 def test_the_text_part_comes_from_the_text_and_never_from_the_html(desk: Any) -> None:

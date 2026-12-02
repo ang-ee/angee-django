@@ -81,6 +81,16 @@ public vault id. See the [knowledge addon](../../src/angee/knowledge/README.md).
 - Record display representation is a backend-emitted metadata fact in the
   `angee.resources` artifact. Frontend code reads that field and keeps only the
   `id` floor; it does not probe candidate display fields.
+- Text search comes from the resource's `record_search_fields` declaration in
+  [`hasura_model_resource`](../../src/angee/graphql/data/hasura.py) or
+  [`hasura_pydantic_resource`](../../src/angee/graphql/data/pydantic_resource.py).
+  Declare readable String fields with a native `iContains` filter; nested input
+  paths such as `title__text` project to canonical row paths such as `title.text`.
+  [`ResourceQuery.textSearchFields`](../../packages/metadata/src/query.ts) uses
+  the record representation only when it supports that same operation. A display
+  label alone does not make a resource searchable; fix the resource declaration.
+  A chosen field remains that field's predicate through flat and grouped reads;
+  declaring several search fields never widens an individual filter into an OR.
 - The composed web manifest is the Tailwind source list: the composer emits
   `runtime/web/tailwind.sources.css` from the declared package sources,
   resolving workspace links to real directories so the dev watcher sees edits.
@@ -344,6 +354,12 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   through `useActionResultMutation` or `useRecordChromeActionMutation`, is
   toasted there, under the server's message.
 - React does not own business logic, permissions, models, or persistence.
+- Agent chat uses the endpoint's start capability and the selected record's
+  projected session permissions. ACP access changes refresh that projection,
+  and revocation drops the affected attachment from the transcript and rail.
+  The IAM Share dialog reads the available grant
+  roles from the record-access API. ACP tool source links come from the explicit
+  public source envelope and use the ordinary resource navigation and access checks.
 - Dashboard widget visibility is declared separately from its data filter.
   [`WidgetSpec.visibility`](../../packages/ui/src/dashboard/headless.ts) names
   the resource scope that authorizes listing; the dashboards backend answers
@@ -835,11 +851,11 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   owners. Small size does not excuse duplication. Pages do not own table
   mechanics, duplicate route params, cache state, bespoke loading/error surfaces,
   or local copies of shared resource-view state.
-- **A list selects only declared fields.** The selection owner
-  (`requestedFieldPaths`) fetches the paths its columns declare plus the
-  `ListView fields={[…]}` extras and shared resource requirements, including the
-  archive and trash flags used by generic actions. A render callback reads only
-  its declared fields.
+- **A list selects only declared fields.** Native server tables fetch the visible
+  columns and their sublines. [`requestedFieldPaths`](../../packages/ui/src/views/resource/resource-view-codecs.ts)
+  also selects `ListView fields={[…]}` extras and shared resource requirements,
+  including the archive and trash flags used by generic actions. Declare fields
+  a row action or custom renderer needs even when their columns are hidden.
 - A row verb is a `rowActions` declaration on `ListView`/`RowsListView`, never a
   hand-rolled trailing column with local `useConfirm`/`toast.danger` ceremony.
   Declare `presentation="icon"`, `"label"`, or `"both"`; labelled text is the default
@@ -995,7 +1011,9 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   record page hides groups that have no records on that page. The shared grouped
   surface owns discovery and paging; board components render its results.
   Explicit `laneSource` boards retain their relation-catalogue contract for empty
-  lanes, drag ordering and lane creation; bounded local collections keep native
+  lanes, drag ordering and lane creation. Their fixed grouping appears as a label,
+  without a remove action; search filters and editable grouping keep their normal
+  controls. Bounded local collections keep native
   client grouping. The read-only `gantt` view kind composes both owners: a
   `ListView` declaring `gantt` and `laneSource` pages its rows, empty ones
   included, through the board's relation-options owner and loads their bars
@@ -1542,7 +1560,7 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
 - **Share is shared record chrome.** IAM contributes the generic
   [ManageAccessDialog](../../packages/ui/src/views/access/ManageAccessDialog.tsx)
   as a `form#chrome` child and a `resource#utilities` child. Models declare `rebac_grantable`; pages inherit
-  Share from their resource metadata. Saved custom record surfaces compose
+  Share from their resource metadata, which carries each relation's declared label. Saved custom record surfaces compose
   `RecordChrome`, as forms do. List actions use the enclosing saved record when
   present, otherwise the collection owner's selected ids. Subject pickers read
   the resource's declared `subjectField`; never construct a subject from a
@@ -1662,14 +1680,23 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   [ACP runtime](../../src/angee/agents/web/src/useAcpRuntime.ts), selecting the
   SDK version from its endpoint.
 - **Agent sessions are URL selections, created on intent.** The
-  [sessions page](../../src/angee/agents/web/src/views/AgentSessionsPage.tsx)
-  owns `?session=` through route search; the ACP runtime restores known/newest
-  sessions and creates on first send or New session. Native Query pages own the list.
+  [routed chat](../../src/angee/agents/web/src/views/RoutedAgentChat.tsx)
+  owns `?session=` and the primary pane for the sessions page and page chat widget.
+  The first session restores, starts, or opens from history by replacing the
+  empty selection. Later New and history selections push a location. At bind
+  time an explicit session or draft takes precedence over the native endpoint's
+  latest open session. External runtimes can discover their newest session through ACP.
+  Reconnect preserves the binding.
+  If restore reports the session is unavailable, the runtime leaves a usable draft
+  and the routed chat marks that history entry as a draft while clearing the
+  stale selection by replacement. Back and Forward restore the draft. Ordinary
+  visits to the bare menu destination keep a mounted conversation. A pending
+  creation only writes to the history entry where it began.
+  Native Query pages own the list, with the history observer active only for the
+  visible routed chat. The app's pending and active View As states pause ACP transport.
   The sessions page and side drawer use the callable agent roster. The drawer
-  prefers the actor's default when it is callable and keeps an open transcript
-  for each selected agent. A native roster row supplies its current executable
-  session or an explicit fresh conversation; external transports discover
-  their sessions through ACP.
+  prefers the actor's default when callable and keeps an open transcript for each
+  selected agent.
 - **Tool results supply chat source links.** A successful ACP tool result can
   return `references` with `model`, public `id`, `label`, and optional `pointer`,
   and `queries` with canonical `resource`, `label`, `filter`, and optional
@@ -1684,7 +1711,8 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   sending consumes the badge, and users can remove or reattach it. Replayed history
   without a known normalized envelope starts unsent. V2 sends context on session
   creation and attached prompts for server rendering; v1 retains its rendered carrier.
-  Native assistant-ui thread/message identities follow ACP session/message ids.
+  General chats omit the view and use neither carrier. Native assistant-ui
+  thread/message identities follow ACP session/message ids.
 - **Relation widgets follow the SDL field kind** — a nested object FK
   (`kind:"relation"`) auto-wires to a creatable `many2one` picker; a to-one FK a
   node projects as a bare `ID` scalar auto-wires too, but as a scalar-id relation:

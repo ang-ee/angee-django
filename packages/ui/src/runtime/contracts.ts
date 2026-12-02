@@ -46,10 +46,11 @@ export interface RuntimeSelection {
   diagnostics: readonly string[];
 }
 
-/** A menu item a layer removed: the route it referenced, the removing layer, the rail item it showed under, its label. */
+/** A menu item a layer removed, including the destination and its place in navigation. */
 export interface RemovedMenuItem {
   id: string;
   route?: string;
+  params?: RouteHrefParams;
   by: string;
   parent?: string;
   label?: string;
