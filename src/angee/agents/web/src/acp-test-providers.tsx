@@ -53,7 +53,7 @@ export function createAcpTestProviders(agent: FakeAcpAgent, protocolVersion: num
         if (meta?.gqlQuery === HomeAgent) return { data: { home_agent: options.homeAgent ?? null } };
         if (meta?.gqlQuery === AgentRoster) return { data: { chat_agents: options.agents ?? [{
           agent_id: "agt-1", agent_name: "Scout", status: "running",
-          model_handle: "",
+          model_handle: "", owner_name: null,
         }] } };
         if (meta?.gqlQuery === ResolveSessionForView) return { data: {
           resolve_session_for_view: options.preferredAgentId ? { agent_id: options.preferredAgentId } : null,

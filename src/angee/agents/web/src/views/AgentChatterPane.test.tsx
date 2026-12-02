@@ -73,6 +73,7 @@ function agent(id: string, name: string, overrides: Partial<AgentRosterItem> = {
   return {
     agent_id: id,
     agent_name: name,
+    owner_name: null,
     status: "running",
     model_handle: "test-model",
     ...overrides,
@@ -154,6 +155,29 @@ describe("AgentChatterPane", () => {
     const restored = screen.getByRole("region", { name: "agt_default" });
     expect(restored).toBe(initial);
     expect(within(restored).getByRole<HTMLInputElement>("textbox", { name: "Draft" }).value).toBe("Default draft");
+  });
+
+  test("asks which same-named agent to open and keeps the selection when the roster changes", async () => {
+    const first = agent("agt_first", "Accountant", { owner_name: "Jamie Rivera" });
+    const second = agent("agt_second", "Accountant", { owner_name: "Robin Park" });
+    sdkMocks.rosterData = { chat_agents: [first, second] };
+    sdkMocks.sessionData = { resolve_session_for_view: null };
+    const view = render(<AgentChatterPane view={record} />);
+
+    expect(screen.queryByRole("region")).toBeNull();
+    fireEvent.click(screen.getByRole("combobox", { name: "Choose an agent" }));
+    expect(screen.getByRole("option", { name: /Accountant · Jamie Rivera/ })).toBeTruthy();
+    const option = screen.getByRole("option", { name: /Accountant · Robin Park/ });
+    fireEvent.pointerDown(option);
+    fireEvent.pointerUp(option);
+    fireEvent.click(option);
+    const selected = await screen.findByRole("region", { name: "agt_second" });
+
+    sdkMocks.rosterData = { chat_agents: [second, first] };
+    sdkMocks.sessionData = { resolve_session_for_view: { agent_id: first.agent_id } };
+    view.rerender(<AgentChatterPane view={record} />);
+    expect(screen.getByRole("region", { name: "agt_second" })).toBe(selected);
+    expect(screen.queryByRole("region", { name: "agt_first" })).toBeNull();
   });
 
   test("falls back to a callable agent after the preferred agent leaves the roster", async () => {

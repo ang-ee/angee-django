@@ -5,9 +5,10 @@ import {
 
 import { useAgentsT } from "../i18n";
 import type { AgentChatView } from "../documents";
+import { AgentChooser } from "./AgentChooser";
 import { RoutedAgentChat, agentSessionSearch } from "./RoutedAgentChat";
 import { KeptAliveAgents, useOpenedAgents } from "./useOpenedAgents";
-import { useChatAgents } from "./useChatAgents";
+import { agentRosterLabel, useChatAgents } from "./useChatAgents";
 
 /**
  * The full-page sessions view: shared rails select the agent and an accessible
@@ -39,14 +40,17 @@ export function AgentSessionsPage(): React.ReactElement {
 
   const { agents, error, loading } = useChatAgents();
   const selected = agents.find((agent) => agent.agent_id === selectedId);
-  useBreadcrumbLeafLabel(selected?.agent_name);
+  useBreadcrumbLeafLabel(selected && agentRosterLabel(selected, t));
+  const onlyAgent = agents.length === 1 ? agents[0] : undefined;
+  const chooseAgent = React.useCallback((id: string) => {
+    void navigate({ to: sessionHref(id), search: agentSessionSearch() });
+  }, [navigate, sessionHref]);
 
   React.useEffect(() => {
-    const first = agents[0];
-    if (first && !selected) {
-      void navigate({ to: sessionHref(first.agent_id), search: agentSessionSearch(), replace: true });
-    }
-  }, [selected, agents, navigate, sessionHref]);
+    if (selected || agents.length === 0) return;
+    const target = onlyAgent ? sessionHref(onlyAgent.agent_id) : selectedId ? routeHref("agents.sessions") : undefined;
+    if (target) void navigate({ to: target, search: agentSessionSearch(), replace: true });
+  }, [selected, selectedId, onlyAgent, agents.length, navigate, routeHref, sessionHref]);
 
   const activeId = selected?.agent_id;
   const { openedIds } = useOpenedAgents({ selectedId: activeId });
@@ -102,7 +106,7 @@ export function AgentSessionsPage(): React.ReactElement {
             handle={agent.model_handle || undefined}
             render={<NavLink href={router.buildLocation({ to: sessionHref(agent.agent_id), search: agentSessionSearch()(search) }).href} variant="inline" />}
           >
-            {agent.agent_name}
+            {agentRosterLabel(agent, t)}
           </SessionRailItem>
         ))}
       </SessionRail>
@@ -135,16 +139,23 @@ export function AgentSessionsPage(): React.ReactElement {
       />
     );
   }
-
   return (
     <div className="min-w-0 flex-1 min-h-0">
-      {!activeId && <PrimaryPanePublisher node={rail} />}
+      {!activeId && <>
+        <PrimaryPanePublisher node={rail} />
+        {!onlyAgent && <EmptyState
+          icon="agent"
+          title={t("sessions.chooseConversation")}
+          actions={<AgentChooser agents={agents} value={null} onSelect={chooseAgent} />}
+          fill
+        />}
+      </>}
       <KeptAliveAgents
         openedIds={openedIds}
         selectedId={activeId}
         renderAgent={(id) => {
           const agent = agents.find((item) => item.agent_id === id);
-          return agent ? <RoutedAgentChat agentId={id} agentName={agent.agent_name} view={viewForAgent(id)} active={id === activeId} roster={rail} /> : null;
+          return agent ? <RoutedAgentChat agentId={id} agentName={agent.agent_name} agentLabel={agentRosterLabel(agent, t)} view={viewForAgent(id)} active={id === activeId} roster={rail} /> : null;
         }}
       />
     </div>

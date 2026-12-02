@@ -139,6 +139,7 @@ function AgentResourceListPage({
       <List resource={MODEL} pageSize={50}>
         <Column field="name" />
         {!isTemplate && <>
+          <Column field="owner" />
           <Column field="user" interactive render={(row) => {
             const id = relationValueId(row.user);
             const label = userLabelPath ? rowValueAtPath(row, userLabelPath) : null;
