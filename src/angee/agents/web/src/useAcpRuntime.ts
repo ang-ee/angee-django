@@ -1,13 +1,13 @@
 // One assistant-ui runtime over the SDK native v1 and v2 ACP clients.
 import * as React from "react";
-import { createMessageQueue, SimpleImageAttachmentAdapter, useExternalStoreRuntime, type MessageQueueController, type AppendMessage, type CompleteAttachment } from "@assistant-ui/react";
+import { createMessageQueue, SimpleImageAttachmentAdapter, useExternalStoreRuntime, type AppendMessage, type CompleteAttachment } from "@assistant-ui/react";
 import type { AvailableCommand, ContentBlock, McpServer, PromptCapabilities, RequestPermissionResponse } from "@agentclientprotocol/sdk";
 import * as v from "valibot";
 import { stableKey, useActiveDataProviderName, useAuthoredMutation, useInfiniteQuery, useQueryClient, type DocumentVariables } from "@angee/refine";
 import { useLatestRef, useRuntimeViewAs } from "@angee/ui";
 import type { DocumentType } from "@angee/gql/console";
 
-import { ACP_META_NAMESPACE, connectAcp, selectSessionModel, type AcpClient, type AcpNotification, type AcpPermissionRequest } from "./acp-client";
+import { ACP_META_NAMESPACE, connectAcp, isAcpResourceNotFound, selectSessionModel, type AcpClient, type AcpNotification, type AcpPermissionRequest } from "./acp-client";
 import { convertMessage, foldIntoLog, reconcileUserMessage, settleLog, type ChatMessage, type ChatPart } from "./acp-log";
 import { emptySession, foldIntoSession, type AcpSession, type AcpSessionCreation, type AcpSessionNavigation } from "./acp-session";
 import { openAcpTransport, type AcpTransport } from "./acp-transport";
@@ -28,7 +28,9 @@ interface SessionBinding {
   cwd: string;
   threadId: string;
   discover: boolean;
+  unavailableId?: string;
 }
+type SessionOperationKind = "send" | "new" | "select";
 interface SessionOperation {
   connection: AcpClient;
   binding: SessionBinding;
@@ -50,6 +52,7 @@ export interface AcpRuntime {
   status: AcpStatus;
   readOnly: boolean;
   operationPending: boolean;
+  sessionChanging: boolean;
   error: string | null;
   reconnect: () => void;
   clear: () => void;
@@ -108,7 +111,9 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   }, []);
   const [error, setError] = React.useState<string | null>(null);
   const [v1Running, setV1Running] = React.useState(false);
-  const [operationPending, setOperationPending] = React.useState(false);
+  const [operationKind, setOperationKind] = React.useState<SessionOperationKind | null>(null);
+  const operationPending = operationKind !== null;
+  const sessionChanging = operationKind === "new" || operationKind === "select";
   const [pendingTurn, setPendingTurn] = React.useState(false);
   const [client, setClient] = React.useState<AcpClient | null>(null);
   const [endpoint, setEndpoint] = React.useState<AgentChatEndpoint | null>(null);
@@ -184,19 +189,19 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     resetSession();
     dismissPermissions();
   }, [dismissPermissions, resetSession, setMessages, setRecordOverride]);
-  const beginOperation = React.useCallback((): SessionOperation | undefined => {
+  const beginOperation = React.useCallback((kind: SessionOperationKind): SessionOperation | undefined => {
     const connection = connectionRef.current;
     const binding = bindingRef.current;
     if (!connection || binding?.agentId !== agentId || readOnlyRef.current || statusRef.current !== "ready" || operationRef.current) return;
     const operation = { connection, binding };
     operationRef.current = operation;
-    setOperationPending(true);
+    setOperationKind(kind);
     return operation;
   }, [agentId, readOnlyRef]);
   const finishOperation = React.useCallback((operation: SessionOperation) => {
     if (operationRef.current !== operation) return;
     operationRef.current = null;
-    setOperationPending(false);
+    setOperationKind(null);
   }, []);
   const operationIsCurrent = React.useCallback((operation: SessionOperation) =>
     operationRef.current === operation && connectionRef.current === operation.connection
@@ -256,7 +261,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       ++generation;
       tearDown(true);
       const currentGeneration = generation;
-      const binding = bindingRef.current!;
+      let binding = bindingRef.current!;
       const current = () => active && generation === currentGeneration && !readOnlyRef.current
         && optionsRef.current.agentId === agentId;
       let replayLog: ChatMessage[] | null = null;
@@ -317,8 +322,19 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
           binding.discover = false;
         }
         if (binding.sessionId && connection.canRestore) {
+          const sessionId = binding.sessionId;
           if (connection.canLoad) replayLog = [];
-          await connection.restoreSession({ sessionId: binding.sessionId, cwd: binding.cwd, mcpServers: toMcpServers(validated.mcp_servers) });
+          try {
+            await connection.restoreSession({ sessionId, cwd: binding.cwd, mcpServers: toMcpServers(validated.mcp_servers) });
+          } catch (error) {
+            if (!current()) return;
+            if (!isAcpResourceNotFound(error)) throw error;
+            // This authenticated connection is usable. Discard the failed selection and its partial replay.
+            replayLog = null;
+            binding = { agentId, sessionId: null, cwd: DEFAULT_CWD, threadId: `draft-${agentId}-${sessionId}`, discover: false, unavailableId: sessionId };
+            bindSession(binding);
+            setError(t("sessions.selectionUnavailable"));
+          }
         } else if (binding.sessionId) {
           // An agent without restoration needs a new session on its next send.
           binding.sessionId = null;
@@ -387,8 +403,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   }, [applyUpdate, optionsRef, refreshRef, setMessages, t]);
   const imageSupported = client?.promptCapabilities.image === true;
   const attachmentAdapter = React.useMemo(() => imageSupported ? new SimpleImageAttachmentAdapter() : undefined, [imageSupported]);
-  const onNew = React.useCallback(async (message: AppendMessage): Promise<void> => {
-    if (readOnlyRef.current || bindingRef.current?.agentId !== optionsRef.current.agentId) return;
+  const onNew = React.useCallback(async (message: AppendMessage, expected: SessionBinding | null): Promise<void> => {
+    if (readOnlyRef.current || !expected || bindingRef.current !== expected || expected.agentId !== optionsRef.current.agentId) return;
     const userText = textOf(message);
     const restoreComposer = () => {
       const binding = bindingRef.current;
@@ -409,7 +425,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       for (const part of attachment.content) if (part.type === "image") echoParts.push({ kind: "image", image: part.image, filename: part.filename });
     }
     if (echoParts.length === 0) return;
-    const operation = beginOperation();
+    const operation = beginOperation("send");
     if (!operation) {
       const pending = operationRef.current;
       if (pending && pending.binding !== bindingRef.current) return;
@@ -513,18 +529,19 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   }, [agentId, readOnlyRef, renderPrompt, viewRef]);
   const selectSession = React.useCallback((id: string, cwd = DEFAULT_CWD) => {
     if (id === bindingRef.current?.sessionId) return true;
-    const operation = beginOperation();
+    const operation = beginOperation("select");
     if (!operation) return false;
     bindSession({ agentId, sessionId: id, cwd, threadId: id, discover: false });
     setReconnectNonce((nonce) => nonce + 1);
     return true;
   }, [agentId, beginOperation, bindSession]);
   const newSession = React.useCallback(() => {
-    const operation = beginOperation();
+    const operation = beginOperation("new");
     if (!operation) return;
     void createSession(operation).then((id) => {
       if (!operationIsCurrent(operation)) return;
       bindSession({ agentId, sessionId: id, cwd: DEFAULT_CWD, threadId: id, discover: false });
+      setError(null);
       publishCreated(operation, id, "new", operation.binding.sessionId);
     }).catch(() => {
       if (operationIsCurrent(operation)) setError(t("chat.responseFailed"));
@@ -540,22 +557,26 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     setPermissions((items) => items.filter((permission) => permission.id !== id));
   }, [readOnlyRef]);
   const onNewRef = useLatestRef(onNew);
-  const queueRef = React.useRef<MessageQueueController | null>(null);
-  // The native queue serializes insertion acknowledgements only. ACP owns queued
-  // turns, so release the next send after prompt acceptance, not after idle.
-  const [queue] = React.useState(() => createMessageQueue({
-    run: (message) => { void onNewRef.current(message).finally(() => queueRef.current?.notifyIdle()); },
-  }));
-  queueRef.current = queue;
+  const binding = bindingRef.current;
+  // Old native composers can finish preparing attachments after switching threads.
+  // Their old adapter and queue still refer to the binding that owns that send.
+  const append = React.useCallback((message: AppendMessage) => onNewRef.current(message, binding), [binding, onNewRef]);
+  const queue = React.useMemo(() => {
+    const controller = createMessageQueue({
+      run: (message) => { void append(message).finally(() => controller.notifyIdle()); },
+    });
+    return controller;
+  }, [append]);
   React.useSyncExternalStore(queue.subscribe, () => queue.adapter.items, () => queue.adapter.items);
-  // Keep the local draft id through first send so the native composer survives promotion.
-  const threadId = bindingRef.current?.threadId ?? options.knownSessionId ?? `draft-${agentId}`;
+  // Keep the local draft id and queue through first send. V2 releases the queue on
+  // prompt acceptance; the ACP session owns queued turns after that point.
+  const threadId = binding?.threadId ?? options.knownSessionId ?? `draft-${agentId}`;
   const ready = !readOnly && status === "ready";
   const runtime = useExternalStoreRuntime({
     isRunning: !readOnly && (client?.protocolVersion === 2 ? session.state !== "idle" || pendingTurn : v1Running),
-    isDisabled: !ready, isSendDisabled: operationPending,
+    isDisabled: !ready || sessionChanging, isSendDisabled: operationPending,
     isLoading: status === "connecting" && activeSessionId !== null,
-    messages, onNew, onCancel, convertMessage, adapters: { attachments: attachmentAdapter,
+    messages, onNew: append, onCancel, convertMessage, adapters: { attachments: attachmentAdapter,
       threadList: { threadId, threads: [{ id: threadId,
         remoteId: activeSessionId ?? undefined, status: "regular" }],
       },
@@ -566,17 +587,18 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const loadMore = React.useCallback(() => {
     if (!readOnlyRef.current && !operationRef.current) void queryRef.current.fetchNextPage();
   }, [queryRef, readOnlyRef]);
+  const unavailableId = binding?.unavailableId;
   const sessions = React.useMemo<AcpSessionNavigation>(() => ({
-    currentId: activeSessionId, available: navigationAvailable,
+    currentId: activeSessionId, unavailableId, available: navigationAvailable,
     ready: ready && !operationPending, items: sessionQuery.data?.pages.flatMap((page) => page.sessions) ?? [],
     loading: sessionQuery.isFetching && !sessionQuery.data,
     hasMore: navigationAvailable && sessionQuery.hasNextPage, loadingMore: sessionQuery.isFetchingNextPage,
     loadMore,
     error: !readOnly && sessionQuery.error ? t("sessions.listFailed") : null,
     select: selectSession, create: newSession, refresh: refreshSessions,
-  }), [activeSessionId, navigationAvailable, ready, operationPending, readOnly, sessionQuery.data, sessionQuery.isFetching, sessionQuery.hasNextPage, sessionQuery.isFetchingNextPage, sessionQuery.error, t, loadMore, selectSession, newSession, refreshSessions]);
+  }), [activeSessionId, unavailableId, navigationAvailable, ready, operationPending, readOnly, sessionQuery.data, sessionQuery.isFetching, sessionQuery.hasNextPage, sessionQuery.isFetchingNextPage, sessionQuery.error, t, loadMore, selectSession, newSession, refreshSessions]);
   return {
-    runtime, protocolVersion: client?.protocolVersion, status: readOnly ? "idle" : status, readOnly, operationPending,
+    runtime, protocolVersion: client?.protocolVersion, status: readOnly ? "idle" : status, readOnly, operationPending, sessionChanging,
     error: readOnly ? null : error, reconnect, clear,
     mcpServers: endpoint?.mcp_servers ?? {}, modelHandle: endpoint?.model_handle ?? "",
     availableCommands: session.availableCommands, imageSupported, recordAttached,

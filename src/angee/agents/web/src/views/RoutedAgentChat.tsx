@@ -32,7 +32,7 @@ export function RoutedAgentChat({ active = true, roster, ...chat }: RoutedAgentC
       ? routeSearchParam(location.search, SESSION_SEARCH_KEY) || undefined
       : undefined,
   });
-  const writeSession = React.useCallback((id: string, replace: boolean) => {
+  const writeSession = React.useCallback((id: string | undefined, replace: boolean) => {
     const { location } = router.state;
     if (location.pathname !== pathnameRef.current || routeSearchParam(location.search, SESSION_SEARCH_KEY) === id) return false;
     void navigate({ to: ".", search: agentSessionSearch(id), replace, state: true });
@@ -61,7 +61,7 @@ function RoutedSessionNavigation({
   roster: React.ReactNode;
   sessions: AcpSessionNavigation;
   selectedId?: string;
-  writeSession: (id: string, replace: boolean) => boolean;
+  writeSession: (id: string | undefined, replace: boolean) => boolean;
 }): React.ReactElement {
   const handled = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
@@ -69,6 +69,8 @@ function RoutedSessionNavigation({
     if (selectedId === undefined) {
       handled.current = undefined;
       if (sessions.currentId) writeSession(sessions.currentId, true);
+    } else if (selectedId === sessions.unavailableId) {
+      writeSession(undefined, true);
     } else if (selectedId !== handled.current && (
       selectedId === sessions.currentId || sessions.select(selectedId, sessions.items.find((item) => item.sessionId === selectedId)?.cwd)
     )) {

@@ -13,6 +13,8 @@ export type AcpSessionCreation = "first-send" | "new";
 /** Session navigation consumes ACP facts and commands; the host Query cache owns the list. */
 export interface AcpSessionNavigation {
   currentId: string | null;
+  /** Restore rejected this selection; the route can remove the stale id. */
+  unavailableId?: string;
   available: boolean;
   ready: boolean;
   items: readonly SessionInfo[];
