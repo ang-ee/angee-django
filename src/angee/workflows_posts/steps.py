@@ -56,7 +56,7 @@ class ScheduleReply(Step[ConversationOutput, ReplyOutput, None]):
     def run(self, ctx: Any) -> Settlement:
         turn = require_run_turn(ctx, ctx.input)
         comment = ctx.subject_for_update()
-        if turn.context != record_view_context(comment) or ctx.input.text != turn.text:
+        if not turn.matches_context(record_view_context(comment), actor=ctx.actor) or ctx.input.text != turn.text:
             raise ValidationError("The answer must be this run's completed turn for the subject comment.")
         try:
             reply = comment.reply_to_comment(
