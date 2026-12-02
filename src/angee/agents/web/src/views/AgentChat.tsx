@@ -1,7 +1,7 @@
 import * as React from "react";
 import { ShareAccessDialog } from "@angee/iam";
 import { holdsPermission, rowPublicId, type Row } from "@angee/metadata";
-import { ActionMenu, ActionTrigger, Alert, Button, ChatBar, ChatBubble, ChatTypingIndicator, ContextBlock, Dialog, DropdownMenu, ErrorBanner, Glyph, InlineEmpty, MessageActions, MessageAttachmentChip, MessageComposer, MessageComposerHint, MetaGrid, StatusBadge, StatusDot, Textarea, titleCase, useActionOutcomeMutation, useActionResultRun, useConfirm, useStatusTone, useUiT } from "@angee/ui";
+import { ActionMenu, ActionTrigger, Alert, Button, ChatBar, ChatBubble, ChatTypingIndicator, Combobox, ContextBlock, Dialog, DropdownMenu, ErrorBanner, Glyph, InlineEmpty, MessageActions, MessageAttachmentChip, MessageComposer, MessageComposerHint, MetaGrid, Select, StatusBadge, StatusDot, Textarea, titleCase, useActionOutcomeMutation, useActionResultRun, useConfirm, useStatusTone, useUiT } from "@angee/ui";
 import type { ActionFieldName } from "@angee/gql/console/actions";
 import {
   ActionBarPrimitive,
@@ -24,6 +24,7 @@ import { Streamdown, defaultRehypePlugins } from "streamdown";
 import { visit } from "unist-util-visit";
 
 import { useAcpRuntime, type AcpRuntime } from "../useAcpRuntime";
+import { configSelectChoices, isSessionToolOption, sessionModelOption, type AcpBooleanOption } from "../acp-client";
 import type { AcpSessionCreation, AcpSessionNavigation } from "../acp-session";
 import { useAgentsT } from "../i18n";
 import { AgentChooser } from "./AgentChooser";
@@ -204,6 +205,7 @@ function AgentChatContent({
               mcpServers={canInspect ? mcpServers : undefined}
               contextScope={contextScope}
               renderContext={renderContext}
+              configuration={runtimeState}
             />
           </ActionMenu>
         </>}
@@ -532,8 +534,10 @@ const ToolPart: ToolCallMessagePartComponent = ({ toolName, args }) => {
   );
 };
 
-/** The Settings dialog opened from the ⋯ overflow: the agent's model, MCP servers, the open
- *  view, and the rendered `<system_context>`. Controlled by the header; its body mounts on
+type SessionConfiguration = Pick<AcpRuntime, "configOptions" | "configDisabled" | "configError" | "setConfigOption" | "sessions">;
+
+/** The Settings dialog opened from the ⋯ overflow: session settings and the rendered
+ *  `<system_context>`. Controlled by the header; its body mounts on
  *  open, so the context fetch (and any per-instance work) only runs when the user opens it. */
 function SettingsDialog({
   open,
@@ -543,6 +547,7 @@ function SettingsDialog({
   mcpServers,
   contextScope,
   renderContext,
+  configuration,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -551,6 +556,7 @@ function SettingsDialog({
   mcpServers?: Record<string, McpServerConfig>;
   contextScope?: string;
   renderContext: () => Promise<string>;
+  configuration: SessionConfiguration;
 }): React.ReactElement {
   const t = useAgentsT();
   return (
@@ -566,6 +572,7 @@ function SettingsDialog({
               mcpServers={mcpServers}
               contextScope={open ? contextScope : undefined}
               renderContext={renderContext}
+              configuration={configuration}
             />
           </Dialog.Body>
         </Dialog.Content>
@@ -574,34 +581,89 @@ function SettingsDialog({
   );
 }
 
-/** The settings dialog body: model + view + MCP servers + the rendered context (fetched
- *  on open). */
+/** The settings dialog body, driven by the options advertised for this session. */
 function SessionInfo({
   modelHandle,
   view,
   mcpServers,
   contextScope,
   renderContext,
+  configuration,
 }: {
   modelHandle?: string;
   view?: AgentChatView;
   mcpServers?: Record<string, McpServerConfig>;
   contextScope?: string;
   renderContext: () => Promise<string>;
+  configuration: SessionConfiguration;
 }): React.ReactElement {
   const t = useAgentsT();
-
+  const { configOptions, configDisabled, configError, setConfigOption, sessions } = configuration;
+  const sessionId = sessions.currentId;
+  const model = sessionModelOption(configOptions);
+  const choices = model ? configSelectChoices(model) : [];
+  const tools = React.useMemo(() => configOptions.filter(isSessionToolOption), [configOptions]);
   const servers = Object.keys(mcpServers ?? {});
   return (
     <div className="space-y-3">
+      {configError ? <ErrorBanner description={configError} /> : null}
       <MetaGrid rows={[
-        [t("chat.model"), modelHandle || "—"],
+        [t("chat.model"), sessionId && model && choices.some((choice) => choice.value !== model.currentValue) ? (
+          <Select aria-label={t("chat.model")} value={model.currentValue} disabled={configDisabled} placeholder={modelHandle || "—"}
+            options={choices.map(({ value, name }) => ({ value, label: name }))}
+            onValueChange={(value) => setConfigOption(sessionId, model.id, value)} />
+        ) : modelHandle || "—"],
+        ...(sessionId && tools.length ? [[t("chat.sessionTools"), <SessionToolPicker key={sessionId} options={tools}
+          disabled={configDisabled} onToggle={(id, enabled) => setConfigOption(sessionId, id, enabled)} />] as const] : []),
         ...(view ? [[t("chat.viewLabel"), t("chat.viewOf", { kind: titleCase(view.kind), type: view.type })] as const] : []),
         ...(mcpServers ? [[t("chat.mcpServers"), servers.length === 0 ? "—" : servers.join(", ")] as const] : []),
       ]} />
       {contextScope ? <ContextPreview key={contextScope} label={t("chat.context")} renderContext={renderContext} /> : null}
     </div>
   );
+}
+
+/** The options keep their acknowledged values while an individual toggle is in flight. */
+function SessionToolPicker({ options, disabled, onToggle }: {
+  options: readonly AcpBooleanOption[];
+  disabled: boolean;
+  onToggle: (id: string, enabled: boolean) => void;
+}): React.ReactElement {
+  const t = useAgentsT();
+  const enabled = React.useMemo(() => options.filter((option) => option.currentValue), [options]);
+  return <Combobox.Root<AcpBooleanOption, true> multiple items={options} value={enabled}
+    itemToStringLabel={toolOptionLabel} isItemEqualToValue={sameToolOption}
+    onValueChange={(next, details) => {
+      if (details.reason !== "item-press") return;
+      details.cancel();
+      if (disabled) return;
+      const ids = new Set(next.map((option) => option.id));
+      const changed = options.find((option) => option.currentValue !== ids.has(option.id));
+      if (changed) onToggle(changed.id, ids.has(changed.id));
+    }}>
+    <Combobox.Trigger disabled={disabled} aria-label={t("chat.chooseTools")}>
+      {t("chat.chooseTools")}
+      <Combobox.Icon />
+    </Combobox.Trigger>
+    <Combobox.Popup>
+      <Combobox.Search aria-label={t("chat.searchTools")} />
+      <Combobox.Empty>{t("chat.noMatchingTools")}</Combobox.Empty>
+      <Combobox.List>{(option: AcpBooleanOption) => (
+        <Combobox.Item key={option.id} value={option} disabled={disabled}>
+          <Combobox.ItemText>{option.name}</Combobox.ItemText>
+          <Combobox.ItemIndicator />
+        </Combobox.Item>
+      )}</Combobox.List>
+    </Combobox.Popup>
+  </Combobox.Root>;
+}
+
+function toolOptionLabel(option: AcpBooleanOption): string {
+  return option.name;
+}
+
+function sameToolOption(left: AcpBooleanOption, right: AcpBooleanOption): boolean {
+  return left.id === right.id;
 }
 
 /** The visible inspector is keyed to one permitted view and session. */

@@ -14,6 +14,7 @@ interface FakeSession {
   messageIds: string[];
   updatedAt: string;
   stopReason?: string;
+  configOptions: v1.SessionConfigOption[];
   finishPrompt?: (response: v1.PromptResponse) => void;
 }
 
@@ -38,8 +39,10 @@ export class FakeAcpAgent {
   readonly permissions: Array<v1.RequestPermissionResponse | v2.RequestPermissionResponse> = [];
   readonly opened: AcpTransport[] = [];
   readonly initialized: number[] = [];
+  readonly initializedV1: v1.InitializeRequest[] = [];
   readonly created: Array<v1.NewSessionRequest | v2.NewSessionRequest> = [];
   readonly prompts: Array<v1.PromptRequest | v2.PromptRequest> = [];
+  readonly configChanges: Array<v1.SetSessionConfigOptionRequest | v2.SetSessionConfigOptionRequest> = [];
   listCalls = 0;
   promptCalls = 0;
   echoBeforeResponse = true;
@@ -48,7 +51,10 @@ export class FakeAcpAgent {
   repeatCursor = false;
   imageSupported = false;
   beforeList?: () => Promise<void>;
+  beforeNewSession?: () => Promise<void>;
   beforeModelChange?: () => Promise<void>;
+  beforeConfigChange?: () => Promise<void>;
+  initialConfigOptions: v1.SessionConfigOption[] = [];
   private session = 0;
   private turn = 0;
 
@@ -56,7 +62,8 @@ export class FakeAcpAgent {
 
   create(title = "New conversation", cwd = "/workspace"): string {
     const id = `s-${++this.session}`;
-    this.sessions.set(id, { id, title, cwd, v1History: [], v2History: [], state: "idle", messageIds: [], updatedAt: "2026-10-02T12:00:00Z" });
+    this.sessions.set(id, { id, title, cwd, v1History: [], v2History: [], state: "idle", messageIds: [],
+      updatedAt: "2026-10-02T12:00:00Z", configOptions: this.initialConfigOptions });
     return id;
   }
 
@@ -77,21 +84,19 @@ export class FakeAcpAgent {
           this.initialized.push(params.protocolVersion);
           return { protocolVersion: 2, info: { name: "test-agent", version: "1" }, capabilities: { session: this.imageSupported ? { prompt: { image: {} } } : {} } };
         })
-        .onRequest(v2.methods.agent.session.new, ({ params }) => {
+        .onRequest(v2.methods.agent.session.new, async ({ params }) => {
           this.created.push(params);
+          await this.beforeNewSession?.();
           const sessionId = this.create();
           peer.sessionId = sessionId;
-          return {
-            sessionId,
-            configOptions: this.beforeModelChange ? [{
-              type: "select", configId: "model", category: "model", name: "Model", currentValue: "default",
-              options: [{ value: "alternate", name: "Alternate" }],
-            }] : undefined,
-          };
+          if (this.beforeModelChange) this.get(sessionId).configOptions = [{
+            type: "select", id: "model", category: "model", name: "Model", currentValue: "default",
+            options: [{ value: "alternate", name: "Alternate" }],
+          }];
+          return { sessionId, configOptions: configOptionsV2(this.get(sessionId).configOptions) };
         })
-        .onRequest(v2.methods.agent.session.setConfigOption, async () => {
-          await this.beforeModelChange?.();
-          return { configOptions: [] };
+        .onRequest(v2.methods.agent.session.setConfigOption, async ({ params }) => {
+          return { configOptions: configOptionsV2(await this.setConfigOption(params)) };
         })
         .onRequest(v2.methods.agent.session.resume, async ({ params, client }) => {
           this.restored.push({ method: "session/resume", sessionId: params.sessionId, cwd: params.cwd, replayFrom: params.replayFrom });
@@ -104,7 +109,7 @@ export class FakeAcpAgent {
           await client.notify(v2.methods.client.session.update, { sessionId: session.id, update: {
             sessionUpdate: "state_update", state: session.state, ...(session.stopReason ? { stopReason: session.stopReason } : {}),
           } });
-          return {};
+          return { configOptions: configOptionsV2(session.configOptions) };
         })
         .onRequest(v2.methods.agent.session.list, ({ params }) => this.list(params.cursor))
         .onRequest(v2.methods.agent.session.prompt, async ({ params }) => {
@@ -146,21 +151,28 @@ export class FakeAcpAgent {
         const session = this.sessions.get(sessionId);
         if (!session) throw v1.RequestError.resourceNotFound(sessionId);
         if (method === "session/load") for (const note of session.v1History) await client.notify(v1.methods.client.session.update, note);
-        return {};
+        return { configOptions: session.configOptions };
       };
       const connection = v1.agent({ name: "test-agent" })
         .onRequest(v1.methods.agent.initialize, ({ params }) => {
           this.initialized.push(params.protocolVersion);
+          this.initializedV1.push(params);
           return { protocolVersion: 1, agentCapabilities: {
             loadSession: this.capabilities.load,
           promptCapabilities: { image: this.imageSupported },
             sessionCapabilities: { ...(this.capabilities.list ? { list: {} } : {}), ...(this.capabilities.resume ? { resume: {} } : {}) },
           } };
         })
-        .onRequest(v1.methods.agent.session.new, ({ params }) => {
+        .onRequest(v1.methods.agent.session.new, async ({ params }) => {
           this.created.push(params);
-          const sessionId = this.create(); peer.sessionId = sessionId; return { sessionId };
+          await this.beforeNewSession?.();
+          const sessionId = this.create();
+          peer.sessionId = sessionId;
+          return { sessionId, configOptions: this.get(sessionId).configOptions };
         })
+        .onRequest(v1.methods.agent.session.setConfigOption, async ({ params }) => ({
+          configOptions: await this.setConfigOption(params),
+        }))
         .onRequest(v1.methods.agent.session.load, ({ params, client }) => restore(params, client, "session/load"))
         .onRequest(v1.methods.agent.session.resume, ({ params, client }) => restore(params, client, "session/resume"))
         .onRequest(v1.methods.agent.session.list, ({ params }) => this.list(params.cursor))
@@ -263,6 +275,21 @@ export class FakeAcpAgent {
     return { sessions, ...(start + 2 < all.length ? { nextCursor: this.repeatCursor && cursor ? cursor : String(start + 2) } : {}) };
   }
 
+  private async setConfigOption(request: v1.SetSessionConfigOptionRequest | v2.SetSessionConfigOptionRequest) {
+    this.configChanges.push(request);
+    const { sessionId, configId, value } = request;
+    await this.beforeConfigChange?.();
+    if (configId === "model") await this.beforeModelChange?.();
+    const session = this.get(sessionId);
+    session.configOptions = session.configOptions.map((option) => {
+      if (option.id !== configId) return option;
+      if (option.type === "boolean" && typeof value === "boolean") return { ...option, currentValue: value };
+      if (option.type === "select" && typeof value === "string") return { ...option, currentValue: value };
+      return option;
+    });
+    return session.configOptions;
+  }
+
   private get(id: string): FakeSession {
     const session = this.sessions.get(id);
     if (!session) throw new Error(`Unknown test session ${id}`);
@@ -273,4 +300,11 @@ export class FakeAcpAgent {
     this.get(note.sessionId).v2History.push(note);
     await Promise.all([...this.peers].filter((peer) => peer.sessionId === note.sessionId).map((peer) => peer.sendV2?.(note)));
   }
+}
+
+function configOptionsV2(options: v1.SessionConfigOption[]): v2.SessionConfigOption[] {
+  return options.map(({ id, ...option }) => option.type === "select" ? {
+    ...option, configId: id,
+    options: option.options.flatMap((entry) => "options" in entry ? entry.options : [entry]),
+  } : { ...option, configId: id });
 }

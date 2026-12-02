@@ -208,11 +208,11 @@ test.each(["New", "history"] as const)("first %s selection replaces the empty UR
 
   let resolveModel!: () => void;
   const configuring = new Promise<void>((resolve) => { resolveModel = resolve; });
-  agent.beforeModelChange = vi.fn(() => configuring);
+  agent.beforeNewSession = vi.fn(() => configuring);
   const input = screen.getByRole<HTMLTextAreaElement>("textbox");
   await waitFor(() => expect(newSession().disabled).toBe(false));
   fireEvent.click(newSession());
-  await waitFor(() => expect(agent.beforeModelChange).toHaveBeenCalledOnce());
+  await waitFor(() => expect(agent.beforeNewSession).toHaveBeenCalledOnce());
   expect(input.disabled).toBe(true);
   fireEvent.keyDown(input, { key: "Enter" });
   expect(agent.promptCalls).toBe(0);
