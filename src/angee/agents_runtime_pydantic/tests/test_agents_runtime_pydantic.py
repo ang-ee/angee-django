@@ -393,12 +393,13 @@ def test_buffered_skipped_and_resumed_deferred_calls_preserve_real_status() -> N
     def turn(
         parts: list[ToolCallPart] | list[TextPart],
         *,
+        prompt: str = "Read the note.",
         history: list[ModelMessage] | None = None,
         deferred: DeferredToolResults | None = None,
     ) -> Any:
         saved.clear()
         return run(
-            prompt=None if deferred is not None else "Read the note.",
+            prompt=None if deferred is not None else prompt,
             history=history or [],
             deferred=deferred,
             instructions="",
@@ -422,6 +423,12 @@ def test_buffered_skipped_and_resumed_deferred_calls_preserve_real_status() -> N
     assert [request["tool_call_id"] for request in pending.approval_requests] == ["read-1"]
     assert [item["status"] for item in saved] == ["pending"]
     history = ModelMessagesTypeAdapter.validate_python(pending.replay_state)
+
+    oversized = turn([read], prompt="x" * pydantic_runner.MAX_RESTRICTED_HISTORY_BYTES)
+    assert oversized.kind == "failed"
+    assert oversized.error == "Deferred tools exceed the replay budget."
+    assert not oversized.approval_requests
+    assert not oversized.replay_state
 
     for approved, expected in (
         (False, ["pending", "failed"]),

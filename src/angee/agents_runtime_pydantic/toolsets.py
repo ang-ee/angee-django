@@ -191,7 +191,9 @@ class AngeeToolset(AbstractToolset[Any]):
         sources = (result.meta or {}).get(PUBLIC_SOURCES_META)
         if isinstance(sources, dict):
             if len(canonical_json(json_safe(sources))) > MAX_TOOL_RESULT_CHARS:
-                raise ModelRetry("The tool source metadata was too large. Narrow the query and try again.")
+                if self.access.selected_only:
+                    raise ModelRetry("The tool source metadata was too large. Narrow the query and try again.")
+                return ToolReturn(value, content="Source metadata was omitted because it exceeded the size limit.")
             return ToolReturn(value, metadata={PUBLIC_SOURCES_META: sources})
         return value
 

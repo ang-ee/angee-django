@@ -58,7 +58,7 @@ _TOOL_RESULT_OMITTED = "[Tool result omitted from replay to fit the history budg
 _TURN_DETAILS_OMITTED = "[Details of this turn omitted from replay for size.]"
 _QUESTION_OMITTED = "[Previous question omitted from replay for size.]"
 _ANSWER_OMITTED = "[Previous answer omitted from replay for size.]"
-_RESTRICTED_APPROVAL_ERROR = "This agent does not support deferred tool requests."
+_DEFERRED_REPLAY_ERROR = "Deferred tools exceed the replay budget."
 
 type SessionOutput = str | DeferredToolRequests
 """The native output handled by both the turn outcome and the ACP transcript."""
@@ -90,12 +90,14 @@ class PydanticAISessionRunner(SessionRunner):
 
         agent = session.agent
         bounded = agent.runtime_backend.bounded_chat
-        if bounded and deferred_results:
-            return TurnOutcome(kind="failed", error=_RESTRICTED_APPROVAL_ERROR)
         deployment = agent.require_inference_deployment()
         history = ModelMessagesTypeAdapter.validate_python(session.replay_state or [])
         if bounded:
-            history = _bounded_history(history, budget=MAX_RESTRICTED_HISTORY_BYTES, compact_latest=True)
+            history = _bounded_history(
+                history, budget=MAX_RESTRICTED_HISTORY_BYTES, compact_latest=not deferred_results,
+            )
+            if deferred_results and not history:
+                return TurnOutcome(kind="failed", error=_DEFERRED_REPLAY_ERROR)
         toolsets = toolsets_for_session(session)
         inference_model = agent.inference_model()
         requested: ModelSettings = {"thinking": False} if bounded else {}
@@ -127,7 +129,6 @@ class PydanticAISessionRunner(SessionRunner):
             model_settings=model_settings,
             search_tools=agent.resource_reader and not agent.runtime_backend.native_read_tools_only,
             bounded=bounded,
-            allow_deferred=not bounded,
             deployment_check=_DeploymentCheck(agent, deployment, bounded=bounded) if deployment else None,
         )
 
@@ -146,7 +147,6 @@ class PydanticAISessionRunner(SessionRunner):
         model_settings: ModelSettings | None = None,
         search_tools: bool = True,
         bounded: bool = False,
-        allow_deferred: bool = True,
         deployment_check: _DeploymentCheck | None = None,
     ) -> TurnOutcome:
         async with asyncio.timeout(deadline - monotonic()), inference_model as model:
@@ -193,13 +193,11 @@ class PydanticAISessionRunner(SessionRunner):
             usage = normalize_inference_usage(result.usage)
             output = result.output
             pending = isinstance(output, DeferredToolRequests)
-            if pending and not allow_deferred:
-                return TurnOutcome(kind="failed", usage=usage, error=_RESTRICTED_APPROVAL_ERROR)
             messages = _without_binary_content(result.all_messages())
             if bounded:
                 messages = _bounded_history(messages, budget=MAX_RESTRICTED_HISTORY_BYTES, compact_latest=not pending)
                 if pending and not messages:
-                    return TurnOutcome(kind="failed", usage=usage, error="Deferred tools exceed the replay budget.")
+                    return TurnOutcome(kind="failed", usage=usage, error=_DEFERRED_REPLAY_ERROR)
             replay_state = ModelMessagesTypeAdapter.dump_python(messages, mode="json")
             if isinstance(output, DeferredToolRequests):
                 requests = approval_requests(output)
@@ -297,7 +295,9 @@ def _bounded_history(
         return list(messages)
     starts = [
         index for index, message in enumerate(messages)
-        if isinstance(message, ModelRequest) and any(isinstance(part, UserPromptPart) for part in message.parts)
+        if isinstance(message, ModelRequest)
+        and any(isinstance(part, UserPromptPart) for part in message.parts)
+        and not any(isinstance(part, ToolReturnPart) for part in message.parts)
     ]
     suffix: list[ModelMessage] = []
     for start in reversed(starts):

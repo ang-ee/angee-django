@@ -22,8 +22,6 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
-from pydantic_ai.toolsets import ApprovalRequiredToolset
-from pydantic_ai.toolsets.function import FunctionToolset
 from rebac import RelationshipTuple, current_actor, system_context, to_object_ref, write_relationships
 
 from angee.agents.context import admitted_view_context, render_view_context
@@ -111,11 +109,12 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
             ("read_probe", read_probe, True, True),
             ("write_probe", forbidden_probe, False, True),
             ("unselected_probe", forbidden_probe, True, False),
+            ("approval_probe", forbidden_probe, True, True),
         ):
             registry.add_tool(Tool.from_function(
                 body, name=name, annotations=ToolAnnotations(readOnlyHint=read_only), meta=ACTOR_EXECUTION_META,
             ))
-            row = MCPTool.objects.create(server=server, name=name)
+            row = MCPTool.objects.create(server=server, name=name, requires_approval=name == "approval_probe")
             if selected:
                 agent.mcp_tools.add(row)
             else:
@@ -329,29 +328,3 @@ def test_restricted_history_marks_oversized_dialogue_and_refuses_an_overbudget_c
         assert "current turn exceeds the model request budget" in refused.error
         assert session.replay_state == previous
     assert len(requests) == 1
-
-
-def test_restricted_runtime_does_not_persist_a_deferred_turn(
-    settings: Any, monkeypatch: pytest.MonkeyPatch, capture_tasks: list[Any],
-) -> None:
-    del capture_tasks
-    owner = create_user("restricted-deferred-owner")
-    agent, _model = _chat(settings, owner=owner)
-
-    def approval_only() -> str:
-        pytest.fail("An unapproved call cannot execute.")
-
-    monkeypatch.setattr(
-        runner_module, "toolsets_for_session",
-        lambda selected: [ApprovalRequiredToolset(FunctionToolset([approval_only]))],
-    )
-    monkeypatch.setattr(Agent, "inference_model", lambda selected: TestModel(call_tools=["approval_only"]))
-    session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
-    turn = session.post("Do the approval-only thing", actor=owner)
-    run_session.run(session.pk)
-    with system_context(reason="test bounded runtime rejects deferred turns"):
-        turn.refresh_from_db()
-        session.refresh_from_db()
-        assert turn.status == TurnStatus.FAILED
-        assert "does not support deferred tool requests" in turn.error
-        assert session.replay_state == []
