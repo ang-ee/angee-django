@@ -1,6 +1,7 @@
 import { useAuthoredQuery } from "@angee/refine";
 import {
   Code,
+  ErrorBanner,
   InlineEmpty,
   NavLink,
   RowsListView,
@@ -75,7 +76,7 @@ export function PrincipalAccessTab(): React.ReactElement {
   const query = useAuthoredQuery(
     IamPrincipalAccess,
     subject ? { subject } : undefined,
-    { enabled: Boolean(subject), models: IAM_ROLE_MUTATION_INVALIDATES },
+    { enabled: Boolean(subject), models: IAM_ROLE_MUTATION_INVALIDATES, errorNotification: false },
   );
   const access = query.data?.iam_principal_access;
   const roles = React.useMemo(() => access?.roles ?? [], [access?.roles]);
@@ -107,10 +108,11 @@ export function PrincipalAccessTab(): React.ReactElement {
   ], [scope, t]);
 
   if (chrome.record && !subject) return <InlineEmpty label={t("principalAccess.missingSubject")} />;
+  if (query.error) return <ErrorBanner description={query.error.message} />;
 
   // Until the enclosing record and then its access resolve, the lists draw their own skeleton rows and
   // the sections claim no count.
-  const list = { fetching: !chrome.record || query.isFetching, error: query.error, selectable: false, scope: "local" } as const;
+  const list = { fetching: !chrome.record || query.isFetching, selectable: false, scope: "local" } as const;
   return (
     <div className="grid gap-6">
       <section className="grid gap-2">

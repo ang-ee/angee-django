@@ -6,7 +6,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Row } from "@angee/metadata";
 import { testDataResource } from "@angee/metadata/testing";
 import type { DataProvider } from "@angee/refine";
-import { Form, ToastProvider, parsePageActions, type FormProps, type ResourceListProps } from "@angee/ui";
+import { Form, ToastProvider, parsePageActions, parsePageFields, type FormProps, type ResourceListProps } from "@angee/ui";
 import { createUiTestProviders } from "@angee/ui/testing";
 
 import { AgentCataloguePermissions } from "../documents";
@@ -46,12 +46,16 @@ afterEach(() => {
   mocks.record = null;
 });
 
-function formActions(props = mocks.props) {
+function formChildren(props = mocks.props) {
   const form = React.Children.toArray(props?.children).find(
     (child) => React.isValidElement(child) && child.type === Form,
   );
   if (!React.isValidElement<FormProps>(form)) throw new Error("Expected a Form declaration");
-  return parsePageActions(form.props.children);
+  return form.props.children;
+}
+
+function formActions(props = mocks.props) {
+  return parsePageActions(formChildren(props));
 }
 
 describe("agent record page", () => {
@@ -67,6 +71,36 @@ describe("agent record page", () => {
 
     expect(formActions().map(({ id }) => id)).toEqual(["create-from-template"]);
     expect(mocks.props?.returning).toContain("permissions");
+  });
+
+  test("a callable embedded agent opens in Chat without operator panels", () => {
+    render(<Provider><ToastProvider><AgentsPage /></ToastProvider></Provider>);
+    const embedded = { can_chat: true, runs_in_process: true, expects_service: false, permissions: ["call"] };
+    const external = { runs_in_process: false, expects_service: true };
+    const tabs = mocks.props?.recordTabs ?? [];
+    for (const id of ["service", "workspace"]) {
+      const tab = tabs.find((entry) => entry.id === id);
+      expect(tab?.visibleWhen?.(embedded, null)).toBe(false);
+      expect(tab?.visibleWhen?.(external, null)).toBe(true);
+    }
+    const defaultTab = mocks.props?.defaultRecordTab;
+    if (typeof defaultTab !== "function") throw new Error("Expected the agent's default tab rule");
+    expect(defaultTab(embedded)).toBe("chat");
+    expect(defaultTab({ ...embedded, permissions: [] })).toBeUndefined();
+    expect(defaultTab({ ...embedded, can_chat: false })).toBeUndefined();
+  });
+
+  test("shows configured status for a private model and preserves the ordinary field for other states", () => {
+    render(<Provider><ToastProvider><AgentsPage /></ToastProvider></Provider>);
+    const fields = parsePageFields(formChildren());
+    const model = fields.find((field) => field.name === "model");
+    const configured = fields.find((field) => field.name === "model_configured");
+    expect(configured).toMatchObject({ readOnly: true, options: [{ value: "true", label: "Configured (details restricted)" }] });
+    const privateModel = { model: null, model_configured: true };
+    const readableModel = { model: { id: "mdl_example" }, model_configured: true };
+    const unsetModel = { model: null, model_configured: false };
+    expect([privateModel, readableModel, unsetModel].map((row) => model?.showWhen?.(row))).toEqual([false, true, true]);
+    expect([privateModel, readableModel, unsetModel].map((row) => configured?.showWhen?.(row))).toEqual([true, false, false]);
   });
 
   test.each([true, false])("raw creation follows the server permission while the template factory stays available (permitted: %s)", async (allowed) => {
