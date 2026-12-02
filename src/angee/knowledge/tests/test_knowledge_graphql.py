@@ -9,6 +9,7 @@ import pytest
 from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from graphql import GraphQLInputObjectType
 from rebac import actor_context, system_context, to_subject_ref
 from rebac.roles import grant
 
@@ -194,6 +195,15 @@ def test_page_resource_emits_nested_word_count_subtitle_fact() -> None:
     assert wire["subtitle"]["wordCount"] == "markdown.word_count"
 
 
+@pytest.mark.parametrize(("name", "extension_fields"), [("public", set()), ("console", {"tags"})])
+def test_page_insert_input_exposes_only_author_fields(name: str, extension_fields: set[str]) -> None:
+    """Only user-supplied fields and declared input extensions can create a page."""
+
+    insert_input = _schema(name)._schema.get_type("pages_insert_input")
+    assert isinstance(insert_input, GraphQLInputObjectType)
+    assert set(insert_input.fields) == {"vault", "parent", "title", "icon"} | extension_fields
+
+
 def test_create_vault_and_page_flow(db: None) -> None:
     """Vault insertion and concrete page creation use Knowledge-owned factories."""
 
@@ -221,7 +231,7 @@ def test_create_vault_and_page_flow(db: None) -> None:
             schema,
             """
             mutation CreatePage($vault: ID!) {
-              create_page(vault: $vault, title: "Reading list") {
+              create_page(vault: $vault, title: "Reading list", kind: "folder") {
                 id title kind vault vault_label parent created_by_label
               }
             }
@@ -231,9 +241,29 @@ def test_create_vault_and_page_flow(db: None) -> None:
         )
     )["create_page"]
     assert page["title"] == "Reading list"
-    assert page["kind"] == "note"
+    assert page["kind"] == "folder"
     assert page["vault_label"] == "Research"
     assert page["parent"] is None
+
+    child = result_data(execute_schema(
+        schema,
+        """
+        mutation InsertPage($vault: ID!, $parent: ID!) {
+          insert_pages_one(object: {vault: $vault, parent: $parent, title: "Reading notes", icon: "book"}) {
+            id title icon kind parent created_by_label
+          }
+        }
+        """,
+        {"vault": vault["id"], "parent": page["id"]},
+        user=alice,
+    ))["insert_pages_one"]
+    child_id = child.pop("id")
+    assert child == {
+        "title": "Reading notes", "icon": "book", "kind": "note",
+        "parent": page["id"], "created_by_label": "alice",
+    }
+    with actor_context(alice):
+        assert Page.objects.get(sqid=child_id).updated_by_id == alice.pk
 
 
 def test_anonymous_create_vault_is_denied_with_a_code(db: None) -> None:

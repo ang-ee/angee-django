@@ -500,6 +500,7 @@ _PAGE_RESOURCE = hasura_model_resource(
     sortable=["title", "created_at", "updated_at", "trashed_at"],
     aggregatable=["id"],
     groupable=["vault", "vault__name", "updated_at"],
+    insertable=["vault", "parent", "title", "icon"],
     updatable=["title", "icon", "parent"],
     field_id_decode={
         "vault": public_pk_decoder(Vault),
