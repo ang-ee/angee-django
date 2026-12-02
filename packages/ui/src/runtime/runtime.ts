@@ -414,7 +414,7 @@ export function useResourceRoute(resource: string, search?: RouteHrefSearch): st
   return route ? routeHref.maybe(route.collection, undefined, search) : undefined;
 }
 
-function useResourceRoutes(resource: string): RuntimeResourceRoutes | undefined {
+export function useResourceRoutes(resource: string): RuntimeResourceRoutes | undefined {
   const metadata = useSchemaFieldMetadata();
   const canonicalResource = useMemo(() => {
     if (!resource) return "";

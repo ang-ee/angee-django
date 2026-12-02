@@ -24,6 +24,7 @@ import { useAgentsT } from "../i18n";
 import { AgentChooser } from "./AgentChooser";
 import { SlashCommandComposer } from "./slash-commands";
 import { AgentPermission } from "./AgentPermission";
+import { ToolResultLinks } from "./ToolResultLinks";
 import type { AgentChatView, AgentRosterItem, McpServerConfig } from "../documents";
 
 /** The selected agent, the view it chats about and the chat surface's presentation inputs. */
@@ -32,9 +33,7 @@ export interface AgentChatProps {
   view: AgentChatView;
   modelHandle?: string;
   agents?: readonly AgentRosterItem[];
-  selectedAgentId?: string;
   onSelectAgent?: (id: string) => void;
-  fallbackName?: string;
   sessionId?: string;
   protocolVersion?: 1 | 2;
   onSessionChange?: (id: string) => void;
@@ -43,18 +42,14 @@ export interface AgentChatProps {
 }
 
 /**
- * Chat with a running agent over ACP; every agent speaks it. The
+ * Chat with an agent over ACP. The
  * surface is the `@angee/ui` chat primitives: a dense top bar (an agent chooser + a single
  * ⋯ overflow holding Settings/Reconnect/Clear), streamed markdown replies, reasoning frames,
  * and tool-call cards. `modelHandle` (when known) labels the agent's model in the bar + the
  * Settings dialog.
  *
- * When `agents` + `onSelectAgent` are passed, the bar's leading slot is an `AgentChooser`
- * (the session/thread switcher); selecting drives `onSelectAgent`, which the caller routes
- * into its keep-alive selection — never back into this component's `agentId` (that would
- * reset the runtime). Without them (e.g. the AgentsPage detail Chat tab) the bar shows a
- * static agent label. `fallbackName`/`modelHandle` label the chooser before the `AgentRoster`
- * loads or for a default agent not yet in the list.
+ * With a roster and selection callback, the bar switches between per-agent chats.
+ * The sessions page and record chat use a static label.
  */
 export function AgentChat(props: AgentChatProps): React.ReactElement {
   const runtimeState = useAcpRuntime({ agentId: props.agentId, view: props.view, knownSessionId: props.sessionId,
@@ -72,9 +67,7 @@ function AgentChatContent({
   view,
   modelHandle,
   agents,
-  selectedAgentId,
   onSelectAgent,
-  fallbackName,
   runtimeState,
 }: AgentChatProps & { runtimeState: AcpRuntime }): React.ReactElement {
   const statusTone = useStatusTone();
@@ -115,12 +108,11 @@ function AgentChatContent({
               {agents && onSelectAgent ? (
                 <AgentChooser
                   agents={agents}
-                  value={selectedAgentId ?? agentId}
+                  value={agentId}
                   onSelect={onSelectAgent}
                   status={status}
                   statusLabel={statusLabel}
-                  fallbackName={fallbackName}
-                  fallbackHandle={effectiveModelHandle}
+                  modelHandle={effectiveModelHandle}
                 />
               ) : (
                 <span className="flex min-w-0 items-center gap-2">
@@ -442,13 +434,16 @@ const ToolPart: ToolCallMessagePartComponent = ({ toolName, args }) => {
   // `convertMessage`); `ToolFallback` renders them.
   const bag = args as { status?: string; input?: unknown; result?: unknown; isError?: boolean };
   return (
-    <ToolFallback
-      toolName={toolName}
-      status={bag.status}
-      input={bag.input}
-      result={bag.result}
-      isError={bag.isError === true}
-    />
+    <>
+      <ToolFallback
+        toolName={toolName}
+        status={bag.status}
+        input={bag.input}
+        result={bag.result}
+        isError={bag.isError === true}
+      />
+      {bag.status === "completed" && bag.isError !== true ? <ToolResultLinks result={bag.result} /> : null}
+    </>
   );
 };
 

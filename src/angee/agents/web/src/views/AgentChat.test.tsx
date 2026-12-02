@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { useState } from "react";
-import { AppRuntimeProvider } from "@angee/ui";
+import { AppRuntimeProvider, createRouteHref } from "@angee/ui";
+import { testDataResource, testQueryField, testResourceQuery } from "@angee/metadata/testing";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { FakeAcpAgent } from "../acp-test-agent";
-import { createAcpTestProviders } from "../acp-test-providers";
+import { createAcpTestProviders, type AcpProviderOptions } from "../acp-test-providers";
 
 import type { AgentRosterItem } from "../documents";
 import { AgentChat } from "./AgentChat";
@@ -17,12 +18,12 @@ vi.mock("../acp-transport", async (original) => ({
 const disposals: Array<() => void> = [];
 afterEach(() => { cleanup(); disposals.splice(0).forEach((dispose) => dispose()); });
 
-function native() {
-  const agent = new FakeAcpAgent(1);
-  const providers = createAcpTestProviders(agent);
+function native(version: 1 | 2 = 1, options: AcpProviderOptions = {}) {
+  const agent = new FakeAcpAgent(version);
+  const providers = createAcpTestProviders(agent, version, options);
   disposals.push(() => agent.close(), providers.clearClients);
   transport.open.mockImplementation(agent.open);
-  return providers.Provider;
+  return { Provider: providers.Provider, agent };
 }
 
 const props = {
@@ -33,7 +34,7 @@ const props = {
 
 describe("agent chat composition", () => {
   test("Settings opened from conversation options returns focus there on Escape", async () => {
-    const Provider = native();
+    const { Provider } = native();
     render(<Provider><AppRuntimeProvider runtime={{}}><AgentChat {...props} sessionId={undefined} /></AppRuntimeProvider></Provider>);
     const options = await screen.findByRole("button", { name: "Conversation options" });
     fireEvent.click(options);
@@ -47,14 +48,14 @@ describe("agent chat composition", () => {
   });
 
   test("an explicit protocol the agent does not speak fails clearly", async () => {
-    const Provider = native();
+    const { Provider } = native();
     render(<Provider><AppRuntimeProvider runtime={{}}><AgentChat {...props} protocolVersion={2} /></AppRuntimeProvider></Provider>);
     expect(await screen.findByText("This agent uses an unsupported chat protocol.")).toBeTruthy();
   });
   test("the chooser in the bar switches the ACP chat to another agent", async () => {
-    const Provider = native();
+    const { Provider } = native();
     const agents: AgentRosterItem[] = ["external", "opencode"].map((id) => ({
-      id, name: id, runtime_status: "RUNNING" as const, is_template: false, updated_at: "2026-09-21", model: null,
+      agent_id: id, agent_name: id, status: "running", model_handle: "",
     }));
     function Switcher() {
       const [selected, select] = useState("external");
@@ -73,4 +74,94 @@ describe("agent chat composition", () => {
     expect((await screen.findByRole("combobox", { name: "Switch agent" })).textContent).toContain("opencode");
     expect(await screen.findByRole("textbox")).toBeTruthy();
   });
+});
+
+test("renders completed tool sources outside the inspector in live and restored chat", async () => {
+  const resource = testDataResource("notes.Note", {
+    query: testResourceQuery({ fields: { topic: testQueryField("topic") } }),
+  });
+  const { Provider, agent } = native(2, { resources: [resource] });
+  const runtime = {
+    routeHref: createRouteHref([
+      { name: "notes.list", path: "/notes" },
+      { name: "notes.inbox", path: "/notes/inbox" },
+      { name: "notes.record", path: "/notes/$id" },
+      { name: "profile", path: "/profile" },
+    ]),
+    routesByResource: {
+      "notes.Note": {
+        collection: "notes.list",
+        collectionAlternates: ["notes.inbox"],
+        record: { name: "notes.record", param: "id" },
+      },
+    },
+  };
+  const chat = () => <Provider><AppRuntimeProvider runtime={runtime}>
+    <AgentChat agentId="agt-1" view={props.view} />
+  </AppRuntimeProvider></Provider>;
+  const first = render(chat());
+  const input = await screen.findByPlaceholderText("Message the agent…");
+  fireEvent.change(input, { target: { value: "Find the review notes" } });
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  await waitFor(() => expect(agent.sessions.get("s-1")?.state).toBe("running"));
+
+  const filter = { topic: { exact: "Summer review" } };
+  await act(async () => {
+    await agent.update("s-1", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "note-search",
+      title: "Find notes",
+      status: "completed",
+      rawOutput: {
+        references: [
+          { model: "notes.Note", id: "nte_1", label: "Summer review note", pointer: "summary", href: "/wrong" },
+          { model: "notes.Note", id: "..", label: "Malformed identity" },
+        ],
+        queries: [
+          { resource: "notes.Note", label: "All matching notes", filter },
+          { resource: "notes.Note", route: "notes.inbox", label: "Matching inbox notes", filter, href: "/wrong" },
+          { resource: "notes.Note", route: "profile", label: "Unrelated route", filter },
+          { resource: "notes.Note", route: "unknown", label: "Unknown route", filter },
+          { resource: "notes.Note", route: "notes.record", label: "Record route", filter },
+          { resource: "notes.Missing", route: "notes.inbox", label: "Unknown resource", filter },
+          { resource: "notes.Note", label: "Empty filter", filter: {} },
+          { resource: "notes.Note", label: "Partly invalid filter", filter: { ...filter, forbidden: { exact: "x" } } },
+        ],
+      },
+    });
+    await agent.update("s-1", {
+      sessionUpdate: "tool_call_update",
+      toolCallId: "failed-search",
+      title: "Unavailable notes",
+      status: "failed",
+      rawOutput: { references: [{ model: "notes.Note", id: "nte_2", label: "Failed result" }] },
+    });
+    await agent.finish("s-1");
+  });
+
+  async function expectSources(): Promise<void> {
+    const reference = await screen.findByRole("link", { name: "Summer review note" });
+    expect(reference.getAttribute("href")).toBe("/notes/nte_1");
+    expect(reference.closest("details")).toBeNull();
+    const matches = [
+      { label: "All matching notes", path: "/notes" },
+      { label: "Matching inbox notes", path: "/notes/inbox" },
+    ];
+    for (const { label, path } of matches) {
+      const link = screen.getByRole<HTMLAnchorElement>("link", { name: label });
+      const url = new URL(link.href);
+      expect(url.pathname).toBe(path);
+      expect(JSON.parse(url.searchParams.get("filter")!)).toEqual(filter);
+      expect(link.closest("details")).toBeNull();
+    }
+    expect(screen.getAllByRole("link")).toHaveLength(3);
+  }
+
+  await expectSources();
+  first.unmount();
+  render(chat());
+  await expectSources();
+  expect(agent.created).toHaveLength(1);
 });

@@ -426,6 +426,7 @@ export {
   type RelationOptionsResult,
 } from "./relation/relation-options";
 export * from "./resource/resource-view-model";
+export { useResourceViewHref } from "./resource/resource-view-href";
 export {
   ResourceViewProvider,
   useResourceView,
