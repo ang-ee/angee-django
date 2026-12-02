@@ -8,6 +8,7 @@ import {
   MessagePrimitive,
   ThreadPrimitive,
   useAttachment,
+  useAuiState,
   useMessage,
   unstable_useThreadMessageIds,
   type ImageMessagePartComponent,
@@ -46,7 +47,7 @@ export interface AgentChatProps {
 /**
  * Chat with an agent over ACP. The
  * surface is the `@angee/ui` chat primitives: a dense top bar (an agent chooser + a single
- * ⋯ overflow holding Settings/Reconnect/Clear), streamed markdown replies, reasoning frames,
+ * ⋯ overflow holding conversation actions), streamed markdown replies, reasoning frames,
  * and tool-call cards. `modelHandle` (when known) labels the agent's model in the bar + the
  * Settings dialog.
  *
@@ -80,7 +81,7 @@ function AgentChatContent({
     status,
     error,
     reconnect,
-    clear,
+    sessions,
     mcpServers,
     availableCommands,
     imageSupported,
@@ -144,16 +145,13 @@ function AgentChatContent({
           end={
             <ActionMenu label={null} aria-label={t("chat.conversationOptions")}
               glyph="more-horizontal" size="iconSm" align="end">
+              <NewConversationAction sessions={sessions} />
+              <DropdownMenu.Separator />
               <ActionTrigger glyph="settings" onClick={() => setSettingsOpen(true)}>
                 {t("chat.settings")}
               </ActionTrigger>
               <ActionTrigger glyph="link" onClick={reconnect}>
                 {t("chat.reconnect")}
-              </ActionTrigger>
-              {/* Clear is destructive → last, after a separator. */}
-              <DropdownMenu.Separator />
-              <ActionTrigger variant="danger" glyph="trash" onClick={clear}>
-                {t("chat.clear")}
               </ActionTrigger>
               <SettingsDialog
                 open={settingsOpen}
@@ -240,6 +238,14 @@ function AgentChatContent({
       </div>
     </AssistantRuntimeProvider>
   );
+}
+
+function NewConversationAction({ sessions }: { sessions: AcpSessionNavigation }): React.ReactElement {
+  const t = useAgentsT();
+  const running = useAuiState(({ thread }) => thread.isRunning);
+  return <ActionTrigger glyph="plus" disabled={!sessions.ready || running} onClick={sessions.create}>
+    {t("chat.newConversation")}
+  </ActionTrigger>;
 }
 
 /** Native id scopes survive session replacement and message-id reconciliation. */

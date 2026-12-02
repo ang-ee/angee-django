@@ -77,6 +77,41 @@ describe("agent chat composition", () => {
   });
 });
 
+test("New conversation starts an independent ACP session and keeps the earlier history", async () => {
+  const { Provider, agent } = native(2);
+  const earlierId = await agent.history("Earlier question", "Earlier answer");
+  const onSessionChange = vi.fn();
+  const chat = (sessionId: string) => <Provider>
+    <AgentChat agentId="agt-1" view={props.view} sessionId={sessionId} onSessionChange={onSessionChange} />
+  </Provider>;
+  const mounted = render(chat(earlierId));
+  await screen.findByText("Earlier answer");
+
+  fireEvent.change(screen.getByPlaceholderText("Message the agent…"), { target: { value: "Follow-up" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await screen.findByRole("button", { name: "Stop" });
+  await waitFor(() => expect(agent.sessions.get(earlierId)?.state).toBe("running"));
+  fireEvent.click(screen.getByRole("button", { name: "Conversation options" }));
+  const action = await screen.findByRole<HTMLButtonElement>("menuitem", { name: "New conversation" });
+  const actionDisabled = () => action.disabled || action.getAttribute("aria-disabled") === "true";
+  expect(actionDisabled()).toBe(true);
+
+  await act(async () => { await agent.finish(earlierId); });
+  await waitFor(() => expect(actionDisabled()).toBe(false));
+  fireEvent.click(action);
+
+  await waitFor(() => expect(onSessionChange).toHaveBeenCalledExactlyOnceWith("s-2"));
+  expect(screen.queryByText("Earlier answer")).toBeNull();
+  fireEvent.change(screen.getByPlaceholderText("Message the agent…"), { target: { value: "New question" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(agent.prompts.at(-1)?.sessionId).toBe("s-2"));
+
+  mounted.unmount();
+  render(chat(earlierId));
+  await screen.findByText("Earlier answer");
+  expect(screen.queryByText("New question")).toBeNull();
+});
+
 test("keyboard agent selection focuses the visible drawer trigger", async () => {
   const roster: AgentRosterItem[] = [
     { agent_id: "agt-1", agent_name: "Scout", status: "running", model_handle: "", runs_in_process: true, session_id: null },

@@ -36,7 +36,6 @@ export interface AcpRuntime {
   status: AcpStatus;
   error: string | null;
   reconnect: () => void;
-  clear: () => void;
   mcpServers: Record<string, McpServerConfig>;
   modelHandle: string;
   availableCommands: readonly AvailableCommand[];
@@ -283,9 +282,10 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       ...(connection.protocolVersion === 2 ? { _meta: { [ACP_META_NAMESPACE]: { context: agentChatViewInput(viewRef.current) } } } : {}),
     });
     if (connectionRef.current !== connection) throw new Error(t("chat.responseFailed"));
+    await selectSessionModel(connection, created, config.model_handle, t("chat.modelUnavailable", { model: config.model_handle }));
+    if (connectionRef.current !== connection) throw new Error(t("chat.responseFailed"));
     sessionIdRef.current = created.sessionId;
     sessionCwdRef.current = "/workspace";
-    await selectSessionModel(connection, created, config.model_handle, t("chat.modelUnavailable", { model: config.model_handle }));
     refreshRef.current();
     return created.sessionId;
   }, [t]);
@@ -379,7 +379,6 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     } catch { setError(t("chat.responseFailed")); }
   }, [dismissPermissions, t]);
   const reconnect = React.useCallback(() => setReconnectNonce((nonce) => nonce + 1), []);
-  const clear = React.useCallback(() => setMessages([]), [setMessages]);
   const attachRecord = React.useCallback(() => setRecordOverride({ viewKey: stableKey(agentChatViewInput(viewRef.current)), attached: true }), [setRecordOverride]);
   const clearRecord = React.useCallback(() => setRecordOverride({ viewKey: stableKey(agentChatViewInput(viewRef.current)), attached: false }), [setRecordOverride]);
   const renderContext = React.useCallback(() => fetchSystemContext(renderPrompt, agentId, agentChatViewInput(viewRef.current)), [agentId, renderPrompt]);
@@ -403,10 +402,16 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   }, [bindSession, reconnect]);
   const newSession = React.useCallback(() => {
     if (sendingRef.current || statusRef.current !== "ready") return;
+    sendingRef.current = true;
+    setSending(true);
+    setError(null);
     void createSession().then((id) => {
       bindSession(id, "/workspace");
       optionsRef.current.onSessionChange?.(id);
-    }).catch(() => setError(t("chat.responseFailed")));
+    }).catch(() => setError(t("chat.responseFailed"))).finally(() => {
+      sendingRef.current = false;
+      setSending(false);
+    });
   }, [createSession, bindSession, t]);
   const answerPermission = React.useCallback((id: number, optionId: string, reason?: string) => {
     const pending = pendingPermissions.current.get(id);
@@ -447,7 +452,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     select: selectSession, create: newSession, refresh: refreshSessions,
   }), [activeSessionId, navigationAvailable, status, sending, sessionQuery.data, sessionQuery.isFetching, sessionQuery.hasNextPage, sessionQuery.isFetchingNextPage, sessionQuery.error, t, selectSession, newSession, refreshSessions]);
   return {
-    runtime, protocolVersion: client?.protocolVersion, status, error, reconnect, clear,
+    runtime, protocolVersion: client?.protocolVersion, status, error, reconnect,
     mcpServers: endpoint?.mcp_servers ?? {}, modelHandle: endpoint?.model_handle ?? "",
     availableCommands: session.availableCommands, imageSupported, recordAttached,
     attachRecord, clearRecord, renderContext, permissions, answerPermission, sessions,
