@@ -35,7 +35,7 @@ export const enAgentsMessages: Record<string, string> = {
   "chat.viewAttachment": "Current view",
   "chat.attachView": "Attach current view",
   "chat.inspectContext": "View context",
-  "chat.clear": "Clear",
+  "chat.newConversation": "New conversation",
   "chat.reconnect": "Reconnect",
   "chat.settings": "Session settings",
   // Dense top bar: the agent (session/thread) chooser + the ⋯ overflow menu.
