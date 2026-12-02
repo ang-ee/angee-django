@@ -192,6 +192,13 @@ class AgentType(AngeeNode):
     is_template: auto
     instructions: auto
     model: InferenceModelType | None = actor_scoped_to_one("model")
+
+    @strawberry_django.field(only=["model_id"])
+    def model_configured(self) -> bool:
+        """Whether an inference model is set, including when the reader cannot see it."""
+
+        return cast(AgentModel, self).model_id is not None
+
     inference_credential: CredentialType | None = actor_scoped_to_one("inference_credential")
     skills: list[SkillType]
     mcp_servers: list[MCPServerType]

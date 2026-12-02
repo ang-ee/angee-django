@@ -1329,7 +1329,7 @@ def test_ready_agent_configuration_projects_held_record_permissions(db: None) ->
 
     console = _schema()
     variables = {"id": str(agent.sqid)}
-    detail = "query Configure($id: String!) { agents_by_pk(id: $id) { lifecycle permissions } }"
+    detail = "query Configure($id: String!) { agents_by_pk(id: $id) { lifecycle model_configured permissions } }"
     owner_access = ["call", "delete", "provision", "share", "share_call", "transfer", "write"]
     full_access = sorted([*owner_access, "instantiate", "share_instantiate"])
     for actor, expected in (
@@ -1340,7 +1340,7 @@ def test_ready_agent_configuration_projects_held_record_permissions(db: None) ->
         (reader, []),
     ):
         row = _data(execute_schema(console, detail, variables, user=actor))["agents_by_pk"]
-        assert row == {"lifecycle": "READY", "permissions": expected}
+        assert row == {"lifecycle": "READY", "model_configured": False, "permissions": expected}
 
     update = """
         mutation Configure($id: String!, $model: ID!) {
@@ -1382,7 +1382,7 @@ def test_non_admin_instantiates_and_provisions_with_private_inference(settings: 
     detail = """
         query Detail($id: String!) {
           agents_by_pk(id: $id) {
-            name is_template lifecycle can_chat permissions
+            name is_template lifecycle can_chat model_configured permissions
             model { id display_name provider { id } }
             inference_credential { id }
             workspace_template { id }
@@ -1396,6 +1396,7 @@ def test_non_admin_instantiates_and_provisions_with_private_inference(settings: 
         "is_template": True,
         "lifecycle": "DRAFT",
         "can_chat": False,
+        "model_configured": True,
         "permissions": ["instantiate"],
         "model": None,
         "inference_credential": None,
@@ -1428,6 +1429,7 @@ def test_non_admin_instantiates_and_provisions_with_private_inference(settings: 
         }
     instance = _data(execute_schema(console, detail, variables, user=instantiator))["agents_by_pk"]
     assert instance["model"] is None
+    assert instance["model_configured"] is True
     assert instance["inference_credential"] is None
     assert instance["lifecycle"] == "READY"
     assert instance["can_chat"]
