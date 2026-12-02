@@ -8,10 +8,9 @@ import { useAgentsT } from "../i18n";
 import {
   CHAT_AVAILABILITY_MODELS,
   ResolveSessionForView,
-  agentChatViewInput,
   type AgentChatView,
 } from "../documents";
-import { AgentChooser } from "./AgentChooser";
+import { AgentChooser, useAgentChooserFocus } from "./AgentChooser";
 import { KeptAliveAgents, useOpenedAgents } from "./useOpenedAgents";
 import { useChatAgents } from "./useChatAgents";
 
@@ -36,10 +35,10 @@ export function AgentChatterPane({
   const liveView = React.useMemo(() => normalizeAgentChatView(view), [view]);
   const sessionQuery = useAuthoredQuery(
     ResolveSessionForView,
-    { view: agentChatViewInput({ kind: "dashboard", type: liveView.type }) },
+    // The public resolver accepts a view but resolves the actor's preferred agent.
+    { view: {} },
     {
       models: CHAT_AVAILABILITY_MODELS,
-      keepPreviousData: true,
       errorNotification: false,
     },
   );
@@ -55,21 +54,7 @@ export function AgentChatterPane({
   const selectedId = candidate?.agent_id ?? (awaitingSelection && agents.some((agent) => agent.agent_id === lastOpenedId)
     ? lastOpenedId : undefined);
   const pending = awaitingSelection && !selectedId;
-  const moveChooserFocus = React.useRef(false);
-  const selectAgent = React.useCallback((id: string) => {
-    moveChooserFocus.current = true;
-    setPickedId(id);
-  }, []);
-  const chooserTriggerRef = React.useCallback((trigger: HTMLButtonElement | null) => {
-    if (!trigger || !moveChooserFocus.current) return;
-    // Match Base UI's post-commit focus timing with the visible chat.
-    queueMicrotask(() => {
-      if (trigger.isConnected && !trigger.closest("[hidden]") && moveChooserFocus.current) {
-        moveChooserFocus.current = false;
-        trigger.focus({ preventScroll: true });
-      }
-    });
-  }, []);
+  const { selectAgent, destinationRef } = useAgentChooserFocus(selectedId, setPickedId);
 
   if (error) {
     return <ErrorBanner description={t("agent.rosterFailed")} />;
@@ -92,7 +77,7 @@ export function AgentChatterPane({
     <>
       {pending && <LoadingPanel loadingLabel={t("chat.resolving")} />}
       {!pending && !selectedId && <ChatBar start={
-        <AgentChooser agents={agents} value={null} onSelect={selectAgent} triggerRef={chooserTriggerRef} />
+        <AgentChooser agents={agents} value={null} onSelect={selectAgent} handoffFocusOnSelect />
       } />}
       <KeptAliveAgents
         openedIds={openedIds}
@@ -107,7 +92,7 @@ export function AgentChatterPane({
                 view={liveView}
                 modelHandle={agent.model_handle}
                 agents={agents}
-                chooserTriggerRef={id === selectedId ? chooserTriggerRef : undefined}
+                chooserTriggerRef={id === selectedId ? destinationRef : undefined}
                 onSelectAgent={selectAgent}
               />
             </LazyBoundary>
