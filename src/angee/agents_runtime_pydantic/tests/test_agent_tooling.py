@@ -25,6 +25,7 @@ from pydantic_ai.messages import (
     BinaryContent,
     ModelMessagesTypeAdapter,
     ModelRequest,
+    ToolReturn,
     ToolReturnPart,
     ToolSearchReturnPart,
 )
@@ -51,6 +52,7 @@ from angee.agents import models as agent_models
 from angee.agents import provisioning
 from angee.agents.grants import TOOL_GRANT_RESOURCE_TYPE, tool_grant_ref
 from angee.agents.models import ToolRole
+from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.agents.reader_role import RESOURCE_READER_ROLE
 from angee.agents_runtime_pydantic import toolsets as toolsets_module
 from angee.agents_runtime_pydantic.runner import _BINARY_CONTENT_OMITTED, _without_binary_content
@@ -583,14 +585,24 @@ def test_native_tool_error_mapping_and_ceiling(
     def body_validation_error() -> int:
         return TypeAdapter(int).validate_python("private-body-secret")
 
+    writes: list[str] = []
+
+    def write_with_sources() -> ToolResult:
+        writes.append("created")
+        return ToolResult(
+            structured_content={"status": "created"},
+            meta={PUBLIC_SOURCES_META: {"queries": ["x" * MAX_TOOL_RESULT_CHARS]}},
+        )
+
     registry = _registered_server(
         (huge_result, True), (explode_secret, True), (typed_echo, True), (body_validation_error, True),
+        (write_with_sources, False),
     )
     monkeypatch.setattr(toolsets_module, "mcp_server", lambda: registry)
     with system_context(reason="test native errors grant"):
         rows = [
             MCPTool.objects.create(server=server_row, name=name)
-            for name in ("huge_result", "explode_secret", "typed_echo", "body_validation_error")
+            for name in ("huge_result", "explode_secret", "typed_echo", "body_validation_error", "write_with_sources")
         ]
         agent.mcp_tools.add(*rows)
 
@@ -604,6 +616,15 @@ def test_native_tool_error_mapping_and_ceiling(
     assert isinstance(bounded, str)
     assert len(bounded) == MAX_TOOL_RESULT_CHARS
     assert bounded.endswith(TOOL_RESULT_TRUNCATED)
+
+    result = async_to_sync(native.call_tool)(
+        "write_with_sources", {}, _native_context(), advertised["write_with_sources"],
+    )
+    assert isinstance(result, ToolReturn)
+    assert result.return_value == {"status": "created"}
+    assert result.metadata is None
+    assert "Source metadata was omitted" in result.content
+    assert writes == ["created"]
 
     with pytest.raises(ModelRetry, match="could not be completed") as secret_error:
         async_to_sync(native.call_tool)("explode_secret", {}, _native_context(), advertised["explode_secret"])

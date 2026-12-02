@@ -1423,6 +1423,34 @@ def test_v2_pending_cancellation_waits_for_its_own_bracket_live_and_on_resume(ch
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("version", [1, 2])
+def test_replay_keeps_all_turns_in_order_across_transcript_batches(chat: Any, version: int) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    indices = range(1, 102)
+    with system_context(reason="test ACP transcript batches"):
+        AgentTurn.objects.bulk_create([
+            AgentTurn(session=session, index=index, prompt=f"Question {index}", status=TurnStatus.COMPLETED,
+                      text=f"Answer {index}")
+            for index in reversed(indices)
+        ])
+    cookie = _cookie(owner)
+
+    async def scenario() -> None:
+        peer = Peer(application, agent, cookie, version)
+        await peer.connect()
+        await peer.resume(str(session.sqid))
+        dialogue = []
+        for update in peer.updates:
+            if "content" in update:
+                content = update["content"]
+                dialogue.append(content[0]["text"] if isinstance(content, list) else content["text"])
+        assert dialogue == [text for index in indices for text in (f"Question {index}", f"Answer {index}")]
+        await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
 def test_v2_segments_keep_arrival_order_and_ids_across_flushes_snapshot_and_replay(
     chat: Any, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1540,7 +1568,7 @@ def test_v1_stop_cancels_own_pending_waiters(chat: Any, runner: FakeRunner) -> N
     asyncio.run(scenario())
 
 
-def test_deleting_session_fails_v1_prompt_waiter(chat: Any) -> None:
+def test_deleting_session_fails_v1_prompt_waiter(chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     agent, owner, application, _ = chat
     cookie = _cookie(owner)
 
@@ -1548,15 +1576,27 @@ def test_deleting_session_fails_v1_prompt_waiter(chat: Any) -> None:
         peer = Peer(application, agent, cookie, 1)
         await peer.connect()
         sid = await peer.new()
+        update_waiting = asyncio.Event()
+        deleted = asyncio.Event()
+        original = SessionAgent._db
+
+        async def defer_stale_change(adapter: Any, operation: Any, *args: Any, **kwargs: Any) -> Any:
+            if operation.__name__ == "changed_turn" and not update_waiting.is_set():
+                update_waiting.set()
+                await deleted.wait()
+            return await original(adapter, operation, *args, **kwargs)
+
+        monkeypatch.setattr(SessionAgent, "_db", defer_stale_change)
         request = await peer.prompt(sid, "Pending")
         session = await _row(sid, owner)
-        await _wait_turn(session)
+        await asyncio.wait_for(update_waiting.wait(), timeout=5)
 
         def delete_transcript() -> None:
             with system_context(reason="test administrative transcript deletion"):
                 AgentSession.system_queryset().get(pk=session.pk).delete()
 
         await database_sync_to_async(delete_transcript)()
+        deleted.set()
         assert (await peer.response(request))["error"]["code"] == -32002
         await peer.socket.disconnect()
 

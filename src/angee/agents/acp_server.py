@@ -10,7 +10,7 @@ import asyncio
 import logging
 import traceback
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from functools import wraps
@@ -42,6 +42,7 @@ from angee.graphql.subscriptions import subscribe
 
 logger = logging.getLogger(__name__)
 SESSION_PAGE_SIZE = 50
+_TRANSCRIPT_BATCH_SIZE = 100
 _CURSOR_SALT = "agents.acp.sessions"
 STOP_REASONS = {
     str(TurnStatus.COMPLETED): "end_turn",
@@ -298,26 +299,44 @@ class SessionAgent(ABC):
             if session_id in self.attachments and not replay and not current_state:
                 return
             self.attachments.setdefault(session_id, _Attachment(session))
-            turns = await self._db(
-                lambda: list(self._session(session_id).turns.with_actor(self.user).order_by("index")),
-                thread_sensitive=False,
-            )
-            await self._restore(session_id, turns, replay=replay)
+            await self._restore(session_id, self._turn_batches(session_id), replay=replay)
             if current_state and session_id in self.attachments:
                 await self._report_state(session_id)
 
-    async def _restore(self, session_id: str, turns: list[Any], *, replay: bool) -> None:
+    async def _turn_batches(self, session_id: str) -> AsyncIterator[list[Any]]:
+        """Read the attach-time transcript in index order without retaining past journals."""
+
+        def turns() -> Any:
+            return self._session(session_id).turns.with_actor(self.user).order_by("index")
+
+        last_index = await self._db(
+            lambda: turns().values_list("index", flat=True).last(), thread_sensitive=False,
+        )
+        after = -1
+        while last_index is not None and after < last_index:
+            batch = await self._db(
+                lambda: list(turns().filter(index__gt=after, index__lte=last_index)[:_TRANSCRIPT_BATCH_SIZE]),
+                thread_sensitive=False,
+            )
+            if not batch:
+                break
+            yield batch
+            after = batch[-1].index
+
+    async def _restore(self, session_id: str, batches: AsyncIterator[list[Any]], *, replay: bool) -> None:
         attachment = self.attachments[session_id]
         if replay:
             attachment.turns.clear()
             attachment.pending.clear()
-            for turn in turns:
-                await self._deliver(session_id, turn, replay=True)
-                if session_id not in self.attachments:
-                    return
+            async for batch in batches:
+                for turn in batch:
+                    await self._deliver(session_id, turn, replay=True)
+                    if session_id not in self.attachments:
+                        return
         elif not attachment.turns:
-            for turn in turns:
-                attachment.turns[str(turn.sqid)] = _Delivery(prompt_sent=True, status=turn.status)
+            async for batch in batches:
+                for turn in batch:
+                    attachment.turns[str(turn.sqid)] = _Delivery(prompt_sent=True, status=turn.status)
 
     async def _follow(self) -> None:
         try:
@@ -356,7 +375,14 @@ class SessionAgent(ABC):
                         payload.id,
                         queryset=self.turn_model.objects.with_actor(self.user).filter(session_id__in=visible),
                     )
-                    return turn, attached.keys() - visible if payload.action != "delete" else set()
+                    revoked = attached.keys() - visible if payload.action != "delete" else set()
+                    if revoked:
+                        # An older update can arrive after deletion. Keep the
+                        # attachment until its deletion event resolves the waiters.
+                        revoked.intersection_update(
+                            self.session_model.system_queryset().filter(pk__in=revoked).values_list("pk", flat=True)
+                        )
+                    return turn, revoked
 
                 turn, revoked = await self._db(changed_turn, thread_sensitive=False)
                 for pk in revoked:
@@ -591,36 +617,45 @@ class V2SessionAgent(SessionAgent):
             return
         async with self.lock:
             for session_id, attachment in self.attachments.items():
-                for turn_id, delivery in attachment.turns.items():
+                for turn_id in attachment.pending:
+                    delivery = attachment.turns[turn_id]
                     if not delivery.acknowledged and message_id(turn_id, "user") == accepted_id:
                         delivery.acknowledged = True
                         await self._drain(session_id)
                         return
 
-    async def _restore(self, session_id: str, turns: list[Any], *, replay: bool) -> None:
+    async def _restore(self, session_id: str, batches: AsyncIterator[list[Any]], *, replay: bool) -> None:
         attachment = self.attachments[session_id]
-        unacknowledged = {turn_id for turn_id, delivery in attachment.turns.items() if not delivery.acknowledged}
+        unacknowledged = {turn_id for turn_id in attachment.pending if not attachment.turns[turn_id].acknowledged}
+        attachment.pending.clear()
         if replay:
             attachment.turns.clear()
-            attachment.pending.clear()
             attachment.state = None
         historical = not replay
-        for turn in turns:
-            turn_id = str(turn.sqid)
-            historical = historical and turn.status in STOP_REASONS
-            if historical and turn_id not in attachment.turns:
-                attachment.turns[turn_id] = _Delivery(prompt_sent=True, status=turn.status)
-            attachment.observe(turn)
-            if turn_id in unacknowledged:
-                attachment.turns[turn_id].acknowledged = False
-        await self._drain(session_id, snapshot=not replay)
-        if session_id not in self.attachments:
-            return
+        last_turn = None
+        # Once an unfinished bracket blocks delivery, subsequent snapshot batches
+        # can only add queued turns. The follower resumes draining after attach.
+        blocked = False
+        async for batch in batches:
+            last_turn = batch[-1]
+            for turn in batch:
+                turn_id = str(turn.sqid)
+                historical = historical and turn.status in STOP_REASONS
+                if historical and turn_id not in attachment.turns:
+                    attachment.turns[turn_id] = _Delivery(prompt_sent=True, status=turn.status)
+                attachment.observe(turn)
+                if turn_id in unacknowledged:
+                    attachment.turns[turn_id].acknowledged = False
+            if not blocked:
+                await self._drain(session_id, snapshot=not replay)
+                if session_id not in self.attachments:
+                    return
+                blocked = bool(attachment.pending)
         for turn in attachment.pending.values():
             if not await self._echo_pending(session_id, turn):
                 return
-        if not replay and not attachment.pending and attachment.state is None and turns:
-            await self._state(session_id, "idle", turns[-1])
+        if not replay and not attachment.pending and attachment.state is None and last_turn is not None:
+            await self._state(session_id, "idle", last_turn)
 
     async def _deliver(self, session_id: str, turn: Any, *, replay: bool = False) -> None:
         if await self._echo_pending(session_id, turn):
