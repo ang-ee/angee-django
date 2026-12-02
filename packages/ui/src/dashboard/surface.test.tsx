@@ -1,9 +1,9 @@
 // @vitest-environment happy-dom
 
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-import type { DashboardDefinition, DashboardLoadState, DashboardRegistry, DashboardWidgetData, DashboardWidgetKind, WidgetSpec } from "./headless";
+import type { DashboardDefinition, DashboardLoadState, DashboardRegistry, DashboardStoreBinding, DashboardWidgetData, DashboardWidgetKind, WidgetSpec } from "./headless";
 import { BUILTIN_DASHBOARD_WIDGET_KINDS } from "./kinds";
 import { DashboardSurface, visibleDashboardSnapshot } from "./surface";
 import { Page } from "../page/Page";
@@ -13,7 +13,7 @@ import type { ReactElement } from "react";
 
 const state = vi.hoisted(() => ({
   allowed: [false], loading: false, error: null as Error | null,
-  reads: vi.fn(), refetch: vi.fn(),
+  reads: vi.fn(), refetch: vi.fn(), save: vi.fn<DashboardStoreBinding["save"]>(),
   count: null as number | null,
 }));
 let registry: DashboardRegistry;
@@ -75,13 +75,14 @@ beforeEach(() => {
   state.loading = false;
   state.error = null;
   state.count = null;
+  state.save.mockReset().mockImplementation(unused);
   loadState = { status: "absent", capabilities: { canEdit: false, canReset: false, canTrash: false } };
   registry = {
     definitions: { overview: definition }, resourceDefaults: {},
     widgetKinds: Object.fromEntries([...BUILTIN_DASHBOARD_WIDGET_KINDS, conversationKind].map((kind) => [kind.id, kind])),
     store: {
       useDashboard: vi.fn(() => ({
-        state: loadState, reload: unused, save: unused, reset: unused,
+        state: loadState, reload: unused, save: state.save, reset: unused,
         createPersonal: unused, duplicate: unused,
       })),
       useCatalogue: () => ({ summaries: [], loading: false, error: null, refresh: () => {}, createPersonal: unused }),
@@ -156,6 +157,36 @@ test("the picker adds a contributed source-free kind through the normal grid edi
   const conversation = screen.getByText("Conversation body");
   expect(conversation.getAttribute("data-presentation")).toBe("embedded");
   expect(conversation.closest("article")).toBeTruthy();
+});
+
+test("keyboard resize saves the widget kind's minimum dimensions", async () => {
+  loadState = { status: "absent", capabilities: { canEdit: true, canReset: false, canTrash: false } };
+  state.save.mockImplementationOnce(async ({ snapshot }) => ({
+    persistedId: "dashboard-1", revision: 1, snapshot, capabilities: loadState.capabilities,
+  }));
+  const conversation = {
+    ...pageDefinition.widgets[0]!,
+    visibility: undefined,
+    w: 3,
+    h: 3,
+  };
+  renderDashboard(<DashboardSurface target={{ scope: "addon", key: "overview" }}
+    definition={{ ...definition, widgets: [conversation] }} />);
+  fireEvent.click(screen.getByRole("button", { name: "Edit" }));
+  const cell = screen.getByRole("article", { name: "Conversation widget layout controls" });
+  fireEvent.keyDown(cell, { key: "ArrowUp", shiftKey: true });
+  expect(cell.style.gridRow).toBe("1 / span 2");
+  fireEvent.keyDown(cell, { key: "ArrowUp", shiftKey: true });
+  expect(cell.style.gridRow).toBe("1 / span 2");
+  fireEvent.keyDown(cell, { key: "ArrowLeft", shiftKey: true });
+  fireEvent.keyDown(cell, { key: "ArrowLeft", shiftKey: true });
+  expect(cell.style.gridColumn).toBe("1 / span 2");
+
+  fireEvent.click(screen.getByRole("button", { name: "Save layout" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Save layout" })).toBeNull());
+  expect(state.save.mock.calls[0]?.[0].snapshot.widgets).toMatchObject([
+    { id: conversation.id, w: 2, h: 2 },
+  ]);
 });
 
 test("a page dashboard always uses its code declaration", () => {
