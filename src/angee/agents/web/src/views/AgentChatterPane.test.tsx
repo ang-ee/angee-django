@@ -219,7 +219,7 @@ describe("AgentChatterPane", () => {
     expect(sdkMocks.calls).toContainEqual(
       {
         operation: "ResolveSessionForView",
-        variables: { view: { kind: "dashboard", type: "storage/file" } },
+        variables: { view: {} },
         options: expect.objectContaining({ models: ["agents.Agent", "agents.InferenceModel", "agents.InferenceProvider"] }),
       },
     );

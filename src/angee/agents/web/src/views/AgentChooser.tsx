@@ -12,7 +12,7 @@ export function AgentChooser({
   value,
   onSelect,
   triggerRef,
-  handoffFocusOnSelect = triggerRef !== undefined,
+  handoffFocusOnSelect = false,
   status,
   statusLabel,
   modelHandle,
@@ -22,7 +22,7 @@ export function AgentChooser({
   onSelect: (id: string) => void;
   /** The drawer focuses the selected trigger when it becomes visible. */
   triggerRef?: React.Ref<HTMLButtonElement>;
-  /** Let the caller focus the selected destination when selection replaces this chooser. */
+  /** The caller focuses the chosen chat when selection replaces this chooser. */
   handoffFocusOnSelect?: boolean;
   status?: AcpStatus;
   statusLabel?: string;
@@ -99,4 +99,27 @@ export function AgentChooser({
       </SelectPrimitive.Portal>
     </SelectPrimitive.Root>
   );
+}
+
+/** Focus the chosen agent's chat after its destination mounts or becomes visible. */
+export function useAgentChooserFocus(
+  selectedId: string | null | undefined,
+  onSelect: (id: string) => void,
+) {
+  const pendingId = React.useRef<string | null>(null);
+  const selectAgent = React.useCallback((id: string) => {
+    pendingId.current = id;
+    onSelect(id);
+  }, [onSelect]);
+  const destinationRef = React.useCallback((element: HTMLElement | null) => {
+    if (!element || pendingId.current !== selectedId) return;
+    // Let the Select popup finish closing before focusing the destination.
+    queueMicrotask(() => {
+      if (pendingId.current === selectedId && element.isConnected && !element.closest("[hidden]")) {
+        pendingId.current = null;
+        element.focus({ preventScroll: true });
+      }
+    });
+  }, [selectedId]);
+  return { selectAgent, destinationRef };
 }
