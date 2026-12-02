@@ -1359,6 +1359,80 @@ def test_ready_agent_configuration_projects_held_record_permissions(db: None) ->
     }
 
 
+def test_non_admin_instantiates_and_provisions_with_private_inference(settings: Any, db: None) -> None:
+    """An instantiator can open a template and activate the owned in-process draft."""
+
+    admin = _platform_admin("agt-template-config-admin")
+    instantiator = User.objects.create_user(username="agt-template-config-instantiator")
+    provider = _provider("agt-template-config", backend_class="ollama", base_url="http://localhost:11434")
+    with system_context(reason="tests.agents.template_config"):
+        model = InferenceModel.objects.create(provider=provider, name="template-test-model")
+        template = Agent.objects.create(
+            name="Private model template",
+            owner=admin,
+            is_template=True,
+            runtime_class="pydantic_restricted",
+            model=model,
+            inference_credential=provider.credential,
+        )
+        template.system_grant_record_access("instantiator", instantiator)
+        settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [model.deployment_identity()]}
+
+    console = _schema()
+    detail = """
+        query Detail($id: String!) {
+          agents_by_pk(id: $id) {
+            name is_template lifecycle can_chat permissions
+            model { id display_name provider { id } }
+            inference_credential { id }
+            workspace_template { id }
+          }
+        }
+    """
+    variables = {"id": str(template.sqid)}
+    readable_template = _data(execute_schema(console, detail, variables, user=instantiator))["agents_by_pk"]
+    assert readable_template == {
+        "name": template.name,
+        "is_template": True,
+        "lifecycle": "DRAFT",
+        "can_chat": False,
+        "permissions": ["instantiate"],
+        "model": None,
+        "inference_credential": None,
+        "workspace_template": None,
+    }
+    admin_template = _data(execute_schema(console, detail, variables, user=admin))["agents_by_pk"]
+    assert admin_template["model"]["id"] == str(model.sqid)
+    assert admin_template["inference_credential"] == {"id": str(provider.credential.sqid)}
+
+    create = """
+        mutation Create($id: ID!) {
+          create_agent_from_template(id: $id, idempotency_key: "template-config") { ok id }
+        }
+    """
+    created = _data(execute_schema(console, create, variables, user=instantiator))["create_agent_from_template"]
+    assert created["ok"]
+
+    with actor_context(instantiator):
+        owned = Agent.objects.get(name=template.name, is_template=False)
+        assert not owned.has_access("write__runtime_status")
+        with pytest.raises(PermissionDenied):
+            owned.mark_provisioning()
+
+    variables = {"id": created["id"]}
+    provision = "mutation Provision($id: ID!) { provision_agent(id: $id) { ok message } }"
+    with override_settings(REBAC_ALLOW_SUDO=False):
+        assert _data(execute_schema(console, provision, variables, user=instantiator))["provision_agent"] == {
+            "ok": True,
+            "message": "Provisioned in process.",
+        }
+    instance = _data(execute_schema(console, detail, variables, user=instantiator))["agents_by_pk"]
+    assert instance["model"] is None
+    assert instance["inference_credential"] is None
+    assert instance["lifecycle"] == "READY"
+    assert instance["can_chat"]
+
+
 def test_refresh_provider_models_is_admin_gated(db: None) -> None:
     """The `refreshProviderModels` action is platform-admin gated."""
 

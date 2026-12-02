@@ -1762,9 +1762,13 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
         role = self.runtime_backend.inference_approval_role
         if role is None:
             return None
-        if self.model_id is None:
-            raise PermissionDenied(f"Select an approved model for {role}.")
         model: Any = self.model
+        if model is None and self.model_id is not None:
+            # A reader-scoped detail may cache the configured model as hidden.
+            catalogue = apps.get_model("agents", "InferenceModel").system_queryset()
+            model = catalogue.select_related("provider__vendor").filter(pk=self.model_id).first()
+        if model is None:
+            raise PermissionDenied(f"Select an approved model for {role}.")
         model.require_capability(TEXT_INFERENCE_MODEL_USES)
         return cast(InferenceDeploymentIdentity, model.require_approved(role, required=True))
 
