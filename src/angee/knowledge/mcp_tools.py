@@ -18,6 +18,7 @@ from fastmcp import FastMCP
 
 from angee.knowledge.models import MAX_SEARCH_VAULTS
 from angee.mcp.graphql import GraphQLTool, register_graphql_tools
+from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 
 # Backlinks resolve to the linking page's sqid, title, and the link's display text.
 _BACKLINKS = ("backlinks", ("page", "title", "display_text"))
@@ -48,6 +49,7 @@ def register(server: FastMCP) -> None:
                 fields=("sqid", "name", "description"),
                 args=("offset",),
                 limit_arg="limit",
+                tags=frozenset({ALWAYS_LOADED_TOOL_TAG}),
                 description="List readable knowledge vaults in name and id order. "
                 "Advance offset by the number returned to discover more vaults for a scoped search.",
             ),
@@ -56,6 +58,7 @@ def register(server: FastMCP) -> None:
                 name="read_page",
                 fields=("sqid", "title", "kind", _MARKDOWN, _BACKLINKS),
                 id_arg="id",
+                tags=frozenset({ALWAYS_LOADED_TOOL_TAG}),
                 description="Read one page by its public id (sqid): title, kind, the markdown body with its "
                 "heading outline, and the pages that link to it.",
             ),
@@ -65,6 +68,7 @@ def register(server: FastMCP) -> None:
                 fields=("sqid", "title", "kind"),
                 args=("vault", "query"),
                 limit_arg="first",
+                tags=frozenset({ALWAYS_LOADED_TOOL_TAG}),
                 description="Search readable pages. Supply a vault public id to restrict the search, "
                 f"or omit vault to search the first {MAX_SEARCH_VAULTS} readable vaults in name and id order. "
                 "Use list_vaults to discover vault ids. first bounds the total result count.",

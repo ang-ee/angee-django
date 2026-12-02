@@ -22,7 +22,7 @@ afterEach(() => { cleanup(); disposals.splice(0).forEach((dispose) => dispose())
 const dashboards = composeAddons([agents], { canonicalModelLabel: (label) => label }).dashboards;
 const home = dashboards.definitions["agents.home"]!;
 
-const ready = { agent_id: "agt-1", agent_name: "Angee", can_chat: true, can_configure: false };
+const ready = { agent_id: "agt-1", agent_name: "Angee", can_chat: true, can_configure: false, can_configure_tools: false };
 
 function mount({
   homeAgent = ready,
@@ -112,6 +112,19 @@ test("an unconfigured assistant offers its own setup record only to an editor", 
   const setup = await screen.findByRole("link", { name: "Set up Angee" });
   expect(setup.getAttribute("href")).toBe("/agents/agt-1");
   expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+test.each([true, false])("a running assistant uses the tools configuration permission (%s)", async (canConfigureTools) => {
+  mount({ homeAgent: { ...ready, can_configure: true, can_configure_tools: canConfigureTools } });
+  fireEvent.click(await screen.findByRole("button", { name: "Conversation options" }));
+  await screen.findByRole("menuitem", { name: "Session settings" });
+
+  if (canConfigureTools) {
+    const configure = screen.getByRole("menuitem", { name: "Configure Angee" });
+    expect(configure.getAttribute("href")).toBe("/agents/agt-1?recordTab=tools");
+  } else {
+    expect(screen.queryByRole("menuitem", { name: "Configure Angee" })).toBeNull();
+  }
 });
 
 test("an unavailable assistant shows the greeting and links to templates", async () => {

@@ -65,6 +65,7 @@ InferenceModel = apps.get_model("agents", "InferenceModel")
 InferenceProvider = apps.get_model("agents", "InferenceProvider")
 Integration = apps.get_model("integrate", "Integration")
 MCPServer = apps.get_model("agents", "MCPServer")
+MCPTool = apps.get_model("agents", "MCPTool")
 OAuthClient = apps.get_model("integrate", "OAuthClient")
 Repository = apps.get_model("integrate_vcs", "Repository")
 Skill = apps.get_model("agents", "Skill")
@@ -219,13 +220,15 @@ def test_agent_reader_membership_is_revoked_when_readiness_or_runtime_changes(
 
 
 @pytest.mark.parametrize("relation", ["owner", "editor"])
-def test_only_admin_can_change_resource_reader_policy(db: None, relation: str) -> None:
+def test_only_admin_can_configure_agent_tools(db: None, relation: str) -> None:
     admin = _platform_admin("reader-field-admin")
     with system_context(reason="reader field authority fixture"):
         owner = User.objects.create_user(username="reader-field-owner")
         editor = User.objects.create_user(username="reader-field-editor")
         agent = Agent.objects.create(name="Restricted reader", owner=owner, runtime_class="pydantic",
                                      resource_reader=False)
+        server = MCPServer.objects.create(name="Shared tools")
+        tool = MCPTool.objects.create(server=server, name="read_probe")
         agent.mark_provisioning()
         agent.mark_provisioned(workspace="")
     with system_context(reason="reader field editor fixture"):
@@ -237,6 +240,15 @@ def test_only_admin_can_change_resource_reader_policy(db: None, relation: str) -
       update_agents_by_pk(pk_columns: {id: $id}, _set: {resource_reader: $enabled}) { resource_reader }
     }"""
     console = _schema()
+    flags = """query ToolConfiguration($id: String!) {
+      agents_by_pk(id: $id) { permissions native_read_tools_only }
+    }"""
+    id_variables = {"id": str(agent.sqid)}
+    allowed = _data(execute_schema(console, flags, id_variables, user=admin))["agents_by_pk"]
+    denied = _data(execute_schema(console, flags, id_variables, user=actor))["agents_by_pk"]
+    assert "configure_tools" in allowed["permissions"]
+    assert "write" in denied["permissions"] and "configure_tools" not in denied["permissions"]
+    assert allowed["native_read_tools_only"] is False
     for enabled in (True, False):
         _data(execute_schema(console, query, {"id": str(agent.sqid), "enabled": not enabled}, user=admin))
         result = execute_schema(console, query, {"id": str(agent.sqid), "enabled": enabled}, user=actor)
@@ -248,6 +260,20 @@ def test_only_admin_can_change_resource_reader_policy(db: None, relation: str) -
     assert _data(execute_schema(console, query, {"id": str(agent.sqid), "enabled": True}, user=admin))[
         "update_agents_by_pk"
     ]["resource_reader"] is True
+    for selection, value in (("mcp_servers", server), ("mcp_tools", tool)):
+        select = f"""mutation SelectTools($id: String!, $selected: [ID!]) {{
+          update_agents_by_pk(pk_columns: {{id: $id}}, _set: {{{selection}: $selected}}) {{ id }}
+        }}"""
+        variables = {**id_variables, "selected": [str(value.sqid)]}
+        assert execute_schema(console, select, variables, user=actor).errors
+        _data(execute_schema(console, select, variables, user=admin))
+        with system_context(reason="tests.agent.tools_configuration"):
+            assert list(getattr(agent, selection).all()) == [value]
+    with system_context(reason="tests.agent.restricted_runtime"):
+        agent.runtime_class = "pydantic_restricted"
+        agent.save(update_fields=["runtime_class", "updated_at"])
+    restricted = _data(execute_schema(console, flags, id_variables, user=admin))["agents_by_pk"]
+    assert restricted["native_read_tools_only"] is True
 
 
 def test_stale_full_save_reconciles_reader_membership_from_locked_policy(db: None) -> None:

@@ -81,6 +81,7 @@ src/angee/parties/tests/test_parties_handle_keys_concurrency.py
 src/angee/parties/tests/test_parties_organization_domains_concurrency.py
 src/angee/agents/tests/test_agent_sessions.py
 src/angee/agents/tests/test_agent_sessions_concurrency.py
+src/angee/agents/tests/test_agent_tools.py
 src/angee/integrate/tests/test_integrate_discovery_concurrency.py
 src/angee/integrate/tests/test_integrate_jwt_bearer.py::test_concurrent_mints_serialize_across_processes_on_postgresql
 src/angee/integrate/tests/test_integrate_oauth_accounts.py::test_concurrent_attaches_bind_one_account_on_postgresql
