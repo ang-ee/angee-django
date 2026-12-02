@@ -8,18 +8,19 @@ import { AGENT_SESSION_MODEL } from "../documents";
 import agents from "../index";
 import { AgentSessionRecordRedirect } from "./AgentSessionRecordRedirect";
 
-const result = vi.hoisted(() => ({ available: true }));
+const result = vi.hoisted(() => ({ available: true, fetching: false }));
 vi.mock("@angee/refine", async (original) => ({
   ...await original<typeof import("@angee/refine")>(),
   useAuthoredQuery: () => ({
     data: { agent_sessions_by_pk: result.available ? { id: "ase-1", agent_id: "agt-1" } : null },
-    isFetching: false,
+    isFetching: result.fetching,
     error: null,
   }),
 }));
 afterEach(() => {
   cleanup();
   result.available = true;
+  result.fetching = false;
 });
 
 const routes = agents.routes ?? [];
@@ -53,7 +54,7 @@ test("a session record opens the host agent and selects the cited conversation",
   const router = mount();
   const trail = [{ label: "Angee", href: "/start" }];
   await router.navigate({
-    href: routeHref("agents.session-record", { id: "ase-1" }, { keep: "scope" }),
+    href: routeHref("agents.session-records.record", { id: "ase-1" }, { keep: "scope" }),
     state: { breadcrumbTrail: trail },
   });
 
@@ -68,10 +69,20 @@ test("a session record opens the host agent and selects the cited conversation",
 test("a session record without a readable row stays unavailable", async () => {
   result.available = false;
   const router = mount();
-  const href = routeHref("agents.session-record", { id: "ase-1" });
+  const href = routeHref("agents.session-records.record", { id: "ase-1" });
   await router.navigate({ href });
 
   await screen.findByText("This session is unavailable.");
+  expect(router.state.location.pathname).toBe(href);
+});
+
+test("cached session data waits for the in-flight read before redirecting", async () => {
+  result.fetching = true;
+  const router = mount();
+  const href = routeHref("agents.session-records.record", { id: "ase-1" });
+  await router.navigate({ href });
+
+  await screen.findByText("Opening conversation…");
   expect(router.state.location.pathname).toBe(href);
 });
 

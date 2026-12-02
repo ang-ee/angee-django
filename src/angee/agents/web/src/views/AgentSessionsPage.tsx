@@ -8,7 +8,7 @@ import { useAgentsT } from "../i18n";
 import type { AgentChatView } from "../documents";
 import { AGENT_MODEL } from "./agent-actions";
 import { AgentChooser, useAgentChooserFocus } from "./AgentChooser";
-import { RoutedAgentChat, agentSessionSearch } from "./RoutedAgentChat";
+import { RoutedAgentChat, agentSessionSearch, agentSessionSearchId } from "./RoutedAgentChat";
 import { KeptAliveAgents, useOpenedAgents } from "./useOpenedAgents";
 import { agentRosterLabel, useChatAgents } from "./useChatAgents";
 
@@ -34,6 +34,7 @@ export function AgentSessionsPage(): React.ReactElement {
   const routeHref = useRouteHref();
   const selectedId = useRouteRecordId() ?? null;
   const search = useRouteSearch();
+  const hasSelectedSession = Boolean(selectedId && agentSessionSearchId(search));
   const templatesHref = routeHref("agents.templates");
   const sessionHref = React.useCallback(
     (id: string) => routeHref("agents.session", { id }),
@@ -50,10 +51,10 @@ export function AgentSessionsPage(): React.ReactElement {
   const { selectAgent, destinationRef } = useAgentChooserFocus(selectedId, navigateToAgent);
 
   React.useEffect(() => {
-    if (revalidating || selected || agents.length === 0) return;
+    if (hasSelectedSession || revalidating || selected || agents.length === 0) return;
     const target = onlyAgent ? sessionHref(onlyAgent.agent_id) : selectedId ? routeHref("agents.sessions") : undefined;
     if (target) void navigate({ to: target, search: agentSessionSearch(), replace: true });
-  }, [revalidating, selected, selectedId, onlyAgent, agents.length, navigate, routeHref, sessionHref]);
+  }, [hasSelectedSession, revalidating, selected, selectedId, onlyAgent, agents.length, navigate, routeHref, sessionHref]);
 
   const activeId = selected?.agent_id;
   const { openedIds } = useOpenedAgents({ selectedId: activeId });
@@ -119,6 +120,12 @@ export function AgentSessionsPage(): React.ReactElement {
 
   if (error) {
     return <ErrorBanner description={t("agent.rosterFailed")} />;
+  }
+  if (hasSelectedSession && !selected && !revalidating) {
+    return <>
+      <PrimaryPanePublisher node={rail} />
+      <EmptyState icon="comments" title={t("sessions.selectionUnavailable")} fill />
+    </>;
   }
   if (agents.length === 0 && !revalidating) {
     return (
