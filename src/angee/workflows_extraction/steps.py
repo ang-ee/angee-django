@@ -159,7 +159,9 @@ class RecognizePageStep(_IOStep, Step[RecognizePageInput, RecognitionOutput, Inf
         try:
             response = recognize_page(value.page, file, model, config=ctx.config.request)
         except TransientInferenceError as error:
-            raise Retryable(str(error), reader_reason=str(error)) from None
+            raise Retryable(
+                str(error), reader_reason=error.diagnostic.message if error.diagnostic else None,
+            ) from None
         part = text_part(
             value.page.source_position,
             value.page.page_position,
@@ -476,11 +478,12 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
         else:
             try:
                 ctx.heartbeat()
-                ctx.begin_effect()
                 profile = base.get_profile_impl()()
+                instructions = profile.mapping_instructions(config=base.profile_config)
+                ctx.begin_effect()
                 mapped = map_parts(
                     parts, base.schema, inference_model, config=ctx.config.request,
-                    instructions=profile.mapping_instructions(config=base.profile_config),
+                    instructions=instructions,
                 )
                 result = profile.normalize_inference_candidate(
                     sources,
@@ -493,7 +496,9 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
                     recognition_used=ExtractionRole.RECOGNITION in base.used_model_roles,
                 )
             except TransientInferenceError as error:
-                raise Retryable(str(error), reader_reason=str(error)) from None
+                raise Retryable(
+                    str(error), reader_reason=error.diagnostic.message if error.diagnostic else None,
+                ) from None
             except PipelineError as error:
                 failure = error
                 result = Result(base.result, parts, dict(base.claims), provider_metadata=dict(base.stage_provenance))

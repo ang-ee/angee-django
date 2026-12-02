@@ -299,6 +299,26 @@ def test_recognition_runs_with_registered_pure_provider(step_evidence):
     assert StepAttempt.system_queryset().get(step_run__run=run).effect_started_at is not None
 
 
+def test_mapping_instruction_refusal_does_not_start_an_effect(step_evidence, monkeypatch):
+    actor, file = step_evidence
+    processed = prepare_and_process(actor, file, profile_config={"unresolved_reasons": ["needs_mapping"]})
+
+    def refuse(self, *, config):
+        raise ValueError("Unsupported mapping configuration")
+
+    monkeypatch.setattr(TextProfile, "mapping_instructions", refuse)
+    run = execute(InferEvidenceStep, {
+        "base_extraction_id": processed.output["extraction_id"],
+        "base_revision": 1,
+        "target_model": "storage.File",
+        "target_id": str(file.sqid),
+    }, actor)
+
+    assert run.status == "failed"
+    assert StepAttempt.system_queryset().get(step_run__run=run).effect_started_at is None
+    assert DeterministicExtraction.calls == ["prepare"]
+
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_inference_retains_a_successor_including_provider_failure(step_evidence, fail):
     actor, file = step_evidence
