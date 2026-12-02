@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { AppRuntimeProvider, createRouteHref, type RuntimeViewAs } from "@angee/ui";
+import { AppRuntimeProvider, ToastProvider, createRouteHref, type RuntimeViewAs } from "@angee/ui";
 import { testDataResource, testQueryField, testResourceQuery } from "@angee/metadata/testing";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { ACP_SOURCES_META_KEY } from "../acp-log";
@@ -200,7 +200,9 @@ test("a shared conversation replays for both participants and shows each partici
     canStart: false, sessionBootstrap, sessionAccess: () => ({ status: "IDLE", permissions: ["post", "share"] }),
   });
   const readers = render(<reader.Provider><AgentChat agentId="agt-1" view={props.view} /></reader.Provider>);
-  const contributors = render(<contributor.Provider><AgentChat agentId="agt-1" view={props.view} /></contributor.Provider>);
+  const contributors = render(<contributor.Provider router><ToastProvider>
+    <AgentChat agentId="agt-1" view={props.view} />
+  </ToastProvider></contributor.Provider>);
   const readerChat = within(readers.container);
   const contributorChat = within(contributors.container);
   await readerChat.findByText("Shared answer");
