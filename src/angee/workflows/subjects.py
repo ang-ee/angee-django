@@ -10,8 +10,9 @@ from django.core import checks
 class RunSubject:
     """Admit and settle root runs about this record, using database work only.
 
-    The engine holds the run lock before locking and loading the subject. Hooks
-    share its transaction; admission can refuse with ``ValidationError``. Keep
+    The engine holds the run lock before calling the subject's native
+    ``PersistenceMixin.lock_subject()`` when available. Hooks share its
+    transaction; admission can refuse with ``ValidationError``. Keep
     settlement a small compare-and-set, without external effects or run locks.
     """
 

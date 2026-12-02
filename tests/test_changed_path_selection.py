@@ -67,9 +67,10 @@ def test_changes_without_shared_inputs_exclude_shared_suites(framework, changes,
     assert groups(postgres, chosen, {}) == []
 
 
-def test_legacy_template_readers_and_profile_references_survive(framework) -> None:
+@pytest.mark.parametrize("entrypoint", ["manage.py", "settings.py"])
+def test_legacy_template_readers_and_profile_references_survive(framework, entrypoint) -> None:
     graph, paths, profiles = framework
-    template = Path("templates/projects/web/template/settings.py")
+    template = Path("templates/projects/web/template") / f"{entrypoint}.jinja"
     shared, _ = select(ROOT, [template], paths, graph, legacy=True, shared_tests=profiles)
     assert {
         "tests/test_stack_templates.py", "tests/test_addon_templates.py", "tests/test_host_build.py",

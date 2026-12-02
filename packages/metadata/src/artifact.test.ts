@@ -42,18 +42,18 @@ test("scoped field vocabulary projects tone maps without mutating the base schem
   expect(base.labels["notes.Note"]?.fields.status?.tones).toBeUndefined();
 });
 
-test("scoped vocabulary labels declared grant relations without changing their ids", () => {
+test("a grant relation carries the label its model declares; vocabulary keeps it", () => {
   const resource = testDataResource("notes.Note", { grantable: [{
-    relation: "reader", permission: "share", subjects: [],
+    relation: "reader", label: "Can read", permission: "share", subjects: [],
   }] });
+  expect(() => defineAngeeSchemaMetadata({ angee: { resources: [{ ...resource,
+    grantable: [{ relation: "reader", permission: "share", subjects: [] }],
+  }] } })).toThrow(/label/);
   const base = schemaFieldMetadataFromDataResources([resource]);
-  const scoped = schemaFieldMetadataWithVocabulary(base, {
-    "notes.Note": { relations: { reader: "Can read" } },
-  });
-  expect(scoped.labels["notes.Note"]?.resource.grantable?.[0]).toMatchObject({
-    relation: "reader", label: "Can read", permission: "share",
-  });
-  expect(base.labels["notes.Note"]?.resource.grantable?.[0]?.label).toBeUndefined();
+  const scoped = schemaFieldMetadataWithVocabulary(base, { "notes.Note": { label: "Document" } });
+  expect(scoped.labels["notes.Note"]?.resource.grantable).toEqual([
+    { relation: "reader", label: "Can read", permission: "share", subjects: [] },
+  ]);
 });
 
 describe("generated subtitle metadata", () => {

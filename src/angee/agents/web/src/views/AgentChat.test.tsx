@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
-import { AppRuntimeProvider, createRouteHref } from "@angee/ui";
+import { AppRuntimeProvider, createRouteHref, type RuntimeViewAs } from "@angee/ui";
 import { testDataResource, testQueryField, testResourceQuery } from "@angee/metadata/testing";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { ACP_SOURCES_META_KEY } from "../acp-log";
 import { FakeAcpAgent } from "../acp-test-agent";
 import { createAcpTestProviders, type AcpProviderOptions } from "../acp-test-providers";
 
@@ -19,9 +20,8 @@ vi.mock("../acp-transport", async (original) => ({
 const disposals: Array<() => void> = [];
 afterEach(() => { cleanup(); disposals.splice(0).forEach((dispose) => dispose()); });
 
-function native(version: 1 | 2 = 1, options: AcpProviderOptions = {}) {
-  const agent = new FakeAcpAgent(version);
-  const providers = createAcpTestProviders(agent, version, options);
+function native(agent = new FakeAcpAgent(1), options: AcpProviderOptions = {}) {
+  const providers = createAcpTestProviders(agent, agent.version, options);
   disposals.push(() => agent.close(), providers.clearClients);
   transport.open.mockImplementation(agent.open);
   return { Provider: providers.Provider, agent };
@@ -48,6 +48,91 @@ describe("agent chat composition", () => {
     await waitFor(() => expect(document.activeElement).toBe(options));
   });
 
+  test("general chat settings omit the view and context inspector", async () => {
+    const renderPrompt = vi.fn(async () => "Unexpected context");
+    const { Provider } = native(undefined, { renderPrompt });
+    render(<Provider><AgentChat agentId="agt-1" /></Provider>);
+    await screen.findByPlaceholderText("Message the agent…");
+    expect(screen.queryByText("Current view")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Attach current view" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Conversation options" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Session settings" }));
+    const dialog = await screen.findByRole("dialog", { name: "Session settings" });
+    expect(dialog.textContent).toContain("MCP servers");
+    expect(dialog.textContent).not.toContain("System context");
+    expect(dialog.textContent).toContain("Model");
+    expect(dialog.textContent).not.toContain("View");
+    expect(renderPrompt).not.toHaveBeenCalled();
+  });
+
+  test("Stop becomes available when the first prompt has a session to cancel", async () => {
+    const agent = new FakeAcpAgent(2);
+    agent.startWork = false;
+    let completeModel!: () => void;
+    const configuring = new Promise<void>((resolve) => { completeModel = resolve; });
+    agent.beforeModelChange = vi.fn(() => configuring);
+    const { Provider } = native(agent, { modelHandle: "alternate" });
+    render(<Provider><AgentChat agentId="agt-1" /></Provider>);
+    const input = await screen.findByPlaceholderText("Message the agent…");
+    fireEvent.change(input, { target: { value: "Start working" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(agent.beforeModelChange).toHaveBeenCalledOnce());
+    const stop = screen.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+    expect(stop.disabled).toBe(true);
+    expect(agent.promptCalls).toBe(0);
+
+    await act(async () => { completeModel(); await configuring; });
+    await waitFor(() => expect(agent.promptCalls).toBe(1));
+    await waitFor(() => expect(stop.disabled).toBe(false));
+    fireEvent.click(stop);
+    await waitFor(() => expect(agent.sessions.get("s-1")?.stopReason).toBe("cancelled"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Stop" })).toBeNull());
+  });
+
+  test("pending and active View As pause ACP and returning restores the real conversation", async () => {
+    const agent = new FakeAcpAgent(2);
+    const saved = await agent.history("Real conversation", "Real answer");
+    const mint = vi.fn(async () => undefined);
+    const { Provider } = native(agent, { mint, sessionBootstrap: { session_id: saved } });
+    const person = { id: "real", name: "Real person" };
+    const chat = (pending: boolean, viewAs: RuntimeViewAs["viewAs"]) => (
+      <Provider>
+        <AppRuntimeProvider runtime={{ auth: {
+          user: person, status: "authenticated", hasRole: () => false,
+          viewAs: { pending, viewAs, currentUser: person, realUser: person, viewablePeople: [], enter: vi.fn(), exit: vi.fn() },
+        } }}>
+          <AgentChat agentId="agt-1" />
+        </AppRuntimeProvider>
+      </Provider>
+    );
+    const mounted = render(chat(true, null));
+    await act(async () => undefined);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").disabled).toBe(true);
+    expect(mint).not.toHaveBeenCalled();
+    expect(agent.opened).toHaveLength(0);
+
+    mounted.rerender(chat(false, null));
+    await screen.findByText("Real answer");
+    const input = await screen.findByPlaceholderText("Message the agent…");
+    fireEvent.change(input, { target: { value: "Keep my draft" } });
+    expect(mint).toHaveBeenCalledOnce();
+
+    mounted.rerender(chat(true, null));
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox").disabled).toBe(true);
+    await waitFor(() => expect(agent.peers.size).toBe(0));
+    mounted.rerender(chat(false, { userId: "preview" }));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(true);
+    mounted.rerender(chat(true, { userId: "preview" }));
+    expect(mint).toHaveBeenCalledOnce();
+
+    mounted.rerender(chat(false, null));
+    const ready = await screen.findByPlaceholderText<HTMLTextAreaElement>("Message the agent…");
+    expect(ready).toBe(input);
+    expect(ready.value).toBe("Keep my draft");
+    expect(agent.restored.map(({ sessionId }) => sessionId)).toEqual([saved, saved]);
+    expect(mint).toHaveBeenCalledTimes(2);
+  });
+
   test("an explicit protocol the agent does not speak fails clearly", async () => {
     const { Provider } = native();
     render(<Provider><AppRuntimeProvider runtime={{}}><AgentChat {...props} protocolVersion={2} /></AppRuntimeProvider></Provider>);
@@ -56,7 +141,7 @@ describe("agent chat composition", () => {
   test("the chooser in the bar switches the ACP chat to another agent", async () => {
     const { Provider } = native();
     const agents: AgentRosterItem[] = ["external", "opencode"].map((id) => ({
-      agent_id: id, agent_name: id, status: "running", model_handle: "", runs_in_process: false, session_id: null,
+      agent_id: id, agent_name: id, status: "running", model_handle: "",
     }));
     function Switcher() {
       const [selected, select] = useState("external");
@@ -77,12 +162,46 @@ describe("agent chat composition", () => {
   });
 });
 
+test("a shared conversation replays for both participants and shows each participant's own controls", async () => {
+  const agent = new FakeAcpAgent(2);
+  const sessionId = await agent.history("Shared question", "Shared answer");
+  const sessionBootstrap = { session_id: sessionId };
+  const reader = native(agent, {
+    canStart: false, sessionBootstrap, sessionAccess: () => ({ status: "IDLE", permissions: [] }),
+  });
+  const contributor = native(agent, {
+    canStart: false, sessionBootstrap, sessionAccess: () => ({ status: "IDLE", permissions: ["post", "share"] }),
+  });
+  const readers = render(<reader.Provider><AgentChat agentId="agt-1" view={props.view} /></reader.Provider>);
+  const contributors = render(<contributor.Provider><AgentChat agentId="agt-1" view={props.view} /></contributor.Provider>);
+  const readerChat = within(readers.container);
+  const contributorChat = within(contributors.container);
+  await readerChat.findByText("Shared answer");
+  await contributorChat.findByText("Shared answer");
+  expect((await readerChat.findByPlaceholderText<HTMLTextAreaElement>("Read-only conversation")).disabled).toBe(true);
+  expect(readerChat.queryByRole("button", { name: "Share" })).toBeNull();
+  const input = await contributorChat.findByPlaceholderText("Message the agent…");
+  expect(contributorChat.getByRole("button", { name: "Share" })).toBeTruthy();
+  fireEvent.change(input, { target: { value: "Continue the shared discussion" } });
+  fireEvent.click(contributorChat.getByRole("button", { name: "Send" }));
+  await readerChat.findByText("Continue the shared discussion");
+  expect(agent.prompts.map((prompt) => prompt.sessionId)).toEqual([sessionId]);
+  expect(agent.created).toHaveLength(0);
+  const stop = await contributorChat.findByRole<HTMLButtonElement>("button", { name: "Stop" });
+  expect(stop.disabled).toBe(true);
+  fireEvent.click(readerChat.getByRole("button", { name: "Conversation options" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Session settings" }));
+  const settings = await screen.findByRole("dialog", { name: "Session settings" });
+  expect(within(settings).queryByText("System context")).toBeNull();
+  expect(within(settings).queryByText("MCP servers")).toBeNull();
+});
+
 test("New conversation starts an independent ACP session and keeps the earlier history", async () => {
-  const { Provider, agent } = native(2);
+  const { Provider, agent } = native(new FakeAcpAgent(2));
   const earlierId = await agent.history("Earlier question", "Earlier answer");
   const onSessionChange = vi.fn();
   const chat = (sessionId: string) => <Provider>
-    <AgentChat agentId="agt-1" view={props.view} sessionId={sessionId} prepareSessionChange={() => onSessionChange} />
+    <AgentChat agentId="agt-1" view={props.view} sessionId={sessionId} onSessionCreated={onSessionChange} />
   </Provider>;
   const mounted = render(chat(earlierId));
   await screen.findByText("Earlier answer");
@@ -100,7 +219,7 @@ test("New conversation starts an independent ACP session and keeps the earlier h
   await waitFor(() => expect(actionDisabled()).toBe(false));
   fireEvent.click(action);
 
-  await waitFor(() => expect(onSessionChange).toHaveBeenCalledExactlyOnceWith("s-2"));
+  await waitFor(() => expect(onSessionChange).toHaveBeenCalledExactlyOnceWith("s-2", "new", earlierId));
   expect(screen.queryByText("Earlier answer")).toBeNull();
   fireEvent.change(screen.getByPlaceholderText("Message the agent…"), { target: { value: "New question" } });
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
@@ -114,10 +233,10 @@ test("New conversation starts an independent ACP session and keeps the earlier h
 
 test("keyboard agent selection focuses the visible drawer trigger", async () => {
   const roster: AgentRosterItem[] = [
-    { agent_id: "agt-1", agent_name: "Scout", status: "running", model_handle: "", runs_in_process: true, session_id: null },
-    { agent_id: "agt-2", agent_name: "Archivist", status: "running", model_handle: "", runs_in_process: true, session_id: null },
+    { agent_id: "agt-1", agent_name: "Scout", status: "running", model_handle: "" },
+    { agent_id: "agt-2", agent_name: "Archivist", status: "running", model_handle: "" },
   ];
-  const { Provider } = native(2, { agents: roster, preferredAgentId: "agt-1" });
+  const { Provider } = native(new FakeAcpAgent(2), { agents: roster, preferredAgentId: "agt-1" });
   render(<Provider><AgentChatterPane view={props.view} /></Provider>);
   const original = await screen.findByRole("combobox", { name: "Switch agent" });
   original.focus();
@@ -141,7 +260,7 @@ test("renders tool sources and safe Markdown navigation in live and restored cha
   const resource = testDataResource("notes.Note", {
     query: testResourceQuery({ fields: { topic: testQueryField("topic") } }),
   });
-  const { Provider, agent } = native(2, { resources: [resource] });
+  const { Provider, agent } = native(new FakeAcpAgent(2), { resources: [resource] });
   const runtime = {
     routeHref: createRouteHref([
       { name: "notes.list", path: "/notes" },
@@ -176,7 +295,8 @@ test("renders tool sources and safe Markdown navigation in live and restored cha
       toolCallId: "note-search",
       title: "Find notes",
       status: "completed",
-      rawOutput: {
+      rawOutput: { references: [{ model: "notes.Note", id: "private-note", label: "Private result" }] },
+      _meta: { [ACP_SOURCES_META_KEY]: {
         references: [
           { model: "notes.Note", id: "nte_1", label: "Summer review note", pointer: "summary", href: "/wrong" },
           { model: "notes.Note", id: "..", label: "Malformed identity" },
@@ -196,15 +316,16 @@ test("renders tool sources and safe Markdown navigation in live and restored cha
           { resource: "notes.Note", label: "Empty alternative", filter: { OR: [filter, {}] } },
           { resource: "notes.Note", label: "Partly invalid filter", filter: { ...filter, forbidden: { exact: "x" } } },
         ],
-      },
+      } },
     });
     await agent.update("s-1", {
       sessionUpdate: "tool_call_update",
       toolCallId: "failed-search",
       title: "Unavailable notes",
       status: "failed",
-      rawOutput: { references: [{ model: "notes.Note", id: "nte_2", label: "Failed result" }] },
+      _meta: { [ACP_SOURCES_META_KEY]: { references: [{ model: "notes.Note", id: "nte_2", label: "Failed result" }] } },
     });
+    await agent.update("s-1", { sessionUpdate: "agent_thought_chunk", messageId: "private-1", content: { type: "text", text: "Private thought" } });
     await agent.chunk("s-1",
       "[**Placeholder source**](#) [Empty destination]() " +
       "[Unsafe destination](javascript:void%280%29) [External document](https://example.test/notes)");
@@ -238,6 +359,8 @@ test("renders tool sources and safe Markdown navigation in live and restored cha
       expect(link.closest("details")).toBeNull();
     }
     expect(screen.getAllByRole("link")).toHaveLength(3);
+    expect(screen.queryByText("Private thought")).toBeNull();
+    expect(screen.queryByText("Private result")).toBeNull();
   }
 
   await expectSources();

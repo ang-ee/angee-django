@@ -37,9 +37,10 @@ from tests.checklistdemo.models import CraneInspection, Inspection, Notice, Repo
 from tests.mtidemo.models import MtiParent
 
 from angee.base.permissions import bind_rebac_schema
-from angee.checklists.contracts import Checklist, ChecklistCategory, ChecklistItem, ChecklistStatus
+from angee.checklists.contracts import Checklist, ChecklistCategory, ChecklistFinding, ChecklistItem, ChecklistStatus
 from angee.checklists.managers import (
     ChecklistStatuses,
+    StaleChecklistRevision,
     checklist_category_status,
     checklist_next_blocking,
     checklist_status,
@@ -420,7 +421,7 @@ def test_a_retired_key_counts_only_while_it_needs_attention(world: Any, status: 
     }
 
 
-def test_counts_group_every_record_in_one_actor_scoped_statement(world: Any) -> None:
+def test_counts_group_every_record_in_one_actor_scoped_aggregate(world: Any) -> None:
     with system_context(reason="tests.checklists.counts"):
         second = Inspection.objects.create(name="Gantry", notes="")
     _grant(second, "reader", world.writer)
@@ -431,15 +432,28 @@ def test_counts_group_every_record_in_one_actor_scoped_statement(world: Any) -> 
         summary, attention = ChecklistResult.objects.counts(rows)
     assert summary == [("conflict", 1), ("not_checked", 1)]
     assert ("identity", "Identity", "conflict", 1) in attention and len(attention) == len(CATEGORIES) * 3
-    # REBAC 0.34 pins one policy snapshot for the statement's fetch: its one revision guard
-    # serves the rows, the read proof and every scope the checklist expressions build as they
-    # compile. Then the one aggregate statement; further checklist expressions add nothing.
-    assert len(captured) <= 2
+    # The scoped existence probe and grouped fetch each need at most one
+    # revision guard. The grouped fetch shares its guard with the checklist scopes.
+    assert len(captured) <= 4
     assert len([query for query in captured if "COUNT(" in query["sql"].upper()]) == 1
-    assert ChecklistResult.objects.counts(rows.none()) == (
-        [],
-        [(key, LABELS[key], status, 0) for key in CATEGORIES for status in ("conflict", "risk", "unresolved")],
-    )
+
+
+@pytest.mark.parametrize("scope", ["none", "filtered", "invisible"])
+def test_empty_counts_skip_constructing_status_vector(world: Any, scope: str) -> None:
+    rows = Inspection.objects.with_actor(world.writer)
+    if scope == "none":
+        rows = rows.none()
+    elif scope == "filtered":
+        rows = rows.filter(name="A missing inspection")
+    else:
+        rows = Inspection.objects.with_actor(world.outsider).filter(pk=world.inspection.pk)
+
+    with patch.object(ChecklistStatuses, "for_rows") as status_vector:
+        assert ChecklistResult.objects.counts(rows) == (
+            [],
+            [(key, LABELS[key], status, 0) for key in CATEGORIES for status in ("conflict", "risk", "unresolved")],
+        )
+    status_vector.assert_not_called()
 
 
 def test_counts_group_under_primary_key_functional_dependence(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -599,6 +613,62 @@ def test_the_node_projection_reads_the_rule_with_readable_evidence(world: Any) -
     assert (items["signature"]["status"], items["signature"]["evidence"]) == ("not_checked", [])
 
 
+def test_prefetched_assessment_rechecks_when_a_reused_row_changes_reader(world: Any) -> None:
+    _record(world, "owner", "passed", "Visible to the auditor.", evidence=(world.report,))
+    _record(world, "signature", "risk", "Private result.", evidence=(world.hidden,))
+    [row] = Inspection.objects.with_actor(world.auditor).filter(pk=world.inspection.pk).prefetch_related(
+        models.Prefetch(
+            "_checklist_page", queryset=ChecklistResult.objects.with_actor(world.auditor), to_attr="page_read",
+        ),
+    )
+
+    @strawberry.type
+    class HandResolvedQuery:
+        @strawberry.field
+        def inspections(self) -> list[InspectionType]:
+            return [cast(InspectionType, row)]
+
+    schema = addon_schema({"console": {"query": [HandResolvedQuery], "types": [InspectionType]}}, "console")
+
+    def items(actor):
+        [returned] = result_data(execute_schema(schema, _DOCUMENT, user=actor))["inspections"]
+        return {item["key"]: item for item in returned["checklist"]["items"]}
+
+    with actor_context(world.auditor), CaptureQueriesContext(connection) as captured:
+        loaded = row._checklist_projection()
+    assert not captured
+    assert {item.key: item.status for item in loaded.items}["owner"] == "passed"
+    auditor = items(world.auditor)
+    assert auditor["owner"]["status"] == "passed" and auditor["owner"]["evidence"]
+    assert auditor["signature"]["status"] == "not_checked"
+    reader = items(world.reader)
+    assert reader["owner"]["status"] == "not_checked" and not reader["owner"]["evidence"]
+    assert reader["owner"]["detail"] != "Visible to the auditor."
+
+    with system_context(reason="tests.checklists.reused_elevated"):
+        elevated = {item.key: item for item in row._checklist_projection().items}
+    assert (elevated["signature"].status, elevated["signature"].detail) == ("risk", "Private result.")
+    assert items(world.auditor) == auditor
+
+    _record(world, "owner", "risk", "New finding.", evidence=(world.report,))
+    with actor_context(world.auditor):
+        fresh = {item.key: item for item in row.checklist_assessment().items}
+    assert (fresh["owner"].status, fresh["owner"].detail) == ("risk", "New finding.")
+
+
+def test_empty_checklist_page_executes_only_the_root_read(world: Any) -> None:
+    _record(world, "owner", "passed")
+    schema = _schema()
+    bare = measure_graphql_document(schema, "query { inspections { name } }", {}, actor=world.outsider)
+    with CaptureQueriesContext(connection) as captured:
+        projected = measure_graphql_document(schema, _DOCUMENT, {}, actor=world.outsider)
+
+    assert projected.data == bare.data == {"inspections": []}
+    assert projected.statements == bare.statements
+    assert projected.sql_bytes == bare.sql_bytes
+    assert all("checklist_input" not in query["sql"] for query in captured)
+
+
 # On committed grants, as a request reads them. While a transaction holds grant writes it
 # has not committed, django-zed-rebac 0.35 reads the actor's grant profile at each compile
 # (those rows may roll back), so inside the test's own transaction this page cost 15
@@ -619,8 +689,7 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(world: Any)
     _record(world, "owner", "passed")
     measure_graphql_document(_schema(), _DOCUMENT, {}, actor=world.writer)
     bare = measure_graphql_document(_schema(), "query { inspections { name } }", {}, actor=world.writer)
-    # The status cells compile inside the page's own statement and policy pin; the latest
-    # results' prefetch is the one statement the checklist adds.
+    # One assessment statement carries the page's status and latest readable evidence.
     assert page(1) == page(25) == bare.statements + 1
 
 
@@ -652,10 +721,12 @@ def test_a_child_declares_items_on_the_rows_its_canonical_parent_carries(world: 
     rows = CraneInspection.objects.with_actor(world.writer).filter(pk=crane.pk)
     [row] = rows.prefetch_related(
         models.Prefetch(
-            "_checklist_latest", queryset=ChecklistResult.objects.with_actor(world.writer), to_attr="latest"
+            "_checklist_page", queryset=ChecklistResult.objects.with_actor(world.writer), to_attr="page_assessment"
         ),
     )
-    assert [(entry.result.key, entry.result.status) for entry in row.latest] == [("load", "risk")]
+    with actor_context(world.writer), CaptureQueriesContext(connection) as captured:
+        assert row._checklist_projection() == assessed
+    assert not captured
     with pytest.raises(ValidationError):
         with actor_context(world.writer):
             world.inspection.checklist_record("load", "passed")
@@ -959,3 +1030,80 @@ def test_assessing_one_record_reads_statuses_and_results_in_one_statement(world:
     ]
     assert [(ref.model, ref.id) for ref in items["owner"].evidence] == [("checklistdemo.Report", world.report.sqid)]
     assert (items["signature"].status, items["signature"].result) == ("not_checked", None)
+
+
+def test_a_stale_batch_cannot_replace_current_findings_or_lose_successful_siblings(world: Any) -> None:
+    keys = world.inspection.checklist().keys
+    with actor_context(world.writer):
+        obsolete = world.inspection.checklist_revision()
+    with system_context(reason="tests.checklists.batch.inputs"):
+        Inspection.objects.filter(pk=world.inspection.pk).update(notes="Current inspection")
+    with actor_context(world.writer):
+        current = world.inspection.checklist_revision()
+        assert current != obsolete
+        results = world.inspection.checklist_record_batch(
+            revision=current,
+            results=[
+                ChecklistFinding(key, "unresolved", "Evaluator unavailable") if key == "signature"
+                else ChecklistFinding(key, "passed", evidence=[world.report])
+                for key in keys
+            ],
+        )
+        with pytest.raises(StaleChecklistRevision):
+            world.inspection.checklist_record_batch(
+                revision=obsolete, results=[ChecklistFinding(key, "risk") for key in keys],
+            )
+        with pytest.raises(ValidationError, match="exactly one"):
+            world.inspection.checklist_record_batch(revision=current, results=[ChecklistFinding("owner", "risk")])
+        with pytest.raises(ValidationError, match="outcome"):
+            world.inspection.checklist_record_batch(
+                revision=current,
+                results=[ChecklistFinding(key, "not_checked" if key == keys[-1] else "risk") for key in keys],
+            )
+    assessment = _assert_parity(world, world.writer)
+    assert assessment.complete and not assessment.stale
+    assert [item.result.pk for item in assessment.items] == [result.pk for result in results]
+    assert [(item.key, item.status) for item in assessment.items] == [
+        (key, "unresolved" if key == "signature" else "passed") for key in keys
+    ]
+
+
+def test_explicit_supersession_needs_current_readable_replacement_findings(world: Any, monkeypatch) -> None:
+    declaration = world.inspection.checklist()
+    monkeypatch.setattr(
+        Inspection, "checklist",
+        classmethod(lambda cls: declaration.extend(supersessions={"retired": ("owner", "signature")})),
+    )
+    with system_context(reason="tests.checklists.retired"):
+        old = ChecklistResult.objects.create(
+            key="retired", status="risk", detail="Historical finding.", revision="",
+            content_type=ContentType.objects.get_for_model(Inspection), object_id=world.inspection.pk,
+        )
+    for key in declaration.keys:
+        if key != "signature":
+            _record(world, key, "passed")
+    assert _assert_parity(world, world.writer).status == "risk"
+
+    _record(world, "signature", "passed", evidence=(world.report,))
+    visible = _assert_parity(world, world.writer)
+    assert visible.status == "passed"
+    assert "retired" not in [item.key for item in visible.items]
+    hidden = _assert_parity(world, world.reader)
+    assert hidden.status == "risk"
+    assert "retired" in [item.key for item in hidden.items]
+
+    with system_context(reason="tests.checklists.supersession.inputs"):
+        Inspection.objects.filter(pk=world.inspection.pk).update(notes="Current inspection")
+    stale = _assert_parity(world, world.writer)
+    assert stale.status == "risk"
+    assert any(item.result == old for item in stale.items)
+
+
+def test_capturing_or_publishing_a_checklist_token_requires_evaluation_authority(world: Any) -> None:
+    with actor_context(world.outsider):
+        with pytest.raises(PermissionDenied):
+            world.inspection.checklist_revision()
+    with actor_context(world.reader):
+        assert world.inspection.checklist_revision()
+        with pytest.raises(PermissionDenied):
+            world.inspection.checklist_record_batch(revision=None, results=())

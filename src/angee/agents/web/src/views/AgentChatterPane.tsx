@@ -6,6 +6,7 @@ import type { ChatterView } from "@angee/ui/runtime";
 
 import { useAgentsT } from "../i18n";
 import {
+  CHAT_AVAILABILITY_MODELS,
   ResolveSessionForView,
   agentChatViewInput,
   type AgentChatView,
@@ -36,7 +37,7 @@ export function AgentChatterPane({
     ResolveSessionForView,
     { view: agentChatViewInput({ kind: "dashboard", type: liveView.type }) },
     {
-      models: ["agents.Agent"],
+      models: CHAT_AVAILABILITY_MODELS,
       keepPreviousData: true,
       errorNotification: false,
     },
@@ -97,7 +98,6 @@ export function AgentChatterPane({
               agentId={id}
               view={liveView}
               modelHandle={agent.model_handle}
-              sessionId={agent.runs_in_process ? agent.session_id : undefined}
               agents={agents}
               chooserTriggerRef={id === selectedId ? chooserTriggerRef : undefined}
               onSelectAgent={selectAgent}

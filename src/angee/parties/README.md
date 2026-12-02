@@ -18,9 +18,9 @@ external key (`DirectoryBackend.observe`, `read_contacts`, `contact_keys`); the
 base turns them into records, compares the shared contact projection on both
 sides and applies each through the ingest owners. The backend's `direction`
 decides which way contacts sync, pull-only unless it declares otherwise.
-`Directory` forwards its connection test and its credential rule to the backend:
-`DirectoryBackend.credential_blocker` is the one rule integrate raises on every
-attachment and the connect picker shows beside each account.
+`Directory` forwards its connection test to the backend, and integrate asks the
+backend's credential rule (`credential_blocker`, declared on `OAuthConnectIntent`)
+on every attachment and beside each account in the connect picker.
 Connecting a directory is one verb, `Directory.objects.connect`, which a vendor's
 connect mutation calls outside any transaction (it refuses to run inside one):
 it checks that its owner may create a directory, builds the credential and the
@@ -866,3 +866,31 @@ Two limits follow from that read:
   surface. The shared `restore_record` verb still restores it by its id.
 - A party that every one of its sources has withdrawn leaves the lists too,
   as it already left the People workbench's count and search.
+
+### Pull field mapping
+
+The registered `party` field mapping lands a pull replica through
+`PartyManager.ingest_linked_party`. It binds the Party parent before writing
+source statements and keeps that identity and subtype when the source returns.
+The default subtype, record-key overrides, and choice-option overrides come
+from the mapping configuration. A change that would replace a bound subtype is
+refused. Contact points use the native handle spelling and claim rules.
+Importing a contact does not create a login or adopt a similar existing Party.
+
+Use `tags` for native tag IDs attached to every record and `option_tags` to
+attach existing tags by source choice ID. These assignments are additive.
+
+A configured `company_relation` resolves the tracked employer from the exact
+`company_source` stream and partition. The employment statement uses the
+Organization when present and the mapped company name as a fallback. The source
+retains unresolved keys, and a later reference pass can resolve the same
+contact's employer.
+
+A Party mapping can supply `notes` directly, or compose its explicit
+`location`, `website`, `working_hours`, `work_preferences`, and
+`active_provider` inputs into the existing Notes field.
+On Organizations, `organization_description` and `company` contribute labeled
+source text to Notes. On People, `company` supplies the employment relationship.
+Location and website remain source text, and a false active-provider flag
+is recorded explicitly. An unbound contact aspect withdraws only that
+link's assertion. Local contact statements retain their native precedence.

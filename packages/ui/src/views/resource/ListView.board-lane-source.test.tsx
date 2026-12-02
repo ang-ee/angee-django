@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   ResourceQuery,
   refineResourceName,
@@ -160,6 +160,9 @@ describe("ListView board laneSource", () => {
     expect(await screen.findByTestId("board-view")).toBeTruthy();
     expect(harness.boardProps?.resourceView.state.groupStack).toEqual([]);
     expect(harness.boardProps?.groups.map((group) => group.key)).toEqual(["stg_new", "stg_qualified", "stg_proposal"]);
+    fireEvent.click(screen.getByRole("button", { name: "Search options" }));
+    expect((await screen.findByLabelText("Active search")).textContent).toContain("Group by: Stage");
+    expect(screen.queryByRole("button", { name: "Remove Stage" })).toBeNull();
   });
 
   test("fails fast when laneSource does not resolve a relation", () => {

@@ -42,6 +42,7 @@ _Settings = TypedDict(
         "ANGEE_TIMELINE_KINDS:append": list[str],
         "ANGEE_GRAPHQL_RELATED_COUNTS:append": list[str],
         "ANGEE_CHANNEL_BACKEND_CLASSES": dict[str, str],
+        "ANGEE_MESSAGING_DELIVERY_ADMISSION_CLASSES": dict[str, str],
         "ANGEE_IMPL_KEY_REMEDIES.ANGEE_CHANNEL_BACKEND_CLASSES.webform": str,
         "ANGEE_MESSAGING_PROTECTED_LOCAL_KEYS": list[str],
         "ANGEE_MESSAGING_MAX_RECIPIENTS": int,
@@ -67,6 +68,7 @@ SETTINGS: _Settings = {
         "manual": "angee.messaging.backends.ManualChannelBackend",
         SYSTEM_CHANNEL_BACKEND: "angee.messaging.email.SystemChannelBackend",
     },
+    "ANGEE_MESSAGING_DELIVERY_ADMISSION_CLASSES": {"unguarded": "angee.messaging.delivery.DeliveryAdmission"},
     # A channel that stores ``webform`` needs the web forms bridge, which registers
     # that backend; ``angee.E052`` gives this to a host that holds one without it.
     "ANGEE_IMPL_KEY_REMEDIES.ANGEE_CHANNEL_BACKEND_CLASSES.webform": (

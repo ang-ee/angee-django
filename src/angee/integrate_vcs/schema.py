@@ -52,10 +52,6 @@ class VcsBridgeType(IntegrationLabelMixin, BridgeSyncStatusMixin, AngeeNode):
     lifecycle: auto
     runtime_status: auto
     config: JSON
-    last_sync_completed_at: auto
-    last_sync_summary: JSON
-    sync_error: auto
-    sync_progress: JSON
     created_at: auto
     updated_at: auto
 
@@ -139,6 +135,7 @@ _VCS_BRIDGE_RESOURCE = hasura_model_resource(
     name="vcs_bridges",
     filterable=[
         "id",
+        "display_name",
         "vendor",
         "backend_class",
         "lifecycle",
@@ -146,6 +143,7 @@ _VCS_BRIDGE_RESOURCE = hasura_model_resource(
         "sync_stage",
         "updated_at",
     ],
+    record_search_fields=("display_name",),
     sortable=[
         "vendor",
         "backend_class",
@@ -214,7 +212,8 @@ _SOURCE_RESOURCE = hasura_model_resource(
     SourceType,
     model=Source,
     name="sources",
-    filterable=["id", "repository", "kind", "ref", "last_synced_at", "updated_at"],
+    filterable=["id", "path", "repository", "kind", "ref", "last_synced_at", "updated_at"],
+    record_search_fields=("ref", "path"),
     sortable=["repository", "kind", "ref", "path", "last_synced_at", "created_at", "updated_at"],
     aggregatable=["id"],
     groupable=["repository", "repository__name", "kind", "last_synced_at"],

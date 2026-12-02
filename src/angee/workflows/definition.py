@@ -816,6 +816,10 @@ class Definition(BaseModel):
         """Resolve one node's class once, without resolving unrelated draft nodes."""
         return self.node(key).implementation
 
+    def step_config(self, step: str) -> Any:
+        """Return the parsed config of the first declaration running the ``step`` key, or ``None``."""
+        return next((node.parsed_config for _, node, _ in self.declarations() if node.step == step), None)
+
     @cached_property
     def unregistered_steps(self) -> frozenset[str]:
         """Declarations whose step key the step registry no longer binds.

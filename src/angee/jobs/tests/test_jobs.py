@@ -14,6 +14,7 @@ import pytest
 from django.apps import apps
 from django.db import transaction
 
+from angee.base.testing.host import render_project_entrypoint
 from angee.jobs.enqueue import celery_app, enqueue_task
 from angee.jobs.testing import capture_task_sends
 from angee.jobs.testing import capture_tasks as capture_tasks
@@ -316,9 +317,8 @@ def test_celery_command_loads_declared_roots_before_importing_jobs(
         f"INSTALLED_APPS: {['angee.jobs'] if installed else []!r}\n"
         "DATABASES:\n  default:\n    ENGINE: django.db.backends.sqlite3\n    NAME: ':memory:'\n",
     )
-    template = source / "templates/projects/web/template"
-    (tmp_path / "settings.py").write_text((template / "settings.py").read_text())
-    launcher = (template / "manage.py.jinja").read_text().replace("{{ project_name }}", "celery-probe")
+    (tmp_path / "settings.py").write_text(render_project_entrypoint(source, "settings.py"))
+    launcher = render_project_entrypoint(source, "manage.py", project_name="celery-probe")
     # Keep the native launcher call; this assertion observes both successful and
     # failing CLI exits without adding a command/context dispatcher.
     launcher = launcher.replace(

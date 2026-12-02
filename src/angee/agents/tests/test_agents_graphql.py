@@ -40,6 +40,7 @@ from angee.agents import signals as agent_signals
 from angee.agents.context import render_view_context
 from angee.agents.models import MCPPlacement
 from angee.agents.reader_role import RESOURCE_READER_ROLE
+from angee.agents.runtimes import ClaudeCodeRuntime
 from angee.agents.testing.providers import make_provider as _provider
 from angee.agents.testing.schemas import console_schema as _schema
 from angee.base.exceptions import TransitionNotAllowed
@@ -595,24 +596,28 @@ def test_graphql_delete_receivers_refuse_after_preview_race(
         assert AgentTurn.objects.filter(pk=turn.pk, status="running").exists()
 
 
-def test_agent_delete_capability_has_constant_query_count(db: None) -> None:
-    """A narrow can_delete selection batches active turns and lifecycle facts."""
+def test_agent_capabilities_have_constant_query_count(db: None) -> None:
+    """Narrow capability selections batch active turns and read their own columns."""
 
     owner = User.objects.create_user(username="agt-delete-budget-owner")
     other = User.objects.create_user(username="agt-delete-budget-session-user")
     with system_context(reason="test.agents.delete_capability.seed"):
         idle = Agent.objects.create(name="A idle", owner=owner)
         AgentSession.objects.create(agent=idle, user=other)
-        active = Agent.objects.create(name="B active", owner=owner)
+        active = Agent.objects.create(
+            name="B active", owner=owner, runtime_class="pydantic", runtime_status="running",
+        )
         session = AgentSession.objects.create(agent=active, user=other)
         AgentTurn.objects.create(session=session, index=1, prompt="Private question", status="running")
         Agent.objects.create(name="C rendered", owner=owner, lifecycle="ready", service="agent-service")
-        waiting = Agent.objects.create(name="D waiting", owner=owner)
+        waiting = Agent.objects.create(
+            name="D waiting", owner=owner, runtime_class="pydantic", runtime_status="running", is_template=True,
+        )
         session = AgentSession.objects.create(agent=waiting, user=other)
         AgentTurn.objects.create(session=session, index=1, prompt="Private approval", status="awaiting_approval")
     query = """
         query Capabilities($limit: Int!) {
-          agents(limit: $limit, order_by: {name: asc}) { can_delete }
+          agents(limit: $limit, order_by: {name: asc}) { can_delete can_chat }
         }
     """
     console = _schema()
@@ -622,6 +627,7 @@ def test_agent_delete_capability_has_constant_query_count(db: None) -> None:
         with CaptureQueriesContext(connection) as captured:
             rows = _data(execute_schema(console, query, {"limit": size}, user=owner))["agents"]
         assert [row["can_delete"] for row in rows] == [True, False, False, False][:size]
+        assert [row["can_chat"] for row in rows] == [False, True, False, False][:size]
         counts.append(len(captured))
     assert counts[0] == counts[1], counts
 
@@ -3356,7 +3362,9 @@ def test_agent_chat_endpoint_mints_route_token_and_is_admin_gated(db: None, monk
 
     query = """
         mutation Chat($id: ID!) {
-          agent_chat_endpoint(id: $id) { url token expires_at mcp_servers model_handle protocol_version }
+          agent_chat_endpoint(id: $id) {
+            url token expires_at mcp_servers model_handle protocol_version session_bootstrap { session_id }
+          }
         }
     """
     assert execute_schema(console := _schema(), query, {"id": agent_id}, user=plain).errors is not None
@@ -3367,6 +3375,7 @@ def test_agent_chat_endpoint_mints_route_token_and_is_admin_gated(db: None, monk
     assert endpoint["expires_at"] == "2026-06-15T00:00:00Z"
     assert endpoint["model_handle"] == "claude-opus-4-8"
     assert endpoint["protocol_version"] == 1
+    assert endpoint["session_bootstrap"] is None
     assert endpoint["mcp_servers"] == {
         "notes": {"type": "http", "url": "http://host.docker.internal:8101/mcp/notes/"},
     }
@@ -3390,7 +3399,9 @@ def test_in_process_chat_endpoint_uses_cookie_origin_and_call_permission(
         agent = Agent.objects.create(name="Assistant", owner=owner, runtime_class="pydantic", runtime_status="running")
     query = """
         mutation Chat($id: ID!) {
-          agent_chat_endpoint(id: $id) { url token expires_at protocol_version mcp_servers model_handle }
+          agent_chat_endpoint(id: $id) {
+            url token expires_at protocol_version mcp_servers model_handle session_bootstrap { session_id }
+          }
         }
     """
     request = RequestFactory().post("/graphql/console/", secure=secure, HTTP_HOST="localhost:5173")
@@ -3404,11 +3415,73 @@ def test_in_process_chat_endpoint_uses_cookie_origin_and_call_permission(
         "protocol_version": 2,
         "mcp_servers": {},
         "model_handle": "",
+        "session_bootstrap": {"session_id": None},
     }
     assert execute_schema(console, query, {"id": str(agent.sqid)}, user=stranger).errors
     with system_context(reason="test.agents.unavailable_endpoint"):
         Agent.objects.filter(pk=agent.pk).update(runtime_status="stopped")
-    assert execute_schema(console, query, {"id": str(agent.sqid)}, user=owner).errors
+    result = execute_schema(console, query, {"id": str(agent.sqid)}, user=owner)
+    assert result.errors and "not running" in result.errors[0].message
+
+
+def test_native_chat_bootstrap_reads_only_the_callers_latest_open_session(db: None, settings: Any) -> None:
+    settings.ALLOWED_HOSTS = ["testserver"]
+    caller = User.objects.create_user(username="agt-bootstrap-caller")
+    other = User.objects.create_user(username="agt-bootstrap-other")
+    with system_context(reason="test.agents.chat_bootstrap.seed"):
+        agent = Agent.objects.create(name="Assistant", runtime_class="pydantic", runtime_status="running")
+        write_relationships([
+            RelationshipTuple(to_object_ref(agent), "caller", to_subject_ref(user))
+            for user in (caller, other)
+        ])
+    with actor_context(caller):
+        current = AgentSession.objects.start(agent, user=caller, context={})
+        older = AgentSession.objects.start(agent, user=caller, context={})
+        closed = AgentSession.objects.start(agent, user=caller, context={})
+        closed.close()
+    with actor_context(other):
+        foreign = AgentSession.objects.start(agent, user=other, context={})
+    with system_context(reason="test.agents.chat_bootstrap.order"):
+        now = timezone.now()
+        AgentSession.objects.filter(pk=older.pk).owner_update(updated_at=now - timedelta(minutes=2))
+        AgentSession.objects.filter(pk=current.pk).owner_update(updated_at=now - timedelta(minutes=1))
+        AgentSession.objects.filter(pk__in=[closed.pk, foreign.pk]).owner_update(updated_at=now)
+
+    query = """
+        mutation Bootstrap($id: ID!) {
+          agent_chat_endpoint(id: $id) { session_bootstrap { session_id } }
+        }
+    """
+    console = _schema()
+    variables = {"id": str(agent.sqid)}
+
+    def bootstrap(user: Any) -> Any:
+        result = _data(execute_schema(console, query, variables, user=user))
+        return result["agent_chat_endpoint"]["session_bootstrap"]
+
+    with CaptureQueriesContext(connection) as captured:
+        assert bootstrap(caller) == {"session_id": str(current.sqid)}
+    table = connection.ops.quote_name(AgentSession._meta.db_table)
+    session_reads = [
+        query["sql"] for query in captured.captured_queries
+        if statement_startswith(query["sql"], "SELECT ") and f"FROM {table} " in query["sql"]
+    ]
+    assert len(session_reads) == 1, session_reads
+    for field_name in ("title", "context", "replay_state", "usage", "last_error"):
+        column = connection.ops.quote_name(AgentSession._meta.get_field(field_name).column)
+        assert column not in session_reads[0], session_reads[0]
+
+    assert bootstrap(other) == {"session_id": str(foreign.sqid)}
+    assert execute_schema(console, query, variables).errors
+    with actor_context(caller):
+        current.close()
+        older.close()
+    assert bootstrap(caller) == {"session_id": None}
+    with system_context(reason="test.agents.chat_bootstrap.no_session_creation"):
+        assert AgentSession.objects.filter(agent=agent).count() == 4
+        caller.is_active = False
+        caller.save(update_fields=["is_active"])
+    assert execute_schema(console, query, variables, user=caller).errors
 
 
 def test_container_chat_endpoint_still_requires_platform_admin_for_its_owner(db: None) -> None:
@@ -3423,6 +3496,46 @@ def test_container_chat_endpoint_still_requires_platform_admin_for_its_owner(db:
     )
     assert result.errors
     assert "Platform admin" in result.errors[0].message
+
+
+class _ReadAsCallerContainer(ClaudeCodeRuntime):
+    reads_as_user = True
+
+
+def test_protected_chat_rejects_container_transport(
+    db: None, settings: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Caller-scoped chat requires native execution even with an approved model."""
+
+    settings.ANGEE_AGENT_RUNTIME_CLASSES = {
+        **settings.ANGEE_AGENT_RUNTIME_CLASSES,
+        ClaudeCodeRuntime.key: f"{__name__}._ReadAsCallerContainer",
+    }
+    admin = _platform_admin("agt-protected-container")
+    provider = _provider("agt-protected-container-provider")
+    with system_context(reason="test.agents.protected_container"):
+        model = InferenceModel.objects.create(provider=provider, name="Invented chat model", model_use="chat")
+        agent = Agent.objects.create(
+            name="Protected container", owner=admin, model=model,
+            runtime_class=ClaudeCodeRuntime.key, service="svc", runtime_status="running",
+        )
+        identity = model.deployment_identity()
+        settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [identity]}
+        assert model.require_approved("protected_chat", required=True) == identity
+
+    def unexpected_operator() -> Any:
+        pytest.fail("Protected chat reached the operator transport.")
+
+    monkeypatch.setattr("angee.agents.runtimes.OperatorDaemon.from_settings", unexpected_operator)
+    assert not agent.can_chat
+    assert not agent.supports_chat_for(admin)
+    roster = _data(execute_schema(console := _schema(), "{ chat_agents { agent_id } }", user=admin))["chat_agents"]
+    assert {"agent_id": str(agent.sqid)} not in roster
+    result = execute_schema(
+        console, "mutation($id: ID!) { agent_chat_endpoint(id: $id) { url } }",
+        {"id": str(agent.sqid)}, user=admin,
+    )
+    assert result.errors and result.errors[0].extensions["code"] == "PERMISSION_DENIED"
 
 
 def test_agent_chat_endpoint_errors_when_agent_not_running(db: None) -> None:

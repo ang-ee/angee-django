@@ -96,20 +96,27 @@ function SearchBoxContent({ search, box, toolbar, remote, inputValue, setInputVa
   const suggestions = React.useMemo(() => groups.flatMap((group) => group.items), [groups]);
   const collapsed = box === "collapsed";
   const active = search.active;
-  const items = React.useMemo(() => [...active, ...suggestions], [active, suggestions]);
+  const removable = React.useMemo(() => active.filter((item) => item.kind !== "group" || search.groupingEnabled),
+    [active, search.groupingEnabled]);
+  const items = React.useMemo(() => [...removable, ...suggestions], [removable, suggestions]);
   const itemLabel = React.useCallback((item: SearchItem) => item.kind === "suggest" ? item.label : activeLabel(item, t), [t]);
+  const remove = (item: SearchActiveItem) => removable.includes(item)
+    ? () => { search.clear(item.id); inputRef.current?.focus(); } : undefined;
   // The box keeps one line: the chips that fit stay in it and the rest collapse
   // into "+N", which opens the panel. The input is the last entry and is always
-  // kept, so the row reserves its minimum width. Visible chips are a prefix of the
-  // combobox value, which keeps Base UI's chip removal index aligned with it.
+  // kept, so the row reserves its minimum width. Only removable chips join the
+  // combobox value and chip list, keeping Base UI's removal indices aligned.
   const entries = React.useMemo(() => [...active, null], [active]);
   const [rowRef, measurementRef, visible] = useOverflowCount(entries, active.length);
   const shown = collapsed ? active : active.filter((_, index) => visible.includes(index));
   const hidden = active.length - shown.length;
   const input = <Combobox.Chips ref={collapsed ? undefined : rowRef} aria-label={t("search.active")}
     className={cn("flex-1", collapsed ? "flex-wrap" : "flex-nowrap")}>
-    {shown.map((item) => <Combobox.Chip key={item.id} render={<ActiveChip item={item} search={search}
-      onRemove={() => { search.clear(item.id); inputRef.current?.focus(); }} />} />)}
+    {shown.map((item) => {
+      const onRemove = remove(item);
+      const chip = <ActiveChip key={item.id} item={item} search={search} onRemove={onRemove} />;
+      return onRemove ? <Combobox.Chip key={item.id} render={chip} /> : chip;
+    })}
     {hidden ? <PopoverTrigger render={<MoreChip count={hidden} pressed={false} />} aria-label={t("search.moreActive", { count: hidden })}
       title={t("search.moreActive", { count: hidden })} /> : null}
     <Combobox.Input ref={inputRef} aria-label={t("resourceToolbar.filterRecords")}
@@ -122,7 +129,7 @@ function SearchBoxContent({ search, box, toolbar, remote, inputValue, setInputVa
     if (!open) setInputValue("");
   }}>
     <Combobox.Root<SearchItem, true> multiple autoHighlight
-      value={active} items={items} filteredItems={suggestions} filter={null}
+      value={removable} items={items} filteredItems={suggestions} filter={null}
       inputValue={inputValue} onInputValueChange={setInputValue}
       open={suggestionsOpen && Boolean(text)} onOpenChange={setSuggestionsOpen}
       isItemEqualToValue={sameSearchItem} itemToStringValue={searchItemId} itemToStringLabel={itemLabel}
@@ -130,7 +137,7 @@ function SearchBoxContent({ search, box, toolbar, remote, inputValue, setInputVa
         // Native Escape clears all selections when already closed. In a search
         // box Escape dismisses drafts/popups; explicit model commands clear facts.
         if (details.reason === "escape-key") { details.allowPropagation(); return; }
-        active.filter((item) => !next.some((value) => value.id === item.id)).forEach((item) => search.clear(item.id));
+        removable.filter((item) => !next.some((value) => value.id === item.id)).forEach((item) => search.clear(item.id));
         const added = next.filter((item): item is SearchSuggestion => item.kind === "suggest");
         added.forEach((item) => item.apply());
         if (added.length) { setInputValue(""); setSuggestionsOpen(false); }
@@ -141,7 +148,7 @@ function SearchBoxContent({ search, box, toolbar, remote, inputValue, setInputVa
           {/* One intrinsic copy per entry, then "+N"; clipped, inert and hidden so it is never reachable. */}
           <div inert aria-hidden="true" className="pointer-events-none invisible absolute inset-0 overflow-hidden">
             <div ref={measurementRef} className="flex w-max items-center gap-1">
-              {active.map((item) => <ActiveChip key={item.id} item={item} search={search} onRemove={() => undefined} />)}
+              {active.map((item) => <ActiveChip key={item.id} item={item} search={search} onRemove={remove(item)} />)}
               <span className="w-28 shrink-0" />
               <MoreChip count={active.length} />
             </div>
@@ -168,7 +175,8 @@ function SearchBoxContent({ search, box, toolbar, remote, inputValue, setInputVa
           className={cn("grid", roomy && !collapsed ? "w-[48rem] grid-cols-3" : "w-[22rem] grid-cols-1")}>
           <SearchPanel search={search} stacked={!roomy || collapsed} lead={collapsed ? input : hidden ? <section
             aria-label={t("search.active")} className="flex flex-wrap gap-1 pb-1">
-            {active.map((item) => <ActiveChip key={item.id} item={item} search={search} onRemove={() => search.clear(item.id)} />)}
+            {active.map((item) => <ActiveChip key={item.id} item={item} search={search}
+              onRemove={removable.includes(item) ? () => search.clear(item.id) : undefined} />)}
           </section> : null} />
         </PopoverContent>
       </PopoverPositioner></PopoverPortal>
@@ -215,15 +223,19 @@ function activeLabel(item: SearchActiveItem, t: UiTranslate): string {
   }
 }
 
-/** A removable active item; the label truncates, and its full text names the chip and titles it. */
-function ActiveChip({ item, search, className, ...props }: { item: SearchActiveItem; search: ResourceSearch }
-  & Omit<React.ComponentProps<typeof RemovableChip>, "children" | "removeLabel">): React.ReactElement {
+/** An active item; a fixed view axis carries a label without a remove action. */
+function ActiveChip({ item, search, className, onRemove, ...props }: {
+  item: SearchActiveItem; search: ResourceSearch; onRemove?: () => void;
+} & Omit<React.ComponentProps<typeof Chip>, "children">): React.ReactElement {
   const t = useUiT();
   const label = activeLabel(item, t);
-  return <RemovableChip {...props} tone="brand" size="sm" className={cn("max-w-64 focus-visible:focus-ring", className)}
-    aria-label={label} title={label} removeLabel={item.kind === "group" ? groupLevelLabel(item, t) : label}>
-    <SearchActiveLabel item={item} search={search} />
-  </RemovableChip>;
+  const chipProps = { ...props, tone: "brand" as const, size: "sm" as const,
+    className: cn("max-w-64 focus-visible:focus-ring", className), "aria-label": label,
+    title: onRemove ? label : `${label} · ${t("search.fixedGrouping")}` };
+  const children = <SearchActiveLabel item={item} search={search} />;
+  return onRemove
+    ? <RemovableChip {...chipProps} onRemove={onRemove} removeLabel={item.kind === "group" ? groupLevelLabel(item, t) : label}>{children}</RemovableChip>
+    : <Chip {...chipProps}>{children}</Chip>;
 }
 
 /** The search owner's complete label, also used by pane scope chips. */

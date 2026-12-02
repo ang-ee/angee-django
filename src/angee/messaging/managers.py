@@ -26,15 +26,16 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
+from contextvars import Context
 from dataclasses import dataclass, replace
 from datetime import datetime, time, timedelta
 from email.utils import getaddresses
 from functools import partial, reduce
 from itertools import batched
 from operator import or_
-from typing import TYPE_CHECKING, Any, NamedTuple, Self, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Self, TypedDict, cast
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
 
@@ -63,13 +64,13 @@ from rebac import (
     system_context,
     to_subject_ref,
 )
-from rebac.actors import is_anonymous_actor, is_sudo
+from rebac.actors import current_sudo_reason, is_anonymous_actor, is_sudo
 from rebac.backends import backend
 from rebac.resources import model_resource_type
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.locks import task_locks_are_cross_process
-from angee.base.managers import AngeeManager
+from angee.base.managers import AngeeManager, AngeeUnscopedManager, MergeableUnscopedManager
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instances_from_public_ids
 from angee.base.models.ownership import OwnerQuerySet
@@ -77,10 +78,17 @@ from angee.base.models.trash import TrashQuerySet
 from angee.base.pagination import InvalidKeysetCursor, KeysetOrder, KeysetPage
 from angee.base.permissions import actor_user_id, purpose_read_holds, reader_queryset, require_rebac_queryset
 from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched_objects
-from angee.base.querysets import AngeeQuerySet, MergeableQuerySet, query_batch_size, row_lock_queryset
+from angee.base.querysets import (
+    AngeeQuerySet,
+    AngeeUnscopedQuerySet,
+    MergeableQuerySet,
+    MergeableUnscopedQuerySet,
+    query_batch_size,
+    row_lock_queryset,
+)
 from angee.base.refs import generic_pointer_model, generic_pointer_target
 from angee.base.search import SEARCH_CONFIG, stamp_search_vector
-from angee.base.serialization import STRINGIFIED_JSON, strip_null_bytes
+from angee.base.serialization import STRINGIFIED_JSON, canonical_json, strip_null_bytes
 from angee.base.signals import mute_changes, publish_change
 from angee.graphql.actions import ActionResult, ActionSelectionInput, many_actions, validate_action_selection
 from angee.integrate.errors import IntegrationError, doubling_backoff, safe_integration_failure
@@ -89,6 +97,12 @@ from angee.integrate.live import session_store_path
 from angee.integrate.models import IntegrationLifecycle, IntegrationManager, IntegrationQuerySet
 from angee.integrate.net import AddressNotAllowedError
 from angee.jobs.timeouts import task_claim_lease
+from angee.messaging.authorship import (
+    PART_CONTENT_FIELDS,
+    _assemble_new_content,
+    invalidate_author_proof,
+    lock_content_files,
+)
 from angee.messaging.backends import (
     DeliveryOutcome,
     DeliveryUncertain,
@@ -102,12 +116,15 @@ from angee.messaging.constants import (
     DELIVERY_TASK_EXPIRES,
     MAX_DELIVERY_ATTEMPTS,
     MAX_RECONCILE_ATTEMPTS,
+    ORIGINAL_AUTHOR_WRITE_REASON,
     RECONCILE_BACKOFF,
     SYSTEM_CHANNEL_BACKEND,
     SYSTEM_CHANNEL_XREF,
 )
+from angee.messaging.delivery import ConfirmedDeliveryAbsent, DeliveryAdmission, DeliveryAdmissionRef, DeliveryDeferred
 from angee.messaging.email import header_text, require_carried
 from angee.messaging.events import message_ingested
+from angee.messaging.evidence import authenticated_author_id
 from angee.messaging.expressions import AttachedFileSkipReason
 from angee.messaging.mixins import NotificationPreference, ThreadedModelMixin
 from angee.messaging.source_copies import observe_email_identity
@@ -116,6 +133,7 @@ from angee.parties.models import Handle
 from angee.provenance.context import changeset, changeset_model, require_changeset
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
+from angee.provenance.evidence import EvidenceReference
 from angee.storage.uploads import attachment_extension, fallback_attachment_name, truncate_filename
 
 if TYPE_CHECKING:
@@ -425,19 +443,31 @@ class ChannelManager[ChannelT: Channel](_ChannelManagerBase[ChannelT]):
             backend.default_sender()
             raise OutboundEmailNotConfigured
 
+    def default_vendor(self, backend_class: str, vendor: str | None = None) -> Any:
+        """Return the seeded catalogue vendor a channel of ``backend_class`` is connected to.
+
+        ``vendor`` names it; the backend key does when none is given. A protocol
+        another vendor's account can serve (IMAP through a Google account) names
+        that vendor, whose OAuth client the channel then connects through
+        (``OAuthConnectIntent``). A vendor not loaded yet is the catalogue's refusal
+        (``VendorManager.seeded``).
+        """
+
+        return apps.get_model("integrate", "Vendor").objects.seeded(vendor or backend_class)
+
     def create_disconnected(
         self,
         user: Any,
         *,
         name: str,
         backend_class: str,
+        vendor: str | None = None,
         **extra: Any,
     ) -> Any:
-        """Create one vendor-backed channel in its initial disconnected state."""
+        """Create one vendor-backed channel in its initial disconnected state, connected to :meth:`default_vendor`."""
 
-        vendor_model = apps.get_model("integrate", "Vendor")
         return self.create(
-            vendor_id=vendor_model.objects.seeded(backend_class).pk,
+            vendor_id=self.default_vendor(backend_class, vendor).pk,
             owner_id=user.pk,
             backend_class=backend_class,
             display_name=self.normalized_name(name),
@@ -597,7 +627,9 @@ def _external_id_annotated(queryset: Any) -> Any:
     return queryset.annotate(_eid_digest=MD5("external_id"))
 
 
-def _edit_history_entry(*, edited_by_id: Any, prev_fragment_hashes: list[str]) -> dict[str, Any]:
+def _edit_history_entry(
+    *, edited_by_id: Any, prev_fragment_hashes: list[str], previous_original_author_id: Any = None,
+) -> dict[str, Any]:
     """Return one newest-first ``edit_history`` entry — the shape both edit paths share.
 
     The replaced text itself is not copied: content-addressed fragments are
@@ -610,6 +642,8 @@ def _edit_history_entry(*, edited_by_id: Any, prev_fragment_hashes: list[str]) -
     }
     if edited_by_id is not None:
         entry["edited_by_id"] = str(edited_by_id)
+    if previous_original_author_id is not None:
+        entry["previous_original_author_id"] = str(previous_original_author_id)
     return entry
 
 
@@ -713,7 +747,33 @@ def _first_body_text(part: ParsedPart | None, *, html: bool) -> str:
 _SYNC_HASH_KEY = "sync_hash"
 
 
-class FragmentManager[FragmentT: Fragment](AngeeManager[FragmentT]):
+class _FragmentContentWrites(models.QuerySet):
+    """Preserve the content-addressed identity on both collection paths."""
+
+    def update(self, **kwargs: Any) -> int:
+        if {"text", "hash", "kind"}.intersection(kwargs):
+            raise ValidationError("Fragment content is immutable.")
+        return super().update(**kwargs)
+
+    def bulk_create(self, objs: Iterable[Any], *args: Any, **kwargs: Any) -> list[Any]:
+        if kwargs.get("update_conflicts") or (len(args) >= 3 and args[2]):
+            raise ValidationError("Fragment content cannot be replaced on conflict.")
+        return super().bulk_create(objs, *args, **kwargs)
+
+
+class FragmentQuerySet[FragmentT: Fragment](_FragmentContentWrites, AngeeQuerySet[FragmentT]):
+    """The scoped shared fragment collection."""
+
+
+class FragmentUnscopedQuerySet[FragmentT: Fragment](_FragmentContentWrites, AngeeUnscopedQuerySet[FragmentT]):
+    """The native base collection also preserves shared fragments."""
+
+
+FragmentUnscopedManager = AngeeUnscopedManager.from_queryset(FragmentUnscopedQuerySet)
+_FragmentManagerBase = AngeeManager.from_queryset(FragmentQuerySet)
+
+
+class FragmentManager[FragmentT: Fragment](_FragmentManagerBase[FragmentT]):
     """Content-addressed text store: one row per distinct (null-stripped) text."""
 
     def search_query(self, term: str, *, search_type: str = "plain") -> SearchQuery:
@@ -2548,7 +2608,53 @@ class ReactionManager[ReactionT: Reaction](AngeeHistoryManager[ReactionT]):
         return len(rows)
 
 
-class MessageQuerySet[MessageT: Message](MergeableQuerySet[MessageT], TrashQuerySet[MessageT], AngeeQuerySet[MessageT]):
+class _MessageProofWrites[RowT: Message](models.QuerySet[RowT]):
+    """Keep Message proof owner-only even when row policy is disabled."""
+
+    def bulk_create(
+        self,
+        objs: Iterable[RowT],
+        batch_size: int | None = None,
+        ignore_conflicts: bool = False,
+        update_conflicts: bool = False,
+        update_fields: Collection[str] | None = None,
+        unique_fields: Collection[str] | None = None,
+    ) -> list[RowT]:
+        """Use native compose or chatter to stamp original author proof."""
+        rows = list(objs)
+        if current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON and (
+            any(row.original_author_id is not None for row in rows)
+            or {"original_author", "original_author_id"}.intersection(update_fields or ())
+        ):
+            raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
+        return super().bulk_create(rows, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields)
+
+    def update(self, **kwargs: Any) -> int:
+        self._require_proof_write(kwargs)
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs: Iterable[RowT], fields: Iterable[str], batch_size: int | None = None) -> int:
+        fields = tuple(fields)
+        self._require_proof_write(fields)
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    @staticmethod
+    def _require_proof_write(fields: Iterable[str]) -> None:
+        if ({"original_author", "original_author_id"}.intersection(fields)
+                and current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON):
+            raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
+
+
+class MessageUnscopedQuerySet[MessageT: Message](_MessageProofWrites[MessageT], MergeableUnscopedQuerySet[MessageT]):
+    """Django base-manager writes also respect reserved Message proof."""
+
+
+MessageUnscopedManager = MergeableUnscopedManager.from_queryset(MessageUnscopedQuerySet)
+
+
+class MessageQuerySet[MessageT: Message](
+    _MessageProofWrites[MessageT], MergeableQuerySet[MessageT], TrashQuerySet[MessageT], AngeeQuerySet[MessageT],
+):
     """Chainable read scopes for chatter/ingest messages."""
 
     def trash_targets(self) -> Self:
@@ -2558,6 +2664,15 @@ class MessageQuerySet[MessageT: Message](MergeableQuerySet[MessageT], TrashQuery
         """
 
         return self.filter(self.inbox_q())
+
+    def for_delivery_admission(self, key: str, *, subject: models.Model) -> Self:
+        """Read this policy's retained mail for a subject under the caller's scope."""
+        reference = EvidenceReference.of(subject)
+        return self.filter(
+            delivery_admission_kind=key,
+            delivery_admission__subject__model=reference.model,
+            delivery_admission__subject__id=reference.id,
+        )
 
     def due_deliveries(self, *, now: datetime) -> Self:
         """Due unclaimed holds/retries and lost dispatches, never an uncertain effect."""
@@ -2732,16 +2847,19 @@ class MessageQuerySet[MessageT: Message](MergeableQuerySet[MessageT], TrashQuery
         probe from the resolver — :meth:`Message.title` prefers the annotation.
         """
 
+        return self.annotate(_title_text=self.title_text_expression())
+
+    def title_text_expression(self) -> models.Expression:
+        """The title part's text, shared by list projections and text filters."""
+
         part_model = apps.get_model("messaging", "Part")
         title_text = part_model._base_manager.filter(
             message=models.OuterRef("pk"), role=part_model.PartRole.TITLE
         ).values("fragment__text")[:1]
-        return self.annotate(
-            _title_text=Coalesce(
-                models.Subquery(title_text),
-                models.Value(""),
-                output_field=models.TextField(),
-            )
+        return Coalesce(
+            models.Subquery(title_text),
+            models.Value(""),
+            output_field=models.TextField(),
         )
 
     def sender_name_expression(self) -> models.Expression | models.Subquery:
@@ -3157,6 +3275,7 @@ class _Outgoing:
     attachments: tuple[Any, ...] = ()
     queued: bool = False
     scheduled_at: datetime | None = None
+    delivery_admission: DeliveryAdmissionRef | None = None
 
 
 _OUTGOING_ACTOR = SubjectRef.of("messaging/system", "outgoing")
@@ -3210,6 +3329,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         self,
         *,
         actor: Any,
+        authored_user: Any = None,
         parent: Message | None = None,
         channel: Channel | None = None,
         record: ThreadedModelMixin | None = None,
@@ -3260,6 +3380,9 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             raise RuntimeError("Compose runs under its actor, outside system_context.")
         if actor is None:
             raise PermissionDenied("Composing a message requires an actor.")
+        author_id = (
+            authenticated_author_id(authored_user, actor=actor) if authored_user is not None else None
+        )
         if parent is not None and (channel is not None or record is not None):
             raise ValidationError({"channel" if channel is not None else "record": ValidationError(
                 "An answer is sent on its parent's channel and thread.", code="reply_anchored",
@@ -3298,6 +3421,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             )
             return self._write_outgoing(
                 outgoing, actor=actor, fingerprint=intent, idempotency_key=idempotency_key, admit=admit,
+                original_author_id=author_id,
             )
 
     # System mail carries credentials: an error report (Django's filter, with DEBUG off) hides
@@ -3313,6 +3437,8 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         subject: str = "",
         text: str = "",
         html: str = "",
+        idempotency_key: str | None = None,
+        delivery_admission: DeliveryAdmissionRef | None = None,
     ) -> MessageT:
         """Write one email on the system channel as named system work, queued for delivery; return the row unbound.
 
@@ -3338,25 +3464,71 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         from settings (``OUTBOUND_EMAIL_NOT_CONFIGURED``, or the sender under
         ``channel``), none of which writes a permission audit row; then, after
         the lookup's own audit row, :class:`SystemChannelMissing` and a channel
-        that is not connected (``OUTBOUND_EMAIL_CHANNEL_MISSING``). Each call is
-        a new message with its own Message-ID.
+        that is not connected (``OUTBOUND_EMAIL_CHANNEL_MISSING``). An unkeyed call
+        creates a new message. A key names one send in this reason's scope;
+        an exact replay returns the original Message.
         """
 
         if not reason.strip():
             raise ValueError("System mail requires a named reason.")
-        _require_at_most(settings.ANGEE_MESSAGING_MAX_RECIPIENTS, "recipients", (("to", to), ("cc", cc), ("bcc", bcc)))
-        outgoing = self._validate_outgoing(
-            channel=None, parent=None, record=None, sender=None, to=to, cc=cc, bcc=bcc, subject=subject,
-            text=text, html=html, attachments=(), local={}, queued=True, scheduled_at=None,
-        )
-        channel_model = apps.get_model("messaging", "Channel")
-        channels = channel_model.objects
-        channels._require_system_mail()
-        channel = channels.system_channel()
-        return self._write_outgoing(
-            replace(outgoing, channel=channel), actor=None, fingerprint={}, idempotency_key=None, admit=None,
-            reason=reason,
-        )
+
+        @sensitive_variables()
+        def send() -> MessageT:
+            _require_at_most(
+                settings.ANGEE_MESSAGING_MAX_RECIPIENTS, "recipients", (("to", to), ("cc", cc), ("bcc", bcc)),
+            )
+            outgoing = self._validate_outgoing(
+                channel=None, parent=None, record=None, sender=None, to=to, cc=cc, bcc=bcc, subject=subject,
+                text=text, html=html, attachments=(), local={}, queued=True, scheduled_at=None,
+            )
+            if delivery_admission is not None:
+                self.model.delivery_admission_kind.field.resolve_class(delivery_admission.key)
+                data = delivery_admission.stored()
+                try:
+                    stored = canonical_json(data)
+                except (TypeError, ValueError):
+                    raise ValidationError("Delivery admission requires finite JSON arguments.") from None
+                if (delivery_admission.key == DeliveryAdmission.key or len(stored.encode()) > 16384
+                        or strip_null_bytes(data) != data):
+                    raise ValidationError("Delivery admission requires a declared policy and bounded arguments.")
+            channel_model = apps.get_model("messaging", "Channel")
+            channels = channel_model.objects
+            channels._require_system_mail()
+            channel = channels.system_channel()
+            return self._write_outgoing(
+                replace(outgoing, channel=channel, delivery_admission=delivery_admission), actor=None, fingerprint={},
+                idempotency_key=None, admit=None, reason=reason,
+            )
+
+        if idempotency_key is not None:
+            return self.keyed_system_send(
+                f"messaging.compose_as_system:{reason}", idempotency_key,
+                values={
+                    "to": to, "cc": cc, "bcc": bcc, "subject": subject, "text": text, "html": html,
+                    "admission": None if delivery_admission is None else {
+                        "key": delivery_admission.key, **delivery_admission.stored(),
+                    },
+                },
+                send=send,
+            )
+        return send()
+
+    @sensitive_variables()
+    def keyed_system_send(
+        self, scope: str, key: str, *, values: Mapping[str, Any], send: Callable[[], MessageT],
+        unavailable: str = "The claimed system send is unavailable.",
+    ) -> MessageT:
+        """Run an already-authorized send once and replay its retained Message before rendering."""
+        with changeset(fresh=True), transaction.atomic():
+            original = changeset_model().objects.claim_created(
+                scope, key, values=values, model=self.model,
+                unavailable=ValidationError({"idempotency_key": ValidationError(unavailable, code="unavailable")}),
+            )
+            if original is not None:
+                return self.replay_claimed(original)
+            message = send()
+            require_changeset().record_created(message)
+            return message
 
     @staticmethod
     def replay_claimed(original: MessageT) -> MessageT:
@@ -3555,6 +3727,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         idempotency_key: str | None,
         admit: Callable[[], None] | None,
         reason: str = "messaging.compose",
+        original_author_id: Any = None,
     ) -> MessageT:
         """Claim, replay, read what present state decides, admit, write and hand off; it consults no grant.
 
@@ -3628,15 +3801,21 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                         sender = handle_model.objects.upsert(
                             platform=handle_model.Platform.EMAIL, value=address, display_name=name,
                         )
+                admission = outgoing.delivery_admission
                 message = self.create(
                     parent=outgoing.parent, thread_id=thread_id, channel_id=outgoing.channel.pk, sender=sender,
                     platform=outgoing.platform, direction=self.model.Direction.OUTBOUND,
                     status=self.model.MessageStatus.QUEUED if outgoing.queued else self.model.MessageStatus.DRAFT,
                     scheduled_at=outgoing.scheduled_at, message_type=outgoing.kind, external_id=external_id,
                     preview=_preview(outgoing.body), metadata=outgoing.metadata, created_by_id=created_by_id,
+                    delivery_admission_kind=admission.key if admission else DeliveryAdmission.key,
+                    delivery_admission=admission.stored() if admission else {},
                 )
-                position = self._write_envelope_parts(message, subject=subject, created_by_id=created_by_id)
-                self._build_parts(message, outgoing.body, parent=None, position=position, created_by_id=created_by_id)
+                with _assemble_new_content(message.pk):
+                    position = self._write_envelope_parts(message, subject=subject, created_by_id=created_by_id)
+                    self._build_parts(
+                        message, outgoing.body, parent=None, position=position, created_by_id=created_by_id,
+                    )
                 if outgoing.attachments:
                     apps.get_model("messaging", "Part").objects.attach_files(
                         message, outgoing.attachments, position=position + 1, created_by_id=created_by_id,
@@ -3645,6 +3824,8 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 with actor_context(_OUTGOING_ACTOR) if actor is None else nullcontext():
                     rows = self._land_addressees(recipients, actor=actor, created_by_id=created_by_id)
                 self._write_recipients(message, rows, created_by_id=created_by_id)
+                if original_author_id is not None:
+                    message._record_original_author(original_author_id)
                 self.advance_thread(message)
                 if outgoing.queued:
                     message.deliver()
@@ -3727,28 +3908,83 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         return rows
 
     def cancel_delivery(self, message: Any) -> None:
-        """Disarm a removed outbound draft/queue under the same settlement row lock."""
+        """Disarm a removed outbound draft/queue under the native settlement row lock."""
+        self._cancel_delivery(message, reason="messaging.delivery.cancel", supersede=False)
 
-        with system_context(reason="messaging.delivery.cancel"), transaction.atomic():
-            row = self.sudo(reason="messaging.delivery.cancel").lock_if_supported().get(pk=message.pk)
-            if row.direction == "outbound" and row.status != "uncertain" and (
-                row.delivery_needs_reconciliation
-                or (row.status in ("draft", "queued") and row.delivery_claim is not None)
-            ):
-                self._mark_delivery_uncertain(row)
-            elif row.direction == "outbound" and row.status in ("draft", "queued"):
-                row.status = self.model.MessageStatus.FAILED
-                row.scheduled_at = row.delivery_lease_until = None
-                row.metadata = {
-                    **(row.metadata or {}), "local": {**row.local_metadata, "delivery_error": "Delivery cancelled."},
-                }
-                row.save(update_fields=("status", "scheduled_at", "delivery_lease_until", "metadata", "updated_at"))
+    def supersede_delivery(self, message: Any, *, reason: str) -> None:
+        """Fence pending guarded mail from future effects while retaining its history."""
+        if not reason.strip():
+            raise ValueError("Superseding delivery requires a named reason.")
+        if not is_sudo():
+            raise PermissionDenied("Supersession requires a named system delivery owner.")
+        self._cancel_delivery(message, reason=reason, supersede=True)
+
+    def _cancel_delivery(self, message: Any, *, reason: str, supersede: bool) -> None:
+        with system_context(reason=reason), transaction.atomic():
+            row = self.sudo(reason=reason).lock_if_supported().get(pk=message.pk)
+            if supersede and row.delivery_admission_ref is None:
+                raise ValidationError("Only a declared delivery owner can supersede a retained Message.")
+            self._cancel_delivery_row(row, supersede=supersede)
             message.status = row.status
             message.scheduled_at = row.scheduled_at
             message.delivery_lease_until = row.delivery_lease_until
             message.delivery_possibly_accepted = row.delivery_possibly_accepted
             message.delivery_operator_only = row.delivery_operator_only
+            message.delivery_superseded = row.delivery_superseded
             message.metadata = row.metadata
+
+    def _cancel_delivery_row(self, row: Any, *, supersede: bool, known_absent: bool = False) -> None:
+        if row.direction != "outbound" or row.status == "sent":
+            return
+        fields = []
+        if supersede and not row.delivery_superseded:
+            row.delivery_superseded = True
+            fields.append("delivery_superseded")
+        unclaimed = (
+            row.status in ("draft", "queued") and row.delivery_claim is None and not row.delivery_needs_reconciliation
+        )
+        if known_absent or unclaimed:
+            row.status = self.model.MessageStatus.FAILED
+            row.scheduled_at = row.delivery_lease_until = row.delivery_claim = None
+            row.delivery_possibly_accepted = False
+            row.metadata = {
+                **(row.metadata or {}),
+                "local": {**row.local_metadata, "delivery_error": (
+                    "Delivery superseded." if supersede else "Delivery cancelled."
+                )},
+            }
+            fields.extend((
+                "status", "scheduled_at", "delivery_lease_until", "delivery_claim", "delivery_possibly_accepted",
+                "metadata",
+            ))
+        elif row.status != "uncertain" and (
+            row.delivery_needs_reconciliation or (row.status in ("draft", "queued") and row.delivery_claim is not None)
+        ):
+            self._mark_delivery_uncertain(row)
+        if fields:
+            row.save(update_fields=(*fields, "updated_at"))
+
+    @staticmethod
+    @sensitive_variables()
+    def _fresh_delivery_admission(message: Any) -> Literal["deferred", "denied"] | None:
+        """Let the declared owner take its locks before Messaging locks the Message."""
+        if message.delivery_superseded:
+            return "denied"
+        try:
+            admission = message.delivery_admission_ref
+            if admission is None:
+                return None
+            implementation = type(message).delivery_admission_kind.field.resolve_class(admission.key)
+            # A delivery system scope must not grant its policy's recipient access.
+            # A successful savepoint retains the guard's locks in the claim transaction.
+            with transaction.atomic():
+                Context().run(implementation.admit, message, admission.context)
+        except DeliveryDeferred:
+            return "deferred"
+        except (ImproperlyConfigured, PermissionDenied, ValidationError, KeyError, TypeError):
+            logger.warning("Message %s did not meet its declared delivery admission.", message.pk)
+            return "denied"
+        return None
 
     def claim_delivery(self, pk: Any, *, token: str, reconcile: bool = False) -> Any | None:
         """Commit an effect marker under the authoritative row lock before network I/O.
@@ -3759,15 +3995,38 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         """
 
         with system_context(reason="messaging.delivery.claim"), transaction.atomic():
-            row = self.sudo(reason="messaging.delivery.claim").lock_if_supported().filter(
+            eligible = self.sudo(reason="messaging.delivery.claim").filter(
                 pk=pk, external_id=token, status__in=("queued", "uncertain"),
-            ).first()
+            )
+            refusal = candidate = None
+            if not reconcile:
+                candidate = eligible.filter(status="queued", delivery_claim__isnull=True).exclude(
+                    delivery_admission_kind=DeliveryAdmission.key,
+                ).first()
+                if candidate is not None and (candidate.delivery_held or candidate.delivery_blocked):
+                    return None
+                if candidate is not None:
+                    refusal = self._fresh_delivery_admission(candidate)
+            row = eligible.lock_if_supported().first()
             if row is None or row.delivery_blocked or row.delivery_held:
                 return None
             now = timezone.now()
             if row.status == "queued" and row.delivery_claim is not None:
                 if row.delivery_lease_until is not None and row.delivery_lease_until <= now:
                     self._mark_delivery_uncertain(row)
+                return None
+            if row.status == "queued" and not reconcile:
+                if row.delivery_admission_kind != DeliveryAdmission.key and candidate is None:
+                    # A guarded row newly queued after our policy read is not admitted by it.
+                    return None
+                if refusal == "denied":
+                    self._cancel_delivery_row(row, supersede=True)
+                    return None
+                if refusal == "deferred":
+                    self.record_delivery(pk, token=token, claim=None, contention=True)
+                    return None
+            elif row.status == "queued":
+                # Reconciliation admission is lookup-only.
                 return None
             if row.status == "uncertain" and (
                 not reconcile or not row.delivery_possibly_accepted or row.delivery_operator_only
@@ -3860,6 +4119,35 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             "delivery_operator_only", "metadata", "updated_at",
         ))
 
+    @sensitive_variables()
+    def require_fresh_delivery_effect(self, message: Any) -> None:
+        """Revalidate a guarded fresh claim after provider preparation and before sending."""
+        if message.delivery_admission_ref is None:
+            return
+        stopped: str | None = None
+        with system_context(reason="messaging.delivery.effect"), transaction.atomic():
+            candidate = self.sudo(reason="messaging.delivery.effect").get(pk=message.pk)
+            refusal = self._fresh_delivery_admission(candidate)
+            row = self.sudo(reason="messaging.delivery.effect").lock_if_supported().get(pk=message.pk)
+            if (message.delivery_claim is None or row.delivery_claim != message.delivery_claim
+                    or row.external_id != message.external_id):
+                stopped = "stale-delivery-token"
+            elif row.delivery_superseded or refusal == "denied":
+                # This attempt has not called the provider. It proves nothing
+                # about an earlier effect an operator explicitly retried.
+                self._cancel_delivery_row(
+                    row, supersede=True, known_absent=not message.delivery_needs_reconciliation,
+                )
+                stopped = str(row.status)
+            elif row.status != "queued":
+                stopped = "stale-delivery-token"
+            elif refusal == "deferred":
+                stopped = self.record_delivery(
+                    row.pk, token=row.external_id, claim=row.delivery_claim, contention=True, fresh_claim=True,
+                )
+        if stopped is not None:
+            raise ConfirmedDeliveryAbsent(stopped)
+
     def confirm_delivery_absent(self, message: Any) -> None:
         """Fence an authoritative lookup's absence before permitting a fresh POST.
 
@@ -3871,22 +4159,34 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         its own provider visibility window.
         """
 
+        stopped: str | None = None
         with system_context(reason="messaging.delivery.absent"), transaction.atomic():
+            refusal = self._fresh_delivery_admission(message)
             row = self.sudo(reason="messaging.delivery.absent").lock_if_supported().get(pk=message.pk)
             if row.delivery_claim != message.delivery_claim or row.external_id != message.external_id:
                 raise DeliveryUncertain("The delivery claim changed during reconciliation.")
-            row.status = self.model.MessageStatus.QUEUED
-            row.delivery_possibly_accepted = False
-            row.delivery_started_at = timezone.now()
-            row.save(update_fields=("status", "delivery_possibly_accepted", "delivery_started_at", "updated_at"))
+            if refusal == "denied" or row.delivery_superseded:
+                self._cancel_delivery_row(row, supersede=True, known_absent=True)
+                stopped = "failed"
+            else:
+                row.status = self.model.MessageStatus.QUEUED
+                row.delivery_possibly_accepted = False
+                row.delivery_started_at = timezone.now()
+                row.save(update_fields=("status", "delivery_possibly_accepted", "delivery_started_at", "updated_at"))
+                if refusal == "deferred":
+                    stopped = self.record_delivery(
+                        row.pk, token=row.external_id, claim=row.delivery_claim, contention=True,
+                    )
             message.status = row.status
-            message.delivery_possibly_accepted = False
+            message.delivery_possibly_accepted = row.delivery_possibly_accepted
             message.delivery_started_at = row.delivery_started_at
+        if stopped is not None:
+            raise ConfirmedDeliveryAbsent(stopped)
 
     def record_delivery(
         self, pk: Any, *, token: str, claim: UUID | None, outcome: DeliveryOutcome | None = None,
         error: Exception | None = None, contention: bool = False, sent_at: datetime | None = None,
-        pre_send_refusal: bool = False,
+        pre_send_refusal: bool = False, fresh_claim: bool = False,
     ) -> str:
         """Settle acceptance or refusal once; contention does not consume an attempt.
 
@@ -3924,6 +4224,14 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     and not isinstance(error, (IntegrationError, AddressNotAllowedError))
                 )
             )
+            if reconciling and row.delivery_superseded and fresh_claim and (
+                contention or error is not None and not uncertain_error
+                or outcome is not None and not outcome.accepted
+            ):
+                # The same fresh claim has definitely had no effect. Supersession
+                # marked uncertainty while the worker still owned that effect fence.
+                self._cancel_delivery_row(row, supersede=True, known_absent=True)
+                return "failed"
             if reconciling and not (outcome is not None and outcome.accepted):
                 status_changed = row.status != "uncertain"
                 row.status = self.model.MessageStatus.UNCERTAIN
@@ -4029,6 +4337,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             row.require_revision(expected_revision)
             if (error := row.delivery_resolution_error(retry=retry)) is not None:
                 raise error
+            row.require_access("write", actor=actor)
             with system_context(reason="messaging.delivery.acknowledge"):
                 row.acknowledged_by_id = actor_user_id(to_subject_ref(actor))
                 if retry:
@@ -4166,6 +4475,35 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         idempotency_key: str | None = None,
         idempotency_actor: SubjectRef | None = None,
     ) -> Any:
+        """Create a thread message with attribution only."""
+        return self._post_to_thread(
+            thread, body=body, created_by_id=created_by_id, attachment=attachment, record=record,
+            attachments=attachments, message_type=message_type, subtype_key=subtype_key,
+            subtype_model_label=subtype_model_label, parent=parent, recipient_user_ids=recipient_user_ids,
+            autofollow_author=autofollow_author, autofollow_recipients=autofollow_recipients,
+            idempotency_key=idempotency_key, idempotency_actor=idempotency_actor,
+        )
+
+    def _post_to_thread(
+        self,
+        thread: Any,
+        *,
+        body: str,
+        created_by_id: Any = None,
+        original_author_id: Any = None,
+        attachment: Any | None = None,
+        record: Any | None = None,
+        attachments: tuple[Any, ...] = (),
+        message_type: Message.MessageKind | None = None,
+        subtype_key: str = "comment",
+        subtype_model_label: str = "",
+        parent: Any | None = None,
+        recipient_user_ids: tuple[Any, ...] = (),
+        autofollow_author: bool = False,
+        autofollow_recipients: bool = False,
+        idempotency_key: str | None = None,
+        idempotency_actor: SubjectRef | None = None,
+    ) -> Any:
         """Create an internal user-authored message in ``thread`` and bump thread counters.
 
         ``message_type`` defaults to :attr:`Message.MessageKind.COMMENT`; the enum is
@@ -4254,21 +4592,25 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 fragment = fragment_model.objects.upsert(
                     text=body, kind=fragment_model.FragmentKind.PARAGRAPH, created_by_id=created_by_id
                 )
-                part_model.objects.create(
-                    message_id=message.pk,
-                    position=position,
-                    type="text/plain",
-                    disposition=part_model.Disposition.INLINE,
-                    role=part_model.PartRole.BODY,
-                    fragment_id=fragment.pk if fragment is not None else None,
-                    created_by_id=created_by_id,
-                )
+                with _assemble_new_content(message.pk):
+                    part_model.objects.create(
+                        message_id=message.pk,
+                        position=position,
+                        type="text/plain",
+                        disposition=part_model.Disposition.INLINE,
+                        role=part_model.PartRole.BODY,
+                        fragment_id=fragment.pk if fragment is not None else None,
+                        created_by_id=created_by_id,
+                    )
                 position += 1
+            lock_content_files(using=self.db, file_ids=(file.pk for file in attachments))
             for file in attachments:
                 part_model.objects.attach_file(
                     message, file, position=position, name=file.filename or "attachment", created_by_id=created_by_id,
                 )
                 position += 1
+            if original_author_id is not None:
+                message._record_original_author(original_author_id)
             notification_model.objects.fanout_for_message(
                 message,
                 attachment=attachment,
@@ -4391,11 +4733,17 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                         created_by_id=edited_by_id,
                     )
                 message.edit_history = [
-                    _edit_history_entry(edited_by_id=edited_by_id, prev_fragment_hashes=prior_hashes),
+                    _edit_history_entry(
+                        edited_by_id=edited_by_id,
+                        prev_fragment_hashes=prior_hashes,
+                        previous_original_author_id=message.original_author_id,
+                    ),
                     *(message.edit_history or []),
                 ]
                 message.preview = _preview(ParsedPart(text=body))
                 message.status = self.model.MessageStatus.EDITED
+                if message.original_author_id is not None:
+                    message._record_original_author(None)
                 message.save(update_fields=("preview", "status", "edit_history", "updated_at"))
                 return message
 
@@ -5196,7 +5544,98 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 row.save(force_insert=True)
 
 
-class PartQuerySet[PartT: Part](AngeeQuerySet[PartT]):
+class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
+    """Serialize Part collection mutations with native Message authorship."""
+
+    def update(self, **kwargs: Any) -> int:
+        if PART_CONTENT_FIELDS.isdisjoint(kwargs):
+            return super().update(**kwargs)
+
+        def related_key(name: str) -> Any:
+            value = kwargs.get(name, kwargs.get(f"{name}_id", models.F(f"{name}_id")))
+            if isinstance(value, models.Model):
+                value = value.pk
+            return value if hasattr(value, "resolve_expression") else models.Value(
+                value, output_field=self.model._meta.pk,
+            )
+
+        with transaction.atomic(using=self.db):
+            selected = list(self.order_by().annotate(
+                proof_message=related_key("message"),
+                proof_parent=related_key("parent"),
+                proof_file=related_key("file"),
+            ).values("pk", "message_id", "parent_id", "file_id", "proof_message", "proof_parent", "proof_file"))
+            if "file" in kwargs or "file_id" in kwargs:
+                lock_content_files(
+                    using=self.db,
+                    file_ids=(row["proof_file"] for row in selected if row["proof_file"] != row["file_id"]),
+                )
+            invalidate_author_proof(
+                using=self.db,
+                message_ids=(key for row in selected for key in (row["message_id"], row["proof_message"])),
+                parent_ids=(key for row in selected for key in (row["parent_id"], row["proof_parent"])),
+            )
+            if not selected:
+                return 0
+            for name in ("message", "parent", "file"):
+                for argument in (name, f"{name}_id"):
+                    if hasattr(kwargs.get(argument), "resolve_expression"):
+                        relation = self.model._meta.get_field(name)
+                        if not isinstance(relation, models.ForeignKey):
+                            raise TypeError(f"{self.model._meta.label}.{name} must be a foreign key.")
+                        target_field = relation.target_field
+                        kwargs[argument] = models.Case(*[
+                            models.When(
+                                pk=row["pk"],
+                                then=models.Value({
+                                    "message": row["proof_message"],
+                                    "parent": row["proof_parent"],
+                                    "file": row["proof_file"],
+                                }[name], output_field=target_field),
+                            )
+                            for row in selected
+                        ], output_field=target_field)
+            selected_rows = self.filter(pk__in=[row["pk"] for row in selected])
+            return super(_PartContentWrites, selected_rows).update(**kwargs)
+
+    def delete(self) -> tuple[int, dict[str, int]]:
+        with transaction.atomic(using=self.db):
+            selected = list(self.order_by().values_list("pk", "message_id"))
+            invalidate_author_proof(using=self.db, message_ids=(message_id for _, message_id in selected))
+            return super(_PartContentWrites, self.filter(pk__in=[key for key, _ in selected])).delete()
+
+    def bulk_create(
+        self,
+        objs: Iterable[RowT],
+        batch_size: int | None = None,
+        ignore_conflicts: bool = False,
+        update_conflicts: bool = False,
+        update_fields: Collection[str] | None = None,
+        unique_fields: Collection[str] | None = None,
+    ) -> list[RowT]:
+        if update_conflicts and not PART_CONTENT_FIELDS.isdisjoint(update_fields or ()):
+            raise ValidationError("Replace message parts through their owning message.")
+        parts = list(objs)
+        with transaction.atomic(using=self.db):
+            lock_content_files(using=self.db, file_ids=(part.file_id for part in parts))
+            invalidate_author_proof(
+                using=self.db,
+                message_ids=(part.message_id for part in parts),
+                parent_ids=(part.parent_id for part in parts),
+            )
+            return super().bulk_create(
+                parts, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields,
+            )
+
+
+class PartUnscopedQuerySet[PartT: Part](_PartContentWrites[PartT], AngeeUnscopedQuerySet[PartT]):
+    """Django's unscoped Part collection uses the same mutation owner."""
+
+
+PartUnscopedManager = AngeeUnscopedManager.from_queryset(PartUnscopedQuerySet)
+
+
+class PartQuerySet[PartT: Part](_PartContentWrites[PartT], AngeeQuerySet[PartT]):
     """Chainable read scopes for message body parts."""
 
     BODY_FIELDS = frozenset({"message", "parent", "position", "role", "type", "fragment"})
@@ -5409,6 +5848,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         """
 
         with transaction.atomic():
+            lock_content_files(using=self.db, file_ids=(file.pk,))
             type(message).system_queryset(lock=("self",)).get(pk=message.pk)
             return self._append_file(message, file, position=position, name=name, created_by_id=created_by_id)
 
@@ -5423,6 +5863,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
 
         parts: list[PartT] = []
         with transaction.atomic():
+            lock_content_files(using=self.db, file_ids=(file.pk for file in files))
             type(message).system_queryset(lock=("self",)).get(pk=message.pk)
             for file in files:
                 part = self._append_file(message, file, position=position, name=None, created_by_id=created_by_id)

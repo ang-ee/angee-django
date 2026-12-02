@@ -416,6 +416,21 @@ def test_proxy_upload_flow_verifies_bytes_and_dedups(tmp_path: Path, drive: Any)
     assert dedup.upload_state == UploadState.READY
 
 
+def test_ready_file_identity_is_immutable_on_instance_and_queryset_writes(drive: Any) -> None:
+    file = _proxy_upload(drive, PNG_BYTES)
+    with system_context(reason="tests.storage.ready_identity"):
+        file.filename = "new display name.png"
+        file.save(update_fields=("filename",))
+        file.content_hash = "0" * 64
+        with pytest.raises(ValidationError, match="Ready file content identity is immutable"):
+            file.save(update_fields=("content_hash",))
+        with pytest.raises(ValidationError, match="Ready file content identity is immutable"):
+            File._base_manager.filter(pk=file.pk).update(storage_path="other bytes")
+    file.refresh_from_db()
+    assert file.filename == "new display name.png"
+    assert file.content_hash == PNG_SHA256
+
+
 @pytest.mark.django_db(transaction=True)
 def test_finalize_publishes_once_when_stale_instance_loses_ready_race(drive: Any) -> None:
     """Only the caller that conditionally flips DRAFT→READY emits file_finalized."""
@@ -1064,6 +1079,25 @@ def test_ingest_dedup_grants_read_reach_to_second_owner(drive: Any) -> None:
     assert second.pk == first.pk
     with actor_context(bob):
         assert File.objects.filter(pk=first.pk).exists()
+
+
+def test_ingest_dedup_under_another_actor_grants_read_reach_without_share(drive: Any) -> None:
+    """A workflow principal that dedups onto another owner's row needs no `share` on that row."""
+
+    bob = get_user_model().objects.create_user(username="storage-dedup-actor-bob", email="dedup-actor-bob@example.com")
+    with system_context(reason="test storage dedup ingest"):
+        first, _created = File.objects.ingest_bytes(
+            PNG_BYTES, filename="first.png", owner_id=drive.alice.pk, drive_id=str(drive.sqid),
+        )
+    with actor_context(bob):
+        assert not File.objects.filter(pk=first.pk).exists()
+        assert not first.with_actor(bob).has_access("share")
+        second, created = File.objects.ingest_bytes(
+            PNG_BYTES, filename="second.png", owner_id=bob.pk, drive_id=str(drive.sqid),
+        )
+        assert (second.pk, created) == (first.pk, False)
+        assert File.objects.filter(pk=first.pk).exists()
+        assert not second.with_actor(bob).has_access("share")
 
 
 def test_file_purge_if_unretained_removes_only_an_unshared_unchanged_unattached_row(drive: Any) -> None:

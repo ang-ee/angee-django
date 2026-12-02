@@ -33,8 +33,8 @@ test("typing offers per-field searches before a facet match and Enter applies th
   expect((input as HTMLInputElement).value).toBe("");
 });
 
-test("each active kind has one chip and its remove calls the model's clear", () => {
-  const search = searchFixture({ active: [
+test("each editable active kind has one chip and its remove calls the model's clear", () => {
+  const search = searchFixture({ groupingEnabled: true, active: [
     { id: "filter:mine", kind: "filter", label: "Mine" },
     { id: "facet:status", kind: "facet", field: "status", label: "Status", options: [
       { id: "open", label: "Open", value: "open", filter: { status: { exact: "open" } } },
@@ -54,6 +54,34 @@ test("each active kind has one chip and its remove calls the model's clear", () 
     expect(search.clear).toHaveBeenLastCalledWith(search.active[index]?.id);
   });
   expect(search.clear).toHaveBeenCalledTimes(6);
+});
+
+test.each(["inline", "collapsed", "overflow"] as const)("%s fixed grouping has no remove action and leaves filters editable", async (mode) => {
+  if (mode === "overflow") vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+    return { width: this.matches('[aria-label="Active search"]') ? 200 : this.closest("[inert]") ? 100 : 0 } as DOMRect;
+  });
+  const catalog = searchFixture({ catalog: { filters: [
+    { id: "open", label: "Open", filter: { status: { exact: "open" } } },
+  ], groups: [status] } }).catalog;
+  function Content() {
+    const search = useResourceSearch({ catalog, resourceView: useResourceView(), groupingEnabled: false, groupStack: [status.group] });
+    return <SearchBox search={search} box={mode === "collapsed" ? "collapsed" : true} />;
+  }
+  render(<ResourceViewProvider scope="local" initialState={{ filter: { status: { exact: "open" } } }}><Content /></ResourceViewProvider>);
+  if (mode !== "inline") fireEvent.click(screen.getByRole("button", { name: "Search options" }));
+  const scope = mode === "overflow" ? within(await screen.findByRole("dialog", { name: "Search options" }))
+    : within(await screen.findByRole("toolbar", { name: "Active search" }));
+  expect(scope.getByLabelText("Group by: Status").getAttribute("title")).toContain("Grouping fixed by this view");
+  expect(screen.queryByRole("button", { name: "Remove Status" })).toBeNull();
+  if (mode === "overflow") fireEvent.click(scope.getByRole("button", { name: "Remove Open" }));
+  else {
+    const input = scope.getByRole("combobox", { name: "Filter records" });
+    input.focus();
+    fireEvent.keyDown(input, { key: "Backspace" });
+  }
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Remove Open" })).toBeNull());
+  expect(screen.queryByRole("button", { name: "Remove Status" })).toBeNull();
+  if (mode === "overflow") expect(screen.getByRole("dialog", { name: "Search options" })).toBeTruthy();
 });
 
 test("Backspace removes the last chip and Delete removes the focused chip without clearing others on Escape", async () => {

@@ -264,6 +264,13 @@ subject by default, with the grants assigned to the service user. A
 read-as-caller runtime uses its linked service user to identify selected tools
 and executes reads under the active human who owns the protected chat session.
 
+**Inference role** — the purpose an inference model serves, such as mapping or
+classification: an approval-policy name that carries the catalogue uses able to
+serve it (`InferenceRole`). A step chooses one model per role.
+
+**Approval lock** — the optional `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS` policy
+naming, per inference role, the deployments it may run. Not a row lock.
+
 **Group** — an IAM-owned named set of principals (`auth/group`). Membership
 lives in REBAC tuples and includes people and service users. The group's
 canonical subject is its `#member` set. Its public display ID is separate from

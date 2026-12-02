@@ -33,7 +33,7 @@ from angee.calendar.models import AttendeeResponse, AttendeeRole
 from angee.calendar.tasks import purge_unsubscribed_sources
 from angee.calendar_integrate_google.backend import CALENDAR_READONLY
 from angee.calendar_integrate_google.connect import connect_google_calendar
-from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.documents import execute_schema, measure_graphql_document, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
 from angee.integrate.credentials import CredentialKind
@@ -392,10 +392,10 @@ def test_the_connect_picker_lists_an_account_already_synced_as_refused_by_the_ad
 ) -> None:
     """Each offered account carries why connecting it is refused, from the rule that refuses it.
 
-    The user's two synced accounts are listed as already connected
-    (``GoogleCalendarBackend.credential_blocker``, the rule ``admit_credential``
-    raises), a spare account is offered, and once its source is unsubscribed an
-    account is offered again.
+    The user's two synced accounts are listed as already connected (integrate's
+    ``one_integration_per_account`` rule, which ``admit_credential`` raises), a
+    spare account is offered, and once its source is unsubscribed an account is
+    offered again.
     """
 
     monkeypatch.setattr(celery_app, "send_task", lambda name, **options: None)
@@ -420,6 +420,24 @@ def test_the_connect_picker_lists_an_account_already_synced_as_refused_by_the_ad
     }
     connected.source("home-token").unsubscribe()
     assert listed()[str(home.public_id)] is None
+
+
+def test_the_connect_picker_answers_every_account_in_one_pass(connected: Connected) -> None:
+    """Whether another source syncs an account is one read for all of them (``one_integration_per_account``)."""
+
+    schema = addon_schema(calendar_schema.schemas, "console")
+    query = 'query { calendar_source_backend(backend_class: "google") { accounts { id blocked_reason } } }'
+    _account(connected.client, connected.user, "spare-0", "spare-0-token")
+    execute_schema(schema, query, user=connected.user)  # warm the content-type caches
+
+    few = measure_graphql_document(schema, query, {}, actor=connected.user)
+    for index in range(1, 5):
+        _account(connected.client, connected.user, f"spare-{index}", f"spare-{index}-token")
+    many = measure_graphql_document(schema, query, {}, actor=connected.user)
+
+    listed = [len(read.data["calendar_source_backend"]["accounts"]) for read in (few, many)]
+    assert listed == [3, 7]
+    assert (many.statements, many.repeated) == (few.statements, few.repeated)
 
 
 def test_a_sync_token_replay_changes_nothing_and_a_410_resyncs_once(connected: Connected) -> None:

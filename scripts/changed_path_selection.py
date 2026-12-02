@@ -51,6 +51,11 @@ WEB_CODEGEN_INPUTS = {
 }
 COMMIT = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 TEMPLATE_READER = re.compile(r"""/\s*["']templates[/"']""")
+# These project entrypoints are read by a shared helper, not every importing test.
+PROJECT_ENTRYPOINT_TEMPLATES = frozenset(
+    Path("templates/projects/web/template") / name for name in ("manage.py.jinja", "settings.py.jinja")
+)
+PROJECT_ENTRYPOINT_READER = "angee.base.testing.host.render_project_entrypoint"
 APP_LOOKUP = re.compile(r"""\b(?:get_model|get_app_config)\(\s*["'](\w+)(?:\.\w+)?["']""")
 MODEL_LABEL = re.compile(r"""["'](\w+)\.[A-Z]\w*["']""")
 
@@ -407,8 +412,8 @@ def conventional_test_dir(root: Path, directory: Path) -> Path | None:
     return None
 
 
-def conftest_imports(path: Path, reference: re.Pattern[str]) -> set[str]:
-    source = path.read_text()
+def source_imports(source: str, reference: re.Pattern[str]) -> set[str]:
+    """Read explicit Python imports and configured dotted module references."""
     loaded = set(reference.findall(source))
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.ImportFrom) and node.module:
@@ -480,17 +485,19 @@ def import_reach(
         if tests_dir := conventional_test_dir(root, directory):
             conftests.extend((root / tests_dir).rglob("conftest.py"))
         if exact_reach.intersection(ini_plugins(root / directory / "pytest.ini")) or any(
-            conftest.is_file() and exact_reach.intersection(conftest_imports(conftest, reference))
+            conftest.is_file() and exact_reach.intersection(source_imports(conftest.read_text(), reference))
             for conftest in conftests
         ):
             reach.add(f"{addon}.conftest")
     root_conftest = root / "conftest.py"
     if python_inputs and root_conftest.is_file() and exact_reach.intersection(
-        conftest_imports(root_conftest, reference),
+        source_imports(root_conftest.read_text(), reference),
     ):
         selected.update(tests)
         reach.add("conftest")
         return selected, reach
+    templates_changed = any(change.parts[0] == "templates" for change in changed)
+    entrypoints_changed = bool(PROJECT_ENTRYPOINT_TEMPLATES.intersection(changed))
     for path in tests:
         module = module_name(path, owners)
         if module in reach or python_inputs and any(
@@ -503,7 +510,9 @@ def import_reach(
         if any(apps.labels.get(label) in affected for label in labels):
             selected.add(path)
             continue
-        if any(change.parts[0] == "templates" for change in changed) and TEMPLATE_READER.search(source):
+        if (templates_changed and TEMPLATE_READER.search(source)) or (
+            entrypoints_changed and PROJECT_ENTRYPOINT_READER in source_imports(source, reference)
+        ):
             selected.add(path)
             continue
         for name in reference.findall(source):

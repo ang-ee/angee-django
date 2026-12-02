@@ -76,9 +76,12 @@ Custom integrations consume `django_compose.components` and
 The project owns `settings.py` and `settings.yaml`; settings are not generated.
 `angee.base.conf.configure(globals())` uses the calling module's directory as
 its source. `ANGEE_PROJECT_DIR` may select a deployment directory. Source YAML,
-deployment YAML, an explicit `YAMLCONF_CONFFILE`, and native `YAMLCONF_*`
-environment definitions retain their provenance. No ancestor settings search is
-performed. `django-environ` owns typed service URL parsing.
+deployment YAML, the `settings_file` layer `settings.py` may declare
+(`configure(globals(), settings_file=...)`, relative to the deployment
+directory, loaded by every entrypoint and refused when absent), an explicit
+`YAMLCONF_CONFFILE`, and native `YAMLCONF_*` environment definitions retain
+their provenance. No ancestor settings search is performed. `django-environ` owns
+typed service URL parsing.
 
 The compiler owns `COMPOSE_OUTPUT_DIR`, `COMPOSE_OUTPUT_MODULE`, the derived
 `COMPOSE_ROOTS` and `COMPOSE_SNAPSHOT`, and the resulting ordered registry.
@@ -203,6 +206,22 @@ Each project owns ordinary Django migration files in
 native `makemigrations` compares the generated model state with the retained
 history. Review and commit schema changes before provisioning.
 
+Hosts that author their own history, `stacks/dev` and `stacks/staging`, run one job
+before provisioning: `manage.py makemigrations --adopt --no-header --wait-db 60`.
+It first [adopts](https://github.com/ang-ee/django-compose/blob/main/docs/migrations.md#adopt-a-database-whose-history-has-no-files) a database whose recorded history its migration files lack:
+a label without files gets its initial migration written as `0001_adopted`, and a
+label whose files are still there, holding only schema operations, keeps them under
+their own names. It builds what those migrations create beside the real tables in a
+transaction it always rolls back, and compares the two through Django's
+introspection. On a match it records the migrations as applied and removes the
+label's old rows; otherwise it stops with each difference and writes and records
+nothing. It then writes every pending migration of the compiler's history
+labels (less history-only and switched-off labels) under the drop guard, without
+prompting: a fresh host's whole history, an installed addon's migrations, including
+those on the models it extends, and model changes. A drop of stored data stops it.
+On dev, review and commit what it wrote; staging's history lives only on its host.
+`stacks/local` carries reviewed history and authors none.
+
 Data upgrades use native `RunPython` or `RunSQL` operations with explicit Django
 dependencies. Use the historical `apps` registry and the schema editor's database
 alias. An addon that needs a data upgrade ships a migration template at
@@ -239,7 +258,10 @@ may exempt only rows proved seeded by the retiring owner through its ledger;
 other rows remain protected. Database aliases and routing remain Django-owned.
 `check_migrations`, `retire_history` and `reset_migration_history` are explicit
 native commands; retirement/reset require their owner-defined applied-history
-and dependency proofs. They are never routine startup repair. Preserve any
+and dependency proofs. They are never routine startup repair. The authoring job's
+`makemigrations --adopt` is the one authoring path that writes recorder rows: only
+for a label whose recorded history its files lack, only after the tables its
+migrations create match the database, and nothing at all when no label needs it. Preserve any
 historical imports still required by live migrations through narrow aliases.
 See [migration policy](backend/guidelines.md#migration-history) and the
 [migration procedure](../.agents/skills/angee-runtime/references/migrations.md).

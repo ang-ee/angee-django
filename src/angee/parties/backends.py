@@ -27,6 +27,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from angee.base.implementations import ImplBase, resolve_all_impl_classes
 from angee.base.serialization import canonical_json_sha256
+from angee.integrate.errors import MAPPING_REFUSED as MAPPING_REFUSED
 from angee.integrate.errors import IntegrationError
 from angee.integrate.http import HttpClientMixin
 from angee.integrate.impl import BridgeImpl
@@ -55,8 +56,6 @@ MAPPINGS = "mappings"
 A contact's payload and mapped payload carry it only while a mapping applies,
 so a backend without one keeps the payload it always had.
 """
-MAPPING_REFUSED = "mapping_refused"
-"""The refusal code of a record a mapping cannot read or state; its details name the mapping, never the value."""
 CREATED_AT = "created_at"
 """The payload key holding when the source says a contact came into being (``ParsedContact.created_at``), in ISO 8601.
 
@@ -540,19 +539,6 @@ class DirectoryBackend(BridgeImpl, HttpClientMixin):
         """
 
         return self.bridge.probe_credential()
-
-    def credential_blocker(self, credential: Any) -> str | None:
-        """Return a public-safe refusal of a credential this backend cannot use, or ``None`` when it admits it.
-
-        The directory's one admission rule (``Directory.credential_blocker``):
-        integrate raises it on every attachment (``Integration.admit_credential``),
-        so no path points a directory at a credential its backend would send
-        elsewhere, and the connect picker shows it beside each account. The base
-        admits any credential.
-        """
-
-        del credential
-        return None
 
     def account_address(self) -> str:
         """Return the address the connected account signs in as, ``""`` for none (the base's answer).

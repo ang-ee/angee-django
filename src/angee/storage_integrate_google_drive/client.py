@@ -112,7 +112,7 @@ class GoogleDriveClient:
     """One Google account's Drive, read with its OAuth credential.
 
     Which credential may read whose source is the Mount owner's admission
-    (``Mount.reads_with``, ``Integration.connectable_credentials``); the client only reads with it.
+    (``MountBackend.credential_blocker``, ``Integration.connectable_credentials``); the client only reads with it.
     """
 
     def __init__(self, credential: Any) -> None:

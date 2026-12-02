@@ -2,7 +2,6 @@
 
 A v1 prompt waits for its own retained turn. After a worker crash it deliberately
 waits until Stop; there is no task recovery or consumer-side model execution.
-Permission outcomes in slice 3 may carry _meta.angee.reason; metadata is not an actor.
 """
 
 from __future__ import annotations
@@ -11,7 +10,7 @@ import asyncio
 import logging
 import traceback
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import wraps
 from importlib import metadata
@@ -23,15 +22,16 @@ from acp.exceptions import RequestError
 from acp.experimental.v2 import schema as v2
 from channels.db import database_sync_to_async
 from django.apps import apps
+from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from rebac import evaluator_scope
 
 from angee.agents.models import TurnStatus
 from angee.agents.protocol import (
     ANGEE_META_KEY,
-    CHAT_ACCESS_REVOKED_MESSAGE,
     TURN_FAILED_STOP_REASON,
     TURN_FAILURE_CODE,
+    TURN_FAILURE_MESSAGE,
     message_id,
 )
 from angee.base.exceptions import classify_error
@@ -144,7 +144,7 @@ class SessionAgent(ABC):
         )
 
     def _sessions(self) -> Any:
-        return self.session_model.objects.with_actor(self.user).filter(agent=self.agent, user=self.user)
+        return self.session_model.objects.with_actor(self.user).filter(agent=self.agent)
 
     def _session(self, session_id: str) -> Any:
         session = instance_from_public_id(self.session_model, session_id, queryset=self._sessions())
@@ -298,7 +298,7 @@ class SessionAgent(ABC):
                 thread_sensitive=False,
             )
             await self._restore(session_id, turns, replay=replay)
-            if current_state:
+            if current_state and session_id in self.attachments:
                 await self._report_state(session_id)
 
     async def _restore(self, session_id: str, turns: list[Any], *, replay: bool) -> None:
@@ -308,9 +308,11 @@ class SessionAgent(ABC):
             attachment.pending.clear()
             for turn in turns:
                 await self._deliver(session_id, turn, replay=True)
+                if session_id not in self.attachments:
+                    return
         elif not attachment.turns:
             for turn in turns:
-                attachment.turns[str(turn.sqid)] = _Delivery(len(turn.updates), True, turn.status)
+                attachment.turns[str(turn.sqid)] = _Delivery(prompt_sent=True, status=turn.status)
 
     async def _follow(self) -> None:
         try:
@@ -324,30 +326,19 @@ class SessionAgent(ABC):
                 # Copy on the loop: database threads never iterate mutable attachments.
                 attached = {self.attachments[sid].session.pk: sid for sid in session_ids}
 
-                def changed_turn() -> tuple[Any, bool]:
+                def changed_turn() -> tuple[Any, set[Any]]:
+                    visible = set(self._sessions().filter(pk__in=attached).values_list("pk", flat=True))
                     turn = instance_from_public_id(
                         self.turn_model,
                         payload.id,
-                        queryset=self.turn_model.objects.with_actor(self.user).filter(
-                            session_id__in=tuple(attached)
-                        ),
+                        queryset=self.turn_model.objects.with_actor(self.user).filter(session_id__in=visible),
                     )
-                    revoked = (
-                        turn is None
-                        and payload.action != "delete"
-                        and self._sessions().filter(pk__in=attached).count() != len(attached)
-                    )
-                    return turn, revoked
+                    return turn, attached.keys() - visible
 
                 async with self.lock:
                     turn, revoked = await self._db(changed_turn, thread_sensitive=False)
-                    if revoked:
-                        self.attachments.clear()
-                        self._fail_waiters(RequestError(
-                            -32000, CHAT_ACCESS_REVOKED_MESSAGE, {"code": "PERMISSION_DENIED"},
-                        ))
-                        await self.close_socket(code=4403)
-                        return
+                    for pk in revoked:
+                        await self._revoke_attachment(attached[pk])
                     if turn is None:
                         if payload.action == "delete":
                             self._turn_deleted(payload.id)
@@ -367,16 +358,38 @@ class SessionAgent(ABC):
             await self.close_socket(code=1011)
             raise
 
+    async def _revoke_attachment(self, session_id: str) -> None:
+        attachment = self.attachments.pop(session_id, None)
+        if attachment is None:
+            return
+        refusal = classify_error(PermissionDenied())
+        self._fail_waiters(RequestError(-32000, refusal.message, {"code": refusal.code}), attachment.session.pk)
+        if not self.attachments:
+            await self.close_socket(code=4403)
+
+    async def _read_updates(
+        self, session_id: str, turn: Any, *, after: int,
+    ) -> list[tuple[int, dict[str, Any]]] | None:
+        """Check fresh participation before projecting even a prompt or state event."""
+
+        try:
+            return await self._db(lambda: list(turn.public_updates(self.user, after=after)))
+        except PermissionDenied:
+            await self._revoke_attachment(session_id)
+            return None
+
     async def _deliver(self, session_id: str, turn: Any, *, replay: bool = False) -> None:
         turn_id = str(turn.sqid)
         delivery = self.attachments[session_id].turns.setdefault(turn_id, _Delivery())
+        projected = await self._read_updates(session_id, turn, after=delivery.updates)
+        if projected is None:
+            return
         if not delivery.prompt_sent:
             await self._user_message(session_id, turn)
             delivery.prompt_sent = True
-        for position, update in enumerate(self._project_updates(turn)):
-            if position >= delivery.updates:
-                await self._update(session_id, update)
-        delivery.updates = len(turn.updates)
+        for position, update in projected:
+            await self._update(session_id, update)
+            delivery.updates = position + 1
         if delivery.status != turn.status:
             await self._status_changed(session_id, turn, replay=replay)
         delivery.status = turn.status
@@ -385,10 +398,6 @@ class SessionAgent(ABC):
 
     @abstractmethod
     async def _user_message(self, session_id: str, turn: Any) -> None:
-        raise NotImplementedError
-
-    @abstractmethod
-    def _project_updates(self, turn: Any) -> Iterator[dict[str, Any]]:
         raise NotImplementedError
 
     @abstractmethod
@@ -408,7 +417,7 @@ class SessionAgent(ABC):
     def _turn_deleted(self, turn_id: str) -> None:
         pass
 
-    def _fail_waiters(self, error: RequestError) -> None:
+    def _fail_waiters(self, error: RequestError, session_pk: Any = None) -> None:
         pass
 
     async def disconnect(self) -> None:
@@ -450,7 +459,7 @@ class V1SessionAgent(SessionAgent):
         finally:
             self.waiters.pop(str(turn.sqid), None)
         if settled.status == TurnStatus.FAILED:
-            raise RequestError(-32603, settled.error, {"code": TURN_FAILURE_CODE})
+            raise RequestError(-32603, TURN_FAILURE_MESSAGE, {"code": TURN_FAILURE_CODE})
         return v1.PromptResponse.model_validate({"stopReason": STOP_REASONS[settled.status]})
 
     @rpc_operation
@@ -473,9 +482,6 @@ class V1SessionAgent(SessionAgent):
             session_id, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": turn.prompt}}
         )
 
-    def _project_updates(self, turn: Any) -> Iterator[dict[str, Any]]:
-        return iter(turn.updates)
-
     async def _update(self, session_id: str, update: dict[str, Any]) -> None:
         note = v1.SessionNotification.model_validate({"sessionId": session_id, "update": update})
         await self.connection.session_update(session_id=session_id, update=note.update)
@@ -490,9 +496,9 @@ class V1SessionAgent(SessionAgent):
         if waiter is not None and not waiter[1].done():
             waiter[1].set_exception(RequestError.resource_not_found(turn_id))
 
-    def _fail_waiters(self, error: RequestError) -> None:
-        for _, waiter in self.waiters.values():
-            if not waiter.done():
+    def _fail_waiters(self, error: RequestError, session_pk: Any = None) -> None:
+        for turn, waiter in self.waiters.values():
+            if (session_pk is None or turn.session_id == session_pk) and not waiter.done():
                 waiter.set_exception(error)
 
     async def _report_state(self, session_id: str) -> None:
@@ -554,26 +560,31 @@ class V2SessionAgent(SessionAgent):
             turn_id = str(turn.sqid)
             historical = historical and turn.status in STOP_REASONS
             if historical and turn_id not in attachment.turns:
-                attachment.turns[turn_id] = _Delivery(len(turn.updates), True, turn.status)
+                attachment.turns[turn_id] = _Delivery(prompt_sent=True, status=turn.status)
             attachment.observe(turn)
             if turn_id in unacknowledged:
                 attachment.turns[turn_id].acknowledged = False
         await self._drain(session_id, snapshot=not replay)
+        if session_id not in self.attachments:
+            return
         for turn in attachment.pending.values():
-            delivery = attachment.turns[str(turn.sqid)]
-            if not delivery.prompt_sent:
-                await self._user_message(session_id, turn)
-                delivery.prompt_sent = True
+            if not await self._echo_pending(session_id, turn):
+                return
         if not replay and not attachment.pending and attachment.state is None and turns:
             await self._state(session_id, "idle", turns[-1])
 
     async def _deliver(self, session_id: str, turn: Any, *, replay: bool = False) -> None:
-        attachment = self.attachments[session_id]
-        delivery = attachment.turns[str(turn.sqid)]
+        if await self._echo_pending(session_id, turn):
+            await self._drain(session_id)
+
+    async def _echo_pending(self, session_id: str, turn: Any) -> bool:
+        delivery = self.attachments[session_id].turns[str(turn.sqid)]
         if not delivery.prompt_sent:
+            if await self._read_updates(session_id, turn, after=delivery.updates) is None:
+                return False
             await self._user_message(session_id, turn)
             delivery.prompt_sent = True
-        await self._drain(session_id)
+        return True
 
     async def _drain(self, session_id: str, *, snapshot: bool = False) -> None:
         """Settle a bracket before opening the next, even before its worker claim.
@@ -589,6 +600,9 @@ class V2SessionAgent(SessionAgent):
             delivery = attachment.turns[turn_id]
             if not delivery.acknowledged:
                 break
+            projected = await self._read_updates(session_id, turn, after=delivery.updates)
+            if projected is None:
+                return
             if not delivery.prompt_sent:
                 await self._user_message(session_id, turn)
                 delivery.prompt_sent = True
@@ -596,10 +610,11 @@ class V2SessionAgent(SessionAgent):
             if opening:
                 await self._state(session_id, "running", None)
                 delivery.started = True
-            projected = list(self._project_updates(turn))[delivery.updates :]
-            for update in self._snapshot_updates(projected) if snapshot and opening else projected:
+            updates = [self._v2_update(turn, position, update) for position, update in projected]
+            for update in self._snapshot_updates(updates) if snapshot and opening else updates:
                 await self._update(session_id, update)
-            delivery.updates = len(turn.updates)
+            if projected:
+                delivery.updates = projected[-1][0] + 1
             delivery.status = turn.status
             if turn.status not in STOP_REASONS:
                 break
@@ -609,7 +624,7 @@ class V2SessionAgent(SessionAgent):
                     {
                         "sessionUpdate": "agent_message",
                         "messageId": message_id(turn.sqid, "error"),
-                        "content": [{"type": "text", "text": turn.error}],
+                        "content": [{"type": "text", "text": TURN_FAILURE_MESSAGE}],
                     },
                 )
             await self._state(session_id, "idle", turn)
@@ -625,27 +640,17 @@ class V2SessionAgent(SessionAgent):
             },
         )
 
-    def _project_updates(self, turn: Any) -> Iterator[dict[str, Any]]:
-        """Identify contiguous text/thought segments by their first stored position.
+    @staticmethod
+    def _v2_update(turn: Any, position: int, update: dict[str, Any]) -> dict[str, Any]:
+        """Adapt the public journal's original offsets to stable v2 message IDs."""
 
-        Stored v1-shaped chunks need no IDs or migration. Every projection uses
-        the full retained prefix so batching, snapshots and replay agree.
-        """
-
-        previous = None
-        segment = 0
-        for position, update in enumerate(turn.updates):
-            kind = update["sessionUpdate"]
-            if kind != previous:
-                segment = position
-            if kind in ("agent_message_chunk", "agent_thought_chunk"):
-                part = "agent" if kind == "agent_message_chunk" else "thought"
-                yield {**update, "messageId": message_id(turn.sqid, f"{part}:{segment}")}
-            elif kind in ("tool_call", "tool_call_update"):
-                yield {**update, "sessionUpdate": "tool_call_update"}
-            else:
-                yield update
-            previous = kind
+        match update["sessionUpdate"]:
+            case "agent_message_chunk":
+                return {**update, "messageId": message_id(turn.sqid, f"agent:{position}")}
+            case "tool_call" | "tool_call_update":
+                return {**update, "sessionUpdate": "tool_call_update"}
+            case _:
+                return update
 
     async def _update(self, session_id: str, update: dict[str, Any]) -> None:
         note = v2.UpdateSessionNotification.model_validate({"sessionId": session_id, "update": update})

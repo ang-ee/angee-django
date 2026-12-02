@@ -88,7 +88,7 @@
         "role": "TO"
        }
       ],
-      "revision": 6,
+      "revision": 7,
       "scheduled_at": null,
       "sender": null,
       "sent_at": null,
@@ -172,7 +172,7 @@
         "role": "TO"
        }
       ],
-      "revision": 4,
+      "revision": 5,
       "scheduled_at": null,
       "sender": null,
       "sent_at": null,
@@ -272,7 +272,7 @@
         "role": "TO"
        }
       ],
-      "revision": 6,
+      "revision": 7,
       "scheduled_at": null,
       "sender": null,
       "sent_at": null,
@@ -371,7 +371,7 @@
         "role": "TO"
        }
       ],
-      "revision": 4,
+      "revision": 5,
       "scheduled_at": null,
       "sender": null,
       "sent_at": null,
@@ -499,6 +499,25 @@
      "currencyField": null,
      "kind": "scalar",
      "name": "can_connect",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "Boolean",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "can_choose_credential",
      "readable": true,
      "relationModelLabel": null,
      "relationObject": false,
@@ -694,6 +713,261 @@
      "relationObject": false,
      "requiredOnCreate": false,
      "scalar": "Boolean",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "last_sync_completed_at",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "DateTime",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": "datetime"
+    },
+    {
+     "aggregatable": true,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "last_sync_items",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "Int",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": "integer"
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "last_sync_summary",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "JSON",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": "json"
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "sync_error",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "String",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "sync_progress",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "JSON",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": "json"
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "enum",
+     "name": "sync_status",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": null,
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [
+      {
+       "description": "Disconnected",
+       "value": "DISCONNECTED"
+      },
+      {
+       "description": "Paused",
+       "value": "PAUSED"
+      },
+      {
+       "description": "Sync queued",
+       "value": "QUEUED"
+      },
+      {
+       "description": "Sync run active",
+       "value": "RUN_ACTIVE"
+      },
+      {
+       "description": "Syncing",
+       "value": "SYNCING"
+      },
+      {
+       "description": "Initial import in progress",
+       "value": "IMPORTING"
+      },
+      {
+       "description": "Syncing changes",
+       "value": "SYNCING_CHANGES"
+      },
+      {
+       "description": "Sync failed",
+       "value": "FAILED"
+      },
+      {
+       "description": "Initial import waiting to resume",
+       "value": "WAITING_TO_RESUME_IMPORT"
+      },
+      {
+       "description": "Waiting to resume",
+       "value": "WAITING_TO_RESUME"
+      },
+      {
+       "description": "Initial import incomplete",
+       "value": "IMPORT_INCOMPLETE"
+      },
+      {
+       "description": "Sync incomplete",
+       "value": "SYNC_INCOMPLETE"
+      },
+      {
+       "description": "Caught up",
+       "value": "CAUGHT_UP"
+      },
+      {
+       "description": "Completed with issues",
+       "value": "COMPLETE_WITH_ISSUES"
+      },
+      {
+       "description": "Last sync complete",
+       "value": "COMPLETE"
+      },
+      {
+       "description": "Sync not started",
+       "value": "NOT_STARTED"
+      }
+     ],
+     "widget": "select"
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "sync_observed_count",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "Int",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "sync_record_count",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "Int",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "sync_activity",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "String",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "scheduled_sync_at",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "DateTime",
      "statusDisplay": null,
      "trashable": false,
      "updatable": false,
@@ -917,101 +1191,6 @@
      "currencyField": null,
      "kind": "scalar",
      "name": "config",
-     "readable": true,
-     "relationModelLabel": null,
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": "JSON",
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": false,
-     "values": [],
-     "widget": "json"
-    },
-    {
-     "aggregatable": false,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "scalar",
-     "name": "last_sync_completed_at",
-     "readable": true,
-     "relationModelLabel": null,
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": "DateTime",
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": false,
-     "values": [],
-     "widget": "datetime"
-    },
-    {
-     "aggregatable": true,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "scalar",
-     "name": "last_sync_items",
-     "readable": true,
-     "relationModelLabel": null,
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": "Int",
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": false,
-     "values": [],
-     "widget": "integer"
-    },
-    {
-     "aggregatable": false,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "scalar",
-     "name": "last_sync_summary",
-     "readable": true,
-     "relationModelLabel": null,
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": "JSON",
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": false,
-     "values": [],
-     "widget": "json"
-    },
-    {
-     "aggregatable": false,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "scalar",
-     "name": "sync_error",
-     "readable": true,
-     "relationModelLabel": null,
-     "relationObject": false,
-     "requiredOnCreate": false,
-     "scalar": "String",
-     "statusDisplay": null,
-     "trashable": false,
-     "updatable": false,
-     "values": [],
-     "widget": null
-    },
-    {
-     "aggregatable": false,
-     "archivable": false,
-     "creatable": false,
-     "createOnly": false,
-     "currencyField": null,
-     "kind": "scalar",
-     "name": "sync_progress",
      "readable": true,
      "relationModelLabel": null,
      "relationObject": false,
@@ -1268,6 +1447,7 @@
    ],
    "grantable": [
     {
+     "label": "Annotator",
      "permission": "write",
      "relation": "annotator",
      "subjects": [
@@ -1284,6 +1464,7 @@
      ]
     },
     {
+     "label": "Reader",
      "permission": "write",
      "relation": "reader",
      "subjects": [
@@ -1300,6 +1481,7 @@
      ]
     },
     {
+     "label": "Replier",
      "permission": "write",
      "relation": "replier",
      "subjects": [
@@ -1630,6 +1812,21 @@
         "value": "SYSTEM"
        }
       ]
+     },
+     "can_choose_credential": {
+      "filter": null,
+      "kind": "scalar",
+      "nullable": false,
+      "relation": null,
+      "row": {
+       "path": "can_choose_credential",
+       "paths": [
+        "can_choose_credential"
+       ]
+      },
+      "scalar": "Boolean",
+      "sort": null,
+      "values": []
      },
      "can_connect": {
       "filter": null,
@@ -2280,6 +2477,21 @@
        }
       ]
      },
+     "scheduled_sync_at": {
+      "filter": null,
+      "kind": "scalar",
+      "nullable": true,
+      "relation": null,
+      "row": {
+       "path": "scheduled_sync_at",
+       "paths": [
+        "scheduled_sync_at"
+       ]
+      },
+      "scalar": "DateTime",
+      "sort": null,
+      "values": []
+     },
      "sendable": {
       "filter": {
        "field": "sendable",
@@ -2314,6 +2526,21 @@
       "sort": null,
       "values": []
      },
+     "sync_activity": {
+      "filter": null,
+      "kind": "scalar",
+      "nullable": true,
+      "relation": null,
+      "row": {
+       "path": "sync_activity",
+       "paths": [
+        "sync_activity"
+       ]
+      },
+      "scalar": "String",
+      "sort": null,
+      "values": []
+     },
      "sync_error": {
       "filter": null,
       "kind": "scalar",
@@ -2329,6 +2556,21 @@
       "sort": null,
       "values": []
      },
+     "sync_observed_count": {
+      "filter": null,
+      "kind": "scalar",
+      "nullable": true,
+      "relation": null,
+      "row": {
+       "path": "sync_observed_count",
+       "paths": [
+        "sync_observed_count"
+       ]
+      },
+      "scalar": "Int",
+      "sort": null,
+      "values": []
+     },
      "sync_progress": {
       "filter": null,
       "kind": "json",
@@ -2341,6 +2583,21 @@
        ]
       },
       "scalar": "JSON",
+      "sort": null,
+      "values": []
+     },
+     "sync_record_count": {
+      "filter": null,
+      "kind": "scalar",
+      "nullable": true,
+      "relation": null,
+      "row": {
+       "path": "sync_record_count",
+       "paths": [
+        "sync_record_count"
+       ]
+      },
+      "scalar": "Int",
       "sort": null,
       "values": []
      },
@@ -2433,6 +2690,86 @@
        {
         "description": "Failed",
         "value": "FAILED"
+       }
+      ]
+     },
+     "sync_status": {
+      "filter": null,
+      "kind": "enum",
+      "nullable": false,
+      "relation": null,
+      "row": {
+       "path": "sync_status",
+       "paths": [
+        "sync_status"
+       ]
+      },
+      "scalar": null,
+      "sort": null,
+      "values": [
+       {
+        "description": "Disconnected",
+        "value": "DISCONNECTED"
+       },
+       {
+        "description": "Paused",
+        "value": "PAUSED"
+       },
+       {
+        "description": "Sync queued",
+        "value": "QUEUED"
+       },
+       {
+        "description": "Sync run active",
+        "value": "RUN_ACTIVE"
+       },
+       {
+        "description": "Syncing",
+        "value": "SYNCING"
+       },
+       {
+        "description": "Initial import in progress",
+        "value": "IMPORTING"
+       },
+       {
+        "description": "Syncing changes",
+        "value": "SYNCING_CHANGES"
+       },
+       {
+        "description": "Sync failed",
+        "value": "FAILED"
+       },
+       {
+        "description": "Initial import waiting to resume",
+        "value": "WAITING_TO_RESUME_IMPORT"
+       },
+       {
+        "description": "Waiting to resume",
+        "value": "WAITING_TO_RESUME"
+       },
+       {
+        "description": "Initial import incomplete",
+        "value": "IMPORT_INCOMPLETE"
+       },
+       {
+        "description": "Sync incomplete",
+        "value": "SYNC_INCOMPLETE"
+       },
+       {
+        "description": "Caught up",
+        "value": "CAUGHT_UP"
+       },
+       {
+        "description": "Completed with issues",
+        "value": "COMPLETE_WITH_ISSUES"
+       },
+       {
+        "description": "Last sync complete",
+        "value": "COMPLETE"
+       },
+       {
+        "description": "Sync not started",
+        "value": "NOT_STARTED"
        }
       ]
      },
@@ -3566,6 +3903,7 @@
    ],
    "grantable": [
     {
+     "label": "Reader",
      "permission": "write",
      "relation": "reader",
      "subjects": [
@@ -4907,7 +5245,34 @@
       ]
      },
      "preview": {
-      "filter": null,
+      "filter": {
+       "field": "preview",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "isNull",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
       "kind": "scalar",
       "nullable": false,
       "relation": null,
@@ -5051,7 +5416,33 @@
       "values": []
      },
      "sender_name": {
-      "filter": null,
+      "filter": {
+       "field": "sender_name",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
       "kind": "scalar",
       "nullable": false,
       "relation": null,
@@ -5290,7 +5681,33 @@
       "values": []
      },
      "thread_title": {
-      "filter": null,
+      "filter": {
+       "field": "thread_title",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
       "kind": "scalar",
       "nullable": false,
       "relation": null,
@@ -5307,7 +5724,33 @@
       "values": []
      },
      "title": {
-      "filter": null,
+      "filter": {
+       "field": "title",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
       "kind": "scalar",
       "nullable": false,
       "relation": null,
@@ -5401,7 +5844,12 @@
     "tags.TagAssignment"
    ],
    "recordRepresentation": "title",
-   "recordSearchFields": [],
+   "recordSearchFields": [
+    "title",
+    "preview",
+    "sender_name",
+    "thread_title"
+   ],
    "requiredCreateFields": [],
    "resourceType": "messaging/message",
    "revisionFields": [],
@@ -6101,6 +6549,48 @@
       "sort": null,
       "values": []
      },
+     "fragment.text": {
+      "filter": {
+       "field": "fragment__text",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "isNull",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
+      "kind": "scalar",
+      "nullable": false,
+      "relation": null,
+      "row": {
+       "path": "fragment.text",
+       "paths": [
+        "fragment.text"
+       ]
+      },
+      "scalar": "String",
+      "sort": null,
+      "values": []
+     },
      "has_open_decisions": {
       "filter": {
        "field": "has_open_decisions",
@@ -6180,7 +6670,34 @@
       "values": []
      },
      "name": {
-      "filter": null,
+      "filter": {
+       "field": "name",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "isNull",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
       "kind": "scalar",
       "nullable": false,
       "relation": null,
@@ -6400,7 +6917,10 @@
     "integrate.RecordLink"
    ],
    "recordRepresentation": "name",
-   "recordSearchFields": [],
+   "recordSearchFields": [
+    "name",
+    "fragment.text"
+   ],
    "requiredCreateFields": [],
    "resourceType": "messaging/part",
    "revisionFields": [],

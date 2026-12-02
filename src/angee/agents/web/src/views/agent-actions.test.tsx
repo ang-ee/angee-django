@@ -4,10 +4,12 @@ import * as React from "react";
 import { cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Row } from "@angee/metadata";
-import { ModalsHost, RecordActionBar, ToastProvider, parsePageActions } from "@angee/ui";
+import { testDataResource } from "@angee/metadata/testing";
+import { AppRuntimeProvider, ModalsHost, RecordActionBar, ToastProvider, createRouteHref, parsePageActions } from "@angee/ui";
 import { createUiTestProviders } from "@angee/ui/testing";
 
-import { AGENT_MODEL, useAgentLifecycleActions } from "./agent-actions";
+import { CreateAgentFromTemplate } from "../documents";
+import { AGENT_MODEL, useAgentInstantiateAction, useAgentLifecycleActions } from "./agent-actions";
 
 // Keep the real action bar, confirmation dialogs and parsers; only the verb transport
 // is replaced, so each test sees exactly which verb ran with which options.
@@ -41,7 +43,7 @@ afterEach(() => {
 
 const VERBS = ["provision_agent", "adopt_agent", "replace_agent", "reprovision_agent", "deprovision_agent"];
 
-const draft: Row = { id: "agt_1", can_provision: true, can_deprovision: false };
+const draft: Row = { id: "agt_1", can_provision: true, can_deprovision: false, permissions: ["provision"] };
 const conflicted = (kind: "WORKSPACE" | "SERVICE"): Row => ({
   id: "agt_1",
   can_provision: false,
@@ -58,6 +60,11 @@ function AgentToolbar({ record }: { record: Row }): React.ReactElement {
   return <RecordActionBar record={record} actions={actions} reload={vi.fn()} />;
 }
 
+function TemplateToolbar({ permissions }: { permissions: readonly string[] }) {
+  const action = useAgentInstantiateAction();
+  return <RecordActionBar record={{ id: "agt_template", permissions }} actions={parsePageActions([action])} />;
+}
+
 function renderToolbar(record: Row): void {
   render(
     <Provider>
@@ -69,6 +76,51 @@ function renderToolbar(record: Row): void {
     </Provider>,
   );
 }
+
+test("two principals open their own template instances and a lost response retries the same creation", async () => {
+  const navigate = vi.fn();
+  const keys: unknown[] = [];
+  const route = { name: "agents.agent", path: "/agents/$id" };
+  function mount(person: string, permissions: string[]) {
+    const providers = createUiTestProviders({
+      navigate, resources: [testDataResource(AGENT_MODEL)],
+      dataProvider: {
+        custom: async ({ meta, payload }) => {
+          if (meta?.gqlMutation !== CreateAgentFromTemplate) throw new Error("Unexpected operation");
+          expect(payload).toMatchObject({ id: "agt_template" });
+          keys.push(payload?.idempotency_key);
+          if (keys.length === 1) throw new Error("Response lost");
+          return { data: { create_agent_from_template: { ok: true, message: "Agent created", id: `agt_${person}` } } };
+        },
+      },
+    });
+    const mounted = render(<providers.Provider><AppRuntimeProvider runtime={{
+      routeHref: createRouteHref([route]),
+      routesByResource: { [AGENT_MODEL]: { collection: "agents.agents", record: { name: route.name, param: "id" } } },
+    }}><TemplateToolbar permissions={permissions} /></AppRuntimeProvider></providers.Provider>);
+    return () => { mounted.unmount(); providers.clearClients(); };
+  }
+  const label = "Create my agent";
+  const dismissOutsider = mount("outsider", []);
+  expect(screen.queryByRole("button", { name: label })).toBeNull();
+  dismissOutsider();
+
+  const dismissAda = mount("ada", ["instantiate"]);
+  const create = await screen.findByRole<HTMLButtonElement>("button", { name: label });
+  fireEvent.click(create);
+  expect(await screen.findByText("Response lost")).toBeTruthy();
+  await waitFor(() => expect(create.disabled).toBe(false));
+  fireEvent.click(create);
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith("/agents/agt_ada"));
+  dismissAda();
+
+  const dismissGrace = mount("grace", ["instantiate"]);
+  fireEvent.click(screen.getByRole("button", { name: label }));
+  await waitFor(() => expect(navigate).toHaveBeenCalledWith("/agents/agt_grace"));
+  expect(keys).toEqual([expect.any(String), keys[0], expect.any(String)]);
+  expect(keys[2]).not.toBe(keys[0]);
+  dismissGrace();
+});
 
 describe("agent lifecycle toolbar", () => {
   test("offers Provision until a conflict, then Adopt with Replace in the menu", async () => {

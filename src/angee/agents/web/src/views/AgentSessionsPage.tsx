@@ -1,16 +1,28 @@
 import * as React from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
-  EmptyState, ErrorBanner, Glyph, LoadingPanel, NavLink, PrimaryPanePublisher, SessionRail, SessionRailItem, SkeletonText, StatusDot, buttonVariants, statusLabel, useStatusTone, useRouteHref, useRouteRecordId, useRouteSearch, routeSearchParam, updateRouteSearch } from "@angee/ui";
+  EmptyState, ErrorBanner, Glyph, LoadingPanel, NavLink, PrimaryPanePublisher, SessionRail, SessionRailItem, SkeletonText, StatusDot, buttonVariants, statusLabel, useStatusTone, useRouteHref, useRouteRecordId, useRouteSearch } from "@angee/ui";
 
 import { useAgentsT } from "../i18n";
-import type { AcpSessionNavigation } from "../acp-session";
-import { AgentChat } from "./AgentChat";
-import { AgentSessionsRail } from "./AgentSessionsRail";
+import type { AgentChatView } from "../documents";
+import { RoutedAgentChat, agentSessionSearch } from "./RoutedAgentChat";
 import { KeptAliveAgents, useOpenedAgents } from "./useOpenedAgents";
 import { useChatAgents } from "./useChatAgents";
 
-/** The session URL owns selection while the shared rail and ACP runtime render it. */
+/**
+ * The full-page sessions view: shared rails select the agent and an accessible
+ * ACP session. The selected session's replay and live conversation fill the rest.
+ *
+ * The rail is published into the shell's primary (left explorer) pane; this
+ * component returns only the conversation content. The URL `:id`
+ * is the single owner of which agent is shown — the rail rows and the heal-redirect both
+ * write it, and the page's parent route stays mounted across `:id` changes, which is the
+ * substrate keep-alive needs. Each opened agent renders one stable `<RoutedAgentChat>` and only
+ * the selected one is shown (the rest hidden but kept alive), so switching back restores
+ * that agent's own transcript with zero cross-wiring — the exact keep-alive owners
+ * `useOpenedAgents`/`KeptAliveAgents` share with the side-chatter, so the two switchers can
+ * never drift.
+ */
 export function AgentSessionsPage(): React.ReactElement {
   const statusTone = useStatusTone();
   const t = useAgentsT();
@@ -19,37 +31,37 @@ export function AgentSessionsPage(): React.ReactElement {
   const routeHref = useRouteHref();
   const selectedId = useRouteRecordId() ?? null;
   const search = useRouteSearch();
-  const selectedSessionId = routeSearchParam(search, "session") || undefined;
-  const navigateSession = React.useCallback((id: string, replace = false) => {
-    void navigate({ to: ".", search: updateRouteSearch({ session: id }), replace, state: true });
-  }, [navigate]);
-  const prepareSessionChange = React.useCallback(() => {
-    const origin = router.history.location;
-    return (sessionId: string) => {
-      if (router.history.location !== origin) return false;
-      navigateSession(sessionId);
-      return true;
-    };
-  }, [navigateSession, router]);
-  const agentsHref = routeHref("agents.agents");
+  const templatesHref = routeHref("agents.templates");
   const sessionHref = React.useCallback(
     (id: string) => routeHref("agents.session", { id }),
     [routeHref],
   );
 
   const { agents, error, loading } = useChatAgents();
-  const active = agents.find((agent) => agent.agent_id === selectedId);
+  const selected = agents.find((agent) => agent.agent_id === selectedId);
 
-  // Heal absent or stale selections against the same roster that drives the drawer.
   React.useEffect(() => {
     const first = agents[0];
-    if (first && !active) {
-      void navigate({ to: sessionHref(first.agent_id), search: updateRouteSearch({ session: undefined }), replace: true });
+    if (first && !selected) {
+      void navigate({ to: sessionHref(first.agent_id), search: agentSessionSearch(), replace: true });
     }
-  }, [active, agents, navigate, sessionHref]);
+  }, [selected, agents, navigate, sessionHref]);
 
-  const activeId = active?.agent_id;
+  const activeId = selected?.agent_id;
   const { openedIds } = useOpenedAgents({ selectedId: activeId });
+
+  // A stable per-agent view envelope (mirrors `AgentChatPanel`): the agent-as-record view
+  // that drives the per-send `<system_context>`. Cached per id so its identity never churns.
+  const viewCacheRef = React.useRef(new Map<string, AgentChatView>());
+  const viewForAgent = React.useCallback((id: string): AgentChatView => {
+    const cache = viewCacheRef.current;
+    let view = cache.get(id);
+    if (!view) {
+      view = { kind: "record", type: "agents/agent", sqid: id };
+      cache.set(id, view);
+    }
+    return view;
+  }, []);
 
   // The rail published into the shell primary pane (memoized so it republishes only when the
   // roster / selection changes): skeleton rows while loading, the live switcher once loaded,
@@ -70,9 +82,9 @@ export function AgentSessionsPage(): React.ReactElement {
         label={t("sessions.railLabel")}
         className="h-auto max-h-[40%] shrink-0"
         action={
-          <NavLink className={buttonVariants({ variant: "ghost", size: "sm" })} href={agentsHref} variant="unstyled">
+          <NavLink className={buttonVariants({ variant: "ghost", size: "sm" })} href={templatesHref} variant="unstyled">
             <Glyph name="plus" />
-            {t("sessions.new")}
+            {t("agent.browseTemplates")}
           </NavLink>
         }
       >
@@ -87,14 +99,14 @@ export function AgentSessionsPage(): React.ReactElement {
               />
             }
             handle={agent.model_handle || undefined}
-            render={<NavLink href={router.buildLocation({ to: sessionHref(agent.agent_id), search: updateRouteSearch({ session: undefined })(search) }).href} variant="inline" />}
+            render={<NavLink href={router.buildLocation({ to: sessionHref(agent.agent_id), search: agentSessionSearch()(search) }).href} variant="inline" />}
           >
             {agent.agent_name}
           </SessionRailItem>
         ))}
       </SessionRail>
     );
-  }, [agentsHref, loading, agents, selectedId, sessionHref, statusTone, t, router, search]);
+  }, [templatesHref, loading, agents, selectedId, sessionHref, statusTone, t, router, search]);
   // Loading: a skeleton conversation pane beside the skeleton rail rows above.
   if (loading) {
     return (
@@ -108,65 +120,31 @@ export function AgentSessionsPage(): React.ReactElement {
   if (error) {
     return <ErrorBanner description={t("agent.rosterFailed")} />;
   }
-
   if (agents.length === 0) {
     return (
-      <>
-        <PrimaryPanePublisher node={rail} />
-        <EmptyState
-          icon="agent"
-          title={t("agent.noChatAgent")}
-          actions={
-            <NavLink className={buttonVariants({ variant: "primary", size: "sm" })} href={agentsHref} variant="unstyled">
-              {t("agent.setupAssistant")}
-            </NavLink>
-          }
-          fill
-        />
-      </>
+      <EmptyState
+        icon="agent"
+        title={t("agent.noChatAgent")}
+        actions={
+          <NavLink className={buttonVariants({ variant: "primary", size: "sm" })} href={templatesHref} variant="unstyled">
+            {t("agent.browseTemplates")}
+          </NavLink>
+        }
+        fill
+      />
     );
   }
 
   return (
-    <>
-      <PrimaryPanePublisher node={rail} />
-      <div className="min-w-0 flex-1 min-h-0">
-        <KeptAliveAgents
-          openedIds={openedIds}
-          selectedId={activeId}
-          renderAgent={(id) => {
-            const agent = agents.find((item) => item.agent_id === id);
-            if (!agent) return null;
-            return <AgentChat
-              agentId={id}
-              view={{ kind: "record", type: "agents/agent", sqid: id }}
-              modelHandle={agent.model_handle}
-              sessionId={(id === activeId ? selectedSessionId : undefined)
-                ?? (agent.runs_in_process ? agent.session_id : undefined)}
-              prepareSessionChange={id === activeId ? prepareSessionChange : undefined}
-              renderSessionNavigation={(sessions) => id === activeId ? <SessionNavigation rail={rail} sessions={sessions} selectedId={selectedSessionId} navigate={navigateSession} /> : null}
-            />;
-          }}
-        />
-      </div>
-    </>
+    <div className="min-w-0 flex-1 min-h-0">
+      {!activeId && <PrimaryPanePublisher node={rail} />}
+      <KeptAliveAgents
+        openedIds={openedIds}
+        selectedId={activeId}
+        renderAgent={(id) => agents.some((agent) => agent.agent_id === id) ? (
+          <RoutedAgentChat agentId={id} view={viewForAgent(id)} active={id === activeId} roster={rail} />
+        ) : null}
+      />
+    </div>
   );
-}
-
-function SessionNavigation({ rail, sessions, selectedId, navigate }: { rail: React.ReactNode; sessions: AcpSessionNavigation; selectedId?: string; navigate: (id: string, replace?: boolean) => void }): React.ReactElement {
-  // Dispatch each route selection once; a newly created id precedes its URL update.
-  const routedSession = React.useRef<string | undefined>(undefined);
-  React.useEffect(() => {
-    if (!sessions.ready) return;
-    if (!selectedId && sessions.currentId) navigate(sessions.currentId, true);
-    else if (selectedId && selectedId !== routedSession.current) {
-      routedSession.current = selectedId;
-      if (selectedId !== sessions.currentId) sessions.select(selectedId, sessions.items.find((item) => item.sessionId === selectedId)?.cwd ?? "/workspace");
-    }
-  }, [selectedId, sessions.currentId, sessions.ready, sessions.items, sessions.select, navigate]);
-  const node = React.useMemo(() => <div className="flex h-full min-h-0 flex-col">
-    {rail}
-    <AgentSessionsRail sessions={{ ...sessions, select: (id) => navigate(id) }} />
-  </div>, [rail, sessions, navigate]);
-  return <PrimaryPanePublisher node={node} />;
 }

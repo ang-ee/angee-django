@@ -2261,6 +2261,30 @@ def test_sync_bridge_deadline_partial_page_is_not_a_repeated_cursor(
     assert SyncStream.objects.get(integration=stream_bridge, key="records").cursor == {"next": "same"}
 
 
+def test_last_page_finishing_at_deadline_leaves_the_bridge_caught_up(
+    stream_bridge: Channel, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [0.0]
+
+    class FinalPageAdapter(MemoryAdapter):
+        def finish_page(self, stream: Any, page: StreamPage, outcomes: Any) -> None:
+            super().finish_page(stream, page, outcomes)
+            clock[0] = 1.0
+
+    adapter = FinalPageAdapter(pages=[StreamPage(("last-event",), {}, exhausted=True)])
+    stream_bridge.config = {"sync_time_budget": 1}
+    monkeypatch.setattr(stream_driver, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(Channel, "capability_impl", property(lambda self: adapter))
+
+    with stream_bridge.sync_lock():
+        assert stream_bridge.run_sync(now=timezone.now()) == 1
+
+    assert adapter.extracted == 1
+    assert stream_bridge.sync_stage == stream_bridge.SyncStage.COMPLETED
+    assert stream_bridge.sync_status == stream_bridge.SyncStatus.CAUGHT_UP
+    assert not stream_bridge.sync_progress.get("details", {}).get("budget_exhausted")
+
+
 def test_event_feed_accepts_message_with_noncopyable_timezone(stream_bridge: Channel) -> None:
     class RequiredOffset(tzinfo):
         def __init__(self, minutes: int) -> None:
@@ -3065,7 +3089,11 @@ def test_no_partition_is_opened_or_read_after_the_deadline(
     adapter = ShelfAdapter(stream_bridge, shelves={"a": ["x"]})
     monkeypatch.setattr(Channel, "capability_impl", property(lambda self: adapter))
     stream_bridge.config = {**stream_bridge.config, "sync_time_budget": 0}
-    assert sync_bridge(stream_bridge) == 0
+    with stream_bridge.sync_lock():
+        assert stream_bridge.run_sync(now=timezone.now()) == 0
+    assert stream_bridge.sync_stage == stream_bridge.SyncStage.COMPLETED
+    assert stream_bridge.sync_status == stream_bridge.SyncStatus.WAITING_TO_RESUME
+    assert stream_bridge.scheduled_sync_at is not None
     assert adapter.extracted == []
     assert not SyncStream.objects.filter(integration_id=stream_bridge.pk).exists()
 

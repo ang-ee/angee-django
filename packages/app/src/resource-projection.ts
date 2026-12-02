@@ -13,7 +13,7 @@ import {
   type ChromeMenuNode,
   type MenuMatch,
 } from "@angee/ui/chrome/menu-tree";
-import { recordMatchValues, type RuntimeResourceRoutes } from "@angee/ui/runtime";
+import { recordMatchValues, type RemovedMenuItem, type RuntimeResourceRoutes } from "@angee/ui/runtime";
 
 import type { BaseAddonRoute } from "./define-base-addon";
 import { commonBase } from "./layers";
@@ -29,6 +29,8 @@ import {
 interface SchemaWithMetadata {
   metadata?: AngeeSchemaMetadata;
 }
+
+type RemovedRouteTarget = Pick<RemovedMenuItem, "id" | "route" | "params">;
 
 /** Translate metadata once; the provider receives only executable wire facts. */
 export function resourceMutationsForSchema(
@@ -219,7 +221,7 @@ export class AppRouteProjection {
     readonly selection?: { rail: readonly string[]; home?: string },
     options: {
       navigation?: MenuTree;
-      removed?: readonly { id: string; route?: string }[];
+      removed?: readonly RemovedRouteTarget[];
       owners?: Readonly<Record<string, string>>;
       ancestors?: ReadonlyMap<string, ReadonlySet<string>>;
       /** Concrete model label to its canonical MTI/base model label. */
@@ -534,16 +536,16 @@ function addMenuRouteResource(
 
 /**
  * Console routes made unavailable by removed menu nodes, each with its reason. A
- * route is unavailable when every menu reference to it was removed: its targets
- * and its `route.menu` anchor. A surviving reference keeps it available; route
- * descendants (`route.parent`) follow; routes no menu ever referenced, and
- * routes outside the console layout, stay available. An anchor naming no menu
- * item at all is a wiring error.
+ * route can become unavailable through its route-level targets or its
+ * `route.menu` anchor. A surviving reference keeps it available. Parameterized
+ * targets name individual destinations. Descendants (`route.parent`) follow
+ * their parent route, and non-console routes stay available. An anchor naming
+ * no menu item at all is a wiring error.
  */
 export function unavailableRoutes(
   routes: readonly BaseAddonRoute[],
   menuTree: MenuTree,
-  removed: readonly { id: string; route?: string }[],
+  removed: readonly RemovedRouteTarget[],
 ): Map<string, string> {
   const removedIds = new Set(removed.map((node) => node.id));
   const routesByName = new Map(routes.map((route) => [route.name, route]));
@@ -564,6 +566,7 @@ export function unavailableRoutes(
     }
   }
   for (const node of removed) {
+    if (node.params !== undefined) continue;
     const route = node.route ? routesByName.get(node.route) : undefined;
     if (route) consider(route, `menu item "${node.id}" was removed`);
   }

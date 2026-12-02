@@ -11,7 +11,9 @@ from __future__ import annotations
 
 import ipaddress
 import socket
-from typing import cast
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from typing import Any, cast
 from urllib.parse import SplitResult, urlsplit
 
 from django.core.exceptions import ValidationError
@@ -86,8 +88,13 @@ def validate_public_url(value: object) -> None:
             raise ValidationError("URL host must resolve only to public IP addresses.")
 
 
-def resolved_addresses(hostname: str, port: int | None) -> tuple[_IpAddress, ...]:
-    """Resolve addresses, separating absent hosts from temporary resolver failures."""
+def resolved_addresses(hostname: str, port: int | None, *, timeout: float | None = None) -> tuple[_IpAddress, ...]:
+    """Resolve addresses, separating absent hosts from temporary resolver failures.
+
+    ``timeout`` bounds the wait for the system resolver, which has no timeout of
+    its own: a lookup still running when it lapses is a temporary failure, and is
+    left to finish on its own thread.
+    """
 
     try:
         return (ipaddress.ip_address(hostname),)
@@ -95,11 +102,7 @@ def resolved_addresses(hostname: str, port: int | None) -> tuple[_IpAddress, ...
         pass
 
     try:
-        results = socket.getaddrinfo(
-            hostname,
-            port,
-            type=socket.SOCK_STREAM,
-        )
+        results = _getaddrinfo(hostname, port, timeout)
     except socket.gaierror as error:
         # Only a definitive answer proves the host absent. Any other resolver
         # failure, including EAI_FAIL (often a resolver-side refusal), leaves
@@ -128,6 +131,20 @@ def canonical_address(address: _IpAddress) -> _IpAddress:
     if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
         return address.ipv4_mapped
     return address
+
+
+def _getaddrinfo(hostname: str, port: int | None, timeout: float | None) -> list[Any]:
+    """Run the system resolver, waiting at most ``timeout`` seconds for it; ``TimeoutError`` when it lapses."""
+
+    if timeout is None:
+        return socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="angee-resolve")
+    try:
+        return pool.submit(socket.getaddrinfo, hostname, port, type=socket.SOCK_STREAM).result(timeout=timeout)
+    except FutureTimeoutError as error:
+        raise TimeoutError(f"Resolving {hostname} took longer than {timeout:g}s.") from error
+    finally:
+        pool.shutdown(wait=False)
 
 
 def is_unsafe_address(address: _IpAddress, *, allow_private: bool = False) -> bool:

@@ -125,7 +125,7 @@ def test_src_workspace_work_state_is_opt_in_via_source_name_input() -> None:
 
 
 def test_src_workspace_slot_mode_cuts_the_code_slots_and_never_the_work_state() -> None:
-    """slot_mode names the three code slots' mode; the work-state slot names none.
+    """slot_mode names the code slots' mode; the work-state slot names none.
 
     The default resolves every code slot to `worktree`, the mode the template
     hard-coded before the input existed, so an existing stack cuts what it cut.

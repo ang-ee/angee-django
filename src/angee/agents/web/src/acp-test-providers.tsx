@@ -1,37 +1,60 @@
 import { createUiTestProviders, type UiTestProviderOptions } from "@angee/ui/testing";
 import type { DataProvider } from "@angee/refine";
+import { testDataResource } from "@angee/metadata/testing";
 
-import { AgentChatEndpointMutation, AgentRoster, HomeAgent, RenderAgentPrompt, ResolveSessionForView, type AgentRosterItem } from "./documents";
 import type { DocumentType } from "@angee/gql/console";
+
+import { AgentChatEndpointMutation, AgentRoster, HomeAgent, RenderAgentPrompt, ResolveSessionForView, type AgentChatEndpoint, type AgentRosterItem } from "./documents";
 import type { FakeAcpAgent } from "./acp-test-agent";
+import { AGENT_SESSION_MODEL } from "./useAcpRuntime";
+
+const sessionResource = testDataResource(AGENT_SESSION_MODEL, {
+  modelName: "agent_session", resourceType: "agents/session",
+  grantable: [
+    { relation: "reader", label: "Reader", permission: "share", subjects: [] },
+    { relation: "contributor", label: "Contributor", permission: "share", subjects: [] },
+    { relation: "inspector", label: "Inspector", permission: "share_inspection", subjects: [] },
+  ],
+});
 
 /** Native Refine reads/mutations over a fixture provider; only the server boundary is fake. */
 export interface AcpProviderOptions {
+  homeAgent?: DocumentType<typeof HomeAgent>["home_agent"];
+  sessionBootstrap?: AgentChatEndpoint["session_bootstrap"];
+  canStart?: boolean;
+  sessionAccess?: (id: string) => { status: string; permissions: string[] } | null;
+  modelHandle?: string;
   expiresAt?: () => string;
   mint?: () => Promise<void>;
   renderPrompt?: () => Promise<string>;
   resources?: UiTestProviderOptions["resources"];
   agents?: readonly AgentRosterItem[];
   preferredAgentId?: string;
-  homeAgent?: DocumentType<typeof HomeAgent>["home_agent"];
 }
 export function createAcpTestProviders(agent: FakeAcpAgent, protocolVersion: number = agent.version, options: AcpProviderOptions = {}) {
   return createUiTestProviders({
-    resources: options.resources,
+    resources: options.sessionBootstrap ? [sessionResource, ...(options.resources ?? [])] : options.resources,
     queryClientConfig: { defaultOptions: { queries: { retry: false, staleTime: Infinity } } },
     dataProvider: {
+      getOne: async ({ id, resource }) => {
+        if (resource !== "agent_sessions" || typeof id !== "string" || !agent.sessions.has(id)) return { data: null };
+        const access = options.sessionAccess ? options.sessionAccess(id) : { status: "IDLE", permissions: ["post", "cancel", "inspect"] };
+        return { data: access && { id, title: agent.sessions.get(id)?.title, ...access } };
+      },
       custom: async ({ meta }: Parameters<NonNullable<DataProvider["custom"]>>[0]) => {
         if (meta?.gqlMutation === AgentChatEndpointMutation) {
           await options.mint?.();
           return { data: { agent_chat_endpoint: {
-            url: "/acp/agents/agt-1/", token: "", expires_at: options.expiresAt?.() ?? "", mcp_servers: {}, model_handle: "", protocol_version: protocolVersion,
+            url: "/acp/agents/agt-1/", token: "", expires_at: options.expiresAt?.() ?? "", mcp_servers: {},
+            model_handle: options.modelHandle ?? "", protocol_version: protocolVersion, can_start: options.canStart ?? true,
+            session_bootstrap: options.sessionBootstrap ?? null,
           } } };
         }
         if (meta?.gqlMutation === RenderAgentPrompt) return { data: { render_agent_prompt: await options.renderPrompt?.() ?? "" } };
         if (meta?.gqlQuery === HomeAgent) return { data: { home_agent: options.homeAgent ?? null } };
         if (meta?.gqlQuery === AgentRoster) return { data: { chat_agents: options.agents ?? [{
           agent_id: "agt-1", agent_name: "Scout", status: "running",
-          model_handle: "", runs_in_process: false, session_id: null,
+          model_handle: "",
         }] } };
         if (meta?.gqlQuery === ResolveSessionForView) return { data: {
           resolve_session_for_view: options.preferredAgentId ? { agent_id: options.preferredAgentId } : null,

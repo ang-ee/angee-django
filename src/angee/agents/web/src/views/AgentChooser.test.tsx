@@ -12,8 +12,6 @@ function agent(id: string, name: string, model: string | null): AgentRosterItem 
     agent_name: name,
     status: "running",
     model_handle: model ?? "",
-    runs_in_process: false,
-    session_id: null,
   };
 }
 

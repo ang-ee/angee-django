@@ -101,6 +101,32 @@ describe("expectValidBaseAddon", () => {
     expect(() => expectValidBaseAddon(addon)).toThrow(/has no parent/);
   });
 
+  test("accepts a standalone parameterized page with a menu anchor", () => {
+    const addon = defineBaseAddon({
+      id: "boards",
+      routes: [
+        { name: "boards.home", path: "/boards", component: Page },
+        { name: "boards.lookup", path: "/board-lookup/$kind/$key", component: Page, menu: "boards" },
+      ],
+      menus: { boards: { label: "Boards", route: "boards.home" } },
+    });
+
+    expect(() => expectValidBaseAddon(addon)).not.toThrow();
+  });
+
+  test.each([
+    { resource: "notes.Note" },
+    { recordModel: "notes.Note" },
+    { recordMatch: { field: "kind", equals: "note" } },
+  ])("requires a parent for an explicit record route with %j", (intent) => {
+    const addon = defineBaseAddon({
+      id: "notes",
+      routes: [{ name: "record", path: "/notes/$id", component: Page, menu: "notes", ...intent }],
+    });
+
+    expect(() => expectValidBaseAddon(addon)).toThrow(/has no parent/);
+  });
+
   test("accepts distinct record destinations for one model and rejects duplicate matches", () => {
     const routes = [
       ...resourcePageRoutes("notes.incoming", "/notes/incoming", Page, "notes.Note",

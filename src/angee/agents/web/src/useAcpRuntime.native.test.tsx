@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { SimpleImageAttachmentAdapter } from "@assistant-ui/react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -392,10 +393,150 @@ test("ACP session identity owns the native assistant-ui thread on creation and s
   await waitFor(() => expect(hook.result.current.runtime.threads.getState().mainThreadId).toBe("s-2"));
   expect(hook.result.current.runtime.thread.getState().messages).toHaveLength(0);
   expect(hook.result.current.runtime.thread.getState().isRunning).toBe(false);
-  act(() => hook.result.current.sessions.select("s-1", "/workspace"));
+  act(() => { hook.result.current.sessions.select("s-1", "/workspace"); });
   await waitFor(() => expect(hook.result.current.status).toBe("ready"));
   expect(hook.result.current.runtime.threads.getState().mainThreadId).toBe("s-1");
   await waitFor(() => expect(text(hook)).toContain("Hello"));
+});
+
+test.each([1, 2] as const)("v%s general chat omits view context on the wire", async (version) => {
+  const agent = new FakeAcpAgent(version);
+  const renderPrompt = vi.fn(async () => "Unexpected context");
+  const hook = await mount(agent, undefined, version, { view: undefined }, { renderPrompt });
+  expect(hook.result.current.recordAttached).toBe(false);
+  await send(hook, agent, "General question");
+  expect(agent.created[0]?._meta).toBeUndefined();
+  expect(agent.prompts[0]).toMatchObject({ prompt: [{ type: "text", text: "General question" }] });
+  expect(agent.prompts[0]?._meta).toBeUndefined();
+  expect(renderPrompt).not.toHaveBeenCalled();
+});
+
+test("native bootstrap prefers the latest open session over newer closed history on remount", async () => {
+  const agent = new FakeAcpAgent(2);
+  const open = await agent.history("Open conversation", "Continue here");
+  const closed = await agent.history("Closed conversation", "Historical answer");
+  const bootstrap = { session_id: open };
+  const first = await mount(agent, undefined, 2, {}, { sessionBootstrap: bootstrap });
+  expect(first.result.current.sessions.currentId).toBe(open);
+  expect(text(first)).toContain("Continue here");
+  expect(agent.listCalls).toBe(0);
+  bootstrap.session_id = closed;
+  act(() => first.result.current.reconnect());
+  await waitFor(() => expect(agent.restored.map(({ sessionId }) => sessionId)).toEqual([open, open]));
+  first.unmount();
+  bootstrap.session_id = open;
+  const second = await mount(agent, undefined, 2, {}, { sessionBootstrap: bootstrap });
+  expect(second.result.current.sessions.currentId).toBe(open);
+  expect(agent.listCalls).toBe(0);
+  second.unmount();
+  const explicit = await mount(agent, closed, 2, {}, { sessionBootstrap: bootstrap });
+  expect(explicit.result.current.sessions.currentId).toBe(closed);
+  expect(text(explicit)).toContain("Historical answer");
+});
+
+test("an empty native bootstrap leaves history unbound and is consumed once", async () => {
+  const agent = new FakeAcpAgent(2);
+  const closed = await agent.history("Closed conversation", "Historical answer");
+  const bootstrap = { session_id: null as string | null };
+  const hook = await mount(agent, undefined, 2, {}, { sessionBootstrap: bootstrap });
+  expect(hook.result.current.sessions.currentId).toBeNull();
+  expect(agent.listCalls).toBe(0);
+  bootstrap.session_id = closed;
+  act(() => hook.result.current.reconnect());
+  await waitFor(() => expect(agent.opened).toHaveLength(2));
+  await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+  expect(hook.result.current.sessions.currentId).toBeNull();
+  expect(agent.restored).toHaveLength(0);
+});
+
+test("New serializes repeated creation, Send and Select through model setup", async () => {
+  const agent = new FakeAcpAgent(2);
+  const old = await agent.history("Old conversation", "Old answer");
+  let resolveModel!: () => void;
+  const configuring = new Promise<void>((resolve) => { resolveModel = resolve; });
+  agent.beforeModelChange = vi.fn(() => configuring);
+  const created = vi.fn();
+  const hook = await mount(agent, old, 2, { onSessionCreated: created }, { modelHandle: "alternate" });
+  act(() => {
+    hook.result.current.sessions.create();
+    hook.result.current.sessions.create();
+    expect(hook.result.current.sessions.select("different", "/workspace")).toBe(false);
+    hook.result.current.runtime.thread.append("Overlapping send");
+  });
+  await waitFor(() => expect(agent.beforeModelChange).toHaveBeenCalledOnce());
+  expect(hook.result.current.sessions.ready).toBe(false);
+  expect(hook.result.current.sessions.currentId).toBe(old);
+  expect(text(hook)).toContain("Old answer");
+  expect(agent.created).toHaveLength(1);
+  expect(agent.promptCalls).toBe(0);
+  expect(created).not.toHaveBeenCalled();
+  await act(async () => { resolveModel(); await configuring; });
+  await waitFor(() => expect(hook.result.current.sessions.currentId).toBe("s-2"));
+  expect(created).toHaveBeenCalledExactlyOnceWith("s-2", "new", old);
+  expect(hook.result.current.runtime.thread.getState().messages).toHaveLength(0);
+});
+
+test("model setup from a disconnected New cannot bind over the replacement connection", async () => {
+  const agent = new FakeAcpAgent(2);
+  const old = await agent.history("Old conversation", "Old answer");
+  let resolveModel!: () => void;
+  const configuring = new Promise<void>((resolve) => { resolveModel = resolve; });
+  agent.beforeModelChange = vi.fn(() => configuring);
+  const created = vi.fn();
+  const hook = await mount(agent, old, 2, { onSessionCreated: created }, { modelHandle: "alternate" });
+  act(() => hook.result.current.sessions.create());
+  await waitFor(() => expect(agent.beforeModelChange).toHaveBeenCalledOnce());
+  act(() => agent.opened[0]?.close());
+  await waitFor(() => expect(hook.result.current.status).toBe("closed"));
+  act(() => hook.result.current.reconnect());
+  await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+  await act(async () => { resolveModel(); await configuring; });
+  expect(created).not.toHaveBeenCalled();
+  expect(hook.result.current.sessions.currentId).toBe(old);
+  expect(text(hook)).toContain("Old answer");
+});
+
+test.each([
+  [1, "history"],
+  [1, "new"],
+  [2, "history"],
+  [2, "new"],
+] as const)("v%s discards a delayed attachment send after switching via %s", async (version, switcher) => {
+  const agent = new FakeAcpAgent(version);
+  agent.imageSupported = true;
+  const before = await agent.history("Original", "Original answer");
+  const other = await agent.history("Other", "Other answer");
+  const hook = await mount(agent, before, version);
+  let finishImage!: () => void;
+  const converting = new Promise<void>((resolve) => { finishImage = resolve; });
+  const convert = vi.spyOn(SimpleImageAttachmentAdapter.prototype, "send").mockImplementation(async (attachment) => {
+    await converting;
+    return { ...attachment, status: { type: "complete" }, content: [{ type: "image", image: "data:image/png;base64,eA==" }] };
+  });
+  const originalComposer = hook.result.current.runtime.thread.composer;
+  await act(async () => {
+    await originalComposer.addAttachment(new File(["x"], "example.png", { type: "image/png" }));
+    originalComposer.setText("Original attachment");
+  });
+  act(() => originalComposer.send());
+  await waitFor(() => expect(convert).toHaveBeenCalledOnce());
+  act(() => {
+    if (switcher === "new") hook.result.current.sessions.create();
+    else hook.result.current.sessions.select(other);
+  });
+  const selected = switcher === "new" ? "s-3" : other;
+  await waitFor(() => {
+    expect(hook.result.current.sessions.currentId).toBe(selected);
+    expect(hook.result.current.sessions.ready).toBe(true);
+  });
+  act(() => hook.result.current.runtime.thread.composer.setText("Destination draft"));
+  await act(async () => { finishImage(); await converting; });
+  expect(agent.promptCalls).toBe(0);
+  expect(text(hook)).not.toContain("Original attachment");
+  expect(hook.result.current.runtime.thread.composer.getState().text).toBe("Destination draft");
+  expect(hook.result.current.runtime.thread.composer.getState().attachments).toHaveLength(0);
+  await send(hook, agent, "Fresh message");
+  expect(agent.prompts[0]).toMatchObject({ sessionId: selected });
 });
 
 test("Chat tab reload mid-turn resumes newest and follows the same turn", async () => {

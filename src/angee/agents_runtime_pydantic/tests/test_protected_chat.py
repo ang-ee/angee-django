@@ -193,7 +193,7 @@ def test_protected_view_fails_before_resolution_and_history_cannot_cross_posture
     def refused_lookup(*args: Any) -> Any:
         pytest.fail("A protected envelope reached row selection.")
 
-    monkeypatch.setattr("angee.agents.context._resolve_model", refused_lookup)
+    monkeypatch.setattr("angee.agents.context.model_for_resource_type", refused_lookup)
     with actor_context(caller):
         assert render_view_context(legacy, envelope) == ""
         assert ordinary.post("Legacy prompt", context=envelope).context == {}

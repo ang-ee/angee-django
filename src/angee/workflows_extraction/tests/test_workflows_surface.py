@@ -35,8 +35,8 @@ EXPECTED_MODELS = {
 
 EXPECTED_VERBS = {
     "extraction.Extraction.manager": (
-        "authorized_document_sources inference_authority_base "
-        "inference_candidate_selectors inference_current_head latest_succeeded_identity_authority "
+        "authorized_document_sources current_for current_for_attempt current_revision_expression "
+        "inference_authority_base inference_candidate_selectors inference_current_head lock_current_for_attempt "
         "prepare_pages retain_result reused_inference"
     ),
     "extraction.Extraction.queryset": "validate_insert",
@@ -60,12 +60,15 @@ EXPECTED_VERBS = {
     "workflows.Trigger.queryset": "bulk_create update",
     "workflows.TriggerEvent.manager": "prune record_change record_changes record_occurrences skip_pending_occurrences",
     "workflows.TriggerEvent.queryset": "pending",
-    "workflows.Workflow.manager": "authoring_outcomes install_definition publish save_draft save_identity",
+    "workflows.Workflow.manager": (
+        "authoring_outcomes install_definition publish published_step_config save_draft save_identity"
+    ),
     "workflows.WorkflowRun.manager": (
         "cancel cancel_abandoned prune reap_interrupted reprocess start"
     ),
     "workflows.WorkflowRun.queryset": (
-        "about about_filter blocking concerns for_subject lock_owned_runs lock_run retention_candidates working_on"
+        "about about_filter blocking concerns for_subject lock_owned_runs lock_run lock_run_tree retention_candidates "
+        "with_ancestors with_descendants working_on"
     ),
     "decisions.Decision.manager": "ask remind_due supersede",
     "decisions.Decision.queryset": (

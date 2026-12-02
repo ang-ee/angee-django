@@ -8,18 +8,24 @@
 import type { AvailableCommand, SessionInfo, SessionNotification } from "@agentclientprotocol/sdk";
 import { SessionUpdate, StateUpdate, type UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2";
 
+export type AcpSessionCreation = "first-send" | "new";
+
 /** Session navigation consumes ACP facts and commands; the host Query cache owns the list. */
 export interface AcpSessionNavigation {
   currentId: string | null;
+  /** Restore rejected this selection; the route can remove the stale id. */
+  unavailableId?: string;
   available: boolean;
   ready: boolean;
+  canCreate: boolean;
   items: readonly SessionInfo[];
   loading: boolean;
   error: string | null;
   hasMore: boolean;
   loadingMore: boolean;
   loadMore: () => void;
-  select: (id: string, cwd: string) => void;
+  /** Select a saved session or clear the selection to a local draft. */
+  select: (id: string | null, cwd?: string) => boolean;
   create: () => void;
   refresh: () => void;
 }

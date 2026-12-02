@@ -44,7 +44,7 @@ import { DEPLOYMENT_LAYER_ID, layerAncestry, routeOwners } from "./layers";
 import { compileContainers } from "./containers";
 import { CORE_CONTAINERS } from "./core-containers";
 import {
-  parseDashboardSnapshot,
+  dashboardDefinitionSnapshot,
   type DashboardDefinition,
   type DashboardRegistry,
   type DashboardStore,
@@ -517,11 +517,7 @@ function composeDashboardRegistry(
       }
       assertUnclaimed(definitions, definition.key, addon.id, "dashboard");
       const resource = definition.resource ? canonicalizeModel(definition.resource) : undefined;
-      const snapshot = parseDashboardSnapshot({
-        schemaVersion: 1,
-        columns: definition.columns ?? 12,
-        widgets: definition.widgets,
-      });
+      const snapshot = dashboardDefinitionSnapshot(definition);
       definitions[definition.key] = { ...definition, ...snapshot, ...(resource ? { resource } : {}) };
       if (resource) {
         assertUnclaimed(resourceDefaults, resource, addon.id, "resource dashboard default");

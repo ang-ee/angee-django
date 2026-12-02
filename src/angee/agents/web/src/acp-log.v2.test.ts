@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2";
 
-import { foldIntoLog, reconcileUserMessage, type ChatMessage } from "./acp-log";
+import { ACP_SOURCES_META_KEY, foldIntoLog, reconcileUserMessage, type ChatMessage } from "./acp-log";
 import type { AcpNotification } from "./acp-client";
 
 function note(update: UpdateSessionNotification["update"]): AcpNotification {
@@ -26,26 +26,27 @@ describe("ACP v2 transcript", () => {
     expect(log[1]?.parts).toEqual([]);
   });
 
-  test("keeps tool patches and content chunks through replacement of an assistant message", () => {
+  test("preserves published sources through message replacement and skips private tool content", () => {
     let log = startTurn();
     log = foldIntoLog(log, note({ sessionUpdate: "agent_message", messageId: "a1", content: [{ type: "text", text: "Working" }] }));
     log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Read", rawInput: { id: "r1" }, status: "failed" }));
     const content = { type: "content", content: { type: "text", text: "Tool output" } } as const;
     log = foldIntoLog(log, note({ sessionUpdate: "tool_call_content_chunk", toolCallId: "t1", content }));
-    log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" }));
+    const sources = { references: [{ model: "notes.Note", id: "n1", label: "Source note" }], queries: [] };
+    log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", _meta: { [ACP_SOURCES_META_KEY]: sources } }));
     log = foldIntoLog(log, note({ sessionUpdate: "agent_message", messageId: "a1", content: [{ type: "text", text: "Done" }] }));
     expect(log).toHaveLength(2);
-    expect(log[1]?.parts[1]).toMatchObject({ toolName: "Read", input: { id: "r1" }, status: "completed", isError: false, content: [content] });
+    expect(log[1]?.parts[1]).toEqual({ kind: "tool", id: "t1", toolName: "Read", status: "completed", sources });
     log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", title: null, rawInput: null, content: null }));
-    expect(log[1]?.parts[1]).toMatchObject({ toolName: "", input: null, content: null });
+    expect(log[1]?.parts[1]).toMatchObject({ toolName: "", sources });
   });
 
-  test("replays user images and thought messages with authoritative ids", () => {
+  test("replays user images with authoritative ids and drops private thoughts", () => {
     let log = foldIntoLog([], note({ sessionUpdate: "user_message", messageId: "u1", content: [{ type: "image", data: "AAA", mimeType: "image/png" }] }));
     log = foldIntoLog(log, note({ sessionUpdate: "state_update", state: "running" }));
     log = foldIntoLog(log, note({ sessionUpdate: "agent_thought_chunk", messageId: "r1", content: { type: "text", text: "Thinking" } }));
     expect(log[0]).toMatchObject({ id: "u1", role: "user", parts: [{ kind: "image", image: "data:image/png;base64,AAA" }] });
-    expect(log[1]).toMatchObject({ id: "assistant-u1", role: "assistant", parts: [{ kind: "reasoning", text: "Thinking" }] });
+    expect(log[1]).toMatchObject({ id: "assistant-u1", role: "assistant", parts: [] });
   });
 
   test("shows a failed turn with no output once, including repeated idle snapshots", () => {
@@ -87,7 +88,7 @@ describe("ACP v2 transcript", () => {
 });
 
 
-test("v2 folds text, thoughts, tools and later text in arrival order within one turn", () => {
+test("v2 folds public text and tool status in arrival order within one turn", () => {
   let log = foldIntoLog([], note({ sessionUpdate: "user_message", messageId: "u1", content: [{ type: "text", text: "Hello" }] }));
   for (const value of [
     { sessionUpdate: "state_update", state: "running" },
@@ -99,8 +100,8 @@ test("v2 folds text, thoughts, tools and later text in arrival order within one 
   ] satisfies Array<UpdateSessionNotification["update"]>) log = foldIntoLog(log, note(value));
   expect(log).toHaveLength(2);
   expect(log[1]?.parts).toMatchObject([
-    { kind: "text", text: "Before" }, { kind: "reasoning", text: "Think" },
-    { kind: "tool", toolName: "Read", status: "completed", input: { id: "r1" }, result: "Result" },
+    { kind: "text", text: "Before" },
+    { kind: "tool", toolName: "Read", status: "completed" },
     { kind: "text", text: "After" },
   ]);
 });

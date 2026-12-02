@@ -1801,7 +1801,10 @@ retains its native routing contract.
 
 - **Each project owns durable native Django migration history.** After compose,
   native `makemigrations` compares composed models with retained history.
-  Review and commit the result. `compose --check` checks generated artifacts;
+  Review and commit the result. Dev and staging hosts author it in their chain
+  with `makemigrations --adopt`
+  ([project migration history](../composer.md#project-migration-history)); on dev,
+  review and commit what it wrote. `compose --check` checks generated artifacts;
   `check_migrations` checks native history. Packaging creates archives and
   provisioning applies history without authoring it. Released names and bodies
   are immutable; corrections use forward migrations and retain the original
@@ -2346,7 +2349,13 @@ for such a row. Compose `ThreadedModelMixin` and reverse `GenericRelation`s on
 the same canonical ancestor either way.
 
 Models opt into direct sharing with `rebac_grantable`, mapping each relation to
-the permission required to manage it. The model remains the policy owner:
+the permission required to manage it, and optionally to the label people see
+where it is granted: a [`RecordGrant`](../../src/angee/base/permissions.py)
+whose label is a message marked with `gettext_noop`. The label is the
+source-language message: the composer renders it and the resource metadata
+emits it as declared, never translated at composition (`record_access_label`).
+Each donor labels the relations it declares; an unlabelled relation is named
+after itself. The model remains the policy owner:
 `direct_record_access(relations=...)` lists only the caller-authorized declared
 subset, and `validate_record_access_target()` enforces model-specific target
 rules for listing, options, grants, and revocations. For example, Workflow

@@ -325,6 +325,7 @@ def test_fixed_public_client_never_reads_encrypted_secret(request_format: str, g
     class PublicClient:
         provider = GenericOAuth2
         is_public_client = OAuthClient.is_public_client
+        client_credential_problem = OAuthClient.client_credential_problem
         slug = "public-client"
         client_id = "public-client-id"
         token_endpoint = "https://issuer.example/oauth/token"
@@ -360,11 +361,12 @@ def test_fixed_public_client_never_reads_encrypted_secret(request_format: str, g
 
 
 def test_confidential_json_client_keeps_unreadable_secret_fail_closed() -> None:
-    """A confidential client still fails before exchange when its secret is unreadable."""
+    """A confidential client still fails closed before exchange when its secret is unreadable: re-enter it."""
 
     class ConfidentialClient:
         provider = GenericOAuth2
         is_public_client = OAuthClient.is_public_client
+        client_credential_problem = OAuthClient.client_credential_problem
         slug = "confidential-client"
         client_id = "confidential-client-id"
         token_endpoint = "https://issuer.example/oauth/token"
@@ -377,7 +379,7 @@ def test_confidential_json_client_keeps_unreadable_secret_fail_closed() -> None:
         def client_secret(self) -> str:
             raise ImproperlyConfigured("synthetic unreadable secret")
 
-    with pytest.raises(ImproperlyConfigured, match="synthetic unreadable secret"):
+    with pytest.raises(OAuthFlowError, match="cannot be decrypted with this deployment's key"):
         OAuthClientProtocol(ConfidentialClient()).exchange_code(
             code="synthetic-code",
             redirect_uri="https://app.example/callback",

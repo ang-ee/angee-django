@@ -28,7 +28,7 @@ import {
   type MutationDialogValues,
 } from "@angee/ui";
 import { useModelMetadata } from "@angee/metadata";
-import type { DashboardTarget } from "@angee/ui/dashboard/headless";
+import { dashboardDefinitionForTarget, type DashboardTarget } from "@angee/ui/dashboard/headless";
 import { visibleDashboardSnapshot } from "@angee/ui/dashboard/surface";
 import { useDashboardsT } from "./i18n";
 
@@ -49,8 +49,11 @@ export function AddonDashboardPage(): React.ReactElement {
 
 function DashboardPage({ target }: { target: DashboardTarget }): React.ReactElement {
   const registry = useDashboardRegistry();
+  const definition = dashboardDefinitionForTarget(registry, target);
   const store = registry.store;
-  if (!store) return <DashboardSurface target={target} />;
+  if (!store || definition?.presentation === "page") {
+    return <Page><DashboardSurface target={target} definition={definition} /></Page>;
+  }
   return <StoredDashboardPage target={target} registry={registry} store={store} />;
 }
 

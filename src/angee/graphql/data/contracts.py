@@ -319,9 +319,10 @@ class RecordAccessSubjectMetadata:
 
 @dataclass(frozen=True, slots=True)
 class GrantableRelationMetadata:
-    """One model-declared direct relation exposed through record access."""
+    """One model-declared direct relation exposed through record access, with the label people see."""
 
     relation: str
+    label: str
     permission: str
     subjects: tuple[RecordAccessSubjectMetadata, ...]
 

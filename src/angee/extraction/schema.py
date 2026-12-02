@@ -142,6 +142,7 @@ _EXTRACTIONS = hasura_model_resource(
     ExtractionType,
     model=Extraction,
     filterable=["id", "schema_id", "revision"],
+    record_search_fields=("schema_id",),
     sortable=["created_at", "revision"],
     aggregatable=["id"],
     groupable=["schema_id"],

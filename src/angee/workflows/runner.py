@@ -147,9 +147,10 @@ class Runner:
         The step keeps the resolved message; the attempt's diagnostic error names
         each exception type along its cause chain, and its stacktrace keeps the trace.
         """
+        retry_reason = failure.reader_reason if isinstance(failure, Retryable) else ""
         return AttemptRecord.failure(
-            exception_text(failure), diagnostic_error=exception_text(failure, diagnostic=True),
-            timed_out=isinstance(failure, SoftTimeLimitExceeded),
+            retry_reason or exception_text(failure), diagnostic_error=exception_text(failure, diagnostic=True),
+            timed_out=isinstance(failure, SoftTimeLimitExceeded), retry_reason=retry_reason,
             retryable=isinstance(failure, Retryable) or (
                 isinstance(failure, OperationalError)
                 and sqlstate(failure) in RETRYABLE_SQLSTATES

@@ -1781,9 +1781,10 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
 
     ``record_representation`` selects the readable String field generic record
     and relation surfaces use as their human label after final GraphQL naming.
-    ``record_search_fields`` declares the readable filterable String fields relation
-    pickers search together; resources that omit it retain the standard single
-    representation-field search.
+    ``record_search_fields`` declares readable filterable String paths for list
+    search and relation pickers. Nested to-one paths use the resource's native
+    filter names and emit canonical query paths. Resources that omit it retain
+    the standard single representation-field search.
     ``context_fields`` declares the readable fields whose native widgets render
     the compact record-header facts line.
 

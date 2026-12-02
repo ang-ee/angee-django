@@ -77,6 +77,7 @@ _MOUNT_RESOURCE = hasura_model_resource(
     name="mounts",
     filterable=[
         "id",
+        "display_name",
         "mode",
         "backend_class",
         "lifecycle",
@@ -84,6 +85,7 @@ _MOUNT_RESOURCE = hasura_model_resource(
         "sync_stage",
         "updated_at",
     ],
+    record_search_fields=("display_name",),
     sortable=[
         "mode",
         "backend_class",

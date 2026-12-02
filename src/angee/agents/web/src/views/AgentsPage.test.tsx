@@ -4,6 +4,7 @@ import * as React from "react";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { Form, parsePageActions, type FormProps, type ResourceListProps } from "@angee/ui";
+import { createUiTestProviders } from "@angee/ui/testing";
 
 import { AGENT_LIFECYCLE_FIELDS } from "./agent-actions";
 import { AgentsPage, TemplatesPage } from "./AgentsPage";
@@ -34,6 +35,8 @@ afterEach(() => {
   mocks.props = null;
 });
 
+const { Provider } = createUiTestProviders();
+
 function formActionIds(): string[] {
   const form = React.Children.toArray(mocks.props?.children).find(
     (child) => React.isValidElement(child) && child.type === Form,
@@ -44,15 +47,16 @@ function formActionIds(): string[] {
 
 describe("agent record page", () => {
   test("declares every lifecycle verb and selects the facts they read", () => {
-    render(<AgentsPage />);
+    render(<Provider><AgentsPage /></Provider>);
 
     expect(formActionIds()).toEqual(["provision", "adopt", "replace", "reprovision", "deprovision"]);
     expect(mocks.props?.returning).toEqual(expect.arrayContaining([...AGENT_LIFECYCLE_FIELDS]));
   });
 
-  test("templates carry no operator lifecycle actions", () => {
-    render(<TemplatesPage />);
+  test("templates offer personal agent creation in place of provisioning actions", () => {
+    render(<Provider><TemplatesPage /></Provider>);
 
-    expect(formActionIds()).toEqual([]);
+    expect(formActionIds()).toEqual(["create-from-template"]);
+    expect(mocks.props?.returning).toContain("permissions");
   });
 });

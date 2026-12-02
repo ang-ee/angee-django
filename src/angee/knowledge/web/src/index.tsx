@@ -8,7 +8,9 @@ import { enKnowledgeMessages } from "./i18n";
 import { pageBacklinksGroup, pageBoundToGroup, recordPagesGroup } from "./RecordPagesPane";
 import { vaultCreateForm } from "./views/vault-form";
 
-export { KnowledgePageView, type KnowledgePageViewProps } from "./KnowledgePageView";
+export { KnowledgePageView, type KnowledgePageViewProps, type KnowledgePageContentProps } from "./KnowledgePageView";
+export { PageChildren } from "./views/PageChildren";
+export { pageCollectionVariables } from "./data/page-source";
 export { recordPagesGroup, recordPagesTarget, type RecordPagesGroupOptions, type RecordPagesTarget } from "./RecordPagesPane";
 export { RecordNotesStream, recordNotesTab, type RecordNotesStreamProps, type RecordNotesTabOptions } from "./RecordNotesStream";
 
@@ -38,6 +40,7 @@ const knowledge = defineBaseAddon({
   menus: knowledgeMenu,
   i18n: { knowledge: enKnowledgeMessages },
   containers: {
+    "knowledge#page-content": { models: true },
     "knowledge.Page#preview": { "knowledge.page-preview": { content: <PageReferencePreview /> } },
     // The Links tab: bound pages on every record type that carries bindings; on a
     // page, the pages that link to it and the records it is bound to.

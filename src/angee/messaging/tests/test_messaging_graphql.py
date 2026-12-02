@@ -83,6 +83,10 @@ def test_console_resource_metadata_declares_message_surface() -> None:
     assert metadata.roots.update_name is None
     assert metadata.roots.delete_name == "delete_messages_by_pk"
     assert {name for name, field in metadata.query.fields.items() if field.filter} == {
+        "title",
+        "preview",
+        "sender_name",
+        "thread_title",
         "has_open_decisions",
         "platform",
         "created_at",
@@ -166,7 +170,10 @@ def test_console_resource_metadata_declares_message_surface() -> None:
     assert status_field["updatable"] is False
     for name in ("sender_name", "thread_title", "channel_vendor_name"):
         assert message["query"]["fields"][name]["sort"] is not None
-        assert message["query"]["fields"][name]["filter"] is None
+    assert metadata.record_search_fields == ("title", "preview", "sender_name", "thread_title")
+    for name in metadata.record_search_fields:
+        assert "iContains" in metadata.query.fields[name].filter.operators
+    assert message["query"]["fields"]["channel_vendor_name"]["filter"] is None
 
 
 def test_console_resource_metadata_declares_thread_and_channel_surfaces() -> None:
@@ -181,6 +188,8 @@ def test_console_resource_metadata_declares_thread_and_channel_surfaces() -> Non
     assert thread.roots.delete_name == "delete_threads_by_pk"
     assert thread.create_fields == ()
     assert thread.update_fields == ("visibility", "tags")
+    assert thread.record_search_fields == ("title.text",)
+    assert thread.query.fields["title.text"].filter.field == "title__text"
     assert set(thread.query.axes) == {"last_message_at", "modality", "visibility", "channel"}
 
     channel = resources["messaging.Channel"]
@@ -212,6 +221,66 @@ def test_console_resource_metadata_declares_thread_and_channel_surfaces() -> Non
         "deletePreview",
         "changes",
     )
+
+
+def test_declared_message_search_filters_rows_counts_and_groups_for_the_reader(db: None) -> None:
+    """Every advertised text search uses the same predicate and actor scope."""
+
+    owner = User.objects.create_user(username="search-owner")
+    reader = User.objects.create_user(username="search-reader")
+    visible = []
+    for index, (text, readable) in enumerate((("Needle", True), ("Needle", False), ("Different", True))):
+        thread, message = _seed_thread_and_message(owner)
+        with system_context(reason="test.messaging.search.seed"):
+            fragment = messaging_models.Fragment.objects.upsert(text=text)
+            thread.title = fragment
+            thread.save(update_fields=("title", "updated_at"))
+            handle = messaging_models.Handle.objects.create(
+                platform="email", value=f"search-{index}@example.test", display_name=text, created_by_id=owner.pk,
+            )
+            message.sender = handle
+            message.preview = text
+            message.save(update_fields=("sender", "preview", "updated_at"))
+            messaging_models.Part.objects.create(message=message, position=0, role="title", fragment=fragment)
+        if readable:
+            for row in (thread, message, handle):
+                _grant(row, "reader", reader)
+            visible.append((thread, message))
+
+    schema = _schema()
+    resources = {item.model_label: item for item in schema.angee_resources}
+    resource = resources["messaging.Message"]
+    document = """
+        query Search($where: messages_bool_exp!, $groups: [GROUPS!]!) {
+          messages(where: $where) { id title preview sender_name thread_title }
+          messages_aggregate(where: $where) { aggregate { count } }
+          messages_groups(where: $where, group_by: $groups) {
+            aggregate { count }
+            rows(limit: 20) { id }
+          }
+        }
+    """.replace("GROUPS", resource.type_names.group_by_spec)
+    for name in resource.record_search_fields:
+        field = resource.query.fields[name].filter.field
+        data = _data(execute_schema(schema, document, {
+            "where": {field: {"_ilike": "%nEeDlE%"}}, "groups": [{"field": "STATUS"}],
+        }, user=reader))
+        assert data["messages"] == [{
+            "id": visible[0][1].sqid, "title": "Needle", "preview": "Needle",
+            "sender_name": "Needle", "thread_title": "Needle",
+        }], name
+        assert data["messages_aggregate"]["aggregate"]["count"] == 1, name
+        assert data["messages_groups"] == [{
+            "aggregate": {"count": 1}, "rows": [{"id": visible[0][1].sqid}],
+        }], name
+
+    thread_resource = resources["messaging.Thread"]
+    field = thread_resource.query.fields[thread_resource.record_search_fields[0]].filter.field
+    data = _data(execute_schema(schema,
+        'query SearchThreads($where: threads_bool_exp!) { threads(where: $where) { id } }',
+        {"where": {field: {"_ilike": "%nEeDlE%"}}}, user=reader,
+    ))
+    assert data["threads"] == [{"id": visible[0][0].sqid}]
 
 
 def test_message_by_pk_serves_title_beside_a_parts_selection(db: None) -> None:
@@ -576,6 +645,13 @@ def test_inbox_sender_redacts_party_without_party_read(db: None) -> None:
             "party": None,
         }
     }
+    schema = _schema()
+    for text, expected in (("Curated", []), ("Envelope", [{"id": message.sqid}])):
+        data = _data(execute_schema(schema,
+            'query SearchSender($where: messages_bool_exp!) { messages(where: $where) { id } }',
+            {"where": {"sender_name": {"_ilike": f"%{text}%"}}}, user=reader,
+        ))
+        assert data["messages"] == expected
 
 
 def test_handle_party_redacts_mixed_visibility_without_permission_error(

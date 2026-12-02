@@ -94,6 +94,7 @@ def _schema() -> object:
         model_label="platform.addon",
         filterable=["id", "label", "model_count"],
         sortable=["label", "model_count"],
+        record_search_fields=("label",),
         rows=lambda info: _ROWS,
     )
     return GraphQLSchemas([SchemaAddon({"public": {"query": [resource.query], "types": [*resource.types]}})]).build(
@@ -110,6 +111,7 @@ def test_pydantic_resource_metadata_is_hasura_backed() -> None:
     assert meta.roots.aggregate_name == "platform_addons_aggregate"
     # The advertised identity field matches the by-pk addressing column.
     assert meta.query.identity.field == "id"
+    assert meta.record_search_fields == ("label",)
 
 
 def test_pydantic_resource_list_filter_sort_count() -> None:
@@ -139,6 +141,17 @@ def test_pydantic_resource_by_pk() -> None:
     result = _schema().execute_sync('query { platform_addons_by_pk(id: "storage") { label } }')
     assert result.errors is None, result.errors
     assert result.data["platform_addons_by_pk"]["label"] == "Storage"
+
+
+def test_pydantic_resource_declared_text_search_filters_rows() -> None:
+    schema = _schema()
+    [meta] = schema.angee_resources
+    field = meta.query.fields[meta.record_search_fields[0]].filter.field
+    result = schema.execute_sync(
+        'query { platform_addons(where: {' + field + ': {_ilike: "%tor%"}}) { id } }'
+    )
+    assert result.errors is None, result.errors
+    assert result.data == {"platform_addons": [{"id": "storage"}]}
 
 
 class CatalogueEntry(BaseModel):

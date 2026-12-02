@@ -55,11 +55,10 @@ vi.mock("@angee/refine", async (importOriginal) => ({
 }));
 
 vi.mock("./AgentChat", () => ({
-  AgentChat: ({ agentId, agents, modelHandle, onSelectAgent, sessionId, view }: AgentChatProps) => (
+  AgentChat: ({ agentId, agents, modelHandle, onSelectAgent, view }: AgentChatProps) => (
     <section
       aria-label={agentId}
       data-model-handle={modelHandle}
-      data-session-id={sessionId}
       data-view={JSON.stringify(view)}
     >
       <input aria-label="Draft" />
@@ -76,8 +75,6 @@ function agent(id: string, name: string, overrides: Partial<AgentRosterItem> = {
     agent_name: name,
     status: "running",
     model_handle: "test-model",
-    runs_in_process: false,
-    session_id: null,
     ...overrides,
   };
 }
@@ -136,24 +133,21 @@ describe("AgentChatterPane", () => {
     const chat = await screen.findByRole("region", { name: "agt_shared" });
     expect(chat.getAttribute("data-model-handle")).toBe("test-model");
     expect(chat.getAttribute("data-view")).toBe(JSON.stringify(record));
-    expect(chat.hasAttribute("data-session-id")).toBe(false);
     expect(screen.queryByText("No agent yet")).toBeNull();
   });
 
   test("honors a callable default and retains each opened agent's draft when switching", async () => {
     sdkMocks.rosterData = {
-      chat_agents: [agent("agt_shared", "Shared Agent", { runs_in_process: true, session_id: "ase_shared" }), agent("agt_default", "Default Agent", { runs_in_process: true, session_id: "ase_preferred" })],
+      chat_agents: [agent("agt_shared", "Shared Agent"), agent("agt_default", "Default Agent")],
     };
     sdkMocks.sessionData = { resolve_session_for_view: { agent_id: "agt_default" } };
     render(<AgentChatterPane view={record} />);
 
     const initial = await screen.findByRole("region", { name: "agt_default" });
-    expect(initial.getAttribute("data-session-id")).toBe("ase_preferred");
     fireEvent.change(within(initial).getByRole("textbox", { name: "Draft" }), { target: { value: "Default draft" } });
     fireEvent.click(within(initial).getByRole("button", { name: "Shared Agent" }));
 
     const shared = await screen.findByRole("region", { name: "agt_shared" });
-    expect(shared.getAttribute("data-session-id")).toBe("ase_shared");
     expect(screen.queryByRole("region", { name: "agt_default" })).toBeNull();
     fireEvent.click(within(shared).getByRole("button", { name: "Default Agent" }));
 
@@ -163,15 +157,14 @@ describe("AgentChatterPane", () => {
   });
 
   test("falls back to a callable agent after the preferred agent leaves the roster", async () => {
-    sdkMocks.rosterData = { chat_agents: [agent("agt_shared", "Shared Agent", { runs_in_process: true, session_id: "ase_shared" }), agent("agt_default", "Default Agent", { runs_in_process: true, session_id: "ase_preferred" })] };
+    sdkMocks.rosterData = { chat_agents: [agent("agt_shared", "Shared Agent"), agent("agt_default", "Default Agent")] };
     sdkMocks.sessionData = { resolve_session_for_view: { agent_id: "agt_default" } };
     const view = render(<AgentChatterPane view={record} />);
     expect(await screen.findByRole("region", { name: "agt_default" })).toBeTruthy();
 
-    sdkMocks.rosterData = { chat_agents: [agent("agt_shared", "Shared Agent", { runs_in_process: true, session_id: "ase_shared" })] };
+    sdkMocks.rosterData = { chat_agents: [agent("agt_shared", "Shared Agent")] };
     view.rerender(<AgentChatterPane view={record} />);
-    const shared = await screen.findByRole("region", { name: "agt_shared" });
-    expect(shared.getAttribute("data-session-id")).toBe("ase_shared");
+    expect(await screen.findByRole("region", { name: "agt_shared" })).toBeTruthy();
     expect(screen.queryByLabelText("agt_default")).toBeNull();
   });
 
@@ -193,7 +186,7 @@ describe("AgentChatterPane", () => {
       {
         operation: "ResolveSessionForView",
         variables: { view: { kind: "dashboard", type: "storage/file" } },
-        options: expect.objectContaining({ models: ["agents.Agent"] }),
+        options: expect.objectContaining({ models: ["agents.Agent", "agents.InferenceModel", "agents.InferenceProvider"] }),
       },
     );
   });

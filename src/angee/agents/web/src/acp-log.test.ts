@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { SessionNotification } from "@agentclientprotocol/sdk";
 import type { AcpNotification } from "./acp-client";
 
-import { foldIntoLog, type ChatMessage, type ChatPart } from "./acp-log";
+import { ACP_SOURCES_META_KEY, convertMessage, foldIntoLog, type ChatMessage, type ChatPart } from "./acp-log";
 
 function note(update: SessionNotification["update"]): AcpNotification {
   return { protocolVersion: 1, params: { sessionId: "s1", update } };
@@ -49,21 +49,19 @@ describe("foldIntoLog", () => {
     log = foldIntoLog(log, note({ sessionUpdate: "tool_call", toolCallId: "t1", title: "read_note", status: "pending", rawInput: { id: "n1" }, content: [] }));
     const tools = toolParts(log[0]);
     expect(tools).toHaveLength(1);
-    expect(tools[0]).toMatchObject({ id: "t1", toolName: "read_note", input: { id: "n1" } });
+    expect(tools[0]).toMatchObject({ id: "t1", toolName: "read_note" });
   });
 
-  it("applies a tool_call_update onto the matching part (status, result, isError)", () => {
+  it("updates a tool with published links and excludes private tool fields and thoughts", () => {
     let log: ChatMessage[] = [];
+    const sources = { references: [{ model: "notes.Note", id: "n1", label: "Published note" }], queries: [] };
     log = foldIntoLog(log, note({ sessionUpdate: "tool_call", toolCallId: "t1", title: "read_note", status: "pending", rawInput: { id: "n1" } }));
-    log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "failed", rawOutput: "<tool_use_error>nope</tool_use_error>" }));
-    const tools = toolParts(log[0]);
-    expect(tools).toHaveLength(1);
-    expect(tools[0]).toMatchObject({
-      toolName: "read_note",
-      status: "failed",
-      isError: true,
-      result: "<tool_use_error>nope</tool_use_error>",
-    });
+    log = foldIntoLog(log, note({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Private thought" } }));
+    log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", rawOutput: "Private result", _meta: { [ACP_SOURCES_META_KEY]: sources } }));
+    expect(log[0]?.parts).toEqual([{ kind: "tool", id: "t1", toolName: "read_note", status: "completed", sources }]);
+    expect(convertMessage(log[0]!).content).toMatchObject([{
+      type: "tool-call", args: { status: "completed", sources },
+    }]);
   });
 
   it("ignores a tool_call_update for an unknown id and returns the log unchanged", () => {

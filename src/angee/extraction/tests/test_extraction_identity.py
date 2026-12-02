@@ -1,13 +1,17 @@
 """A held candidate cannot silently adopt retained document or line identities."""
 
+from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import replace
 
 import pytest
 from django.apps import apps
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import DatabaseError, connection, connections, transaction
+from rebac.actors import is_sudo
 
 from angee.extraction.contracts import ExtractionPartKind
+from angee.extraction.managers import StaleExtraction
 from angee.extraction.testing.fixtures import evidence as evidence
 from angee.storage.testing import drive as drive
 
@@ -114,3 +118,135 @@ def test_exact_retained_carriers_preserve_json_scalar_types(evidence, original, 
             request_key="changed-json-type",
             result=replace(result, parts=(replace(part, value={"flag": replacement}),)),
         )
+
+
+def test_source_hold_separates_a_current_attempt_from_historical_authority(evidence):
+    retain, values = evidence
+    first = retain()
+    held = retain(
+        request_key="read-failed", error_code="source_hold", result=replace(values["result"], value={}, claims={}),
+    )
+    view = Extraction.objects.current_for(
+        values["target"], profile=values["profile"], schema=values["schema"], actor=values["actor"],
+    )
+    assert view.anchor == first and view.attempt == held
+    assert view.current_documents == ()
+    assert view.identity_authority == first
+    with pytest.raises(ValueError, match="requires correspondence"):
+        held.selected_document(first.document_refs[0].identity)
+
+
+def test_first_partial_attempt_can_own_current_facts_and_later_resolve(evidence):
+    retain, values = evidence
+    partial = retain(error_code="source_hold")
+    assert partial.current_document_refs == partial.document_refs
+    identity = partial.current_document_refs[0].identity
+    assert partial.selected_document(identity)[0]["title"] == "Note"
+
+    replacement = retain(base=partial, request_key="read-resolved")
+    view = Extraction.objects.current_for_attempt(
+        partial, profile=values["profile"], schema=values["schema"], actor=values["actor"],
+    )
+    assert view.anchor == partial and view.attempt == replacement
+    assert view.identity_authority == replacement
+    assert [document.identity for document in view.current_documents] == [identity]
+
+
+def test_lock_current_attempt_reuses_pinned_contract_and_read_authority(evidence):
+    retain, values = evidence
+    anchor = retain()
+    args = dict(profile=values["profile"], schema=values["schema"], actor=values["actor"])
+    replacement = retain(base=anchor, request_key="replacement")
+    with Extraction.objects.lock_current_for_attempt(anchor, **args) as current:
+        assert not is_sudo()
+        assert current.anchor == anchor and current.attempt == replacement
+    with pytest.raises(PermissionDenied, match="Read access"), Extraction.objects.lock_current_for_attempt(
+        anchor, **{**args, "actor": None},
+    ):
+        pytest.fail("A missing actor must not receive a retained attempt.")
+    with (
+        pytest.raises(ValidationError, match="different evidence contract"),
+        Extraction.objects.lock_current_for_attempt(anchor, **{**args, "schema": {}}),
+    ):
+        pytest.fail("An incompatible contract must not receive a retained attempt.")
+    with pytest.raises(StaleExtraction):
+        retain(base=anchor, request_key="stale-after-lock")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_lineage_lock_blocks_retention_until_enclosing_transaction_exits(evidence):
+    if connection.vendor != "postgresql":
+        pytest.skip("The native row lock is verified on PostgreSQL.")
+    retain, values = evidence
+    anchor = retain()
+    args = dict(profile=values["profile"], schema=values["schema"], actor=values["actor"])
+
+    def replace_head() -> None:
+        try:
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute("SET LOCAL lock_timeout = '250ms'")
+                retain(base=anchor, request_key="next")
+        finally:
+            connections.close_all()
+
+    with ThreadPoolExecutor(max_workers=1) as pool, transaction.atomic():
+        with Extraction.objects.lock_current_for_attempt(anchor, **args) as current:
+            assert current.attempt == anchor
+        with pytest.raises(DatabaseError) as error:
+            pool.submit(replace_head).result(timeout=10)
+        assert getattr(error.value.__cause__, "sqlstate", None) == "55P03"
+
+    replacement = retain(base=anchor, request_key="next")
+    with Extraction.objects.lock_current_for_attempt(anchor, **args) as current:
+        assert current.attempt == replacement
+
+
+def test_a_parallel_schema_never_replaces_the_pinned_source_contract(evidence):
+    retain, values = evidence
+    first = retain()
+    other_schema = {**values["schema"], "$id": "urn:test:extraction:other-notes"}
+    other = retain(schema=other_schema)
+    assert other != first
+    assert other.revision == first.revision == 1
+    for existing, schema in ((first, values["schema"]), (other, other_schema)):
+        view = Extraction.objects.current_for(
+            values["target"], profile=values["profile"], schema=schema, actor=values["actor"],
+        )
+        assert view.anchor == view.attempt == existing
+    with pytest.raises(ValidationError, match="different evidence contract"):
+        Extraction.objects.current_for_attempt(
+            first, profile=values["profile"], schema=other_schema, actor=values["actor"],
+        )
+
+
+def test_a_fresh_partial_attempt_keeps_proven_current_correspondence(evidence):
+    retain, values = evidence
+    first = retain()
+    partial = retain(request_key="partial-next", error_code="source_hold")
+    view = Extraction.objects.current_for_attempt(
+        first, profile=values["profile"], schema=values["schema"], actor=values["actor"],
+    )
+    assert view.attempt == view.identity_authority == partial
+    assert view.current_documents == first.document_refs
+
+
+def test_a_changed_fresh_read_holds_previous_grounded_facts(evidence):
+    retain, values = evidence
+    first = retain()
+    edited = deepcopy(values["result"].value)
+    edited["documents"][0]["title"] = "Changed"
+    held = retain(request_key="new-value", result=replace(values["result"], value=edited))
+    assert held.outcome["code"] == "source_hold:source_authority_conflict"
+    assert held.current_document_refs == ()
+    assert first.selected_document(first.document_refs[0].identity)[0]["title"] == "Note"
+
+
+def test_a_covered_document_container_keeps_proven_unchanged_current_authority(evidence):
+    retain, values = evidence
+    carrier_claims = {"/documents": values["result"].claims["/documents/0/title"]}
+    result = replace(values["result"], claims=carrier_claims)
+    first = retain(result=result)
+    repeated = retain(result=result, request_key="again")
+    assert repeated.current_document_refs == first.current_document_refs
+    assert repeated.claims == carrier_claims

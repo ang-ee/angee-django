@@ -18,7 +18,7 @@ export function PartyDetailsForm(props: Omit<RegisteredFormProps, "resource">): 
 export function partyNotesGroup(t: PartiesT): ReactElement {
   return (
     <Group label={t("common.notes")} pane="notes" columns={1}>
-      <Field name="notes" />
+      <Field name="notes" widget="textarea" />
     </Group>
   );
 }
