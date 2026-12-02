@@ -38,6 +38,21 @@ export class Filter {
     return null;
   }
   hasEntries(): boolean { return Object.keys(this.value).length > 0; }
+  /** Every Boolean branch of a substantive filter makes a field comparison. */
+  isSubstantive(): boolean {
+    function hasComparisons(filter: QueryFilter): boolean {
+      const entries = Object.entries(filter);
+      return entries.length > 0 && entries.every(([field, operand]) => {
+        if (field === "AND" || field === "OR") {
+          const branches = operand as readonly QueryFilter[];
+          return branches.length > 0 && branches.every(hasComparisons);
+        }
+        if (field === "NOT") return hasComparisons(operand as QueryFilter);
+        return true;
+      });
+    }
+    return hasComparisons(this.value);
+  }
   /** Read an AND-only projection through its declared field comparisons.
    * Authored transports with narrower Boolean syntax must reject OR/NOT rather
    * than silently dropping predicates while translating to typed inputs. */

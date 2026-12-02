@@ -25,6 +25,7 @@ import { createAngeeI18nInstance } from "./i18n";
 import {
   createRouteHref,
   recordMatchValues,
+  REFINE_CREATE_ID,
   type RouteHref,
   type RouteHrefSearch,
   type RuntimeResourceRoutes,
@@ -414,7 +415,7 @@ export function useResourceRoute(resource: string, search?: RouteHrefSearch): st
   return route ? routeHref.maybe(route.collection, undefined, search) : undefined;
 }
 
-function useResourceRoutes(resource: string): RuntimeResourceRoutes | undefined {
+export function useResourceRoutes(resource: string): RuntimeResourceRoutes | undefined {
   const metadata = useSchemaFieldMetadata();
   const canonicalResource = useMemo(() => {
     if (!resource) return "";
@@ -440,12 +441,8 @@ export function useResourceRecordHref(
     () =>
       routes?.record === undefined
         ? undefined
-        : (id: string, row?: Readonly<Record<string, unknown>>) => {
-          const record = recordDestination(routes, row);
-          return record ? routeHref.maybe(record.name, {
-            [record.param]: id,
-          }) : undefined;
-        },
+        : (id: string, row?: Readonly<Record<string, unknown>>) =>
+          recordHrefForId(routeHref, routes, id, row),
     [routes, routeHref],
   );
 }
@@ -466,21 +463,36 @@ export function useResourceRecordHrefLookup(): ResourceRecordHrefLookup {
   const { routesByResource, routeHref } = useAppRuntime();
   return useCallback(
     (resource: string, id: string, row?: Readonly<Record<string, unknown>>) => {
-      if (!resource || !id) return undefined;
+      if (!resource) return undefined;
       const canonicalResource = canonicalModelLabelOrNull(
         metadata.resources ?? [],
         resource,
         "resource record route lookup",
       );
-      const record = canonicalResource
-        ? recordDestination(routesByResource?.[canonicalResource], row)
-        : undefined;
-      return record
-        ? routeHref.maybe(record.name, { [record.param]: id })
+      return canonicalResource
+        ? recordHrefForId(routeHref, routesByResource?.[canonicalResource], id, row)
         : undefined;
     },
     [metadata, routeHref, routesByResource],
   );
+}
+
+/** Evidence and relations link to existing records; the create route is explicit. */
+function recordHrefForId(
+  routeHref: RouteHref,
+  routes: RuntimeResourceRoutes | undefined,
+  id: string,
+  row?: Readonly<Record<string, unknown>>,
+): string | undefined {
+  if (!id || id.trim() !== id || id === "." || id === ".." || id === REFINE_CREATE_ID) return undefined;
+  const record = recordDestination(routes, row);
+  if (!record) return undefined;
+  try {
+    return routeHref.maybe(record.name, { [record.param]: id });
+  } catch (error) {
+    if (error instanceof URIError) return undefined;
+    throw error;
+  }
 }
 
 function recordDestination(

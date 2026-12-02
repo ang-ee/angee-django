@@ -9,6 +9,8 @@ Native scoped documents also exercise the synthetic-request MCP execution bounda
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
@@ -45,6 +47,7 @@ from rebac import (
 from rebac.backends import LocalBackend, backend, reset_backend
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
+from strawberry.schema.config import StrawberryConfig
 from tests.scopedemo.models import Scope, ScopedDoc
 
 from angee.graphql.actions import ActionResult, action_guard, session_user
@@ -93,6 +96,38 @@ def test_domain_arguments_and_non_null_defaults_execute_without_breaking_registr
                               variable_values=tool._variables({"message_id": "msg_example", "value": 3}))
         assert result.errors is None
         assert result.data["item"]["value"] == 3
+
+
+@strawberry.type
+class ReportValue:
+    amount: Decimal
+
+
+@strawberry.type
+class ScalarQuery:
+    @strawberry.field
+    def scalar_value(self, report_date: date, minimum: Decimal) -> ReportValue:
+        assert report_date == date(2026, 11, 1)
+        return ReportValue(amount=minimum)
+
+
+def test_date_and_decimal_use_native_string_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    schema = strawberry.Schema(query=ScalarQuery, config=StrawberryConfig(auto_camel_case=False))
+    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(
+        lambda cls: SimpleNamespace(graphql_schema=lambda name: schema._schema),
+    ))
+    tool = _compile(GraphQLTool(
+        operation="scalar_value",
+        name="scalar_value",
+        fields=("amount",),
+        args=("report_date", "minimum"),
+        description="Read the invented exact amount as of the given date.",
+    ))
+    assert tool.parameters["properties"] == {"report_date": {"type": "string"}, "minimum": {"type": "string"}}
+    variables = tool._variables({"report_date": "2026-11-01", "minimum": "123.45"})
+    result = graphql_sync(schema._schema, tool.document, variable_values=variables)
+    assert result.errors is None
+    assert result.data == {"scalar_value": {"amount": "123.45"}}
 
 
 @strawberry.type

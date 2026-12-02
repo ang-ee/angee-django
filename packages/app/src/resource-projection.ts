@@ -151,6 +151,7 @@ export function resourceRouteIndex(
       : undefined;
     byResource[route.resource] = {
       collection: route.name,
+      ...(route.acceptsQueryFilter ? { queryCollections: [route.name] } : {}),
       ...(recordRoute && recordParam
         ? { record: { name: recordRoute.name, param: recordParam } }
         : {}),
@@ -189,7 +190,8 @@ export class AppRouteProjection {
   /** The root pages outside a selected app's rail sit in: its home's root, else its first. */
   readonly homeApp: string | undefined;
   private readonly roots = new Map<string, string | undefined>();
-  private readonly claims = new Map<string, Map<string, RuntimeResourceRoutes[]>>();
+  /** Collection claims grouped by resource, then app. */
+  private readonly claims = new Map<string, Map<string | undefined, RuntimeResourceRoutes[]>>();
   /** Record match claims per resource, in every app: a matching row opens there. */
   private readonly recordDestinations = new Map<string, NonNullable<RuntimeResourceRoutes["recordDestinations"]>>();
   private readonly routesByName: ReadonlyMap<string, BaseAddonRoute>;
@@ -245,6 +247,11 @@ export class AppRouteProjection {
       if (this.unavailable.has(route.name)) continue;
       const root = this.rootFor(route);
       const resource = route.resource ?? route.recordModel;
+      if (route.acceptsQueryFilter && (!resource || route.path.includes("$") || (
+        route.recordModel !== undefined && route.recordModel !== resource
+      ))) {
+        throw new Error(`Route "${route.name}" must name one resource and have a static collection path to accept query filters.`);
+      }
       const claimOf = (model: string) => resourceRouteIndex([
         { ...route, resource: model },
         ...routes.filter((child) => child.parent === route.name),
@@ -266,16 +273,18 @@ export class AppRouteProjection {
       }
       if (!resource || !root) {
         canonical.push(route);
-        continue;
+        // An unscoped borrowed route can be an explicit query destination
+        // without becoming the canonical record or collection owner.
+        if (!resource || !route.acceptsQueryFilter || route.resource) continue;
       }
       if (route.path.includes("$")) {
         if (route.resource) resourceRouteIndex([route]); // Same collection contract in every scope.
         continue;
       }
       const claim = claimOf(resource);
-      const resources = this.claims.get(root) ?? new Map<string, RuntimeResourceRoutes[]>();
-      resources.set(resource, [...(resources.get(resource) ?? []), claim]);
-      this.claims.set(root, resources);
+      const apps = this.claims.get(resource) ?? new Map<string | undefined, RuntimeResourceRoutes[]>();
+      apps.set(root, [...(apps.get(root) ?? []), claim]);
+      this.claims.set(resource, apps);
       // A borrowed model (`recordModel`, as a mount's alias) never claims canonically.
       if (route.resource) claimants.set(route.resource, [...(claimants.get(route.resource) ?? []), route]);
     }
@@ -433,18 +442,30 @@ export class AppRouteProjection {
   resourceRoutes(app?: string, activeRoute?: string): Readonly<Record<string, RuntimeResourceRoutes>> {
     const result = { ...this.canonical };
     const route = activeRoute ? this.routesByName.get(activeRoute) : undefined;
-    const owned = this.claims.get(app ?? "");
-    for (const [resource, claims] of owned ?? []) {
-      const selected = claims.find((claim) => route && inheritedRouteFact(route, this.routesByName,
-        (ancestor) => ancestor.name === claim.collection ? true : undefined)) ?? claims[0]!;
-      const record = selected.record ?? claims.find((claim) => claim.record)?.record ?? this.canonical[resource]?.record;
-      result[resource] = { ...selected, ...(record ? { record } : {}) };
+    for (const [resource, apps] of this.claims) {
+      const canonical = this.canonical[resource];
+      const owned = apps.get(app ?? "");
+      const selected = owned?.find((claim) => route && inheritedRouteFact(route, this.routesByName,
+        (ancestor) => ancestor.name === claim.collection ? true : undefined)) ?? owned?.[0] ?? canonical;
+      if (!selected) continue;
+      const record = selected.record ?? owned?.find((claim) => claim.record)?.record ?? canonical?.record;
+      const queryCollections = new Set(canonical?.queryCollections);
+      for (const claims of apps.values()) {
+        for (const claim of claims) {
+          for (const name of claim.queryCollections ?? []) queryCollections.add(name);
+        }
+      }
+      result[resource] = {
+        ...selected,
+        ...(record ? { record } : {}),
+        ...(queryCollections.size ? { queryCollections: [...queryCollections] } : {}),
+      };
     }
     for (const [resource, destinations] of this.recordDestinations) {
       const selected = result[resource];
       if (!selected) continue;
       // A row no match claims opens at the app's own claim, never another match's.
-      const fallback = owned?.get(resource)?.find((claim) => claim.record
+      const fallback = this.claims.get(resource)?.get(app ?? "")?.find((claim) => claim.record
         && !this.routesByName.get(claim.collection)?.recordMatch)?.record ?? this.canonical[resource]?.record;
       result[resource] = {
         ...selected,

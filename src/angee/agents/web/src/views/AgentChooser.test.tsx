@@ -8,13 +8,13 @@ import { AgentChooser } from "./AgentChooser";
 
 function agent(id: string, name: string, model: string | null): AgentRosterItem {
   return {
-    id,
-    name,
-    runtime_status: "RUNNING",
-    is_template: false,
-    updated_at: "2026-06-26T00:00:00Z",
-    model: model === null ? null : { name: model },
-  } as AgentRosterItem;
+    agent_id: id,
+    agent_name: name,
+    status: "running",
+    model_handle: model ?? "",
+    runs_in_process: false,
+    session_id: null,
+  };
 }
 
 const AGENTS: readonly AgentRosterItem[] = [
@@ -40,24 +40,23 @@ describe("AgentChooser", () => {
     expect(screen.getByRole("img", { name: "Ready" })).toBeDefined();
   });
 
-  test("falls back to fallbackName/handle when the value is not in the list", () => {
+  test("shows the live model handle when the ACP session supplies it", () => {
     render(
       <AgentChooser
         agents={AGENTS}
-        value="unknown"
+        value="a1"
         onSelect={vi.fn()}
         status="connecting"
         statusLabel="Connecting…"
-        fallbackName="Default agent"
-        fallbackHandle="claude-sonnet"
+        modelHandle="claude-sonnet"
       />,
     );
     const trigger = screen.getByRole("combobox", { name: "Switch agent" });
-    expect(trigger.textContent).toContain("Default agent");
+    expect(trigger.textContent).toContain("Scout");
     expect(trigger.textContent).toContain("claude-sonnet");
   });
 
-  test("opening lists every running agent, marks the active one, and selecting calls onSelect", () => {
+  test("opening lists every callable agent, marks the active one, and selecting calls onSelect", () => {
     const onSelect = vi.fn();
     render(
       <AgentChooser

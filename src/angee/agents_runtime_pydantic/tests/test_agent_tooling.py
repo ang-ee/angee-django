@@ -46,6 +46,7 @@ from rebac.backends import backend
 from rebac.models import active_relationship_model
 from rebac.relationships import write_relationships
 
+from angee.agents import grants as agent_grants
 from angee.agents import models as agent_models
 from angee.agents import provisioning
 from angee.agents.grants import TOOL_GRANT_RESOURCE_TYPE, tool_grant_ref
@@ -58,7 +59,6 @@ from angee.agents_runtime_pydantic.toolsets import (
     TOOL_RESULT_TRUNCATED,
     AngeeToolset,
     ToolGrantAccess,
-    _accessible_tool_grant_ids,
 )
 from angee.base.models.audit import AuditMixin
 from angee.mcp.graphql import ACTOR_EXECUTION_META, _CompiledTool, require_actor_tool
@@ -101,7 +101,7 @@ def _registered_server(*functions: tuple[Any, bool]) -> FastMCP:
 def _native_context() -> SimpleNamespace:
     """Return the one RunContext field native advertisement consumes."""
 
-    return SimpleNamespace(max_retries=2)
+    return SimpleNamespace(max_retries=2, tool_call_approved=False)
 
 
 def test_grant_advertisement_shares_one_accessible_lookup(db: None) -> None:
@@ -397,8 +397,8 @@ def test_tool_grants_enumerate_the_canonical_catalogue(
             }
             return ("mcp_one.search", "mcp_two.fetch")
 
-    monkeypatch.setattr(toolsets_module, "backend", lambda: CatalogueBackend())
-    assert _accessible_tool_grant_ids(SubjectRef.of("auth/user", "admin-agent")) == frozenset(
+    monkeypatch.setattr(agent_grants, "backend", lambda: CatalogueBackend())
+    assert agent_grants.accessible_tool_grant_ids(SubjectRef.of("auth/user", "admin-agent")) == frozenset(
         {"mcp_one.search", "mcp_two.fetch"}
     )
 

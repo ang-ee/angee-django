@@ -155,7 +155,10 @@ against console-schema drift (`check_resource_tool_specs` in `src/angee/mcp/reso
 ## Pitfalls
 
 - A cached `mcp_server()` outlives `override_settings`; clear `mcp_server` and `mcp_app` per test (`src/angee/mcp/server.py`).
-- Agent bearers authenticate as the agent's service user, not its owner; owner-gated fields are null for them (`resolve_actor` in `src/angee/agents/mcp_verifier.py`).
+- Agent bearers authenticate as their own service user. HTTP tool list and call
+  intersect that user's catalogue grants with enabled tools without per-call
+  approvals. Read-as-caller agents use selected native reads and have no bearer.
+  The actor's ordinary record and field permissions also apply to each tool body.
 - The MCP path has no request lifecycle; `_execute_sync` recycles connections itself, so do not add signals or middleware for it (`src/angee/mcp/graphql.py`).
 - `readOnlyHint` is derived from the root `op_type`; a hand-written tool must declare it and `meta=ACTOR_EXECUTION_META`, or the pydantic runtime refuses to advertise it (`require_actor_tool` in `src/angee/mcp/graphql.py`).
 - Non-GraphQL tools register with `tags`; the resource-reader tag is reserved for generated readers and drives grant sync (`RESOURCE_READER_TOOL_TAG` in `src/angee/mcp/tool_tags.py`, `sync_resource_reader_grants` in `src/angee/agents/grants.py`).

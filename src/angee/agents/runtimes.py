@@ -94,6 +94,7 @@ class AgentRuntime(ImplBase):
     service_template_name: ClassVar[str] = ""
     service_template_kind: ClassVar[str] = "service"
     session_runner_class: ClassVar[str] = ""
+    reads_as_user: ClassVar[bool] = False
     # Credential kinds this runtime can consume for inference. The generic runtime
     # accepts only a static API key; OAuth support is runtime-specific. Typed as a bare
     # ClassVar because (without django-stubs) mypy reads a TextChoices member as its

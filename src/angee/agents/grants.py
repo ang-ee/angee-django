@@ -7,16 +7,19 @@ resolves to, and the sync-owned grants of the ``resource_reader`` bundle.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Collection, Iterable, Sequence
 from typing import Any
 
 from django.apps import apps
+from django.core.exceptions import ImproperlyConfigured
 from fastmcp.tools import Tool
-from rebac import ObjectRef, RelationshipTuple, SubjectRef
+from rebac import ObjectRef, RelationshipTuple, SubjectRef, evaluator_scope
+from rebac.backends import backend
 from rebac.relationships import delete_relationships, write_relationships
 from rebac.types import RelationshipFilter
 
 from angee.agents.reader_role import RESOURCE_READER_ROLE
+from angee.base.permissions import actor_user_id
 from angee.mcp.tool_tags import RESOURCE_READER_TOOL_TAG
 
 TOOL_GRANT_RESOURCE_TYPE = "agents/tool_grant"
@@ -41,6 +44,55 @@ def tool_grant_ref(server_sqid: str, tool_name: str) -> ObjectRef:
     except KeyError as error:
         raise tool_model.DoesNotExist(f"No MCP tool {tool_name!r} exists for server {server_sqid!r}.") from error
     return ObjectRef(TOOL_GRANT_RESOURCE_TYPE, grant_id)
+
+
+def accessible_tool_grant_ids(principal: SubjectRef) -> frozenset[str]:
+    """Resolve the principal's advertised REBAC grants once per model run."""
+
+    return frozenset(
+        backend().accessible(subject=principal, action="use", resource_type=TOOL_GRANT_RESOURCE_TYPE)
+    )
+
+
+def allowed_tool_names(
+    principal: SubjectRef,
+    server_sqid: str,
+    names: Iterable[str],
+    *,
+    advertised_ids: Collection[str] | None = None,
+    selected_only: bool = False,
+    allows_approval: bool = True,
+) -> frozenset[str]:
+    """Intersect enabled catalogue rows with the selected/approved REBAC grants.
+
+    An invocation omits the advertisement snapshot and gets a fresh decision.
+    The catalogue records which tools require approval; transports unable to
+    ask for it must not advertise or run those tools.
+    """
+
+    rows = apps.get_model("agents", "MCPTool").objects.named_for_server(server_sqid, names).filter(enabled=True)
+    if selected_only:
+        rows = rows.filter(agents__user_id=actor_user_id(principal))
+    if not allows_approval:
+        rows = rows.filter(requires_approval=False)
+    names_by_id = {str(key): str(name) for name, key in rows.values_list("name", "pk")}
+    if advertised_ids is None:
+        with evaluator_scope():
+            advertised_ids = backend().held(
+                subject=principal, action="use", resource_type=TOOL_GRANT_RESOURCE_TYPE, ids=names_by_id,
+            )
+    return frozenset(name for key, name in names_by_id.items() if key in advertised_ids)
+
+
+def http_tool_names(principal: SubjectRef, names: tuple[str, ...]) -> frozenset[str]:
+    """Authorize the mounted built-in transport with no per-call approval channel."""
+
+    server_model = apps.get_model("agents", "MCPServer")
+    try:
+        server = server_model.objects.builtin()
+    except ImproperlyConfigured:
+        return frozenset()
+    return allowed_tool_names(principal, str(server.sqid), names, allows_approval=False)
 
 
 def sync_resource_reader_grants(server: Any, registered: Sequence[Tool]) -> None:

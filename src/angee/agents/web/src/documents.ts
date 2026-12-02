@@ -97,48 +97,27 @@ export function agentChatViewInput(view: AgentChatView): JsonObject {
   };
 }
 
-// Resolve which agent serves the user's current view (the side chatter). Returns the
-// agent identity only — the client then mints its chat endpoint with `agent_chat_endpoint`;
-// `null` means the user has no running agent (the chatter shows a call-to-action).
+/** The actor's preferred agent for the drawer. */
 export const ResolveSessionForView = graphql(`
   query ResolveSessionForView($view: JSON!) {
     resolve_session_for_view(view: $view) {
       agent_id
+    }
+  }
+`);
+
+/** Callable agents for the current actor. ACP owns each agent's sessions. */
+export const AgentRoster = graphql(`
+  query AgentRoster {
+    chat_agents {
+      agent_id
       agent_name
       status
       model_handle
+      runs_in_process
       session_id
     }
   }
 `);
 
-/** The resolved running-agent identity for a view; `null` when none runs. */
-export type AgentSession = NonNullable<
-  DocumentType<typeof ResolveSessionForView>["resolve_session_for_view"]
->;
-
-// The full agent roster the chat surfaces switch between: EVERY agent ordered by recent
-// activity (templates and stopped/errored agents included), filtered client-side to the
-// running ones by `useRunningAgents`. ACP session/list supplies each agent's sessions.
-// `runtime_status`
-// types as the `RuntimeStatus` enum union (UPPERCASE — RUNNING/STOPPED/…) and `model` is
-// nullable on `AgentType`, so consumers read `agent.model?.name`.
-export const AgentRoster = graphql(`
-  query AgentRoster {
-    agents(order_by: [{ updated_at: desc }]) {
-      id
-      name
-      runtime_status
-      is_template
-      updated_at
-      model {
-        name
-      }
-    }
-  }
-`);
-
-/** One roster row from `AgentRoster` (the chooser + sessions rail item, after filtering). */
-export type AgentRosterItem = NonNullable<
-  DocumentType<typeof AgentRoster>["agents"]
->[number];
+export type AgentRosterItem = DocumentType<typeof AgentRoster>["chat_agents"][number];

@@ -1,6 +1,6 @@
 import { useAuthoredQuery } from "@angee/refine";
 import * as React from "react";
-import { EmptyState, LazyBoundary, LoadingPanel, NavLink, buttonVariants, useRouteHref } from "@angee/ui";
+import { EmptyState, ErrorBanner, LazyBoundary, LoadingPanel, NavLink, buttonVariants, useRouteHref } from "@angee/ui";
 
 import type { ChatterView } from "@angee/ui/runtime";
 
@@ -11,7 +11,7 @@ import {
   type AgentChatView,
 } from "../documents";
 import { KeptAliveAgents, useOpenedAgents } from "./useOpenedAgents";
-import { useRunningAgents } from "./useRunningAgents";
+import { useChatAgents } from "./useChatAgents";
 
 // The chat surface is the addon's heaviest tree (assistant-ui + streamdown /
 // react-markdown). It's referenced eagerly here — the drawer contribution is
@@ -22,20 +22,7 @@ const AgentChat = React.lazy(() =>
   import("./AgentChat").then((module) => ({ default: module.AgentChat })),
 );
 
-/**
- * The docked agent drawer resolves the agent that serves the user (their running agent) and
- * renders the live ACP chat bound to the open record, so the agent sees what the user is
- * looking at and can read/edit it through its MCP tools. Shows a call-to-action when the user
- * has no running agent. The agents addon contributes it as a shell drawer,
- * driven by the active page's `view`.
- *
- * The chooser in the chat bar switches between the user's running agents: the effective
- * selection is derived — only the user's explicit pick is state, defaulting to the
- * server-resolved DEFAULT agent (`ResolveSessionForView`) until they pick one — and the opened
- * agents are kept alive (one per-agent runtime each) so switching back restores that agent's
- * own transcript (see `useOpenedAgents`). The live `view` flows on to each `AgentChat`
- * (driving the per-send `<system_context>`).
- */
+/** Chat about the current view, keeping one ACP runtime per opened agent. */
 export function AgentChatterPane({
   view,
 }: {
@@ -43,49 +30,51 @@ export function AgentChatterPane({
 }): React.ReactElement {
   const t = useAgentsT();
   const routeHref = useRouteHref();
-  // The shared running-agents owner (same hook the sessions page uses) — live-refreshing,
-  // already filtered to the running, non-template agents.
-  const { running: agents } = useRunningAgents();
-
-  // The live view that tracks the open record, passed to the chat for context.
-  const liveView = React.useMemo<AgentChatView>(
-    () => normalizeAgentChatView(view),
-    [view],
-  );
-  // Resolved per resource only — the agent doesn't depend on the open record in v1.
-  const resolveView = React.useMemo<AgentChatView>(
-    () => ({ kind: "dashboard", type: liveView.type }),
-    [liveView.type],
-  );
-
+  const { agents, loading, error } = useChatAgents();
+  const liveView = React.useMemo(() => normalizeAgentChatView(view), [view]);
   const sessionQuery = useAuthoredQuery(
     ResolveSessionForView,
-    { view: agentChatViewInput(resolveView) },
-    { models: ["agents.Agent", "agents.AgentSession"] },
+    { view: agentChatViewInput({ kind: "dashboard", type: liveView.type }) },
+    {
+      models: ["agents.Agent"],
+      keepPreviousData: true,
+      errorNotification: false,
+    },
   );
-  const session = sessionQuery.data?.resolve_session_for_view ?? null;
-  const loading = sessionQuery.isFetching && sessionQuery.data === undefined;
-
-  // The effective selection is DERIVED, not effect-mirrored: only the user's explicit pick is
-  // state, and until they pick one the selection follows the server-resolved DEFAULT agent.
-  // Deriving it (rather than seeding state from `session` in an effect) means the pane never
-  // renders a one-frame empty selection the moment the session resolves. Drive this (not a
-  // child's `agentId`) so keep-alive never re-runs `useAcpRuntime`'s lossy reset.
+  const preferred = sessionQuery.data?.resolve_session_for_view;
   const [pickedId, setPickedId] = React.useState<string | null>(null);
-  const sessionAgentId = session?.agent_id ?? null;
-  const selectedId = agents.some((agent) => agent.id === pickedId) ? pickedId : sessionAgentId;
-  const handleSelect = React.useCallback((id: string) => setPickedId(id), []);
+  const picked = agents.find((agent) => agent.agent_id === pickedId);
+  const defaultAgent = agents.find((agent) => agent.agent_id === preferred?.agent_id);
+  const awaitingPreference = !picked && sessionQuery.isFetching && sessionQuery.data === undefined;
+  const selectedId = awaitingPreference ? undefined : (picked ?? defaultAgent ?? agents[0])?.agent_id;
   const { openedIds } = useOpenedAgents({ selectedId });
+  const moveChooserFocus = React.useRef(false);
+  const selectAgent = React.useCallback((id: string) => {
+    moveChooserFocus.current = true;
+    setPickedId(id);
+  }, []);
+  const chooserTriggerRef = React.useCallback((trigger: HTMLButtonElement | null) => {
+    if (!trigger || !moveChooserFocus.current) return;
+    // Match Base UI's post-commit focus timing with the visible chat.
+    queueMicrotask(() => {
+      if (trigger.isConnected && !trigger.closest("[hidden]") && moveChooserFocus.current) {
+        moveChooserFocus.current = false;
+        trigger.focus({ preventScroll: true });
+      }
+    });
+  }, []);
 
-  if (loading) {
+  if (loading || (agents.length > 0 && awaitingPreference)) {
     return <LoadingPanel loadingLabel={t("chat.resolving")} />;
   }
-  if (session === null) {
+  if (error) {
+    return <ErrorBanner description={t("agent.rosterFailed")} />;
+  }
+  if (!selectedId) {
     return (
       <EmptyState
         icon="agent"
-        title={t("agent.noRunningAgent")}
-        description={t("agent.chatUnavailable")}
+        title={t("agent.noChatAgent")}
         actions={
           // A link wearing the button recipe: the shared idiom for a navigating verb.
           <NavLink className={buttonVariants({ variant: "primary", size: "sm" })} href={routeHref("agents.agents")} variant="unstyled">
@@ -95,25 +84,23 @@ export function AgentChatterPane({
       />
     );
   }
-  const resolved = session;
   return (
     <KeptAliveAgents
       openedIds={openedIds}
       selectedId={selectedId}
       renderAgent={(id) => {
-        const rosterAgent = agents.find((agent) => agent.id === id);
-        if (!rosterAgent && id !== resolved.agent_id) return <LoadingPanel loadingLabel={t("chat.resolving")} />;
+        const agent = agents.find((item) => item.agent_id === id);
+        if (!agent) return null;
         return (
           <LazyBoundary pending={<LoadingPanel loadingLabel={t("chat.resolving")} />}>
             <AgentChat
               agentId={id}
               view={liveView}
-              modelHandle={rosterAgent?.model?.name ?? resolved.model_handle}
-              sessionId={id === resolved.agent_id ? resolved.session_id ?? undefined : undefined}
+              modelHandle={agent.model_handle}
+              sessionId={agent.runs_in_process ? agent.session_id : undefined}
               agents={agents}
-              selectedAgentId={selectedId ?? undefined}
-              onSelectAgent={handleSelect}
-              fallbackName={resolved.agent_name}
+              chooserTriggerRef={id === selectedId ? chooserTriggerRef : undefined}
+              onSelectAgent={selectAgent}
             />
           </LazyBoundary>
         );

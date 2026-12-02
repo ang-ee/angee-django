@@ -40,3 +40,18 @@ test("native Refine predicates use the same exact-name walk without translating 
   expect(Filter.references(filters, "is_archived")).toBe(true);
   expect(Filter.references([{ field: "parent.is_archived", operator: "eq", value: true }], "is_archived")).toBe(false);
 });
+
+test.each([
+  {},
+  { AND: [] },
+  { OR: [] },
+  { NOT: {} },
+  { AND: [{ title: "One" }, { OR: [] }] },
+  { OR: [{ title: "One" }, {}] },
+])("an empty Boolean branch makes a navigable filter non-substantive: %j", (filter) => {
+  expect(Filter.from(filter).isSubstantive()).toBe(false);
+});
+
+test("a comparison in every Boolean branch makes a navigable filter substantive", () => {
+  expect(Filter.from({ OR: [{ title: "One" }, { NOT: { title: "Two" } }] }).isSubstantive()).toBe(true);
+});

@@ -83,14 +83,14 @@ function agent(
   overrides: Partial<AgentRosterItem> = {},
 ): AgentRosterItem {
   return {
-    id,
-    name,
-    runtime_status: "RUNNING",
-    is_template: false,
-    updated_at: "2026-06-26T00:00:00Z",
-    model: { name: "claude-opus" },
+    agent_id: id,
+    agent_name: name,
+    status: "running",
+    model_handle: "claude-opus",
+    runs_in_process: false,
+    session_id: null,
     ...overrides,
-  } as AgentRosterItem;
+  };
 }
 
 function queryResult(data: unknown, fetching = false) {
@@ -112,17 +112,17 @@ beforeEach(() => {
 describe("AgentSessionsPage", () => {
   test("agent links clear the selected session and preserve unrelated search", () => {
     routerMocks.search = { keep: "scope", session: "s1" };
-    sdkMocks.useAuthoredQuery.mockReturnValue(queryResult({ agents: [agent("a1", "Scout")] }));
+    sdkMocks.useAuthoredQuery.mockReturnValue(queryResult({ chat_agents: [agent("a1", "Scout")] }));
     routerMocks.params = { id: "a1" };
     renderPage();
     expect(screen.getByRole("link", { current: "page" }).getAttribute("href")).toBe("/agents/sessions/a1?keep=scope");
   });
   test("retains agent navigation for a transport without ACP session navigation", () => {
     sdkMocks.navigation = false;
-    sdkMocks.useAuthoredQuery.mockReturnValue(queryResult({ agents: [agent("a1", "Scout")] }));
+    sdkMocks.useAuthoredQuery.mockReturnValue(queryResult({ chat_agents: [agent("a1", "Scout")] }));
     routerMocks.params = { id: "a1" };
     renderPage();
-    expect(screen.getByRole("navigation", { name: "Running agents" })).toBeTruthy();
+    expect(screen.getByRole("navigation", { name: "Available agents" })).toBeTruthy();
     expect(screen.getByRole("link", { current: "page" }).getAttribute("href")).toBe("/agents/sessions/a1");
     expect(screen.queryByRole("navigation", { name: "Sessions" })).toBeNull();
   });
@@ -131,20 +131,13 @@ describe("AgentSessionsPage", () => {
 
     renderPage();
 
-    expect(screen.getByRole("navigation", { name: "Running agents" })).toBeTruthy();
+    expect(screen.getByRole("navigation", { name: "Available agents" })).toBeTruthy();
     expect(screen.getAllByRole("listitem")).toHaveLength(1);
     expect(screen.queryByTestId("agent-chat")).toBeNull();
   });
 
-  test("no running agent renders the provision empty state linking to /agents", () => {
-    sdkMocks.useAuthoredQuery.mockReturnValue(
-      queryResult({
-        agents: [
-          agent("t1", "Template", { is_template: true }),
-          agent("s1", "Stopped", { runtime_status: "STOPPED" }),
-        ],
-      }),
-    );
+  test("an empty callable roster links to agent setup", () => {
+    sdkMocks.useAuthoredQuery.mockReturnValue(queryResult({ chat_agents: [] }));
 
     renderPage();
 
@@ -154,32 +147,12 @@ describe("AgentSessionsPage", () => {
     expect(screen.queryByTestId("agent-chat")).toBeNull();
   });
 
-  test("filters out templates + non-running agents, one rail row each", () => {
+  test("the callable roster shows name + handle + a labelled dot, marks the active row, and offers + New", () => {
     sdkMocks.useAuthoredQuery.mockReturnValue(
       queryResult({
-        agents: [
-          agent("a1", "Scout"),
-          agent("t1", "Template", { is_template: true }),
-          agent("s1", "Stopped", { runtime_status: "STOPPED" }),
-        ],
-      }),
-    );
-    routerMocks.params = { id: "a1" };
-
-    renderPage();
-
-    expect(screen.getByText("Scout")).toBeTruthy();
-    expect(screen.queryByText("Template")).toBeNull();
-    expect(screen.queryByText("Stopped")).toBeNull();
-    expect(screen.getAllByRole("listitem")).toHaveLength(1);
-  });
-
-  test("the running list shows name + handle + a labelled dot, marks the active row, and offers + New", () => {
-    sdkMocks.useAuthoredQuery.mockReturnValue(
-      queryResult({
-        agents: [
-          agent("a1", "Scout", { model: { name: "claude-opus" } }),
-          agent("a2", "Ranger", { model: { name: "claude-haiku" } }),
+        chat_agents: [
+          agent("a1", "Scout", { model_handle: "claude-opus" }),
+          agent("a2", "Ranger", { model_handle: "claude-haiku" }),
         ],
       }),
     );
@@ -200,9 +173,9 @@ describe("AgentSessionsPage", () => {
     );
   });
 
-  test("no :id with agents redirects to the first running agent", () => {
+  test("no :id with agents redirects to the first callable agent", () => {
     sdkMocks.useAuthoredQuery.mockReturnValue(
-      queryResult({ agents: [agent("a1", "Scout"), agent("a2", "Ranger")] }),
+      queryResult({ chat_agents: [agent("a1", "Scout"), agent("a2", "Ranger")] }),
     );
 
     renderPage();
@@ -216,9 +189,9 @@ describe("AgentSessionsPage", () => {
     });
   });
 
-  test("a stopped/invalid :id falls through to the first running agent", () => {
+  test("a stopped/invalid :id falls through to the first callable agent", () => {
     sdkMocks.useAuthoredQuery.mockReturnValue(
-      queryResult({ agents: [agent("a1", "Scout"), agent("a2", "Ranger")] }),
+      queryResult({ chat_agents: [agent("a1", "Scout"), agent("a2", "Ranger")] }),
     );
     routerMocks.params = { id: "gone" };
 
@@ -234,7 +207,7 @@ describe("AgentSessionsPage", () => {
 
   test("switching :id keeps both agents' chats mounted (keep-alive), hiding the inactive one", () => {
     sdkMocks.useAuthoredQuery.mockReturnValue(
-      queryResult({ agents: [agent("a1", "Scout"), agent("a2", "Ranger")] }),
+      queryResult({ chat_agents: [agent("a1", "Scout"), agent("a2", "Ranger")] }),
     );
     routerMocks.params = { id: "a1" };
 

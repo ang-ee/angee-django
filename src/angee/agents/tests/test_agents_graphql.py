@@ -3653,7 +3653,7 @@ def test_render_view_context_never_previews_encrypted_secret(db: None) -> None:
             material={"api_key": "SUPER-SECRET-XYZ"},
         )
         view = {"kind": "record", "type": "integrate/credential", "sqid": str(credential.sqid)}
-        rendered = render_view_context(view)
+        rendered = render_view_context(None, view)
 
     assert str(credential.sqid) in rendered  # the row IS previewed (name, kind, …)
     assert "leaky-cred" in rendered

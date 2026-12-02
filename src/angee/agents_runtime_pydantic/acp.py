@@ -32,6 +32,7 @@ from pydantic import BaseModel
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
+    ModelResponsePart,
     PartDeltaEvent,
     PartStartEvent,
     TextPart,
@@ -46,12 +47,7 @@ def updates_for_event(event: Any) -> Iterable[dict[str, Any]]:
     """Yield zero or more reducer-compatible ACP update payloads."""
 
     if isinstance(event, PartStartEvent):
-        if isinstance(event.part, TextPart) and event.part.content:
-            yield _text_update("agent_message_chunk", event.part.content)
-        elif isinstance(event.part, ThinkingPart) and event.part.content:
-            yield _text_update("agent_thought_chunk", event.part.content)
-        elif isinstance(event.part, ToolCallPart):
-            yield _tool_call(event.part)
+        yield from updates_for_part(event.part)
     elif isinstance(event, PartDeltaEvent):
         if isinstance(event.delta, TextPartDelta) and event.delta.content_delta:
             yield _text_update("agent_message_chunk", event.delta.content_delta)
@@ -72,6 +68,17 @@ def updates_for_event(event: Any) -> Iterable[dict[str, Any]]:
             "status": "completed" if event.part.outcome == "success" else "failed",
             "rawOutput": _json_value(event.part.content),
         }
+
+
+def updates_for_part(part: ModelResponsePart) -> Iterable[dict[str, Any]]:
+    """Project a whole response part for both buffered and streamed models."""
+
+    if isinstance(part, TextPart) and part.content:
+        yield _text_update("agent_message_chunk", part.content)
+    elif isinstance(part, ThinkingPart) and part.content:
+        yield _text_update("agent_thought_chunk", part.content)
+    elif isinstance(part, ToolCallPart):
+        yield _tool_call(part)
 
 
 def approval_requests(requests: Any) -> list[dict[str, Any]]:
