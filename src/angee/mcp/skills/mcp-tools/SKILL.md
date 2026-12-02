@@ -161,7 +161,8 @@ against console-schema drift (`check_resource_tool_specs` in `src/angee/mcp/reso
   The actor's ordinary record and field permissions also apply to each tool body.
 - The MCP path has no request lifecycle; `_execute_sync` recycles connections itself, so do not add signals or middleware for it (`src/angee/mcp/graphql.py`).
 - `readOnlyHint` is derived from the root `op_type`; a hand-written tool must declare it and `meta=ACTOR_EXECUTION_META`, or the pydantic runtime refuses to advertise it (`require_actor_tool` in `src/angee/mcp/graphql.py`).
-- Non-GraphQL tools register with `tags`; the resource-reader tag is reserved for generated readers and drives grant sync (`RESOURCE_READER_TOOL_TAG` in `src/angee/mcp/tool_tags.py`, `sync_resource_reader_grants` in `src/angee/agents/grants.py`).
+- Both `GraphQLTool` and hand-written FastMCP tools accept `tags`. `RESOURCE_READER_TOOL_TAG` drives generated-reader grant sync (`sync_resource_reader_grants` in `src/angee/agents/grants.py`).
+- Use `ALWAYS_LOADED_TOOL_TAG` for a small set of built-in shortcuts that granted agents see before Pydantic tool discovery. Both tag constants live in `src/angee/mcp/tool_tags.py`.
 
 ## Read next
 

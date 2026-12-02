@@ -42,15 +42,13 @@ from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.base.serialization import canonical_json, json_safe
 from angee.mcp.graphql import require_actor_tool
 from angee.mcp.server import mcp_server
+from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 
 MAX_TOOL_RESULT_CHARS = 32_000
 """Maximum inline characters returned from one in-process tool call."""
 
 TOOL_RESULT_TRUNCATED = "\n[Tool result truncated. Narrow your query and try again.]"
 """Marker appended when an in-process tool result exceeds the inline ceiling."""
-
-ALWAYS_LOADED_TOOLS = frozenset({"list_resources"})
-"""Small native core kept visible beside pydantic-ai's own ``search_tools``."""
 
 _TOOL_ARGS_VALIDATOR = SchemaValidator(
     schema=core_schema.dict_schema(core_schema.str_schema(), core_schema.any_schema())
@@ -100,7 +98,6 @@ class ToolGrantAccess:
 class AngeeToolset(AbstractToolset[Any]):
     """Execute granted built-in FastMCP tools natively for one persisted session."""
 
-    session: Any
     access: ToolGrantAccess
     server_sqid: str
 
@@ -134,8 +131,7 @@ class AngeeToolset(AbstractToolset[Any]):
                     parameters_json_schema=registered.parameters,
                     return_schema=registered.output_schema,
                     defer_loading=(
-                        not self.access.selected_only and self.session.agent.resource_reader
-                        and name not in ALWAYS_LOADED_TOOLS
+                        not self.access.selected_only and ALWAYS_LOADED_TOOL_TAG not in registered.tags
                     ),
                     metadata={
                         "annotations": annotations.model_dump(mode="json", by_alias=True, exclude_none=True),
@@ -235,7 +231,7 @@ def toolsets_for_session(session: Any) -> list[Any]:
     restricted = agent.runtime_backend.native_read_tools_only
     access = ToolGrantAccess(agent.principal_subject(), selected_only=restricted)
     builtin = apps.get_model("agents", "MCPServer").objects.builtin()
-    native: Any = AngeeToolset(session, access, str(builtin.sqid))
+    native: Any = AngeeToolset(access, str(builtin.sqid))
     if restricted:
         return [native]
 
@@ -261,7 +257,7 @@ def toolsets_for_session(session: Any) -> list[Any]:
         if not tools:
             continue
         transport = _transport_for(server, agent)
-        toolset: Any = MCPToolset(transport, id=str(server.sqid))
+        toolset: Any = MCPToolset(transport, id=str(server.sqid)).defer_loading()
         toolset = FilteredToolset(toolset, filter_func=_tool_filter(frozenset(tools)))
         toolset = ToolGrantToolset(toolset, access, str(server.sqid))
         approvals = frozenset(name for name, required in tools.items() if required)

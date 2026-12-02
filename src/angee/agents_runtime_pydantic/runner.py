@@ -127,7 +127,7 @@ class PydanticAISessionRunner(SessionRunner):
             emit=emit,
             deadline=deadline,
             model_settings=model_settings,
-            search_tools=agent.resource_reader and not agent.runtime_backend.native_read_tools_only,
+            search_tools=not agent.runtime_backend.native_read_tools_only,
             bounded=bounded,
             deployment_check=_DeploymentCheck(agent, deployment, bounded=bounded) if deployment else None,
         )
@@ -311,12 +311,12 @@ def _bounded_history(
 
 
 def _compact_completed_turn(messages: list[ModelMessage], budget: int) -> list[ModelMessage]:
-    """Retain prompt, answer and paired tool IDs with explicit replay omissions."""
+    """Omit ordinary tool contents while preserving typed tool results and paired IDs."""
 
     compact = [
         dataclasses.replace(message, parts=[
             dataclasses.replace(part, content=_TOOL_RESULT_OMITTED, metadata=None)
-            if isinstance(part, ToolReturnPart) else part
+            if type(part) is ToolReturnPart else part
             for part in message.parts
         ]) if isinstance(message, ModelRequest) else message
         for message in messages
