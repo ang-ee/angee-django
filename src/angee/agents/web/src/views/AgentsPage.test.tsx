@@ -11,10 +11,16 @@ import { createUiTestProviders } from "@angee/ui/testing";
 
 import { AgentCataloguePermissions } from "../documents";
 import { AGENT_LIFECYCLE_FIELDS, AGENT_MODEL } from "./agent-actions";
+import type { AgentChatProps } from "./AgentChat";
 import { AgentsPage, TemplatesPage } from "./AgentsPage";
 
-// Keep the real declarations and parsers; only the page mount and transports are replaced.
-const mocks = vi.hoisted(() => ({ props: null as ResourceListProps | null, record: null as Row | null }));
+// Keep the real declarations and form selection while substituting the collection and transports.
+const mocks = vi.hoisted(() => ({
+  props: null as ResourceListProps | null,
+  record: null as Row | null,
+  formRecord: null as Row | null,
+  requestedTab: undefined as string | undefined,
+}));
 
 vi.mock("@angee/ui", async () => {
   const actual = await vi.importActual<typeof import("@angee/ui")>("@angee/ui");
@@ -22,6 +28,13 @@ vi.mock("@angee/ui", async () => {
     ...actual,
     ResourceList: (props: ResourceListProps) => {
       mocks.props = props;
+      if (mocks.formRecord) return <actual.AppRuntimeProvider runtime={{ widgets: actual.defaultWidgets }}>
+        <actual.FormView resource={props.resource} id="agt_test" returning={props.returning}
+          acknowledgedSource={{ record: mocks.formRecord, values: mocks.formRecord }}
+          recordTabs={props.recordTabs} defaultRecordTab={props.defaultRecordTab} recordTab={mocks.requestedTab}>
+          {formChildren(props)}
+        </actual.FormView>
+      </actual.AppRuntimeProvider>;
       return mocks.record ? <actual.RecordActionBar record={mocks.record} actions={formActions(props)} /> : null;
     },
     useRecordActionMutation: () => [vi.fn(async () => undefined), { fetching: false, error: null }],
@@ -29,9 +42,9 @@ vi.mock("@angee/ui", async () => {
 });
 
 vi.mock("@angee/iam", () => ({
-  usePrincipalAccessRecordTab: () => ({ id: "access", label: "Access", render: () => null }),
+  usePrincipalAccessRecordTab: () => ({ id: "access", label: "Access", render: () => <p>Access details</p> }),
 }));
-vi.mock("./AgentChat", () => ({ AgentChat: () => null }));
+vi.mock("./AgentChat", () => ({ AgentChat: ({ agentName }: AgentChatProps) => <p>{agentName} conversation</p> }));
 vi.mock("./AgentProvisioning", () => ({ AgentProvisioning: () => null }));
 
 const { Provider, clearClients } = createUiTestProviders({
@@ -44,6 +57,8 @@ afterEach(() => {
   clearClients();
   mocks.props = null;
   mocks.record = null;
+  mocks.formRecord = null;
+  mocks.requestedTab = undefined;
 });
 
 function formChildren(props = mocks.props) {
@@ -75,7 +90,7 @@ describe("agent record page", () => {
 
   test("a callable embedded agent opens in Chat without operator panels", () => {
     render(<Provider><ToastProvider><AgentsPage /></ToastProvider></Provider>);
-    const embedded = { can_chat: true, runs_in_process: true, expects_service: false, permissions: ["call"] };
+    const embedded = { can_chat: true, runs_in_process: true, expects_service: false, permissions: ["call", "connect"] };
     const external = { runs_in_process: false, expects_service: true };
     const tabs = mocks.props?.recordTabs ?? [];
     for (const id of ["service", "workspace"]) {
@@ -86,21 +101,33 @@ describe("agent record page", () => {
     const defaultTab = mocks.props?.defaultRecordTab;
     if (typeof defaultTab !== "function") throw new Error("Expected the agent's default tab rule");
     expect(defaultTab(embedded)).toBe("chat");
+    expect(defaultTab({ ...embedded, permissions: ["connect"] })).toBe("chat");
     expect(defaultTab({ ...embedded, permissions: [] })).toBeUndefined();
     expect(defaultTab({ ...embedded, can_chat: false })).toBeUndefined();
   });
 
-  test("shows configured status for a private model and preserves the ordinary field for other states", () => {
+  test.each([
+    { permissions: [], requestedTab: undefined, selected: "Access details" },
+    { permissions: [], requestedTab: "chat", selected: "Access details" },
+    { permissions: ["connect"], requestedTab: undefined, selected: "Test agent conversation" },
+  ])("selects an authorized native panel for $permissions with requested tab $requestedTab", async ({ permissions, requestedTab, selected }) => {
+    mocks.formRecord = { id: "agt_test", name: "Test agent", can_chat: true, runs_in_process: true, expects_service: false, permissions };
+    mocks.requestedTab = requestedTab;
     render(<Provider><ToastProvider><AgentsPage /></ToastProvider></Provider>);
-    const fields = parsePageFields(formChildren());
-    const model = fields.find((field) => field.name === "model");
-    const configured = fields.find((field) => field.name === "model_configured");
-    expect(configured).toMatchObject({ readOnly: true, options: [{ value: "true", label: "Configured (details restricted)" }] });
-    const privateModel = { model: null, model_configured: true };
-    const readableModel = { model: { id: "mdl_example" }, model_configured: true };
-    const unsetModel = { model: null, model_configured: false };
-    expect([privateModel, readableModel, unsetModel].map((row) => model?.showWhen?.(row))).toEqual([false, true, true]);
-    expect([privateModel, readableModel, unsetModel].map((row) => configured?.showWhen?.(row))).toEqual([true, false, false]);
+    expect(await screen.findByText(selected)).toBeTruthy();
+    if (permissions.length === 0) {
+      expect(screen.queryByRole("tab", { name: "Chat" })).toBeNull();
+      expect(screen.queryByText("Test agent conversation")).toBeNull();
+    }
+  });
+
+  test("explains a saved private model without making the picker depend on draft values", async () => {
+    mocks.formRecord = { id: "agt_test", name: "Test agent", model: null, model_configured: true };
+    render(<Provider><ToastProvider><AgentsPage /></ToastProvider></Provider>);
+    expect(await screen.findByText("Model configured (details restricted)")).toBeTruthy();
+    const model = parsePageFields(formChildren()).find((field) => field.name === "model");
+    expect(model).toMatchObject({ name: "model" });
+    expect(model?.showWhen).toBeUndefined();
   });
 
   test.each([true, false])("raw creation follows the server permission while the template factory stays available (permitted: %s)", async (allowed) => {

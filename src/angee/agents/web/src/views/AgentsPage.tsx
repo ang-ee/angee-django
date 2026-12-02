@@ -4,7 +4,7 @@ import { holdsPermission, rowPublicId, type Row } from "@angee/metadata";
 import { useAuthoredQuery } from "@angee/refine";
 import {
   Column, ErrorBanner, InlineEmpty, LoadingPanel, ResourceList, Field, Form, Group, List,
-  type RecordPanelContext, type RecordTabDescriptor,
+  useRecordChromeContextMaybe, type RecordPanelContext, type RecordTabDescriptor,
 } from "@angee/ui";
 
 import { AgentCataloguePermissions, type AgentChatView } from "../documents";
@@ -15,8 +15,10 @@ import { AgentChat } from "./AgentChat";
 import { AgentProvisioning } from "./AgentProvisioning";
 
 const CREATE_PERMISSION = `${MODEL}#create`;
+const CATALOGUE_RECORD_FIELDS = ["permissions", "model_configured"] as const;
 const AGENT_RECORD_FIELDS = [
-  "permissions", "name", "lifecycle", "runtime_status", "last_error", "workspace", "service",
+  ...CATALOGUE_RECORD_FIELDS,
+  "name", "lifecycle", "runtime_status", "last_error", "workspace", "service",
   "expects_service", "runs_in_process", "workspace_template.path", "can_chat", "assignment_subject",
   ...AGENT_LIFECYCLE_FIELDS,
 ] as const;
@@ -29,18 +31,26 @@ function panelRecord({ form, recordId }: RecordPanelContext): Row | null {
   return rowPublicId(form.displayRecord) === recordId ? form.displayRecord : null;
 }
 
-function defaultAgentRecordTab(record: Row): string | undefined {
-  return booleanField(record, "can_chat") && holdsPermission(record, "call") ? "chat" : undefined;
+function canConnect(record: Row): boolean {
+  return holdsPermission(record, "connect");
 }
 
-function hasPrivateModel(values: Row): boolean {
-  return values.model_configured === true && values.model == null;
+function defaultAgentRecordTab(record: Row): string | undefined {
+  return canConnect(record) && booleanField(record, "can_chat") ? "chat" : undefined;
+}
+
+/** Describe the saved assignment without changing the editable relation's visibility. */
+function ModelConfigurationHint(): React.ReactNode {
+  const t = useAgentsT();
+  const record = useRecordChromeContextMaybe()?.record;
+  return record?.model_configured === true && record.model === null ? t("agent.modelPrivate") : null;
 }
 
 /** Use the form's authorized record and let the ACP endpoint authorize the connection. */
-function AgentChatPanel({ agentId, record }: { agentId: string; record: Row | null }): React.ReactElement {
+function AgentChatPanel({ agentId, record }: { agentId: string; record: Row | null }): React.ReactElement | null {
   const t = useAgentsT();
   if (!record) return <LoadingPanel />;
+  if (!canConnect(record)) return null;
   if (!booleanField(record, "can_chat")) {
     return <>
       {booleanField(record, "runs_in_process") ? <ErrorBanner description={stringField(record, "last_error") || null} /> : null}
@@ -55,8 +65,6 @@ interface AgentLabels {
   eyebrowAgent: string;
   eyebrowTemplate: string;
   modelTemplates: string;
-  model: string;
-  modelPrivate: string;
   provisioningInputs: string;
   tabService: string;
   tabWorkspace: string;
@@ -69,8 +77,6 @@ function useAgentLabels(): AgentLabels {
     eyebrowAgent: t("agent.eyebrow"),
     eyebrowTemplate: t("agent.eyebrowTemplate"),
     modelTemplates: t("agent.modelTemplates"),
-    model: t("agent.model"),
-    modelPrivate: t("agent.modelPrivate"),
     provisioningInputs: t("agent.provisioningInputs"),
     tabService: t("agent.tabService"),
     tabWorkspace: t("agent.tabWorkspace"),
@@ -109,6 +115,7 @@ function AgentResourceListPage({
         {
           id: "chat",
           label: labels.tabChat,
+          visibleWhen: canConnect,
           render: (panel) => <AgentChatPanel agentId={panel.recordId} record={panelRecord(panel)} />,
         },
         accessTab,
@@ -123,7 +130,7 @@ function AgentResourceListPage({
       createDefaults={{ is_template: isTemplate }}
       recordTabs={recordTabs}
       defaultRecordTab={isTemplate ? undefined : defaultAgentRecordTab}
-      returning={isTemplate ? ["permissions"] : [...AGENT_RECORD_FIELDS]}
+      returning={[...(isTemplate ? CATALOGUE_RECORD_FIELDS : AGENT_RECORD_FIELDS)]}
     >
       <List resource={MODEL} pageSize={50}>
         <Column field="name" />
@@ -144,10 +151,8 @@ function AgentResourceListPage({
         <Group columns={1}>
           <Field name="instructions" widget="textarea" body={false} />
         </Group>
-        <Group label={labels.modelTemplates} columns={2}>
-          <Field name="model" showWhen={(values) => !hasPrivateModel(values)} />
-          <Field name="model_configured" label={labels.model} readOnly widget="booleanBadge"
-            options={[{ value: "true", label: labels.modelPrivate }]} showWhen={hasPrivateModel} />
+        <Group label={labels.modelTemplates} columns={2} hint={<ModelConfigurationHint />}>
+          <Field name="model" />
           <Field name="inference_credential" />
           <Field name="runtime_class" />
           <Field name="workspace_template" />
