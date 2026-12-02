@@ -112,12 +112,13 @@ test("template creation reuses a lost response's key, rotates on a confirmed con
 
   const dismissAda = mount("ada", ["instantiate"]);
   const create = await screen.findByRole<HTMLButtonElement>("button", { name: label });
+  const notifications = within(screen.getByRole("region", { name: "Notifications" }));
   fireEvent.click(create);
-  expect(await screen.findByText("Response lost")).toBeTruthy();
-  await waitFor(() => expect(create.disabled).toBe(false));
+  expect(await notifications.findByText("Response lost")).toBeTruthy();
+  await waitFor(() => expect(create.hasAttribute("aria-busy")).toBe(false));
   fireEvent.click(create);
-  expect(await screen.findByText("Creation key already spent")).toBeTruthy();
-  await waitFor(() => expect(create.disabled).toBe(false));
+  expect(await notifications.findByText("Creation key already spent")).toBeTruthy();
+  await waitFor(() => expect(create.hasAttribute("aria-busy")).toBe(false));
   fireEvent.click(create);
   await waitFor(() => expect(navigate).toHaveBeenCalledWith("/agents/agt_ada"));
   dismissAda();
