@@ -44,7 +44,7 @@ from angee.agents.testing.providers import make_provider as _provider
 from angee.agents.testing.schemas import console_schema as _schema
 from angee.base.exceptions import TransitionNotAllowed
 from angee.base.locks import task_lock
-from angee.base.testing.queries import statement_startswith
+from angee.base.testing.queries import statement_body, statement_startswith
 from angee.graphql.deletion import DeletePreview
 from angee.graphql.testing.documents import execute_schema
 from angee.graphql.testing.documents import result_data as _data
@@ -401,6 +401,7 @@ def test_agent_delete_preview_hides_other_users_transcripts_and_confirms(db: Non
     with system_context(reason="test.agents.delete_preview.seed"):
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         visible_session = AgentSession.objects.create(agent=agent, user=owner, title="Own conversation")
+        visible_session.system_grant_record_access("contributor", owner)
         hidden_session = AgentSession.objects.create(agent=agent, user=other, title="Secret conversation")
         visible_turn = AgentTurn.objects.create(
             session=visible_session,
@@ -546,11 +547,10 @@ def test_agent_delete_preview_has_constant_query_count_across_sessions(db: None)
     assert counts[0] == counts[1], counts
 
 
-@pytest.mark.parametrize("surface", ["agent", "user"])
 def test_graphql_delete_receivers_refuse_after_preview_race(
-    db: None, monkeypatch: pytest.MonkeyPatch, surface: str,
+    db: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Authored and IAM Hasura deletes return readable late refusals and retain all rows."""
+    """Agent delete returns a readable late refusal and retains the active transcript."""
 
     owner = User.objects.create_user(username="agt-preview-race-owner")
     admin = _platform_admin("agt-preview-race-admin")
@@ -568,25 +568,13 @@ def test_graphql_delete_receivers_refuse_after_preview_race(
         return preview
 
     monkeypatch.setattr(DeletePreview, "from_instance", unblocked_preview)
-    mutation = (
-        _DELETE_AGENT_PREVIEW if surface == "agent"
-        else "mutation Delete($id: String!) { delete_users_by_pk(id: $id) { id } }"
-    )
     result = execute_schema(
-        _schema(), mutation,
-        {"id": str(agent.sqid), "confirm": True} if surface == "agent" else {"id": str(owner.sqid)},
-        user=admin
+        _schema(), _DELETE_AGENT_PREVIEW, {"id": str(agent.sqid), "confirm": True}, user=admin,
     )
-    message = "An agent turn is still running or awaiting approval; stop it first."
-    if surface == "agent":
-        preview = _data(result)["agents_delete"]
-        assert preview["has_blockers"] is True
-        assert preview["refusals"] == [message]
-        assert preview["blocked"] == []
-    else:
-        assert result.errors is not None
-        assert result.errors[0].message == message
-        assert result.errors[0].extensions == {"code": "BAD_USER_INPUT"}
+    preview = _data(result)["agents_delete"]
+    assert preview["has_blockers"] is True
+    assert preview["refusals"] == ["An agent turn is still running or awaiting approval; stop it first."]
+    assert preview["blocked"] == []
     with system_context(reason="test.agents.preview_race.verify"):
         assert User.objects.filter(pk=owner.pk).exists()
         assert User.objects.filter(pk=principal.pk, is_active=True).exists()
@@ -691,6 +679,7 @@ def test_owner_deletes_agent_with_idle_sessions_from_several_users(db: None) -> 
             AgentSession.objects.create(agent=agent, user=user, title=f"Private {user.username}")
             for user in (owner, *others)
         ]
+        sessions[0].system_grant_record_access("contributor", owner)
         turns = [
             AgentTurn.objects.create(session=session, index=index, prompt=f"Private {status}", status=status)
             for session in sessions
@@ -779,6 +768,8 @@ def test_agent_owner_or_admin_deletes_a_session_directly(db: None, actor: str) -
     with system_context(reason="test.agents.direct_session_delete.seed"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=owner)
+        session.system_grant_record_access("contributor", owner)
+        session.system_grant_record_access("inspector", admin)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Question", status="completed")
     console = _schema()
     delete_session = "mutation Delete($id: String!) { delete_agent_sessions_by_pk(id: $id) { id } }"
@@ -793,18 +784,19 @@ def test_agent_owner_or_admin_deletes_a_session_directly(db: None, actor: str) -
 
 
 def test_session_user_without_agent_ownership_cannot_delete_transcripts(db: None) -> None:
-    """Session write permission grants neither session nor turn deletion."""
+    """Session contribution grants neither session nor turn deletion."""
 
     owner = User.objects.create_user(username="agt-session-agent-owner")
     other = User.objects.create_user(username="agt-session-only-user")
     with system_context(reason="test.agents.session_user_delete.seed"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=other)
+        session.system_grant_record_access("contributor", other)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Question", status="completed")
     with actor_context(other):
         for model, pk in ((AgentSession, session.pk), (AgentTurn, turn.pk)):
             target = model.objects.get(pk=pk)
-            assert target.has_access("write")
+            assert target.has_access("read")
             assert not target.has_access("delete")
             with pytest.raises(PermissionDenied):
                 target.delete()
@@ -940,6 +932,7 @@ def test_agent_session_delete_refuses_an_active_turn(db: None, status: str) -> N
     with system_context(reason="test.agents.active_session_delete.seed"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=owner, status=status)
+        session.system_grant_record_access("inspector", admin)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Question", status=status)
     result = execute_schema(
         _schema(),
@@ -1053,13 +1046,13 @@ def test_transcript_queryset_delete_refuses_active_turns(
         ),
     ],
 )
-def test_user_delete_refuses_active_turn_cascades(
+def test_user_delete_retains_active_session_and_turn(
     db: None,
     status: str,
     mutation: str,
     is_preview: bool,
 ) -> None:
-    """IAM cannot delete an active turn through the session user's cascade."""
+    """Deleting the creator clears attribution and retains active shared work."""
 
     owner = User.objects.create_user(username="agt-user-cascade-agent-owner")
     other = User.objects.create_user(username="agt-user-cascade-session-user")
@@ -1070,21 +1063,16 @@ def test_user_delete_refuses_active_turn_cascades(
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained", status=status)
         principal = agent.user
     result = execute_schema(_schema(), mutation, {"id": str(other.sqid)}, user=admin)
-    turn_message = "An agent turn is still running or awaiting approval; stop it first."
     if is_preview:
         preview = _data(result)["users_delete"]
-        assert preview["has_blockers"] is True
-        assert preview["blocked"] == []
-        assert preview["refusals"] == [turn_message]
+        assert preview == {"has_blockers": False, "blocked": [], "refusals": []}
     else:
-        assert result.errors is not None
-        assert result.errors[0].extensions == {"code": "BAD_USER_INPUT"}
-        assert result.errors[0].message == turn_message
-    with system_context(reason="test.agents.user_cascade.verify"):
-        assert User.objects.filter(pk__in=[owner.pk, other.pk, principal.pk]).count() == 3
+        assert _data(result)["delete_users_by_pk"] == {"id": str(other.sqid)}
+    with system_context(reason="test.agents.user_delete_retains.verify"):
+        assert not User.objects.filter(pk=other.pk).exists()
         assert User.objects.filter(pk=principal.pk, is_active=True).exists()
         assert Agent.objects.filter(pk=agent.pk).exists()
-        assert AgentSession.objects.filter(pk=session.pk).exists()
+        assert AgentSession.objects.filter(pk=session.pk, user__isnull=True).exists()
         assert AgentTurn.objects.filter(pk=turn.pk, status=status).exists()
 
 
@@ -1096,13 +1084,15 @@ def test_instance_delete_uses_current_lifecycle_state(db: None, model: type[mode
     with system_context(reason="test.agents.stale_delete.seed"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=owner)
+        session.system_grant_record_access("contributor", owner)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained")
     with actor_context(owner):
         stale = model.objects.get(pk=agent.pk if model is Agent else turn.pk)
-        if model is Agent:
-            Agent.objects.get(pk=agent.pk).mark_provisioning()
-        else:
-            AgentTurn.objects.get(pk=turn.pk).mark_running()
+        with system_context(reason="test.agents.stale_delete.change_state"):
+            if model is Agent:
+                Agent.objects.get(pk=agent.pk).mark_provisioning()
+            else:
+                AgentTurn.objects.get(pk=turn.pk).mark_running()
         with pytest.raises(ValidationError):
             stale.delete()
     with system_context(reason="test.agents.stale_delete.verify"):
@@ -1212,11 +1202,12 @@ def test_agent_delete_after_stop_uses_current_capability(db: None) -> None:
     with system_context(reason="test.agents.stale_capability.seed"):
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         session = AgentSession.objects.create(agent=agent, user=owner)
+        session.system_grant_record_access("contributor", owner)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained", status="running")
     with actor_context(owner):
         target = Agent.objects.annotate(_has_active_turns=Agent.has_active_turns_expression()).get(pk=agent.pk)
         assert not target.can_delete
-        turn.with_actor(owner).mark_canceled()
+        session.cancel_turn(turn, actor=owner)
         target.delete()
     with system_context(reason="test.agents.stale_capability.verify"):
         assert not Agent.objects.filter(pk=agent.pk).exists()
@@ -1339,10 +1330,11 @@ def test_ready_agent_configuration_projects_held_record_permissions(db: None) ->
     console = _schema()
     variables = {"id": str(agent.sqid)}
     detail = "query Configure($id: String!) { agents_by_pk(id: $id) { lifecycle permissions } }"
-    full_access = ["call", "delete", "share", "share_call", "transfer", "write"]
+    owner_access = ["call", "delete", "provision", "share", "share_call", "transfer", "write"]
+    full_access = sorted([*owner_access, "instantiate", "share_instantiate"])
     for actor, expected in (
         (admin, full_access),
-        (owner, full_access),
+        (owner, owner_access),
         (editor, ["share", "write"]),
         (caller, ["call"]),
         (reader, []),
@@ -3461,10 +3453,11 @@ def test_native_chat_bootstrap_reads_only_the_callers_latest_open_session(db: No
     with CaptureQueriesContext(connection) as captured:
         assert bootstrap(caller) == {"session_id": str(current.sqid)}
     table = connection.ops.quote_name(AgentSession._meta.db_table)
-    session_reads = [
-        query["sql"] for query in captured.captured_queries
-        if statement_startswith(query["sql"], "SELECT ") and f"FROM {table} " in query["sql"]
-    ]
+    session_reads = []
+    for entry in captured.captured_queries:
+        body = statement_body(entry["sql"])
+        if body.startswith("SELECT ") and "ROW_NUMBER() OVER" in body and f'{table}."agent_id"' in body:
+            session_reads.append(body)
     assert len(session_reads) == 1, session_reads
     for field_name in ("title", "context", "replay_state", "usage", "last_error"):
         column = connection.ops.quote_name(AgentSession._meta.get_field(field_name).column)
@@ -3670,11 +3663,11 @@ def test_agent_session_reads_and_view_resolution(db: None, capture_tasks: list[A
     assert mine == {
         "agent_sessions": [{
             "id": str(session.sqid),
-            "context": {"kind": "list"},
-            "agent": {"permissions": ["call", "delete", "share", "share_call", "transfer", "write"]},
+            "context": None,
+            "agent": {"permissions": ["call", "delete", "provision", "share", "share_call", "transfer", "write"]},
         }],
-        "agent_turns": [{"id": str(turn.sqid), "prompt": "Private question", "context": {"kind": "record"}}],
-        "agent_turns_by_pk": {"id": str(turn.sqid), "prompt": "Private question", "context": {"kind": "record"}},
+        "agent_turns": [{"id": str(turn.sqid), "prompt": "Private question", "context": None}],
+        "agent_turns_by_pk": {"id": str(turn.sqid), "prompt": "Private question", "context": None},
     }
     hidden = _data(execute_schema(console, query, {"id": str(turn.sqid)}, user=reader))
     assert hidden == {"agent_sessions": [], "agent_turns": [], "agent_turns_by_pk": None}

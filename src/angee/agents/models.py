@@ -71,6 +71,7 @@ from angee.base.locks import LockKey, record_lock_key
 from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel
+from angee.base.models.identity import public_id_for
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.ownership import OwnerMixin
@@ -2530,8 +2531,8 @@ _AgentSessionManagerBase = AngeeHistoryManager.from_queryset(AgentSessionQuerySe
 class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[SessionT]):
     """Create conversations under the caller's native REBAC create gate."""
 
-    def current_for_agents(self, agents: Iterable[Agent], *, actor: Any = None) -> dict[Any, SessionT]:
-        """Return the latest open session that the caller can resume for each agent."""
+    def current_ids_for_agents(self, agents: Iterable[Agent], *, actor: Any = None) -> dict[Any, str]:
+        """Return the latest open session's public ID for each agent the caller can resume."""
 
         actor = to_subject_ref(actor) if actor is not None else current_actor()
         if actor_user_id(actor) is None:
@@ -2541,14 +2542,14 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
             .filter(agent_id__in=[agent.pk for agent in agents if agent.chat_blocker() is None])
             .exclude(status=SessionStatus.CLOSED)
             .first_per_group("agent_id", order_by=("-updated_at", "-pk"), limit=1)
-            .only("agent_id", "sqid")
+            .values_list("agent_id", "pk")
         )
-        return {session.agent_id: session for session in rows}
+        return {agent_id: public_id_for(self.model, pk) for agent_id, pk in rows}
 
-    def current_for_agent(self, agent: Agent) -> SessionT | None:
-        """Return this actor's latest open session, if there is one."""
+    def current_id_for_agent(self, agent: Agent) -> str | None:
+        """Return this actor's latest open session's public ID, if there is one."""
 
-        return self.current_for_agents((agent,)).get(agent.pk)
+        return self.current_ids_for_agents((agent,)).get(agent.pk)
 
     def start(self, agent: Any, *, user: Any, context: Mapping[str, Any], actor: Any = None) -> Any:
         """Start an idle conversation with a callable, running in-process agent.
@@ -2562,11 +2563,12 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
         with transaction.atomic():
             # Serialize lifecycle updates while permitting unrelated FK inserts.
             locked = type(agent).system_queryset().lock_if_supported(no_key=True).get(pk=agent.pk)
-            session = self.model(agent=locked, user=user, context=admitted_view_context(locked, context))
+            session = self.model(agent=locked, user=user)
             session.require_access("create", actor)
             blocker = locked.chat_blocker()
             if blocker:
                 raise ValidationError({"agent": blocker})
+            session.context = admitted_view_context(locked, context)
             # The proposed-row rule authorizes this specific edge. Starting a
             # session does not also grant write access to the Agent definition.
             session.sudo(reason="agents.session.start").save(force_insert=True)
