@@ -3498,7 +3498,7 @@ def test_chat_selection_breaks_timestamp_ties_and_keeps_actor_sessions(db: None)
         closed.close()
     with system_context(reason="test.agents.chat_selection.sessions"):
         foreign = AgentSession.objects.create(agent=selected, user=other, context={})
-        AgentSession.objects.filter(pk__in=[older.pk, current.pk, closed.pk, foreign.pk]).update(
+        AgentSession.objects.filter(pk__in=[older.pk, current.pk, closed.pk, foreign.pk]).owner_update(
             updated_at=older.updated_at,
         )
     result = _data(execute_schema(

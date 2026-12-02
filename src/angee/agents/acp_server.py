@@ -27,7 +27,13 @@ from django.db import transaction
 from rebac import evaluator_scope
 
 from angee.agents.models import TurnStatus
-from angee.agents.protocol import ANGEE_META_KEY, TURN_FAILED_STOP_REASON, TURN_FAILURE_CODE, message_id
+from angee.agents.protocol import (
+    ANGEE_META_KEY,
+    CHAT_ACCESS_REVOKED_MESSAGE,
+    TURN_FAILED_STOP_REASON,
+    TURN_FAILURE_CODE,
+    message_id,
+)
 from angee.base.exceptions import classify_error
 from angee.base.models.identity import instance_from_public_id
 from angee.base.pagination import InvalidKeysetCursor, KeysetOrder
@@ -318,17 +324,30 @@ class SessionAgent(ABC):
                 # Copy on the loop: database threads never iterate mutable attachments.
                 attached = {self.attachments[sid].session.pk: sid for sid in session_ids}
 
-                def changed_turn() -> Any:
-                    return instance_from_public_id(
+                def changed_turn() -> tuple[Any, bool]:
+                    turn = instance_from_public_id(
                         self.turn_model,
                         payload.id,
                         queryset=self.turn_model.objects.with_actor(self.user).filter(
                             session_id__in=tuple(attached)
                         ),
                     )
+                    revoked = (
+                        turn is None
+                        and payload.action != "delete"
+                        and self._sessions().filter(pk__in=attached).count() != len(attached)
+                    )
+                    return turn, revoked
 
                 async with self.lock:
-                    turn = await self._db(changed_turn, thread_sensitive=False)
+                    turn, revoked = await self._db(changed_turn, thread_sensitive=False)
+                    if revoked:
+                        self.attachments.clear()
+                        self._fail_waiters(RequestError(
+                            -32000, CHAT_ACCESS_REVOKED_MESSAGE, {"code": "PERMISSION_DENIED"},
+                        ))
+                        await self.close_socket(code=4403)
+                        return
                     if turn is None:
                         if payload.action == "delete":
                             self._turn_deleted(payload.id)
