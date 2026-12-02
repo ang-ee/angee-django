@@ -52,7 +52,7 @@ vi.mock("@angee/ui", async (importOriginal) => {
 vi.mock("./AgentChat", () => ({
   AgentChat: ({ agentId, renderSessionNavigation }: AgentChatProps) => (
     <>
-      {renderSessionNavigation?.({ currentId: null, available: false, ready: false, items: [], loading: false, error: null, hasMore: false, loadingMore: false, loadMore: vi.fn(), select: vi.fn(() => false), create: vi.fn(), refresh: vi.fn() })}
+      {renderSessionNavigation?.({ currentId: null, available: false, ready: false, canCreate: false, items: [], loading: false, error: null, hasMore: false, loadingMore: false, loadMore: vi.fn(), select: vi.fn(() => false), create: vi.fn(), refresh: vi.fn() })}
       <div data-testid="agent-chat" data-agent-id={agentId} />
     </>
   ), }));
@@ -123,18 +123,18 @@ describe("AgentSessionsPage", () => {
     expect(screen.queryByTestId("agent-chat")).toBeNull();
   });
 
-  test("an empty callable roster links to agent setup", () => {
+  test("an empty roster links to available agent templates", () => {
     sdkMocks.useAuthoredQuery.mockReturnValue(queryResult({ chat_agents: [] }));
 
     renderPage();
 
     expect(screen.getByText("No agent yet")).toBeTruthy();
-    const cta = screen.getByRole("link", { name: "Set up your assistant" });
-    expect(cta.getAttribute("href")).toBe("/agents");
+    const cta = screen.getByRole("link", { name: "Browse agent templates" });
+    expect(cta.getAttribute("href")).toBe("/agents/templates");
     expect(screen.queryByTestId("agent-chat")).toBeNull();
   });
 
-  test("the callable roster shows name + handle + a labelled dot, marks the active row, and offers + New", () => {
+  test("the roster labels each agent and offers available templates", () => {
     sdkMocks.useAuthoredQuery.mockReturnValue(
       queryResult({
         chat_agents: [
@@ -155,8 +155,8 @@ describe("AgentSessionsPage", () => {
     expect(screen.getByRole("link", { current: "page" }).getAttribute("href")).toBe(
       "/agents/sessions/a2",
     );
-    expect(screen.getByRole("link", { name: "New agent" }).getAttribute("href")).toBe(
-      "/agents",
+    expect(screen.getByRole("link", { name: "Browse agent templates" }).getAttribute("href")).toBe(
+      "/agents/templates",
     );
   });
 
@@ -212,7 +212,7 @@ describe("AgentSessionsPage", () => {
     // the selected one is shown.
     expect(a1?.parentElement?.hasAttribute("hidden")).toBe(true);
     expect(a2?.parentElement?.hasAttribute("hidden")).toBe(false);
-    expect(screen.getAllByRole("navigation", { name: "Running agents" })).toHaveLength(1);
+    expect(screen.getAllByRole("navigation", { name: "Available agents" })).toHaveLength(1);
     expect(screen.getAllByRole("navigation", { name: "Sessions" })).toHaveLength(1);
   });
 });

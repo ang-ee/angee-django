@@ -40,7 +40,6 @@ from angee.agents import signals as agent_signals
 from angee.agents.context import render_view_context
 from angee.agents.models import MCPPlacement
 from angee.agents.reader_role import RESOURCE_READER_ROLE
-from angee.agents.runtimes import ClaudeCodeRuntime
 from angee.agents.testing.providers import make_provider as _provider
 from angee.agents.testing.schemas import console_schema as _schema
 from angee.base.exceptions import TransitionNotAllowed
@@ -3498,46 +3497,6 @@ def test_container_chat_endpoint_still_requires_platform_admin_for_its_owner(db:
     assert "Platform admin" in result.errors[0].message
 
 
-class _ReadAsCallerContainer(ClaudeCodeRuntime):
-    reads_as_user = True
-
-
-def test_protected_chat_rejects_container_transport(
-    db: None, settings: Any, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Caller-scoped chat requires native execution even with an approved model."""
-
-    settings.ANGEE_AGENT_RUNTIME_CLASSES = {
-        **settings.ANGEE_AGENT_RUNTIME_CLASSES,
-        ClaudeCodeRuntime.key: f"{__name__}._ReadAsCallerContainer",
-    }
-    admin = _platform_admin("agt-protected-container")
-    provider = _provider("agt-protected-container-provider")
-    with system_context(reason="test.agents.protected_container"):
-        model = InferenceModel.objects.create(provider=provider, name="Invented chat model", model_use="chat")
-        agent = Agent.objects.create(
-            name="Protected container", owner=admin, model=model,
-            runtime_class=ClaudeCodeRuntime.key, service="svc", runtime_status="running",
-        )
-        identity = model.deployment_identity()
-        settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [identity]}
-        assert model.require_approved("protected_chat", required=True) == identity
-
-    def unexpected_operator() -> Any:
-        pytest.fail("Protected chat reached the operator transport.")
-
-    monkeypatch.setattr("angee.agents.runtimes.OperatorDaemon.from_settings", unexpected_operator)
-    assert not agent.can_chat
-    assert not agent.supports_chat_for(admin)
-    roster = _data(execute_schema(console := _schema(), "{ chat_agents { agent_id } }", user=admin))["chat_agents"]
-    assert {"agent_id": str(agent.sqid)} not in roster
-    result = execute_schema(
-        console, "mutation($id: ID!) { agent_chat_endpoint(id: $id) { url } }",
-        {"id": str(agent.sqid)}, user=admin,
-    )
-    assert result.errors and result.errors[0].extensions["code"] == "PERMISSION_DENIED"
-
-
 def test_agent_chat_endpoint_errors_when_agent_not_running(db: None) -> None:
     """`agentChatEndpoint` errors when the agent has no rendered `service`."""
 
@@ -3774,9 +3733,7 @@ def test_render_agent_prompt_builds_system_context_and_is_admin_gated(
 ) -> None:
     """`renderAgentPrompt` returns a ``<system_context>`` block for the open view.
 
-    Model-generic: a record view of ``agents/mcp_server`` previews the selected row
-    from its public fields and points at the MCP tools, after resolving the agent
-    (admin-gated).
+    The admin-gated preview exposes selected record identities.
     """
 
     admin = _platform_admin("agt-prompt-admin")
@@ -3796,8 +3753,9 @@ def test_render_agent_prompt_builds_system_context_and_is_admin_gated(
 
     assert rendered.startswith("<system_context>") and rendered.endswith("</system_context>")
     assert "record of agents/mcp_server" in rendered
-    assert str(server.sqid) in rendered and "Local Notes" in rendered
-    assert "MCP tool" in rendered
+    assert str(server.sqid) in rendered
+    assert "Local Notes" not in rendered
+    assert "authorized tools" in rendered
 
     # An empty envelope adds nothing.
     empty = _data(execute_schema(console, mutation, {"id": agent_id, "view": {}}, user=admin))["render_agent_prompt"]
@@ -3805,12 +3763,7 @@ def test_render_agent_prompt_builds_system_context_and_is_admin_gated(
 
 
 def test_render_view_context_never_previews_encrypted_secret(db: None) -> None:
-    """A view of a secret-bearing model previews the row but never its EncryptedField.
-
-    The block is sent to a third-party LLM, so a column whose Python value decrypts to a
-    secret (here ``Credential.material``) must not appear even when the row itself is
-    previewed — the regression guard for the field-enumeration leak.
-    """
+    """A view of a credential exposes only its public ID, even under elevation."""
 
     owner = User.objects.create_user(username="ctx-secret-owner", email="ctxsecret@example.com")
     with system_context(reason="test.ctx.secret"):
@@ -3823,10 +3776,31 @@ def test_render_view_context_never_previews_encrypted_secret(db: None) -> None:
         view = {"kind": "record", "type": "integrate/credential", "sqid": str(credential.sqid)}
         rendered = render_view_context(None, view)
 
-    assert str(credential.sqid) in rendered  # the row IS previewed (name, kind, …)
-    assert "leaky-cred" in rendered
-    assert "SUPER-SECRET-XYZ" not in rendered  # …but the secret material is NOT
+    assert str(credential.sqid) in rendered
+    assert "leaky-cred" not in rendered
+    assert "SUPER-SECRET-XYZ" not in rendered
     assert "material" not in rendered
+
+
+def test_session_only_participant_can_preview_view_identity(db: None) -> None:
+    owner = User.objects.create_user(username="preview-session-owner")
+    participant = User.objects.create_user(username="preview-session-participant")
+    with system_context(reason="test.agents.session_preview"):
+        agent = Agent.objects.create(
+            name="Preview assistant", owner=owner, runtime_class="pydantic", runtime_status="running",
+        )
+        server = MCPServer.objects.create(name="Private server label", url="http://example.invalid/mcp/")
+    with actor_context(owner):
+        session = AgentSession.objects.start(agent, user=owner, context={})
+        session.grant_record_access("reader", participant)
+    mutation = "mutation Prompt($id: ID!, $view: JSON!) { render_agent_prompt(id: $id, view: $view) }"
+    variables = {
+        "id": _public_id(agent.sqid),
+        "view": {"kind": "record", "type": "agents/mcp_server", "sqid": str(server.sqid)},
+    }
+    rendered = _data(execute_schema(_schema(), mutation, variables, user=participant))["render_agent_prompt"]
+    assert str(server.sqid) in rendered
+    assert "Private server label" not in rendered
 
 
 def test_mcp_config_emits_secret_ref_auth_header_for_credentialed_server(

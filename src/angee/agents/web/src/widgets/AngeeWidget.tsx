@@ -24,10 +24,10 @@ export default function AngeeWidget({ presentation }: DashboardWidgetRenderProps
   if (!agent?.can_chat) return <EmptyState
     title={greeting}
     description={t(agent?.can_configure ? "home.setup" : "home.unavailable")}
-    actions={agent?.can_configure ? <NavLink
-      href={routeHref("agents.agent", { id: agent.agent_id })}
+    actions={<NavLink
+      href={agent?.can_configure ? routeHref("agents.agent", { id: agent.agent_id }) : routeHref("agents.templates")}
       className={buttonVariants({ variant: "primary" })} variant="unstyled"
-    >{t("home.configure")}</NavLink> : undefined}
+    >{t(agent?.can_configure ? "home.configure" : "agent.browseTemplates")}</NavLink>}
     fill
   />;
 

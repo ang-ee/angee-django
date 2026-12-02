@@ -11,6 +11,7 @@ from rebac import actor_context, generic_target, to_object_ref
 
 from angee.agents.context import record_view_context
 from angee.agents.models import ACTIVE_TURN_STATUSES, AgentTurn, SessionStatus, TurnStatus
+from angee.agents.protocol import TURN_FAILURE_MESSAGE
 from angee.base.models.identity import public_id_of
 from angee.jobs.timeouts import task_time_budget
 from angee.workflows.steps import Fail, Settlement, Step
@@ -42,10 +43,10 @@ class GroundingPolicy(BaseModel):
     search: tuple[ToolName, ...] = ()
     fetch: tuple[ToolName, ...] = ()
 
-    def unmet(self, turn: AgentTurn) -> str | None:
+    def unmet(self, turn: AgentTurn, *, actor: Any) -> str | None:
         """Name each requirement without a completed call, then every call the turn made."""
-        calls = turn.tool_calls()
-        completed = {call.title for call in calls if call.status == "completed"}
+        calls = turn.tool_progress(actor=actor)
+        completed = {name for name, status in calls if status == "completed"}
         missing = [
             f"{requirement} needs a completed {' or '.join(names)} call"
             for requirement in type(self).model_fields
@@ -53,7 +54,7 @@ class GroundingPolicy(BaseModel):
         ]
         if not missing:
             return None
-        made = ", ".join(f"{call.title} ({call.status})" for call in calls) or "no tools"
+        made = ", ".join(f"{name} ({status})" for name, status in calls) or "no tools"
         return f"The agent answer is ungrounded: {'; '.join(missing)}. The turn called {made}."
 
 
@@ -148,10 +149,12 @@ class StartConversation(Step[ConversationInput, ConversationOutput, StartConvers
             # Match the executor's session-before-turn lock order.
             session = ctx.load(sessions, retained.session, lock=True)
             turn = ctx.load(turns, retained.turn, lock=True)
-            if turn.session_id != session.pk or session.agent_id != agent.pk or session.context != context:
+            if turn.session_id != session.pk or not session.matches_context(
+                agent=agent, context=context, actor=ctx.actor,
+            ):
                 raise ValidationError("The retained turn belongs to a different conversation.")
             if turn.status == TurnStatus.COMPLETED and turn.text.strip():
-                ungrounded = ctx.config.grounding.unmet(turn)
+                ungrounded = ctx.config.grounding.unmet(turn, actor=ctx.actor)
             retry = ctx.step_run.retries > retained.retry and (
                 turn.status in (TurnStatus.FAILED, TurnStatus.CANCELED) or ungrounded is not None
             )
@@ -162,7 +165,7 @@ class StartConversation(Step[ConversationInput, ConversationOutput, StartConvers
                 ctx.record(session, "Conversation", operation="created")
             else:
                 session = ctx.load(sessions, ctx.input.session, permission="post", lock=True)
-                if session.agent_id != agent.pk or session.context != context:
+                if not session.matches_context(agent=agent, context=context, actor=ctx.actor):
                     raise ValidationError("The conversation belongs to a different agent or subject.")
                 ctx.record(session, "Conversation")
         if retained is None or retry:
@@ -188,7 +191,8 @@ class StartConversation(Step[ConversationInput, ConversationOutput, StartConvers
                 session=retained.session, turn=retained.turn, text=turn.text,
             ), outcome=outcome)
         if turn.status in (TurnStatus.FAILED, TurnStatus.CANCELED):
-            return ctx.fail(turn.error or "The agent turn was canceled.")
+            message = TURN_FAILURE_MESSAGE if turn.status == TurnStatus.FAILED else "The agent turn was canceled."
+            return ctx.fail(message)
         if turn.status in ACTIVE_TURN_STATUSES and retained.running_since is None:
             retained.running_since = ctx.now
             retained.deadline = ctx.now + ctx.config.timeout

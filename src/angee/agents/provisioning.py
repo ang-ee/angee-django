@@ -143,10 +143,12 @@ def _locked_agent(agent: Agent, *, reason: str) -> Iterator[Agent]:
         yield locked
 
 
-def provision_agent(agent: Agent) -> str:
+def provision_agent(agent: Agent, *, actor: Any = None) -> str:
     """Render an agent into an operator workspace + service and record the instance."""
 
     with _locked_agent(agent, reason="agents.graphql.provision_agent") as locked:
+        if actor is not None:
+            locked.require_access("provision" if locked.runs_in_process else "operate", actor)
         return _provision(locked, OperatorDaemon.from_settings())
 
 

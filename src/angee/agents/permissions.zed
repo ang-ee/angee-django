@@ -1,7 +1,7 @@
 // Authorization schema for the agents addon.
 // @rebac_package: agents
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 18
+// @rebac_schema_revision: 19
 
 definition agents/agent {
     relation owner: auth/user // rebac:field=owner
@@ -9,19 +9,36 @@ definition agents/agent {
     relation reader: auth/user | auth/group#member
     relation editor: auth/user | auth/group#member
     relation caller: auth/user | auth/group#member
+    relation instantiator: auth/user | auth/group#member
+    relation template_admin: auth/user // rebac:field={"path":"owner","filters":{"is_template":true}}
     relation admin: angee/role // rebac:const=admin
+    relation session: agents/session // rebac:field=sessions
 
     permission create = admin->member
     // The owner manages their own agent; platform admins reach all.
-    permission read = owner + reader + editor + admin->member
+    permission read = owner + reader + editor + instantiator + admin->member
     permission write = owner + editor + admin->member
+    permission write__runtime_class = admin->member
+    permission write__is_template = admin->member
     permission write__resource_reader = admin->member
+    permission write__model = admin->member
+    permission write__inference_credential = admin->member
+    permission write__workspace_template = admin->member
+    permission write__service_inputs = admin->member
+    permission write__workspace_inputs = admin->member
+    permission write__lifecycle = admin->member
+    permission write__runtime_status = admin->member
+    permission write__workspace = admin->member
+    permission write__service = admin->member
     permission share = owner + editor + admin->member
     permission share_call = owner + admin->member
+    permission share_instantiate = template_admin + admin->member
     permission delete = owner + admin->member
     permission call = owner + caller + admin->member
-    permission inspect_legacy_session = actor + admin->member
-    permission post_legacy_session = admin->member
+    permission connect = call + session->read
+    permission instantiate = template_admin + instantiator + admin->member
+    permission operate = admin->member
+    permission provision = owner + operate
     // An installed agent may have no owner until an administrator transfers it.
     permission transfer = owner + admin->member
     permission write__owner = transfer
@@ -107,26 +124,42 @@ definition agents/mcp_server {
 
 definition agents/session {
     relation user: auth/user // rebac:field=user
-    relation protected_user: auth/user // rebac:field={"path":"user","filters":{"protected_deployment__isnull":false}}
-    relation legacy_user: auth/user // rebac:field={"path":"user","filters":{"protected_deployment__isnull":true}}
+    relation closed_user: auth/user // rebac:field={"path":"user","filters":{"status":"closed"}}
     relation agent: agents/agent // rebac:field=agent
-    relation legacy_agent: agents/agent // rebac:field={"path":"agent","filters":{"protected_deployment__isnull":true}}
-    relation person: iam/kind // rebac:const=person
+    relation closed_agent: agents/agent // rebac:field={"path":"agent","filters":{"status":"closed"}}
+    relation reader: auth/user | auth/group#member
+    relation contributor: auth/user | auth/group#member
+    relation active: iam/kind // rebac:const=person
+    relation inspector: auth/user | auth/group#member | angee/role:admin#member
     relation admin: angee/role // rebac:const=admin
 
     permission create = (user & agent->call) + admin->member
-    permission protected_caller = protected_user & person->active_member & agent->call
-    permission read = protected_caller + legacy_user + legacy_agent->inspect_legacy_session
-    permission write = read
-    permission post = protected_caller + (legacy_user & agent->call) + legacy_agent->post_legacy_session
+    permission participate = (reader + contributor) & active->active_actor
+    permission read = participate + inspect
+    permission inspect = inspector & active->active_actor
+    permission post = (contributor + operate) & active->active_actor
+    permission operate = (agent->operate - closed_agent->operate) & inspect
+    permission manage = (user - closed_user) & contributor
+    permission close = manage + (execution - closed_agent->actor) + operate
+    permission cancel = contributor + (execution - closed_agent->actor) + operate
+    permission share = manage + operate
+    permission share_inspection = share & inspect
+    permission execution = agent->actor
+    permission write = close
     permission delete = agent->delete + admin->member
+    permission read__context = inspect
+    permission read__replay_state = inspect
+    permission read__last_error = inspect
 }
 
 definition agents/turn {
     relation session: agents/session // rebac:field=session
 
-    permission create = session->write
+    permission create = session->post
     permission read = session->read
-    permission write = session->write
+    permission write = session->inspect & session->execution
     permission delete = session->delete
+    permission read__context = session->inspect
+    permission read__updates = session->inspect
+    permission read__error = session->inspect
 }

@@ -17,7 +17,7 @@ import {
 import { usePrincipalAccessRecordTab } from "@angee/iam";
 
 import { useAgentsT } from "../i18n";
-import { AGENT_LIFECYCLE_FIELDS, AGENT_MODEL as MODEL, useAgentLifecycleActions } from "./agent-actions";
+import { AGENT_LIFECYCLE_FIELDS, AGENT_MODEL as MODEL, useAgentInstantiateAction, useAgentLifecycleActions } from "./agent-actions";
 import { booleanField } from "./agent-record";
 import { AgentChat } from "./AgentChat";
 import { AgentProvisioning } from "./AgentProvisioning";
@@ -88,11 +88,8 @@ function useAgentLabels(): AgentLabels {
   };
 }
 
-// One model, two list tabs: the server-side ``is_template`` filter is the only
-// difference between Agents and Templates, and a create on either tab defaults
-// ``is_template`` to match. A real agent renders into the operator; a template is a
-// reusable blueprint, so only the Agents detail carries the lifecycle actions and
-// the Service/Workspace/Chat record tabs beside the Overview form.
+// One model, two list tabs. Templates create personal instances. Agents carry
+// the lifecycle actions and the Service/Workspace/Chat tabs.
 function AgentResourceListPage({
   isTemplate,
 }: {
@@ -101,6 +98,7 @@ function AgentResourceListPage({
   const labels = useAgentLabels();
   const accessTab = usePrincipalAccessRecordTab();
   const lifecycleActions = useAgentLifecycleActions();
+  const instantiateAction = useAgentInstantiateAction();
   const recordTabs: readonly RecordTabDescriptor[] | undefined = isTemplate
     ? undefined
     : [
@@ -131,8 +129,8 @@ function AgentResourceListPage({
       recordTabs={recordTabs}
       returning={
         isTemplate
-          ? undefined
-          : ["lifecycle", "runtime_status", "workspace", "service", ...AGENT_LIFECYCLE_FIELDS, "assignment_subject"]
+          ? ["permissions"]
+          : ["permissions", "lifecycle", "runtime_status", "workspace", "service", ...AGENT_LIFECYCLE_FIELDS, "assignment_subject"]
       }
     >
       <List resource={MODEL} pageSize={50}>
@@ -142,7 +140,7 @@ function AgentResourceListPage({
         <Column field="updated_at" />
       </List>
       <Form resource={MODEL} eyebrow={isTemplate ? labels.eyebrowTemplate : labels.eyebrowAgent} deleteVisibleWhen={isTemplate ? undefined : canDeleteAgent}>
-        {isTemplate ? null : lifecycleActions}
+        {isTemplate ? instantiateAction : lifecycleActions}
         <Field name="name" title />
         <Field name="lifecycle" widget="statusbar" status readOnly />
         {/* Description then instructions lead the Overview tab as full-width

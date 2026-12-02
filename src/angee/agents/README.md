@@ -21,8 +21,10 @@ grants.
 
 Home offers setup to people with write access. An active person needs Chat
 access to a running Angee to open a conversation. Angee's owner or a platform
-administrator can share Chat access. Native chat uses the person's Django
-session, and container chat additionally requires platform-admin membership.
+administrator can share Chat access. Call opens a new session. A reader or
+contributor can open a shared session from the same Django login. A session's
+inspector grant controls its raw execution data. Container chat requires
+platform-admin membership.
 [Agent permissions](permissions.zed)
 
 See the [agent composition guide](skills/agent-composition/SKILL.md) for runtimes,

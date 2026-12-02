@@ -23,7 +23,7 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 |---|---|---|
 | `<addon>/resources/<tier>/NNN_agents.agent.yaml` + `pyproject.toml [tool.angee.resources]` | the agent row and its catalogue dependencies | `examples/src/example/notes/resources/demo/095_agents.agent.yaml`, `[[tool.angee.resources.demo]]` in `notes/pyproject.toml` |
 | `src/angee/agents/models.py` | `Agent` (`principal_subject`, `runtime_backend`, `provision_blocker`, `mcp_config`), `Skill`, `MCPServer`, `MCPTool`, `InferenceProvider`, `InferenceModel` (`choose`, `usable`, `require_usable`, `approvals_for`, `infer`, `embed`, `record_usage`), `InferenceRole`, `inference_model_field`; `checks.py` `check_approved_deployments`, `AgentSession`, `AgentTurn` (`tool_calls`) | docstrings |
-| `src/angee/agents/runtimes.py`; `agents_runtime_pydantic/runtime.py` | `AgentRuntime`, `NoRuntime`, `OpenCodeRuntime`, `ClaudeCodeRuntime`, `operator_secret_ref`; `PydanticAIRuntime`, `PydanticAIUserRuntime` | docstrings |
+| `src/angee/agents/runtimes.py`; `agents_runtime_pydantic/runtime.py` | `AgentRuntime`, `NoRuntime`, `OpenCodeRuntime`, `ClaudeCodeRuntime`, `operator_secret_ref`; `PydanticAIRuntime`, `RestrictedPydanticAIRuntime` | docstrings |
 | `src/angee/agents/backends.py`, `sdk_backends.py`; vendor `agents_integrate_*/backend.py` | `InferenceBackend` (`chat`, `embed`, `embedding_model`, `TransientInferenceError`), `ManualInferenceBackend`; `SDKInferenceBackend`; `AnthropicInferenceBackend` (`agents_integrate_anthropic/backend.py`) | module docstring |
 | `src/angee/agents/autoconfig.py`; runtime/vendor `autoconfig.py` | `ANGEE_INFERENCE_BACKEND_CLASSES`, `ANGEE_AGENT_RUNTIME_CLASSES`, `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS`, `ANGEE_MCP_ACTOR_VERIFIER`, `ANGEE_MCP_TOOL_ACCESS`, `ANGEE_AGENT_PROTECTED_VIEW_RESOURCES`, `ANGEE_AGENT_CHAT_TOKEN_TTL` (`SETTINGS`); contributed keys (`SETTINGS` in `agents_runtime_pydantic/autoconfig.py`, `agents_integrate_anthropic/autoconfig.py`) | comments |
 | `src/angee/agents/models.py`; `grants.py`, `permissions.zed`; `agents_runtime_pydantic/toolsets.py` | `MCPServerManager.builtin`, `MCPToolManager.sync_builtin`, `MCPToolManager.authorization_ids`; `tool_grant_ref`, `allowed_tool_names`, `sync_resource_reader_grants`; `agents/agent`, `agents/toolrole`, `agents/tool_grant` definitions; `ToolGrantAccess`, `toolsets_for_session` | docstrings, zed comments |
@@ -79,39 +79,38 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    a role), never the owner. **Owner rule:** [REBAC](../../../../../docs/backend/guidelines.md#rebac), "One user identity for
    authorization and attribution"; [Glossary: Agent](../../../../../docs/glossary.md#backend).
 
-   Use `pydantic_user` when selected native read tools must run with the active
-   human caller's permissions. Set `resource_reader: false` and select the
-   tools explicitly. The linked service user identifies tool selections only.
-   Protected chat does not accept HTTP bearers, remote tools, writes or tools
-   requiring per-call approval. The deployment must explicitly list the
-   model's `deployment_identity()` under the `protected_chat` key in
-   `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS`. An approved entry includes
-   `model`, `provider`, `backend`, `native_model` and `endpoint`.
-   A session stays private to its original active caller while they may call
-   the agent. Its retained evidence remains part of the caller's transcript
-   after source access changes. Subsequent tool calls and opening source
-   links use current source permissions. Changing the approved destination
-   requires a new executable session. A null `chat_agents.session_id` tells
-   persisted chat clients to start fresh. Deliberate transcript reads retain
-   their original caller policy.
+   Use `pydantic_restricted` for selected native read tools and bounded execution
+   on an explicitly approved model. This profile excludes HTTP bearers, remote
+   tools, writes and tools requiring per-call approval. Declare the
+   deployment's `model`, `provider`, `backend`, `native_model` and
+   `endpoint` under `protected_chat` in
+   `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS`. Runtime
+   `inference_approval_role` chooses that policy. The worker and every tool
+   still act under the agent's service principal.
 
-   Contribute canonical REBAC resource types through
-   `ANGEE_AGENT_PROTECTED_VIEW_RESOURCES:append` for views whose context must
-   reach only a protected chat. The full view envelope is discarded before
-   row lookup unless the destination passes strict approval.
+   Templates have `is_template: true`. Grant `instantiator` to people or
+   groups who may call `AgentManager.create_from_template`. The factory creates
+   a draft with a new service identity and curated catalogue defaults. Grant
+   data access explicitly to each instance principal. An owner can use the
+   same provision action for an in-process draft. External deployments are
+   provisioned by platform administrators.
+
+   A view envelope contains the resource type and selected public IDs.
+   Addons contribute canonical types through
+   `ANGEE_AGENT_PROTECTED_VIEW_RESOURCES:append` when even those identities
+   require an approved destination.
 
 4. **Select or add a runtime.** `runtime_class` is an `ImplClassField(AgentRuntime)` keyed by `ANGEE_AGENT_RUNTIME_CLASSES`
-   (`none`, `claude_code`, `opencode` from agents; `pydantic` and `pydantic_user` from `agents_runtime_pydantic`). A runtime owns the operator
+   (`none`, `claude_code`, `opencode` from agents; `pydantic` and `pydantic_restricted` from `agents_runtime_pydantic`). A runtime owns the operator
    service template, credential-to-env mapping (`auth_env`), the model-handle convention and, for in-process runtimes, a
    `session_runner_class`:
 
    ```python
-   class PydanticAIRuntime(AgentRuntime):
-       key = "pydantic"
-       label = "In-process (pydantic-ai)"
-       service_template_name = ""
-       session_runner_class = "angee.agents_runtime_pydantic.runner.PydanticAISessionRunner"
-       supported_credential_kinds = frozenset({CredentialKind.STATIC_TOKEN, CredentialKind.OAUTH})
+   from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
+
+   class ChatRuntime(PydanticAIRuntime):
+       key = "chat"
+       label = "In-process chat"
    ```
 
    A new runtime is its own addon contributing `"ANGEE_AGENT_RUNTIME_CLASSES.<key>"` in `autoconfig.py` and a `SessionRunner`
@@ -139,9 +138,18 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    operator daemon owns instances, `provisioning.py` the orchestration (module docstring); stack operations are `angee-runtime`.
 
 8. **Converse over ACP.** `AgentSession`/`AgentTurn` persist the chat; `run_session` (`tasks.py`) calls `run_next_turn`, which
-   claims one turn and runs it outside the transaction under the session's execution actor through the runtime's
+   claims one turn and runs it outside the transaction under the agent principal through the runtime's
    `SessionRunner.run_turn`, streaming ACP `session/update` payloads; the WebSocket route is `ACP_PATH` (`acp_server.py`).
-   A `tool_call` update's `title` is the called tool's name, and `AgentTurn.tool_calls` folds the saved calls per `toolCallId`.
+   Sessions grant reader, contributor and inspector access independently of agent Call.
+   The contributor can post and stop work. The creator manages sharing and closure.
+   Raw updates, replay and diagnostics require Inspect. Both ACP versions read
+   `AgentTurn.public_updates`, which discloses settled replies, safe tool status
+   and expressly published sources. A native `GraphQLTool` can opt into source
+   publication with `result_metadata={"angee/sources": ("references", "queries")}`.
+   Record links are filtered through the viewer's current source access. Each
+   query link declares a non-empty private `requires_read` list of evidence
+   identities covering its operands and source. Only viewers who can read every
+   required record receive the link.
    **Owner rule:** agents owns the seam, runtime addons the loop (`runners.py` docstring); the SDK owns protocol and schemas
    ([Stack](../../../../../docs/stack.md#backend), agent-client-protocol row).
 
