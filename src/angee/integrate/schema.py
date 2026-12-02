@@ -1714,6 +1714,7 @@ _SYNC_STREAM_RESOURCE = hasura_model_resource(
         "last_advanced_at",
         "last_reconciled_at",
     ],
+    record_search_fields=("key", "partition"),
     sortable=[
         "key",
         "partition",
@@ -1758,6 +1759,7 @@ _RECORD_LINK_RESOURCE = hasura_model_resource(
         "remote_version",
         "last_seen_at",
     ],
+    record_search_fields=("external_key",),
     sortable=["external_key", "last_seen_at", "status", "origin", "remote_version", "updated_at"],
     aggregatable=["id"],
     groupable=["status", "origin"],
@@ -1966,6 +1968,7 @@ _WEBHOOK_SUBSCRIPTION_RESOURCE = hasura_model_resource(
         "last_delivery_status",
         "updated_at",
     ],
+    record_search_fields=("target_url",),
     sortable=[
         "target_url",
         "enabled",

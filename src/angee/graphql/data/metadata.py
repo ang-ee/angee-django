@@ -633,7 +633,6 @@ def _finalize_data_resource(
         graphql_schema=graphql_schema,
         input_name=type_names.filter,
         declared=record_search_fields,
-        fields=active_fields,
         query=query,
     )
     active_context_fields = _validated_context_fields(
@@ -978,10 +977,9 @@ def _validated_record_search_fields(
     graphql_schema: GraphQLSchema,
     input_name: str | None,
     declared: tuple[str, ...],
-    fields: tuple[data_contract.DataResourceFieldMetadata, ...],
     query: data_contract.DataResourceQuery,
 ) -> tuple[str, ...]:
-    """Return final readable String fields supporting case-insensitive search."""
+    """Return canonical readable String paths supporting case-insensitive search."""
 
     if not declared:
         return ()
@@ -990,16 +988,21 @@ def _validated_record_search_fields(
         raise ImproperlyConfigured(
             f"resource metadata for {model_label} declares record_search_fields outside its filter input."
         )
-    projected = _require_unique(model_label, "final search field", projected)
-    by_name = {field.name: field for field in fields}
+    by_input = {
+        key: (name, field)
+        for name, field in query.fields.items()
+        if field.filter is not None
+        for key in (name, field.filter.field)
+    }
+    canonical = []
     for name in projected:
-        field = by_name.get(name)
-        query_field = query.fields.get(name)
+        path, query_field = by_input.get(name, (name, None))
         filter_spec = query_field.filter if query_field is not None else None
         if (
-            field is None
-            or not _is_display_scalar(field)
-            or not field.readable
+            query_field is None
+            or query_field.kind != "scalar"
+            or query_field.scalar != "String"
+            or query_field.row is None
             or filter_spec is None
             or "iContains" not in filter_spec.operators
         ):
@@ -1007,7 +1010,8 @@ def _validated_record_search_fields(
                 f"resource metadata for {model_label} declares search field {name!r}, "
                 "which is not a readable, filterable String with iContains."
             )
-    return projected
+        canonical.append(path)
+    return _require_unique(model_label, "final search field", tuple(canonical))
 
 
 def relation_group_by_fields(

@@ -2840,16 +2840,19 @@ class MessageQuerySet[MessageT: Message](
         probe from the resolver — :meth:`Message.title` prefers the annotation.
         """
 
+        return self.annotate(_title_text=self.title_text_expression())
+
+    def title_text_expression(self) -> models.Expression:
+        """The title part's text, shared by list projections and text filters."""
+
         part_model = apps.get_model("messaging", "Part")
         title_text = part_model._base_manager.filter(
             message=models.OuterRef("pk"), role=part_model.PartRole.TITLE
         ).values("fragment__text")[:1]
-        return self.annotate(
-            _title_text=Coalesce(
-                models.Subquery(title_text),
-                models.Value(""),
-                output_field=models.TextField(),
-            )
+        return Coalesce(
+            models.Subquery(title_text),
+            models.Value(""),
+            output_field=models.TextField(),
         )
 
     def sender_name_expression(self) -> models.Expression | models.Subquery:

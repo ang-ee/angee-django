@@ -5245,7 +5245,34 @@
       ]
      },
      "preview": {
-      "filter": null,
+      "filter": {
+       "field": "preview",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "isNull",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
       "kind": "scalar",
       "nullable": false,
       "relation": null,
@@ -5389,7 +5416,33 @@
       "values": []
      },
      "sender_name": {
-      "filter": null,
+      "filter": {
+       "field": "sender_name",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
       "kind": "scalar",
       "nullable": false,
       "relation": null,
@@ -5628,7 +5681,33 @@
       "values": []
      },
      "thread_title": {
-      "filter": null,
+      "filter": {
+       "field": "thread_title",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
       "kind": "scalar",
       "nullable": false,
       "relation": null,
@@ -5645,7 +5724,33 @@
       "values": []
      },
      "title": {
-      "filter": null,
+      "filter": {
+       "field": "title",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
       "kind": "scalar",
       "nullable": false,
       "relation": null,
@@ -5739,7 +5844,12 @@
     "tags.TagAssignment"
    ],
    "recordRepresentation": "title",
-   "recordSearchFields": [],
+   "recordSearchFields": [
+    "title",
+    "preview",
+    "sender_name",
+    "thread_title"
+   ],
    "requiredCreateFields": [],
    "resourceType": "messaging/message",
    "revisionFields": [],
@@ -6439,6 +6549,48 @@
       "sort": null,
       "values": []
      },
+     "fragment.text": {
+      "filter": {
+       "field": "fragment__text",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "isNull",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
+      "kind": "scalar",
+      "nullable": false,
+      "relation": null,
+      "row": {
+       "path": "fragment.text",
+       "paths": [
+        "fragment.text"
+       ]
+      },
+      "scalar": "String",
+      "sort": null,
+      "values": []
+     },
      "has_open_decisions": {
       "filter": {
        "field": "has_open_decisions",
@@ -6518,7 +6670,34 @@
       "values": []
      },
      "name": {
-      "filter": null,
+      "filter": {
+       "field": "name",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "isNull",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
       "kind": "scalar",
       "nullable": false,
       "relation": null,
@@ -6738,7 +6917,10 @@
     "integrate.RecordLink"
    ],
    "recordRepresentation": "name",
-   "recordSearchFields": [],
+   "recordSearchFields": [
+    "name",
+    "fragment.text"
+   ],
    "requiredCreateFields": [],
    "resourceType": "messaging/part",
    "revisionFields": [],
