@@ -285,6 +285,47 @@ test("keyboard agent selection focuses the visible drawer trigger", async () => 
   });
 });
 
+test("choosing from an empty drawer transfers keyboard focus to the chat trigger", async () => {
+  const roster: AgentRosterItem[] = [
+    { agent_id: "agt-1", agent_name: "Scout", owner_name: null, status: "running", model_handle: "" },
+    { agent_id: "agt-2", agent_name: "Ranger", owner_name: null, status: "running", model_handle: "" },
+  ];
+  const { Provider } = native(new FakeAcpAgent(2), { agents: roster });
+  render(<Provider><AgentChatterPane view={props.view} /></Provider>);
+  const chooser = await screen.findByRole("combobox", { name: "Choose an agent" });
+  chooser.focus();
+  fireEvent.keyDown(chooser, { key: "ArrowDown" });
+  const scout = await screen.findByRole("option", { name: /Scout/ });
+  await waitFor(() => expect(document.activeElement).toBe(scout));
+  fireEvent.keyDown(scout, { key: "Enter" });
+
+  const selected = await screen.findByRole("combobox", { name: "Switch agent" });
+  expect(selected.textContent).toContain("Scout");
+  await waitFor(() => expect(document.activeElement).toBe(selected));
+});
+
+test("the drawer retains its preferred agent lookup and sends the new resource context over ACP", async () => {
+  const onPreferredAgentRead = vi.fn();
+  const { Provider, agent } = native(new FakeAcpAgent(2), { preferredAgentId: "agt-1", onPreferredAgentRead });
+  const nextView = { kind: "record", type: "storage/file", sqid: "fil_1" } as const;
+  const drawer = (view: typeof props.view | typeof nextView) => (
+    <Provider><AgentChatterPane view={view} /></Provider>
+  );
+  const mounted = render(drawer(props.view));
+  const input = await screen.findByPlaceholderText<HTMLTextAreaElement>("Message the agent…");
+  expect(onPreferredAgentRead).toHaveBeenCalledOnce();
+
+  mounted.rerender(drawer(nextView));
+  expect(screen.getByPlaceholderText("Message the agent…")).toBe(input);
+  fireEvent.change(input, { target: { value: "Describe this file." } });
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+
+  await waitFor(() => expect(agent.prompts[0]?._meta).toEqual({ angee: { context: nextView } }));
+  expect(onPreferredAgentRead).toHaveBeenCalledOnce();
+});
+
 test("renders tool sources and safe Markdown navigation in live and restored chat", async () => {
   const resource = testDataResource("notes.Note", {
     query: testResourceQuery({ fields: { topic: testQueryField("topic") } }),

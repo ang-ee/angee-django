@@ -1909,9 +1909,10 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   borrowed page's own links stay in the borrowing app. The node's
   `defaultResourceView` and `recordMatch` go onto the alias.
 - **Record ownership has one order.** A record link opens at the `recordMatch`
-  claim its row matches, from every app; otherwise at the active app's own
-  claim (with an app selected, each rail root claims its own routes);
-  otherwise at the canonical route
+  claim its row matches, from every app. A base-model link to the exact record
+  open on a concrete detail page then uses that detail route. Otherwise it opens
+  at the active app's own claim, with each rail root claiming its own routes
+  when an app is selected. The canonical route is the final fallback
   ([`AppRouteProjection.resourceRoutes`](../../packages/app/src/resource-projection.ts)).
   Two claims on one resource with the same field and value fail at boot; a row
   two different claims match fails where it renders. Lists read every claimed

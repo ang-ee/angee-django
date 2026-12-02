@@ -439,7 +439,7 @@ export function useResourceRecordHref(
   const routeHref = useAppRuntime().routeHref;
   return useMemo(
     () =>
-      routes?.record === undefined
+      !routes?.record && !routes?.currentRecord
         ? undefined
         : (id: string, row?: Readonly<Record<string, unknown>>) =>
           recordHrefForId(routeHref, routes, id, row),
@@ -485,7 +485,7 @@ function recordHrefForId(
   row?: Readonly<Record<string, unknown>>,
 ): string | undefined {
   if (!id || id.trim() !== id || id === "." || id === ".." || id === REFINE_CREATE_ID) return undefined;
-  const record = recordDestination(routes, row);
+  const record = recordDestination(routes, id, row);
   if (!record) return undefined;
   try {
     return routeHref.maybe(record.name, { [record.param]: id });
@@ -497,17 +497,20 @@ function recordHrefForId(
 
 function recordDestination(
   routes: RuntimeResourceRoutes | undefined,
+  id: string,
   row?: Readonly<Record<string, unknown>>,
 ): RuntimeResourceRoutes["record"] {
   if (!routes) return undefined;
-  if (!routes.recordDestinations?.length) return routes.record;
+  const { currentRecord } = routes;
+  const contextual = currentRecord?.id === id ? currentRecord.record : undefined;
+  if (!routes.recordDestinations?.length) return contextual ?? routes.record;
   const matching = routes.recordDestinations.filter(({ match }) => {
     const value = match.field.split(".").reduce<unknown>((current, key) =>
       current && typeof current === "object" ? (current as Record<string, unknown>)[key] : undefined, row);
     return typeof value === "string" && recordMatchValues(match).includes(value);
   });
   if (matching.length > 1) throw new Error("Record matches more than one app route.");
-  return matching[0]?.record ?? routes.recordFallback;
+  return matching[0]?.record ?? contextual ?? routes.recordFallback;
 }
 
 /** The app-composed, fail-fast route href builder.

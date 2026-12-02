@@ -1,7 +1,8 @@
 import * as React from "react";
 import { rowValueAtPath, type Row } from "@angee/metadata";
 import {
-  ServiceLogs, ServiceRow, WorkspaceSources, WorkspaceRow, useWorkspaceStatus, type WorkspaceStatusResult, } from "@angee/operator/runtime";
+  ServiceLogs, ServiceRow, WorkspaceSources, WorkspaceRow, useWorkspaceStatus,
+} from "@angee/operator/runtime";
 import { ErrorBanner, LoadingPanel, textRoleVariants } from "@angee/ui";
 
 import { useAgentsT } from "../i18n";
@@ -46,12 +47,9 @@ export function AgentProvisioning({
         <ConflictingInstance kind={conflictKind} name={conflictName} pane={pane} />
       ) : null}
       {showRuntime ? (
-        <AgentOperatorRuntime
-          pane={pane}
-          service={service}
-          lifecycle={lifecycle}
-          workspace={workspace}
-        />
+        pane === "service"
+          ? <ServiceRuntimeView service={service} />
+          : <WorkspaceRuntimeView lifecycleStatus={lifecycle} workspace={workspace} />
       ) : conflictName ? null : (
         <div className="flex flex-col items-start gap-2">
           <p className={textRoleVariants({ role: "meta" })}>
@@ -110,46 +108,15 @@ function ConflictingWorkspace({ name }: { name: string }): React.ReactElement {
   );
 }
 
-function AgentOperatorRuntime({
-  pane,
-  service,
-  lifecycle,
-  workspace,
-}: {
-  pane: AgentProvisioningPane;
-  service: string;
-  lifecycle: string;
-  workspace: string;
-}): React.ReactElement {
-  const { status, error } = useWorkspaceStatus(workspace);
-
-  return pane === "service" ? (
-    <ServiceRuntimeView
-      error={error}
-      service={service}
-    />
-  ) : (
-    <WorkspaceRuntimeView
-      error={error}
-      status={status}
-      workspace={workspace}
-      lifecycleStatus={lifecycle}
-    />
-  );
-}
-
 function WorkspaceRuntimeView({
-  error,
   lifecycleStatus,
-  status,
   workspace,
 }: {
-  error: WorkspaceStatusResult["error"];
   lifecycleStatus: string;
-  status: WorkspaceStatusResult["status"];
   workspace: string;
 }): React.ReactElement {
   const t = useAgentsT();
+  const { status, error } = useWorkspaceStatus(workspace);
   const sources = status?.sources ?? [];
   const workspaceError = status?.error ?? "";
 
@@ -178,18 +145,11 @@ function WorkspaceRuntimeView({
   );
 }
 
-function ServiceRuntimeView({
-  error,
-  service,
-}: {
-  error: WorkspaceStatusResult["error"];
-  service: string;
-}): React.ReactElement {
+function ServiceRuntimeView({ service }: { service: string }): React.ReactElement {
   const t = useAgentsT();
 
   return (
     <div className="flex flex-col gap-4">
-      <ErrorBanner description={error?.message ?? null} />
       {service ? (
         <>
           <ServiceRow

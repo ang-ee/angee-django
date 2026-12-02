@@ -16,8 +16,7 @@ export const enAgentsMessages: Record<string, string> = {
   "agent.tabService": "Service",
   "agent.tabWorkspace": "Workspace",
   "agent.tabChat": "Chat",
-  "agent.chatUnavailable":
-    "The agent isn't running yet — provision it to start chatting.",
+  "agent.chatUnavailable": "This agent is currently unavailable for chat.",
   "agent.noChatAgent": "No agent yet",
   "agent.rosterFailed": "Could not load the agents available to chat.",
   "agent.browseTemplates": "Browse agent templates",

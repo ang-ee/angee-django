@@ -5,7 +5,7 @@ import {
 
 import { useAgentsT } from "../i18n";
 import type { AgentChatView } from "../documents";
-import { AgentChooser } from "./AgentChooser";
+import { AgentChooser, useAgentChooserFocus } from "./AgentChooser";
 import { RoutedAgentChat, agentSessionSearch } from "./RoutedAgentChat";
 import { KeptAliveAgents, useOpenedAgents } from "./useOpenedAgents";
 import { agentRosterLabel, useChatAgents } from "./useChatAgents";
@@ -42,20 +42,10 @@ export function AgentSessionsPage(): React.ReactElement {
   const selected = agents.find((agent) => agent.agent_id === selectedId);
   useBreadcrumbLeafLabel(selected && agentRosterLabel(selected, t));
   const onlyAgent = agents.length === 1 ? agents[0] : undefined;
-  const focusAgentId = React.useRef<string | null>(null);
-  const chooseAgent = React.useCallback((id: string) => {
-    focusAgentId.current = id;
+  const navigateToAgent = React.useCallback((id: string) => {
     void navigate({ to: sessionHref(id), search: agentSessionSearch() });
   }, [navigate, sessionHref]);
-  const focusHeading = React.useCallback((heading: HTMLHeadingElement | null) => {
-    if (!heading || focusAgentId.current !== selectedId) return;
-    queueMicrotask(() => {
-      if (heading.isConnected && !heading.closest("[hidden]") && focusAgentId.current === selectedId) {
-        focusAgentId.current = null;
-        heading.focus({ preventScroll: true });
-      }
-    });
-  }, [selectedId]);
+  const { selectAgent, destinationRef } = useAgentChooserFocus(selectedId, navigateToAgent);
 
   React.useEffect(() => {
     if (revalidating || selected || agents.length === 0) return;
@@ -158,7 +148,7 @@ export function AgentSessionsPage(): React.ReactElement {
         {!revalidating && !onlyAgent && <EmptyState
           icon="agent"
           title={t("sessions.chooseConversation")}
-          actions={<AgentChooser agents={agents} value={null} onSelect={chooseAgent} handoffFocusOnSelect />}
+          actions={<AgentChooser agents={agents} value={null} onSelect={selectAgent} handoffFocusOnSelect />}
           fill
         />}
       </>}
@@ -171,7 +161,7 @@ export function AgentSessionsPage(): React.ReactElement {
             agentId={id}
             agentName={agent.agent_name}
             agentLabel={agentRosterLabel(agent, t)}
-            headingRef={id === activeId ? focusHeading : undefined}
+            headingRef={id === activeId ? destinationRef : undefined}
             view={viewForAgent(id)}
             active={id === activeId}
             roster={rail}
