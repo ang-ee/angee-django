@@ -175,7 +175,8 @@ function SearchBoxContent({ search, box, toolbar, remote, inputValue, setInputVa
           className={cn("grid", roomy && !collapsed ? "w-[48rem] grid-cols-3" : "w-[22rem] grid-cols-1")}>
           <SearchPanel search={search} stacked={!roomy || collapsed} lead={collapsed ? input : hidden ? <section
             aria-label={t("search.active")} className="flex flex-wrap gap-1 pb-1">
-            {active.map((item) => <ActiveChip key={item.id} item={item} search={search} onRemove={remove(item)} />)}
+            {active.map((item) => <ActiveChip key={item.id} item={item} search={search}
+              onRemove={removable.includes(item) ? () => search.clear(item.id) : undefined} />)}
           </section> : null} />
         </PopoverContent>
       </PopoverPositioner></PopoverPortal>

@@ -81,6 +81,7 @@ test.each(["inline", "collapsed", "overflow"] as const)("%s fixed grouping has n
   }
   await waitFor(() => expect(screen.queryByRole("button", { name: "Remove Open" })).toBeNull());
   expect(screen.queryByRole("button", { name: "Remove Status" })).toBeNull();
+  if (mode === "overflow") expect(screen.getByRole("dialog", { name: "Search options" })).toBeTruthy();
 });
 
 test("Backspace removes the last chip and Delete removes the focused chip without clearing others on Escape", async () => {
