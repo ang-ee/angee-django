@@ -133,7 +133,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const [checkingSession, setCheckingSession] = React.useState<string | null>(null);
   const accessRefresh = React.useRef<Promise<unknown> | null>(null);
   const nativeSession = endpoint?.session_bootstrap != null;
-  const sessionResource = useModelMetadata(AGENT_SESSION_MODEL)?.resource;
+  const sessionResource = useModelMetadata(nativeSession ? AGENT_SESSION_MODEL : "")?.resource;
   const access = useOne<BaseRecord & Row>({
     resource: refineResourceName(sessionResource),
     id: activeSessionId ?? "",

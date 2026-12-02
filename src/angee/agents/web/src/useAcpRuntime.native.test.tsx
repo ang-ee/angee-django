@@ -698,7 +698,9 @@ test.each(["first-running", "second-running", "completed"] as const)("v2 bracket
     await agent.update("s-1", { sessionUpdate: "tool_call_update", toolCallId: "opaque-tool", title: "First tool", status: "completed" });
     await agent.update("s-1", { sessionUpdate: "agent_message_chunk", messageId: "opaque-after", content: { type: "text", text: "First after queue" } });
   });
-  expect(first.result.current.runtime.thread.getState().messages.find((message) => message.id === "assistant-m-1")?.content.map((part) => part.type)).toEqual(["text", "reasoning", "tool-call", "text"]);
+  const firstContent = first.result.current.runtime.thread.getState().messages.find((message) => message.id === "assistant-m-1")?.content;
+  expect(firstContent?.map((part) => part.type)).toEqual(["text", "tool-call", "text"]);
+  expect(JSON.stringify(firstContent)).not.toContain("First thought after queue");
   await act(async () => { await agent.finish("s-1", "_angee/failed"); });
   const state = first.result.current.runtime.thread.getState();
   expect(state.isRunning).toBe(true);

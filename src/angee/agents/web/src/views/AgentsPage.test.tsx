@@ -3,10 +3,11 @@
 import * as React from "react";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { Form, parsePageActions, type FormProps, type ResourceListProps } from "@angee/ui";
+import { testDataResource } from "@angee/metadata/testing";
+import { Form, ToastProvider, parsePageActions, type FormProps, type ResourceListProps } from "@angee/ui";
 import { createUiTestProviders } from "@angee/ui/testing";
 
-import { AGENT_LIFECYCLE_FIELDS } from "./agent-actions";
+import { AGENT_LIFECYCLE_FIELDS, AGENT_MODEL } from "./agent-actions";
 import { AgentsPage, TemplatesPage } from "./AgentsPage";
 
 // Keep the real declarations and parsers; only the page mount and transports are replaced.
@@ -30,12 +31,15 @@ vi.mock("@angee/iam", () => ({
 vi.mock("./AgentChat", () => ({ AgentChat: () => null }));
 vi.mock("./AgentProvisioning", () => ({ AgentProvisioning: () => null }));
 
-afterEach(() => {
-  cleanup();
-  mocks.props = null;
+const { Provider, clearClients } = createUiTestProviders({
+  resources: [testDataResource(AGENT_MODEL)], router: true,
 });
 
-const { Provider } = createUiTestProviders();
+afterEach(() => {
+  cleanup();
+  clearClients();
+  mocks.props = null;
+});
 
 function formActionIds(): string[] {
   const form = React.Children.toArray(mocks.props?.children).find(
@@ -47,14 +51,14 @@ function formActionIds(): string[] {
 
 describe("agent record page", () => {
   test("declares every lifecycle verb and selects the facts they read", () => {
-    render(<Provider><AgentsPage /></Provider>);
+    render(<Provider><ToastProvider><AgentsPage /></ToastProvider></Provider>);
 
     expect(formActionIds()).toEqual(["provision", "adopt", "replace", "reprovision", "deprovision"]);
     expect(mocks.props?.returning).toEqual(expect.arrayContaining([...AGENT_LIFECYCLE_FIELDS]));
   });
 
   test("templates offer personal agent creation in place of provisioning actions", () => {
-    render(<Provider><TemplatesPage /></Provider>);
+    render(<Provider><ToastProvider><TemplatesPage /></ToastProvider></Provider>);
 
     expect(formActionIds()).toEqual(["create-from-template"]);
     expect(mocks.props?.returning).toContain("permissions");
