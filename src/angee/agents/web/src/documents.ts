@@ -19,6 +19,7 @@ export const AgentChatEndpointMutation = graphql(`
       mcp_servers
       model_handle
       protocol_version
+      session_bootstrap { session_id }
     }
   }
 `);
@@ -44,6 +45,7 @@ export const AgentChatEndpointSchema = v.object({
   mcp_servers: v.record(v.string(), McpServerConfigSchema),
   model_handle: v.string(),
   protocol_version: v.union([v.literal(1), v.literal(2)]),
+  session_bootstrap: v.nullable(v.object({ session_id: v.nullable(v.string()) })),
 });
 
 export type AgentChatEndpoint = v.InferOutput<typeof AgentChatEndpointSchema>;
@@ -104,8 +106,6 @@ export const HomeAgent = graphql(`
       agent_name
       can_chat
       can_configure
-      runs_in_process
-      session_id
     }
   }
 `);

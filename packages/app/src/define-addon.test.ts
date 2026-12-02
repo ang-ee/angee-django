@@ -97,6 +97,14 @@ describe("composeAddons", () => {
     ]);
   });
 
+  test("rejects a page dashboard with no widget during composition", () => {
+    const addon = defineAddon({ id: "desk", dashboards: [{
+      key: "desk.home", title: "Home", revision: "1", editable: false, presentation: "page", widgets: [],
+    }] });
+    expect(() => composeAddons([addon], IDENTITY_CANONICALIZER))
+      .toThrow('Page dashboard "desk.home" must be locked and declare exactly one unarchived widget.');
+  });
+
   test("merges widget and i18n registries", () => {
     const a = defineAddon({
       id: "a",

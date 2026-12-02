@@ -75,7 +75,7 @@ from angee.base.permissions import actor_user_id, instance_actor, require_rebac_
 from angee.base.refs import RecordRef
 from angee.base.validators import get_type_adapter
 from angee.iam.models import ServiceUserMixin
-from angee.iam.permissions import is_authenticated, is_platform_admin
+from angee.iam.permissions import is_authenticated
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.models import IntegrationCreateMode
 from angee.integrate_vcs.registry import VcsOutput, VcsOutputManager
@@ -1636,10 +1636,7 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
     def supports_chat_for(self, user: Any) -> bool:
         """Runtime readiness for this user; the caller still checks ``call`` access."""
 
-        return bool(
-            is_authenticated(user) and user.is_active and self.can_chat
-            and (is_platform_admin(user) or not self.runtime_backend.chat_requires_admin)
-        )
+        return self.can_chat and self.runtime_backend.allows_chat_for(user)
 
     def chat_blocker(self) -> str | None:
         """Return the single refusal for in-process chat availability."""
@@ -2384,7 +2381,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
     """Create conversations under the caller's native REBAC create gate."""
 
     def current_for_agent(self, agent: Any) -> SessionT | None:
-        """Return this actor's latest open session for an in-process agent."""
+        """Select the identity of this actor's latest open in-process session."""
 
         user_id = actor_user_id(current_actor())
         if user_id is None or not agent.runs_in_process:
@@ -2394,6 +2391,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
                 self.filter(agent=agent, user_id=user_id)
                 .exclude(status=SessionStatus.CLOSED)
                 .order_by("-updated_at", "-pk")
+                .only("pk")
                 .first()
             )
 

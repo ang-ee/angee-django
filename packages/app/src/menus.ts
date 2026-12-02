@@ -352,6 +352,7 @@ function resolve(
     removed.set(node.id, {
       id: node.id,
       ...(typeof route === "string" ? { route } : {}),
+      ...(node.fields.params !== undefined ? { params: node.fields.params as MenuEntry["params"] } : {}),
       by,
       ...(parent !== undefined ? { parent } : {}),
       ...(typeof node.fields.label === "string" ? { label: node.fields.label } : {}),

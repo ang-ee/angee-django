@@ -1,13 +1,11 @@
 import * as React from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
-  EmptyState, Glyph, LoadingPanel, NavLink, PrimaryPanePublisher, SessionRail, SessionRailItem, SkeletonText, StatusDot, buttonVariants, useStatusTone, useRouteHref, useRouteRecordId, useRouteSearch, routeSearchParam, updateRouteSearch } from "@angee/ui";
+  EmptyState, Glyph, LoadingPanel, NavLink, PrimaryPanePublisher, SessionRail, SessionRailItem, SkeletonText, StatusDot, buttonVariants, useStatusTone, useRouteHref, useRouteRecordId, useRouteSearch } from "@angee/ui";
 
 import { useAgentsT } from "../i18n";
-import { type AgentChatView } from "../documents";
-import type { AcpSessionNavigation } from "../acp-session";
-import { AgentChat } from "./AgentChat";
-import { AgentSessionsRail } from "./AgentSessionsRail";
+import type { AgentChatView } from "../documents";
+import { RoutedAgentChat, agentSessionSearch } from "./RoutedAgentChat";
 import { KeptAliveAgents, useOpenedAgents } from "./useOpenedAgents";
 import { useRunningAgents } from "./useRunningAgents";
 
@@ -19,7 +17,7 @@ import { useRunningAgents } from "./useRunningAgents";
  * component returns only the conversation content. The URL `:id`
  * is the single owner of which agent is shown — the rail rows and the heal-redirect both
  * write it, and the page's parent route stays mounted across `:id` changes, which is the
- * substrate keep-alive needs. Each opened agent renders one stable `<AgentChat>` and only
+ * substrate keep-alive needs. Each opened agent renders one stable `<RoutedAgentChat>` and only
  * the selected one is shown (the rest hidden but kept alive), so switching back restores
  * that agent's own transcript with zero cross-wiring — the exact keep-alive owners
  * `useOpenedAgents`/`KeptAliveAgents` share with the side-chatter, so the two switchers can
@@ -33,10 +31,6 @@ export function AgentSessionsPage(): React.ReactElement {
   const routeHref = useRouteHref();
   const selectedId = useRouteRecordId() ?? null;
   const search = useRouteSearch();
-  const selectedSessionId = routeSearchParam(search, "session") || undefined;
-  const navigateSession = React.useCallback((id: string, replace = false) => {
-    void navigate({ to: ".", search: updateRouteSearch({ session: id }), replace, state: true });
-  }, [navigate]);
   const agentsHref = routeHref("agents.agents");
   const sessionHref = React.useCallback(
     (id: string) => routeHref("agents.session", { id }),
@@ -51,12 +45,12 @@ export function AgentSessionsPage(): React.ReactElement {
   const selectedRunning = agents.find((agent) => agent.id === selectedId);
 
   // Heal the URL: no id — or an id that is not a running agent (a deep-link to a stopped or
-  // removed one) — falls through to the first running agent, so we never mount an `AgentChat`
+  // removed one) — falls through to the first running agent, so we never mount a chat
   // for an id that would error on `mintEndpoint`.
   React.useEffect(() => {
     const first = agents[0];
     if (first && (!selectedId || !selectedRunning)) {
-      void navigate({ to: sessionHref(first.id), search: updateRouteSearch({ session: undefined }), replace: true });
+      void navigate({ to: sessionHref(first.id), search: agentSessionSearch(), replace: true });
     }
   }, [selectedId, selectedRunning, agents, navigate, sessionHref]);
 
@@ -113,7 +107,7 @@ export function AgentSessionsPage(): React.ReactElement {
               />
             }
             handle={agent.model?.name ?? undefined}
-            render={<NavLink href={router.buildLocation({ to: sessionHref(agent.id), search: updateRouteSearch({ session: undefined })(search) }).href} variant="inline" />}
+            render={<NavLink href={router.buildLocation({ to: sessionHref(agent.id), search: agentSessionSearch()(search) }).href} variant="inline" />}
           >
             {agent.name}
           </SessionRailItem>
@@ -134,65 +128,30 @@ export function AgentSessionsPage(): React.ReactElement {
   // Empty: no running agent → the provision call-to-action (no rail to switch).
   if (agents.length === 0) {
     return (
-      <>
-        <PrimaryPanePublisher node={rail} />
-        <EmptyState
-          icon="agent"
-          title={t("agent.noRunningAgent")}
-          description={t("agent.chatUnavailable")}
-          actions={
-            <NavLink className={buttonVariants({ variant: "primary", size: "sm" })} href={agentsHref} variant="unstyled">
-              {t("agent.setupAssistant")}
-            </NavLink>
-          }
-          fill
-        />
-      </>
+      <EmptyState
+        icon="agent"
+        title={t("agent.noRunningAgent")}
+        description={t("agent.chatUnavailable")}
+        actions={
+          <NavLink className={buttonVariants({ variant: "primary", size: "sm" })} href={agentsHref} variant="unstyled">
+            {t("agent.setupAssistant")}
+          </NavLink>
+        }
+        fill
+      />
     );
   }
 
-  // Keep-alive substrate, shared with the side-chatter via `useOpenedAgents` /
-  // `KeptAliveAgents`: one stable `<AgentChat>` per opened agent, only the selected
-  // shown (the rest hidden via the bare `hidden` attribute, so their `role="status"`
-  // live regions are silent). The full-page bar shows the static agent label — the
-  // rail is the switcher here, so no in-chat chooser props are passed. The documented
-  // fallback (a single `<AgentChat key={activeId}>`) is leak-free too but would drop the
-  // prior in-browser transcript on every switch; keep-alive is chosen to avoid that.
   return (
-    <>
-      <PrimaryPanePublisher node={rail} />
-      <div className="min-w-0 flex-1 min-h-0">
-        <KeptAliveAgents
-          openedIds={openedIds}
-          selectedId={activeId}
-          renderAgent={(id) => agents.some((agent) => agent.id === id) ? (
-            <AgentChat
-              agentId={id}
-              view={viewForAgent(id)}
-              sessionId={id === activeId ? selectedSessionId : undefined}
-              onSessionChange={(sessionId) => { if (id === activeId) navigateSession(sessionId); }}
-              renderSessionNavigation={(sessions) => id === activeId ? <SessionNavigation rail={rail} sessions={sessions} selectedId={selectedSessionId} navigate={navigateSession} /> : null}
-            />
-          ) : null}
-        />
-      </div>
-    </>
+    <div className="min-w-0 flex-1 min-h-0">
+      {!activeId && <PrimaryPanePublisher node={rail} />}
+      <KeptAliveAgents
+        openedIds={openedIds}
+        selectedId={activeId}
+        renderAgent={(id) => agents.some((agent) => agent.id === id) ? (
+          <RoutedAgentChat agentId={id} view={viewForAgent(id)} active={id === activeId} roster={rail} />
+        ) : null}
+      />
+    </div>
   );
-}
-
-function SessionNavigation({ rail, sessions, selectedId, navigate }: { rail: React.ReactNode; sessions: AcpSessionNavigation; selectedId?: string; navigate: (id: string, replace?: boolean) => void }): React.ReactElement {
-  // Dispatch each route selection once; a newly created id precedes its URL update.
-  const routedSession = React.useRef<string | undefined>(undefined);
-  React.useEffect(() => {
-    if (!selectedId && sessions.currentId) navigate(sessions.currentId, true);
-    else if (sessions.ready && selectedId && selectedId !== routedSession.current) {
-      routedSession.current = selectedId;
-      if (selectedId !== sessions.currentId) sessions.select(selectedId, sessions.items.find((item) => item.sessionId === selectedId)?.cwd ?? "/workspace");
-    }
-  }, [selectedId, sessions.currentId, sessions.ready, sessions.items, sessions.select, navigate]);
-  const node = React.useMemo(() => <div className="flex h-full min-h-0 flex-col">
-    {rail}
-    <AgentSessionsRail sessions={{ ...sessions, select: (id) => navigate(id) }} />
-  </div>, [rail, sessions, navigate]);
-  return <PrimaryPanePublisher node={node} />;
 }

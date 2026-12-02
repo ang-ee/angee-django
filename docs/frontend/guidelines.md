@@ -1674,16 +1674,22 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   [ACP runtime](../../src/angee/agents/web/src/useAcpRuntime.ts), selecting the
   SDK version from its endpoint.
 - **Agent sessions are URL selections, created on intent.** The
-  [sessions page](../../src/angee/agents/web/src/views/AgentSessionsPage.tsx)
-  owns `?session=` through route search; the ACP runtime restores known/newest
-  sessions and creates on first send or New session. Native Query pages own the list.
+  [routed chat](../../src/angee/agents/web/src/views/RoutedAgentChat.tsx)
+  owns `?session=` and the primary pane for the sessions page and page chat widget.
+  New and history selections push a location. Automatic restoration and first send
+  fill an empty selection by replacement. At bind time the ACP runtime prefers an
+  explicit id, then the native endpoint's latest open session; external runtimes
+  can discover their newest session through ACP. Reconnect preserves the binding.
+  Native Query pages own the list, with the history observer active only for the
+  visible routed chat. The app's pending and active View As states pause ACP transport.
 - **ACP view context follows the protocol owner.** The
   [runtime](../../src/angee/agents/web/src/useAcpRuntime.ts) derives Current view
   attachment from the session's sent prompts: first/changed views attach automatically,
   sending consumes the badge, and users can remove or reattach it. Replayed history
   without a known normalized envelope starts unsent. V2 sends context on session
   creation and attached prompts for server rendering; v1 retains its rendered carrier.
-  Native assistant-ui thread/message identities follow ACP session/message ids.
+  General chats omit the view and use neither carrier. Native assistant-ui
+  thread/message identities follow ACP session/message ids.
 - **Relation widgets follow the SDL field kind** — a nested object FK
   (`kind:"relation"`) auto-wires to a creatable `many2one` picker; a to-one FK a
   node projects as a bare `ID` scalar auto-wires too, but as a scalar-id relation:

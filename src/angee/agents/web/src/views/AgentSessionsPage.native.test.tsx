@@ -6,9 +6,10 @@ import { PrimaryPaneTestHost, ShellPageTestProviders } from "@angee/app/testing"
 import { createRouteHref } from "@angee/ui/runtime";
 
 import { FakeAcpAgent } from "../acp-test-agent";
-import { createAcpTestProviders } from "../acp-test-providers";
+import { createAcpTestProviders, type AcpProviderOptions } from "../acp-test-providers";
 import agents from "../index";
 import { AgentSessionsPage } from "./AgentSessionsPage";
+import { RoutedAgentChat } from "./RoutedAgentChat";
 
 const transport = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("../acp-transport", async (original) => ({
@@ -21,14 +22,19 @@ const href = createRouteHref(agents.routes ?? []);
 const disposals: Array<() => void> = [];
 afterEach(() => { cleanup(); disposals.splice(0).forEach((dispose) => dispose()); });
 
-function mount(agent: FakeAcpAgent, location = "/agents/sessions/agt-1?keep=scope") {
-  const providers = createAcpTestProviders(agent);
+function mount(
+  agent: FakeAcpAgent,
+  location = "/agents/sessions/agt-1?keep=scope",
+  options: AcpProviderOptions = {},
+  Page = AgentSessionsPage,
+) {
+  const providers = createAcpTestProviders(agent, agent.version, options);
   disposals.push(() => agent.close(), providers.clearClients);
   transport.open.mockImplementation(agent.open);
   const root = createRootRoute();
   const route = createRoute({ getParentRoute: () => root, path: "/agents/sessions/$id",
     validateSearch: (search: Record<string, unknown>) => search,
-    component: () => <><AgentSessionsPage /><PrimaryPaneTestHost /></>,
+    component: () => <><Page /><PrimaryPaneTestHost /></>,
   });
   const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: [location] }) });
   const mounted = render(<providers.Provider><ShellPageTestProviders><RouterProvider router={router} /></ShellPageTestProviders></providers.Provider>);
@@ -58,6 +64,15 @@ describe.each([1, 2] as const)("ACP v%s sessions page", (version) => {
     await waitFor(() => expect(agent.sessions.size).toBe(4));
     await waitFor(() => expect(mounted.router.state.location.search).toEqual({ keep: "scope", session: "s-4" }));
     await waitFor(() => expect(screen.queryByText("Earlier answer")).toBeNull());
+    expect(mounted.router.history.length).toBe(3);
+    await act(async () => { mounted.router.history.back(); });
+    await screen.findByText("Earlier answer");
+    await act(async () => { mounted.router.history.back(); });
+    await screen.findByText("Latest answer");
+    await act(async () => { mounted.router.history.forward(); });
+    await screen.findByText("Earlier answer");
+    expect(agent.restored.map(({ sessionId }) => sessionId)).toEqual([newest, first, first, newest, first]);
+    expect(mounted.router.state.location.search).toEqual({ keep: "scope", session: first });
     const cached = mounted.providers.clients[0]?.getQueryCache().getAll().find((query) => query.queryKey.includes("acp"));
     expect(cached?.state.data).toMatchObject({ pages: expect.any(Array), pageParams: expect.any(Array) });
   });
@@ -105,6 +120,8 @@ test("reload mid-turn restores the URL session and follows its live output", asy
   await act(async () => { await agent.chunk("s-1", "Before reload"); });
   await screen.findByText("Before reload");
   await waitFor(() => expect(first.router.state.location.search.session).toBe("s-1"));
+  expect(first.router.history.length).toBe(1);
+  expect(screen.getByPlaceholderText("Message the agent…")).toBe(input);
   const location = first.router.state.location.href;
   first.unmount();
   const second = mount(agent, location);
@@ -140,4 +157,30 @@ test.each([{ list: false, load: true, resume: false }, { list: true, load: false
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(agent.promptCalls).toBe(1));
   await screen.findByRole("button", { name: "Live session" });
+});
+
+test("an inactive kept-alive chat keeps its socket but has no route selection or history observer", async () => {
+  const agent = new FakeAcpAgent(2);
+  const first = await agent.history("First conversation", "Earlier answer");
+  const second = await agent.history("Second conversation", "Later answer");
+  function Page() {
+    return <>
+      <RoutedAgentChat agentId="active" />
+      <div hidden><RoutedAgentChat agentId="inactive" active={false} /></div>
+    </>;
+  }
+  const mounted = mount(agent, `/agents/sessions/agt-1?session=${first}`, { sessionBootstrap: { session_id: null } }, Page);
+  await screen.findByText("Earlier answer");
+  await waitFor(() => expect(agent.initialized).toHaveLength(2));
+  const input = screen.getByRole("textbox");
+  expect(screen.getAllByRole("navigation", { name: "Sessions" })).toHaveLength(1);
+  expect(agent.restored.map(({ sessionId }) => sessionId)).toEqual([first]);
+  const cache = mounted.providers.clients[0]?.getQueryCache();
+  const inactive = cache?.getAll().find((query) => query.queryKey.includes("inactive"));
+  expect(inactive?.getObserversCount() ?? 0).toBe(0);
+  fireEvent.click(await screen.findByRole("button", { name: /Second conversation/ }));
+  await screen.findByText("Later answer");
+  expect(agent.restored.map(({ sessionId }) => sessionId)).toEqual([first, second]);
+  expect(agent.opened).toHaveLength(3);
+  expect(screen.getByRole("textbox")).toBe(input);
 });
