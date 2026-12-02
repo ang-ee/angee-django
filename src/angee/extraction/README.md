@@ -64,7 +64,15 @@ finalizes the held candidate without another inference call.
 An extraction reports whether a mapping model is configured. If a needed model
 is absent or unusable, `infer_evidence` settles on `inference_failed` with a
 reader-facing reason so the graph can route to review; implementation failures
-still fail the step.
+still fail the step. Provider refusals retain safe diagnostic codes under the
+outcome without replacing the evidence or source-hold decision. Recovery and
+replay can show the same reason without exposing provider response content.
+Transient requests retain a safe reason on the workflow attempt and retry hold.
+Retry and duplicate-effect acknowledgement follow the usual workflow policy.
+
+A registered profile can supply trusted `mapping_instructions` to guide the
+mapping request. The default is empty. The inference owner still treats all
+retained evidence as untrusted data and derives source claims locally.
 
 Acquisition and inference run as IO steps with fenced heartbeats, declared retry
 policy and retained artifacts. Non-idempotent inference marks its effect before
