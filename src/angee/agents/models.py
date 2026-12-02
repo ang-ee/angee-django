@@ -2670,10 +2670,16 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             raise ValidationError("Closed conversations cannot be shared.")
 
     def matches_context(self, *, agent: Agent, context: Mapping[str, Any], actor: Any) -> bool:
-        """Match a conversation to a workflow subject without revealing the retained envelope."""
+        """Match the retained JSON object to a workflow subject without revealing it."""
 
         self.require_access("read", actor)
-        return self.agent_id == agent.pk and type(self)._base_manager.filter(pk=self.pk, context=context).exists()
+        if self.agent_id != agent.pk:
+            return False
+        retained = (
+            type(self)._base_manager.using(self._state.db)
+            .filter(pk=self.pk).values_list("context", flat=True).first()
+        )
+        return retained == context
 
     def post(
         self, text: str, *, context: Mapping[str, Any] = MappingProxyType({}), actor: Any = None,

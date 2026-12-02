@@ -10,7 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 from rebac import actor_context, generic_target, to_object_ref
 
 from angee.agents.context import record_view_context
-from angee.agents.models import ACTIVE_TURN_STATUSES, AgentTurn, SessionStatus, TurnStatus
+from angee.agents.models import ACTIVE_TURN_STATUSES, SessionStatus, TurnStatus
 from angee.agents.protocol import TURN_FAILURE_MESSAGE
 from angee.base.models.identity import public_id_of
 from angee.jobs.timeouts import task_time_budget
@@ -43,9 +43,8 @@ class GroundingPolicy(BaseModel):
     search: tuple[ToolName, ...] = ()
     fetch: tuple[ToolName, ...] = ()
 
-    def unmet(self, turn: AgentTurn, *, actor: Any) -> str | None:
+    def unmet(self, calls: tuple[tuple[str, str | None], ...]) -> str | None:
         """Name each requirement without a completed call, then every call the turn made."""
-        calls = turn.tool_progress(actor=actor)
         completed = {name for name, status in calls if status == "completed"}
         missing = [
             f"{requirement} needs a completed {' or '.join(names)} call"
@@ -154,7 +153,7 @@ class StartConversation(Step[ConversationInput, ConversationOutput, StartConvers
             ):
                 raise ValidationError("The retained turn belongs to a different conversation.")
             if turn.status == TurnStatus.COMPLETED and turn.text.strip():
-                ungrounded = ctx.config.grounding.unmet(turn, actor=ctx.actor)
+                ungrounded = ctx.config.grounding.unmet(turn.tool_progress(actor=ctx.actor))
             retry = ctx.step_run.retries > retained.retry and (
                 turn.status in (TurnStatus.FAILED, TurnStatus.CANCELED) or ungrounded is not None
             )
