@@ -1,5 +1,8 @@
 import * as React from "react";
-import { ActionMenu, ActionTrigger, Alert, Button, ChatBar, ChatBubble, ChatTypingIndicator, ContextBlock, Dialog, DropdownMenu, ErrorBanner, Glyph, InlineEmpty, MessageActions, MessageAttachmentChip, MessageComposer, MessageComposerHint, MessageReasoningFrame, MetaGrid, StatusBadge, StatusDot, Textarea, ToolFallback, titleCase, useStatusTone, useUiT } from "@angee/ui";
+import { ShareAccessDialog } from "@angee/iam";
+import { holdsPermission, rowPublicId, type Row } from "@angee/metadata";
+import { ActionMenu, ActionTrigger, Alert, Button, ChatBar, ChatBubble, ChatTypingIndicator, ContextBlock, Dialog, DropdownMenu, ErrorBanner, Glyph, InlineEmpty, MessageActions, MessageAttachmentChip, MessageComposer, MessageComposerHint, MetaGrid, StatusBadge, StatusDot, Textarea, titleCase, useActionOutcomeMutation, useActionResultRun, useConfirm, useStatusTone, useUiT } from "@angee/ui";
+import type { ActionFieldName } from "@angee/gql/console/actions";
 import {
   ActionBarPrimitive,
   AssistantRuntimeProvider,
@@ -12,7 +15,6 @@ import {
   useMessage,
   unstable_useThreadMessageIds,
   type ImageMessagePartComponent,
-  type ReasoningMessagePartComponent,
   type TextMessagePartComponent,
   type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
@@ -21,7 +23,7 @@ import type { Root } from "hast";
 import { Streamdown, defaultRehypePlugins } from "streamdown";
 import { visit } from "unist-util-visit";
 
-import { useAcpRuntime, type AcpRuntime } from "../useAcpRuntime";
+import { AGENT_SESSION_MODEL, useAcpRuntime, type AcpRuntime } from "../useAcpRuntime";
 import type { AcpSessionCreation, AcpSessionNavigation } from "../acp-session";
 import { useAgentsT } from "../i18n";
 import { AgentChooser } from "./AgentChooser";
@@ -52,8 +54,8 @@ export interface AgentChatProps {
 /**
  * Chat with an agent over ACP. The
  * surface is the `@angee/ui` chat primitives: a dense top bar (an agent chooser + a single
- * ⋯ overflow holding conversation actions), streamed markdown replies, reasoning frames,
- * and tool-call cards. `modelHandle` (when known) labels the agent's model in the bar + the
+ * ⋯ overflow holding conversation actions), streamed markdown replies, and published tool
+ * status and sources. `modelHandle` (when known) labels the agent's model in the bar + the
  * Settings dialog.
  *
  * With a roster and selection callback, the bar switches between per-agent chats.
@@ -97,6 +99,10 @@ function AgentChatContent({
     error,
     reconnect,
     sessions,
+    sessionRecord,
+    canPost,
+    canCancel,
+    canInspect,
     mcpServers,
     availableCommands,
     imageSupported,
@@ -107,8 +113,8 @@ function AgentChatContent({
   } = runtimeState;
   const effectiveModelHandle = runtimeState.modelHandle || modelHandle;
   const ready = !readOnly && status === "ready";
-  const canEdit = ready && !sessionChanging;
-  const canStop = ready && runtimeState.sessions.currentId !== null;
+  const canEdit = canPost && !sessionChanging;
+  const nativeSessionId = rowPublicId(sessionRecord);
   const statusLabel = readOnly ? uiT("viewAs.readOnly") : t(`chat.status.${status}`);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const composerRef = React.useRef<HTMLTextAreaElement>(null);
@@ -158,13 +164,19 @@ function AgentChatContent({
             </span>
           </>
         }
-        end={
+        end={<>
+          {ready && nativeSessionId && holdsPermission(sessionRecord, "share") ? (
+            <SessionShare key={nativeSessionId} sessionId={nativeSessionId} record={sessionRecord} />
+          ) : null}
           <ActionMenu label={null} aria-label={t("chat.conversationOptions")}
             glyph="more-horizontal" size="iconSm" align="end">
-            {!renderSessionNavigation && <>
+            {!renderSessionNavigation && sessions.canCreate && <>
               <NewConversationAction sessions={sessions} />
               <DropdownMenu.Separator />
             </>}
+            {ready && nativeSessionId && holdsPermission(sessionRecord, "close") ? (
+              <CloseSessionAction sessionId={nativeSessionId} disabled={operationPending} onClosed={sessions.refresh} />
+            ) : null}
             <ActionTrigger glyph="settings" onClick={() => setSettingsOpen(true)}>
               {t("chat.settings")}
             </ActionTrigger>
@@ -175,12 +187,12 @@ function AgentChatContent({
               open={settingsOpen}
               onOpenChange={setSettingsOpen}
               modelHandle={effectiveModelHandle}
-              view={readOnly ? undefined : view}
-              mcpServers={mcpServers}
+              view={canInspect ? view : undefined}
+              mcpServers={canInspect ? mcpServers : undefined}
               renderContext={renderContext}
             />
           </ActionMenu>
-        }
+        </>}
       />
       {error !== null ? <ErrorBanner description={error} className="m-3" /> : null}
       <ThreadPrimitive.Root className={page ? "flex min-h-0 flex-1 flex-col items-center px-4 pb-6 sm:px-8" : "flex min-h-0 flex-1 flex-col"}>
@@ -190,7 +202,7 @@ function AgentChatContent({
               {welcome ?? <InlineEmpty label={t("chat.empty")} />}
             </ThreadPrimitive.Empty>
             <Transcript />
-            {!readOnly && runtimeState.permissions.map((permission) => (
+            {canInspect && runtimeState.permissions.map((permission) => (
               <AgentPermission key={permission.id} permission={permission} answer={runtimeState.answerPermission} />
             ))}
           </ThreadPrimitive.Viewport>
@@ -209,7 +221,7 @@ function AgentChatContent({
                   ref={composerRef}
                   render={<Textarea size={page ? "lg" : "md"} presentation={page ? "document" : undefined} resize="none" />}
                   rows={3}
-                  placeholder={ready ? placeholder : statusLabel}
+                  placeholder={ready ? (canPost ? placeholder : t("chat.readOnlySession")) : statusLabel}
                   aria-label={placeholder}
                   disabled={!canEdit}
                 />
@@ -221,6 +233,7 @@ function AgentChatContent({
                     attachRecord={attachRecord}
                     clearRecord={clearRecord}
                     renderContext={renderContext}
+                    canInspect={canInspect}
                   /> : null}
                   <ComposerPrimitive.Attachments>
                     {() => <ComposerImageAttachment readOnly={!canEdit} />}
@@ -238,12 +251,12 @@ function AgentChatContent({
                     </ComposerPrimitive.AddAttachment>
                   ) : null}
                   <ThreadPrimitive.If running={runtimeState.protocolVersion === 2 ? undefined : false}>
-                    <ComposerPrimitive.Send asChild disabled={!ready || operationPending}>
+                    <ComposerPrimitive.Send asChild disabled={!canEdit || operationPending}>
                       <Button type="submit" variant="primary" size="sm">{t("chat.send")}</Button>
                     </ComposerPrimitive.Send>
                   </ThreadPrimitive.If>
                   <ThreadPrimitive.If running>
-                    <ComposerPrimitive.Cancel asChild disabled={!canStop}>
+                    <ComposerPrimitive.Cancel asChild disabled={!canCancel}>
                       <Button type="button" variant="danger" size="sm">{t("chat.stop")}</Button>
                     </ComposerPrimitive.Cancel>
                   </ThreadPrimitive.If>
@@ -255,6 +268,28 @@ function AgentChatContent({
       </ThreadPrimitive.Root>
     </div>
   );
+}
+
+function SessionShare({ sessionId, record }: { sessionId: string; record: Row | null }): React.ReactElement {
+  const [open, setOpen] = React.useState(false);
+  return <ShareAccessDialog resource={AGENT_SESSION_MODEL} targetIds={[sessionId]} record={record}
+    open={open} onOpenChange={setOpen} />;
+}
+
+function CloseSessionAction({ sessionId, disabled, onClosed }: {
+  sessionId: string; disabled: boolean; onClosed: () => void;
+}): React.ReactElement {
+  const t = useAgentsT();
+  const confirm = useConfirm();
+  const settle = useActionResultRun();
+  const [close, state] = useActionOutcomeMutation<ActionFieldName>("close_agent_session", {
+    invalidateModels: [AGENT_SESSION_MODEL], errorNotification: false,
+  });
+  return <ActionTrigger glyph="archive" disabled={disabled || state.fetching} onClick={async () => {
+    if (!await confirm({ title: t("chat.closeTitle"), confirm: t("chat.closeConversation") })) return;
+    const outcome = await settle(() => close(sessionId));
+    if (outcome?.ok) onClosed();
+  }}>{t("chat.closeConversation")}</ActionTrigger>;
 }
 
 function NewConversationAction({ sessions }: { sessions: AcpSessionNavigation }): React.ReactElement {
@@ -361,15 +396,17 @@ function RecordAttachmentChip({
   attachRecord,
   clearRecord,
   renderContext,
+  canInspect,
 }: {
   attached: boolean;
   attachRecord: () => void;
   clearRecord: () => void;
   renderContext: () => Promise<string>;
+  canInspect: boolean;
 }): React.ReactElement {
   const t = useAgentsT();
   const [open, setOpen] = React.useState(false);
-  const context = useRenderedContext(renderContext, open);
+  const context = useRenderedContext(renderContext, canInspect && open);
 
   if (!attached) {
     return <Button type="button" size="sm" variant="ghost" onClick={attachRecord}>{t("chat.attachView")}</Button>;
@@ -379,7 +416,7 @@ function RecordAttachmentChip({
     <>
       <MessageAttachmentChip
         icon={<Glyph name="file" className="h-3 w-3" />}
-        onClick={() => setOpen(true)}
+        onClick={canInspect ? () => setOpen(true) : undefined}
         remove={
           <Button type="button" variant="ghost" size="iconSm" onClick={clearRecord} aria-label={t("chat.removeAttachment")}>
             <Glyph name="x" />
@@ -388,7 +425,7 @@ function RecordAttachmentChip({
       >
         {t("chat.viewAttachment")}
       </MessageAttachmentChip>
-      <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Root open={canInspect && open} onOpenChange={setOpen}>
         <Dialog.Portal>
           <Dialog.Backdrop />
           <Dialog.Content>
@@ -403,7 +440,7 @@ function RecordAttachmentChip({
   );
 }
 
-/** One assistant message: streamed markdown text, reasoning frames, and tool-call cards,
+/** One assistant message: streamed markdown text and published tool status and sources,
  *  with a hover/focus action row to copy the reply text. */
 function AssistantMessage(): React.ReactElement {
   const t = useAgentsT();
@@ -412,12 +449,12 @@ function AssistantMessage(): React.ReactElement {
     <MessagePrimitive.Root className="group mb-3">
       <ChatBubble role="assistant">
         <MessagePrimitive.Parts
-          components={{ Text: AssistantText, Reasoning: ReasoningPart, tools: { Fallback: ToolPart } }}
+          components={{ Text: AssistantText, tools: { Fallback: ToolPart } }}
         />
         {failed ? <StatusBadge value="failed" className="self-start" >{t("chat.failed")}</StatusBadge> : null}
         {/* Pre-token "thinking" dots: only on the last assistant turn that has started but has no
             content yet, and only while the thread is running. `hasContent` flips true the moment
-            the first text/reasoning/tool part streams in, which removes the indicator. */}
+            the first public part streams in, which removes the indicator. */}
         <MessagePrimitive.If last hasContent={false}>
           <ThreadPrimitive.If running>
             <ChatTypingIndicator />
@@ -469,24 +506,12 @@ const AssistantText: TextMessagePartComponent = ({ text }) => (
   </Streamdown>
 );
 
-const ReasoningPart: ReasoningMessagePartComponent = ({ text }) => (
-  <MessageReasoningFrame>{text}</MessageReasoningFrame>
-);
-
 const ToolPart: ToolCallMessagePartComponent = ({ toolName, args }) => {
-  // The ACP status/input/result/isError ride the tool part's `args` bag (set in
-  // `convertMessage`); `ToolFallback` renders them.
-  const bag = args as { status?: string; input?: unknown; result?: unknown; isError?: boolean };
+  const { status, sources } = args;
   return (
     <>
-      <ToolFallback
-        toolName={toolName}
-        status={bag.status}
-        input={bag.input}
-        result={bag.result}
-        isError={bag.isError === true}
-      />
-      {bag.status === "completed" && bag.isError !== true ? <ToolResultLinks result={bag.result} /> : null}
+      {typeof status === "string" ? <StatusBadge value={status} title={toolName} /> : null}
+      {status === "completed" ? <ToolResultLinks sources={sources} /> : null}
     </>
   );
 };
@@ -506,7 +531,7 @@ function SettingsDialog({
   onOpenChange: (open: boolean) => void;
   modelHandle?: string;
   view?: AgentChatView;
-  mcpServers: Record<string, McpServerConfig>;
+  mcpServers?: Record<string, McpServerConfig>;
   renderContext: () => Promise<string>;
 }): React.ReactElement {
   const t = useAgentsT();
@@ -540,19 +565,19 @@ function SessionInfo({
 }: {
   modelHandle?: string;
   view?: AgentChatView;
-  mcpServers: Record<string, McpServerConfig>;
+  mcpServers?: Record<string, McpServerConfig>;
   renderContext: () => Promise<string>;
 }): React.ReactElement {
   const t = useAgentsT();
   const context = useRenderedContext(renderContext, view !== undefined);
 
-  const servers = Object.keys(mcpServers);
+  const servers = Object.keys(mcpServers ?? {});
   return (
     <div className="space-y-3">
       <MetaGrid rows={[
         [t("chat.model"), modelHandle || "—"],
         ...(view ? [[t("chat.viewLabel"), t("chat.viewOf", { kind: titleCase(view.kind), type: view.type })] as const] : []),
-        [t("chat.mcpServers"), servers.length === 0 ? "—" : servers.join(", ")],
+        ...(mcpServers ? [[t("chat.mcpServers"), servers.length === 0 ? "—" : servers.join(", ")] as const] : []),
       ]} />
       {view && <ContextBlock label={t("chat.context")}>{context || "—"}</ContextBlock>}
     </div>

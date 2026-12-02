@@ -17,6 +17,7 @@ export interface AcpSessionNavigation {
   unavailableId?: string;
   available: boolean;
   ready: boolean;
+  canCreate: boolean;
   items: readonly SessionInfo[];
   loading: boolean;
   error: string | null;

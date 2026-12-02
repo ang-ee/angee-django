@@ -10,8 +10,8 @@ import { KeptAliveAgents, useOpenedAgents } from "./useOpenedAgents";
 import { useChatAgents } from "./useChatAgents";
 
 /**
- * The full-page agent sessions view: shared rails select the callable agent and its
- * ACP session; the selected session's replay and live conversation fill the rest.
+ * The full-page sessions view: shared rails select the agent and an accessible
+ * ACP session. The selected session's replay and live conversation fill the rest.
  *
  * The rail is published into the shell's primary (left explorer) pane; this
  * component returns only the conversation content. The URL `:id`
@@ -31,7 +31,7 @@ export function AgentSessionsPage(): React.ReactElement {
   const routeHref = useRouteHref();
   const selectedId = useRouteRecordId() ?? null;
   const search = useRouteSearch();
-  const agentsHref = routeHref("agents.agents");
+  const templatesHref = routeHref("agents.templates");
   const sessionHref = React.useCallback(
     (id: string) => routeHref("agents.session", { id }),
     [routeHref],
@@ -82,9 +82,9 @@ export function AgentSessionsPage(): React.ReactElement {
         label={t("sessions.railLabel")}
         className="h-auto max-h-[40%] shrink-0"
         action={
-          <NavLink className={buttonVariants({ variant: "ghost", size: "sm" })} href={agentsHref} variant="unstyled">
+          <NavLink className={buttonVariants({ variant: "ghost", size: "sm" })} href={templatesHref} variant="unstyled">
             <Glyph name="plus" />
-            {t("sessions.new")}
+            {t("agent.browseTemplates")}
           </NavLink>
         }
       >
@@ -106,7 +106,7 @@ export function AgentSessionsPage(): React.ReactElement {
         ))}
       </SessionRail>
     );
-  }, [agentsHref, loading, agents, selectedId, sessionHref, statusTone, t, router, search]);
+  }, [templatesHref, loading, agents, selectedId, sessionHref, statusTone, t, router, search]);
   // Loading: a skeleton conversation pane beside the skeleton rail rows above.
   if (loading) {
     return (
@@ -126,8 +126,8 @@ export function AgentSessionsPage(): React.ReactElement {
         icon="agent"
         title={t("agent.noChatAgent")}
         actions={
-          <NavLink className={buttonVariants({ variant: "primary", size: "sm" })} href={agentsHref} variant="unstyled">
-            {t("agent.setupAssistant")}
+          <NavLink className={buttonVariants({ variant: "primary", size: "sm" })} href={templatesHref} variant="unstyled">
+            {t("agent.browseTemplates")}
           </NavLink>
         }
         fill
