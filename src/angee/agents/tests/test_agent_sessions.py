@@ -185,7 +185,9 @@ def test_session_delete_refuses_a_hidden_turn_claimed_after_collection(session: 
     pending = session.post("Claim after collection")
     other = get_user_model().objects.create_user(username="hidden-claim-session-user")
     with system_context(reason="test.agents.hidden_claim.user"):
+        # Simulate a pending turn whose original conversation the deleting actor cannot read.
         session.user = other
+        session.allow_immutable_save("user_id")
         session.save(update_fields=["user"])
     target = AgentSession.objects.with_action("delete").get(pk=session.pk)
     assert not target.turns.exists()

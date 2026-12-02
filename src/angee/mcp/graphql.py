@@ -69,6 +69,8 @@ _SCALAR_JSON = {
     "ID": "string",
     "String": "string",
     "DateTime": "string",
+    "Date": "string",
+    "Decimal": "string",
 }
 """GraphQL scalar name → JSON Schema ``type``. ``JSON`` maps to an unconstrained schema."""
 

@@ -288,7 +288,7 @@ class SessionAgent(ABC):
                 return
             self.attachments.setdefault(session_id, _Attachment(session))
             turns = await self._db(
-                lambda: list(session.turns.with_actor(self.user).order_by("index")),
+                lambda: list(self._session(session_id).turns.with_actor(self.user).order_by("index")),
                 thread_sensitive=False,
             )
             await self._restore(session_id, turns, replay=replay)
