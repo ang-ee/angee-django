@@ -39,13 +39,10 @@ class _AppendOnlyWritesMixin(ClosedUpdateQuerySet[_ModelT], OwnerDeleteQuerySet[
     ) -> list[_ModelT]:
         """Reject conflict handling before asking the owner to admit inserts."""
 
-        if ignore_conflicts:
+        if ignore_conflicts or update_conflicts:
             raise self.immutable_error("bulk_create")
-        if not update_conflicts:
-            self.validate_insert()
-        return super().bulk_create(
-            objs, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields,
-        )
+        self.validate_insert()
+        return self.owner_bulk_create(objs, batch_size=batch_size)
 
     def owner_bulk_create(self, objs: Iterable[_ModelT], *, batch_size: int | None = None) -> list[_ModelT]:
         """Protected API: insert an owner-validated batch through downstream guards."""

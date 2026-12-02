@@ -269,7 +269,7 @@ class OllamaInferenceBackend(OpenAIInferenceBackend):
                 follow_redirects=False,
             ),
         ) as client:
-            return client.system_one(state=state, questions=questions, model=self._provider_model(handle))
+            return client.system_one(state=state, questions=questions, model=self.native_model_handle(handle))
 
     def _build_embedding_model(self, handle: str, client: Any) -> OpenAIEmbeddingModel:
         """Use Ollama's native provider identity over its OpenAI-compatible embeddings API."""
