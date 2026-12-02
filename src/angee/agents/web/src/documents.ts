@@ -133,6 +133,7 @@ export const HomeAgent = graphql(`
       agent_name
       can_chat
       can_configure
+      can_configure_tools
     }
   }
 `);

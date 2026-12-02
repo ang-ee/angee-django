@@ -73,6 +73,31 @@ function formActions(props = mocks.props) {
   return parsePageActions(formChildren(props));
 }
 
+function renderToolsRecord({ canConfigureTools = true, nativeReadToolsOnly = false } = {}) {
+  const readable = { readable: true, aggregatable: false, requiredOnCreate: false };
+  const writable = { ...readable, creatable: true, updatable: true };
+  const projected = { ...readable, creatable: false, updatable: false };
+  const resources = [
+    testDataResource(AGENT_MODEL, { fields: [
+      { ...writable, name: "mcp_tools", kind: "list", relationModelLabel: "agents.MCPTool" },
+      { ...writable, name: "mcp_servers", kind: "list", relationModelLabel: "agents.MCPServer" },
+      { ...writable, name: "resource_reader", kind: "scalar", scalar: "Boolean" },
+      { ...projected, name: "permissions", kind: "list", scalar: "String" },
+      { ...projected, name: "native_read_tools_only", kind: "scalar", scalar: "Boolean" },
+      { ...projected, name: "runs_in_process", kind: "scalar", scalar: "Boolean" },
+    ] }),
+    testDataResource("agents.MCPTool"),
+    testDataResource("agents.MCPServer"),
+  ];
+  mocks.formRecord = {
+    id: "agt_test", name: "Test agent", can_chat: true, runs_in_process: true, expects_service: false,
+    permissions: canConfigureTools ? ["connect", "write", "configure_tools"] : ["connect", "write"],
+    native_read_tools_only: nativeReadToolsOnly, mcp_tools: [], mcp_servers: [], resource_reader: false,
+  };
+  mocks.requestedTab = "tools";
+  render(<Provider resources={resources}><ToastProvider><AgentsPage /></ToastProvider></Provider>);
+}
+
 describe("agent record page", () => {
   test("declares every lifecycle verb and selects the facts they read", () => {
     render(<Provider><ToastProvider><AgentsPage /></ToastProvider></Provider>);
@@ -121,29 +146,32 @@ describe("agent record page", () => {
     }
   });
 
-  test("the routed Tools pane shows the native tool, server and reader controls", async () => {
-    const writable = { readable: true, aggregatable: false, creatable: true, updatable: true, requiredOnCreate: false };
-    const resources = [
-      testDataResource(AGENT_MODEL, { fields: [
-        { ...writable, name: "mcp_tools", kind: "list", relationModelLabel: "agents.MCPTool" },
-        { ...writable, name: "mcp_servers", kind: "list", relationModelLabel: "agents.MCPServer" },
-        { ...writable, name: "resource_reader", kind: "scalar", scalar: "Boolean" },
-      ] }),
-      testDataResource("agents.MCPTool"),
-      testDataResource("agents.MCPServer"),
-    ];
-    mocks.formRecord = {
-      id: "agt_test", name: "Test agent", can_chat: true, runs_in_process: true,
-      expects_service: false, permissions: ["connect", "write"], mcp_tools: [], mcp_servers: [], resource_reader: false,
-    };
-    mocks.requestedTab = "tools";
-    render(<Provider resources={resources}><ToastProvider><AgentsPage /></ToastProvider></Provider>);
+  test("the routed Tools pane shows editable native controls for a compatible runtime", async () => {
+    renderToolsRecord();
 
-    expect((await screen.findByRole("tab", { name: "Tools" })).getAttribute("aria-selected")).toBe("true");
+    await screen.findByRole("tab", { name: "Tools", selected: true });
     expect(screen.getByRole("combobox", { name: /mcp tools/i })).toBeTruthy();
     expect(screen.getByRole("combobox", { name: /mcp servers/i })).toBeTruthy();
     expect(screen.getByRole("switch", { name: /resource reader/i })).toBeTruthy();
     expect(screen.queryByText("Test agent conversation")).toBeNull();
+  });
+
+  test("an agent editor needs the tool configuration permission to edit Tools", async () => {
+    renderToolsRecord({ canConfigureTools: false });
+
+    await screen.findByText(/angee data access follows the agent’s permissions/i);
+    expect(screen.queryByRole("combobox", { name: /mcp tools/i })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: /mcp servers/i })).toBeNull();
+    expect(screen.queryByRole("switch", { name: /resource reader/i })).toBeNull();
+  });
+
+  test("a native read-only runtime omits MCP servers and the generated resource readers", async () => {
+    renderToolsRecord({ nativeReadToolsOnly: true });
+
+    await screen.findByText(/this runtime accepts only selected native read tools/i);
+    expect(screen.getByRole("combobox", { name: /mcp tools/i })).toBeTruthy();
+    expect(screen.queryByText("Connect MCP servers to the agent.")).toBeNull();
+    expect(screen.queryByText("Enable the generated resource readers.")).toBeNull();
   });
 
   test("explains a saved private model without making the picker depend on draft values", async () => {

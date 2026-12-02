@@ -22,19 +22,19 @@ export default function AngeeWidget({ presentation }: DashboardWidgetRenderProps
 
   if (query.isLoading) return <LoadingPanel />;
   if (!query.data && query.error) return <ErrorBanner description={t("home.loadFailed")} />;
-  const configureHref = agent?.can_configure
-    ? recordTargetHref(routeHref("agents.agent", { id: agent.agent_id }), { tab: AGENT_TOOLS_TAB })
-    : undefined;
   if (!agent?.can_chat) return <EmptyState
     title={greeting}
-    description={t(configureHref ? "home.setup" : "home.unavailable")}
+    description={t(agent?.can_configure ? "home.setup" : "home.unavailable")}
     actions={<NavLink
-      href={configureHref ?? routeHref("agents.templates")}
+      href={agent?.can_configure ? routeHref("agents.agent", { id: agent.agent_id }) : routeHref("agents.templates")}
       className={buttonVariants({ variant: "primary" })} variant="unstyled"
-    >{t(configureHref ? "home.setupAction" : "agent.browseTemplates")}</NavLink>}
+    >{t(agent?.can_configure ? "home.setupAction" : "agent.browseTemplates")}</NavLink>}
     fill
   />;
 
+  const configureHref = agent.can_configure_tools
+    ? recordTargetHref(routeHref("agents.agent", { id: agent.agent_id }), { tab: AGENT_TOOLS_TAB })
+    : undefined;
   const Chat = presentation === "page" ? RoutedAgentChat : AgentChat;
   return <Chat
     key={agent.agent_id}

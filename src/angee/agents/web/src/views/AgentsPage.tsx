@@ -40,6 +40,14 @@ function defaultAgentRecordTab(record: Row): string | undefined {
   return canConnect(record) && booleanField(record, "can_chat") ? "chat" : undefined;
 }
 
+function toolFieldAccess(values: Row): { readOnly: boolean } {
+  return { readOnly: !holdsPermission(values, "configure_tools") };
+}
+
+function showsAdditionalToolSettings(values: Row): boolean {
+  return values.native_read_tools_only === false;
+}
+
 /** Describe the saved assignment without changing the editable relation's visibility. */
 function ModelConfigurationHint(): React.ReactNode {
   const t = useAgentsT();
@@ -131,6 +139,9 @@ function AgentResourceListPage({
         {isTemplate ? instantiateAction : lifecycleActions}
         <Field name="name" title />
         <Field name="lifecycle" widget="statusbar" status readOnly />
+        <Field name="permissions" hidden readOnly />
+        <Field name="native_read_tools_only" hidden readOnly />
+        <Field name="runs_in_process" hidden readOnly />
         {/* Description then instructions lead the sheet as full-width
             textareas; `body={false}` keeps `description` a normal field rather than
             the form's auto-detected body. */}
@@ -146,10 +157,16 @@ function AgentResourceListPage({
           <Field name="runtime_class" />
           <Field name="workspace_template" />
         </Group>
-        <Group label={t("agent.tools")} columns={1} pane={AGENT_TOOLS_TAB}>
-          <Field name="mcp_tools" description={t("agent.mcpToolsDescription")} />
-          <Field name="mcp_servers" description={t("agent.mcpServersDescription")} />
-          <Field name="resource_reader" description={t("agent.resourceReaderDescription")} />
+        <Group label={t("agent.tools")} columns={1} pane={AGENT_TOOLS_TAB} savedOnly>
+          <Field name="mcp_tools" resolve={(values) => ({
+            ...toolFieldAccess(values),
+            description: `${t(booleanField(values, "native_read_tools_only")
+              ? "agent.nativeReadToolsOnly" : "agent.toolRuntimeEligibility")} ${t("agent.toolDataAccess")}`,
+          })} />
+          <Field name="mcp_servers" description={t("agent.mcpServersDescription")}
+            resolve={toolFieldAccess} showWhen={showsAdditionalToolSettings} />
+          <Field name="resource_reader" description={t("agent.resourceReaderDescription")}
+            resolve={toolFieldAccess} showWhen={(values) => showsAdditionalToolSettings(values) && booleanField(values, "runs_in_process")} />
         </Group>
         <Group label={t("agent.provisioningInputs")} columns={2}>
           <Field name="service_inputs" widget="json" />
