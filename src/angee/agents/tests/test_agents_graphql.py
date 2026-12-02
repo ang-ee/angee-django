@@ -3921,6 +3921,31 @@ def test_render_view_context_never_previews_encrypted_secret(db: None) -> None:
     assert "material" not in rendered
 
 
+def test_session_record_resolves_to_its_agent_for_a_session_only_reader(db: None) -> None:
+    owner = User.objects.create_user(username="session-record-owner")
+    reader = User.objects.create_user(username="session-record-reader")
+    outsider = User.objects.create_user(username="session-record-outsider")
+    with system_context(reason="test.agents.session_record"):
+        agent = Agent.objects.create(
+            name="Session record agent", owner=owner, runtime_class="pydantic", runtime_status="running",
+        )
+    with actor_context(owner):
+        session = AgentSession.objects.start(agent, user=owner, context={})
+        session.grant_record_access("reader", reader)
+    assert not Agent.objects.with_actor(reader).filter(pk=agent.pk).exists()
+    query = """
+        query($id: String!) {
+          agent_sessions_by_pk(id: $id) { id agent_id }
+        }
+    """
+    schema = _schema()
+    variables = {"id": str(session.sqid)}
+    assert _data(execute_schema(schema, query, variables, user=reader)) == {
+        "agent_sessions_by_pk": {"id": str(session.sqid), "agent_id": str(agent.sqid)},
+    }
+    assert _data(execute_schema(schema, query, variables, user=outsider)) == {"agent_sessions_by_pk": None}
+
+
 def test_session_only_participant_can_preview_view_identity(db: None) -> None:
     owner = User.objects.create_user(username="preview-session-owner")
     participant = User.objects.create_user(username="preview-session-participant")
