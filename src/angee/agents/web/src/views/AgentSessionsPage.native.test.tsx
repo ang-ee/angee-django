@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { createRootRoute, createRoute, createRouter, createMemoryHistory, RouterProvider } from "@tanstack/react-router";
+import { createRootRoute, createRoute, createRouter, createMemoryHistory, Link, RouterProvider } from "@tanstack/react-router";
 import { PrimaryPaneTestHost, ShellPageTestProviders } from "@angee/app/testing";
 import { createRouteHref } from "@angee/ui/runtime";
 
@@ -36,7 +36,8 @@ function mount(
     validateSearch: (search: Record<string, unknown>) => search,
     component: () => <><Page /><PrimaryPaneTestHost /></>,
   });
-  const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: [location] }) });
+  const elsewhere = createRoute({ getParentRoute: () => root, path: "/elsewhere", component: () => <p>Other page</p> });
+  const router = createRouter({ routeTree: root.addChildren([route, elsewhere]), history: createMemoryHistory({ initialEntries: [location] }) });
   const mounted = render(<providers.Provider><ShellPageTestProviders><RouterProvider router={router} /></ShellPageTestProviders></providers.Provider>);
   return { ...mounted, router, providers };
 }
@@ -177,6 +178,50 @@ test("Forward to a recovered empty entry takes priority over a deferred New", as
   await waitFor(() => expect(agent.prompts[0]?.sessionId).toBe("s-4"));
   await waitFor(() => expect(mounted.router.state.location.search).toEqual({ keep: "scope", session: "s-4" }));
   expect(mounted.router.history.length).toBe(2);
+});
+
+test("the bare menu destination retains the current session and unsent composer", async () => {
+  const agent = new FakeAcpAgent(2);
+  const selected = await agent.history("Current conversation", "Current answer");
+  function Page() {
+    return <>
+      <Link to="/agents/sessions/agt-1">Angee</Link>
+      <RoutedAgentChat agentId="agt-1" />
+    </>;
+  }
+  const mounted = mount(agent, `/agents/sessions/agt-1?session=${selected}`, {}, Page);
+  await screen.findByText("Current answer");
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox");
+  fireEvent.change(input, { target: { value: "Keep this unsent draft" } });
+  fireEvent.click(screen.getByRole("link", { name: "Angee" }));
+  await waitFor(() => {
+    expect(mounted.router.history.length).toBe(2);
+    expect(mounted.router.state.location.search.session).toBe(selected);
+  });
+  expect(screen.getByText("Current answer")).toBeTruthy();
+  expect(screen.getByRole("textbox")).toBe(input);
+  expect(input.value).toBe("Keep this unsent draft");
+  expect(agent.restored.map(({ sessionId }) => sessionId)).toEqual([selected]);
+});
+
+test("Back remounts a recovered draft without restoring the latest open session", async () => {
+  const agent = new FakeAcpAgent(2);
+  const latest = await agent.history("Still open", "Previous answer");
+  const mounted = mount(agent, "/agents/sessions/agt-1?keep=scope&session=missing", {
+    sessionBootstrap: { session_id: latest },
+  });
+  await screen.findByText("This session is unavailable.");
+  await waitFor(() => expect(mounted.router.state.location.search).toEqual({ keep: "scope" }));
+  await act(async () => { await mounted.router.navigate({ to: "/elsewhere" }); });
+  await screen.findByText("Other page");
+
+  await act(async () => { mounted.router.history.back(); });
+  await screen.findByPlaceholderText("Message the agent…");
+  expect(agent.opened).toHaveLength(2);
+  expect(agent.restored.map(({ sessionId }) => sessionId)).toEqual(["missing"]);
+  expect(screen.queryByText("Previous answer")).toBeNull();
+  expect(mounted.router.state.location.search).toEqual({ keep: "scope" });
+  expect(agent.sessions.size).toBe(1);
 });
 
 test.each([true, false])("New session switches a thinking turn to an empty usable chat (foreground started: %s)", async (startWork) => {

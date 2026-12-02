@@ -1678,13 +1678,14 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   owns `?session=` and the primary pane for the sessions page and page chat widget.
   The first session restores, starts, or opens from history by replacing the
   empty selection. Later New and history selections push a location. At bind
-  time the ACP runtime prefers an explicit id, then the native endpoint's latest
-  open session. External runtimes can discover their newest session through ACP.
+  time an explicit session or draft takes precedence over the native endpoint's
+  latest open session. External runtimes can discover their newest session through ACP.
   Reconnect preserves the binding.
   If restore reports the session is unavailable, the runtime leaves a usable draft
-  and the routed chat clears the stale selection by replacement. Back and Forward
-  restore that empty entry as a draft. A pending creation only writes to the
-  history entry where it began.
+  and the routed chat marks that history entry as a draft while clearing the
+  stale selection by replacement. Back and Forward restore the draft. Ordinary
+  visits to the bare menu destination keep a mounted conversation. A pending
+  creation only writes to the history entry where it began.
   Native Query pages own the list, with the history observer active only for the
   visible routed chat. The app's pending and active View As states pause ACP transport.
 - **ACP view context follows the protocol owner.** The
