@@ -24,8 +24,10 @@ type RecordOverride = { viewKey: string; attached: boolean } | null;
 export interface AcpRuntimeOptions {
   agentId: string;
   view: AgentChatView;
-  /** Initial session for this agent binding; live roster changes do not reset it. */
-  knownSessionId?: string;
+  /** A general conversation has no record/view context to attach. */
+  includeViewContext?: boolean;
+  /** Null starts fresh; undefined permits ACP session discovery. */
+  knownSessionId?: string | null;
   protocolVersion?: 1 | 2;
   showSessions?: boolean;
   onSessionChange?: (id: string) => void;
@@ -99,14 +101,14 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   }, []);
   const viewKey = stableKey(agentChatViewInput(view));
   if (recordOverride !== null && recordOverride.viewKey !== viewKey) setRecordOverride(null);
-  const recordAttached = isRecordAttached(messages, activeSessionId, viewKey, recordOverride);
+  const recordAttached = options.includeViewContext !== false && isRecordAttached(messages, activeSessionId, viewKey, recordOverride);
   const [permissions, setPermissions] = React.useState<AcpPermission[]>([]);
   const connectionRef = React.useRef<AcpClient | null>(null);
   const endpointRef = React.useRef<AgentChatEndpoint | null>(null);
   const sessionIdRef = React.useRef<string | null>(null);
   const sessionCwdRef = React.useRef("/workspace");
   const sessionRef = React.useRef(emptySession);
-  const bindingRef = React.useRef<string | undefined>(undefined);
+  const bindingRef = React.useRef<{ agentId: string; discoverSession: boolean } | null>(null);
   // Native drafts have a local id before ACP creates their remote session.
   const threadIdRef = React.useRef(options.knownSessionId ?? `draft-${agentId}`);
   const optionsRef = useLatestRef(options);
@@ -152,15 +154,16 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     let replayLog: ChatMessage[] | null = null;
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-    if (bindingRef.current !== agentId) {
+    if (bindingRef.current?.agentId !== agentId) {
       sessionIdRef.current = optionsRef.current.knownSessionId ?? null;
       threadIdRef.current = sessionIdRef.current ?? `draft-${agentId}`;
       sessionCwdRef.current = "/workspace";
       setMessages([]);
       setActiveSessionId(sessionIdRef.current);
       setRecordOverride(null);
-      bindingRef.current = agentId;
+      bindingRef.current = { agentId, discoverSession: optionsRef.current.knownSessionId === undefined };
     }
+    const { discoverSession } = bindingRef.current;
     const tearDown = (): void => {
       clearTimeout(refreshTimer);
       clearTimeout(reconnectTimer);
@@ -226,7 +229,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
         if (!current()) { connection.close(); opened.close(); return; }
         connectionRef.current = connection;
         setClient(connection);
-        if (!sessionIdRef.current && connection.canList && connection.canRestore) {
+        if (discoverSession && !sessionIdRef.current && connection.canList && connection.canRestore) {
           const listed = await queryClient.infiniteQuery({ ...listOptionsRef.current, staleTime: 0 });
           if (!current()) return;
           const newest = listed.pages[0]?.sessions[0];
@@ -278,7 +281,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     const config = endpointRef.current;
     if (!connection || !config) throw new Error(t("chat.responseFailed"));
     const created = await connection.newSession({ cwd: "/workspace", mcpServers: toMcpServers(config.mcp_servers),
-      ...(connection.protocolVersion === 2 ? { _meta: { [ACP_META_NAMESPACE]: { context: agentChatViewInput(viewRef.current) } } } : {}),
+      ...(connection.protocolVersion === 2 && optionsRef.current.includeViewContext !== false ? { _meta: { [ACP_META_NAMESPACE]: { context: agentChatViewInput(viewRef.current) } } } : {}),
     });
     if (connectionRef.current !== connection) throw new Error(t("chat.responseFailed"));
     sessionIdRef.current = created.sessionId;
@@ -318,7 +321,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     const promptView = agentChatViewInput(viewRef.current);
     const promptViewKey = stableKey(promptView);
     const override = recordOverrideRef.current;
-    const attached = isRecordAttached(messagesRef.current, sessionIdRef.current, promptViewKey, override);
+    const attached = optionsRef.current.includeViewContext !== false && isRecordAttached(messagesRef.current, sessionIdRef.current, promptViewKey, override);
     const promptContext = attached ? promptView : undefined;
     setMessages((log) => [...log, { id: optimisticId, role: "user", optimistic: true, parts: echoParts }]);
     setError(null);
@@ -380,7 +383,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const clear = React.useCallback(() => setMessages([]), [setMessages]);
   const attachRecord = React.useCallback(() => setRecordOverride({ viewKey: stableKey(agentChatViewInput(viewRef.current)), attached: true }), [setRecordOverride]);
   const clearRecord = React.useCallback(() => setRecordOverride({ viewKey: stableKey(agentChatViewInput(viewRef.current)), attached: false }), [setRecordOverride]);
-  const renderContext = React.useCallback(() => fetchSystemContext(renderPrompt, agentId, agentChatViewInput(viewRef.current)), [agentId, renderPrompt]);
+  const renderContext = React.useCallback(() => optionsRef.current.includeViewContext === false
+    ? Promise.resolve("") : fetchSystemContext(renderPrompt, agentId, agentChatViewInput(viewRef.current)), [agentId, renderPrompt]);
   const bindSession = React.useCallback((id: string, cwd: string) => {
     sessionIdRef.current = id;
     threadIdRef.current = id;

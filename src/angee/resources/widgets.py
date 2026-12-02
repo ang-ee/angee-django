@@ -213,6 +213,7 @@ def resolve_xref[TargetT: models.Model](
     ledger_model: type[Resource] | None,
     addon_aliases: Mapping[str, str] | None,
     *, model: type[TargetT],
+    queryset: models.QuerySet[TargetT] | None = None,
 ) -> TargetT: ...
 
 
@@ -222,6 +223,7 @@ def resolve_xref(
     ledger_model: type[Resource] | None,
     addon_aliases: Mapping[str, str] | None,
     *, model: None = None,
+    queryset: models.QuerySet[Any] | None = None,
 ) -> models.Model: ...
 
 
@@ -230,6 +232,7 @@ def resolve_xref(
     ledger_model: type[Resource] | None,
     addon_aliases: Mapping[str, str] | None,
     *, model: type[models.Model] | None = None,
+    queryset: models.QuerySet[Any] | None = None,
 ) -> models.Model:
     """Resolve ``<addon>.<xref>`` through the resource ledger."""
 
@@ -251,7 +254,7 @@ def resolve_xref(
     if len(matches) > 1:
         raise ValueError(f"ambiguous xref {value!r}")
     ledger = matches[0]
-    target = ledger.target_instance()
+    target = ledger.target_instance(queryset=queryset)
     if target is None:
         raise ValueError(f"xref {value!r} has no ORM target")
     if model is not None and not isinstance(target, model):
@@ -260,14 +263,20 @@ def resolve_xref(
 
 
 @overload
-def resolve_ledger_xref[TargetT: models.Model](handle: str, *, model: type[TargetT]) -> TargetT | None: ...
+def resolve_ledger_xref[TargetT: models.Model](
+    handle: str, *, model: type[TargetT], queryset: models.QuerySet[TargetT] | None = None,
+) -> TargetT | None: ...
 
 
 @overload
-def resolve_ledger_xref(handle: str, *, model: None = None) -> models.Model | None: ...
+def resolve_ledger_xref(
+    handle: str, *, model: None = None, queryset: models.QuerySet[Any] | None = None,
+) -> models.Model | None: ...
 
 
-def resolve_ledger_xref(handle: str, *, model: type[models.Model] | None = None) -> models.Model | None:
+def resolve_ledger_xref(
+    handle: str, *, model: type[models.Model] | None = None, queryset: models.QuerySet[Any] | None = None,
+) -> models.Model | None:
     """Resolve a ``<addon>.<xref>`` handle through the composed resource ledger.
 
     Delegates aliasing and resolution to ``Resource.objects.resolve``. Returns
@@ -275,11 +284,12 @@ def resolve_ledger_xref(handle: str, *, model: type[models.Model] | None = None)
     can skip missing targets. A supplied model uses the same target validation;
     a wrong-model reference also returns ``None``. Alias collisions remain
     configuration errors.
+    A supplied queryset retains its target filters and actor/action scope.
     """
 
     ledger_model = apps.get_model("resources", "Resource")
     try:
-        return ledger_model.objects.resolve(handle, model=model)
+        return ledger_model.objects.resolve(handle, model=model, queryset=queryset)
     except ValueError:
         return None
 

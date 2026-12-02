@@ -108,14 +108,16 @@ class Resource(AngeeModel, concrete=True):
                 f"already targets {self.target_model}, not {expected}"
             )
 
-    def target_instance(self) -> models.Model | None:
-        """Resolve this ledger's stored public identity through its model owner."""
+    def target_instance(self, *, queryset: models.QuerySet[Any] | None = None) -> models.Model | None:
+        """Resolve the stored identity, retaining a supplied queryset's actor/action scope."""
 
         if not self.target_id:
             return None
 
         model = resolve_model(self.target_model)
-        return instance_from_public_id(model, self.target_id)
+        if queryset is not None and not issubclass(queryset.model, model):
+            raise ValueError(f"target queryset must select {model._meta.label}")
+        return instance_from_public_id(model, self.target_id, queryset=queryset)
 
     class Meta:
         """Django model options for the abstract resource ledger."""

@@ -1,4 +1,4 @@
-"""Native catalogue preparation before agent resource selections resolve, and generated MCP keys."""
+"""Agent resource preparation, generated MCP keys and bundled declarations."""
 
 import secrets
 from collections.abc import Mapping, Sequence
