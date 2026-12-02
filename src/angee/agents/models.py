@@ -18,6 +18,7 @@ import logging
 import math
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
@@ -1411,7 +1412,8 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
             raise ValidationError("A signed-in user and a saved template are required.")
         with actor_context(to_subject_ref(actor)), changeset(fresh=True), transaction.atomic():
             locked = self.model.system_queryset().lock_if_supported(no_key=True).get(pk=template.pk)
-            locked.require_access("instantiate", actor)
+            # Admission must not bind the caller to the template's curated relation reads.
+            copy(locked).require_access("instantiate", actor)
             if not locked.is_template:
                 raise ValidationError("Select an agent template.")
             instance_name = locked.name if name is None else name.strip()
