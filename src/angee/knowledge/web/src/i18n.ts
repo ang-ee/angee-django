@@ -34,7 +34,7 @@ export const enKnowledgeMessages: Record<string, string> = {
   "search.scope": "Search scope",
   "search.allVaults": "All readable vaults",
   "search.currentVault": "Current vault",
-  "search.namedVault": "Current vault · {{name}}",
+  "search.namedVault": "Current vault · {name}",
   "search.startDescription": "Search page contents by asking a question in your own words.",
   "search.loading": "Searching Knowledge",
   "search.results": "Search results",
