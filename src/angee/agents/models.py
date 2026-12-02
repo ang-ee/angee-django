@@ -745,7 +745,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
             "model": str(self.sqid),
             "provider": str(provider.sqid),
             "backend": str(provider.backend_class),
-            "native_model": str(self.provider_model_name),
+            "native_model": backend.native_model_handle(self.provider_model_name),
             "endpoint": backend.endpoint,
         }
         if include_embedding_input and self.model_use == InferenceModelUse.EMBEDDING:
@@ -785,15 +785,17 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         return approvals is None or self._approved_identity(approvals) is not None
 
     def _approved_identity(
-        self, approvals: Collection[InferenceDeploymentApproval],
+        self, approvals: Collection[InferenceDeploymentApproval], *, required: bool = False,
     ) -> InferenceDeploymentIdentity | None:
         identity = self.deployment_identity()
+        if required and not identity["endpoint"]:
+            raise PermissionDenied("Configure an explicit model endpoint for deployment approval.")
         return identity if any(entry.items() <= identity.items() for entry in approvals) else None
 
     def require_approved(self, role: str, *, required: bool = False) -> InferenceDeploymentIdentity | None:
         """Refuse an unapproved deployment and return the matched identity when locked.
 
-        With ``required=True``, an absent lock also raises ``PermissionDenied``.
+        Mandatory approval requires a configured lock and an explicit endpoint.
         """
 
         approvals = self.approvals_for(role)
@@ -801,7 +803,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
             if required:
                 raise PermissionDenied(f"Configure an approved {role} model deployment.")
             return None
-        identity = self._approved_identity(approvals)
+        identity = self._approved_identity(approvals, required=required)
         if identity is None:
             raise PermissionDenied(f"The configured {role} model deployment is not approved.")
         return identity
@@ -3074,7 +3076,14 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
 
         evidence = [reference for reference, _ in candidates]
         evidence.extend(reference for _, requires in queries for reference in requires)
-        visible = set(readable_evidence(evidence, actor)) if evidence else set()
+        installed: set[str] = set()
+        for label in {ref.model.lower() for ref in evidence}:
+            try:
+                apps.get_model(label)
+            except (LookupError, ValueError):
+                continue
+            installed.add(label)
+        visible = set(readable_evidence([ref for ref in evidence if ref.model.lower() in installed], actor))
         sources = {
             "references": [
                 {"model": ref.model, "id": ref.id, "label": label}

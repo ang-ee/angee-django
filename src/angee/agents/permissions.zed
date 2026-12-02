@@ -124,9 +124,9 @@ definition agents/mcp_server {
 
 definition agents/session {
     relation user: auth/user // rebac:field=user
-    relation open_user: auth/user // rebac:field={"path":"user","filters":{"status__in":["idle","running","awaiting_approval","error"]}}
+    relation closed_user: auth/user // rebac:field={"path":"user","filters":{"status":"closed"}}
     relation agent: agents/agent // rebac:field=agent
-    relation open_agent: agents/agent // rebac:field={"path":"agent","filters":{"status__in":["idle","running","awaiting_approval","error"]}}
+    relation closed_agent: agents/agent // rebac:field={"path":"agent","filters":{"status":"closed"}}
     relation reader: auth/user | auth/group#member
     relation contributor: auth/user | auth/group#member
     relation active: iam/kind // rebac:const=person
@@ -138,10 +138,11 @@ definition agents/session {
     permission read = participate + inspect
     permission inspect = inspector & active->active_actor
     permission post = (contributor + operate) & active->active_actor
-    permission operate = open_agent->operate & inspector
-    permission close = (open_user & contributor) + open_agent->actor + operate
-    permission cancel = contributor + open_agent->actor + operate
-    permission share = (open_user & contributor) + operate
+    permission operate = (agent->operate - closed_agent->operate) & inspect
+    permission manage = (user - closed_user) & contributor
+    permission close = manage + (execution - closed_agent->actor) + operate
+    permission cancel = contributor + (execution - closed_agent->actor) + operate
+    permission share = manage + operate
     permission share_inspection = share & inspect
     permission execution = agent->actor
     permission write = close

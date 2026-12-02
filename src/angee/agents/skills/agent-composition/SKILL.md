@@ -106,12 +106,11 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    `session_runner_class`:
 
    ```python
-   class PydanticAIRuntime(AgentRuntime):
-       key = "pydantic"
-       label = "In-process (pydantic-ai)"
-       service_template_name = ""
-       session_runner_class = "angee.agents_runtime_pydantic.runner.PydanticAISessionRunner"
-       supported_credential_kinds = frozenset({CredentialKind.STATIC_TOKEN, CredentialKind.OAUTH})
+   from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
+
+   class ChatRuntime(PydanticAIRuntime):
+       key = "chat"
+       label = "In-process chat"
    ```
 
    A new runtime is its own addon contributing `"ANGEE_AGENT_RUNTIME_CLASSES.<key>"` in `autoconfig.py` and a `SessionRunner`
