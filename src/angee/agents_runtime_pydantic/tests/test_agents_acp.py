@@ -37,7 +37,13 @@ from angee.agents.acp_server import SessionAgent
 from angee.agents.consumers import WebsocketTransport
 from angee.agents.context import render_view_context
 from angee.agents.models import AgentSessionManager, TurnStatus
-from angee.agents.protocol import ACP_PATH, TURN_FAILED_STOP_REASON, TURN_FAILURE_CODE, TURN_FAILURE_MESSAGE
+from angee.agents.protocol import (
+    ACP_PATH,
+    PUBLIC_SOURCES_META,
+    TURN_FAILED_STOP_REASON,
+    TURN_FAILURE_CODE,
+    TURN_FAILURE_MESSAGE,
+)
 from angee.agents.runners import TurnOutcome
 from angee.agents.tasks import run_session
 from angee.agents.testing.drivers import FakeRunner
@@ -59,6 +65,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 Agent = apps.get_model("agents", "Agent")
 AgentSession = apps.get_model("agents", "AgentSession")
 AgentTurn = apps.get_model("agents", "AgentTurn")
+Group = apps.get_model("iam", "Group")
 InferenceModel = apps.get_model("agents", "InferenceModel")
 
 
@@ -72,12 +79,14 @@ def chat(db: None, capture_tasks: list[Any], monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(settings, "CSRF_TRUSTED_ORIGINS", [])
     connect_publishers(AgentTurn)
     connect_publishers(AgentSession)
+    connect_publishers(Group)
     try:
         with actor_context(owner):
             yield agent, owner, asgi.websocket_application(), capture_tasks
     finally:
         disconnect_publishers(AgentTurn)
         disconnect_publishers(AgentSession)
+        disconnect_publishers(Group)
 
 
 def _cookie(user: Any) -> bytes:
@@ -212,7 +221,7 @@ def test_initialize_new_prompt_stream_and_queued_turns(chat: Any, runner: FakeRu
             mcpServers=[{"name": "ignored", "command": "/never-executed", "args": [], "env": []}],
         )
         session = await _row(session_id, owner)
-        assert session.context == {"kind": "list", "type": "agents/agent"}
+        assert session.context is None
         first = await peer.prompt(session_id, "First")
         if version == 2:
             first_id = (await peer.response(first))["result"]["messageId"]
@@ -479,7 +488,7 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
                 assert len([u for u in completed.updates if u.get("state") == "idle"]) == 1
                 assert [
                     u["content"]["text"] for u in completed.updates if u["sessionUpdate"] == "agent_message_chunk"
-                ] == ["Reply"]
+                ] == ([] if cancel else ["Reply"])
             else:
                 assert not any(u["sessionUpdate"] == "state_update" for u in completed.updates)
             await completed.socket.disconnect()
@@ -519,9 +528,10 @@ def test_binary_and_text_frames_and_sdk_validation(chat: Any, version: int) -> N
 @pytest.mark.parametrize("version", [1, 2])
 def test_connection_actor_survives_sdk_tasks_and_sync_verbs_and_hides_other_sessions(chat: Any, version: int) -> None:
     agent, owner, application, _ = chat
-    other = create_platform_admin("acp-other")
+    other = get_user_model().objects.create_user(username="acp-other")
     cookie, other_cookie = _cookie(owner), _cookie(other)
     with actor_context(owner):
+        agent.grant_record_access("caller", other)
         private = AgentSession.objects.start(agent, user=owner, context={})
         private.post("Private")
 
@@ -787,10 +797,11 @@ def test_revoked_participant_detaches_while_the_shared_turn_completes(
         await other.resume(sid, replay=False)
         request_id = await first.prompt(sid, "Shared question")
         if version == 2:
-            await first.response(request_id)
+            assert "messageId" in (await first.response(request_id))["result"]
         await _wait_turn(session)
         await _worker(session)
         try:
+            revoked = []
             while True:
                 message = await first.socket.receive_output(timeout=5)
                 assert "Private draft" not in str(message) and "Reply" not in str(message)
@@ -800,6 +811,14 @@ def test_revoked_participant_detaches_while_the_shared_turn_completes(
                 reply = json.loads(message["text"])
                 if reply.get("id") == request_id:
                     assert reply["error"]["data"] == {"code": "PERMISSION_DENIED"}
+                if reply.get("method") == "session/update":
+                    update = reply["params"]["update"]
+                    if update["sessionUpdate"] == "session_info_update":
+                        revoked.append(reply["params"])
+            assert revoked == [{
+                "sessionId": sid,
+                "update": {"sessionUpdate": "session_info_update", "_meta": {"angee": {"access": "revoked"}}},
+            }]
             if version == 2:
                 await other.state("idle", "end_turn")
             else:
@@ -815,8 +834,6 @@ def test_revoked_participant_detaches_while_the_shared_turn_completes(
         assert turn.created_by_id == participant.pk
         assert turn.status == TurnStatus.COMPLETED
         assert turn.text == "Reply"
-
-
 
 @pytest.mark.parametrize("version", [1, 2])
 def test_model_config_and_list_are_agent_scoped(chat: Any, version: int) -> None:
@@ -936,9 +953,10 @@ def test_prompt_context_reaches_each_turn_and_its_native_model_request(
             await peer.settlements(3)
         else:
             assert not any(update["sessionUpdate"] == "state_update" for update in peer.updates)
-        await database_sync_to_async(session.refresh_from_db)()
-        assert session.context == {"kind": "list", "type": "agents/agent"}
-        assert session.title == prompts[0]
+        visible_session = await _row(session_id, owner)
+        assert visible_session.context is None
+        assert visible_session.title == prompts[0]
+        assert (await _row(session_id, principal)).context == {"kind": "list", "type": "agents/agent"}
         assert len(requests) == 3
         for index, (instructions, request) in enumerate(requests):
             assert instructions == request.instructions == agent.instructions
@@ -1114,6 +1132,12 @@ def test_resource_links_are_prompt_text(chat: Any, runner: FakeRunner, version: 
 def test_v2_hides_thoughts_and_raw_tool_data_in_live_and_replayed_updates(chat: Any, runner: FakeRunner) -> None:
     agent, owner, application, _ = chat
     cookie = _cookie(owner)
+    source_owner = get_user_model().objects.create_user(username="acp-source-owner")
+    with system_context(reason="tests.acp.published_source"):
+        source = Agent.objects.create(name="Published evidence", owner=source_owner)
+    source = source.with_actor(source_owner)
+    source.grant_record_access("reader", owner)
+    reference = {"model": "agents.Agent", "id": str(source.sqid), "label": source.name}
 
     def updates(session: Any, turn: Any, emit: Any) -> None:
         emit(_chunk("Thinking", thought=True))
@@ -1124,6 +1148,7 @@ def test_v2_hides_thoughts_and_raw_tool_data_in_live_and_replayed_updates(chat: 
                 "title": "Lookup",
                 "kind": "read",
                 "status": "pending",
+                "rawInput": {"record": "Private arguments"},
             }
         )
         emit(
@@ -1132,6 +1157,8 @@ def test_v2_hides_thoughts_and_raw_tool_data_in_live_and_replayed_updates(chat: 
                 "toolCallId": "lookup",
                 "status": "completed",
                 "content": [{"type": "content", "content": {"type": "text", "text": "Found"}}],
+                "rawOutput": {"text": "Private output"},
+                "_meta": {PUBLIC_SOURCES_META: {"references": [reference]}},
             }
         )
         emit(_chunk("Answer"))
@@ -1153,7 +1180,10 @@ def test_v2_hides_thoughts_and_raw_tool_data_in_live_and_replayed_updates(chat: 
         assert [u["status"] for u in tools] == ["pending", "completed"]
         assert tools[0]["title"] == "Tool"
         assert all("content" not in update or not update["content"] for update in tools)
-        assert "Found" not in str(peer.updates)
+        assert "rawInput" not in tools[0] and "rawOutput" not in tools[1]
+        assert tools[1]["_meta"] == {PUBLIC_SOURCES_META: {"references": [reference]}}
+        assert all(private not in str(peer.updates) for private in ("Found", "Thinking", "Answer"))
+        assert peer.updates[-2]["content"]["text"] == "Reply"
         await peer.socket.disconnect()
         replay = Peer(application, agent, cookie, 2)
         await replay.connect()
@@ -1165,6 +1195,12 @@ def test_v2_hides_thoughts_and_raw_tool_data_in_live_and_replayed_updates(chat: 
             {"sessionUpdate": "state_update", "state": "running"},
             {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"},
         ]
+        await database_sync_to_async(source.revoke_record_access)("reader", owner)
+        replay.updates.clear()
+        await replay.resume(sid)
+        assert PUBLIC_SOURCES_META not in str(replay.updates)
+        assert source.name not in str(replay.updates)
+        assert replay.updates[-2]["content"]["text"] == "Reply"
         await replay.socket.disconnect()
 
     asyncio.run(scenario())
@@ -1632,14 +1668,23 @@ def test_requests_revalidate_cookie_and_active_user(chat: Any, version: int, inv
 
 
 @pytest.mark.parametrize("version", [1, 2])
-def test_idle_permission_changes_only_invalidate_the_affected_attachment(chat: Any, version: int) -> None:
+@pytest.mark.parametrize("via_group", [False, True], ids=["direct", "group"])
+def test_idle_permission_changes_only_invalidate_the_affected_attachment(
+    chat: Any, runner: FakeRunner, version: int, via_group: bool,
+) -> None:
     agent, owner, application, _ = chat
     participant = get_user_model().objects.create_user(username="idle-session-participant")
     first = AgentSession.objects.start(agent, user=owner, context={})
     second = AgentSession.objects.start(agent, user=owner, context={})
-    for session in (first, second):
-        session.grant_record_access("reader", participant)
+    group = None
+    member = str(to_subject_ref(participant))
+    if via_group:
+        with actor_context(create_platform_admin("idle-session-group-admin")):
+            group = Group.objects.create(name="Idle session readers")
+            group.add_member(member)
+    first.grant_record_access("reader", group if group is not None else participant)
     first.grant_record_access("contributor", participant)
+    second.grant_record_access("reader", participant)
     cookie = _cookie(participant)
 
     def revoke_contribution(*, rollback: bool = False) -> None:
@@ -1647,6 +1692,12 @@ def test_idle_permission_changes_only_invalidate_the_affected_attachment(chat: A
             first.revoke_record_access("contributor", participant)
             if rollback:
                 transaction.set_rollback(True)
+
+    def revoke_reading() -> None:
+        if group is None:
+            first.revoke_record_access("reader", participant)
+        else:
+            assert group.remove_member(member)
 
     async def scenario() -> None:
         peer = Peer(application, agent, cookie, version)
@@ -1661,18 +1712,32 @@ def test_idle_permission_changes_only_invalidate_the_affected_attachment(chat: A
             "sessionId": str(first.sqid),
             "update": {"sessionUpdate": "session_info_update", "_meta": {"angee": {"access": "changed"}}},
         }
-        await database_sync_to_async(first.revoke_record_access)("reader", participant)
-        await peer.receive()
-        assert peer.notifications[-1] == {
+        denied = await peer.response(await peer.prompt(str(first.sqid), "Requires contribution"))
+        assert denied["error"]["data"] == {"code": "PERMISSION_DENIED"}
+        await database_sync_to_async(revoke_reading)()
+        revoked = {
             "sessionId": str(first.sqid),
             "update": {"sessionUpdate": "session_info_update", "_meta": {"angee": {"access": "revoked"}}},
         }
+        while revoked not in peer.notifications:
+            await peer.receive()
         listing = await peer.request("session/list", {})
         assert [session["sessionId"] for session in listing["sessions"]] == [str(second.sqid)]
-        await peer.resume(str(second.sqid), replay=False)
+        await database_sync_to_async(second.post)("Keep working")
+        await _worker(second)
+        while not any(note["update"]["sessionUpdate"] == "agent_message_chunk" for note in peer.notifications):
+            await peer.receive()
+        if version == 2:
+            await peer.state("idle", "end_turn")
+        assert [
+            note["update"]["content"]["text"]
+            for note in peer.notifications
+            if note["sessionId"] == str(second.sqid) and note["update"]["sessionUpdate"] == "agent_message_chunk"
+        ] == ["Reply"]
         await peer.socket.disconnect()
 
     asyncio.run(scenario())
+    assert runner.prompts == ["Keep working"]
 
 
 @pytest.mark.parametrize("version", [1, 2])

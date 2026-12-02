@@ -354,6 +354,12 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   through `useActionResultMutation` or `useRecordChromeActionMutation`, is
   toasted there, under the server's message.
 - React does not own business logic, permissions, models, or persistence.
+- Agent chat uses the endpoint's start capability and the selected record's
+  projected session permissions. ACP access changes refresh that projection,
+  and revocation drops the affected attachment from the transcript and rail.
+  The IAM Share dialog reads the available grant
+  roles from the record-access API. ACP tool source links come from the explicit
+  public source envelope and use the ordinary resource navigation and access checks.
 - Dashboard widget visibility is declared separately from its data filter.
   [`WidgetSpec.visibility`](../../packages/ui/src/dashboard/headless.ts) names
   the resource scope that authorizes listing; the dashboards backend answers

@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { SimpleImageAttachmentAdapter } from "@assistant-ui/react";
+import { AuthoredEnvelopeError } from "@angee/refine";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -434,6 +435,93 @@ test("native bootstrap prefers the latest open session over newer closed history
   expect(text(explicit)).toContain("Historical answer");
 });
 
+test("an access change refreshes the saved record and releases private permission prompts while retaining the readable transcript", async () => {
+  const agent = new FakeAcpAgent(2);
+  const sessionId = await agent.history("Shared question", "Shared answer");
+  let permissions = ["inspect", "post"];
+  const hook = await mount(agent, sessionId, 2, {}, {
+    sessionBootstrap: { session_id: sessionId },
+    sessionAccess: () => ({ status: "IDLE", permissions }),
+  });
+  await waitFor(() => expect(hook.result.current.canInspect).toBe(true));
+  const request = agent.ask(sessionId);
+  await waitFor(() => expect(hook.result.current.permissions).toHaveLength(1));
+
+  permissions = ["post"];
+  await act(async () => { await agent.notifyAccess(sessionId, "changed"); await request; });
+  await waitFor(() => expect(hook.result.current.canPost).toBe(true));
+  expect(hook.result.current.contextScope).toBeUndefined();
+  expect(hook.result.current.canInspect).toBe(false);
+  expect(hook.result.current.permissions).toHaveLength(0);
+  expect(hook.result.current.sessions.currentId).toBe(sessionId);
+  expect(text(hook)).toContain("Shared answer");
+});
+
+test("an authoritative endpoint refusal purges the selected session on reconnect", async () => {
+  const agent = new FakeAcpAgent(2);
+  const sessionId = await agent.history("Shared question", "Shared answer");
+  let allowed = true;
+  const hook = await mount(agent, sessionId, 2, {}, {
+    sessionBootstrap: { session_id: sessionId },
+    mint: async () => { if (!allowed) throw new AuthoredEnvelopeError("Access was revoked.", "PERMISSION_DENIED"); },
+  });
+  expect(text(hook)).toContain("Shared answer");
+  allowed = false;
+  act(() => hook.result.current.reconnect());
+  await waitFor(() => expect(hook.result.current.status).toBe("error"));
+  expect(hook.result.current.sessions.currentId).toBeNull();
+  expect(hook.result.current.sessions.unavailableId).toBe(sessionId);
+  expect(text(hook)).toBe("");
+});
+
+test("revocation of the previous attachment remints the socket and preserves a local draft", async () => {
+  const agent = new FakeAcpAgent(2);
+  const previous = await agent.history("Earlier question", "Earlier answer");
+  const mint = vi.fn(async () => undefined);
+  const hook = await mount(agent, previous, 2, {}, { sessionBootstrap: { session_id: previous }, mint });
+  act(() => { expect(hook.result.current.sessions.select(null)).toBe(true); });
+  await waitFor(() => expect(hook.result.current.sessions.currentId).toBeNull());
+  act(() => hook.result.current.runtime.thread.composer.setText("Keep this draft."));
+  expect(agent.opened).toHaveLength(1);
+
+  await act(async () => {
+    agent.sessions.delete(previous);
+    await agent.notifyAccess(previous, "revoked");
+    agent.disconnect(4403, previous);
+  });
+  await waitFor(() => expect(agent.opened).toHaveLength(2));
+  await waitFor(() => expect(hook.result.current.sessions.ready).toBe(true));
+  expect(mint).toHaveBeenCalledTimes(2);
+  expect(hook.result.current.sessions.currentId).toBeNull();
+  expect(hook.result.current.sessions.unavailableId).toBeUndefined();
+  expect(hook.result.current.sessions.canCreate).toBe(true);
+  const composer = hook.result.current.runtime.thread.composer;
+  expect(composer.getState().text).toBe("Keep this draft.");
+  act(() => composer.send());
+  await waitFor(() => expect(agent.prompts[0]?.prompt).toEqual([{ type: "text", text: "Keep this draft." }]));
+});
+
+test("the old attachment's authorization close preserves a concurrently selected session", async () => {
+  const agent = new FakeAcpAgent(2);
+  const previous = await agent.history("Earlier question", "Earlier answer");
+  const selected = await agent.history("Current question", "Current answer");
+  const mint = vi.fn(async () => undefined);
+  const hook = await mount(agent, previous, 2, {}, { sessionBootstrap: { session_id: previous }, mint });
+  await act(async () => {
+    expect(hook.result.current.sessions.select(selected)).toBe(true);
+    agent.sessions.delete(previous);
+    await agent.notifyAccess(previous, "revoked");
+    expect(agent.opened).toHaveLength(1);
+    agent.disconnect(4403, previous);
+  });
+  await waitFor(() => expect(text(hook)).toContain("Current answer"));
+  expect(mint).toHaveBeenCalledTimes(2);
+  expect(agent.opened).toHaveLength(2);
+  expect(hook.result.current.sessions.currentId).toBe(selected);
+  expect(hook.result.current.sessions.unavailableId).toBeUndefined();
+  expect(text(hook)).not.toContain("Earlier answer");
+});
+
 test("an empty native bootstrap leaves history unbound and is consumed once", async () => {
   const agent = new FakeAcpAgent(2);
   const closed = await agent.history("Closed conversation", "Historical answer");
@@ -610,7 +698,9 @@ test.each(["first-running", "second-running", "completed"] as const)("v2 bracket
     await agent.update("s-1", { sessionUpdate: "tool_call_update", toolCallId: "opaque-tool", title: "First tool", status: "completed" });
     await agent.update("s-1", { sessionUpdate: "agent_message_chunk", messageId: "opaque-after", content: { type: "text", text: "First after queue" } });
   });
-  expect(first.result.current.runtime.thread.getState().messages.find((message) => message.id === "assistant-m-1")?.content.map((part) => part.type)).toEqual(["text", "reasoning", "tool-call", "text"]);
+  const firstContent = first.result.current.runtime.thread.getState().messages.find((message) => message.id === "assistant-m-1")?.content;
+  expect(firstContent?.map((part) => part.type)).toEqual(["text", "tool-call", "text"]);
+  expect(JSON.stringify(firstContent)).not.toContain("First thought after queue");
   await act(async () => { await agent.finish("s-1", "_angee/failed"); });
   const state = first.result.current.runtime.thread.getState();
   expect(state.isRunning).toBe(true);

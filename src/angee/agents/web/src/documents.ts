@@ -19,6 +19,7 @@ export const AgentChatEndpointMutation = graphql(`
       mcp_servers
       model_handle
       protocol_version
+      can_start
       session_bootstrap { session_id }
     }
   }
@@ -45,10 +46,25 @@ export const AgentChatEndpointSchema = v.object({
   mcp_servers: v.record(v.string(), McpServerConfigSchema),
   model_handle: v.string(),
   protocol_version: v.union([v.literal(1), v.literal(2)]),
+  can_start: v.boolean(),
   session_bootstrap: v.nullable(v.object({ session_id: v.nullable(v.string()) })),
 });
 
 export type AgentChatEndpoint = v.InferOutput<typeof AgentChatEndpointSchema>;
+
+// The server defaults the instance name to the template's name. The schema's
+// optional name alongside two required arguments makes this an authored action.
+export const CreateAgentFromTemplate = graphql(`
+  mutation CreateAgentFromTemplate($id: ID!, $idempotency_key: String!) {
+    create_agent_from_template(id: $id, idempotency_key: $idempotency_key) {
+      ok
+      message
+      id
+      code
+      validation_errors
+    }
+  }
+`);
 
 // V1 renders view context fresh per prompt as a separate content block; v2 sends
 // the view envelope on session/new and on prompts with Current view attached.
@@ -101,6 +117,7 @@ export function agentChatViewInput(view: AgentChatView): JsonObject {
 
 /** Changes to these records can alter whether a caller can open a chat. */
 export const CHAT_AVAILABILITY_MODELS = ["agents.Agent", "agents.InferenceModel", "agents.InferenceProvider"] as const;
+export const AGENT_SESSION_MODEL = "agents.AgentSession";
 
 export const HomeAgent = graphql(`
   query HomeAgent {
@@ -122,7 +139,7 @@ export const ResolveSessionForView = graphql(`
   }
 `);
 
-/** Callable agents for the current actor. ACP owns each agent's sessions. */
+/** Agents the current actor can call or reach through a shared session. */
 export const AgentRoster = graphql(`
   query AgentRoster {
     chat_agents {

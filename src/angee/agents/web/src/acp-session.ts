@@ -7,6 +7,9 @@
 
 import type { AvailableCommand, SessionInfo, SessionNotification } from "@agentclientprotocol/sdk";
 import { SessionUpdate, StateUpdate, type UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2";
+import { isJsonObject, jsonObjectFromUnknown } from "@angee/ui";
+
+import { ACP_META_NAMESPACE } from "./acp-client";
 
 export type AcpSessionCreation = "first-send" | "new";
 
@@ -17,6 +20,7 @@ export interface AcpSessionNavigation {
   unavailableId?: string;
   available: boolean;
   ready: boolean;
+  canCreate: boolean;
   items: readonly SessionInfo[];
   loading: boolean;
   error: string | null;
@@ -39,6 +43,16 @@ export interface AcpSession {
 
 /** The session state before the agent advertises anything. */
 export const emptySession: AcpSession = { availableCommands: [], state: "idle" };
+
+/** Native session-info signals invalidate the record projection and attachment. */
+export function sessionAccessChange(note: SessionNotification | UpdateSessionNotification): "changed" | "revoked" | undefined {
+  const update = note.update;
+  if (update.sessionUpdate !== "session_info_update") return;
+  const metadata = jsonObjectFromUnknown(update._meta)?.[ACP_META_NAMESPACE];
+  if (!isJsonObject(metadata)) return;
+  const { access } = metadata;
+  if (access === "changed" || access === "revoked") return access;
+}
 
 /**
  * Fold one session update into `session`, returning a NEW snapshot when it carries latent

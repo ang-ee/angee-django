@@ -3,9 +3,11 @@
 import * as React from "react";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { Form, parsePageActions, type FormProps, type ResourceListProps } from "@angee/ui";
+import { testDataResource } from "@angee/metadata/testing";
+import { Form, ToastProvider, parsePageActions, type FormProps, type ResourceListProps } from "@angee/ui";
+import { createUiTestProviders } from "@angee/ui/testing";
 
-import { AGENT_LIFECYCLE_FIELDS } from "./agent-actions";
+import { AGENT_LIFECYCLE_FIELDS, AGENT_MODEL } from "./agent-actions";
 import { AgentsPage, TemplatesPage } from "./AgentsPage";
 
 // Keep the real declarations and parsers; only the page mount and transports are replaced.
@@ -29,8 +31,13 @@ vi.mock("@angee/iam", () => ({
 vi.mock("./AgentChat", () => ({ AgentChat: () => null }));
 vi.mock("./AgentProvisioning", () => ({ AgentProvisioning: () => null }));
 
+const { Provider, clearClients } = createUiTestProviders({
+  resources: [testDataResource(AGENT_MODEL)], router: true,
+});
+
 afterEach(() => {
   cleanup();
+  clearClients();
   mocks.props = null;
 });
 
@@ -44,15 +51,16 @@ function formActionIds(): string[] {
 
 describe("agent record page", () => {
   test("declares every lifecycle verb and selects the facts they read", () => {
-    render(<AgentsPage />);
+    render(<Provider><ToastProvider><AgentsPage /></ToastProvider></Provider>);
 
     expect(formActionIds()).toEqual(["provision", "adopt", "replace", "reprovision", "deprovision"]);
     expect(mocks.props?.returning).toEqual(expect.arrayContaining([...AGENT_LIFECYCLE_FIELDS]));
   });
 
-  test("templates carry no operator lifecycle actions", () => {
-    render(<TemplatesPage />);
+  test("templates offer personal agent creation in place of provisioning actions", () => {
+    render(<Provider><ToastProvider><TemplatesPage /></ToastProvider></Provider>);
 
-    expect(formActionIds()).toEqual([]);
+    expect(formActionIds()).toEqual(["create-from-template"]);
+    expect(mocks.props?.returning).toContain("permissions");
   });
 });

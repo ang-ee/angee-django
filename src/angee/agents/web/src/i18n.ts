@@ -18,13 +18,14 @@ export const enAgentsMessages: Record<string, string> = {
     "The agent isn't running yet — provision it to start chatting.",
   "agent.noChatAgent": "No agent yet",
   "agent.rosterFailed": "Could not load the agents available to chat.",
-  "agent.setupAssistant": "Set up your assistant",
+  "agent.browseTemplates": "Browse agent templates",
+  "agent.createFromTemplate": "Create my agent",
 
   "home.greeting": "What do you want to do, {name}?",
   "home.greetingAnonymous": "What do you want to do?",
   "home.intro": "I'm {name}, your chief of staff. Let's make progress on what matters to you.",
   "home.setup": "Choose a model and provision Angee to start a conversation.",
-  "home.unavailable": "Your assistant isn't available yet. Ask your administrator to set up Angee and give you chat access.",
+  "home.unavailable": "Choose from the templates available to you to create your assistant.",
   "home.configure": "Set up Angee",
   "home.loadFailed": "Could not load your assistant.",
 
@@ -47,6 +48,9 @@ export const enAgentsMessages: Record<string, string> = {
   "chat.attachView": "Attach current view",
   "chat.inspectContext": "View context",
   "chat.newConversation": "New conversation",
+  "chat.closeConversation": "Close conversation",
+  "chat.closeTitle": "Close this conversation?",
+  "chat.readOnlySession": "Read-only conversation",
   "chat.reconnect": "Reconnect",
   "chat.settings": "Session settings",
   // Dense top bar: the agent (session/thread) chooser + the ⋯ overflow menu.
@@ -79,7 +83,6 @@ export const enAgentsMessages: Record<string, string> = {
 
   // AgentSessionsPage — the full-page sessions view (left rail + conversation).
   "sessions.railLabel": "Available agents",
-  "sessions.new": "New agent",
   "sessions.sessionsLabel": "Sessions",
   "sessions.create": "New session",
   "sessions.loadMore": "Load more sessions",

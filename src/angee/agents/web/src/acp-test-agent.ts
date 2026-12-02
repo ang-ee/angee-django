@@ -23,6 +23,7 @@ interface Peer {
   sendV2?: (note: v2.UpdateSessionNotification) => Promise<void>;
   ask: (sessionId: string) => Promise<v1.RequestPermissionResponse | v2.RequestPermissionResponse>;
   close: () => void;
+  disconnect: (code: number) => void;
 }
 
 const choices: v1.PermissionOption[] = [
@@ -63,9 +64,10 @@ export class FakeAcpAgent {
     const toClient = new TransformStream<Uint8Array>();
     let resolveClosed: (code: number) => void = () => undefined;
     const closed = new Promise<number>((resolve) => { resolveClosed = resolve; });
-    const peer: Peer = { ask: async () => ({ outcome: { outcome: "cancelled" } }), close: () => undefined };
+    const peer: Peer = { ask: async () => ({ outcome: { outcome: "cancelled" } }), close: () => undefined, disconnect: () => undefined };
     this.peers.add(peer);
-    const close = () => { this.peers.delete(peer); peer.close(); resolveClosed(1000); };
+    const close = (code = 1000) => { this.peers.delete(peer); resolveClosed(code); peer.close(); };
+    peer.disconnect = close;
     const lifecycle = { ready: Promise.resolve(), closed, close };
     let transport: AcpTransport;
     if (version === 2) {
@@ -196,6 +198,18 @@ export class FakeAcpAgent {
 
   async update(sessionId: string, update: v2.SessionUpdate): Promise<void> {
     await this.emitV2({ sessionId, update });
+  }
+
+  async notifyAccess(sessionId: string, access: "changed" | "revoked"): Promise<void> {
+    const note = { sessionId, update: { sessionUpdate: "session_info_update" as const, _meta: { angee: { access } } } };
+    await Promise.all([...this.peers].filter((peer) => peer.sessionId === sessionId)
+      .map((peer) => peer.sendV2?.(note) ?? peer.sendV1?.(note)));
+  }
+
+  disconnect(code: number, sessionId?: string): void {
+    for (const peer of this.peers) {
+      if (sessionId === undefined || peer.sessionId === sessionId) peer.disconnect(code);
+    }
   }
 
   async state(sessionId: string, state: FakeSession["state"], stopReason?: string): Promise<void> {

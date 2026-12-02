@@ -114,10 +114,10 @@ test("an unconfigured assistant offers its own setup record only to an editor", 
   expect(screen.queryByRole("textbox")).toBeNull();
 });
 
-test("an unavailable assistant shows the greeting and administrator guidance", async () => {
+test("an unavailable assistant shows the greeting and links to templates", async () => {
   mount({ homeAgent: null });
   await screen.findByRole("heading", { name: "What do you want to do, Sam?" });
-  expect(screen.getByText(/Ask your administrator to set up Angee/)).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Browse agent templates" }).getAttribute("href")).toBe("/agents/templates");
   expect(screen.queryByRole("link", { name: "Set up Angee" })).toBeNull();
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(transport.open).not.toHaveBeenCalled();

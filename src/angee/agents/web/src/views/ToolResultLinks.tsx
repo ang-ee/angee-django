@@ -20,10 +20,10 @@ const ToolResult = v.object({
   queries: v.fallback(v.array(v.unknown()), []),
 });
 
-/** Linked records and queries supplied by a completed tool's structured output. */
-export function ToolResultLinks({ result }: { result: unknown }) {
+/** Record and query links explicitly published by a completed tool. */
+export function ToolResultLinks({ sources }: { sources: unknown }) {
   const t = useAgentsT();
-  const parsed = v.safeParse(ToolResult, result);
+  const parsed = v.safeParse(ToolResult, sources);
   if (!parsed.success) return null;
 
   return (
