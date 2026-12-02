@@ -58,6 +58,7 @@ export interface AcpRuntime {
   status: AcpStatus;
   readOnly: boolean;
   sessionRecord: Row | null;
+  sessionClosed: boolean;
   canPost: boolean;
   canCancel: boolean;
   canClose: boolean;
@@ -147,7 +148,9 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     ? access.result : null;
   const ready = !readOnly && status === "ready";
   const canStart = ready && endpoint?.can_start === true;
-  const openSession = typeof sessionRecord?.status === "string" && sessionRecord.status.toUpperCase() !== "CLOSED";
+  const sessionStatus = typeof sessionRecord?.status === "string" ? sessionRecord.status.toUpperCase() : null;
+  const sessionClosed = sessionStatus === "CLOSED";
+  const openSession = sessionStatus !== null && !sessionClosed;
   const canPost = activeSessionId === null ? canStart : ready && (!nativeSession || (openSession && holdsPermission(sessionRecord, "post")));
   const canCancel = ready && activeSessionId !== null && (!nativeSession || (openSession && holdsPermission(sessionRecord, "cancel")));
   const canClose = ready && openSession && holdsPermission(sessionRecord, "close");
@@ -714,7 +717,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   }), [activeSessionId, unavailableId, navigationAvailable, ready, canStart, operationPending, readOnly, sessionQuery.data, sessionQuery.isFetching, sessionQuery.hasNextPage, sessionQuery.isFetchingNextPage, sessionQuery.error, t, loadMore, selectSession, newSession, refreshSessions]);
   return {
     runtime, protocolVersion: client?.protocolVersion, status: readOnly ? "idle" : status, readOnly, operationPending, sessionChanging,
-    sessionRecord, canPost, canCancel, canClose, canInspect,
+    sessionRecord, sessionClosed, canPost, canCancel, canClose, canInspect,
     error: readOnly ? null : error, reconnect,
     mcpServers: endpoint?.mcp_servers ?? {}, modelHandle: endpoint?.model_handle ?? "",
     availableCommands: session.availableCommands, imageSupported, recordAttached,
