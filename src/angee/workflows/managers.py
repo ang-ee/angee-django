@@ -29,13 +29,14 @@ from rebac import actor_context, generic_target, system_context, to_subject_ref
 from rebac.actors import is_sudo
 from rebac.errors import MissingActorError, NoActorResolvedError
 from rebac.managers import RebacQuerySet
+from rebac.relation_loading import relation_actor
 
 from angee.base.fields.text import ModelLabelField
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_of
 from angee.base.models.locks import StaleRevisionError, require_revision
-from angee.base.permissions import actor_user_id, relation_read_queryset
+from angee.base.permissions import actor_user_id, reader_queryset, relation_read_queryset
 from angee.base.querysets import AngeeQuerySet, by_key, query_batch_size, row_lock_paths
 from angee.base.refs import RecordRef, generic_pointer_model, record_view_refs
 from angee.base.serialization import canonical_json_sha256
@@ -514,6 +515,8 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         return self._with_tree(ancestors=False)
 
     def _with_tree(self, *, ancestors: bool) -> Self:
+        if self.query.is_empty():
+            return cast("Self", reader_queryset(self.model, relation_actor(self)).none())
         seeds = self if self.query.is_sliced else self.order_by()
         return cast("Self", relation_read_queryset(self.model, self).filter(
             pk__in=seeds._tree_ids(ancestors=ancestors),
@@ -561,7 +564,10 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         parent = F("parent_step__run_id")
 
         def walk(tree: CTE) -> QuerySet[T, dict[str, Any]]:
-            start = base.filter(pk__in=self.values("pk")).values("pk", parent=parent)
+            # Django prunes a statically empty UNION branch. Keep the
+            # nonrecursive term syntactically present even for an empty seed.
+            seed = Q(pk__in=self.values("pk")) | Q(pk__isnull=True)
+            start = base.filter(seed).values("pk", parent=parent)
             reached = (tree.join(base, pk=tree.col.parent) if ancestors
                        else tree.join(base, parent_step__run_id=tree.col.pk))
             return start.union(reached.values("pk", parent=parent))
