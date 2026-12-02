@@ -146,13 +146,13 @@ class AgentRuntime(ImplBase):
             if blocker:
                 raise ValidationError(blocker)
             url = request.build_absolute_uri(f"{ACP_PATH}{agent.sqid}/")
-            session = apps.get_model("agents", "AgentSession").objects.current_for_agent(agent)
+            session_id = apps.get_model("agents", "AgentSession").objects.current_id_for_agent(agent)
             endpoint = {
                 "url": url.replace("https://", "wss://", 1).replace("http://", "ws://", 1),
                 "token": "",
                 "expires_at": "",
                 "mcp_servers": {},
-                "session_bootstrap": {"session_id": str(session.sqid) if session is not None else None},
+                "session_bootstrap": {"session_id": session_id},
             }
         else:
             actor = current_actor()
