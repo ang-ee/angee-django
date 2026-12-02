@@ -36,6 +36,7 @@ interface SessionBinding {
 }
 type SessionOperationKind = "send" | "new" | "select";
 interface SessionOperation {
+  kind: SessionOperationKind;
   connection: AcpClient;
   binding: SessionBinding;
   onSessionCreated?: AcpRuntimeOptions["onSessionCreated"];
@@ -231,7 +232,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     const connection = connectionRef.current;
     const binding = bindingRef.current;
     if (!connection || binding?.agentId !== agentId || readOnlyRef.current || statusRef.current !== "ready" || operationRef.current) return;
-    const operation = { connection, binding, onSessionCreated: optionsRef.current.onSessionCreated };
+    const operation = { kind, connection, binding, onSessionCreated: optionsRef.current.onSessionCreated };
     operationRef.current = operation;
     setOperationKind(kind);
     return operation;
@@ -368,9 +369,9 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
         void opened.closed.then((code) => {
           if (!current() || transport !== opened) return;
           if (code === 4403 && revokedAttachment) {
-            // The notification already disposed of the named attachment. The
-            // current selection may have moved on before its socket closed.
-            void connect();
+            // A queued saved selection already owns the next connection. A
+            // local draft has no queued reconnect, so remint here for it.
+            if (operationRef.current?.kind !== "select") void connect();
             return;
           }
           if (code === 4403 || code === 4401) {

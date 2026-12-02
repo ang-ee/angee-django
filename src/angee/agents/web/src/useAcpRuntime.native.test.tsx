@@ -505,7 +505,8 @@ test("the old attachment's authorization close preserves a concurrently selected
   const agent = new FakeAcpAgent(2);
   const previous = await agent.history("Earlier question", "Earlier answer");
   const selected = await agent.history("Current question", "Current answer");
-  const hook = await mount(agent, previous, 2, {}, { sessionBootstrap: { session_id: previous } });
+  const mint = vi.fn(async () => undefined);
+  const hook = await mount(agent, previous, 2, {}, { sessionBootstrap: { session_id: previous }, mint });
   await act(async () => {
     expect(hook.result.current.sessions.select(selected)).toBe(true);
     agent.sessions.delete(previous);
@@ -514,6 +515,8 @@ test("the old attachment's authorization close preserves a concurrently selected
     agent.disconnect(4403, previous);
   });
   await waitFor(() => expect(text(hook)).toContain("Current answer"));
+  expect(mint).toHaveBeenCalledTimes(2);
+  expect(agent.opened).toHaveLength(2);
   expect(hook.result.current.sessions.currentId).toBe(selected);
   expect(hook.result.current.sessions.unavailableId).toBeUndefined();
   expect(text(hook)).not.toContain("Earlier answer");

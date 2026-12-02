@@ -132,11 +132,18 @@ def test_native_tool_grants_run_as_agent_service_user_and_regate(
     owner = User.objects.create_user(username="native-tool-owner")
     other = User.objects.create_user(username="native-tool-other")
     with system_context(reason="test native tool setup"):
-        agent = Agent.objects.create(name="Native Tool Agent", owner=owner)
-        session = AgentSession.objects.create(agent=agent, user=owner, title="current")
-        owner_extra = AgentSession.objects.create(agent=agent, user=owner, title="owner extra")
-        other_session = AgentSession.objects.create(agent=agent, user=other, title="other")
+        agent = Agent.objects.create(
+            name="Native Tool Agent", owner=owner, runtime_class="pydantic", runtime_status="running",
+        )
+        other_agent = Agent.objects.create(
+            name="Separate Tool Agent", owner=owner, runtime_class="pydantic", runtime_status="running",
+        )
         server_row = MCPServer.objects.create(name="native", config={"builtin": "angee"})
+    Agent.objects.with_actor(owner).get(pk=agent.pk).grant_record_access("caller", other)
+    session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
+    shared_agent_session = AgentSession.objects.start(agent, actor=other, user=other, context={})
+    AgentSession.objects.start(other_agent, actor=owner, user=owner, context={})
+    own_session_ids = {str(session.sqid), str(shared_agent_session.sqid)}
 
     async def read_sessions() -> list[str]:
         def visible() -> list[str]:
@@ -160,11 +167,7 @@ def test_native_tool_grants_run_as_agent_service_user_and_regate(
     assert async_to_sync(native.get_tools)(_native_context()) == {}
 
     with actor_context(agent.principal_subject()):
-        assert set(AgentSession.objects.values_list("sqid", flat=True)) == {
-            session.sqid,
-            owner_extra.sqid,
-            other_session.sqid,
-        }
+        assert {str(sqid) for sqid in AgentSession.objects.values_list("sqid", flat=True)} == own_session_ids
 
     with system_context(reason="test native tool grants"):
         agent.mcp_tools.add(read_row, write_row)
@@ -188,7 +191,7 @@ def test_native_tool_grants_run_as_agent_service_user_and_regate(
         _native_context(),
         advertised["read_sessions"],
     )
-    assert set(agent_rows) == {str(session.sqid), str(owner_extra.sqid), str(other_session.sqid)}
+    assert set(agent_rows) == own_session_ids
 
     written = async_to_sync(native.call_tool)(
         "write_probe",
