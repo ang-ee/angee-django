@@ -2582,6 +2582,8 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
             with system_context(reason="agents.session.initial_access"):
                 if user is not None:
                     session.system_grant_record_access("contributor", user)
+                # The open session derives execution from its agent. This grant
+                # can preserve inspection and the in-flight final batch after Close.
                 session.system_grant_record_access("inspector", locked.principal_subject())
                 if admin := platform_admin_role():
                     session.system_grant_record_access("inspector", SubjectRef(admin, "member"))

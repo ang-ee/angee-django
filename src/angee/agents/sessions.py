@@ -27,7 +27,7 @@ SESSION_UPDATE_FLUSH_SECONDS = 0.25
 
 
 class TurnStopped(Exception):
-    """The turn no longer accepts updates; end its stream without recording failure."""
+    """The worker cannot append another update to the turn."""
 
 
 @dataclass
@@ -88,7 +88,9 @@ def run_next_turn(session_id: int) -> None:
                 close_old_connections()
                 sink.flush()
     except TurnStopped:
-        return
+        # The original claim can only settle while it is still RUNNING.
+        # A concurrent Stop, Close or deletion leaves nothing to settle.
+        outcome = TurnOutcome(kind="failed", error="The agent lost access to the running turn.")
     except (TimeoutError, SoftTimeLimitExceeded):
         logger.warning("Agent turn %s exceeded its time limit.", turn.pk)
         outcome = TurnOutcome(kind="failed", error="The agent turn exceeded its time limit.")
