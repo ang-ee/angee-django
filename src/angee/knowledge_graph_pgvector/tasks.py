@@ -49,17 +49,11 @@ def embed_page(self: Task, pk: int) -> int:
     return _embed_source(self, SourceKey("knowledge.markdownpage", pk))
 
 
-@shared_task(bind=True, name=EXTRACT_PASSAGE_TASK, max_retries=INDEX_TASK_RETRIES)
-def extract_passage(self: Task, pk: int) -> int:
-    """Only the reconciler schedules idle passages; the owner rechecks that gate."""
+@shared_task(name=EXTRACT_PASSAGE_TASK)
+def extract_passage(pk: int) -> int:
+    """Acknowledge queued deliveries for the retired extraction task."""
 
-    with (
-        _retry_index_failure(self),
-        task_lock(LockKey("knowledge_graph_pgvector", ("extract_passage", str(pk)))) as acquired,
-    ):
-        if not acquired:
-            return 0
-        return apps.get_model("knowledge_graph_pgvector", "Passage").objects.extract_passage(pk)
+    return 0
 
 
 @shared_task(name=RECONCILE_TASK)
@@ -69,7 +63,7 @@ def reconcile_index(
     namespace_model: str | None = None,
     namespace_id: int | None = None,
 ) -> int:
-    """Reconcile embeddings, idle graph extractions and mention-less entities."""
+    """Reconcile source passages and their embeddings."""
 
     namespace = SourceKey(namespace_model, namespace_id) if namespace_model and namespace_id is not None else None
 

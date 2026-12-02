@@ -1,32 +1,28 @@
-"""Opted-in sources, passage evidence and namespace-local graph identities."""
+"""Opted-in sources, passages and their embeddings."""
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import ClassVar
 
 from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField
-from django.core.exceptions import ValidationError
 from django.db import models
 from django_compose.models import Composable
 from pgvector.django import VectorField
 from rebac import current_actor, system_context
 
-from angee.agents.models import TEXT_INFERENCE_MODEL_USES, InferenceModelUse
+from angee.agents.models import InferenceModelUse
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.refs import RecordRefMixin
-from angee.base.validators import validate_value
 from angee.knowledge_graph_pgvector.constants import EMBEDDING_ROLE, PGVECTOR_BACKEND
-from angee.knowledge_graph_pgvector.extraction import EXTRACTION_ROLE, Kind, entity_key
-from angee.knowledge_graph_pgvector.managers import EntityManager, PassageEmbeddingManager, PassageManager
-from angee.knowledge_graph_pgvector.options import default_entity_kinds
+from angee.knowledge_graph_pgvector.managers import PassageEmbeddingManager, PassageManager
 from angee.knowledge_graph_pgvector.sources import (
-    GraphSourceMixin,
-    GraphSourceSpec,
     IndexState,
+    SearchSourceMixin,
+    SearchSourceSpec,
     SourceKey,
     SourceSection,
     SourceSnapshot,
@@ -34,7 +30,7 @@ from angee.knowledge_graph_pgvector.sources import (
 )
 
 
-class GraphSelection(models.Model):
+class SearchSelection(models.Model):
     """Opt in to indexing and separately admit each selected deployment."""
 
     embedding_model = models.ForeignKey(
@@ -45,84 +41,57 @@ class GraphSelection(models.Model):
         related_name="+",
         limit_choices_to={"model_use": InferenceModelUse.EMBEDDING},
     )
-    extraction_model = models.ForeignKey(
-        "agents.InferenceModel",
-        null=True,
-        blank=True,
-        on_delete=models.PROTECT,
-        related_name="+",
-        limit_choices_to={"model_use__in": sorted(TEXT_INFERENCE_MODEL_USES)},
-    )
-    graph_entity_kinds = models.JSONField(default=default_entity_kinds)
-    hasura_filterable_fields: ClassVar[tuple[str, ...]] = ("embedding_model", "extraction_model")
-    hasura_insertable_fields: ClassVar[tuple[str, ...]] = ("embedding_model", "extraction_model", "graph_entity_kinds")
+    hasura_filterable_fields: ClassVar[tuple[str, ...]] = ("embedding_model",)
+    hasura_insertable_fields: ClassVar[tuple[str, ...]] = ("embedding_model",)
     hasura_updatable_fields: ClassVar[tuple[str, ...]] = hasura_insertable_fields
 
     class Meta:
         abstract = True
 
-    def graph_enabled(self) -> bool:
+    def search_enabled(self) -> bool:
         raise NotImplementedError
 
     def clean(self) -> None:
         super().clean()
-        kinds = validate_value(list[Kind], self.graph_entity_kinds, field="graph_entity_kinds")
-        if not 1 <= len(kinds) <= 20 or len(set(kinds)) != len(kinds):
-            raise ValidationError({"graph_entity_kinds": "Declare 1 to 20 distinct entity kinds."})
-        self.graph_entity_kinds = sorted(kinds)
+        pk = self.embedding_model_id
+        if pk is None or (
+            not self._state.adding and type(self).objects.filter(pk=self.pk, embedding_model_id=pk).exists()
+        ):
+            return
         actor = current_actor()
-        selections = (
-            ("embedding_model", EMBEDDING_ROLE, {InferenceModelUse.EMBEDDING}),
-            ("extraction_model", EXTRACTION_ROLE, TEXT_INFERENCE_MODEL_USES),
-        )
-        for field, role, uses in selections:
-            pk = getattr(self, f"{field}_id")
-            if pk is None:
-                continue
-            if field == "extraction_model" and not self.graph_enabled():
-                raise ValidationError({field: "Enable graph indexing before selecting extraction."})
-            if not self._state.adding and type(self).objects.filter(pk=self.pk, **{field: pk}).exists():
-                continue
-            with system_context(reason="knowledge_graph_pgvector.selection_admission"):
-                model = apps.get_model("agents", "InferenceModel").objects.get(pk=pk)
-            model.require_usable(actor, role, uses=uses)
-
-    def save(self, *args: Any, **kwargs: Any) -> None:
-        kinds = sorted(self.graph_entity_kinds)
-        if kinds != self.graph_entity_kinds and kwargs.get("update_fields") is not None:
-            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"graph_entity_kinds"}
-        self.graph_entity_kinds = kinds
-        super().save(*args, **kwargs)
+        with system_context(reason="knowledge_graph_pgvector.selection_admission"):
+            model = apps.get_model("agents", "InferenceModel").objects.get(pk=pk)
+        model.require_usable(actor, EMBEDDING_ROLE, uses={InferenceModelUse.EMBEDDING})
 
 
-class VaultGraphSelection(GraphSelection, Composable, extends="knowledge.Vault"):
+class VaultSearchSelection(SearchSelection, Composable, extends="knowledge.Vault"):
     """Preserve the vault's native retrieval selection and storage fields."""
 
-    def graph_enabled(self) -> bool:
+    def search_enabled(self) -> bool:
         return self.retrieval_class == PGVECTOR_BACKEND
 
     class Meta:
         abstract = True
 
 
-class OptInGraphSelection(GraphSelection):
-    graph_index_enabled = models.BooleanField(default=False)
+class OptInSearchSelection(SearchSelection):
+    search_index_enabled = models.BooleanField(default=False)
     hasura_insertable_fields: ClassVar[tuple[str, ...]] = (
-        *GraphSelection.hasura_insertable_fields,
-        "graph_index_enabled",
+        *SearchSelection.hasura_insertable_fields,
+        "search_index_enabled",
     )
     hasura_updatable_fields: ClassVar[tuple[str, ...]] = hasura_insertable_fields
 
-    def graph_enabled(self) -> bool:
-        return self.graph_index_enabled
+    def search_enabled(self) -> bool:
+        return self.search_index_enabled
 
     class Meta:
         abstract = True
 
 
-class ChannelGraphSelection(OptInGraphSelection, Composable, extends="messaging.Channel"):
-    def graph_enabled(self) -> bool:
-        return super().graph_enabled() and not self.system_only
+class ChannelSearchSelection(OptInSearchSelection, Composable, extends="messaging.Channel"):
+    def search_enabled(self) -> bool:
+        return super().search_enabled() and not self.system_only
 
     class Meta:
         abstract = True
@@ -135,81 +104,81 @@ class PageIndexState(IndexState, Composable, extends="knowledge.Page"):
         abstract = True
 
 
-class MarkdownPageGraphSource(GraphSourceMixin, Composable, extends="knowledge.MarkdownPage"):
-    graph_source_label = "knowledge.markdownpage"
-    graph_source = GraphSourceSpec(("body",), "page", "title", "knowledge.page")
-    graph_namespace_model = "knowledge.vault"
-    graph_namespace_field = "vault_id"
-    graph_selection_prefix = "vault__"
-    graph_change_fields = frozenset({"is_trashed"})
-    graph_namespace_change_fields = frozenset({"retrieval_class", "is_trashed"})
+class MarkdownPageSearchSource(SearchSourceMixin, Composable, extends="knowledge.MarkdownPage"):
+    search_source_label = "knowledge.markdownpage"
+    search_source = SearchSourceSpec(("body",), "page", "title", "knowledge.page")
+    search_namespace_model = "knowledge.vault"
+    search_namespace_field = "vault_id"
+    search_selection_prefix = "vault__"
+    search_change_fields = frozenset({"is_trashed"})
+    search_namespace_change_fields = frozenset({"retrieval_class", "is_trashed"})
 
     class Meta:
         abstract = True
 
     @classmethod
-    def graph_selection(cls, rows):
+    def search_selection(cls, rows):
         return rows.untrashed().filter(vault__is_trashed=False, vault__retrieval_class=PGVECTOR_BACKEND)
 
     @classmethod
-    def graph_revision(cls):
+    def search_revision(cls):
         return models.F("body_hash")
 
-    def graph_sections(self):
+    def search_sections(self):
         return tuple(
-            SourceSection("body", item.start, item.end, item.heading_path) for item in self.sections(self._graph_body)
+            SourceSection("body", item.start, item.end, item.heading_path) for item in self.sections(self._search_body)
         )
 
 
-class MessageGraphSource(IndexState, GraphSourceMixin, Composable, extends="messaging.Message"):
-    graph_source_label = "messaging.message"
-    graph_source = GraphSourceSpec(("body",), "message", "_title_text", "messaging.message")
-    graph_namespace_model = "messaging.channel"
-    graph_namespace_field = "channel_id"
-    graph_selection_prefix = "channel__"
-    graph_change_fields = frozenset({"status", "is_trashed", "parts"})
-    graph_namespace_change_fields = frozenset({"graph_index_enabled", "backend_class"})
+class MessageSearchSource(IndexState, SearchSourceMixin, Composable, extends="messaging.Message"):
+    search_source_label = "messaging.message"
+    search_source = SearchSourceSpec(("body",), "message", "_title_text", "messaging.message")
+    search_namespace_model = "messaging.channel"
+    search_namespace_field = "channel_id"
+    search_selection_prefix = "channel__"
+    search_change_fields = frozenset({"status", "is_trashed", "parts"})
+    search_namespace_change_fields = frozenset({"search_index_enabled", "backend_class"})
 
     class Meta:
         abstract = True
 
     @classmethod
-    def graph_selection(cls, rows):
+    def search_selection(cls, rows):
         channels = apps.get_model("messaging", "Channel").objects
         return rows.published().filter(
-            channel__graph_index_enabled=True,
+            channel__search_index_enabled=True,
             channel__backend_class__in=channels.public_backend_keys(),
         )
 
     @classmethod
-    def graph_content(cls, rows):
+    def search_content(cls, rows):
         parts = apps.get_model("messaging", "Part").objects
-        return rows.with_title_text().annotate(_graph_field_0=parts.plain_body_expression(models.F("pk")))
+        return rows.with_title_text().annotate(_search_field_0=parts.plain_body_expression(models.F("pk")))
 
     @classmethod
-    def graph_lock(cls, key, namespace, *, using):
-        super().graph_lock(key, namespace, using=using)
+    def search_lock(cls, key, namespace, *, using):
+        super().search_lock(key, namespace, using=using)
         parts = apps.get_model("messaging", "Part")._base_manager.using(using)
         list(parts.filter(message_id=key.pk).order_by("pk").select_for_update())
 
 
-class PartyGraphSource(IndexState, OptInGraphSelection, GraphSourceMixin, Composable, extends="parties.Party"):
-    graph_source_label = "parties.party"
-    graph_source = GraphSourceSpec(("notes",), "party", "display_name", "parties.party")
-    graph_namespace_model = "parties.party"
-    graph_namespace_field = "pk"
-    graph_change_fields = frozenset({"merged_into", "is_trashed", "graph_index_enabled"})
+class PartySearchSource(IndexState, OptInSearchSelection, SearchSourceMixin, Composable, extends="parties.Party"):
+    search_source_label = "parties.party"
+    search_source = SearchSourceSpec(("notes",), "party", "display_name", "parties.party")
+    search_namespace_model = "parties.party"
+    search_namespace_field = "pk"
+    search_change_fields = frozenset({"merged_into", "is_trashed", "search_index_enabled"})
 
     class Meta:
         abstract = True
 
     @classmethod
-    def graph_selection(cls, rows):
+    def search_selection(cls, rows):
         notes = rows.with_action("read__notes").scoped_for_aggregate().order_by().values("pk")
-        return rows.untrashed().filter(merged_into__isnull=True, graph_index_enabled=True, pk__in=notes)
+        return rows.untrashed().filter(merged_into__isnull=True, search_index_enabled=True, pk__in=notes)
 
 
-class Passage(IndexState, RecordRefMixin, AngeeDataModel, concrete=True):
+class Passage(RecordRefMixin, AngeeDataModel, concrete=True):
     """Offsets into a canonical source revision. Unchanged evidence retains its ID."""
 
     sqid_prefix = "psg_"
@@ -230,21 +199,7 @@ class Passage(IndexState, RecordRefMixin, AngeeDataModel, concrete=True):
     source_title = models.TextField()
     embedding_model_id = models.BigIntegerField(null=True, editable=False)
     embedding_deployment = models.CharField(max_length=64, blank=True, default="", editable=False)
-    extraction_model_id = models.BigIntegerField(null=True, editable=False)
-    extraction_deployment = models.CharField(max_length=64, blank=True, default="", editable=False)
-    entity_kinds = models.JSONField(default=list, editable=False)
     search = SearchVectorField(null=True, editable=False)
-    graph_model = models.ForeignKey(
-        "agents.InferenceModel",
-        null=True,
-        blank=True,
-        editable=False,
-        on_delete=models.SET_NULL,
-        related_name="extracted_passages",
-    )
-    graph_kinds = models.JSONField(default=list, blank=True, editable=False)
-    graph_deployment = models.CharField(max_length=64, blank=True, default="", editable=False)
-    graph_input_revision = models.PositiveSmallIntegerField(default=0, editable=False)
     objects = PassageManager()
 
     class Meta:
@@ -265,9 +220,18 @@ class Passage(IndexState, RecordRefMixin, AngeeDataModel, concrete=True):
         return self.source_key.model
 
     @property
-    def source_key(self) -> SourceKey:
+    def _source_declaration(self) -> type[SearchSourceMixin]:
         citation = SourceKey.from_content_type(self.source_content_type, self.source_id)
-        return SourceKey(source_for_citation(citation.model)._meta.label_lower, citation.pk)
+        return source_for_citation(citation.model)
+
+    @property
+    def source_key(self) -> SourceKey:
+        return self.source_key_for(self._source_declaration)
+
+    def source_key_for(self, declaration: type[SearchSourceMixin]) -> SourceKey:
+        """Resolve the stored source through its already-bound declaration."""
+
+        return SourceKey(declaration.search_source_label, self.source_id)
 
     @property
     def namespace_model(self) -> str:
@@ -275,30 +239,26 @@ class Passage(IndexState, RecordRefMixin, AngeeDataModel, concrete=True):
 
     @property
     def namespace_key(self) -> SourceKey:
-        return SourceKey(
-            source_for_citation(
-                SourceKey.from_content_type(self.source_content_type, self.source_id).model,
-            ).graph_namespace_model,
-            self.namespace_id,
-        )
+        return self._namespace_key_for(self._source_declaration)
 
-    def matches_source(self, source: SourceSnapshot) -> bool:
+    def _namespace_key_for(self, declaration: type[SearchSourceMixin]) -> SourceKey:
+        return SourceKey(declaration.search_namespace_model, self.namespace_id)
+
+    def matches_source(self, source: SourceSnapshot, *, declaration: type[SearchSourceMixin] | None = None) -> bool:
+        declaration = declaration or self._source_declaration
         return (
-            self.source_key == source.key
-            and self.namespace_key == source.namespace
+            self.source_key_for(declaration) == source.key
+            and self._namespace_key_for(declaration) == source.namespace
             and self.source_body_hash == source.body_hash
             and self.source_title == source.title
             and self.embedding_model_id == source.embedding_model_id
             and self.embedding_deployment == source.embedding_deployment
-            and self.extraction_model_id == source.extraction_model_id
-            and self.extraction_deployment == source.extraction_deployment
-            and self.entity_kinds == list(source.kinds)
         )
 
-    def text(self, source: SourceSnapshot) -> str:
+    def text(self, source: SourceSnapshot, *, declaration: type[SearchSourceMixin] | None = None) -> str:
         """Read the cited slice from the exact current document."""
 
-        if not self.matches_source(source):
+        if not self.matches_source(source, declaration=declaration):
             raise ValueError("The passage is stale; its source has changed.")
         return source.body[self.start : self.end] or source.title
 
@@ -322,81 +282,3 @@ class PassageEmbedding(AngeeDataModel, concrete=True):
         rebac_resource_type = "knowledge_graph_pgvector/passage_embedding"
         constraints = (models.UniqueConstraint(fields=("passage", "model"), name="pgv_embedding_passage_model"),)
         indexes = (models.Index(fields=("model", "passage"), name="pgv_embedding_model_passage"),)
-
-
-class Entity(RecordRefMixin, AngeeDataModel, concrete=True):
-    """A namespace-local identity; only readable mentions expose its name. No summaries."""
-
-    sqid_prefix = "kge_"
-    on_target_delete = models.CASCADE
-    merge_policy = MergePolicy.KEEP
-    namespace_content_type = models.ForeignKey("contenttypes.ContentType", on_delete=models.PROTECT, related_name="+")
-    namespace_id = models.PositiveBigIntegerField()
-    namespace = GenericForeignKey("namespace_content_type", "namespace_id")
-    key = models.CharField(max_length=200)
-    kind = models.CharField(max_length=64)
-    objects = EntityManager()
-
-    class Meta:
-        abstract = True
-        verbose_name_plural = "entities"
-        ordering = ("key", "kind", "pk")
-        rebac_resource_type = "knowledge_graph_pgvector/entity"
-        constraints = (
-            models.UniqueConstraint(
-                fields=("namespace_content_type", "namespace_id", "key", "kind"),
-                name="pgv_entity_namespace_key",
-            ),
-        )
-        indexes = (GinIndex(fields=("key",), opclasses=("gin_trgm_ops",), name="pgv_entity_key_trgm"),)
-
-
-class EntityMention(AngeeDataModel, concrete=True):
-    """One passage's evidence about an entity; never a cross-page description."""
-
-    sqid_prefix = "kgm_"
-    passage = models.ForeignKey(
-        "knowledge_graph_pgvector.Passage", on_delete=models.CASCADE, related_name="entity_mentions"
-    )
-    entity = models.ForeignKey("knowledge_graph_pgvector.Entity", on_delete=models.CASCADE, related_name="mentions")
-    name = models.CharField(max_length=200)
-    name_key = models.TextField(db_index=True, editable=False)
-    description = models.TextField(blank=True)
-
-    def save(self, *args: Any, **kwargs: Any) -> None:
-        self.name_key = entity_key(self.name)
-        if kwargs.get("update_fields") is not None and "name" in kwargs["update_fields"]:
-            kwargs["update_fields"] = {*kwargs["update_fields"], "name_key"}
-        super().save(*args, **kwargs)
-
-    class Meta:
-        abstract = True
-        rebac_resource_type = "knowledge_graph_pgvector/entity_mention"
-        constraints = (models.UniqueConstraint(fields=("passage", "entity"), name="pgv_mention_passage_entity"),)
-
-
-class EntityEdge(AngeeDataModel, concrete=True):
-    """One supporting passage per relationship; weights combine only at query time."""
-
-    sqid_prefix = "kgr_"
-    passage = models.ForeignKey(
-        "knowledge_graph_pgvector.Passage", on_delete=models.CASCADE, related_name="entity_edges"
-    )
-    subject = models.ForeignKey(
-        "knowledge_graph_pgvector.Entity", on_delete=models.CASCADE, related_name="outgoing_edges"
-    )
-    predicate = models.CharField(max_length=128)
-    object = models.ForeignKey(
-        "knowledge_graph_pgvector.Entity", on_delete=models.CASCADE, related_name="incoming_edges"
-    )
-    description = models.TextField(blank=True)
-    weight = models.FloatField(default=1)
-
-    class Meta:
-        abstract = True
-        rebac_resource_type = "knowledge_graph_pgvector/entity_edge"
-        constraints = (
-            models.UniqueConstraint(fields=("passage", "subject", "predicate", "object"), name="pgv_edge_evidence"),
-            models.CheckConstraint(condition=models.Q(weight__gt=0, weight__lte=1), name="pgv_edge_weight"),
-            models.CheckConstraint(condition=~models.Q(subject=models.F("object")), name="pgv_edge_distinct_ends"),
-        )

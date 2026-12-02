@@ -16,7 +16,7 @@ from angee.messaging.managers import PartQuerySet
 
 
 def prepare_vector_extension(sender: Any, using: str, **kwargs: Any) -> None:
-    """Prepare vector storage and trigram resolution before host migrations.
+    """Prepare vector storage and the trigram extension used by retained migrations.
 
     This native pre_migrate receiver is the single extension owner.
     A preinstalled extension needs no elevated role; a missing extension needs
@@ -42,7 +42,7 @@ def connect() -> None:
 
     sources = source_models()
     part = apps.get_model("messaging", "Part")
-    parents = {source.graph_namespace_model for source in sources.values()}
+    parents = {source.search_namespace_model for source in sources.values()}
     for label in sorted(parents):
         connect_observers(apps.get_model(label), include_parents=True)
     for source in sources.values():
@@ -91,7 +91,7 @@ def remember_previous_message(
         return
     previous = sender._base_manager.using(using).filter(pk=instance.pk).values_list("message_id", flat=True).first()
     if previous is not None and previous != instance.message_id:
-        instance._graph_previous_message_id = previous
+        instance._search_previous_message_id = previous
 
 
 class _CommitWork:
@@ -109,7 +109,7 @@ class _CommitWork:
             self.sent.add((task, key))
             if task == EMBED_SOURCE_TASK:
                 with system_context(reason="knowledge_graph_pgvector.source_changed"):
-                    if not source_models()[key.model].graph_rows(using=self.using).filter(pk=key.pk).exists():
+                    if not source_models()[key.model].search_rows(using=self.using).filter(pk=key.pk).exists():
                         continue
             enqueue_task(task, kwargs=kwargs, expires=RECONCILE_SECONDS, robust=True)
 
@@ -138,9 +138,9 @@ def observe_part_change(sender: Any, payload: ModelChange, **kwargs: Any) -> Non
     row = payload.instance
     using = row._state.db or DEFAULT_DB_ALIAS
     fields = None if payload.changed_fields is None else {field.removesuffix("_id") for field in payload.changed_fields}
-    previous = getattr(row, "_graph_previous_message_id", None)
+    previous = getattr(row, "_search_previous_message_id", None)
     if previous is not None:
-        del row._graph_previous_message_id
+        del row._search_previous_message_id
     if fields is None or fields.intersection(PartQuerySet.BODY_FIELDS):
         for pk in {row.message_id, previous} - {None}:
             _after_commit(using, EMBED_SOURCE_TASK, SourceKey("messaging.message", pk))
@@ -161,15 +161,15 @@ def observe_change(sender: Any, payload: ModelChange, **kwargs: Any) -> None:
     )
     sources = source_models()
     for source_label, source in sources.items():
-        if isinstance(row, source) or label == source.graph_source.citation_model:
-            if fields is None or fields.intersection(source.graph_watches()):
+        if isinstance(row, source) or label == source.search_source.citation_model:
+            if fields is None or fields.intersection(source.search_watches()):
                 _after_commit(using, EMBED_SOURCE_TASK, SourceKey(source_label, row.pk))
             return
     for source in sources.values():
         if (
-            label == source.graph_namespace_model
-            and (fields is None or fields.intersection(source.graph_namespace_watches()))
-            and row.graph_enabled()
+            label == source.search_namespace_model
+            and (fields is None or fields.intersection(source.search_namespace_watches()))
+            and row.search_enabled()
         ):
             _after_commit(using, RECONCILE_TASK, SourceKey(label, row.pk))
             break

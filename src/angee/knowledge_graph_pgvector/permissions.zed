@@ -1,6 +1,6 @@
 // @rebac_package: knowledge_graph_pgvector
 // @rebac_package_version: 3.0.0
-// @rebac_schema_revision: 4
+// @rebac_schema_revision: 5
 
 definition knowledge_graph_pgvector/passage {
     relation page: knowledge/page // rebac:field=source
@@ -14,31 +14,6 @@ definition knowledge_graph_pgvector/passage {
 }
 
 definition knowledge_graph_pgvector/passage_embedding {
-    permission create = nil
-    permission read = nil
-    permission write = nil
-    permission delete = nil
-}
-
-definition knowledge_graph_pgvector/entity {
-    relation vault: knowledge/vault // rebac:field=namespace
-    relation channel: integrate/integration // rebac:field=namespace
-    relation party: parties/party // rebac:field=namespace
-
-    permission create = nil
-    permission read = nil
-    permission write = nil
-    permission delete = nil
-}
-
-definition knowledge_graph_pgvector/entity_mention {
-    permission create = nil
-    permission read = nil
-    permission write = nil
-    permission delete = nil
-}
-
-definition knowledge_graph_pgvector/entity_edge {
     permission create = nil
     permission read = nil
     permission write = nil

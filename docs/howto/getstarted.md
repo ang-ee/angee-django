@@ -132,10 +132,10 @@ Concretely, today:
 - **Also landed.** Agents, integrations, knowledge, storage, communications,
   and MCP are available as addons. Knowledge's optional
   [`knowledge_graph_pgvector`](../../src/angee/knowledge_graph_pgvector/README.md)
-  addon adds hybrid full-text and vector search over readable passages, with
-  an optional graph of supporting evidence around the hits. It requires
-  PostgreSQL with pgvector. Vaults select an embedding model to enable vector
-  search and can also opt in to entity extraction. See the
+  addon adds hybrid full-text and vector search over readable passages.
+  Knowledge's search pane accepts questions across readable vaults or the
+  selected vault. It requires PostgreSQL with pgvector; vaults select an
+  embedding model to enable vector search. See the
   [PostgreSQL prerequisites](../checks.md#local-postgresql-prerequisites).
 
 The shared owners let addons compose existing behavior and permission rules.

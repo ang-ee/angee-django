@@ -79,7 +79,7 @@ def test_namespace_only_save_enqueues_source_from_native_field(passage_records, 
 def test_part_reparent_enqueues_both_message_keys_after_commit(monkeypatch, bulk):
     with system_context(reason="test.parts.setup"), mute_changes():
         channel = make_integration(
-            "graph-parts-channel", model=Channel, backend_class="manual", graph_index_enabled=True
+            "search-parts-channel", model=Channel, backend_class="manual", search_index_enabled=True
         )
         first = Message.objects.create(channel=channel)
         second = Message.objects.create(channel=channel)
@@ -214,7 +214,7 @@ def test_embedding_retry_uses_persisted_deadline_and_original_delivery(
         called_directly=False,
         retries=retries,
         expires=now + timedelta(seconds=30),
-        delivery_info={"queue": "graph-worker"},
+        delivery_info={"queue": "embedding-worker"},
     )
     try:
         with pytest.raises(Retry if attempts == retries == 0 else TransientInferenceError) as raised:
@@ -235,7 +235,7 @@ def test_embedding_retry_uses_persisted_deadline_and_original_delivery(
         assert publish.call_args.kwargs["task_id"] == "original-embed"
         assert publish.call_args.kwargs["eta"] == page.index_retry_at
         assert publish.call_args.kwargs["expires"] is None
-        assert publish.call_args.kwargs["queue"] == "graph-worker"
+        assert publish.call_args.kwargs["queue"] == "embedding-worker"
         assert publish.call_args.kwargs["retries"] == 1
     else:
         publish.assert_not_called()

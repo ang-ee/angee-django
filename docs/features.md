@@ -80,9 +80,10 @@ actually unique to your product.
   every change becomes queryable rows. Knowledge provides a retrieval seam;
   [`knowledge_graph_pgvector`](../src/angee/knowledge_graph_pgvector/README.md)
   adds hybrid passage search using PostgreSQL full-text search and exact vector
-  similarity. GraphQL and MCP expose passage hits, related pages and a bounded
-  graph of readable supporting evidence around the hits. A vault selects the
-  model used for vector search. The backend requires PostgreSQL with the `vector` extension.
+  similarity. Knowledge's search pane accepts natural-language questions and
+  opens the cited pages. GraphQL and MCP expose passage hits and related pages.
+  A vault selects the model used for vector search. The backend requires
+  PostgreSQL with the `vector` extension.
 - **Integrate** — third-party systems: a vendor catalogue, accounts, stateless
   providers and stateful bridges, and signed inbound/outbound webhooks.
   **OAuth2 / OIDC** ships as the credential-source sibling and also powers SSO.

@@ -21,7 +21,6 @@ from rebac.field_backing import canonical_model
 
 from angee.agents.backends import TransientInferenceError
 from angee.agents.models import (
-    TEXT_INFERENCE_MODEL_USES,
     InferenceModelUnavailable,
     InferenceModelUse,
     InferenceOutputError,
@@ -32,7 +31,6 @@ from angee.base.models.identity import public_id_for
 from angee.base.querysets import AngeeQuerySet
 from angee.integrate.errors import doubling_backoff
 from angee.knowledge_graph_pgvector.constants import EMBEDDING_ROLE
-from angee.knowledge_graph_pgvector.extraction import EXTRACTION_ROLE
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -58,7 +56,7 @@ class SourceKey:
 
 
 @dataclass(frozen=True, slots=True)
-class GraphSourceSpec:
+class SearchSourceSpec:
     fields: tuple[str, ...]
     kind: str
     title_field: str
@@ -82,14 +80,10 @@ class SourceSnapshot:
     namespace: SourceKey
     embedding_model_id: int | None
     embedding_deployment: str
-    extraction_model_id: int | None
-    extraction_deployment: str
-    kinds: tuple[str, ...]
     citation_model: str
     citation_id: str
     kind: str
     sections: tuple[SourceSection, ...]
-    updated_at: datetime
 
     def index_input(self) -> dict[str, Any]:
         return {
@@ -98,9 +92,6 @@ class SourceSnapshot:
             "namespace": [self.namespace.model, self.namespace.pk],
             "embedding_model": self.embedding_model_id,
             "embedding_deployment": self.embedding_deployment,
-            "extraction_model": self.extraction_model_id,
-            "extraction_deployment": self.extraction_deployment,
-            "kinds": list(self.kinds),
         }
 
 
@@ -112,27 +103,14 @@ def deployment_fingerprint(model: InferenceModel) -> str:
     return hashlib.sha256(identity.encode()).hexdigest()
 
 
-def deployment_is_usable(model: InferenceModel, *, role: str) -> bool:
-    """Ask Agents whether this deployment may currently serve this role."""
-
-    try:
-        model.require_approved(role)
-        uses = {InferenceModelUse.EMBEDDING} if role == EMBEDDING_ROLE else TEXT_INFERENCE_MODEL_USES
-        model.require_capability(uses)
-    except InferenceModelUnavailable, PermissionDenied, ValueError, ImproperlyConfigured:
-        return False
-    return True
-
-
-def admitted_deployments(
+def embedding_deployments(
     model_ids: Iterable[int],
     *,
     using: str,
-    role: str,
     lock: bool = False,
     admit: bool = True,
 ) -> dict[int, tuple[InferenceModel, str]]:
-    """Resolve only the deployment IDs selected by an already-scoped source query."""
+    """Resolve selected embedding deployments and optionally admit them for provider calls."""
 
     if not (ids := sorted(set(model_ids))):
         return {}
@@ -149,8 +127,9 @@ def admitted_deployments(
     deployments = {}
     for model in rows:
         try:
-            if admit and not deployment_is_usable(model, role=role):
-                continue
+            if admit:
+                model.require_approved(EMBEDDING_ROLE)
+                model.require_capability({InferenceModelUse.EMBEDDING})
             deployments[model.pk] = (model, deployment_fingerprint(model))
         except InferenceModelUnavailable, PermissionDenied, ValueError, ImproperlyConfigured:
             continue
@@ -173,7 +152,7 @@ class IndexRetry(TransientInferenceError):
 
 
 class IndexState(models.Model):
-    """Failure state shared by the owning page index and passage graph work.
+    """Track the embedding index failures on the source that owns the input.
 
     The exact input snapshot invalidates a failure when source or selection
     changes. Invalid output completes that input with an error; other failures
@@ -223,70 +202,64 @@ class IndexState(models.Model):
         return None
 
 
-class GraphSourceMixin(models.Model):
+class SearchSourceMixin(models.Model):
     """Declare a readable document on a composed source without storing a copy."""
 
-    graph_source: ClassVar[GraphSourceSpec]
-    graph_source_label: ClassVar[str]
-    graph_namespace_model: ClassVar[str]
-    graph_namespace_field: ClassVar[str]
-    graph_selection_prefix: ClassVar[str] = ""
-    graph_change_fields: ClassVar[frozenset[str]] = frozenset()
-    graph_namespace_change_fields: ClassVar[frozenset[str]] = frozenset()
-    graph_config_fields: ClassVar[frozenset[str]] = frozenset(
-        {
-            "embedding_model",
-            "extraction_model",
-            "graph_entity_kinds",
-        }
-    )
+    search_source: ClassVar[SearchSourceSpec]
+    search_source_label: ClassVar[str]
+    search_namespace_model: ClassVar[str]
+    search_namespace_field: ClassVar[str]
+    search_selection_prefix: ClassVar[str] = ""
+    search_change_fields: ClassVar[frozenset[str]] = frozenset()
+    search_namespace_change_fields: ClassVar[frozenset[str]] = frozenset()
+    search_config_fields: ClassVar[frozenset[str]] = frozenset({"embedding_model"})
 
     @classmethod
-    def graph_watches(cls) -> frozenset[str]:
+    def search_watches(cls) -> frozenset[str]:
         """Observe this participant's declared source fields and own selection changes."""
 
         namespace = (
-            cls._meta.pk if cls.graph_namespace_field == "pk" else cls._meta.get_field(cls.graph_namespace_field)
+            cls._meta.pk if cls.search_namespace_field == "pk" else cls._meta.get_field(cls.search_namespace_field)
         )
         assert isinstance(namespace, models.Field)
         fields = {
-            *cls.graph_source.fields,
-            cls.graph_source.title_field,
-            *cls.graph_change_fields,
+            *cls.search_source.fields,
+            cls.search_source.title_field,
+            *cls.search_change_fields,
             namespace.name,
             namespace.attname,
         }
-        if not cls.graph_selection_prefix:
-            fields.update(cls.graph_config_fields)
+        if not cls.search_selection_prefix:
+            fields.update(cls.search_config_fields)
         return frozenset(fields)
 
     @classmethod
-    def graph_namespace_watches(cls) -> frozenset[str]:
-        return cls.graph_namespace_change_fields | cls.graph_config_fields
+    def search_namespace_watches(cls) -> frozenset[str]:
+        return cls.search_namespace_change_fields | cls.search_config_fields
 
     class Meta:
         abstract = True
 
     @classmethod
-    def graph_selection(cls, rows: AngeeQuerySet[Self]) -> AngeeQuerySet[Self]:
+    def search_selection(cls, rows: AngeeQuerySet[Self]) -> AngeeQuerySet[Self]:
         """Filter the current reader's rows to live, opted-in sources."""
 
         raise NotImplementedError
 
     @classmethod
-    def graph_rows(cls, *, using: str | None = None) -> AngeeQuerySet[Self]:
+    def search_rows(cls, *, using: str | None = None) -> AngeeQuerySet[Self]:
         """Scope eagerly before supplying any subquery to internal evidence reads."""
 
-        return cls.graph_selection(cls._default_manager.using(using).with_action("read")).scoped_for_aggregate()
+        return cls.search_selection(cls._default_manager.using(using).with_action("read")).scoped_for_aggregate()
 
     @classmethod
-    def graph_queryset(cls, rows: AngeeQuerySet[Self] | None = None) -> AngeeQuerySet[Self]:
+    def search_queryset(cls, rows: AngeeQuerySet[Self] | None = None) -> AngeeQuerySet[Self]:
         """Apply the canonical document/selection projection to actor-bound rows."""
 
         if rows is None:
-            rows = cls.graph_rows()
-        rows = cls.graph_content(rows)
-        fields = [models.F(f"_graph_field_{index}") for index in range(len(cls.graph_source.fields))]
+            rows = cls.search_rows()
+        rows = cls.search_content(rows)
+        fields = [models.F(f"_search_field_{index}") for index in range(len(cls.search_source.fields))]
         body = (
             fields[0]
             if len(fields) == 1
@@ -300,91 +273,79 @@ class GraphSourceMixin(models.Model):
             )
         )
         return (
-            cls.graph_config(rows)
+            cls.search_config(rows)
             .annotate(
-                _graph_title=models.F(cls.graph_source.title_field),
-                _graph_body=body,
-                _graph_namespace=models.F(cls.graph_namespace_field),
-                _graph_updated_at=models.F("updated_at"),
+                _search_title=models.F(cls.search_source.title_field),
+                _search_body=body,
+                _search_namespace=models.F(cls.search_namespace_field),
             )
-            .annotate(_graph_body_hash=cls.graph_revision())
+            .annotate(_search_body_hash=cls.search_revision())
         )
 
     @classmethod
-    def graph_config(cls, rows: AngeeQuerySet[Self]) -> AngeeQuerySet[Self]:
-        prefix = cls.graph_selection_prefix
+    def search_config(cls, rows: AngeeQuerySet[Self]) -> AngeeQuerySet[Self]:
+        prefix = cls.search_selection_prefix
         return rows.annotate(
-            _graph_embedding=models.F(f"{prefix}embedding_model_id"),
-            _graph_extraction=models.F(f"{prefix}extraction_model_id"),
-            _graph_kinds=models.F(f"{prefix}graph_entity_kinds"),
+            _search_embedding=models.F(f"{prefix}embedding_model_id"),
         )
 
     @classmethod
-    def graph_content(cls, rows: AngeeQuerySet[Self]) -> AngeeQuerySet[Self]:
+    def search_content(cls, rows: AngeeQuerySet[Self]) -> AngeeQuerySet[Self]:
         return rows.annotate(
-            **{f"_graph_field_{index}": models.F(field) for index, field in enumerate(cls.graph_source.fields)}
+            **{f"_search_field_{index}": models.F(field) for index, field in enumerate(cls.search_source.fields)}
         )
 
     @classmethod
-    def graph_revision(cls) -> models.Expression:
-        return TextSHA256("_graph_body")
+    def search_revision(cls) -> models.Expression:
+        return TextSHA256("_search_body")
 
-    def graph_sections(self) -> tuple[SourceSection, ...]:
+    def search_sections(self) -> tuple[SourceSection, ...]:
         start = 0
         sections = []
-        for index, field in enumerate(self.graph_source.fields):
-            end = start + len(getattr(self, f"_graph_field_{index}"))
+        for index, field in enumerate(self.search_source.fields):
+            end = start + len(getattr(self, f"_search_field_{index}"))
             sections.append(SourceSection(field, start, end))
             start = end + 2
         return tuple(sections)
 
     @classmethod
-    def graph_lock(cls, key: SourceKey, namespace: SourceKey, *, using: str) -> None:
+    def search_lock(cls, key: SourceKey, namespace: SourceKey, *, using: str) -> None:
         """Serialize publishing with updates to the source and its selection owner."""
 
         for model, pk in dict.fromkeys(((namespace.model_class(), namespace.pk), (cls, key.pk))):
             list(model._base_manager.using(using).filter(pk=pk).order_by().select_for_update())
 
-    def graph_snapshot(
-        self,
-        *,
-        embedding_deployment: str = "",
-        extraction_deployment: str = "",
-    ) -> SourceSnapshot:
+    def search_snapshot(self, *, embedding_deployment: str = "") -> SourceSnapshot:
         """Read the exact projection used by the live SQL filter."""
 
-        spec = self.graph_source
+        spec = self.search_source
         return SourceSnapshot(
             key=SourceKey(self._meta.label_lower, self.pk),
-            title=self._graph_title,
-            body=self._graph_body,
-            body_hash=self._graph_body_hash,
-            namespace=SourceKey(self.graph_namespace_model, self._graph_namespace),
-            embedding_model_id=self._graph_embedding,
+            title=self._search_title,
+            body=self._search_body,
+            body_hash=self._search_body_hash,
+            namespace=SourceKey(self.search_namespace_model, self._search_namespace),
+            embedding_model_id=self._search_embedding,
             embedding_deployment=embedding_deployment,
-            extraction_model_id=self._graph_extraction,
-            extraction_deployment=extraction_deployment,
-            kinds=tuple(self._graph_kinds),
             citation_model=spec.citation_model,
             citation_id=public_id_for(apps.get_model(spec.citation_model), self.pk),
             kind=spec.kind,
-            sections=self.graph_sections(),
-            updated_at=self._graph_updated_at,
+            sections=self.search_sections(),
         )
 
 
-def source_models() -> dict[str, type[GraphSourceMixin]]:
+def source_models() -> dict[str, type[SearchSourceMixin]]:
     """Discover owning classes once per operation through Django's installed registry."""
 
     participants = {}
     citations = set()
     for model in sorted(apps.get_models(), key=lambda item: item._meta.label_lower):
-        if not issubclass(model, GraphSourceMixin):
+        if not issubclass(model, SearchSourceMixin):
             continue
         label = model._meta.label_lower
-        if label != model.graph_source_label:
+        if label != model.search_source_label:
             continue  # An MTI child inherits its owning participant's declaration.
-        spec = model.graph_source
+        spec = model.search_source
         if (
             not issubclass(model, IndexState)
             or not spec.fields
@@ -395,17 +356,17 @@ def source_models() -> dict[str, type[GraphSourceMixin]]:
             or canonical_model(model) is not apps.get_model(spec.citation_model)
             or spec.citation_model in citations
         ):
-            raise ImproperlyConfigured(f"Invalid graph source declaration on {model._meta.label}.")
+            raise ImproperlyConfigured(f"Invalid search source declaration on {model._meta.label}.")
         participants[label] = model
         citations.add(spec.citation_model)
     return participants
 
 
-def source_for_citation(model: str) -> type[GraphSourceMixin]:
+def source_for_citation(model: str) -> type[SearchSourceMixin]:
     candidates = source_models()
     if model in candidates:
         return candidates[model]
-    return next(candidate for candidate in candidates.values() if candidate.graph_source.citation_model == model)
+    return next(candidate for candidate in candidates.values() if candidate.search_source.citation_model == model)
 
 
 def snapshots_for(keys: Iterable[SourceKey], *, using: str | None = None) -> dict[SourceKey, SourceSnapshot]:
@@ -418,24 +379,16 @@ def snapshots_for(keys: Iterable[SourceKey], *, using: str | None = None) -> dic
     for label, cls in source_models().items():
         if label not in by_model:
             continue
-        rows = cls.graph_queryset(cls.graph_rows(using=using).filter(pk__in=by_model[label])).order_by()
+        rows = cls.search_queryset(cls.search_rows(using=using).filter(pk__in=by_model[label])).order_by()
         sources = list(rows)
-        embedding = admitted_deployments(
-            (row._graph_embedding for row in sources if row._graph_embedding is not None),
+        embedding = embedding_deployments(
+            (row._search_embedding for row in sources if row._search_embedding is not None),
             using=rows.db,
-            role=EMBEDDING_ROLE,
-            admit=False,
-        )
-        extraction = admitted_deployments(
-            (row._graph_extraction for row in sources if row._graph_extraction is not None),
-            using=rows.db,
-            role=EXTRACTION_ROLE,
             admit=False,
         )
         for row in sources:
-            snapshot = row.graph_snapshot(
-                embedding_deployment=embedding.get(row._graph_embedding, (None, ""))[1],
-                extraction_deployment=extraction.get(row._graph_extraction, (None, ""))[1],
+            snapshot = row.search_snapshot(
+                embedding_deployment=embedding.get(row._search_embedding, (None, ""))[1],
             )
             result[snapshot.key] = snapshot
     return result
