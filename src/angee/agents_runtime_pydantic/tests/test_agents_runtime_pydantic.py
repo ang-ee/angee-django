@@ -309,7 +309,6 @@ def test_buffered_run_publishes_accepted_output_after_function_tools(output_firs
         limits=_usage_limits(bounded=True),
         emit=saved.append,
         deadline=monotonic() + 30,
-        search_tools=False,
         bounded=True,
     )
 
@@ -360,7 +359,6 @@ def test_buffered_final_waits_for_provider_cleanup_and_serialization(
             limits=_usage_limits(bounded=True),
             emit=saved.append,
             deadline=monotonic() + 30,
-            search_tools=False,
             bounded=True,
         )
 
@@ -408,7 +406,6 @@ def test_buffered_skipped_and_resumed_deferred_calls_preserve_real_status() -> N
             limits=_usage_limits(bounded=True),
             emit=saved.append,
             deadline=monotonic() + 30,
-            search_tools=False,
             bounded=True,
         )
 
@@ -470,7 +467,6 @@ def test_buffered_runner_rejects_an_output_outside_its_text_contract() -> None:
             limits=_usage_limits(bounded=True),
             emit=saved.append,
             deadline=monotonic() + 30,
-            search_tools=False,
             bounded=True,
         )
 
@@ -504,7 +500,6 @@ def test_retried_tool_call_of_a_real_turn_is_saved_failed(db: Any, protected: bo
         limits=_usage_limits(),
         emit=saved.append,
         deadline=monotonic() + 30,
-        search_tools=not protected,
         bounded=protected,
     )
 

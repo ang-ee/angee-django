@@ -266,6 +266,12 @@ class AgentSessionType(AngeeNode):
     created_at: auto
     updated_at: auto
 
+    @strawberry_django.field(only=["agent_id"])
+    def agent_id(self) -> PublicID:
+        """Identify the session host without loading the Agent record."""
+
+        return PublicID(public_id_for(Agent, cast(Any, self).agent_id))
+
 
 @strawberry_django.type(AgentTurn)
 class AgentTurnType(AngeeNode):
@@ -527,7 +533,8 @@ _MCP_TOOL_RESOURCE = hasura_model_resource(
     MCPToolType,
     model=MCPTool,
     name="mcp_tools",
-    filterable=["id", "server", "name", "enabled", "updated_at"],
+    filterable=["id", "server", "name", "enabled", "updated_at", "native_read_eligible"],
+    filter_expressions={"native_read_eligible": MCPTool.objects.native_read_eligible_expression},
     sortable=["server", "name", "enabled", "created_at", "updated_at"],
     aggregatable=["id"],
     groupable=["server", "server__name", "enabled", "updated_at"],

@@ -23,6 +23,7 @@ from fastmcp.exceptions import ToolError
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.mcp.graphql import DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT
+from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 
 knowledge_schema = importlib.import_module("angee.knowledge.schema")
 knowledge_mcp_tools = importlib.import_module("angee.knowledge.mcp_tools")
@@ -73,7 +74,11 @@ def _registered_tools() -> dict[str, Any]:
 def test_all_knowledge_tools_compile_and_register() -> None:
     """Every declared knowledge spec compiles and registers under its expected name."""
 
-    assert set(_registered_tools()) == _EXPECTED_TOOLS
+    tools = _registered_tools()
+    assert set(tools) == _EXPECTED_TOOLS
+    assert {name for name, tool in tools.items() if ALWAYS_LOADED_TOOL_TAG in tool.tags} == {
+        "list_vaults", "read_page", "search_pages",
+    }
 
 
 @pytest.mark.usefixtures("knowledge_discovery")

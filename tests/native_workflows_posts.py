@@ -888,7 +888,7 @@ class CommentReplyTests(TransactionTestCase):
         run, session = self.waiting_run()
 
         def inspect_tools(current, turn, emit):
-            toolset = AngeeToolset(current, ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
+            toolset = AngeeToolset(ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
             tools = async_to_sync(toolset.get_tools)(SimpleNamespace(max_retries=0))
             self.assertEqual(set(tools), READ_TOOLS)
             self.assertTrue(all(tool.tool_def.metadata["annotations"]["readOnlyHint"] for tool in tools.values()))
@@ -1089,9 +1089,8 @@ class CommentReplyTests(TransactionTestCase):
             self.agent.save(update_fields=("resource_reader", "updated_at"))
             self.assertEqual(provision_agent(self.agent), "Provisioned in process.")
             MCPTool.objects.sync_builtin()
-        run, session = self.waiting_run()
-        session = AgentSession.system_queryset().select_related("agent").get(pk=session.pk)
-        toolset = AngeeToolset(session, ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
+        self.waiting_run()
+        toolset = AngeeToolset(ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
         tools = async_to_sync(toolset.get_tools)(SimpleNamespace(max_retries=0))
         self.assertEqual(set(tools), READ_TOOLS)
 

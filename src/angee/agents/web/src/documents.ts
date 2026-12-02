@@ -126,6 +126,13 @@ export function agentChatViewInput(view: AgentChatView): JsonObject {
 export const CHAT_AVAILABILITY_MODELS = ["agents.Agent", "agents.InferenceModel", "agents.InferenceProvider"] as const;
 export const AGENT_SESSION_MODEL = "agents.AgentSession";
 
+/** Resolve the identity needed to open a readable session in the Sessions view. */
+export const AgentSessionRecordDocument = graphql(`
+  query AgentSessionRecord($id: String!) {
+    agent_sessions_by_pk(id: $id) { id agent_id }
+  }
+`);
+
 export const HomeAgent = graphql(`
   query HomeAgent {
     home_agent {
@@ -133,6 +140,7 @@ export const HomeAgent = graphql(`
       agent_name
       can_chat
       can_configure
+      can_configure_tools
     }
   }
 `);
