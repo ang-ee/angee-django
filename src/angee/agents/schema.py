@@ -639,7 +639,7 @@ class InferenceActionMutation:
         return ActionResult(ok=True, message=f"Synced {count} model(s).")
 
 
-class AgentChatEndpointPermission(BasePermission):
+class AgentChatPermission(BasePermission):
     """Require chat connection access and the runtime’s transport policy."""
 
     message = PlatformAdminPermission.message
@@ -710,7 +710,7 @@ class AgentActionMutation:
 
         return _provisioning_result(provisioning.replace_agent, id, reason="agents.graphql.replace_agent")
 
-    @strawberry.mutation(permission_classes=[AgentChatEndpointPermission])
+    @strawberry.mutation(permission_classes=[AgentChatPermission])
     def agent_chat_endpoint(self, info: strawberry.Info, id: PublicID) -> AgentChatEndpoint:
         """Format the endpoint selected by the agent's runtime."""
 
@@ -726,18 +726,17 @@ class AgentActionMutation:
             }
         return AgentChatEndpoint(can_start=agent.has_access("call"), **endpoint)
 
-    @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
-    def render_agent_prompt(self, id: PublicID, view: JSON) -> str:
+    @strawberry.mutation(permission_classes=[AgentChatPermission])
+    def render_agent_prompt(self, info: strawberry.Info, id: PublicID, view: JSON) -> str:
         """Render the ``<system_context>`` block for an agent and the user's open view.
 
         ``view`` contains a resource type and selected public IDs. The preview
         leaves the stored session and prompt untouched.
         In-process chat supplies the envelope on each ACP prompt; its runtime
         renders the retained turn context through the same ``agents.context`` owner.
-        Resolving the agent (admin-gated) confirms the caller may drive it.
         """
 
-        agent = resolve_action_target(Agent, id, reason="agents.graphql.render_agent_prompt")
+        agent = authorized_permission_target(info, Agent, id, "connect")
         return render_view_context(agent, view if isinstance(view, dict) else {})
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
