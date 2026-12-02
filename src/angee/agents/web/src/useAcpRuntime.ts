@@ -162,7 +162,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const canInspect = ready && (!nativeSession || holdsPermission(sessionRecord, "inspect"));
   const running = !readOnly && (client?.protocolVersion === 2
     ? session.state !== "idle" || pendingTurn || operationKind === "send" : v1Running);
-  const matchesSelection = options.knownSessionId == null || options.knownSessionId === activeSessionId;
+  const matchesSelection = options.knownSessionId === undefined || options.knownSessionId === activeSessionId;
   const canConfigure = ready && nativeSession && openSession && matchesSelection;
   const configBusy = running || sessionStatus === "RUNNING" || sessionStatus === "AWAITING_APPROVAL";
   const actionsRef = useLatestRef({ canStart, canPost, canCancel, canInspect, canConfigure: canConfigure && !configBusy });

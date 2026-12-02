@@ -36,6 +36,8 @@ import { AGENT_SESSION_MODEL, type AgentChatView, type AgentRosterItem, type Mcp
 /** The selected agent, the view it chats about and the chat surface's presentation inputs. */
 export interface AgentChatProps {
   agentId: string;
+  /** A kept-alive conversation cannot own the visible settings dialog while hidden. */
+  active?: boolean;
   agentName?: string;
   agentLabel?: string;
   headingRef?: React.Ref<HTMLHeadingElement>;
@@ -80,6 +82,7 @@ export function AgentChat(props: AgentChatProps): React.ReactElement {
 /** Chat chrome and transcript for the ACP runtime. */
 function AgentChatContent({
   agentId,
+  active = true,
   agentName,
   agentLabel,
   headingRef,
@@ -129,7 +132,6 @@ function AgentChatContent({
   const nativeSessionId = rowPublicId(sessionRecord);
   const statusLabel = readOnly ? uiT("viewAs.readOnly") : t(`chat.status.${status}`);
   const composerPlaceholder = ready ? (canPost ? placeholder : t("chat.readOnlySession")) : statusLabel;
-  const [settingsOpen, setSettingsOpen] = React.useState(false);
   const composerRef = React.useRef<HTMLTextAreaElement>(null);
   const permissionCount = React.useRef(0);
   React.useEffect(() => {
@@ -190,23 +192,18 @@ function AgentChatContent({
             {nativeSessionId && canClose ? (
               <CloseSessionAction sessionId={nativeSessionId} disabled={operationPending} onClosed={sessions.refresh} />
             ) : null}
-            <ActionTrigger glyph="settings" onClick={() => setSettingsOpen(true)}>
-              {t("chat.settings")}
-            </ActionTrigger>
-            <ActionTrigger glyph="link" onClick={reconnect} disabled={operationPending}>
-              {t("chat.reconnect")}
-            </ActionTrigger>
-            {conversationMenuItems}
-            <SettingsDialog
-              open={settingsOpen}
-              onOpenChange={setSettingsOpen}
+            {active ? <SessionSettingsAction
               modelHandle={effectiveModelHandle}
               view={canInspect ? view : undefined}
               mcpServers={canInspect ? mcpServers : undefined}
               contextScope={contextScope}
               renderContext={renderContext}
               configuration={runtimeState}
-            />
+            /> : null}
+            <ActionTrigger glyph="link" onClick={reconnect} disabled={operationPending}>
+              {t("chat.reconnect")}
+            </ActionTrigger>
+            {conversationMenuItems}
           </ActionMenu>
         </>}
       />
@@ -536,12 +533,8 @@ const ToolPart: ToolCallMessagePartComponent = ({ toolName, args }) => {
 
 type SessionConfiguration = Pick<AcpRuntime, "configOptions" | "configDisabled" | "configError" | "setConfigOption" | "sessions">;
 
-/** The Settings dialog opened from the ⋯ overflow: session settings and the rendered
- *  `<system_context>`. Controlled by the header; its body mounts on
- *  open, so the context fetch (and any per-instance work) only runs when the user opens it. */
-function SettingsDialog({
-  open,
-  onOpenChange,
+/** Conversation settings and rendered context belong to the visible chat. */
+function SessionSettingsAction({
   modelHandle,
   view,
   mcpServers,
@@ -549,8 +542,6 @@ function SettingsDialog({
   renderContext,
   configuration,
 }: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
   modelHandle?: string;
   view?: AgentChatView;
   mcpServers?: Record<string, McpServerConfig>;
@@ -559,25 +550,29 @@ function SettingsDialog({
   configuration: SessionConfiguration;
 }): React.ReactElement {
   const t = useAgentsT();
+  const [open, setOpen] = React.useState(false);
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Backdrop />
-        <Dialog.Content>
-          <Dialog.Header><Dialog.Title>{t("chat.settings")}</Dialog.Title></Dialog.Header>
-          <Dialog.Body>
-            <SessionInfo
-              modelHandle={modelHandle}
-              view={view}
-              mcpServers={mcpServers}
-              contextScope={open ? contextScope : undefined}
-              renderContext={renderContext}
-              configuration={configuration}
-            />
-          </Dialog.Body>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+    <>
+      <ActionTrigger glyph="settings" onClick={() => setOpen(true)}>{t("chat.settings")}</ActionTrigger>
+      <Dialog.Root open={open} onOpenChange={setOpen}>
+        <Dialog.Portal>
+          <Dialog.Backdrop />
+          <Dialog.Content>
+            <Dialog.Header><Dialog.Title>{t("chat.settings")}</Dialog.Title></Dialog.Header>
+            <Dialog.Body>
+              <SessionInfo
+                modelHandle={modelHandle}
+                view={view}
+                mcpServers={mcpServers}
+                contextScope={open ? contextScope : undefined}
+                renderContext={renderContext}
+                configuration={configuration}
+              />
+            </Dialog.Body>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    </>
   );
 }
 
