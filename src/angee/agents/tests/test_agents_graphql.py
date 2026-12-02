@@ -1308,7 +1308,7 @@ def test_agent_update_is_platform_admin_gated(db: None) -> None:
 
 
 def test_ready_agent_configuration_projects_held_record_permissions(db: None) -> None:
-    """The detail exposes edit and Share capabilities while retaining the separate call grant."""
+    """The detail distinguishes agent access, call permission, and shared-session connection."""
 
     admin = _platform_admin("agt-config-admin")
     owner = User.objects.create_user(username="agt-config-owner")
@@ -1330,17 +1330,23 @@ def test_ready_agent_configuration_projects_held_record_permissions(db: None) ->
     console = _schema()
     variables = {"id": str(agent.sqid)}
     detail = "query Configure($id: String!) { agents_by_pk(id: $id) { lifecycle model_configured permissions } }"
-    owner_access = ["call", "delete", "provision", "share", "share_call", "transfer", "write"]
+    owner_access = ["call", "connect", "delete", "provision", "share", "share_call", "transfer", "write"]
     full_access = sorted([*owner_access, "instantiate", "share_instantiate"])
     for actor, expected in (
         (admin, full_access),
         (owner, owner_access),
         (editor, ["share", "write"]),
-        (caller, ["call"]),
+        (caller, ["call", "connect"]),
         (reader, []),
     ):
         row = _data(execute_schema(console, detail, variables, user=actor))["agents_by_pk"]
         assert row == {"lifecycle": "READY", "model_configured": False, "permissions": expected}
+
+    with actor_context(owner):
+        session = AgentSession.objects.start(agent, user=owner, context={"kind": "list"})
+        session.grant_record_access("reader", reader)
+    row = _data(execute_schema(console, detail, variables, user=reader))["agents_by_pk"]
+    assert row["permissions"] == ["connect"]
 
     update = """
         mutation Configure($id: String!, $model: ID!) {
@@ -3740,7 +3746,9 @@ def test_agent_session_reads_and_view_resolution(db: None, capture_tasks: list[A
         "agent_sessions": [{
             "id": str(session.sqid),
             "context": None,
-            "agent": {"permissions": ["call", "delete", "provision", "share", "share_call", "transfer", "write"]},
+            "agent": {
+                "permissions": ["call", "connect", "delete", "provision", "share", "share_call", "transfer", "write"],
+            },
         }],
         "agent_turns": [{"id": str(turn.sqid), "prompt": "Private question", "context": None}],
         "agent_turns_by_pk": {"id": str(turn.sqid), "prompt": "Private question", "context": None},
