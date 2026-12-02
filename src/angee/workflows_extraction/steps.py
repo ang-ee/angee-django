@@ -9,6 +9,7 @@ from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from angee.agents.backends import InferenceDiagnostic
 from angee.agents.models import InferenceModelUnavailable, inference_model_field
 from angee.base.implementations import resolve_impl_class
 from angee.extraction.acquisition import (
@@ -159,9 +160,8 @@ class RecognizePageStep(_IOStep, Step[RecognizePageInput, RecognitionOutput, Inf
         try:
             response = recognize_page(value.page, file, model, config=ctx.config.request)
         except TransientInferenceError as error:
-            raise Retryable(
-                str(error), reader_reason=error.diagnostic.message if error.diagnostic else None,
-            ) from None
+            diagnostic = error.diagnostic or InferenceDiagnostic.TEMPORARY_FAILURE
+            raise Retryable(diagnostic.message, reader_reason=diagnostic.message) from None
         part = text_part(
             value.page.source_position,
             value.page.page_position,
@@ -496,9 +496,8 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
                     recognition_used=ExtractionRole.RECOGNITION in base.used_model_roles,
                 )
             except TransientInferenceError as error:
-                raise Retryable(
-                    str(error), reader_reason=error.diagnostic.message if error.diagnostic else None,
-                ) from None
+                diagnostic = error.diagnostic or InferenceDiagnostic.TEMPORARY_FAILURE
+                raise Retryable(diagnostic.message, reader_reason=diagnostic.message) from None
             except PipelineError as error:
                 failure = error
                 result = Result(base.result, parts, dict(base.claims), provider_metadata=dict(base.stage_provenance))
