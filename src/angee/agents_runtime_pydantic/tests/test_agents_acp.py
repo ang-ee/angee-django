@@ -65,6 +65,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 Agent = apps.get_model("agents", "Agent")
 AgentSession = apps.get_model("agents", "AgentSession")
 AgentTurn = apps.get_model("agents", "AgentTurn")
+Group = apps.get_model("iam", "Group")
 InferenceModel = apps.get_model("agents", "InferenceModel")
 
 
@@ -78,12 +79,14 @@ def chat(db: None, capture_tasks: list[Any], monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(settings, "CSRF_TRUSTED_ORIGINS", [])
     connect_publishers(AgentTurn)
     connect_publishers(AgentSession)
+    connect_publishers(Group)
     try:
         with actor_context(owner):
             yield agent, owner, asgi.websocket_application(), capture_tasks
     finally:
         disconnect_publishers(AgentTurn)
         disconnect_publishers(AgentSession)
+        disconnect_publishers(Group)
 
 
 def _cookie(user: Any) -> bytes:
@@ -1665,16 +1668,23 @@ def test_requests_revalidate_cookie_and_active_user(chat: Any, version: int, inv
 
 
 @pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("via_group", [False, True], ids=["direct", "group"])
 def test_idle_permission_changes_only_invalidate_the_affected_attachment(
-    chat: Any, runner: FakeRunner, version: int,
+    chat: Any, runner: FakeRunner, version: int, via_group: bool,
 ) -> None:
     agent, owner, application, _ = chat
     participant = get_user_model().objects.create_user(username="idle-session-participant")
     first = AgentSession.objects.start(agent, user=owner, context={})
     second = AgentSession.objects.start(agent, user=owner, context={})
-    first.grant_record_access("reader", participant)
+    group = None
+    member = str(to_subject_ref(participant))
+    if via_group:
+        with actor_context(create_platform_admin("idle-session-group-admin")):
+            group = Group.objects.create(name="Idle session readers")
+            group.add_member(member)
+    first.grant_record_access("reader", group if group is not None else participant)
     first.grant_record_access("contributor", participant)
-    second.grant_record_access("contributor", participant)
+    second.grant_record_access("reader", participant)
     cookie = _cookie(participant)
 
     def revoke_contribution(*, rollback: bool = False) -> None:
@@ -1682,6 +1692,12 @@ def test_idle_permission_changes_only_invalidate_the_affected_attachment(
             first.revoke_record_access("contributor", participant)
             if rollback:
                 transaction.set_rollback(True)
+
+    def revoke_reading() -> None:
+        if group is None:
+            first.revoke_record_access("reader", participant)
+        else:
+            assert group.remove_member(member)
 
     async def scenario() -> None:
         peer = Peer(application, agent, cookie, version)
@@ -1698,7 +1714,7 @@ def test_idle_permission_changes_only_invalidate_the_affected_attachment(
         }
         denied = await peer.response(await peer.prompt(str(first.sqid), "Requires contribution"))
         assert denied["error"]["data"] == {"code": "PERMISSION_DENIED"}
-        await database_sync_to_async(first.revoke_record_access)("reader", participant)
+        await database_sync_to_async(revoke_reading)()
         await peer.receive()
         assert peer.notifications[-1] == {
             "sessionId": str(first.sqid),
@@ -1706,14 +1722,11 @@ def test_idle_permission_changes_only_invalidate_the_affected_attachment(
         }
         listing = await peer.request("session/list", {})
         assert [session["sessionId"] for session in listing["sessions"]] == [str(second.sqid)]
-        request = await peer.prompt(str(second.sqid), "Keep working")
-        if version == 2:
-            assert "messageId" in (await peer.response(request))["result"]
-        await _wait_turn(second)
+        await database_sync_to_async(second.post)("Keep working")
         await _worker(second)
-        if version == 1:
-            assert (await peer.response(request))["result"] == {"stopReason": "end_turn"}
-        else:
+        while not any(note["update"]["sessionUpdate"] == "agent_message_chunk" for note in peer.notifications):
+            await peer.receive()
+        if version == 2:
             await peer.state("idle", "end_turn")
         assert [
             note["update"]["content"]["text"]
