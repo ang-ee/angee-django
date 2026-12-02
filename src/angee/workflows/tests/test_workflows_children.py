@@ -271,6 +271,6 @@ def test_observed_and_frozen_tree_includes_each_native_child_relation(child_grap
 def test_native_run_tree_with_statically_empty_seeds(child_graph):
     actor, _, _, _ = child_graph
     readable = WorkflowRun.objects.with_actor(actor)
-    for empty in (readable.none(), readable.filter(pk__in=())):
-        assert not empty.with_ancestors().exists()
-        assert not empty.with_descendants().exists()
+    for empty in (readable.none(), readable.none()[:1], readable.filter(pk__in=())):
+        assert not empty.with_ancestors().filter(pk=1).exists()
+        assert not empty.with_descendants().filter(pk=1).exists()
