@@ -178,7 +178,8 @@ class AgentType(AngeeNode):
 
     owner: UserType | None
     permissions = permissions_field((
-        "call", "delete", "instantiate", "provision", "transfer", "write", *Agent.get_rebac_grantable().values(),
+        "call", "connect", "delete", "instantiate", "provision", "transfer", "write",
+        *Agent.get_rebac_grantable().values(),
     ))
 
     @strawberry.field
