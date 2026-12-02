@@ -3639,13 +3639,14 @@ def test_resolve_session_for_view_resolves_the_actors_running_agent(
 
     query = """
         query Session($view: JSON!) {
-          resolve_session_for_view(view: $view) { agent_name status model_handle runs_in_process }
+          resolve_session_for_view(view: $view) { agent_name owner_name status model_handle runs_in_process }
         }
     """
     view = {"kind": "record", "type": "notes/note", "sqid": "nte_x"}
     session = _data(execute_schema(console := _schema(), query, {"view": view}, user=admin))["resolve_session_for_view"]
 
     assert session["agent_name"] == "Sidekick"
+    assert session["owner_name"] == admin.username
     assert session["status"] == "running"
     assert session["model_handle"] == "claude-opus-4-8"
     assert session["runs_in_process"] is False
@@ -3660,6 +3661,26 @@ def test_resolve_session_for_view_resolves_the_actors_running_agent(
     viewer = User.objects.create_user(username="agt-session-viewer", email="viewer@example.com")
     viewer_session = _data(execute_schema(console, query, {"view": view}, user=viewer))["resolve_session_for_view"]
     assert viewer_session is None
+
+
+def test_chat_roster_projects_only_iam_visible_owner_names(db: None) -> None:
+    """A caller sees an owner's public name without seeing a private login fallback."""
+
+    caller = User.objects.create_user(username="agt-roster-caller")
+    named = User.objects.create_user(username="agt-roster-named", first_name="Rory", last_name="Jones")
+    unnamed = User.objects.create_user(username="agt-roster-private-login")
+    with system_context(reason="test.agents.roster_owner"):
+        for name, owner in (("Named", named), ("Private", unnamed), ("Ownerless", None)):
+            agent = Agent.objects.create(name=name, owner=owner, runtime_class="pydantic", runtime_status="running")
+            agent.system_grant_record_access("caller", caller)
+
+    assert not Agent.objects.with_actor(caller).exists()
+    rows = _data(execute_schema(_schema(), "{ chat_agents { agent_name owner_name } }", user=caller))["chat_agents"]
+    assert {row["agent_name"]: row["owner_name"] for row in rows} == {
+        "Named": "Rory Jones",
+        "Private": None,
+        "Ownerless": None,
+    }
 
 
 def test_chat_surfaces_hide_a_model_handle_the_actor_cannot_read(db: None, settings: Any) -> None:
