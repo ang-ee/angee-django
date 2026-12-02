@@ -333,7 +333,7 @@ class SessionAgent(ABC):
                         payload.id,
                         queryset=self.turn_model.objects.with_actor(self.user).filter(session_id__in=visible),
                     )
-                    return turn, attached.keys() - visible
+                    return turn, attached.keys() - visible if payload.action != "delete" else set()
 
                 async with self.lock:
                     turn, revoked = await self._db(changed_turn, thread_sensitive=False)
@@ -373,7 +373,7 @@ class SessionAgent(ABC):
         """Check fresh participation before projecting even a prompt or state event."""
 
         try:
-            return await self._db(lambda: list(turn.public_updates(self.user, after=after)))
+            return await self._db(lambda: list(turn.public_updates(self.user, after=after)), thread_sensitive=False)
         except PermissionDenied:
             await self._revoke_attachment(session_id)
             return None

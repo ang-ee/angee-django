@@ -33,7 +33,7 @@ SETTINGS: _Settings = {
     # ``InferenceDeploymentApproval`` (``angee.agents.constants``). ``None`` leaves
     # every role unrestricted; once set, a role it does not name admits nothing.
     "ANGEE_INFERENCE_APPROVED_DEPLOYMENTS": None,
-    # Addons contribute canonical REBAC resource types requiring protected chat.
+    # Addons contribute view resource types requiring an approved inference deployment.
     "ANGEE_AGENT_PROTECTED_VIEW_RESOURCES": [],
     # An agent selects its runtime (the program it is rendered into) with a
     # ``runtime_class`` field. The runtime owns how it consumes an inference

@@ -640,13 +640,13 @@ class InferenceActionMutation:
 
 
 class AgentChatEndpointPermission(BasePermission):
-    """Declare the callable-agent gate and the runtime's additional admin policy."""
+    """Require chat connection access and the runtime’s transport policy."""
 
     message = PlatformAdminPermission.message
     error_extensions = {"code": "PERMISSION_DENIED"}
 
     def has_permission(self, source: Any, info: strawberry.Info, **kwargs: Any) -> bool:
-        agent = authorized_permission_target(info, Agent, kwargs["id"], "call")
+        agent = authorized_permission_target(info, Agent, kwargs["id"], "connect")
         return agent.runtime_backend.allows_chat_for(session_user(info))
 
 
@@ -730,8 +730,8 @@ class AgentActionMutation:
     def render_agent_prompt(self, id: PublicID, view: JSON) -> str:
         """Render the ``<system_context>`` block for an agent and the user's open view.
 
-        ``view`` is the view envelope ``{kind, type: "<app>/<model>", sqid?, sqids?,
-        params?}``. This preview does not modify a session or a stored prompt.
+        ``view`` contains a resource type and selected public IDs. The preview
+        leaves the stored session and prompt untouched.
         In-process chat supplies the envelope on each ACP prompt; its runtime
         renders the retained turn context through the same ``agents.context`` owner.
         Resolving the agent (admin-gated) confirms the caller may drive it.

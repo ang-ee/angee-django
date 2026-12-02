@@ -36,6 +36,7 @@ class WebsocketTransport:
     def __init__(self, consumer: _AgentACPConsumer) -> None:
         self.consumer = consumer
         self.messages: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        self.authentication_lost = False
 
     def feed(self, data: bytes) -> None:
         for record in data.splitlines():
@@ -51,13 +52,21 @@ class WebsocketTransport:
 
     async def receive(self) -> dict[str, Any] | None:
         message = await self.messages.get()
-        if message is not None and not await self.consumer.validate_session():
-            await self.consumer.close(code=4401)
-            return None
-        return message
+        return message if message is not None and await self._authenticated() else None
 
     async def send(self, message: dict[str, Any]) -> None:
-        await self.consumer.send(text_data=json.dumps(message, separators=(",", ":")) + "\n")
+        if await self._authenticated():
+            await self.consumer.send(text_data=json.dumps(message, separators=(",", ":")) + "\n")
+
+    async def _authenticated(self) -> bool:
+        if self.authentication_lost:
+            return False
+        valid = await self.consumer.validate_session()
+        if not valid and not self.authentication_lost:
+            self.authentication_lost = True
+            await self.close()
+            await self.consumer.close(code=4401)
+        return valid and not self.authentication_lost
 
     async def close(self) -> None:
         self.messages.put_nowait(None)
