@@ -109,6 +109,7 @@ function AgentChatContent({
   const effectiveModelHandle = runtimeState.modelHandle || modelHandle;
   const ready = !readOnly && status === "ready";
   const canEdit = ready && !sessionChanging;
+  const canStop = ready && runtimeState.sessions.currentId !== null;
   const statusLabel = readOnly ? uiT("viewAs.readOnly") : t(`chat.status.${status}`);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const composerRef = React.useRef<HTMLTextAreaElement>(null);
@@ -244,7 +245,7 @@ function AgentChatContent({
                     </ComposerPrimitive.Send>
                   </ThreadPrimitive.If>
                   <ThreadPrimitive.If running>
-                    <ComposerPrimitive.Cancel asChild disabled={!ready}>
+                    <ComposerPrimitive.Cancel asChild disabled={!canStop}>
                       <Button type="button" variant="danger" size="sm">{t("chat.stop")}</Button>
                     </ComposerPrimitive.Cancel>
                   </ThreadPrimitive.If>
