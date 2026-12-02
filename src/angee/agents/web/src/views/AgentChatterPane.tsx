@@ -89,6 +89,7 @@ export function AgentChatterPane({
             <LazyBoundary pending={<LoadingPanel loadingLabel={t("chat.resolving")} />}>
               <AgentChat
                 agentId={id}
+                active={id === selectedId}
                 view={liveView}
                 modelHandle={agent.model_handle}
                 agents={agents}
