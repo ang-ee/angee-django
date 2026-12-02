@@ -17,7 +17,7 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import connection
+from django.db import connection, transaction
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
@@ -71,11 +71,13 @@ def chat(db: None, capture_tasks: list[Any], monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(settings, "DEBUG", False)
     monkeypatch.setattr(settings, "CSRF_TRUSTED_ORIGINS", [])
     connect_publishers(AgentTurn)
+    connect_publishers(AgentSession)
     try:
         with actor_context(owner):
             yield agent, owner, asgi.websocket_application(), capture_tasks
     finally:
         disconnect_publishers(AgentTurn)
+        disconnect_publishers(AgentSession)
 
 
 def _cookie(user: Any) -> bytes:
@@ -1624,6 +1626,50 @@ def test_requests_revalidate_cookie_and_active_user(chat: Any, version: int, inv
         await peer.send("session/new", {"cwd": "/", "mcpServers": []})
         assert await peer.socket.receive_output(timeout=5) == {"type": "websocket.close", "code": 4401}
         assert await database_sync_to_async(lambda: AgentSession.system_queryset().filter(agent=agent).count())() == 1
+        await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_idle_permission_changes_only_invalidate_the_affected_attachment(chat: Any, version: int) -> None:
+    agent, owner, application, _ = chat
+    participant = get_user_model().objects.create_user(username="idle-session-participant")
+    first = AgentSession.objects.start(agent, user=owner, context={})
+    second = AgentSession.objects.start(agent, user=owner, context={})
+    for session in (first, second):
+        session.grant_record_access("reader", participant)
+    first.grant_record_access("contributor", participant)
+    cookie = _cookie(participant)
+
+    def revoke_contribution(*, rollback: bool = False) -> None:
+        with transaction.atomic(), actor_context(owner):
+            first.revoke_record_access("contributor", participant)
+            if rollback:
+                transaction.set_rollback(True)
+
+    async def scenario() -> None:
+        peer = Peer(application, agent, cookie, version)
+        await peer.connect()
+        await peer.resume(str(first.sqid), replay=False)
+        await peer.resume(str(second.sqid), replay=False)
+        await database_sync_to_async(revoke_contribution)(rollback=True)
+        assert await peer.socket.receive_nothing(timeout=0.15)
+        await database_sync_to_async(revoke_contribution)()
+        await peer.receive()
+        assert peer.notifications[-1] == {
+            "sessionId": str(first.sqid),
+            "update": {"sessionUpdate": "session_info_update", "_meta": {"angee": {"access": "changed"}}},
+        }
+        await database_sync_to_async(first.revoke_record_access)("reader", participant)
+        await peer.receive()
+        assert peer.notifications[-1] == {
+            "sessionId": str(first.sqid),
+            "update": {"sessionUpdate": "session_info_update", "_meta": {"angee": {"access": "revoked"}}},
+        }
+        listing = await peer.request("session/list", {})
+        assert [session["sessionId"] for session in listing["sessions"]] == [str(second.sqid)]
+        await peer.resume(str(second.sqid), replay=False)
         await peer.socket.disconnect()
 
     asyncio.run(scenario())
