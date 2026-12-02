@@ -288,6 +288,18 @@ class AgentChatTarget:
     session_id: PublicID | None = None
 
 
+@strawberry.type
+class AgentHomeTarget:
+    """Only the home assistant's chat identity and authorized setup affordance."""
+
+    agent_id: PublicID
+    agent_name: str
+    can_chat: bool
+    can_configure: bool
+    runs_in_process: bool
+    session_id: PublicID | None = None
+
+
 _AGENT_RESOURCE = hasura_model_resource(
     AgentType,
     model=Agent,
@@ -523,6 +535,23 @@ class InferenceProviderConnectMutation:
 @strawberry.type
 class AgentSessionQuery:
     """Authenticated agent session queries for chat surfaces."""
+
+    @strawberry.field
+    def home_agent(self, info: strawberry.Info) -> AgentHomeTarget | None:
+        """Resolve Angee without exposing its instructions, tools or credentials."""
+
+        user = session_user(info)
+        agent = Agent.objects.home_for_user(user)
+        if agent is None:
+            return None
+        can_chat = agent.has_access("call") and agent.supports_chat_for(user)
+        session = AgentSessionModel.objects.current_for_agent(agent) if can_chat else None
+        return AgentHomeTarget(
+            agent_id=PublicID(str(agent.sqid)), agent_name=agent.name,
+            can_chat=can_chat, can_configure=agent.has_access("write"),
+            runs_in_process=agent.runs_in_process,
+            session_id=PublicID(str(session.sqid)) if session is not None else None,
+        )
 
     @strawberry.field
     def resolve_session_for_view(self, view: JSON) -> AgentChatTarget | None:

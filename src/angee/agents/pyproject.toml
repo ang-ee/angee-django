@@ -10,6 +10,10 @@ dynamic = ["entry-points"]
 
 [tool.angee]
 
+[[tool.angee.resources.install]]
+path = "install/010_agents.agent.yaml"
+create_only = ["name", "description", "instructions", "resource_reader"]
+
 [[tool.angee.resources.demo]]
 path = "demo/020_agents.mcpserver.yaml"
 adopt = "name"

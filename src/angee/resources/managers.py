@@ -147,24 +147,28 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
     @overload
     def resolve[TargetT: models.Model](
         self, handle: str, *, model: type[TargetT], addon_aliases: Mapping[str, str] | None = None,
+        queryset: models.QuerySet[TargetT] | None = None,
     ) -> TargetT: ...
 
     @overload
     def resolve(
         self, handle: str, *, model: None = None, addon_aliases: Mapping[str, str] | None = None,
+        queryset: models.QuerySet[Any] | None = None,
     ) -> models.Model: ...
 
     def resolve(
         self, handle: str, *, model: type[models.Model] | None = None, addon_aliases: Mapping[str, str] | None = None,
+        queryset: models.QuerySet[Any] | None = None,
     ) -> models.Model:
         """Resolve a ledger handle under the current actor, optionally checking its type.
 
         ``addon_aliases`` scopes the handle's addon to one load's selection, as
         that load's relation columns are; without it every installed addon is in scope.
+        ``queryset`` retains the caller's target filters and permission action.
         """
 
         aliases = addon_aliases if addon_aliases is not None else self._addon_aliases(apps.get_app_configs())
-        return resolve_xref(handle, self.model, aliases, model=model)
+        return resolve_xref(handle, self.model, aliases, model=model, queryset=queryset)
 
     def resolve_config_references(
         self, value: Any, *, schema: dict[str, Any], addon_aliases: Mapping[str, str] | None = None,

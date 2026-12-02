@@ -97,6 +97,19 @@ export function agentChatViewInput(view: AgentChatView): JsonObject {
   };
 }
 
+export const HomeAgent = graphql(`
+  query HomeAgent {
+    home_agent {
+      agent_id
+      agent_name
+      can_chat
+      can_configure
+      runs_in_process
+      session_id
+    }
+  }
+`);
+
 // Resolve which agent serves the user's current view (the side chatter). Returns the
 // agent identity only — the client then mints its chat endpoint with `agent_chat_endpoint`;
 // `null` means the user has no running agent (the chatter shows a call-to-action).
