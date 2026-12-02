@@ -469,6 +469,20 @@ class CommentReplyTests(TransactionTestCase):
         other.refresh_from_db()
         self.assertEqual((session.status, turn.status, other.status), ("idle", "canceled", "pending"))
 
+    def test_turn_author_can_verify_context_without_inspection_access(self):
+        run, session = self.waiting_run()
+        author = run.run_as
+        session.with_actor(author).grant_record_access("reader", self.other)
+        turn = session.turns.with_actor(author).get()
+        context = record_view_context(self.comment)
+
+        self.assertIsNone(turn.context)
+        self.assertTrue(turn.matches_context(context, actor=author))
+        self.assertFalse(turn.matches_context(record_view_context(self.post), actor=author))
+        invited_turn = session.turns.with_actor(self.other).get()
+        with self.assertRaises(PermissionDenied):
+            invited_turn.matches_context(context, actor=self.other)
+
     def test_deleting_running_conversations_and_turns_still_requires_stop_first(self):
         run, session = self.waiting_run()
         turn = session.claim_turn()

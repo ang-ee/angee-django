@@ -2509,6 +2509,16 @@ class _TranscriptBaseQuerySet[RowT: models.Model](ClosedUpdateQuerySet[RowT], An
 _TranscriptBaseManager = AngeeUnscopedManager.from_queryset(_TranscriptBaseQuerySet)
 
 
+def _matches_retained_context(record: AgentSession | AgentTurn, context: Mapping[str, Any]) -> bool:
+    """Compare decoded JSON after the owning model has authorized the caller."""
+
+    retained = (
+        type(record)._base_manager.using(record._state.db)
+        .filter(pk=record.pk).values_list("context", flat=True).first()
+    )
+    return retained == context
+
+
 class AgentSessionQuerySet[SessionT: AgentSession](ClosedUpdateQuerySet[SessionT], AngeeHistoryQuerySet[SessionT]):
     """Conversation selections and their selected-set lifecycle writes."""
 
@@ -2673,13 +2683,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         """Match the retained JSON object to a workflow subject without revealing it."""
 
         self.require_access("read", actor)
-        if self.agent_id != agent.pk:
-            return False
-        retained = (
-            type(self)._base_manager.using(self._state.db)
-            .filter(pk=self.pk).values_list("context", flat=True).first()
-        )
-        return retained == context
+        return self.agent_id == agent.pk and _matches_retained_context(self, context)
 
     def post(
         self, text: str, *, context: Mapping[str, Any] = MappingProxyType({}), actor: Any = None,
@@ -3100,12 +3104,21 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         }
         return {key: links for key, links in sources.items() if links}
 
+    def _require_author(self, actor: Any) -> None:
+        actor = self.require_access("read", actor)
+        if actor is None or self.created_by_id is None or actor_user_id(to_subject_ref(actor)) != self.created_by_id:
+            raise PermissionDenied("This operation requires the turn author.")
+
+    def matches_context(self, context: Mapping[str, Any], *, actor: Any) -> bool:
+        """Let the current author verify the turn's subject without exposing its context."""
+
+        self._require_author(actor)
+        return _matches_retained_context(self, context)
+
     def tool_progress(self, *, actor: Any) -> tuple[tuple[str, str | None], ...]:
         """Return only the tool names and states to the person or workflow that posted."""
 
-        self.require_access("read", actor)
-        if self.created_by_id is None or actor_user_id(to_subject_ref(actor)) != self.created_by_id:
-            raise PermissionDenied("Tool progress belongs to the turn author.")
+        self._require_author(actor)
         saved = type(self)._base_manager.using(self._state.db).only("updates").get(pk=self.pk)
         return tuple((call.title, call.status) for call in saved.tool_calls())
 
