@@ -33,7 +33,12 @@ import type { AgentChatView, AgentRosterItem, McpServerConfig } from "../documen
 /** The selected agent, the view it chats about and the chat surface's presentation inputs. */
 export interface AgentChatProps {
   agentId: string;
+  agentName?: string;
   view: AgentChatView;
+  includeViewContext?: boolean;
+  /** Page conversations use a readable column and center the empty composer. */
+  presentation?: "panel" | "page";
+  welcome?: React.ReactNode;
   modelHandle?: string;
   agents?: readonly AgentRosterItem[];
   onSelectAgent?: (id: string) => void;
@@ -58,18 +63,23 @@ export interface AgentChatProps {
  */
 export function AgentChat(props: AgentChatProps): React.ReactElement {
   const runtimeState = useAcpRuntime({ agentId: props.agentId, view: props.view, knownSessionId: props.sessionId,
+    includeViewContext: props.includeViewContext,
     protocolVersion: props.protocolVersion, showSessions: props.renderSessionNavigation !== undefined,
     prepareSessionChange: props.prepareSessionChange });
-  return <>
+  return <AssistantRuntimeProvider runtime={runtimeState.runtime}>
     {props.renderSessionNavigation?.(runtimeState.sessions)}
     <AgentChatContent {...props} runtimeState={runtimeState} />
-  </>;
+  </AssistantRuntimeProvider>;
 }
 
 /** Chat chrome and transcript for the ACP runtime. */
 function AgentChatContent({
   agentId,
+  agentName,
   view,
+  includeViewContext = true,
+  presentation = "panel",
+  welcome,
   modelHandle,
   agents,
   onSelectAgent,
@@ -78,8 +88,10 @@ function AgentChatContent({
 }: AgentChatProps & { runtimeState: AcpRuntime }): React.ReactElement {
   const statusTone = useStatusTone();
   const t = useAgentsT();
+  const empty = useAuiState(({ thread }) => thread.messages.length === 0);
+  const page = presentation === "page";
+  const placeholder = agentName ? t("chat.namedPlaceholder", { name: agentName }) : t("chat.placeholder");
   const {
-    runtime,
     status,
     error,
     reconnect,
@@ -106,139 +118,137 @@ function AgentChatContent({
   }, [runtimeState.permissions.length]);
 
   return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <div className="flex h-full min-h-[28rem] flex-col bg-sheet">
-        <ChatBar
-          start={
-            <>
-              {agents && onSelectAgent ? (
-                <AgentChooser
-                  agents={agents}
-                  value={agentId}
-                  onSelect={onSelectAgent}
-                  triggerRef={chooserTriggerRef}
-                  status={status}
-                  statusLabel={statusLabel}
-                  modelHandle={effectiveModelHandle}
-                />
-              ) : (
-                <span className="flex min-w-0 items-center gap-2">
-                  <StatusDot
-                    tone={statusTone(status, { closed: "danger" })}
-                    label={statusLabel}
-                    className={status === "connecting" ? "motion-safe:animate-pulse" : undefined}
-                  />
-                  <span className="truncate text-13 font-medium text-fg">
-                    {t("chat.title")}
-                    {effectiveModelHandle ? (
-                      <span className="font-normal text-fg-muted"> · {effectiveModelHandle}</span>
-                    ) : null}
-                  </span>
-                </span>
-              )}
-              {/* The single connection live region — re-homes what the dropped status Tag
-                  announced. Hidden keep-alive instances are display:none, so only the visible
-                  agent announces its connecting → ready → error transitions. */}
-              <span role="status" aria-live="polite" className="sr-only">
-                {statusLabel}
-              </span>
-            </>
-          }
-          end={
-            <ActionMenu label={null} aria-label={t("chat.conversationOptions")}
-              glyph="more-horizontal" size="iconSm" align="end">
-              <NewConversationAction sessions={sessions} />
-              <DropdownMenu.Separator />
-              <ActionTrigger glyph="settings" onClick={() => setSettingsOpen(true)}>
-                {t("chat.settings")}
-              </ActionTrigger>
-              <ActionTrigger glyph="link" onClick={reconnect}>
-                {t("chat.reconnect")}
-              </ActionTrigger>
-              <SettingsDialog
-                open={settingsOpen}
-                onOpenChange={setSettingsOpen}
+    <div className="flex h-full min-h-[28rem] flex-col bg-sheet">
+      <ChatBar
+        start={
+          <>
+            {agents && onSelectAgent ? (
+              <AgentChooser
+                agents={agents}
+                value={agentId}
+                onSelect={onSelectAgent}
+                triggerRef={chooserTriggerRef}
+                status={status}
+                statusLabel={statusLabel}
                 modelHandle={effectiveModelHandle}
-                view={view}
-                mcpServers={mcpServers}
-                renderContext={renderContext}
               />
-            </ActionMenu>
-          }
-        />
-        {error !== null ? <ErrorBanner description={error} className="m-3" /> : null}
-        <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
-          <div className="relative flex min-h-0 flex-1 flex-col">
-            <ThreadPrimitive.Viewport autoScroll className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
-              <ThreadPrimitive.Empty>
-                <InlineEmpty label={t("chat.empty")} />
-              </ThreadPrimitive.Empty>
-              <Transcript />
-              {runtimeState.permissions.map((permission) => (
-                <AgentPermission key={permission.id} permission={permission} answer={runtimeState.answerPermission} />
-              ))}
-            </ThreadPrimitive.Viewport>
-            <ThreadPrimitive.ScrollToBottom asChild>
-              <Button type="button" variant="secondary" size="iconSm" aria-label={t("chat.scrollToBottom")}
-                className="absolute bottom-3 right-3 z-10 rounded-full disabled:pointer-events-none disabled:opacity-0">
-                <Glyph name="arrow-down" />
-              </Button>
-            </ThreadPrimitive.ScrollToBottom>
-          </div>
-          <SlashCommandComposer commands={availableCommands}>
-            <ComposerPrimitive.Root className="border-t border-border-subtle p-3">
-              <MessageComposer
-                input={
-                  <ComposerPrimitive.Input
-                    ref={composerRef}
-                    render={<Textarea size="md" resize="none" />}
-                    rows={3}
-                    placeholder={ready ? t("chat.placeholder") : t(`chat.status.${status}`)}
-                    aria-label={t("chat.placeholder")}
-                    disabled={!ready}
-                  />
-                }
-                attachments={
-                  <>
-                    <RecordAttachmentChip
-                      attached={recordAttached}
-                      attachRecord={attachRecord}
-                      clearRecord={clearRecord}
-                      renderContext={renderContext}
-                    />
-                    <ComposerPrimitive.Attachments>
-                      {() => <ComposerImageAttachment />}
-                    </ComposerPrimitive.Attachments>
-                  </>
-                }
-                hint={<MessageComposerHint />}
-                actions={
-                  <>
-                    {imageSupported ? (
-                      <ComposerPrimitive.AddAttachment asChild>
-                        <Button type="button" variant="ghost" size="iconSm" aria-label={t("chat.attach")}>
-                          <Glyph name="attachment" />
-                        </Button>
-                      </ComposerPrimitive.AddAttachment>
-                    ) : null}
-                    <ThreadPrimitive.If running={runtimeState.protocolVersion === 2 ? undefined : false}>
-                      <ComposerPrimitive.Send asChild disabled={!ready}>
-                        <Button type="submit" variant="primary" size="sm">{t("chat.send")}</Button>
-                      </ComposerPrimitive.Send>
-                    </ThreadPrimitive.If>
-                    <ThreadPrimitive.If running>
-                      <ComposerPrimitive.Cancel asChild disabled={!ready}>
-                        <Button type="button" variant="danger" size="sm">{t("chat.stop")}</Button>
-                      </ComposerPrimitive.Cancel>
-                    </ThreadPrimitive.If>
-                  </>
-                }
-              />
-            </ComposerPrimitive.Root>
-          </SlashCommandComposer>
-        </ThreadPrimitive.Root>
-      </div>
-    </AssistantRuntimeProvider>
+            ) : (
+              <span className="flex min-w-0 items-center gap-2">
+                <StatusDot
+                  tone={statusTone(status, { closed: "danger" })}
+                  label={statusLabel}
+                  className={status === "connecting" ? "motion-safe:animate-pulse" : undefined}
+                />
+                <span className="truncate text-13 font-medium text-fg">
+                  {agentName || t("chat.title")}
+                  {!page && effectiveModelHandle ? (
+                    <span className="font-normal text-fg-muted"> · {effectiveModelHandle}</span>
+                  ) : null}
+                </span>
+              </span>
+            )}
+            {/* The single connection live region — re-homes what the dropped status Tag
+                announced. Hidden keep-alive instances are display:none, so only the visible
+                agent announces its connecting → ready → error transitions. */}
+            <span role="status" aria-live="polite" className="sr-only">
+              {statusLabel}
+            </span>
+          </>
+        }
+        end={
+          <ActionMenu label={null} aria-label={t("chat.conversationOptions")}
+            glyph="more-horizontal" size="iconSm" align="end">
+            <NewConversationAction sessions={sessions} />
+            <DropdownMenu.Separator />
+            <ActionTrigger glyph="settings" onClick={() => setSettingsOpen(true)}>
+              {t("chat.settings")}
+            </ActionTrigger>
+            <ActionTrigger glyph="link" onClick={reconnect}>
+              {t("chat.reconnect")}
+            </ActionTrigger>
+            <SettingsDialog
+              open={settingsOpen}
+              onOpenChange={setSettingsOpen}
+              modelHandle={effectiveModelHandle}
+              view={view}
+              mcpServers={mcpServers}
+              renderContext={renderContext}
+            />
+          </ActionMenu>
+        }
+      />
+      {error !== null ? <ErrorBanner description={error} className="m-3" /> : null}
+      <ThreadPrimitive.Root className={page ? "flex min-h-0 flex-1 flex-col items-center px-4 pb-6 sm:px-8" : "flex min-h-0 flex-1 flex-col"}>
+        <div className={page ? `relative flex min-h-0 w-full max-w-3xl flex-col ${empty ? "mt-auto flex-none" : "flex-1"}` : "relative flex min-h-0 flex-1 flex-col"}>
+          <ThreadPrimitive.Viewport autoScroll className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+            <ThreadPrimitive.Empty>
+              {welcome ?? <InlineEmpty label={t("chat.empty")} />}
+            </ThreadPrimitive.Empty>
+            <Transcript />
+            {runtimeState.permissions.map((permission) => (
+              <AgentPermission key={permission.id} permission={permission} answer={runtimeState.answerPermission} />
+            ))}
+          </ThreadPrimitive.Viewport>
+          <ThreadPrimitive.ScrollToBottom asChild>
+            <Button type="button" variant="secondary" size="iconSm" aria-label={t("chat.scrollToBottom")}
+              className="absolute bottom-3 right-3 z-10 rounded-full disabled:pointer-events-none disabled:opacity-0">
+              <Glyph name="arrow-down" />
+            </Button>
+          </ThreadPrimitive.ScrollToBottom>
+        </div>
+        <SlashCommandComposer commands={availableCommands}>
+          <ComposerPrimitive.Root className={page ? `w-full max-w-3xl rounded-2xl border border-border-subtle bg-sheet p-4 shadow-sm ${empty ? "mb-auto" : "mt-3"}` : "border-t border-border-subtle p-3"}>
+            <MessageComposer
+              input={
+                <ComposerPrimitive.Input
+                  ref={composerRef}
+                  render={<Textarea size="md" resize="none" />}
+                  rows={3}
+                  placeholder={ready ? placeholder : t(`chat.status.${status}`)}
+                  aria-label={placeholder}
+                  disabled={!ready}
+                />
+              }
+              attachments={
+                <>
+                  {includeViewContext ? <RecordAttachmentChip
+                    attached={recordAttached}
+                    attachRecord={attachRecord}
+                    clearRecord={clearRecord}
+                    renderContext={renderContext}
+                  /> : null}
+                  <ComposerPrimitive.Attachments>
+                    {() => <ComposerImageAttachment />}
+                  </ComposerPrimitive.Attachments>
+                </>
+              }
+              hint={<MessageComposerHint />}
+              actions={
+                <>
+                  {imageSupported ? (
+                    <ComposerPrimitive.AddAttachment asChild>
+                      <Button type="button" variant="ghost" size="iconSm" aria-label={t("chat.attach")}>
+                        <Glyph name="attachment" />
+                      </Button>
+                    </ComposerPrimitive.AddAttachment>
+                  ) : null}
+                  <ThreadPrimitive.If running={runtimeState.protocolVersion === 2 ? undefined : false}>
+                    <ComposerPrimitive.Send asChild disabled={!ready}>
+                      <Button type="submit" variant="primary" size="sm">{t("chat.send")}</Button>
+                    </ComposerPrimitive.Send>
+                  </ThreadPrimitive.If>
+                  <ThreadPrimitive.If running>
+                    <ComposerPrimitive.Cancel asChild disabled={!ready}>
+                      <Button type="button" variant="danger" size="sm">{t("chat.stop")}</Button>
+                    </ComposerPrimitive.Cancel>
+                  </ThreadPrimitive.If>
+                </>
+              }
+            />
+          </ComposerPrimitive.Root>
+        </SlashCommandComposer>
+      </ThreadPrimitive.Root>
+    </div>
   );
 }
 

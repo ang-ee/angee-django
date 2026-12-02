@@ -52,6 +52,7 @@ from rebac.mixins import RebacModelBase
 
 from angee.agents.backends import InferenceBackend, TransientInferenceError
 from angee.agents.constants import BUILTIN_MCP_ANGEE as BUILTIN_MCP_ANGEE
+from angee.agents.constants import HOME_AGENT_XREF
 from angee.agents.context import admitted_view_context
 from angee.agents.grants import sync_resource_reader_grants
 from angee.agents.protocol import CHAT_ACCESS_REVOKED_MESSAGE
@@ -86,6 +87,7 @@ from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
 from angee.resources.mixins import ResourceLoadMixin
+from angee.resources.widgets import resolve_ledger_xref
 
 if TYPE_CHECKING:
     from typesafe_sdk import Content, Question, SystemOneResponse
@@ -1257,12 +1259,28 @@ class MCPTool(AuditMixin, AngeeDataModel, concrete=True):
 class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
     """Own the current actor's chat-agent selection."""
 
+    def home_for_user(self, user: Any) -> AgentT | None:
+        """Return the installed home assistant only to its callers or editors.
+
+        Resource identity survives renaming and configuration edits. A specialist
+        never becomes the home assistant merely because it was updated recently.
+        """
+
+        if not is_authenticated(user) or not user.is_active:
+            return None
+        for action in ("call", "write"):
+            agent = resolve_ledger_xref(
+                HOME_AGENT_XREF, model=self.model, queryset=self.with_actor(user).with_action(action),
+            )
+            if agent is not None:
+                return agent
+        return None
+
     def callable_for_user(self, user: Any, *, owned_only: bool = False) -> Iterator[AgentT]:
         """Yield ready agents the authenticated caller may open, most recent first."""
 
         if not is_authenticated(user) or not user.is_active:
             return
-        is_admin = is_platform_admin(user)
         candidates = (
             self.with_actor(user).with_action("call")
             .filter(is_template=False, runtime_status=RuntimeStatus.RUNNING)
@@ -1272,9 +1290,8 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
         if owned_only:
             candidates = candidates.filter(owner_id=user.pk)
         for agent in candidates:
-            if (is_admin or not agent.runtime_backend.chat_requires_admin) and agent.can_chat:
-                if not agent.runtime_backend.reads_as_user or user.is_person:
-                    yield agent
+            if agent.supports_chat_for(user):
+                yield agent
 
     def readable_model_handles(self, agents: Sequence[AgentT], *, actor: Any) -> dict[Any, str]:
         """Compute each agent's model handle in one actor-scoped catalogue read."""
@@ -1551,6 +1568,15 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
         if self.runs_in_process:
             return self.protected_chat_blocker() is None
         return bool(self.service)
+
+    def supports_chat_for(self, user: Any) -> bool:
+        """Runtime readiness for this user; the caller still checks ``call`` access."""
+
+        return bool(
+            is_authenticated(user) and user.is_active and self.can_chat
+            and (is_platform_admin(user) or not self.runtime_backend.chat_requires_admin)
+            and (not self.runtime_backend.reads_as_user or user.is_person)
+        )
 
     def protected_chat_deployment(self) -> InferenceDeploymentIdentity:
         """Resolve the explicitly approved destination for a read-as-caller chat."""

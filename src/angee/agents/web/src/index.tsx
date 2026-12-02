@@ -11,6 +11,7 @@ import { inferenceProviderForm } from "./views/InferenceProviderForm";
 const AGENTS_ID = "agents";
 
 const agentsRoutes: readonly BaseAddonRoute[] = [
+  { name: "agents.home", path: "/home", component: lazyRouteComponent(() => import("./views/AgentHomePage"), "AgentHomePage") },
   ...resourcePageRoutes("agents.agents", "/agents", lazyRouteComponent(() => import("./views/AgentsPage"), "AgentsPage"), "agents.Agent", { detailName: "agents.agent" }),
   // Static segments outrank the `/agents/$id` param route.
   ...resourcePageRoutes("agents.templates", "/agents/templates", lazyRouteComponent(() => import("./views/AgentsPage"), "TemplatesPage"), undefined, { detailName: "agents.template" }),
@@ -29,6 +30,7 @@ const agentsRoutes: readonly BaseAddonRoute[] = [
 // The addon owns a domain Agents root and a separate AI Settings category. Their
 // leaves retain the same routes; only their menu ownership changes.
 const agentsMenu: MenuDeclarations = {
+  "agents.home": { label: "Angee", icon: "agent", route: "agents.home", sequence: 0 },
   [AGENTS_ID]: { label: "Agents", icon: "agent" },
   "agents.menu.agents": { label: "Agents", icon: "agent", parent: AGENTS_ID },
   "agents.agents": { label: "Agents", icon: "agent", route: "agents.agents", parent: "agents.menu.agents" },

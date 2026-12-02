@@ -1,7 +1,8 @@
 import { createUiTestProviders, type UiTestProviderOptions } from "@angee/ui/testing";
 import type { DataProvider } from "@angee/refine";
 
-import { AgentChatEndpointMutation, AgentRoster, RenderAgentPrompt, ResolveSessionForView, type AgentRosterItem } from "./documents";
+import { AgentChatEndpointMutation, AgentRoster, HomeAgent, RenderAgentPrompt, ResolveSessionForView, type AgentRosterItem } from "./documents";
+import type { DocumentType } from "@angee/gql/console";
 import type { FakeAcpAgent } from "./acp-test-agent";
 
 /** Native Refine reads/mutations over a fixture provider; only the server boundary is fake. */
@@ -12,6 +13,7 @@ export interface AcpProviderOptions {
   resources?: UiTestProviderOptions["resources"];
   agents?: readonly AgentRosterItem[];
   preferredAgentId?: string;
+  homeAgent?: DocumentType<typeof HomeAgent>["home_agent"];
 }
 export function createAcpTestProviders(agent: FakeAcpAgent, protocolVersion: number = agent.version, options: AcpProviderOptions = {}) {
   return createUiTestProviders({
@@ -26,6 +28,7 @@ export function createAcpTestProviders(agent: FakeAcpAgent, protocolVersion: num
           } } };
         }
         if (meta?.gqlMutation === RenderAgentPrompt) return { data: { render_agent_prompt: await options.renderPrompt?.() ?? "" } };
+        if (meta?.gqlQuery === HomeAgent) return { data: { home_agent: options.homeAgent ?? null } };
         if (meta?.gqlQuery === AgentRoster) return { data: { chat_agents: options.agents ?? [{
           agent_id: "agt-1", agent_name: "Scout", status: "running",
           model_handle: "", runs_in_process: false, session_id: null,

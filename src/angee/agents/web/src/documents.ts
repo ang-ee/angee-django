@@ -97,6 +97,20 @@ export function agentChatViewInput(view: AgentChatView): JsonObject {
   };
 }
 
+/** Stable home assistant with server-owned chat/setup admission. */
+export const HomeAgent = graphql(`
+  query HomeAgent {
+    home_agent {
+      agent_id
+      agent_name
+      can_chat
+      can_configure
+      runs_in_process
+      session_id
+    }
+  }
+`);
+
 /** The actor's preferred agent for the drawer. */
 export const ResolveSessionForView = graphql(`
   query ResolveSessionForView($view: JSON!) {
