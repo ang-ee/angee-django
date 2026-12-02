@@ -1439,8 +1439,11 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
             if not locked.is_template:
                 raise ValidationError("Select an agent template.")
             instance_name = locked.name if name is None else name.strip()
-            if not instance_name or len(instance_name) > self.model._meta.get_field("name").max_length:
-                raise ValidationError({"name": "Enter a name between 1 and 200 characters."})
+            max_length = self.model._meta.get_field("name").max_length
+            if max_length is None:
+                raise ImproperlyConfigured("Agent names require a maximum length.")
+            if not instance_name or len(instance_name) > max_length:
+                raise ValidationError({"name": f"Enter a name between 1 and {max_length} characters."})
             existing = changeset_model().objects.claim_created(
                 f"agents.instantiate:{owner_id}:{locked.pk}",
                 idempotency_key,
@@ -1524,20 +1527,16 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
             if agent.runs_in_process and agent.supports_chat_for(user):
                 yield agent
 
-    def specialist_page(self, user: Any, *, offset: int, limit: int) -> tuple[list[AgentT], int, int | None]:
-        """Page the admitted specialists in stable order and count all matches."""
+    def specialist_page(self, user: Any, *, offset: int, limit: int) -> tuple[list[AgentT], int | None]:
+        """Page the admitted specialists in stable order with one lookahead."""
 
         if offset < 0:
             raise ValidationError({"offset": "Enter a non-negative offset."})
         if not 1 <= limit <= MAX_SPECIALIST_LIMIT:
             raise ValidationError({"limit": f"Enter a limit between 1 and {MAX_SPECIALIST_LIMIT}."})
-        page = []
-        count = 0
-        for count, agent in enumerate(self._callable_specialists(user), start=1):
-            if offset < count <= offset + limit:
-                page.append(agent)
-        end = offset + len(page)
-        return page, count, end if end < count else None
+        end = offset + limit
+        page = list(islice(self._callable_specialists(user), offset, end + 1))
+        return page[:limit], end if len(page) > limit else None
 
     def specialist_for_user(self, user: Any, agent_id: str) -> AgentT:
         """Resolve exactly one callable in-process specialist other than the caller."""
@@ -2653,6 +2652,9 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
             )
             if existing is not None:
                 existing.require_author(user)
+                if existing.status == TurnStatus.PENDING:
+                    # Recover a lost broker send. The worker claims each turn once.
+                    existing.session.enqueue_execution()
                 return existing
 
             if session is None:
@@ -3152,18 +3154,9 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         """
 
         self.require_access("read", actor)
-        # A reader's raw journal is field-redacted. This owner reads storage
-        # only after the native row check and returns the public projection.
-        updates = type(self)._base_manager.using(self._state.db).values_list("updates", flat=True).get(pk=self.pk)
+        updates = self._retained_updates()
         calls: dict[str, str] = {}
-        for position, update in enumerate(updates):
-            kind = update.get("sessionUpdate")
-            call = update.get("toolCallId")
-            status = update.get("status")
-            if kind not in ("tool_call", "tool_call_update") or not isinstance(call, str):
-                continue
-            if status not in ("pending", "in_progress", "completed", "failed"):
-                continue
+        for position, call, status, published in self._tool_updates(updates):
             opening = call not in calls
             safe_id = calls.setdefault(call, message_id(self.sqid, f"tool:{position}"))
             if position < after:
@@ -3175,29 +3168,54 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             }
             if opening:
                 public["title"] = "Tool"
-            metadata = update.get("_meta")
-            if status == "completed" and isinstance(metadata, dict):
-                sources = self._public_sources(metadata.get(PUBLIC_SOURCES_META), actor)
-                if sources:
-                    public["_meta"] = {PUBLIC_SOURCES_META: sources}
+            if sources := self._public_sources(published, actor):
+                public["_meta"] = {PUBLIC_SOURCES_META: sources}
             yield position, public
         if self.status == TurnStatus.COMPLETED and self.text and after <= len(updates):
             yield len(updates), {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": self.text},
             }
 
-    @staticmethod
-    def _public_sources(value: Any, actor: Any) -> dict[str, list[dict[str, Any]]]:
-        """Keep only deliberately published link fields and readable record identities."""
+    def _retained_updates(self) -> list[dict[str, Any]]:
+        """Read the field-redacted journal after the public method has checked row access."""
 
-        if not isinstance(value, dict):
-            return {}
-        references = value.get("references")
-        candidates = [
+        return type(self)._base_manager.using(self._state.db).values_list("updates", flat=True).get(pk=self.pk)
+
+    @staticmethod
+    def _tool_updates(updates: Iterable[dict[str, Any]]) -> Iterator[tuple[int, str, str, Any]]:
+        """Read tool progress and source metadata explicitly published by completed calls."""
+
+        for position, update in enumerate(updates):
+            kind = update.get("sessionUpdate")
+            call = update.get("toolCallId")
+            status = update.get("status")
+            if kind not in ("tool_call", "tool_call_update") or not isinstance(call, str):
+                continue
+            if status not in ("pending", "in_progress", "completed", "failed"):
+                continue
+            metadata = update.get("_meta")
+            sources = (
+                metadata.get(PUBLIC_SOURCES_META) if status == "completed" and isinstance(metadata, dict) else None
+            )
+            yield position, call, status, sources
+
+    @staticmethod
+    def _source_references(references: Any) -> list[tuple[EvidenceReference, str]]:
+        """Parse the record identity and associated label from published source metadata."""
+
+        return [
             (EvidenceReference(model=ref["model"], id=ref["id"]), ref["label"])
             for ref in references
             if isinstance(ref, dict) and all(isinstance(ref.get(key), str) for key in ("model", "id", "label"))
         ] if isinstance(references, list) else []
+
+    @classmethod
+    def _public_sources(cls, value: Any, actor: Any) -> dict[str, list[dict[str, Any]]]:
+        """Keep only deliberately published link fields and readable record identities."""
+
+        if not isinstance(value, dict):
+            return {}
+        candidates = cls._source_references(value.get("references"))
         query_links = value.get("queries")
         queries: list[tuple[dict[str, Any], list[EvidenceReference]]] = []
         if isinstance(query_links, list):
@@ -3275,13 +3293,16 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     ) -> Iterator[AgentResultReference]:
         """Carry only record links, whose model and id preserve their read proof."""
 
-        seen = {(session["model"].lower(), session["id"])}
-        for _, update in self.public_updates(actor):
-            for source in update.get("_meta", {}).get(PUBLIC_SOURCES_META, {}).get("references", ()):
-                key = (source["model"].lower(), source["id"])
-                if key not in seen:
-                    seen.add(key)
-                    yield AgentResultReference(model=source["model"], id=source["id"], label=source["label"][:200])
+        session_key = EvidenceReference(model=session["model"], id=session["id"]).named_record
+        candidates: dict[tuple[str, str], tuple[EvidenceReference, str]] = {}
+        for _, _, _, sources in self._tool_updates(self._retained_updates()):
+            if isinstance(sources, dict):
+                for ref, label in self._source_references(sources.get("references")):
+                    if ref.named_record != session_key:
+                        candidates.setdefault(ref.named_record, (ref, label))
+        labels = dict(candidates.values())
+        for ref in readable_evidence(list(labels), actor, ignore_missing_models=True):
+            yield AgentResultReference(model=ref.model, id=ref.id, label=labels[ref][:200])
 
     def matches_context(self, context: Mapping[str, Any], *, actor: Any) -> bool:
         """Let the current author verify the turn's subject without exposing its context."""

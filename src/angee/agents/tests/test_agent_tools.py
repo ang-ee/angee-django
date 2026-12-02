@@ -11,13 +11,14 @@ from fastmcp.tools import Tool, ToolResult
 from rebac import actor_context, system_context
 
 from angee.agents.mcp_tools import register
-from angee.agents.models import AGENT_RESULT_TEXT_CHARS, AgentLifecycle, RuntimeStatus
+from angee.agents.models import AGENT_RESULT_REFERENCE_LIMIT, AGENT_RESULT_TEXT_CHARS, AgentLifecycle, RuntimeStatus
 from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.agents.runners import TurnOutcome
 from angee.agents.tasks import run_session
 from angee.agents.testing.drivers import FakeRunner, tool_call_updates, update_chunk
 from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.iam.testing import create_user
+from angee.jobs.testing import capture_task_sends
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 
 Agent = apps.get_model("agents", "Agent")
@@ -72,13 +73,13 @@ def test_specialist_listing_is_paged_and_call_scoped(db: None, tools: dict[str, 
 
     page = payload(call(tools, caller, "list_agents", limit=1))
     assert page == {
-        "agents": [{"agent_id": str(first.sqid), "name": "Tax"}], "total_count": 2, "next_offset": 1,
+        "agents": [{"agent_id": str(first.sqid), "name": "Tax"}], "next_offset": 1,
     }
     assert payload(call(tools, caller, "list_agents", offset=page["next_offset"], limit=1)) == {
-        "agents": [{"agent_id": str(second.sqid), "name": "Payroll"}], "total_count": 2, "next_offset": None,
+        "agents": [{"agent_id": str(second.sqid), "name": "Payroll"}], "next_offset": None,
     }
     assert payload(call(tools, caller, "list_agents", offset=4)) == {
-        "agents": [], "total_count": 2, "next_offset": None,
+        "agents": [], "next_offset": None,
     }
     with pytest.raises(ToolError, match="offset"):
         call(tools, caller, "list_agents", offset=-1)
@@ -87,9 +88,46 @@ def test_specialist_listing_is_paged_and_call_scoped(db: None, tools: dict[str, 
             call(tools, caller, "message_agent", agent_id=str(target.sqid), text="Message", idempotency_key="denied")
 
     first.with_actor(owner).revoke_record_access("caller", caller)
-    assert payload(call(tools, caller, "list_agents"))["total_count"] == 1
+    assert payload(call(tools, caller, "list_agents")) == {
+        "agents": [{"agent_id": str(second.sqid), "name": "Payroll"}], "next_offset": None,
+    }
     with pytest.raises(ToolError, match="permission"):
         call(tools, caller, "message_agent", agent_id=str(first.sqid), text="Message", idempotency_key="revoked")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_exact_retry_recovers_a_committed_turn_after_failed_broker_delivery(
+    tools: dict[str, Tool], runner: FakeRunner, capture_tasks: list[Any],
+) -> None:
+    owner = create_user("specialist-broker-owner")
+    caller = ready_agent(owner, "Caller").user
+    target = ready_agent(owner, "Specialist")
+    target.with_actor(owner).grant_record_access("caller", caller)
+    arguments = {"agent_id": str(target.sqid), "text": "Committed prompt", "idempotency_key": "retry-message"}
+
+    with capture_task_sends(error=RuntimeError("Broker unavailable")) as failed:
+        with pytest.raises(RuntimeError, match="Broker unavailable"):
+            call(tools, caller, "message_agent", **arguments)
+    with actor_context(caller):
+        session = AgentSession.objects.get(agent_id=target.pk)
+        pending = session.turns.get()
+        assert pending.status == "pending"
+
+    receipt = payload(call(tools, caller, "message_agent", **arguments))
+    assert receipt == {"session_id": str(session.sqid), "turn_id": str(pending.sqid), "status": "pending"}
+    assert payload(call(tools, caller, "message_agent", **arguments)) == receipt
+    assert [(name, options["kwargs"]) for name, options in [*failed, *capture_tasks]] == [
+        ("agents.run_session", {"session_id": session.pk}),
+    ] * 3
+    for _name, options in capture_tasks:
+        run_session.run(**options["kwargs"])
+    assert runner.prompts == ["Committed prompt"]
+    with actor_context(caller):
+        assert AgentSession.objects.filter(agent_id=target.pk).count() == 1
+        assert session.turns.count() == 1
+    completed = payload(call(tools, caller, "message_agent", **arguments))
+    assert completed == {**receipt, "status": "completed"}
+    assert len(capture_tasks) == 2
 
 
 @pytest.mark.django_db(transaction=True)
@@ -99,17 +137,19 @@ def test_message_and_read_exact_turn_under_the_right_principals(
     owner = create_user("collaboration-owner")
     parent = ready_agent(owner, "Parent")
     target = ready_agent(owner, "Specialist")
-    visible = ready_agent(owner, "Readable evidence")
+    visible = [
+        ready_agent(owner, f"Readable evidence {index}") for index in range(AGENT_RESULT_REFERENCE_LIMIT + 1)
+    ]
     hidden = ready_agent(owner, "Private evidence")
     caller = parent.user
     target.with_actor(owner).grant_record_access("caller", caller)
-    visible.with_actor(owner).grant_record_access("reader", caller)
+    for record in visible:
+        record.with_actor(owner).grant_record_access("reader", caller)
     hidden.with_actor(owner).grant_record_access("reader", target.user)
 
     arguments = {"agent_id": str(target.sqid), "text": "Private prompt", "idempotency_key": "first"}
     receipt = payload(call(tools, caller, "message_agent", **arguments))
     assert receipt["status"] == "pending"
-    assert payload(call(tools, caller, "message_agent", **arguments)) == receipt
     with pytest.raises(ToolError):
         call(tools, caller, "message_agent", **{**arguments, "text": "Different prompt"})
     with actor_context(caller):
@@ -127,16 +167,22 @@ def test_message_and_read_exact_turn_under_the_right_principals(
 
     source_links = [
         {"model": "agents.Agent", "id": str(record.sqid), "label": record.name}
-        for record in (visible, hidden)
+        for record in (*visible, hidden)
     ]
     answer = "é" * (AGENT_RESULT_TEXT_CHARS + 2)
     runner.outcome = TurnOutcome(kind="completed", text=answer, replay_state=[{"secret": "Private replay"}])
 
     def publish(_session: Any, _turn: Any, emit: Any) -> None:
         updates = tool_call_updates("private_tool", "private_input", output="Private output")
-        updates[-1]["_meta"] = {PUBLIC_SOURCES_META: {"references": source_links}}
+        query_link = {
+            "resource": "agents.Agent", "label": "A query", "filter": {"name": "private"},
+            "requires_read": [{key: source_links[0][key] for key in ("model", "id")}],
+        }
+        updates[-1]["_meta"] = {PUBLIC_SOURCES_META: {"references": source_links, "queries": [query_link]}}
+        duplicate = tool_call_updates("private_tool", "duplicate", output="Other output")
+        duplicate[-1]["_meta"] = {PUBLIC_SOURCES_META: {"references": [{**source_links[0], "label": "Duplicate"}]}}
         emit(update_chunk("Private thought", thought=True))
-        for update in updates:
+        for update in (*updates, *duplicate):
             emit(update)
         running = payload(call(tools, caller, "read_agent_result", **handle))
         assert running["status"] == "running"
@@ -152,14 +198,23 @@ def test_message_and_read_exact_turn_under_the_right_principals(
     assert first["next_offset"] == AGENT_RESULT_TEXT_CHARS
     assert first["text_total_chars"] == len(answer)
     session_link = {"model": "agents.AgentSession", "id": handle["session_id"], "label": "Specialist conversation"}
-    assert first["references"] == [session_link, source_links[0]]
-    assert first_result.meta == {PUBLIC_SOURCES_META: {"references": [session_link, source_links[0]]}}
+    first_links = [session_link, *source_links[:AGENT_RESULT_REFERENCE_LIMIT]]
+    assert first["references"] == first_links
+    assert first["next_reference_offset"] == AGENT_RESULT_REFERENCE_LIMIT
+    assert first_result.meta == {PUBLIC_SOURCES_META: {"references": first_links}}
     assert "private" not in str(first).lower()
-    rest = payload(call(tools, caller, "read_agent_result", offset=first["next_offset"], **handle))
+    rest = payload(call(
+        tools, caller, "read_agent_result", offset=first["next_offset"],
+        reference_offset=first["next_reference_offset"], **handle,
+    ))
     assert first["text"] + rest["text"] == answer
     assert rest["next_offset"] is None
-    visible.with_actor(owner).revoke_record_access("reader", caller)
-    assert payload(call(tools, caller, "read_agent_result", **handle))["references"] == [session_link]
+    assert rest["references"] == [session_link, source_links[AGENT_RESULT_REFERENCE_LIMIT]]
+    assert rest["next_reference_offset"] is None
+    visible[0].with_actor(owner).revoke_record_access("reader", caller)
+    refreshed = payload(call(tools, caller, "read_agent_result", **handle))
+    assert refreshed["references"] == [session_link, *source_links[1:-1]]
+    assert refreshed["next_reference_offset"] is None
 
     continuation = payload(call(tools, caller, "message_agent", agent_id=str(target.sqid), text="Follow-up",
                                 idempotency_key="next", session_id=receipt["session_id"]))

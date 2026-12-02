@@ -16,7 +16,7 @@ def register(server: FastMCP) -> None:
         GraphQLTool(
             name="list_agents", schema="console", operation="list_agents", tags=_TAGS,
             args=("offset", "limit"),
-            fields=(("agents", ("agent_id", "name")), "total_count", "next_offset"),
+            fields=(("agents", ("agent_id", "name")), "next_offset"),
             description="List the specialists you may message, with public agent IDs and names. "
             "Use next_offset to request another page.",
         ),

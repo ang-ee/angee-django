@@ -297,7 +297,6 @@ class AgentSpecialistPage:
     """A page of specialists the current caller can message."""
 
     agents: list[AgentSpecialist]
-    total_count: int
     next_offset: int | None
 
 
@@ -648,10 +647,9 @@ class AgentSessionQuery:
     ) -> AgentSpecialistPage:
         """List agents eligible for in-process collaboration with the caller."""
 
-        agents, count, next_offset = Agent.objects.specialist_page(session_user(info), offset=offset, limit=limit)
+        agents, next_offset = Agent.objects.specialist_page(session_user(info), offset=offset, limit=limit)
         return AgentSpecialistPage(
             agents=[AgentSpecialist(agent_id=PublicID(str(agent.sqid)), name=agent.name) for agent in agents],
-            total_count=count,
             next_offset=next_offset,
         )
 
