@@ -1514,6 +1514,7 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
         if not is_authenticated(user):
             return
         scoped = self._chat_candidates(user, permission="call").exclude(user_id=user.pk).order_by("pk")
+        candidates: Iterable[AgentT]
         if agent_id is None:
             candidates = scoped.iterator()
         else:
@@ -3280,7 +3281,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
                 key = (source["model"].lower(), source["id"])
                 if key not in seen:
                     seen.add(key)
-                    yield {**source, "label": source["label"][:200]}
+                    yield AgentResultReference(model=source["model"], id=source["id"], label=source["label"][:200])
 
     def matches_context(self, context: Mapping[str, Any], *, actor: Any) -> bool:
         """Let the current author verify the turn's subject without exposing its context."""
