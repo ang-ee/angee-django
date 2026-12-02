@@ -1213,7 +1213,7 @@ schemas = {
             IAMPermissionHubMutation,
             IAMGroupMembershipMutation,
         ],
-        "subscription": [changes(User, field="userChanged")],
+        "subscription": [changes(User, field="userChanged"), changes(Group, field="groupChanged")],
         "types": [
             UserType,
             CurrentUserType,

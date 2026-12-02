@@ -67,6 +67,7 @@ from angee.base.models.identity import PublicIdentity, instance_from_public_id
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.roles import role_anchor
 from angee.base.querysets import AngeeQuerySet
+from angee.base.signals import publish_change
 from angee.iam.events import person_created
 from angee.iam.identity import user_label
 from angee.iam.roles import protected_account_holders
@@ -169,6 +170,7 @@ class Group(AngeeDataModel, concrete=True):
                 caveat_name=caveat_name,
                 caveat_context=caveat_context,
             )
+            publish_change(self, action="update", update_fields=())
 
     def remove_member(self, subject: str, *, caveat_name: str = "") -> bool:
         """Revoke an exact direct membership, allowing a stale user subject."""
@@ -176,13 +178,14 @@ class Group(AngeeDataModel, concrete=True):
         if not self.has_access("write"):
             raise PermissionDenied("Write access to the IAM group is required.")
         with transaction.atomic():
-            return bool(
-                revoke_membership(
-                    subject=self.member_subject(subject, require_existing=False),
-                    container=self,
-                    caveat_name=caveat_name,
-                )
+            removed = revoke_membership(
+                subject=self.member_subject(subject, require_existing=False),
+                container=self,
+                caveat_name=caveat_name,
             )
+            if removed:
+                publish_change(self, action="update", update_fields=())
+            return bool(removed)
 
 
 class UserKind(models.TextChoices):
