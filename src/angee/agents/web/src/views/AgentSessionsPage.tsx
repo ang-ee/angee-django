@@ -38,19 +38,30 @@ export function AgentSessionsPage(): React.ReactElement {
     [routeHref],
   );
 
-  const { agents, error, loading } = useChatAgents();
+  const { agents, error, loading, revalidating } = useChatAgents();
   const selected = agents.find((agent) => agent.agent_id === selectedId);
   useBreadcrumbLeafLabel(selected && agentRosterLabel(selected, t));
   const onlyAgent = agents.length === 1 ? agents[0] : undefined;
+  const focusAgentId = React.useRef<string | null>(null);
   const chooseAgent = React.useCallback((id: string) => {
+    focusAgentId.current = id;
     void navigate({ to: sessionHref(id), search: agentSessionSearch() });
   }, [navigate, sessionHref]);
+  const focusHeading = React.useCallback((heading: HTMLHeadingElement | null) => {
+    if (!heading || focusAgentId.current !== selectedId) return;
+    queueMicrotask(() => {
+      if (heading.isConnected && !heading.closest("[hidden]") && focusAgentId.current === selectedId) {
+        focusAgentId.current = null;
+        heading.focus({ preventScroll: true });
+      }
+    });
+  }, [selectedId]);
 
   React.useEffect(() => {
-    if (selected || agents.length === 0) return;
+    if (revalidating || selected || agents.length === 0) return;
     const target = onlyAgent ? sessionHref(onlyAgent.agent_id) : selectedId ? routeHref("agents.sessions") : undefined;
     if (target) void navigate({ to: target, search: agentSessionSearch(), replace: true });
-  }, [selected, selectedId, onlyAgent, agents.length, navigate, routeHref, sessionHref]);
+  }, [revalidating, selected, selectedId, onlyAgent, agents.length, navigate, routeHref, sessionHref]);
 
   const activeId = selected?.agent_id;
   const { openedIds } = useOpenedAgents({ selectedId: activeId });
@@ -125,7 +136,7 @@ export function AgentSessionsPage(): React.ReactElement {
   if (error) {
     return <ErrorBanner description={t("agent.rosterFailed")} />;
   }
-  if (agents.length === 0) {
+  if (agents.length === 0 && !revalidating) {
     return (
       <EmptyState
         icon="agent"
@@ -143,10 +154,11 @@ export function AgentSessionsPage(): React.ReactElement {
     <div className="min-w-0 flex-1 min-h-0">
       {!activeId && <>
         <PrimaryPanePublisher node={rail} />
-        {!onlyAgent && <EmptyState
+        {revalidating && <LoadingPanel loadingLabel={t("chat.resolving")} />}
+        {!revalidating && !onlyAgent && <EmptyState
           icon="agent"
           title={t("sessions.chooseConversation")}
-          actions={<AgentChooser agents={agents} value={null} onSelect={chooseAgent} />}
+          actions={<AgentChooser agents={agents} value={null} onSelect={chooseAgent} handoffFocusOnSelect />}
           fill
         />}
       </>}
@@ -155,7 +167,15 @@ export function AgentSessionsPage(): React.ReactElement {
         selectedId={activeId}
         renderAgent={(id) => {
           const agent = agents.find((item) => item.agent_id === id);
-          return agent ? <RoutedAgentChat agentId={id} agentName={agent.agent_name} agentLabel={agentRosterLabel(agent, t)} view={viewForAgent(id)} active={id === activeId} roster={rail} /> : null;
+          return agent ? <RoutedAgentChat
+            agentId={id}
+            agentName={agent.agent_name}
+            agentLabel={agentRosterLabel(agent, t)}
+            headingRef={id === activeId ? focusHeading : undefined}
+            view={viewForAgent(id)}
+            active={id === activeId}
+            roster={rail}
+          /> : null;
         }}
       />
     </div>

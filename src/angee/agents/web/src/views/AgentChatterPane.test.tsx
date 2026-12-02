@@ -135,6 +135,10 @@ describe("AgentChatterPane", () => {
     expect(chat.getAttribute("data-model-handle")).toBe("test-model");
     expect(chat.getAttribute("data-view")).toBe(JSON.stringify(record));
     expect(screen.queryByText("No agent yet")).toBeNull();
+
+    sdkMocks.rosterFetching = true;
+    view.rerender(<AgentChatterPane view={record} />);
+    expect(screen.getByRole("region", { name: "agt_shared" })).toBe(chat);
   });
 
   test("honors a callable default and retains each opened agent's draft when switching", async () => {
@@ -160,10 +164,16 @@ describe("AgentChatterPane", () => {
   test("asks which same-named agent to open and keeps the selection when the roster changes", async () => {
     const first = agent("agt_first", "Accountant", { owner_name: "Jamie Rivera" });
     const second = agent("agt_second", "Accountant", { owner_name: "Robin Park" });
-    sdkMocks.rosterData = { chat_agents: [first, second] };
+    sdkMocks.rosterData = { chat_agents: [first] };
+    sdkMocks.rosterFetching = true;
     sdkMocks.sessionData = { resolve_session_for_view: null };
     const view = render(<AgentChatterPane view={record} />);
 
+    expect(screen.queryByRole("region")).toBeNull();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    sdkMocks.rosterData = { chat_agents: [first, second] };
+    sdkMocks.rosterFetching = false;
+    view.rerender(<AgentChatterPane view={record} />);
     expect(screen.queryByRole("region")).toBeNull();
     fireEvent.click(screen.getByRole("combobox", { name: "Choose an agent" }));
     expect(screen.getByRole("option", { name: /Accountant · Jamie Rivera/ })).toBeTruthy();

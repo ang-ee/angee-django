@@ -12,6 +12,7 @@ export function AgentChooser({
   value,
   onSelect,
   triggerRef,
+  handoffFocusOnSelect = triggerRef !== undefined,
   status,
   statusLabel,
   modelHandle,
@@ -21,6 +22,8 @@ export function AgentChooser({
   onSelect: (id: string) => void;
   /** The drawer focuses the selected trigger when it becomes visible. */
   triggerRef?: React.Ref<HTMLButtonElement>;
+  /** Let the caller focus the selected destination when selection replaces this chooser. */
+  handoffFocusOnSelect?: boolean;
   status?: AcpStatus;
   statusLabel?: string;
   modelHandle?: string;
@@ -41,7 +44,7 @@ export function AgentChooser({
       value={value}
       onValueChange={(next) => {
         if (!next || next === value) return;
-        switching.current = triggerRef !== undefined;
+        switching.current = handoffFocusOnSelect;
         onSelect(next);
       }}
     >
