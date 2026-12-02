@@ -14,11 +14,9 @@ from typing import Any
 
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
-from django.core.exceptions import PermissionDenied
 from django.db import close_old_connections, connection
 from rebac import actor_context, system_context
 
-from angee.agents.protocol import CHAT_ACCESS_REVOKED_MESSAGE
 from angee.agents.runners import TurnOutcome
 from angee.jobs.timeouts import task_time_budget
 
@@ -74,7 +72,7 @@ def run_next_turn(session_id: int) -> None:
     try:
         with system_context(reason="agents.session.principal"):
             agent = session.agent
-            principal = session.execution_actor(turn)
+            principal = agent.principal_subject()
         with actor_context(principal):
             try:
                 outcome = agent.runtime_backend.session_runner().run_turn(
@@ -95,12 +93,10 @@ def run_next_turn(session_id: int) -> None:
     except asyncio.CancelledError:
         logger.warning("Agent turn %s was interrupted.", turn.pk)
         outcome = TurnOutcome(kind="failed", error="The agent turn was interrupted.")
-    except PermissionDenied:
-        outcome = TurnOutcome(kind="failed", error=CHAT_ACCESS_REVOKED_MESSAGE)
     except Exception as error:  # noqa: BLE001 - runtime failures settle this turn without retry.
-        if session.protected_deployment is None:
+        if agent.runtime_backend.inference_approval_role is None:
             logger.exception("Agent turn %s failed.", turn.pk)
         else:
-            logger.warning("Protected agent turn %s failed (%s).", turn.pk, type(error).__name__)
+            logger.warning("Approval-bound agent turn %s failed (%s).", turn.pk, type(error).__name__)
         outcome = TurnOutcome(kind="failed", error="Agent runtime failed.")
     session.settle_turn(turn, outcome)

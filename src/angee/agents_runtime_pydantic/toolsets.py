@@ -24,6 +24,7 @@ from mcp.types import TextContent
 from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.messages import ToolReturn
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import (
     AbstractToolset,
@@ -37,6 +38,7 @@ from rebac import PermissionDenied, SubjectRef, actor_context
 
 from angee.agents.constants import BUILTIN_MCP_ANGEE
 from angee.agents.grants import accessible_tool_grant_ids, allowed_tool_names
+from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.base.serialization import canonical_json, json_safe
 from angee.mcp.graphql import require_actor_tool
 from angee.mcp.server import mcp_server
@@ -101,7 +103,6 @@ class AngeeToolset(AbstractToolset[Any]):
     session: Any
     access: ToolGrantAccess
     server_sqid: str | None = None
-    turn: Any = None
 
     @property
     def id(self) -> str:
@@ -160,9 +161,6 @@ class AngeeToolset(AbstractToolset[Any]):
         if tool.toolset is not self or tool.tool_def.name != name:
             raise TypeError("AngeeToolset received a tool it did not advertise.")
         try:
-            actor = self.access.agent
-            if self.access.selected_only:
-                actor = await sync_to_async(self.session.require_running_caller, thread_sensitive=True)(self.turn)
             if self.server_sqid is None:
                 self.server_sqid = await sync_to_async(_builtin_server_sqid, thread_sensitive=True)()
             await self.access.check(self.server_sqid, name, approved=ctx.tool_call_approved)
@@ -178,7 +176,7 @@ class AngeeToolset(AbstractToolset[Any]):
         call_error: ModelRetry | None = None
         result: ToolResult | None = None
         try:
-            with actor_context(actor):
+            with actor_context(self.access.agent):
                 result = await registered.run(tool_args)
         except ValidationError as error:
             call_error = ModelRetry("Invalid tool arguments. Check the tool schema and try again.")
@@ -195,6 +193,9 @@ class AngeeToolset(AbstractToolset[Any]):
         value = _bounded_tool_result(_tool_result_value(result))
         if self.access.selected_only and isinstance(value, str) and value.endswith(TOOL_RESULT_TRUNCATED):
             raise ModelRetry("The tool result was too large. Narrow the query and try again.")
+        sources = (result.meta or {}).get(PUBLIC_SOURCES_META)
+        if isinstance(sources, dict) and len(canonical_json(json_safe(sources))) <= MAX_TOOL_RESULT_CHARS:
+            return ToolReturn(value, metadata={PUBLIC_SOURCES_META: sources})
         return value
 
 
@@ -228,15 +229,15 @@ class ToolGrantToolset(WrapperToolset[Any]):
         return await self.wrapped.call_tool(name, tool_args, ctx, tool)
 
 
-def toolsets_for_session(session: Any, turn: Any = None) -> list[Any]:
+def toolsets_for_session(session: Any) -> list[Any]:
     """Return native plus remote toolsets authorized for ``session``."""
 
     agent = session.agent
-    protected = agent.runtime_backend.reads_as_user
-    access = ToolGrantAccess(agent.principal_subject(), selected_only=protected)
+    restricted = agent.runtime_backend.native_read_tools_only
+    access = ToolGrantAccess(agent.principal_subject(), selected_only=restricted)
     builtin = apps.get_model("agents", "MCPServer").objects.builtin()
-    native: Any = AngeeToolset(session, access, str(builtin.sqid), turn)
-    if protected:
+    native: Any = AngeeToolset(session, access, str(builtin.sqid))
+    if restricted:
         return [native]
 
     selected: dict[Any, dict[str, bool]] = defaultdict(dict)

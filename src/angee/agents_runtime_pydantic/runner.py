@@ -10,6 +10,7 @@ from time import monotonic
 from typing import Any, TypedDict
 
 from asgiref.sync import async_to_sync, sync_to_async
+from django.core.exceptions import PermissionDenied
 from pydantic_ai import (
     Agent,
     AgentRunResult,
@@ -33,7 +34,7 @@ from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
 from pydantic_core import to_jsonable_python
-from rebac import actor_context
+from rebac import system_context
 
 from angee.agents.context import render_view_context
 from angee.agents.models import normalize_inference_usage
@@ -45,11 +46,10 @@ from angee.agents_runtime_pydantic.acp import (
     updates_for_part,
 )
 from angee.agents_runtime_pydantic.toolsets import toolsets_for_session
-from angee.base.permissions import user_subject_ref
 
-MAX_PROTECTED_HISTORY_BYTES = 40_000
-MAX_PROTECTED_OUTPUT_TOKENS = 2_048
-MAX_PROTECTED_REQUEST_BYTES = 72_000
+MAX_RESTRICTED_HISTORY_BYTES = 40_000
+MAX_RESTRICTED_OUTPUT_TOKENS = 2_048
+MAX_RESTRICTED_REQUEST_BYTES = 72_000
 
 _BINARY_CONTENT_OMITTED = "[Binary tool content omitted from persisted history; use a bounded file handle.]"
 """Replay-safe placeholder until the storage-handle follow-on lands."""
@@ -80,40 +80,30 @@ class PydanticAISessionRunner(SessionRunner):
         emit: SessionUpdateSink,
         deadline: float,
     ) -> TurnOutcome:
-        """Render as the poster and execute as the session's admitted actor.
-
-        Legacy sessions can have admin-authored turns. Protected sessions require
-        the same human for the post, tool calls and replay. Native user history
-        retains the admitted view block at this turn.
-        """
+        """Replay this session and execute the next turn as its agent principal."""
 
         agent = session.agent
-        protected = session.protected_deployment is not None
+        bounded = agent.runtime_backend.bounded_chat
+        deployment = agent.require_inference_deployment()
         history = ModelMessagesTypeAdapter.validate_python(session.replay_state or [])
-        if protected:
-            session.require_running_caller(turn)
+        if bounded:
             history = _bounded_history(history)
-            toolsets = toolsets_for_session(session, turn)
-        else:
-            toolsets = toolsets_for_session(session)
+        toolsets = toolsets_for_session(session)
         inference_model = agent.inference_model()
-        requested: ModelSettings = {"thinking": False} if protected else {}
+        requested: ModelSettings = {"thinking": False} if bounded else {}
         model_settings = agent.model.provider.backend.request_settings(requested) if agent.model_id else None
-        if protected:
+        if bounded:
             model_settings = model_settings or {}
             model_settings["max_tokens"] = min(
-                model_settings.get("max_tokens") or MAX_PROTECTED_OUTPUT_TOKENS,
-                agent.model.max_output_tokens or MAX_PROTECTED_OUTPUT_TOKENS,
-                MAX_PROTECTED_OUTPUT_TOKENS,
+                model_settings.get("max_tokens") or MAX_RESTRICTED_OUTPUT_TOKENS,
+                agent.model.max_output_tokens or MAX_RESTRICTED_OUTPUT_TOKENS,
+                MAX_RESTRICTED_OUTPUT_TOKENS,
             )
-        limits = _usage_limits(protected=protected)
+        limits = _usage_limits(bounded=bounded)
         deferred = _deferred_tool_results(deferred_results)
         prompt: str | list[str] | None = None
         if deferred is None:
-            context = ""
-            if turn.created_by_id is not None:
-                with actor_context(user_subject_ref(user_id=turn.created_by_id)):
-                    context = render_view_context(agent, turn.context)
+            context = render_view_context(agent, turn.context)
             # Native user content persists in all_messages(); instructions apply only to this run.
             prompt = [context, str(turn.prompt)] if context else str(turn.prompt)
         return async_to_sync(self._run_async)(
@@ -127,8 +117,9 @@ class PydanticAISessionRunner(SessionRunner):
             emit=emit,
             deadline=deadline,
             model_settings=model_settings,
-            search_tools=agent.resource_reader and not protected,
-            protected_run=_ProtectedRun(session, turn) if protected else None,
+            search_tools=agent.resource_reader and not agent.runtime_backend.native_read_tools_only,
+            bounded=bounded,
+            deployment_check=_DeploymentCheck(agent, deployment, bounded=bounded) if deployment else None,
         )
 
     async def _run_async(
@@ -145,15 +136,18 @@ class PydanticAISessionRunner(SessionRunner):
         deadline: float,
         model_settings: ModelSettings | None = None,
         search_tools: bool = True,
-        protected_run: _ProtectedRun | None = None,
+        bounded: bool = False,
+        deployment_check: _DeploymentCheck | None = None,
     ) -> TurnOutcome:
         async with asyncio.timeout(deadline - monotonic()), inference_model as model:
             capabilities: list[AbstractCapability[Any]] = [ToolSearch()] if search_tools else []
             capabilities.extend(self.agent_capabilities())
             buffered_updates = None
-            if protected_run is not None:
+            if deployment_check is not None:
+                capabilities.append(deployment_check)
+            if bounded:
                 buffered_updates = BufferedToolUpdates(emit, deferred)
-                capabilities.extend((protected_run, buffered_updates))
+                capabilities.append(buffered_updates)
             agent: Agent[None, SessionOutput] = Agent(
                 model=model,
                 model_settings=model_settings,
@@ -185,7 +179,7 @@ class PydanticAISessionRunner(SessionRunner):
                 raise RuntimeError("Pydantic AI completed without a result.")
 
             messages = _without_binary_content(result.all_messages())
-            if protected_run is not None:
+            if bounded:
                 messages = _bounded_history(messages)
             replay_state = to_jsonable_python(messages)
             usage = normalize_inference_usage(result.usage)
@@ -220,21 +214,28 @@ class PydanticAISessionRunner(SessionRunner):
 
 
 @dataclasses.dataclass
-class _ProtectedRun(AbstractCapability[None]):
-    """Recheck the saved caller and destination before each outbound request."""
+class _DeploymentCheck(AbstractCapability[None]):
+    """Validate the bound destination and any request budget before native inference."""
 
-    session: Any
-    turn: Any
+    agent: Any
+    deployment: Mapping[str, str]
+    bounded: bool = False
+
+    def _check(self) -> None:
+        with system_context(reason="agents.inference.recheck_deployment"):
+            fresh = type(self.agent).system_queryset().select_related("model__provider__vendor").get(pk=self.agent.pk)
+            if fresh.require_inference_deployment() != self.deployment:
+                raise PermissionDenied("The approved inference deployment changed during this turn.")
 
     async def prepare_model_request(
         self,
         ctx: RunContext[None],
         request_context: ModelRequestContext,
     ) -> ModelRequestContext:
-        await sync_to_async(self.session.require_running_caller, thread_sensitive=True)(self.turn)
+        await sync_to_async(self._check, thread_sensitive=True)()
         messages = request_context.messages
-        if len(ModelMessagesTypeAdapter.dump_json(messages)) > MAX_PROTECTED_REQUEST_BYTES:
-            bounded = _bounded_history(messages, budget=MAX_PROTECTED_REQUEST_BYTES)
+        if self.bounded and len(ModelMessagesTypeAdapter.dump_json(messages)) > MAX_RESTRICTED_REQUEST_BYTES:
+            bounded = _bounded_history(messages, budget=MAX_RESTRICTED_REQUEST_BYTES)
             if not bounded:
                 raise UsageLimitExceeded("The current question exceeds the model request budget.")
             return dataclasses.replace(request_context, messages=bounded)
@@ -265,7 +266,7 @@ async def _run_buffered(
 
 
 def _bounded_history(
-    messages: Sequence[ModelMessage], *, budget: int = MAX_PROTECTED_HISTORY_BYTES,
+    messages: Sequence[ModelMessage], *, budget: int = MAX_RESTRICTED_HISTORY_BYTES,
 ) -> list[ModelMessage]:
     """Keep a bounded suffix of complete user turns including tool call/return pairs."""
 
@@ -323,9 +324,9 @@ def _without_binary_content(value: Any) -> Any:
     return value
 
 
-def _usage_limits(*, protected: bool = False) -> UsageLimits:
+def _usage_limits(*, bounded: bool = False) -> UsageLimits:
     """Bound model requests within one turn independently of context capacity."""
 
-    if protected:
+    if bounded:
         return UsageLimits(request_limit=12, tool_calls_limit=16, total_tokens_limit=96_000)
     return UsageLimits(request_limit=50)

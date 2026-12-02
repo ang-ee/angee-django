@@ -10,7 +10,7 @@ runtime calls it and has no knowledge of the catalogue.
 
 This verifier authenticates the bearer to the linked service user only. HTTP
 middleware applies the catalogue's ``agents.grants`` decisions before advertising
-or running any tool. A runtime that reads as its human caller has no bearer.
+or running any tool. A native-read-only runtime has no bearer.
 """
 
 from __future__ import annotations
@@ -56,7 +56,7 @@ def resolve_actor(bearer: str) -> SubjectRef | None:
             return None
         if (
             agent.is_template
-            or agent.runtime_backend.reads_as_user
+            or agent.runtime_backend.native_read_tools_only
             or agent.lifecycle != AgentLifecycle.READY
             or agent.runtime_status != RuntimeStatus.RUNNING
         ):

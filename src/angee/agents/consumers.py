@@ -78,7 +78,7 @@ class _AgentACPConsumer(AsyncWebsocketConsumer):
             agent = instance_from_public_id(
                 model,
                 self.scope["url_route"]["kwargs"]["agent"],
-                queryset=model.objects.with_actor(user).with_action("call"),
+                queryset=model.objects.with_actor(user).with_action("connect"),
             )
             if agent is None or agent.chat_blocker() is not None:
                 return None

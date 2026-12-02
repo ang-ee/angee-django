@@ -4,7 +4,8 @@ ACP_PATH = "/acp/agents/"
 ANGEE_META_KEY = "angee"
 TURN_FAILED_STOP_REASON = "_angee/failed"
 TURN_FAILURE_CODE = "AGENT_TURN_FAILED"
-CHAT_ACCESS_REVOKED_MESSAGE = "This conversation is no longer authorized."
+TURN_FAILURE_MESSAGE = "The agent turn failed."
+PUBLIC_SOURCES_META = "angee/sources"
 
 
 def message_id(turn: object, part: str) -> str:

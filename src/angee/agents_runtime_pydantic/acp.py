@@ -44,6 +44,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.tools import ToolDefinition
 
+from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.agents.runners import SessionUpdateSink
 
 
@@ -152,12 +153,16 @@ def _tool_started(part: ToolCallPart) -> dict[str, Any]:
 
 
 def _tool_result(event: FunctionToolResultEvent) -> dict[str, Any]:
-    return {
+    update = {
         "sessionUpdate": "tool_call_update",
         "toolCallId": event.tool_call_id,
         "status": "completed" if event.part.outcome == "success" else "failed",
         "rawOutput": _json_value(event.part.content),
     }
+    if update["status"] == "completed" and isinstance(event.part.metadata, dict):
+        if sources := event.part.metadata.get(PUBLIC_SOURCES_META):
+            update["_meta"] = {PUBLIC_SOURCES_META: _json_value(sources)}
+    return update
 
 
 def _tool_args(part: Any) -> Any:
