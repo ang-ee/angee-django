@@ -35,7 +35,6 @@ export function agentSessionSearch(id?: string, cwd?: string) {
 }
 
 type RoutedAgentChatProps = Omit<AgentChatProps, "sessionId" | "sessionCwd" | "onSessionCreated" | "renderSessionNavigation"> & {
-  active?: boolean;
   roster?: React.ReactNode;
 };
 
@@ -70,6 +69,7 @@ export function RoutedAgentChat({ active = true, roster, ...chat }: RoutedAgentC
   }, [selectedId, writeSession]);
   return <AgentChat
     {...chat}
+    active={active}
     sessionId={selectedId}
     sessionCwd={selectedCwd}
     onSessionCreated={entry === undefined ? undefined : onSessionCreated}

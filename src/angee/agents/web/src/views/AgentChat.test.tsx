@@ -76,10 +76,14 @@ describe("agent chat composition", () => {
     ];
     const { Provider } = native(agent, { sessionBootstrap: { session_id: null } });
     const onSessionCreated = vi.fn();
-    const chat = (sessionId?: string) => <Provider>
+    const chat = (sessionId?: string | null) => <Provider>
       <AgentChat agentId="agt-1" sessionId={sessionId} onSessionCreated={onSessionCreated} />
     </Provider>;
     const openOptions = () => fireEvent.click(screen.getByRole("button", { name: "Conversation options" }));
+    const choose = (option: HTMLElement) => {
+      fireEvent.pointerDown(option, { pointerType: "mouse", button: 0 });
+      fireEvent.click(option);
+    };
     async function openSettings() {
       openOptions();
       fireEvent.click(await screen.findByRole("menuitem", { name: "Session settings" }));
@@ -99,9 +103,9 @@ describe("agent chat composition", () => {
     const model = await settings.findByRole("combobox", { name: "Model" });
     expect(model.textContent).toContain("Agent default (Model A)");
     fireEvent.click(model);
-    fireEvent.click(await screen.findByRole("option", { name: "Model B" }));
+    choose(await screen.findByRole("option", { name: "Model B" }));
+    await waitFor(() => expect(agent.configChanges[0]).toMatchObject({ sessionId: "s-1", configId: "model", value: "imodel-2" }));
     await waitFor(() => expect(model.textContent).toContain("Model B"));
-    expect(agent.configChanges[0]).toMatchObject({ sessionId: "s-1", configId: "model", value: "imodel-2" });
 
     const toolsButton = settings.getByRole("button", { name: "Choose tools" });
     fireEvent.click(toolsButton);
@@ -112,7 +116,7 @@ describe("agent chat composition", () => {
     let acknowledge!: () => void;
     const pending = new Promise<void>((resolve) => { acknowledge = resolve; });
     agent.beforeConfigChange = () => pending;
-    fireEvent.click(selectedTool);
+    choose(selectedTool);
     await waitFor(() => expect(agent.configChanges[1]).toMatchObject({
       sessionId: "s-1", configId: "tool:mtl_read", type: "boolean", value: false,
     }));
@@ -131,14 +135,14 @@ describe("agent chat composition", () => {
     let finishLate!: () => void;
     const late = new Promise<void>((resolve) => { finishLate = resolve; });
     agent.beforeConfigChange = () => late;
-    fireEvent.click(screen.getByRole("option", { name: "Read journal" }));
+    choose(screen.getByRole("option", { name: "Read journal" }));
     await waitFor(() => expect(agent.configChanges[2]).toMatchObject({ sessionId: "s-1", value: true }));
-    const otherId = agent.create("Other conversation");
-    reopened.rerender(chat(otherId));
+    reopened.rerender(chat(null));
     expect(restored.queryByRole("combobox", { name: "Model" })).toBeNull();
     expect(restored.queryByRole("button", { name: "Choose tools" })).toBeNull();
     await act(async () => { finishLate(); await late; });
     expect(restored.queryByText("Model B")).toBeNull();
+    const otherId = agent.create("Other conversation");
     reopened.unmount();
     render(chat(otherId));
     await screen.findByPlaceholderText("Message the agent…");
