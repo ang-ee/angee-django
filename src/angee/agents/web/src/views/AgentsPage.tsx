@@ -1,6 +1,6 @@
 import * as React from "react";
 import { USER_MODEL, usePrincipalAccessRecordTab } from "@angee/iam";
-import { holdsPermission, rowPublicId, rowValueAtPath, type Row } from "@angee/metadata";
+import { holdsPermission, rowPublicId, rowValueAtPath, useModelMetadata, type Row } from "@angee/metadata";
 import { useAuthoredQuery } from "@angee/refine";
 import {
   Column, ErrorBanner, InlineEmpty, LoadingPanel, RecordReference, ResourceList, Field, Form, Group, List,
@@ -95,6 +95,7 @@ function AgentResourceListPage({
   isTemplate: boolean;
 }): React.ReactElement {
   const labels = useAgentLabels();
+  const userLabelPath = useModelMetadata(MODEL)?.resource.query.fields.user?.relation?.labelPath;
   const accessTab = usePrincipalAccessRecordTab();
   const lifecycleActions = useAgentLifecycleActions();
   const instantiateAction = useAgentInstantiateAction();
@@ -138,9 +139,9 @@ function AgentResourceListPage({
       <List resource={MODEL} pageSize={50}>
         <Column field="name" />
         {!isTemplate && <>
-          <Column field="user" selectionPaths={["user.id", "user.display_name"]} interactive render={(row) => {
+          <Column field="user" interactive render={(row) => {
             const id = relationValueId(row.user);
-            const label = rowValueAtPath(row, "user.display_name");
+            const label = userLabelPath ? rowValueAtPath(row, userLabelPath) : null;
             return id ? <RecordReference model={USER_MODEL} id={id} label={typeof label === "string" && label ? label : id} /> : null;
           }} />
           <Column field="runtime_class" header={labels.columnRuntime} />
