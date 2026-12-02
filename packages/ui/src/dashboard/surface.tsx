@@ -461,7 +461,13 @@ function DashboardGrid({ snapshot, active, registry, definition, editing, pageSc
                   ...retained,
                 ])}
                 onResize={(dw, dh) => onWidgetsChange([
-                  ...resizeDashboardRect(active, widget.id, { w: widget.w + dw, h: widget.h + dh }, columns),
+                  ...resizeDashboardRect(
+                    active,
+                    widget.id,
+                    { w: widget.w + dw, h: widget.h + dh },
+                    columns,
+                    registry.widgetKinds[widget.kind]?.minSize,
+                  ),
                   ...retained,
                 ])}
               />

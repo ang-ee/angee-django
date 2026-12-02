@@ -107,7 +107,7 @@ export function moveDashboardRect<T extends DashboardRect>(
   );
 }
 
-/**
+/** Resize within the kind minimum and the grid bounds at the current position.
  * @kind null
  * @reason Runtime infrastructure: composition, state, validation or lifecycle support without rendered anatomy.
  */
@@ -116,13 +116,14 @@ export function resizeDashboardRect<T extends DashboardRect>(
   id: string,
   size: { w: number; h: number },
   columns: number,
+  minSize: Pick<DashboardRect, "w" | "h"> = { w: 1, h: 1 },
 ): T[] {
   return packDashboardLayout(
     rects.map((rect) => rect.id === id
       ? {
           ...rect,
-          w: Math.max(1, Math.min(size.w, columns - rect.x)),
-          h: Math.max(1, Math.min(size.h, DASHBOARD_LIMITS.widgetHeight)),
+          w: Math.max(1, Math.min(Math.max(size.w, minSize.w), columns - rect.x)),
+          h: Math.max(1, Math.min(Math.max(size.h, minSize.h), DASHBOARD_LIMITS.widgetHeight)),
         }
       : rect),
     columns,
