@@ -57,9 +57,10 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
     principal = agent.principal_subject()
     with system_context(reason="tests.restricted_chat.evidence"):
         private_record = Agent.objects.create(name="Private evidence", owner=admin)
-        visible_record = Agent.objects.create(name="Visible evidence", owner=caller)
+        visible_record = Agent.objects.create(name="Visible evidence", owner=admin)
         agent.system_grant_record_access("caller", caller)
         private_record.system_grant_record_access("reader", principal)
+        visible_record.system_grant_record_access("reader", caller)
     references = [
         {"model": "agents.Agent", "id": str(record.sqid), "label": record.name}
         for record in (private_record, visible_record)
@@ -139,9 +140,15 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
     query = "{ agent_sessions { title context } agent_turns { prompt text updates } }"
     schema = console_schema()
     ordinary = result_data(execute_schema(schema, query, user=caller))
+    assert ordinary["agent_sessions"] == [{"title": turn.prompt, "context": None}]
     assert ordinary["agent_turns"] == [{"prompt": turn.prompt, "text": "Invented answer", "updates": None}]
     inspected = result_data(execute_schema(schema, query, user=admin))
-    assert inspected["agent_turns"][0]["updates"]
+    assert any("rawOutput" in update for update in inspected["agent_turns"][0]["updates"])
+
+    visible_record.with_actor(admin).revoke_record_access("reader", caller)
+    replay = [update for _, update in turn.public_updates(caller)]
+    assert not any(PUBLIC_SOURCES_META in update.get("_meta", {}) for update in replay)
+    assert replay[-1]["content"]["text"] == "Invented answer"
 
 
 def test_deployment_approval_guards_view_identity_and_new_turns(
