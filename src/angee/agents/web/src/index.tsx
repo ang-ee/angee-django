@@ -5,6 +5,7 @@ import { lazyRouteComponent } from "@tanstack/react-router";
 import { Box, Cpu, GitBranch, LayoutTemplate, Server, Sparkles, Wrench } from "lucide-react";
 
 import { angeeDashboard, angeeWidget } from "./dashboard";
+import { AGENT_SESSION_MODEL } from "./documents";
 import { enAgentsMessages } from "./i18n";
 import { AgentChatterPane } from "./views/AgentChatterPane";
 import { inferenceProviderForm } from "./views/InferenceProviderForm";
@@ -19,6 +20,11 @@ const agentsRoutes: readonly BaseAddonRoute[] = [
   // placeholder the parent renders through, so the parent stays mounted across `:id`
   // changes (the substrate keep-alive needs). Static `/agents/sessions` outranks `/agents/$id`.
   ...resourcePageRoutes("agents.sessions", "/agents/sessions", lazyRouteComponent(() => import("./views/AgentSessionsPage"), "AgentSessionsPage"), undefined, { detailName: "agents.session" }),
+  ...resourcePageRoutes(
+    "agents.session-records", "/agents/session-records",
+    lazyRouteComponent(() => import("./views/AgentSessionRecordRedirect"), "AgentSessionRecordRedirect"),
+    AGENT_SESSION_MODEL, { detailName: "agents.session-record", menu: "agents.sessions" },
+  ),
   { name: "agents.skills", path: "/agents/skills", component: lazyRouteComponent(() => import("./views/SkillsPage"), "SkillsPage"), resource: "agents.Skill" },
   ...resourcePageRoutes("agents.sources", "/agents/sources", lazyRouteComponent(() => import("./views/SourcesPage"), "SourcesPage"), undefined, { detailName: "agents.source" }),
   ...resourcePageRoutes("agents.mcp-servers", "/agents/mcp-servers", lazyRouteComponent(() => import("./views/McpPage"), "McpServersPage"), "agents.MCPServer", { detailName: "agents.mcp-server" }),
