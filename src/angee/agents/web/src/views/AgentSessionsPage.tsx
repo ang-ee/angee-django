@@ -1,7 +1,7 @@
 import * as React from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
-  EmptyState, ErrorBanner, Glyph, LoadingPanel, NavLink, PrimaryPanePublisher, SessionRail, SessionRailItem, SkeletonText, StatusDot, buttonVariants, statusLabel, useStatusTone, useRouteHref, useRouteRecordId, useRouteSearch } from "@angee/ui";
+  EmptyState, ErrorBanner, Glyph, LoadingPanel, NavLink, PrimaryPanePublisher, SessionRail, SessionRailItem, SkeletonText, StatusDot, buttonVariants, statusLabel, useBreadcrumbLeafLabel, useStatusTone, useRouteHref, useRouteRecordId, useRouteSearch } from "@angee/ui";
 
 import { useAgentsT } from "../i18n";
 import type { AgentChatView } from "../documents";
@@ -39,6 +39,7 @@ export function AgentSessionsPage(): React.ReactElement {
 
   const { agents, error, loading } = useChatAgents();
   const selected = agents.find((agent) => agent.agent_id === selectedId);
+  useBreadcrumbLeafLabel(selected?.agent_name);
 
   React.useEffect(() => {
     const first = agents[0];
@@ -141,9 +142,10 @@ export function AgentSessionsPage(): React.ReactElement {
       <KeptAliveAgents
         openedIds={openedIds}
         selectedId={activeId}
-        renderAgent={(id) => agents.some((agent) => agent.agent_id === id) ? (
-          <RoutedAgentChat agentId={id} view={viewForAgent(id)} active={id === activeId} roster={rail} />
-        ) : null}
+        renderAgent={(id) => {
+          const agent = agents.find((item) => item.agent_id === id);
+          return agent ? <RoutedAgentChat agentId={id} agentName={agent.agent_name} view={viewForAgent(id)} active={id === activeId} roster={rail} /> : null;
+        }}
       />
     </div>
   );
