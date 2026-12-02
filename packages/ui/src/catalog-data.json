@@ -8865,6 +8865,15 @@
   },
   {
     "package": "@angee/ui",
+    "name": "useResourceViewHref",
+    "source": "packages/ui/src/views/resource/resource-view-href.ts",
+    "kind": null,
+    "reason": "Codec and transport infrastructure: translates runtime data and addresses.",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "useResourceViewKindContent",
     "source": "packages/ui/src/views/resource/resource-view-kinds.tsx",
     "kind": "surface",
