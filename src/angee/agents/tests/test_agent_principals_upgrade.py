@@ -112,6 +112,8 @@ def test_native_upgrade_retires_only_caller_bound_sessions(
             assert retained.has_access("inspect") and not retained.has_access("share")
         with actor_context(admin):
             assert set(AgentSession.objects.values_list("pk", flat=True)) == {ordinary.pk}
+        with actor_context(agent.principal_subject()):
+            assert not AgentSession.objects.filter(pk=protected.pk).exists()
         with actor_context(denied):
             assert not AgentSession.objects.exists()
     finally:

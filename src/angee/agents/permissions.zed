@@ -1,7 +1,7 @@
 // Authorization schema for the agents addon.
 // @rebac_package: agents
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 19
+// @rebac_schema_revision: 20
 
 definition agents/agent {
     relation owner: auth/user // rebac:field=owner
@@ -136,15 +136,17 @@ definition agents/session {
     permission create = (user & agent->call) + admin->member
     permission participate = (reader + contributor) & active->active_actor
     permission read = participate + inspect
-    permission inspect = inspector & active->active_actor
+    permission execution = (agent->actor - closed_agent->actor) & active->active_actor
+    permission inspect = (inspector & active->active_actor) + execution
     permission post = (contributor + operate) & active->active_actor
     permission operate = agent->operate & inspect
     permission manage = user & contributor
-    permission close = manage + (execution & inspect) + operate
-    permission cancel = contributor + (execution - closed_agent->actor) + operate
+    permission close = manage + record_updates + operate
+    permission cancel = contributor + execution + operate
     permission share = (manage - closed_user) + (operate - closed_agent->operate)
     permission share_inspection = share & inspect
-    permission execution = agent->actor
+    // An explicitly shared closed transcript can retain the worker's final canceled batch.
+    permission record_updates = execution + (closed_agent->actor & inspect)
     permission write = close
     permission delete = agent->delete + admin->member
     permission read__context = inspect
@@ -157,7 +159,7 @@ definition agents/turn {
 
     permission create = session->post
     permission read = session->read
-    permission write = session->inspect & session->execution
+    permission write = session->record_updates
     permission delete = session->delete
     permission read__context = session->inspect
     permission read__updates = session->inspect
