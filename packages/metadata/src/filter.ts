@@ -38,17 +38,18 @@ export class Filter {
     return null;
   }
   hasEntries(): boolean { return Object.keys(this.value).length > 0; }
-  /** Every Boolean branch of a substantive filter makes a field comparison. */
+  /** Every Boolean branch makes a comparison. Empty membership may match no rows, but not all rows. */
   isSubstantive(): boolean {
-    function hasComparisons(filter: QueryFilter): boolean {
+    function hasComparisons(filter: QueryFilter, negated = false): boolean {
       const entries = Object.entries(filter);
       return entries.length > 0 && entries.every(([field, operand]) => {
         if (field === "AND" || field === "OR") {
           const branches = operand as readonly QueryFilter[];
-          return branches.length > 0 && branches.every(hasComparisons);
+          return branches.length > 0 && branches.every((branch) => hasComparisons(branch, negated));
         }
-        if (field === "NOT") return hasComparisons(operand as QueryFilter);
-        return true;
+        if (field === "NOT") return hasComparisons(operand as QueryFilter, !negated);
+        const membership = (operand as QueryFilter)[negated ? "inList" : "notInList"];
+        return !Array.isArray(membership) || membership.length > 0;
       });
     }
     return hasComparisons(this.value);

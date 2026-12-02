@@ -3,10 +3,11 @@ import { createUiTestProviders } from "@angee/ui/testing";
 import type { RefineTestDataProvider } from "@angee/refine/testing";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { GetListParams } from "@refinedev/core";
-import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
+import { createMemoryHistory, createRootRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
 import { schemaFieldMetadataFromDataResources, type ModelMetadata } from "@angee/metadata";
 import { testDataResource, testResourceQuery, testQueryField } from "@angee/metadata/testing";
 import { NavLink, useResourceViewHref } from "@angee/ui";
+import { MenuTree, resolveMenuRouteTargets } from "@angee/ui/chrome/menu-tree";
 import { ToastProvider } from "@angee/ui/feedback/index";
 import { routerNavigator } from "@angee/ui/lib";
 import { AppRuntimeProvider, createRouteHref } from "@angee/ui/runtime";
@@ -15,6 +16,9 @@ import { resourceViewFavoritesFromJson, todayCalendarAnchor, type ResourceListOr
 import { useResourceViewSurface, type ResourceViewSurface } from "@angee/ui/views/resource-view-surface";
 import { afterEach, expect, test, vi } from "vitest";
 import { parseFlatSearch, stringifyFlatSearch } from "../create-app";
+import { mountRoutes } from "../mounts";
+import { AppRouteProjection } from "../resource-projection";
+import { createAddonRouteNodes } from "../route-tree";
 
 const resource = testDataResource("notes.Note", {
   roots: { aggregate: "notes_aggregate" }, typeNames: { filter: "notes_bool_exp", order: "notes_order_by" },
@@ -32,15 +36,15 @@ const { Provider, clients, clearClients } = createUiTestProviders({
 afterEach(() => { cleanup(); clearClients(); });
 
 async function fixture({
-  total = 45, initialPath = "/?page=2&pageSize=20&keep=external", initialState = {}, order, showQueryLink = false,
+  total = 45, initialPath = "/?page=2&pageSize=20&keep=external", initialState = {}, order, queryTarget,
 }: {
   total?: number;
   initialPath?: string;
   initialState?: ResourceViewInitialState;
   order?: ResourceListOrder;
-  showQueryLink?: boolean;
+  queryTarget?: "notes.list" | "desk.notes";
 } = {}) {
-  const activeResource = showQueryLink ? {
+  const activeResource = queryTarget ? {
     ...resource,
     recordSearchFields: ["title", "summary"],
     query: { ...resource.query, fields: {
@@ -50,7 +54,7 @@ async function fixture({
       }),
     } },
   } : resource;
-  const activeMetadata = showQueryLink ? schemaFieldMetadataFromDataResources([activeResource]) : metadata;
+  const activeMetadata = queryTarget ? schemaFieldMetadataFromDataResources([activeResource]) : metadata;
   const activeModel = { ...model, resource: activeResource };
   const calls: GetListParams[] = [];
   const provider = {
@@ -65,30 +69,49 @@ async function fixture({
     view = useResourceView();
     surface = useResourceViewSurface({ resource: activeResource.modelLabel, columns, order, resourceView: view, modelMetadata: activeModel });
     return <>
-      {showQueryLink ? <TitleQueryLink /> : null}
+      {queryTarget ? <TitleQueryLink /> : null}
       <output>{surface.rows.length}</output>
     </>;
   }
   function TitleQueryLink() {
-    const href = useResourceViewHref(activeResource.modelLabel, { queryFilter: { title: { iContains: "Kept" } } });
+    const href = useResourceViewHref(activeResource.modelLabel, {
+      route: queryTarget === "desk.notes" ? queryTarget : undefined,
+      queryFilter: { title: { iContains: "Kept" } },
+    });
     return href ? <NavLink href={href}>Search the title</NavLink> : null;
+  }
+  function NotesCollection() {
+    return <ResourceViewProvider initialState={{ pageSize: 20, ...initialState }}><Probe /></ResourceViewProvider>;
   }
   const rootRoute = createRootRoute({ component: () => (
     <Provider metadata={activeMetadata} refineResources={[]} dataProvider={provider} navigate={navigate}>
       <ToastProvider>
         <AppRuntimeProvider runtime={runtime}>
-          <ResourceViewProvider initialState={{ pageSize: 20, ...initialState }}><Probe /></ResourceViewProvider>
+          {queryTarget ? <Outlet /> : <NotesCollection />}
         </AppRuntimeProvider>
       </ToastProvider>
     </Provider>
   ) });
+  const { routes } = mountRoutes([{
+    name: "notes.list", path: "/", layout: "console", component: NotesCollection,
+    resource: activeResource.modelLabel, acceptsQueryFilter: true,
+  }], [{ id: "desk.notes", by: "desk", route: "notes.list", path: "/desk/notes" }]);
+  const routeHref = createRouteHref(routes);
+  const tree = MenuTree.from(resolveMenuRouteTargets([
+    { id: "notes", route: "notes.list" },
+    { id: "desk", children: [{ id: "desk.notes", route: "desk.notes" }] },
+  ], routeHref));
+  const runtime = { routeHref, routesByResource: new AppRouteProjection(routes, tree).resourceRoutes("notes") };
+  if (queryTarget) {
+    createAddonRouteNodes({
+      routes,
+      routesByName: new Map(routes.map((route) => [route.name, route])),
+      layoutRoutes: new Map([["console", rootRoute]]),
+    });
+  }
   const history = createMemoryHistory({ initialEntries: [initialPath] });
   const router = createRouter({ routeTree: rootRoute, history, parseSearch: parseFlatSearch, stringifySearch: stringifyFlatSearch });
   const navigate = routerNavigator(router);
-  const runtime = {
-    routeHref: createRouteHref([{ name: "notes.list", path: "/" }]),
-    routesByResource: { [activeResource.modelLabel]: { collection: "notes.list", queryCollections: ["notes.list"] } },
-  };
   render(<RouterProvider router={router} />);
   await waitFor(() => expect(surface?.rows.length).toBe(1));
   return { calls, provider, client: clients.at(-1)!, router, history, view: () => view, surface: () => surface, setTotal: (next: number) => { total = next; } };
@@ -123,9 +146,13 @@ test("native Table controls Refine requests and Router search without a second t
   expect((f.router.state.location.search as Record<string, unknown>).keep).toBe("external");
 });
 
-test("following a routed query link preserves its field comparison beside semantic text search", async () => {
-  const f = await fixture({ showQueryLink: true });
+test.each([
+  { queryTarget: "notes.list", path: "/" },
+  { queryTarget: "desk.notes", path: "/desk/notes" },
+] as const)("a routed query link to $queryTarget preserves its field comparison", async ({ queryTarget, path }) => {
+  const f = await fixture({ queryTarget });
   fireEvent.click(screen.getByRole("link", { name: "Search the title" }));
+  await waitFor(() => expect(f.router.state.location.pathname).toBe(path));
   await waitFor(() => expect(f.calls.at(-1)?.meta?.gqlVariables?.where)
     .toEqual({ _and: [{ title: { _ilike: "%Kept%" } }] }));
 });
