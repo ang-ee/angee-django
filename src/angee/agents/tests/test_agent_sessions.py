@@ -680,6 +680,48 @@ def test_final_flush_uses_the_agent_principal(
     assert actors and all(actor == session.agent.principal_subject() for actor in actors)
 
 
+@pytest.mark.django_db(transaction=True)
+def test_revoking_inspection_does_not_interrupt_the_agent(
+    session: AgentSession, runner: FakeRunner,
+) -> None:
+    admin = create_platform_admin("session-inspection-admin")
+    principal = session.agent.principal_subject()
+    turn = session.post("Keep the turn running")
+
+    def revoke_inspection(active: Any, running: Any, emit: SessionUpdateSink) -> None:
+        with actor_context(admin):
+            target = AgentSession.objects.get(pk=active.pk)
+            target.revoke_record_access("inspector", principal)
+            assert all(grant.subject != principal for grant in target.direct_record_access(("inspector",)))
+        emit(_chunk("After inspection was revoked"))
+
+    runner.during_turn = revoke_inspection
+    run_session.run(session.pk)
+    turn.refresh_from_db()
+    assert turn.status == TurnStatus.COMPLETED
+    assert turn.updates == [_chunk("After inspection was revoked")]
+    session.close()
+    assert not AgentSession.objects.with_actor(principal).filter(pk=session.pk).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_losing_worker_identity_settles_the_running_turn(session: AgentSession, runner: FakeRunner) -> None:
+    turn = session.post("The worker will lose access")
+
+    def disable_worker(active: Any, running: Any, emit: SessionUpdateSink) -> None:
+        with system_context(reason="tests.agent_session.disable_worker"):
+            Agent.objects.get(pk=active.agent_id).deactivate_service_user()
+        emit(_chunk("Pending worker update"))
+
+    runner.during_turn = disable_worker
+    run_session.run(session.pk)
+    turn.refresh_from_db()
+    session.refresh_from_db()
+    assert turn.status == TurnStatus.FAILED
+    assert turn.error == "The agent lost access to the running turn."
+    assert session.status == SessionStatus.ERROR
+
+
 def test_append_reads_only_lock_and_save_fields_without_system_audits(session: AgentSession) -> None:
     session.post("A growing transcript")
     turn = session.claim_turn()
