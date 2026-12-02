@@ -395,7 +395,7 @@ class AgentChatTarget:
             status=str(agent.runtime_status),
             model_handle=model_handle,
             runs_in_process=agent.runs_in_process,
-            can_start=agent.has_access("call"),
+            can_start=agent.can_start_chat(),
             session_id=PublicID(session_id) if session_id is not None else None,
         )
 
@@ -688,7 +688,13 @@ class AgentSessionQuery:
         agent = Agent.objects.home_for_user(user)
         if agent is None:
             return None
-        can_chat = agent.has_access("call") and agent.supports_chat_for(user)
+        can_chat = agent.has_access("call") and (
+            agent.supports_chat_for(user)
+            or (
+                agent.runs_in_process and agent.supports_chat_for(user, reconnecting=True)
+                and AgentSessionModel.objects.current_id_for_agent(agent) is not None
+            )
+        )
         return AgentHomeTarget(
             agent_id=PublicID(str(agent.sqid)), agent_name=agent.name,
             can_chat=can_chat, can_configure=agent.has_access("write"),
@@ -862,7 +868,7 @@ class AgentActionMutation:
                     session_id=PublicID(session_id) if session_id is not None else None,
                 ),
             }
-        return AgentChatEndpoint(can_start=agent.has_access("call"), **endpoint)
+        return AgentChatEndpoint(can_start=agent.can_start_chat(), **endpoint)
 
     @strawberry.mutation(permission_classes=[AgentChatPermission])
     def render_agent_prompt(self, info: strawberry.Info, id: PublicID, view: JSON) -> str:

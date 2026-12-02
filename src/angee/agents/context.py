@@ -13,7 +13,7 @@ from rebac.resources import model_for_resource_type, model_resource_type
 from angee.base.models.identity import public_id_of
 
 if TYPE_CHECKING:
-    from angee.agents.models import Agent
+    from angee.agents.models import Agent, AgentSession
 
 
 def record_view_context(record: models.Model) -> dict[str, str]:
@@ -24,7 +24,9 @@ def record_view_context(record: models.Model) -> dict[str, str]:
     return {"kind": "record", "type": resource_type, "sqid": public_id_of(record)}
 
 
-def admitted_view_context(agent: Agent | None, view: Mapping[str, Any]) -> dict[str, Any]:
+def admitted_view_context(
+    agent: Agent | None, view: Mapping[str, Any], *, session: AgentSession | None = None,
+) -> dict[str, Any]:
     """Retain only record identities admissible to the runtime's deployment."""
 
     resource = view.get("type")
@@ -32,7 +34,7 @@ def admitted_view_context(agent: Agent | None, view: Mapping[str, Any]) -> dict[
         return {}
     if resource in settings.ANGEE_AGENT_PROTECTED_VIEW_RESOURCES and (
         agent is None or agent.runtime_backend.inference_approval_role is None
-        or agent.inference_deployment_blocker() is not None
+        or agent.inference_deployment_blocker(session.effective_model if session is not None else None) is not None
     ):
         return {}
     kind = view.get("kind")
@@ -46,10 +48,10 @@ def admitted_view_context(agent: Agent | None, view: Mapping[str, Any]) -> dict[
     return context
 
 
-def render_view_context(agent: Agent | None, view: Mapping[str, Any]) -> str:
+def render_view_context(agent: Agent | None, view: Mapping[str, Any], *, session: AgentSession | None = None) -> str:
     """Render view identity as a navigation hint without loading record fields."""
 
-    context = admitted_view_context(agent, view)
+    context = admitted_view_context(agent, view, session=session)
     if not context:
         return ""
     kind = context.get("kind", "view")

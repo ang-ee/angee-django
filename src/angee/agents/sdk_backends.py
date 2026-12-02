@@ -18,6 +18,7 @@ from angee.integrate.credentials import CredentialKind
 class SDKInferenceBackend(InferenceBackend):
     """Base for inference backends that wrap a vendor's official Python SDK."""
 
+    supports_native_chat = True
     client_class: ClassVar[Any | None] = None
     client_class_path: ClassVar[str] = ""
     async_client_class: ClassVar[Any | None] = None
