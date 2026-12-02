@@ -177,6 +177,7 @@ class AgentType(AngeeNode):
     """Projection of an agent or template under the reader's configuration access."""
 
     owner: UserType | None
+    user: UserType | None = actor_scoped_to_one("user")
     permissions = permissions_field((
         "call", "connect", "delete", "instantiate", "provision", "transfer", "write",
         *Agent.get_rebac_grantable().values(),

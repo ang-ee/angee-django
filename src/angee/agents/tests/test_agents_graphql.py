@@ -619,21 +619,38 @@ def test_agent_capabilities_have_constant_query_count(db: None) -> None:
     assert counts[0] == counts[1], counts
 
 
-def test_a_shared_agents_owner_shows_their_name_without_restricted_fields(db: None) -> None:
-    """The non-null owner resolves for a reader who is not a people manager, restricted fields withheld."""
+def test_shared_agent_list_projects_iam_labels_and_hides_private_user_fields(db: None) -> None:
+    """The Agent row exposes its owner and distinct service user under IAM disclosure."""
 
     owner = User.objects.create_user(username="agt-owner-name", email="agt-owner@example.com", first_name="Owen")
     reader = User.objects.create_user(username="agt-owner-reader")
     with system_context(reason="test.agents.owner_name.seed"):
-        agent = Agent.objects.create(name="Shared agent", owner=owner)
+        agent = Agent.objects.create(name="Shared agent", owner=owner, runtime_class="pydantic")
+        service_user_id = str(agent.user.sqid)
     write_relationships([RelationshipTuple(to_object_ref(agent), "reader", to_subject_ref(reader))])
 
-    query = "{ agents { name owner { display_name username email is_active } } }"
+    query = """
+        {
+          agents {
+            name runtime_class
+            owner { display_name username email is_active }
+            user { id display_name username email is_active }
+          }
+        }
+    """
     rows = _data(execute_schema(_schema(), query, user=reader))
 
     assert rows["agents"] == [{
         "name": "Shared agent",
+        "runtime_class": "PYDANTIC",
         "owner": {"display_name": "Owen", "username": None, "email": None, "is_active": None},
+        "user": {
+            "id": service_user_id,
+            "display_name": "Shared agent",
+            "username": None,
+            "email": None,
+            "is_active": None,
+        },
     }]
 
 
