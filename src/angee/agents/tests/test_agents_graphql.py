@@ -1311,6 +1311,57 @@ def test_agent_update_is_platform_admin_gated(db: None) -> None:
     assert renamed == {"name": "Renamed"}
 
 
+def test_ready_agent_configuration_projects_held_record_permissions(db: None) -> None:
+    """The detail exposes edit and Share capabilities while retaining the separate call grant."""
+
+    admin = _platform_admin("agt-config-admin")
+    owner = User.objects.create_user(username="agt-config-owner")
+    editor = User.objects.create_user(username="agt-config-editor")
+    caller = User.objects.create_user(username="agt-config-caller")
+    reader = User.objects.create_user(username="agt-config-reader")
+    provider = _provider("agt-config-provider")
+    with system_context(reason="tests.agents.configuration"):
+        model = InferenceModel.objects.create(provider=provider, name="Invented configuration model")
+        agent = Agent.objects.create(
+            name="Configurable assistant", owner=owner, runtime_class="pydantic",
+            lifecycle="ready", runtime_status="running",
+        )
+        write_relationships([
+            RelationshipTuple(to_object_ref(agent), role, to_subject_ref(actor))
+            for role, actor in (("editor", editor), ("caller", caller), ("reader", caller), ("reader", reader))
+        ])
+
+    console = _schema()
+    variables = {"id": str(agent.sqid)}
+    detail = "query Configure($id: String!) { agents_by_pk(id: $id) { lifecycle permissions } }"
+    full_access = ["call", "delete", "share", "share_call", "transfer", "write"]
+    for actor, expected in (
+        (admin, full_access),
+        (owner, full_access),
+        (editor, ["share", "write"]),
+        (caller, ["call"]),
+        (reader, []),
+    ):
+        row = _data(execute_schema(console, detail, variables, user=actor))["agents_by_pk"]
+        assert row == {"lifecycle": "READY", "permissions": expected}
+
+    update = """
+        mutation Configure($id: String!, $model: ID!) {
+          update_agents_by_pk(pk_columns: {id: $id}, _set: {model: $model, instructions: "Synthetic policy"}) {
+            instructions model { id } permissions
+          }
+        }
+    """
+    variables["model"] = str(model.sqid)
+    assert execute_schema(console, update, variables, user=caller).errors is not None
+    updated = _data(execute_schema(console, update, variables, user=admin))["update_agents_by_pk"]
+    assert updated == {
+        "instructions": "Synthetic policy",
+        "model": {"id": str(model.sqid)},
+        "permissions": full_access,
+    }
+
+
 def test_refresh_provider_models_is_admin_gated(db: None) -> None:
     """The `refreshProviderModels` action is platform-admin gated."""
 
@@ -3545,7 +3596,11 @@ def test_agent_session_reads_and_view_resolution(db: None, capture_tasks: list[A
     """
     mine = _data(execute_schema(console, query, {"id": str(turn.sqid)}, user=owner))
     assert mine == {
-        "agent_sessions": [{"id": str(session.sqid), "context": {"kind": "list"}, "agent": {"permissions": ["call"]}}],
+        "agent_sessions": [{
+            "id": str(session.sqid),
+            "context": {"kind": "list"},
+            "agent": {"permissions": ["call", "delete", "share", "share_call", "transfer", "write"]},
+        }],
         "agent_turns": [{"id": str(turn.sqid), "prompt": "Private question", "context": {"kind": "record"}}],
         "agent_turns_by_pk": {"id": str(turn.sqid), "prompt": "Private question", "context": {"kind": "record"}},
     }
