@@ -23,14 +23,14 @@ import type { Root } from "hast";
 import { Streamdown, defaultRehypePlugins } from "streamdown";
 import { visit } from "unist-util-visit";
 
-import { AGENT_SESSION_MODEL, useAcpRuntime, type AcpRuntime } from "../useAcpRuntime";
+import { useAcpRuntime, type AcpRuntime } from "../useAcpRuntime";
 import type { AcpSessionCreation, AcpSessionNavigation } from "../acp-session";
 import { useAgentsT } from "../i18n";
 import { AgentChooser } from "./AgentChooser";
 import { SlashCommandComposer } from "./slash-commands";
 import { AgentPermission } from "./AgentPermission";
 import { ToolResultLinks } from "./ToolResultLinks";
-import type { AgentChatView, AgentRosterItem, McpServerConfig } from "../documents";
+import { AGENT_SESSION_MODEL, type AgentChatView, type AgentRosterItem, type McpServerConfig } from "../documents";
 
 /** The selected agent, the view it chats about and the chat surface's presentation inputs. */
 export interface AgentChatProps {
@@ -102,6 +102,7 @@ function AgentChatContent({
     sessionRecord,
     canPost,
     canCancel,
+    canClose,
     canInspect,
     mcpServers,
     availableCommands,
@@ -109,6 +110,7 @@ function AgentChatContent({
     recordAttached,
     attachRecord,
     clearRecord,
+    contextScope,
     renderContext,
   } = runtimeState;
   const effectiveModelHandle = runtimeState.modelHandle || modelHandle;
@@ -174,7 +176,7 @@ function AgentChatContent({
               <NewConversationAction sessions={sessions} />
               <DropdownMenu.Separator />
             </>}
-            {ready && nativeSessionId && holdsPermission(sessionRecord, "close") ? (
+            {nativeSessionId && canClose ? (
               <CloseSessionAction sessionId={nativeSessionId} disabled={operationPending} onClosed={sessions.refresh} />
             ) : null}
             <ActionTrigger glyph="settings" onClick={() => setSettingsOpen(true)}>
@@ -189,6 +191,7 @@ function AgentChatContent({
               modelHandle={effectiveModelHandle}
               view={canInspect ? view : undefined}
               mcpServers={canInspect ? mcpServers : undefined}
+              contextScope={contextScope}
               renderContext={renderContext}
             />
           </ActionMenu>
@@ -232,8 +235,8 @@ function AgentChatContent({
                     attached={recordAttached}
                     attachRecord={attachRecord}
                     clearRecord={clearRecord}
+                    contextScope={contextScope}
                     renderContext={renderContext}
-                    canInspect={canInspect}
                   /> : null}
                   <ComposerPrimitive.Attachments>
                     {() => <ComposerImageAttachment readOnly={!canEdit} />}
@@ -395,18 +398,20 @@ function RecordAttachmentChip({
   attached,
   attachRecord,
   clearRecord,
+  contextScope,
   renderContext,
-  canInspect,
 }: {
   attached: boolean;
   attachRecord: () => void;
   clearRecord: () => void;
+  contextScope?: string;
   renderContext: () => Promise<string>;
-  canInspect: boolean;
 }): React.ReactElement {
   const t = useAgentsT();
   const [open, setOpen] = React.useState(false);
-  const context = useRenderedContext(renderContext, canInspect && open);
+  React.useEffect(() => {
+    if (!contextScope) setOpen(false);
+  }, [contextScope]);
 
   if (!attached) {
     return <Button type="button" size="sm" variant="ghost" onClick={attachRecord}>{t("chat.attachView")}</Button>;
@@ -416,7 +421,7 @@ function RecordAttachmentChip({
     <>
       <MessageAttachmentChip
         icon={<Glyph name="file" className="h-3 w-3" />}
-        onClick={canInspect ? () => setOpen(true) : undefined}
+        onClick={contextScope ? () => setOpen(true) : undefined}
         remove={
           <Button type="button" variant="ghost" size="iconSm" onClick={clearRecord} aria-label={t("chat.removeAttachment")}>
             <Glyph name="x" />
@@ -425,13 +430,13 @@ function RecordAttachmentChip({
       >
         {t("chat.viewAttachment")}
       </MessageAttachmentChip>
-      <Dialog.Root open={canInspect && open} onOpenChange={setOpen}>
+      <Dialog.Root open={Boolean(contextScope) && open} onOpenChange={setOpen}>
         <Dialog.Portal>
           <Dialog.Backdrop />
           <Dialog.Content>
             <Dialog.Header><Dialog.Title>{t("chat.context")}</Dialog.Title></Dialog.Header>
             <Dialog.Body>
-              <ContextBlock label={t("chat.inspectContext")}>{context || "—"}</ContextBlock>
+              {open && contextScope ? <ContextPreview key={contextScope} label={t("chat.inspectContext")} renderContext={renderContext} /> : null}
             </Dialog.Body>
           </Dialog.Content>
         </Dialog.Portal>
@@ -525,6 +530,7 @@ function SettingsDialog({
   modelHandle,
   view,
   mcpServers,
+  contextScope,
   renderContext,
 }: {
   open: boolean;
@@ -532,6 +538,7 @@ function SettingsDialog({
   modelHandle?: string;
   view?: AgentChatView;
   mcpServers?: Record<string, McpServerConfig>;
+  contextScope?: string;
   renderContext: () => Promise<string>;
 }): React.ReactElement {
   const t = useAgentsT();
@@ -546,6 +553,7 @@ function SettingsDialog({
               modelHandle={modelHandle}
               view={view}
               mcpServers={mcpServers}
+              contextScope={open ? contextScope : undefined}
               renderContext={renderContext}
             />
           </Dialog.Body>
@@ -561,15 +569,16 @@ function SessionInfo({
   modelHandle,
   view,
   mcpServers,
+  contextScope,
   renderContext,
 }: {
   modelHandle?: string;
   view?: AgentChatView;
   mcpServers?: Record<string, McpServerConfig>;
+  contextScope?: string;
   renderContext: () => Promise<string>;
 }): React.ReactElement {
   const t = useAgentsT();
-  const context = useRenderedContext(renderContext, view !== undefined);
 
   const servers = Object.keys(mcpServers ?? {});
   return (
@@ -579,18 +588,15 @@ function SessionInfo({
         ...(view ? [[t("chat.viewLabel"), t("chat.viewOf", { kind: titleCase(view.kind), type: view.type })] as const] : []),
         ...(mcpServers ? [[t("chat.mcpServers"), servers.length === 0 ? "—" : servers.join(", ")] as const] : []),
       ]} />
-      {view && <ContextBlock label={t("chat.context")}>{context || "—"}</ContextBlock>}
+      {contextScope ? <ContextPreview key={contextScope} label={t("chat.context")} renderContext={renderContext} /> : null}
     </div>
   );
 }
 
-/** Fetch the freshly rendered `<system_context>` into state. Re-fetches when `renderContext`
- *  changes; `enabled` gates it (e.g. only while an inspector dialog is open). Shared by the
- *  session-info popover and the view-record inspector so the fetch lives in one place. */
-function useRenderedContext(renderContext: () => Promise<string>, enabled = true): string {
+/** The visible inspector is keyed to one permitted view and session. */
+function ContextPreview({ label, renderContext }: { label: string; renderContext: () => Promise<string> }): React.ReactElement {
   const [context, setContext] = React.useState("");
   React.useEffect(() => {
-    if (!enabled) return;
     let active = true;
     void renderContext().then((text) => {
       if (active) setContext(text);
@@ -598,6 +604,6 @@ function useRenderedContext(renderContext: () => Promise<string>, enabled = true
     return () => {
       active = false;
     };
-  }, [enabled, renderContext]);
-  return context;
+  }, [renderContext]);
+  return <ContextBlock label={label}>{context || "—"}</ContextBlock>;
 }

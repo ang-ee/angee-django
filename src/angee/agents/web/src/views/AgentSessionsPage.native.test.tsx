@@ -99,6 +99,32 @@ test.each([
   expect(agent.opened).toHaveLength(1);
 });
 
+test.each(["notification", "transport"] as const)("%s revocation purges the selected conversation and preserves other history", async (source) => {
+  const agent = new FakeAcpAgent(2);
+  const revoked = await agent.history("Revoked conversation", "Revoked transcript");
+  const available = await agent.history("Other conversation", "Other transcript");
+  const mounted = mount(agent, `/agents/sessions/agt-1?keep=scope&session=${revoked}`, {
+    sessionBootstrap: { session_id: revoked },
+  });
+  await screen.findByText("Revoked transcript");
+  await screen.findByRole("button", { name: /Revoked conversation/ });
+
+  await act(async () => {
+    agent.sessions.delete(revoked);
+    if (source === "transport") agent.disconnect(4403);
+    else await agent.notifyAccess(revoked, "revoked");
+  });
+  await screen.findByText("This session is unavailable.");
+  await waitFor(() => expect(mounted.router.state.location.search).toEqual({ keep: "scope" }));
+  expect(screen.queryByText("Revoked transcript")).toBeNull();
+  expect(screen.queryByRole("button", { name: /Revoked conversation/ })).toBeNull();
+  const other = await screen.findByRole<HTMLButtonElement>("button", { name: /Other conversation/ });
+  await waitFor(() => expect(other.disabled).toBe(false));
+  fireEvent.click(other);
+  await screen.findByText("Other transcript");
+  expect(mounted.router.state.location.search).toEqual({ keep: "scope", session: available });
+});
+
 test.each(["New", "history"] as const)("first %s selection replaces the empty URL and later New honors Back and Forward during setup", async (selection) => {
   const agent = new FakeAcpAgent(2);
   const closed = selection === "history" ? await agent.history("Closed conversation", "Closed answer") : null;
