@@ -4,6 +4,7 @@ import { SelectPrimitive, StatusDot, statusLabel as formatStatus, useStatusTone 
 import { useAgentsT } from "../i18n";
 import type { AcpStatus } from "../useAcpRuntime";
 import type { AgentRosterItem } from "../documents";
+import { agentRosterLabel } from "./useChatAgents";
 
 /** Switch between callable agents. The trigger displays the active ACP connection. */
 export function AgentChooser({
@@ -11,28 +12,31 @@ export function AgentChooser({
   value,
   onSelect,
   triggerRef,
+  handoffFocusOnSelect = triggerRef !== undefined,
   status,
   statusLabel,
   modelHandle,
 }: {
   agents: readonly AgentRosterItem[];
-  value: string;
+  value: string | null;
   onSelect: (id: string) => void;
   /** The drawer focuses the selected trigger when it becomes visible. */
   triggerRef?: React.Ref<HTMLButtonElement>;
-  status: AcpStatus;
-  statusLabel: string;
+  /** Let the caller focus the selected destination when selection replaces this chooser. */
+  handoffFocusOnSelect?: boolean;
+  status?: AcpStatus;
+  statusLabel?: string;
   modelHandle?: string;
 }): React.ReactElement {
   const statusTone = useStatusTone();
   const t = useAgentsT();
   const switching = React.useRef(false);
-  const selected = agents.find((agent) => agent.agent_id === value);
-  const handle = modelHandle || selected?.model_handle;
   const items = React.useMemo(
-    () => agents.map((agent) => ({ value: agent.agent_id, label: agent.agent_name })),
-    [agents],
+    () => agents.map((agent) => ({ agent, value: agent.agent_id, label: agentRosterLabel(agent, t) })),
+    [agents, t],
   );
+  const selected = items.find((item) => item.value === value);
+  const handle = modelHandle || selected?.agent.model_handle;
 
   return (
     <SelectPrimitive.Root
@@ -40,23 +44,25 @@ export function AgentChooser({
       value={value}
       onValueChange={(next) => {
         if (!next || next === value) return;
-        switching.current = triggerRef !== undefined;
+        switching.current = handoffFocusOnSelect;
         onSelect(next);
       }}
     >
       <SelectPrimitive.Trigger
         ref={triggerRef}
         size="sm"
-        aria-label={t("chat.switchAgent")}
+        aria-label={selected ? t("chat.switchAgent") : t("chat.chooseAgent")}
+        aria-description={selected?.label}
         className="w-auto max-w-[18rem] gap-1.5 border-transparent bg-transparent hover:border-transparent hover:bg-inset"
+        title={selected?.label}
       >
-        <StatusDot
+        {status && statusLabel ? <StatusDot
           tone={statusTone(status, { closed: "danger" })}
           label={statusLabel}
           className={status === "connecting" ? "motion-safe:animate-pulse" : undefined}
-        />
+        /> : null}
         <span className="min-w-0 flex-1 truncate text-left text-13 font-medium text-fg">
-          {selected?.agent_name}
+          {selected?.label ?? t("chat.chooseAgent")}
           {handle ? <span className="font-normal text-fg-muted"> · {handle}</span> : null}
         </span>
         <SelectPrimitive.Icon />
@@ -74,14 +80,14 @@ export function AgentChooser({
             }}
           >
             <SelectPrimitive.List>
-              {agents.map((agent) => (
-                <SelectPrimitive.Item key={agent.agent_id} value={agent.agent_id} label={agent.agent_name} size="sm">
+              {items.map(({ agent, value, label }) => (
+                <SelectPrimitive.Item key={value} value={value} label={label} size="sm">
                   <StatusDot
                     tone={statusTone(agent.status)}
                     label={formatStatus(agent.status)}
                   />
                   <SelectPrimitive.ItemText>
-                    {agent.agent_name}
+                    {label}
                     {agent.model_handle ? ` · ${agent.model_handle}` : ""}
                   </SelectPrimitive.ItemText>
                   <SelectPrimitive.ItemIndicator />

@@ -314,6 +314,7 @@ class AgentChatTarget:
 
     agent_id: PublicID
     agent_name: str
+    owner_name: str | None
     status: str
     model_handle: str
     runs_in_process: bool
@@ -321,12 +322,15 @@ class AgentChatTarget:
     session_id: PublicID | None = None
 
     @classmethod
-    def from_agent(cls, agent: AgentModel, *, model_handle: str, session_id: str | None) -> AgentChatTarget:
+    def from_agent(
+        cls, agent: AgentModel, *, model_handle: str, owner_name: str | None, session_id: str | None,
+    ) -> AgentChatTarget:
         """Project an already admitted chat target for the current caller."""
 
         return cls(
             agent_id=PublicID(str(agent.sqid)),
             agent_name=str(agent.name),
+            owner_name=owner_name,
             status=str(agent.runtime_status),
             model_handle=model_handle,
             runs_in_process=agent.runs_in_process,
@@ -605,9 +609,15 @@ class AgentSessionQuery:
         user = session_user(info)
         agents = tuple(Agent.objects.callable_for_user(user, permission="connect"))
         handles = Agent.objects.readable_model_handles(agents, actor=user)
+        owner_names = Agent.objects.readable_owner_names(agents, actor=user)
         sessions = AgentSessionModel.objects.current_ids_for_agents(agents, actor=user)
         return [
-            AgentChatTarget.from_agent(agent, model_handle=handles.get(agent.pk, ""), session_id=sessions.get(agent.pk))
+            AgentChatTarget.from_agent(
+                agent,
+                model_handle=handles.get(agent.pk, ""),
+                owner_name=owner_names.get(agent.owner_id),
+                session_id=sessions.get(agent.pk),
+            )
             for agent in agents
         ]
 
@@ -623,8 +633,12 @@ class AgentSessionQuery:
         if agent is None:
             return None
         session_id = AgentSessionModel.objects.current_id_for_agent(agent)
+        actor = current_actor()
         return AgentChatTarget.from_agent(
-            agent, model_handle=agent.readable_model_handle(current_actor()), session_id=session_id,
+            agent,
+            model_handle=agent.readable_model_handle(actor),
+            owner_name=Agent.objects.readable_owner_names((agent,), actor=actor).get(agent.owner_id),
+            session_id=session_id,
         )
 
 
