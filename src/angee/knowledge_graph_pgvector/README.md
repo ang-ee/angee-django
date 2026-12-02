@@ -44,6 +44,10 @@ preserves passage identity when adopting older Page/Vault references.
 The [extraction retirement template](compose_migrations/knowledge_graph_pgvector/retire_extraction.py)
 and its Knowledge, Messaging and Parties companions perform the archived
 experiment's irreversible cutover while retaining embeddings and retry state.
+Run the host's native migration drift check across every composed app afterward:
+consumer subclasses can have their own historical models carrying the same
+selection and retry fields. Preserve their opt-in values with a rename and
+normalize their retained retry snapshots before removing extraction fields.
 
 ## Incremental indexing
 
