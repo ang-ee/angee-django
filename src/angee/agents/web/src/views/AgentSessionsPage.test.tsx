@@ -52,7 +52,7 @@ vi.mock("@angee/ui", async (importOriginal) => {
 vi.mock("./AgentChat", () => ({
   AgentChat: ({ agentId, renderSessionNavigation }: AgentChatProps) => (
     <>
-      {renderSessionNavigation?.({ currentId: null, available: false, ready: false, canCreate: false, items: [], loading: false, error: null, hasMore: false, loadingMore: false, loadMore: vi.fn(), select: vi.fn(() => false), create: vi.fn(), refresh: vi.fn() })}
+      {renderSessionNavigation?.({ currentId: null, native: false, available: false, ready: false, canCreate: false, items: [], loading: false, error: null, hasMore: false, fetching: false, loadMore: vi.fn(), select: vi.fn(() => false), create: vi.fn(), refresh: vi.fn() })}
       <div data-testid="agent-chat" data-agent-id={agentId} />
     </>
   ), }));
@@ -108,7 +108,7 @@ beforeEach(() => {
 
 describe("AgentSessionsPage", () => {
   test("agent links clear the selected session and preserve unrelated search", () => {
-    routerMocks.search = { keep: "scope", session: "s1" };
+    routerMocks.search = { keep: "scope", session: "s1", sessionCwd: "/work/one" };
     sdkMocks.useAuthoredQuery.mockReturnValue(queryResult({ chat_agents: [agent("a1", "Scout")] }));
     routerMocks.params = { id: "a1" };
     renderPage();

@@ -11,11 +11,15 @@ import { isJsonObject, jsonObjectFromUnknown } from "@angee/ui";
 
 import { ACP_META_NAMESPACE } from "./acp-client";
 
+export const DEFAULT_CWD = "/workspace";
+
 export type AcpSessionCreation = "first-send" | "new";
 
 /** Session navigation consumes ACP facts and commands; the host Query cache owns the list. */
 export interface AcpSessionNavigation {
   currentId: string | null;
+  currentCwd?: string;
+  native: boolean;
   /** Restore rejected this selection; the route can remove the stale id. */
   unavailableId?: string;
   available: boolean;
@@ -25,7 +29,7 @@ export interface AcpSessionNavigation {
   loading: boolean;
   error: string | null;
   hasMore: boolean;
-  loadingMore: boolean;
+  fetching: boolean;
   loadMore: () => void;
   /** Select a saved session or clear the selection to a local draft. */
   select: (id: string | null, cwd?: string) => boolean;

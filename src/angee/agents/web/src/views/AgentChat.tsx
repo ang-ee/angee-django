@@ -47,6 +47,7 @@ export interface AgentChatProps {
   chooserTriggerRef?: React.Ref<HTMLButtonElement>;
   /** Null is an authoritative fresh session; undefined permits ACP discovery. */
   sessionId?: string | null;
+  sessionCwd?: string;
   protocolVersion?: 1 | 2;
   onSessionCreated?: (id: string, origin: AcpSessionCreation, previousId: string | null) => void;
   /** A routed conversation supplies the sessions rail; the ACP runtime owns the session operations. */
@@ -64,7 +65,7 @@ export interface AgentChatProps {
  * The sessions page and record chat use a static label.
  */
 export function AgentChat(props: AgentChatProps): React.ReactElement {
-  const runtimeState = useAcpRuntime({ agentId: props.agentId, view: props.view, knownSessionId: props.sessionId,
+  const runtimeState = useAcpRuntime({ agentId: props.agentId, view: props.view, knownSessionId: props.sessionId, knownSessionCwd: props.sessionCwd,
     protocolVersion: props.protocolVersion, showSessions: props.renderSessionNavigation !== undefined,
     onSessionCreated: props.onSessionCreated });
   return <AssistantRuntimeProvider runtime={runtimeState.runtime}>

@@ -50,6 +50,7 @@ function ModelConfigurationHint(): React.ReactNode {
 /** Use the form's authorized record and let the ACP endpoint authorize the connection. */
 function AgentChatPanel({ agentId, record }: { agentId: string; record: Row | null }): React.ReactElement | null {
   const t = useAgentsT();
+  const resourceType = useModelMetadata(MODEL)?.resource.resourceType;
   if (!record) return <LoadingPanel />;
   if (!canConnect(record)) return null;
   if (!booleanField(record, "can_chat")) {
@@ -58,7 +59,7 @@ function AgentChatPanel({ agentId, record }: { agentId: string; record: Row | nu
       <InlineEmpty icon="agent" label={t("agent.chatUnavailable")} />
     </>;
   }
-  const view: AgentChatView = { kind: "record", type: "agents/agent", sqid: agentId };
+  const view: AgentChatView | undefined = resourceType ? { kind: "record", type: resourceType, sqid: agentId } : undefined;
   return <AgentChat agentId={agentId} agentName={stringField(record, "name")} view={view} />;
 }
 
@@ -136,7 +137,7 @@ function AgentResourceListPage({
       defaultRecordTab={isTemplate ? undefined : defaultAgentRecordTab}
       returning={[...(isTemplate ? CATALOGUE_RECORD_FIELDS : AGENT_RECORD_FIELDS)]}
     >
-      <List resource={MODEL} pageSize={50}>
+      <List resource={MODEL}>
         <Column field="name" />
         {!isTemplate && <>
           <Column field="owner" />

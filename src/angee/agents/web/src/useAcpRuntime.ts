@@ -11,7 +11,7 @@ import type { DocumentType } from "@angee/gql/console";
 
 import { ACP_META_NAMESPACE, connectAcp, isAcpResourceNotFound, selectSessionModel, type AcpClient, type AcpNotification, type AcpPermissionRequest } from "./acp-client";
 import { convertMessage, foldIntoLog, reconcileUserMessage, settleLog, type ChatMessage, type ChatPart } from "./acp-log";
-import { emptySession, foldIntoSession, sessionAccessChange, type AcpSession, type AcpSessionCreation, type AcpSessionNavigation } from "./acp-session";
+import { DEFAULT_CWD, emptySession, foldIntoSession, sessionAccessChange, type AcpSession, type AcpSessionCreation, type AcpSessionNavigation } from "./acp-session";
 import { openAcpTransport, type AcpTransport } from "./acp-transport";
 import { AGENT_SESSION_MODEL, AgentChatEndpointMutation, AgentChatEndpointSchema, RenderAgentPrompt, agentChatViewInput, type AgentChatEndpoint, type AgentChatView, type McpServerConfig } from "./documents";
 import { useAgentsT } from "./i18n";
@@ -19,7 +19,6 @@ import { useAgentsT } from "./i18n";
 const TOKEN_REFRESH_MARGIN_MS = 60_000;
 const MAX_TIMER_MS = 2_147_483_647;
 const MAX_RECONNECT_MS = 30_000;
-const DEFAULT_CWD = "/workspace";
 const SESSION_ACCESS_FIELDS = refineFieldsFromPaths(["id", "title", "status", "permissions"]);
 type SessionListPage = Awaited<ReturnType<AcpClient["listSessions"]>>;
 class EndpointError extends Error {}
@@ -48,6 +47,7 @@ export interface AcpRuntimeOptions {
   view?: AgentChatView;
   /** Explicit saved session or local draft (null) at bind time, ahead of discovery. */
   knownSessionId?: string | null;
+  knownSessionCwd?: string;
   protocolVersion?: 1 | 2;
   showSessions?: boolean;
   onSessionCreated?: (id: string, origin: AcpSessionCreation, previousId: string | null) => void;
@@ -191,7 +191,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       return next && next !== pageParam && !pageParams.includes(next) ? next : undefined;
     },
   };
-  const navigationAvailable = client?.canList === true && client.canLoad;
+  const navigationAvailable = client?.canList === true && client.canRestore;
   const sessionQuery = useInfiniteQuery({
     ...listOptions,
     subscribed: showSessions && !readOnly,
@@ -290,9 +290,9 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
 
   React.useEffect(() => {
     if (bindingRef.current?.agentId !== agentId) {
-      const knownSessionId = optionsRef.current.knownSessionId;
+      const { knownSessionId, knownSessionCwd } = optionsRef.current;
       const sessionId = knownSessionId ?? null;
-      bindSession({ agentId, sessionId, cwd: DEFAULT_CWD, threadId: sessionId ?? `draft-${agentId}`, discover: knownSessionId === undefined });
+      bindSession({ agentId, sessionId, cwd: knownSessionCwd ?? DEFAULT_CWD, threadId: sessionId ?? `draft-${agentId}`, discover: knownSessionId === undefined });
     }
     if (readOnly) {
       setStatus("idle");
@@ -703,18 +703,21 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   });
   const runtimeRef = useLatestRef(runtime);
   const loadMore = React.useCallback(() => {
-    if (!readOnlyRef.current && !operationRef.current) void queryRef.current.fetchNextPage();
+    const query = queryRef.current;
+    if (readOnlyRef.current || operationRef.current || !query.hasNextPage || query.isFetching) return;
+    void query.fetchNextPage({ cancelRefetch: false });
   }, [queryRef, readOnlyRef]);
   const unavailableId = binding?.unavailableId;
+  const currentCwd = activeSessionId === null ? undefined : binding?.cwd;
   const sessions = React.useMemo<AcpSessionNavigation>(() => ({
-    currentId: activeSessionId, unavailableId, available: navigationAvailable,
+    currentId: activeSessionId, currentCwd, native: nativeSession, unavailableId, available: navigationAvailable,
     ready: ready && !operationPending, canCreate: canStart, items: sessionQuery.data?.pages.flatMap((page) => page.sessions) ?? [],
     loading: sessionQuery.isFetching && !sessionQuery.data,
-    hasMore: navigationAvailable && sessionQuery.hasNextPage, loadingMore: sessionQuery.isFetchingNextPage,
+    hasMore: navigationAvailable && sessionQuery.hasNextPage, fetching: sessionQuery.isFetching,
     loadMore,
     error: !readOnly && sessionQuery.error ? t("sessions.listFailed") : null,
     select: selectSession, create: newSession, refresh: refreshSessions,
-  }), [activeSessionId, unavailableId, navigationAvailable, ready, canStart, operationPending, readOnly, sessionQuery.data, sessionQuery.isFetching, sessionQuery.hasNextPage, sessionQuery.isFetchingNextPage, sessionQuery.error, t, loadMore, selectSession, newSession, refreshSessions]);
+  }), [activeSessionId, currentCwd, nativeSession, unavailableId, navigationAvailable, ready, canStart, operationPending, readOnly, sessionQuery.data, sessionQuery.isFetching, sessionQuery.hasNextPage, sessionQuery.error, t, loadMore, selectSession, newSession, refreshSessions]);
   return {
     runtime, protocolVersion: client?.protocolVersion, status: readOnly ? "idle" : status, readOnly, operationPending, sessionChanging,
     sessionRecord, sessionClosed, canPost, canCancel, canClose, canInspect,

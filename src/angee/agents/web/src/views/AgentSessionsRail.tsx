@@ -26,7 +26,7 @@ export function AgentSessionsRail({ sessions }: { sessions: AcpSessionNavigation
       )) : sessions.currentId ? <SessionRailItem active render={<Button type="button" variant="ghost" size="sm" className="w-full justify-start" disabled />}>
         {t("sessions.live")}
       </SessionRailItem> : null}
-      {sessions.hasMore ? <li><Button size="sm" variant="ghost" disabled={sessions.loadingMore || !sessions.ready} onClick={sessions.loadMore}>
+      {sessions.hasMore ? <li><Button size="sm" variant="ghost" disabled={sessions.fetching || !sessions.ready} onClick={sessions.loadMore}>
         {t("sessions.loadMore")}
       </Button></li> : null}
     </SessionRail>
