@@ -78,10 +78,11 @@ from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.roles import role_anchor
 from angee.base.models.transitions import StateTransitions, save_state, transition
-from angee.base.permissions import actor_user_id, instance_actor, require_rebac_queryset
+from angee.base.permissions import actor_user_id, instance_actor, reader_queryset, require_rebac_queryset
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet
 from angee.base.refs import RecordRef
 from angee.base.validators import get_type_adapter
+from angee.iam.identity import user_label
 from angee.iam.models import ServiceUserMixin
 from angee.iam.permissions import is_authenticated
 from angee.iam.roles import platform_admin_role
@@ -1488,6 +1489,17 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
             agent.pk: agent.runtime_backend.model_handle(readable[agent.model_id])
             for agent in agents if agent.model_id in readable
         }
+
+    def readable_owner_names(self, agents: Sequence[AgentT], *, actor: Any) -> dict[Any, str]:
+        """Batch the IAM-visible owner names for admitted chat targets by owner ID."""
+
+        owner_ids = {agent.owner_id for agent in agents if agent.owner_id is not None}
+        if not owner_ids:
+            return {}
+        owners = reader_queryset(get_user_model(), actor).filter(pk__in=owner_ids).only(
+            "first_name", "last_name", "username",
+        )
+        return {owner.pk: name for owner in owners if (name := user_label(owner))}
 
     def chat_for_actor(self) -> AgentT | None:
         """Return the user's most recently updated callable agent, if any."""
