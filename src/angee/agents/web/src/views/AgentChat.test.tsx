@@ -168,7 +168,7 @@ describe("agent chat composition", () => {
   test("the chooser in the bar switches the ACP chat to another agent", async () => {
     const { Provider } = native();
     const agents: AgentRosterItem[] = ["external", "opencode"].map((id) => ({
-      agent_id: id, agent_name: id, status: "running", model_handle: "",
+      agent_id: id, agent_name: id, owner_name: null, status: "running", model_handle: "",
     }));
     function Switcher() {
       const [selected, select] = useState("external");
@@ -262,24 +262,24 @@ test("New conversation starts an independent ACP session and keeps the earlier h
 
 test("keyboard agent selection focuses the visible drawer trigger", async () => {
   const roster: AgentRosterItem[] = [
-    { agent_id: "agt-1", agent_name: "Scout", status: "running", model_handle: "" },
-    { agent_id: "agt-2", agent_name: "Archivist", status: "running", model_handle: "" },
+    { agent_id: "agt-1", agent_name: "Scout", owner_name: "Jamie Rivera", status: "running", model_handle: "" },
+    { agent_id: "agt-2", agent_name: "Scout", owner_name: "Robin Park", status: "running", model_handle: "" },
   ];
   const { Provider } = native(new FakeAcpAgent(2), { agents: roster, preferredAgentId: "agt-1" });
   render(<Provider><AgentChatterPane view={props.view} /></Provider>);
   const original = await screen.findByRole("combobox", { name: "Switch agent" });
   original.focus();
   fireEvent.keyDown(original, { key: "ArrowDown" });
-  const scout = await screen.findByRole("option", { name: /Scout/ });
-  const archivist = screen.getByRole("option", { name: /Archivist/ });
-  await waitFor(() => expect(document.activeElement).toBe(scout));
-  fireEvent.keyDown(scout, { key: "ArrowDown" });
-  await waitFor(() => expect(document.activeElement).toBe(archivist));
-  fireEvent.keyDown(archivist, { key: "Enter" });
+  const jamiesAgent = await screen.findByRole("option", { name: /Scout · Jamie Rivera/ });
+  const robinsAgent = screen.getByRole("option", { name: /Scout · Robin Park/ });
+  await waitFor(() => expect(document.activeElement).toBe(jamiesAgent));
+  fireEvent.keyDown(jamiesAgent, { key: "ArrowDown" });
+  await waitFor(() => expect(document.activeElement).toBe(robinsAgent));
+  fireEvent.keyDown(robinsAgent, { key: "Enter" });
 
   await waitFor(() => {
     const selected = screen.getByRole("combobox", { name: "Switch agent" });
-    expect(selected.textContent).toContain("Archivist");
+    expect(selected.textContent).toContain("Scout · Robin Park");
     expect(document.activeElement).toBe(selected);
     expect(original.closest("[hidden]")).not.toBeNull();
   });

@@ -16,7 +16,7 @@ vi.mock("../acp-transport", async (original) => ({
   ...await original<typeof import("../acp-transport")>(), openAcpTransport: transport.open,
 }));
 vi.mock("@angee/ui", async (original) => ({
-  ...await original<typeof import("@angee/ui")>(), useRouteRecordId: () => "agt-1", useRouteHref: () => href,
+  ...await original<typeof import("@angee/ui")>(), useRouteHref: () => href,
 }));
 const href = createRouteHref(agents.routes ?? []);
 const disposals: Array<() => void> = [];
@@ -32,29 +32,58 @@ function mount(
   disposals.push(() => agent.close(), providers.clearClients);
   transport.open.mockImplementation(agent.open);
   const root = createRootRoute();
-  const route = createRoute({ getParentRoute: () => root, path: "/agents/sessions/$id",
+  const route = createRoute({ getParentRoute: () => root, path: "/agents/sessions",
     validateSearch: (search: Record<string, unknown>) => search,
     component: () => <><Page /><PrimaryPaneTestHost /></>,
   });
+  const detail = createRoute({ getParentRoute: () => route, path: "$id" });
   const elsewhere = createRoute({ getParentRoute: () => root, path: "/elsewhere", component: () => <p>Other page</p> });
-  const router = createRouter({ routeTree: root.addChildren([route, elsewhere]), history: createMemoryHistory({ initialEntries: [location] }) });
+  const router = createRouter({ routeTree: root.addChildren([route.addChildren([detail]), elsewhere]), history: createMemoryHistory({ initialEntries: [location] }) });
   const mounted = render(<providers.Provider><ShellPageTestProviders><RouterProvider router={router} /></ShellPageTestProviders></providers.Provider>);
   return { ...mounted, router, providers };
 }
+
+test("choosing a same-named agent with the keyboard focuses its chat heading", async () => {
+  const agent = new FakeAcpAgent(2);
+  const mint = vi.fn(async () => undefined);
+  const { router } = mount(agent, "/agents/sessions?keep=scope", {
+    agents: [
+      { agent_id: "agt-1", agent_name: "Accountant", owner_name: "Jamie Rivera", status: "running", model_handle: "" },
+      { agent_id: "agt-2", agent_name: "Accountant", owner_name: "Robin Park", status: "running", model_handle: "" },
+    ],
+    mint,
+  });
+  const chooser = await screen.findByRole("combobox", { name: "Choose an agent" });
+  expect(mint).not.toHaveBeenCalled();
+  chooser.focus();
+  fireEvent.keyDown(chooser, { key: "ArrowDown" });
+  const first = await screen.findByRole("option", { name: /Accountant · Jamie Rivera/ });
+  const second = screen.getByRole("option", { name: /Accountant · Robin Park/ });
+  await waitFor(() => expect(document.activeElement).toBe(first));
+  fireEvent.keyDown(first, { key: "ArrowDown" });
+  await waitFor(() => expect(document.activeElement).toBe(second));
+  fireEvent.keyDown(second, { key: "Enter" });
+
+  const heading = await screen.findByRole("heading", { name: "Accountant · Robin Park" });
+  await waitFor(() => expect(document.activeElement).toBe(heading));
+  expect(router.state.location.pathname).toBe("/agents/sessions/agt-2");
+  expect(router.state.location.search).toEqual({ keep: "scope" });
+});
 
 test("a caller labels retained history with the authorized agent roster", async () => {
   const agent = new FakeAcpAgent(2);
   const retained = await agent.history("Prior question", "Retained answer");
   mount(agent, `/agents/sessions/agt-1?session=${retained}`, {
-    agents: [{ agent_id: "agt-1", agent_name: "Running Accountant", status: "running", model_handle: "" }],
+    agents: [{ agent_id: "agt-1", agent_name: "Running Accountant", owner_name: "Robin Park", status: "running", model_handle: "" }],
     sessionBootstrap: { session_id: null },
     sessionAccess: () => ({ status: "CLOSED", permissions: [] }),
   });
 
   await screen.findByText("Retained answer");
-  expect(within(screen.getByRole("toolbar")).getByText("Running Accountant")).toBeTruthy();
-  expect(screen.getByRole("link", { name: /Running Accountant/ }).getAttribute("aria-current")).toBe("page");
-  expect((await screen.findByPlaceholderText<HTMLTextAreaElement>("Read-only conversation")).disabled).toBe(true);
+  expect(within(screen.getByRole("toolbar")).getByText("Running Accountant · Robin Park")).toBeTruthy();
+  expect(screen.getByRole("link", { name: /Running Accountant · Robin Park/ }).getAttribute("aria-current")).toBe("page");
+  expect(await screen.findByText("This conversation is closed.")).toBeTruthy();
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Running Accountant…" }).disabled).toBe(true);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(true);
   expect(agent.restored.map(({ sessionId }) => sessionId)).toEqual([retained]);
 });

@@ -152,6 +152,7 @@ export const AgentRoster = graphql(`
     chat_agents {
       agent_id
       agent_name
+      owner_name
       status
       model_handle
     }

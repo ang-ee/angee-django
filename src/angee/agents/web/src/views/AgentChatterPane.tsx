@@ -1,6 +1,6 @@
 import { useAuthoredQuery } from "@angee/refine";
 import * as React from "react";
-import { EmptyState, ErrorBanner, LazyBoundary, LoadingPanel, NavLink, buttonVariants, useRouteHref } from "@angee/ui";
+import { ChatBar, EmptyState, ErrorBanner, LazyBoundary, LoadingPanel, NavLink, buttonVariants, useRouteHref } from "@angee/ui";
 
 import type { ChatterView } from "@angee/ui/runtime";
 
@@ -11,6 +11,7 @@ import {
   agentChatViewInput,
   type AgentChatView,
 } from "../documents";
+import { AgentChooser } from "./AgentChooser";
 import { KeptAliveAgents, useOpenedAgents } from "./useOpenedAgents";
 import { useChatAgents } from "./useChatAgents";
 
@@ -31,7 +32,7 @@ export function AgentChatterPane({
 }): React.ReactElement {
   const t = useAgentsT();
   const routeHref = useRouteHref();
-  const { agents, loading, error } = useChatAgents();
+  const { agents, revalidating, error } = useChatAgents();
   const liveView = React.useMemo(() => normalizeAgentChatView(view), [view]);
   const sessionQuery = useAuthoredQuery(
     ResolveSessionForView,
@@ -46,9 +47,14 @@ export function AgentChatterPane({
   const [pickedId, setPickedId] = React.useState<string | null>(null);
   const picked = agents.find((agent) => agent.agent_id === pickedId);
   const defaultAgent = agents.find((agent) => agent.agent_id === preferred?.agent_id);
-  const awaitingPreference = !picked && sessionQuery.isFetching && sessionQuery.data === undefined;
-  const selectedId = awaitingPreference ? undefined : (picked ?? defaultAgent ?? agents[0])?.agent_id;
-  const { openedIds } = useOpenedAgents({ selectedId });
+  const onlyAgent = agents.length === 1 ? agents[0] : undefined;
+  const awaitingSelection = revalidating || (sessionQuery.isFetching && sessionQuery.data === undefined);
+  const candidate = picked ?? (awaitingSelection ? undefined : defaultAgent ?? onlyAgent);
+  const { openedIds } = useOpenedAgents({ selectedId: candidate?.agent_id });
+  const lastOpenedId = openedIds.at(-1);
+  const selectedId = candidate?.agent_id ?? (awaitingSelection && agents.some((agent) => agent.agent_id === lastOpenedId)
+    ? lastOpenedId : undefined);
+  const pending = awaitingSelection && !selectedId;
   const moveChooserFocus = React.useRef(false);
   const selectAgent = React.useCallback((id: string) => {
     moveChooserFocus.current = true;
@@ -65,13 +71,10 @@ export function AgentChatterPane({
     });
   }, []);
 
-  if (loading || (agents.length > 0 && awaitingPreference)) {
-    return <LoadingPanel loadingLabel={t("chat.resolving")} />;
-  }
   if (error) {
     return <ErrorBanner description={t("agent.rosterFailed")} />;
   }
-  if (!selectedId) {
+  if (agents.length === 0 && !pending) {
     return (
       <EmptyState
         icon="agent"
@@ -86,26 +89,32 @@ export function AgentChatterPane({
     );
   }
   return (
-    <KeptAliveAgents
-      openedIds={openedIds}
-      selectedId={selectedId}
-      renderAgent={(id) => {
-        const agent = agents.find((item) => item.agent_id === id);
-        if (!agent) return null;
-        return (
-          <LazyBoundary pending={<LoadingPanel loadingLabel={t("chat.resolving")} />}>
-            <AgentChat
-              agentId={id}
-              view={liveView}
-              modelHandle={agent.model_handle}
-              agents={agents}
-              chooserTriggerRef={id === selectedId ? chooserTriggerRef : undefined}
-              onSelectAgent={selectAgent}
-            />
-          </LazyBoundary>
-        );
-      }}
-    />
+    <>
+      {pending && <LoadingPanel loadingLabel={t("chat.resolving")} />}
+      {!pending && !selectedId && <ChatBar start={
+        <AgentChooser agents={agents} value={null} onSelect={selectAgent} triggerRef={chooserTriggerRef} />
+      } />}
+      <KeptAliveAgents
+        openedIds={openedIds}
+        selectedId={selectedId}
+        renderAgent={(id) => {
+          const agent = agents.find((item) => item.agent_id === id);
+          if (!agent) return null;
+          return (
+            <LazyBoundary pending={<LoadingPanel loadingLabel={t("chat.resolving")} />}>
+              <AgentChat
+                agentId={id}
+                view={liveView}
+                modelHandle={agent.model_handle}
+                agents={agents}
+                chooserTriggerRef={id === selectedId ? chooserTriggerRef : undefined}
+                onSelectAgent={selectAgent}
+              />
+            </LazyBoundary>
+          );
+        }}
+      />
+    </>
   );
 }
 

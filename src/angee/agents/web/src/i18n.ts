@@ -6,9 +6,10 @@
 import { createNamespaceT } from "@angee/ui/i18n";
 
 export const enAgentsMessages: Record<string, string> = {
-  // AgentsPage — bespoke form-section labels and record tabs.
+  // AgentsPage — bespoke column and form-section labels and record tabs.
   "agent.eyebrow": "Agent",
   "agent.eyebrowTemplate": "Agent template",
+  "agent.columnRuntime": "Runtime",
   "agent.modelTemplates": "Model & operator templates",
   "agent.modelPrivate": "Model configured (details restricted)",
   "agent.provisioningInputs": "Provisioning inputs",
@@ -52,10 +53,13 @@ export const enAgentsMessages: Record<string, string> = {
   "chat.closeConversation": "Close conversation",
   "chat.closeTitle": "Close this conversation?",
   "chat.readOnlySession": "Read-only conversation",
+  "chat.closedSession": "This conversation is closed.",
   "chat.reconnect": "Reconnect",
   "chat.settings": "Session settings",
   // Dense top bar: the agent (session/thread) chooser + the ⋯ overflow menu.
   "chat.switchAgent": "Switch agent",
+  "chat.chooseAgent": "Choose an agent",
+  "chat.agentWithOwner": "{name} · {owner}",
   "chat.conversationOptions": "Conversation options",
   "chat.model": "Model",
   "chat.viewLabel": "View",
@@ -84,6 +88,7 @@ export const enAgentsMessages: Record<string, string> = {
 
   // AgentSessionsPage — the full-page sessions view (left rail + conversation).
   "sessions.railLabel": "Available agents",
+  "sessions.chooseConversation": "Open a conversation",
   "sessions.sessionsLabel": "Sessions",
   "sessions.create": "New session",
   "sessions.loadMore": "Load more sessions",
