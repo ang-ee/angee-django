@@ -46,15 +46,16 @@ test("a caller labels retained history with the authorized agent roster", async 
   const agent = new FakeAcpAgent(2);
   const retained = await agent.history("Prior question", "Retained answer");
   mount(agent, `/agents/sessions/agt-1?session=${retained}`, {
-    agents: [{ agent_id: "agt-1", agent_name: "Running Accountant", status: "running", model_handle: "" }],
+    agents: [{ agent_id: "agt-1", agent_name: "Running Accountant", owner_name: "Robin Park", status: "running", model_handle: "" }],
     sessionBootstrap: { session_id: null },
     sessionAccess: () => ({ status: "CLOSED", permissions: [] }),
   });
 
   await screen.findByText("Retained answer");
-  expect(within(screen.getByRole("toolbar")).getByText("Running Accountant")).toBeTruthy();
-  expect(screen.getByRole("link", { name: /Running Accountant/ }).getAttribute("aria-current")).toBe("page");
-  expect((await screen.findByPlaceholderText<HTMLTextAreaElement>("Read-only conversation")).disabled).toBe(true);
+  expect(within(screen.getByRole("toolbar")).getByText("Running Accountant · Robin Park")).toBeTruthy();
+  expect(screen.getByRole("link", { name: /Running Accountant · Robin Park/ }).getAttribute("aria-current")).toBe("page");
+  expect(await screen.findByText("This conversation is closed.")).toBeTruthy();
+  expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message Running Accountant…" }).disabled).toBe(true);
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(true);
   expect(agent.restored.map(({ sessionId }) => sessionId)).toEqual([retained]);
 });

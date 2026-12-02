@@ -10,6 +10,7 @@ function agent(id: string, name: string, model: string | null): AgentRosterItem 
   return {
     agent_id: id,
     agent_name: name,
+    owner_name: id === "a1" ? "Jamie Rivera" : null,
     status: "running",
     model_handle: model ?? "",
   };
@@ -33,6 +34,7 @@ describe("AgentChooser", () => {
     );
     const trigger = screen.getByRole("combobox", { name: "Switch agent" });
     expect(trigger.textContent).toContain("Scout");
+    expect(trigger.textContent).toContain("Jamie Rivera");
     expect(trigger.textContent).toContain("claude-opus");
     // The connection-status dot carries a text alternative (never color-only).
     expect(screen.getByRole("img", { name: "Ready" })).toBeDefined();

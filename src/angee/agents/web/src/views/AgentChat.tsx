@@ -36,6 +36,7 @@ import { AGENT_SESSION_MODEL, type AgentChatView, type AgentRosterItem, type Mcp
 export interface AgentChatProps {
   agentId: string;
   agentName?: string;
+  agentLabel?: string;
   view?: AgentChatView;
   presentation?: "panel" | "page";
   welcome?: React.ReactNode;
@@ -75,6 +76,7 @@ export function AgentChat(props: AgentChatProps): React.ReactElement {
 function AgentChatContent({
   agentId,
   agentName,
+  agentLabel,
   view,
   presentation = "panel",
   welcome,
@@ -100,6 +102,7 @@ function AgentChatContent({
     reconnect,
     sessions,
     sessionRecord,
+    sessionClosed,
     canPost,
     canCancel,
     canClose,
@@ -118,6 +121,7 @@ function AgentChatContent({
   const canEdit = canPost && !sessionChanging;
   const nativeSessionId = rowPublicId(sessionRecord);
   const statusLabel = readOnly ? uiT("viewAs.readOnly") : t(`chat.status.${status}`);
+  const composerPlaceholder = ready ? (canPost ? placeholder : t("chat.readOnlySession")) : statusLabel;
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const composerRef = React.useRef<HTMLTextAreaElement>(null);
   const permissionCount = React.useRef(0);
@@ -151,7 +155,7 @@ function AgentChatContent({
                   className={status === "connecting" ? "motion-safe:animate-pulse" : undefined}
                 />
                 <span className="truncate text-13 font-medium text-fg">
-                  {agentName || t("chat.title")}
+                  {agentLabel || agentName || t("chat.title")}
                   {!page && effectiveModelHandle ? (
                     <span className="font-normal text-fg-muted"> · {effectiveModelHandle}</span>
                   ) : null}
@@ -224,7 +228,7 @@ function AgentChatContent({
                   ref={composerRef}
                   render={<Textarea size={page ? "lg" : "md"} presentation={page ? "document" : undefined} resize="none" />}
                   rows={3}
-                  placeholder={ready ? (canPost ? placeholder : t("chat.readOnlySession")) : statusLabel}
+                  placeholder={sessionClosed ? undefined : composerPlaceholder}
                   aria-label={placeholder}
                   disabled={!canEdit}
                 />
@@ -243,7 +247,7 @@ function AgentChatContent({
                   </ComposerPrimitive.Attachments>
                 </>
               }
-              hint={<MessageComposerHint />}
+              hint={sessionClosed ? <span role="status">{t("chat.closedSession")}</span> : <MessageComposerHint />}
               actions={
                 <>
                   {imageSupported && canEdit ? (
