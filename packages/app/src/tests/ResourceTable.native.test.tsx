@@ -1,12 +1,15 @@
 // @vitest-environment happy-dom
 import { createUiTestProviders } from "@angee/ui/testing";
 import type { RefineTestDataProvider } from "@angee/refine/testing";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { GetListParams } from "@refinedev/core";
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import { schemaFieldMetadataFromDataResources, type ModelMetadata } from "@angee/metadata";
 import { testDataResource, testResourceQuery, testQueryField } from "@angee/metadata/testing";
+import { NavLink, useResourceViewHref } from "@angee/ui";
 import { ToastProvider } from "@angee/ui/feedback/index";
+import { routerNavigator } from "@angee/ui/lib";
+import { AppRuntimeProvider, createRouteHref } from "@angee/ui/runtime";
 import { ResourceViewProvider, useResourceView, type ResourceViewContextValue } from "@angee/ui/views/resource-view-context";
 import { resourceViewFavoritesFromJson, todayCalendarAnchor, type ResourceListOrder, type ResourceViewInitialState } from "@angee/ui/views/resource-view-model";
 import { useResourceViewSurface, type ResourceViewSurface } from "@angee/ui/views/resource-view-surface";
@@ -28,7 +31,27 @@ const { Provider, clients, clearClients } = createUiTestProviders({
 });
 afterEach(() => { cleanup(); clearClients(); });
 
-async function fixture({ total = 45, initialPath = "/?page=2&pageSize=20&keep=external", initialState = {}, order }: { total?: number; initialPath?: string; initialState?: ResourceViewInitialState; order?: ResourceListOrder } = {}) {
+async function fixture({
+  total = 45, initialPath = "/?page=2&pageSize=20&keep=external", initialState = {}, order, showQueryLink = false,
+}: {
+  total?: number;
+  initialPath?: string;
+  initialState?: ResourceViewInitialState;
+  order?: ResourceListOrder;
+  showQueryLink?: boolean;
+} = {}) {
+  const activeResource = showQueryLink ? {
+    ...resource,
+    recordSearchFields: ["title", "summary"],
+    query: { ...resource.query, fields: {
+      ...resource.query.fields,
+      summary: testQueryField("summary", {
+        filter: { field: "summary", scalar: "String", values: [], operators: ["iContains"] },
+      }),
+    } },
+  } : resource;
+  const activeMetadata = showQueryLink ? schemaFieldMetadataFromDataResources([activeResource]) : metadata;
+  const activeModel = { ...model, resource: activeResource };
   const calls: GetListParams[] = [];
   const provider = {
     getList: vi.fn(async (params: GetListParams) => {
@@ -40,18 +63,32 @@ async function fixture({ total = 45, initialPath = "/?page=2&pageSize=20&keep=ex
   let surface!: ResourceViewSurface;
   function Probe() {
     view = useResourceView();
-    surface = useResourceViewSurface({ resource: "notes.Note", columns, order, resourceView: view, modelMetadata: model });
-    return <output>{surface.rows.length}</output>;
+    surface = useResourceViewSurface({ resource: activeResource.modelLabel, columns, order, resourceView: view, modelMetadata: activeModel });
+    return <>
+      {showQueryLink ? <TitleQueryLink /> : null}
+      <output>{surface.rows.length}</output>
+    </>;
+  }
+  function TitleQueryLink() {
+    const href = useResourceViewHref(activeResource.modelLabel, { queryFilter: { title: { iContains: "Kept" } } });
+    return href ? <NavLink href={href}>Search the title</NavLink> : null;
   }
   const rootRoute = createRootRoute({ component: () => (
-    <Provider metadata={metadata} refineResources={[]} dataProvider={provider}>
+    <Provider metadata={activeMetadata} refineResources={[]} dataProvider={provider} navigate={navigate}>
       <ToastProvider>
-        <ResourceViewProvider initialState={{ pageSize: 20, ...initialState }}><Probe /></ResourceViewProvider>
+        <AppRuntimeProvider runtime={runtime}>
+          <ResourceViewProvider initialState={{ pageSize: 20, ...initialState }}><Probe /></ResourceViewProvider>
+        </AppRuntimeProvider>
       </ToastProvider>
     </Provider>
   ) });
   const history = createMemoryHistory({ initialEntries: [initialPath] });
   const router = createRouter({ routeTree: rootRoute, history, parseSearch: parseFlatSearch, stringifySearch: stringifyFlatSearch });
+  const navigate = routerNavigator(router);
+  const runtime = {
+    routeHref: createRouteHref([{ name: "notes.list", path: "/" }]),
+    routesByResource: { [activeResource.modelLabel]: { collection: "notes.list", queryCollections: ["notes.list"] } },
+  };
   render(<RouterProvider router={router} />);
   await waitFor(() => expect(surface?.rows.length).toBe(1));
   return { calls, provider, client: clients.at(-1)!, router, history, view: () => view, surface: () => surface, setTotal: (next: number) => { total = next; } };
@@ -84,6 +121,13 @@ test("native Table controls Refine requests and Router search without a second t
   await act(async () => f.surface().table.setPageSize(500));
   await waitFor(() => expect(f.calls.at(-1)?.pagination?.pageSize).toBe(100));
   expect((f.router.state.location.search as Record<string, unknown>).keep).toBe("external");
+});
+
+test("following a routed query link preserves its field comparison beside semantic text search", async () => {
+  const f = await fixture({ showQueryLink: true });
+  fireEvent.click(screen.getByRole("link", { name: "Search the title" }));
+  await waitFor(() => expect(f.calls.at(-1)?.meta?.gqlVariables?.where)
+    .toEqual({ _and: [{ title: { _ilike: "%Kept%" } }] }));
 });
 
 test("unknown totals retain disabled next/last controls despite native unknown page count", async () => {
