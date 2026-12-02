@@ -69,9 +69,11 @@ def run_next_turn(session_id: int) -> None:
             return
 
     sink = _TurnUpdateSink(turn)
+    approval_bound = False
     try:
         with system_context(reason="agents.session.principal"):
             agent = session.agent
+            approval_bound = agent.runtime_backend.inference_approval_role is not None
             principal = agent.principal_subject()
         with actor_context(principal):
             try:
@@ -94,7 +96,7 @@ def run_next_turn(session_id: int) -> None:
         logger.warning("Agent turn %s was interrupted.", turn.pk)
         outcome = TurnOutcome(kind="failed", error="The agent turn was interrupted.")
     except Exception as error:  # noqa: BLE001 - runtime failures settle this turn without retry.
-        if agent.runtime_backend.inference_approval_role is None:
+        if not approval_bound:
             logger.exception("Agent turn %s failed.", turn.pk)
         else:
             logger.warning("Approval-bound agent turn %s failed (%s).", turn.pk, type(error).__name__)

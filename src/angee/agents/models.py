@@ -69,7 +69,7 @@ from angee.base.fields.state import StateField
 from angee.base.fields.text import DiagnosticTextField
 from angee.base.locks import LockKey, record_lock_key
 from angee.base.managers import AngeeUnscopedManager
-from angee.base.models.audit import AuditMixin
+from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
@@ -2535,7 +2535,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
         if actor_user_id(actor) is None:
             return {}
         rows = (
-            self.with_actor(actor)
+            self.with_actor(actor).with_action("participate")
             .filter(agent_id__in=[agent.pk for agent in agents if agent.chat_blocker() is None])
             .exclude(status=SessionStatus.CLOSED)
             .first_per_group("agent_id", order_by=("-updated_at", "-pk"), limit=1)
@@ -2596,7 +2596,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
     agent = models.ForeignKey("agents.Agent", on_delete=models.CASCADE, related_name="sessions")
     # Creator attribution outlives participation and does not transfer.
     user = models.ForeignKey(
-        settings.AUTH_USER_MODEL, null=True, blank=True, editable=False, on_delete=models.SET_NULL, related_name="+",
+        settings.AUTH_USER_MODEL, null=True, blank=True, editable=False, on_delete=retained_set_null, related_name="+",
     )
     title = models.CharField(max_length=200, blank=True)
     context = models.JSONField(default=dict, blank=True)
@@ -3044,22 +3044,39 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             for ref in references
             if isinstance(ref, dict) and all(isinstance(ref.get(key), str) for key in ("model", "id", "label"))
         ] if isinstance(references, list) else []
-        visible = set(readable_evidence([ref for ref, _ in candidates], actor)) if candidates else set()
-        records = [
-            {"model": ref.model, "id": ref.id, "label": label}
-            for ref, label in candidates if ref in visible
-        ]
         query_links = value.get("queries")
-        queries = [
-            {key: link[key] for key in ("resource", "route", "filter", "label") if key in link}
-            for link in query_links
-            if isinstance(link, dict)
-            and isinstance(link.get("resource"), str)
-            and isinstance(link.get("label"), str)
-            and ("route" not in link or isinstance(link["route"], str))
-            and isinstance(link.get("filter"), dict)
-        ] if isinstance(query_links, list) else []
-        return {key: links for key, links in (("references", records), ("queries", queries)) if links}
+        queries: list[tuple[dict[str, Any], list[EvidenceReference]]] = []
+        if isinstance(query_links, list):
+            for link in query_links:
+                if not (
+                    isinstance(link, dict)
+                    and isinstance(link.get("resource"), str)
+                    and isinstance(link.get("label"), str)
+                    and ("route" not in link or isinstance(link["route"], str))
+                    and isinstance(link.get("filter"), dict)
+                ):
+                    continue
+                try:
+                    requires = get_type_adapter(list[EvidenceReference]).validate_python(link.get("requires_read"))
+                except PydanticValidationError:
+                    continue
+                if requires:
+                    queries.append((
+                        {key: link[key] for key in ("resource", "route", "filter", "label") if key in link},
+                        requires,
+                    ))
+
+        evidence = [reference for reference, _ in candidates]
+        evidence.extend(reference for _, requires in queries for reference in requires)
+        visible = set(readable_evidence(evidence, actor)) if evidence else set()
+        sources = {
+            "references": [
+                {"model": ref.model, "id": ref.id, "label": label}
+                for ref, label in candidates if ref in visible
+            ],
+            "queries": [link for link, requires in queries if visible.issuperset(requires)],
+        }
+        return {key: links for key, links in sources.items() if links}
 
     def tool_progress(self, *, actor: Any) -> tuple[tuple[str, str | None], ...]:
         """Return only the tool names and states to the person or workflow that posted."""

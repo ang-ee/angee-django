@@ -38,6 +38,21 @@ AgentSession = apps.get_model("agents", "AgentSession")
 AgentTurn = apps.get_model("agents", "AgentTurn")
 
 
+def test_deleted_creator_leaves_the_shared_transcript_readable(session: AgentSession) -> None:
+    viewer = get_user_model().objects.create_user(username="retained-session-viewer")
+    session.grant_record_access("reader", viewer)
+    turn = session.post("A retained prompt")
+    creator = session.user
+    with system_context(reason="tests.agent_session.delete_creator"):
+        creator.delete()
+    with actor_context(viewer):
+        remaining = AgentSession.objects.get(pk=session.pk)
+        assert remaining.user_id is None
+        retained_turn = remaining.turns.get(pk=turn.pk)
+        assert retained_turn.created_by_id is None
+        assert retained_turn.prompt == "A retained prompt"
+
+
 @pytest.mark.django_db(transaction=True)
 def test_turns_drain_in_order_one_per_task(
     session: AgentSession,
@@ -48,7 +63,7 @@ def test_turns_drain_in_order_one_per_task(
     second = session.post("Second question")
     session.refresh_from_db()
     assert session.title == "First question"
-    assert session.context == {"label": "Session context"}
+    assert session.context == {"kind": "record", "type": "agents/agent", "sqid": str(session.agent.sqid)}
     assert (first.index, second.index) == (1, 2)
     capture_tasks.clear()
 
@@ -85,10 +100,10 @@ def test_post_retains_each_messages_context_without_inheriting_the_session(sessi
     first.refresh_from_db()
     second.refresh_from_db()
     session.refresh_from_db()
-    assert first.context == {"kind": "list", "type": "agents/agent", "params": {"search": "First view"}}
+    assert first.context == {"kind": "list", "type": "agents/agent"}
     assert second.context == {}
     assert first.created_by_id == second.created_by_id == session.user_id
-    assert session.context == {"label": "Session context"}
+    assert session.context == {"kind": "record", "type": "agents/agent", "sqid": str(session.agent.sqid)}
     assert (first.prompt, second.prompt) == ("First", "Second")
     assert session.title == "First"
 
@@ -483,7 +498,7 @@ def test_legacy_awaiting_approval_is_released_only_by_stop_or_close(session: Age
     assert session.status == (SessionStatus.CLOSED if close else SessionStatus.IDLE)
 
 
-def test_start_and_post_enforce_call_at_the_model_verbs(session: AgentSession) -> None:
+def test_start_requires_call_and_post_requires_session_contribution(session: AgentSession) -> None:
     stranger = get_user_model().objects.create_user(username="session-stranger")
     with actor_context(stranger), pytest.raises(PermissionDenied):
         AgentSession.objects.start(session.agent, user=stranger, context={})
@@ -493,8 +508,7 @@ def test_start_and_post_enforce_call_at_the_model_verbs(session: AgentSession) -
         agent = Agent.objects.get(pk=session.agent_id)
         agent.owner = stranger
         agent.save(update_fields=["owner"])
-    with pytest.raises(PermissionDenied):
-        session.post("Former owner cannot call")
+    assert session.post("The session contributor retains participation").created_by_id == session.user_id
 
 
 def test_stop_and_close_check_the_explicit_actor_for_bound_instances(session: AgentSession) -> None:
