@@ -138,6 +138,23 @@ describe("app resource projection", () => {
     expect(selected["records.Record"]?.recordFallback?.name).toBe("desk.incoming.record");
   });
 
+  test("a borrowed query collection remains an explicit destination outside its owning app", () => {
+    const borrowed = { name: "desk.review", path: "/desk/review", recordModel: "records.Borrowed",
+      acceptsQueryFilter: true } satisfies BaseAddonRoute;
+    const tree = MenuTree.from(resolveMenuRouteTargets([
+      { id: "desk", route: borrowed.name },
+      { id: "teams" },
+    ], createRouteHref([borrowed])));
+    const projection = new AppRouteProjection([borrowed], tree);
+
+    expect(projection.resourceRoutes("desk")["records.Borrowed"]).toMatchObject({
+      collection: borrowed.name, queryCollections: [borrowed.name],
+    });
+    expect(projection.resourceRoutes("teams")["records.Borrowed"]).toEqual({
+      queryCollections: [borrowed.name],
+    });
+  });
+
   test("requires a static collection of one resource to opt in to query links", () => {
     expect(() => new AppRouteProjection([
       { name: "desk.scoped", path: "/desk/$id", recordModel: "records.Record", acceptsQueryFilter: true },

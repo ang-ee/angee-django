@@ -410,9 +410,9 @@ export function useFormOverride(resource: string): FormOverrideMap[string] | und
  * @owner RecordReference
  */
 export function useResourceRoute(resource: string, search?: RouteHrefSearch): string | undefined {
-  const route = useResourceRoutes(resource);
+  const collection = useResourceRoutes(resource)?.collection;
   const routeHref = useAppRuntime().routeHref;
-  return route ? routeHref.maybe(route.collection, undefined, search) : undefined;
+  return collection ? routeHref.maybe(collection, undefined, search) : undefined;
 }
 
 export function useResourceRoutes(resource: string): RuntimeResourceRoutes | undefined {

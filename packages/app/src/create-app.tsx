@@ -533,7 +533,9 @@ export function createApp(input: CreateAppInput): AngeeApp {
     vocabulary: RuntimeVocabulary,
     navigation: MenuTree = navigationTree,
   ) {
-    const paths = Object.fromEntries(Object.entries(selected).map(([resource, names]) => [resource, routeHref(names.collection)]));
+    const paths = Object.fromEntries(Object.entries(selected).flatMap(([resource, { collection }]) =>
+      collection ? [[resource, routeHref(collection)] as const] : [],
+    ));
     const projected = refineRouteResourceProjection(routes, menuTree, navigation, selected);
     return [...projected.resources, ...refineResourcesForSchemas(schemas, paths, projected.metadataByResource)]
       .map((resource) => {
