@@ -12,6 +12,8 @@ from angee.agents.testing import models as agents_models  # noqa: F401 -- regist
 from angee.base.testing.fixtures import installed_app_registry as installed_app_registry
 from angee.base.testing.packages import make_addon as make_addon
 from angee.base.testing.packages import write_addon_package as write_addon_package
+from angee.dashboards.models import Dashboard as AbstractDashboard
+from angee.dashboards.models import DashboardWidget as AbstractDashboardWidget
 from angee.decisions.testing import models as decisions_models  # noqa: F401 -- register shared FK targets
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import assert_private_hasura_insert_access as assert_private_hasura_insert_access
@@ -275,6 +277,24 @@ class Template(AbstractTemplate):
         app_label = "integrate_vcs"
         db_table = "test_integrate_template"
         rebac_resource_type = "integrate_vcs/template"
+
+
+class Dashboard(AbstractDashboard):
+    """Concrete dashboard used by the shared schema closure tests."""
+
+    class Meta(AbstractDashboard.Meta):
+        abstract = False
+        app_label = "dashboards"
+        db_table = "test_dashboards_dashboard"
+
+
+class DashboardWidget(AbstractDashboardWidget):
+    """Concrete widget bound to the shared dashboard fixture model."""
+
+    class Meta(AbstractDashboardWidget.Meta):
+        abstract = False
+        app_label = "dashboards"
+        db_table = "test_dashboards_widget"
 
 
 class Link(AbstractLink):
