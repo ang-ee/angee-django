@@ -1676,12 +1676,15 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
 - **Agent sessions are URL selections, created on intent.** The
   [routed chat](../../src/angee/agents/web/src/views/RoutedAgentChat.tsx)
   owns `?session=` and the primary pane for the sessions page and page chat widget.
-  New and history selections push a location. Automatic restoration and first send
-  fill an empty selection by replacement. At bind time the ACP runtime prefers an
-  explicit id, then the native endpoint's latest open session; external runtimes
-  can discover their newest session through ACP. Reconnect preserves the binding.
+  The first session restores, starts, or opens from history by replacing the
+  empty selection. Later New and history selections push a location. At bind
+  time the ACP runtime prefers an explicit id, then the native endpoint's latest
+  open session. External runtimes can discover their newest session through ACP.
+  Reconnect preserves the binding.
   If restore reports the session is unavailable, the runtime leaves a usable draft
-  and the routed chat clears the stale selection by replacement.
+  and the routed chat clears the stale selection by replacement. Back and Forward
+  restore that empty entry as a draft. A pending creation only writes to the
+  history entry where it began.
   Native Query pages own the list, with the history observer active only for the
   visible routed chat. The app's pending and active View As states pause ACP transport.
 - **ACP view context follows the protocol owner.** The
