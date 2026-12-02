@@ -74,7 +74,7 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    transfer (`Agent` docstring).
 
 3. **Treat the service user as the subject.** `Agent.save` keeps a `kind=service` user in `agent.user`; `principal_subject()` is
-   the default actor for turns, tool calls and workflow conversations, with the grants on that user (zed `actor`
+   the actor for turns, tool calls and workflow conversations, with the grants on that user (zed `actor`
    relation; `tool_grant.selected_agent`). To widen reach, grant the service user (`grant_record_access`, group membership,
    a role), never the owner. **Owner rule:** [REBAC](../../../../../docs/backend/guidelines.md#rebac), "One user identity for
    authorization and attribution"; [Glossary: Agent](../../../../../docs/glossary.md#backend).
@@ -125,8 +125,9 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    classification, vendor addons SDK and transport policy ([Stack](../../../../../docs/stack.md#backend), pydantic-ai row).
 
 6. **Attach tools and skills.** `mcp_servers`/`mcp_tools` select catalogue rows; the built-in `agents.mcp_angee` server is
-   synced from the registered FastMCP tools (`MCPToolManager.sync_builtin` in `models.py`), and a tool is usable only through an `agents/tool_grant`
-   tuple (`use`, re-checked per call by `ToolGrantAccess`). Skills are `Skill` rows discovered from an `integrate_vcs.Source`
+   synced from the registered FastMCP tools (`MCPToolManager.sync_builtin` in `models.py`). The native `agents/tool_grant`
+   definition derives `use` from `mcp_tools` selections and accepts explicit grants where the runtime admits them.
+   `ToolGrantAccess` rechecks use per call. Skills are `Skill` rows discovered from an `integrate_vcs.Source`
    with `source_kind="skill"` (`SkillManager.sync_from_source`, SKILL.md frontmatter) and selected through `Agent.skills`;
    the operator mounts them. **Owner rule:** `angee.mcp` owns registration (`tool_registrar` in `src/angee/mcp/server.py`), agents the
    catalogue and grants; tool bodies are authored with [mcp-tools](../../../mcp/skills/mcp-tools/SKILL.md).

@@ -102,7 +102,7 @@ class AngeeToolset(AbstractToolset[Any]):
 
     session: Any
     access: ToolGrantAccess
-    server_sqid: str | None = None
+    server_sqid: str
 
     @property
     def id(self) -> str:
@@ -113,13 +113,10 @@ class AngeeToolset(AbstractToolset[Any]):
     async def get_tools(self, ctx: Any) -> dict[str, ToolsetTool[Any]]:
         """Advertise the one accessible grant set intersected with the live registry."""
 
-        server_sqid = self.server_sqid
-        if server_sqid is None:
-            server_sqid = await sync_to_async(_builtin_server_sqid, thread_sensitive=True)()
         server = await sync_to_async(mcp_server, thread_sensitive=True)()
         tools: dict[str, ToolsetTool[Any]] = {}
         registered_tools = sorted(await server.list_tools(run_middleware=False), key=lambda item: item.name)
-        advertised = await self.access.advertised_names(server_sqid, tuple(tool.name for tool in registered_tools))
+        advertised = await self.access.advertised_names(self.server_sqid, tuple(tool.name for tool in registered_tools))
         for registered in registered_tools:
             name = registered.name
             if name not in advertised:
@@ -161,8 +158,6 @@ class AngeeToolset(AbstractToolset[Any]):
         if tool.toolset is not self or tool.tool_def.name != name:
             raise TypeError("AngeeToolset received a tool it did not advertise.")
         try:
-            if self.server_sqid is None:
-                self.server_sqid = await sync_to_async(_builtin_server_sqid, thread_sensitive=True)()
             await self.access.check(self.server_sqid, name, approved=ctx.tool_call_approved)
             server = await sync_to_async(mcp_server, thread_sensitive=True)()
             registered = await server.get_tool(name)
@@ -273,12 +268,6 @@ def toolsets_for_session(session: Any) -> list[Any]:
             )
         toolsets.append(toolset)
     return toolsets
-
-
-def _builtin_server_sqid() -> str:
-    """Return the public key of the one built-in MCP server row."""
-
-    return str(apps.get_model("agents", "MCPServer").objects.builtin().sqid)
 
 
 def _tool_result_value(result: ToolResult) -> Any:

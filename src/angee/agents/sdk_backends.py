@@ -141,8 +141,6 @@ class SDKInferenceBackend(InferenceBackend):
         prefix = f"{broker_name}/" if broker_name else ""
         return handle.removeprefix(prefix) if prefix else handle
 
-    _provider_model = native_model_handle  # Historical vendor callers use this spelling.
-
     def _model_specs(
         self,
         *,

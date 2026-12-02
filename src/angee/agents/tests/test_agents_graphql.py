@@ -3843,18 +3843,16 @@ def test_provision_workspace_inputs_from_agent_fields(db: None) -> None:
     }
 
 
-def test_render_agent_prompt_builds_system_context_and_is_admin_gated(
+def test_container_agent_prompt_projects_view_identity_for_admins(
     db: None,
 ) -> None:
-    """`renderAgentPrompt` returns a ``<system_context>`` block for the open view.
-
-    The admin-gated preview exposes selected record identities.
-    """
+    """Container preview requires platform administration and exposes selected identities."""
 
     admin = _platform_admin("agt-prompt-admin")
     plain = User.objects.create_user(username="agt-prompt-plain", email="prompt@example.com")
     with system_context(reason="test.agents.prompt.seed"):
-        agent = Agent.objects.create(name="Prompted", owner=admin)
+        agent = Agent.objects.create(name="Prompted", owner=admin, runtime_class="claude_code")
+        agent.system_grant_record_access("caller", plain)
         server = MCPServer.objects.create(name="Local Notes", url="http://x/mcp/notes/")
     agent_id = _public_id(agent.sqid)
     mutation = """
