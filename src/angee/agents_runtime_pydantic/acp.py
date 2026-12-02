@@ -11,11 +11,8 @@ The persisted vocabulary is deliberately the exact subset reduced by
 * tool results: ``{sessionUpdate: "tool_call_update", toolCallId, status,
   rawOutput}``, ``failed`` for every ``ToolReturnPart.outcome`` but success.
 
-``title`` is the tool's name. Provider-native tool calls (``NativeToolCallPart``)
-are not function tool calls and are not saved. The mapping assumes the runner's
-plain-text output: pydantic-ai stubs the function calls it skips after an output
-tool's final result with a successful return, which would be saved completed,
-so a structured-output change must revisit that skip-call path.
+``title`` is the function tool's name. The buffered runner uses native
+function-tool events for progress and publishes text from the completed run.
 
 Keeping the mapping in this runtime addon lets a future container recorder emit
 the same runtime-neutral transcript without teaching the agents models about
@@ -43,17 +40,19 @@ from pydantic_ai.messages import (
 )
 
 
-def updates_for_event(event: Any) -> Iterable[dict[str, Any]]:
-    """Yield zero or more reducer-compatible ACP update payloads."""
+def updates_for_event(event: Any, *, buffered: bool = False) -> Iterable[dict[str, Any]]:
+    """Project streamed parts, or only function-tool progress for a buffered run."""
 
-    if isinstance(event, PartStartEvent):
+    if isinstance(event, PartStartEvent) and not buffered:
         yield from updates_for_part(event.part)
-    elif isinstance(event, PartDeltaEvent):
+    elif isinstance(event, PartDeltaEvent) and not buffered:
         if isinstance(event.delta, TextPartDelta) and event.delta.content_delta:
             yield _text_update("agent_message_chunk", event.delta.content_delta)
         elif isinstance(event.delta, ThinkingPartDelta) and event.delta.content_delta:
             yield _text_update("agent_thought_chunk", event.delta.content_delta)
     elif isinstance(event, FunctionToolCallEvent):
+        if buffered:
+            yield _tool_call(event.part)
         yield {
             "sessionUpdate": "tool_call_update",
             "toolCallId": event.part.tool_call_id,

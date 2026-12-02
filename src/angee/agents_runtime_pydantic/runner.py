@@ -13,8 +13,16 @@ from asgiref.sync import async_to_sync, sync_to_async
 from pydantic_ai import Agent, AgentRunResultEvent, DeferredToolRequests, DeferredToolResults, RunContext
 from pydantic_ai.capabilities import AbstractCapability, ToolSearch
 from pydantic_ai.exceptions import UsageLimitExceeded
-from pydantic_ai.messages import BinaryContent, ModelMessage, ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
+from pydantic_ai.messages import (
+    BinaryContent,
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    TextPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import Model, ModelRequestContext
+from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
 from pydantic_core import to_jsonable_python
@@ -37,6 +45,16 @@ _BINARY_CONTENT_OMITTED = "[Binary tool content omitted from persisted history; 
 
 class PydanticAISessionRunner(SessionRunner):
     """Execute one bounded turn with pydantic-ai and return neutral state."""
+
+    def agent_capabilities(self) -> tuple[AbstractCapability[Any], ...]:
+        """Return additional native capabilities constructed for this run."""
+
+        return ()
+
+    def agent_output_type(self) -> tuple[OutputSpec[Any], ...]:
+        """Return native output forms that render text or request deferred tools."""
+
+        return (str, DeferredToolRequests)
 
     def run_turn(
         self,
@@ -116,6 +134,7 @@ class PydanticAISessionRunner(SessionRunner):
     ) -> TurnOutcome:
         async with asyncio.timeout(deadline - monotonic()), inference_model as model:
             capabilities: list[AbstractCapability[Any]] = [ToolSearch()] if search_tools else []
+            capabilities.extend(self.agent_capabilities())
             if protected_run is not None:
                 capabilities.append(protected_run)
             agent = Agent(
@@ -124,7 +143,7 @@ class PydanticAISessionRunner(SessionRunner):
                 instructions=instructions,
                 toolsets=toolsets,
                 capabilities=capabilities,
-                output_type=[str, DeferredToolRequests],
+                output_type=self.agent_output_type(),
             )
             options: _RunOptions = {
                 "message_history": history,
@@ -210,19 +229,21 @@ async def _run_buffered(
     emit: SessionUpdateSink,
     options: _RunOptions,
 ) -> Any:
-    """Use native complete responses and stream tool events through the same ACP mapper."""
+    """Publish function tool progress and the accepted output of the native run."""
 
+    emit_update = sync_to_async(emit, thread_sensitive=True)
     async with agent.iter(prompt, **options) as run:
         async for node in run:
             if Agent.is_call_tools_node(node):
-                for part in node.model_response.parts:
-                    for update in updates_for_part(part):
-                        await sync_to_async(emit, thread_sensitive=True)(update)
                 async with node.stream(run.ctx) as events:
                     async for event in events:
-                        for update in updates_for_event(event):
-                            await sync_to_async(emit, thread_sensitive=True)(update)
-        return run.result
+                        for update in updates_for_event(event, buffered=True):
+                            await emit_update(update)
+    result = run.result
+    if result is not None and isinstance(result.output, str) and result.output.strip():
+        for update in updates_for_part(TextPart(result.output)):
+            await emit_update(update)
+    return result
 
 
 def _bounded_history(

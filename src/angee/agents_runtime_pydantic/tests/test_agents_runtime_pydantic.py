@@ -19,24 +19,29 @@ from asgiref.sync import async_to_sync, sync_to_async
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
-from pydantic_ai import DeferredToolRequests, ModelRetry
+from pydantic_ai import DeferredToolRequests, ModelRetry, RunContext, ToolOutput
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import (
     FunctionToolCallEvent,
     FunctionToolResultEvent,
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelRequest,
+    ModelResponse,
     PartDeltaEvent,
     PartStartEvent,
     TextPart,
     TextPartDelta,
+    ThinkingPart,
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
 )
 from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
+from pydantic_ai.output import OutputContext, OutputSpec
 from pydantic_ai.toolsets import ApprovalRequiredToolset
 from pydantic_ai.toolsets.function import FunctionToolset
 from rebac import (
@@ -57,7 +62,7 @@ from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
 from angee.agents_integrate_openai.backend import OpenAIInferenceBackend
 from angee.agents_runtime_pydantic import runner as pydantic_runner
 from angee.agents_runtime_pydantic.acp import updates_for_event
-from angee.agents_runtime_pydantic.runner import PydanticAISessionRunner, _usage_limits
+from angee.agents_runtime_pydantic.runner import PydanticAISessionRunner, _ProtectedRun, _usage_limits
 from angee.agents_runtime_pydantic.toolsets import _transport_for
 from angee.iam.testing import create_platform_admin
 from angee.integrate.credentials import CredentialKind
@@ -264,7 +269,71 @@ def test_acp_unsuccessful_tool_results_are_saved_failed(outcome: Any) -> None:
     ]
 
 
-def test_retried_tool_call_of_a_real_turn_is_saved_failed(db: Any) -> None:
+@pytest.mark.parametrize("output_first", [False, True])
+def test_buffered_run_publishes_accepted_output_after_function_tools(output_first: bool) -> None:
+    """Drafts, thoughts and output tools stay private while real function tools report progress."""
+
+    class RejectDraft(AbstractCapability[None]):
+        async def before_output_process(
+            self, ctx: RunContext[None], *, output_context: OutputContext, output: Any,
+        ) -> Any:
+            if output == "Unverified draft":
+                raise ModelRetry("Choose an acceptable answer.")
+            return output
+
+    def render_reply() -> str:
+        """Render the accepted answer."""
+
+        return "Rendered answer"
+
+    class ConfiguredRunner(PydanticAISessionRunner):
+        def agent_capabilities(self) -> tuple[AbstractCapability[Any], ...]:
+            return (RejectDraft(),)
+
+        def agent_output_type(self) -> tuple[OutputSpec[Any], ...]:
+            return (*super().agent_output_type(), ToolOutput(render_reply, name="render_reply"))
+
+    def read_note(id: str) -> dict[str, str]:
+        """Read a synthetic note."""
+
+        return {"id": id, "title": "Note"}
+
+    function_call = ToolCallPart("read_note", {"id": "nte_1"}, tool_call_id="read-1")
+    output_call = ToolCallPart("render_reply", {}, tool_call_id="output-1")
+    calls = [output_call, function_call] if output_first else [function_call, output_call]
+    responses = iter((
+        ModelResponse(parts=[ThinkingPart("Private draft thought"), TextPart("Unverified draft")]),
+        ModelResponse(parts=[TextPart("Intermediate text"), *calls]),
+    ))
+    saved: list[dict[str, Any]] = []
+    outcome = async_to_sync(ConfiguredRunner()._run_async)(
+        prompt="Read the note.",
+        history=[],
+        deferred=None,
+        instructions="",
+        inference_model=FunctionModel(lambda _messages, _info: next(responses)),
+        toolsets=[FunctionToolset([read_note])],
+        limits=_usage_limits(protected=True),
+        emit=saved.append,
+        deadline=monotonic() + 30,
+        search_tools=False,
+        protected_run=_ProtectedRun(SimpleNamespace(require_running_caller=lambda _turn: None), object()),
+    )
+
+    assert (outcome.kind, outcome.text) == ("completed", "Rendered answer")
+    assert [item["sessionUpdate"] for item in saved] == [
+        "tool_call", "tool_call_update", "tool_call_update", "agent_message_chunk",
+    ]
+    assert [item["status"] for item in saved[:3]] == ["pending", "in_progress", "completed"]
+    assert all(item["toolCallId"] == "read-1" for item in saved[:3])
+    assert saved[2]["rawOutput"] == {"id": "nte_1", "title": "Note"}
+    assert saved[3]["content"] == {"type": "text", "text": "Rendered answer"}
+    retained = ModelMessagesTypeAdapter.validate_python(outcome.replay_state)
+    assert any(isinstance(message, ModelResponse) and message.text == "Unverified draft" for message in retained)
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_retried_tool_call_of_a_real_turn_is_saved_failed(db: Any, protected: bool) -> None:
     """A tool raising ``ModelRetry`` is saved failed and its successful retry completed."""
 
     del db
@@ -290,6 +359,10 @@ def test_retried_tool_call_of_a_real_turn_is_saved_failed(db: Any) -> None:
         limits=_usage_limits(),
         emit=saved.append,
         deadline=monotonic() + 30,
+        search_tools=not protected,
+        protected_run=(
+            _ProtectedRun(SimpleNamespace(require_running_caller=lambda _turn: None), object()) if protected else None
+        ),
     )
 
     assert (outcome.kind, len(searches)) == ("completed", 2)
