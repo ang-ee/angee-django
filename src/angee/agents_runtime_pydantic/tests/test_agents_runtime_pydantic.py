@@ -593,7 +593,9 @@ def test_view_context_uses_the_poster_read_scope_and_tools_stay_agent_scoped(
     assert turn.created_by_id == poster.pk
     if poster_kind == "unattributed":
         with system_context(reason="test unattributed historical turn"):
-            type(turn).objects.filter(pk=turn.pk).update(created_by=None)
+            turn.created_by = None
+            turn.allow_immutable_save("created_by_id")
+            turn.save(update_fields=["created_by"])
     calls: list[tuple[Any, list[str]]] = []
 
     def read_record() -> list[str]:
