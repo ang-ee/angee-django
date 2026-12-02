@@ -1628,7 +1628,10 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
     def can_chat(self) -> bool:
         """Whether the running agent has an in-process runtime or a rendered service."""
 
-        return not self.is_template and self.runtime_status == RuntimeStatus.RUNNING and (self.runs_in_process or bool(self.service))
+        return (
+            not self.is_template and self.runtime_status == RuntimeStatus.RUNNING
+            and (self.runs_in_process or bool(self.service))
+        )
 
     def supports_chat_for(self, user: Any) -> bool:
         """Runtime readiness for this user; the caller still checks ``call`` access."""
