@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -148,7 +149,8 @@ def provision_agent(agent: Agent, *, actor: Any = None) -> str:
 
     with _locked_agent(agent, reason="agents.graphql.provision_agent") as locked:
         if actor is not None:
-            locked.require_access("provision" if locked.runs_in_process else "operate", actor)
+            # Admission binds the requester to its row. Keep the workflow row system-scoped.
+            copy(locked).require_access("provision" if locked.runs_in_process else "operate", actor)
         return _provision(locked, OperatorDaemon.from_settings())
 
 
