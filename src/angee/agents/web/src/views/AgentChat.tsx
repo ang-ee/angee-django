@@ -195,7 +195,7 @@ function AgentChatContent({
           </ThreadPrimitive.Viewport>
           <ThreadPrimitive.ScrollToBottom asChild>
             <Button type="button" variant="secondary" size="iconSm" aria-label={t("chat.scrollToBottom")}
-              className="absolute bottom-3 right-3 z-10 rounded-full disabled:pointer-events-none disabled:opacity-0">
+              className="absolute bottom-3 right-3 z-10 rounded-full data-[disabled]:pointer-events-none data-[disabled]:opacity-0">
               <Glyph name="arrow-down" />
             </Button>
           </ThreadPrimitive.ScrollToBottom>
