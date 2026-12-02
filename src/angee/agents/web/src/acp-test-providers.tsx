@@ -29,6 +29,7 @@ export interface AcpProviderOptions {
   resources?: UiTestProviderOptions["resources"];
   agents?: readonly AgentRosterItem[];
   preferredAgentId?: string;
+  onPreferredAgentRead?: () => void;
 }
 export function createAcpTestProviders(agent: FakeAcpAgent, protocolVersion: number = agent.version, options: AcpProviderOptions = {}) {
   return createUiTestProviders({
@@ -55,9 +56,12 @@ export function createAcpTestProviders(agent: FakeAcpAgent, protocolVersion: num
           agent_id: "agt-1", agent_name: "Scout", status: "running",
           model_handle: "", owner_name: null,
         }] } };
-        if (meta?.gqlQuery === ResolveSessionForView) return { data: {
-          resolve_session_for_view: options.preferredAgentId ? { agent_id: options.preferredAgentId } : null,
-        } };
+        if (meta?.gqlQuery === ResolveSessionForView) {
+          options.onPreferredAgentRead?.();
+          return { data: {
+            resolve_session_for_view: options.preferredAgentId ? { agent_id: options.preferredAgentId } : null,
+          } };
+        }
         throw new Error("Unexpected authored test operation");
       },
     },

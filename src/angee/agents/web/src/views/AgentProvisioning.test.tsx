@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
     conflict_kind: "" as string,
     conflict_name: "" as string,
   },
+  observeWorkspace: vi.fn(),
   workspaceStatus: null as {
     error?: string | null;
     sources: Array<Record<string, unknown>>;
@@ -53,15 +54,10 @@ vi.mock("@angee/operator/runtime", () => ({
       ))}
     </section>
   ),
-  useOperatorSnapshot: () => ({
-    result: {},
-    snapshot: null,
-  }),
-  useWorkspaceStatus: () => ({
-    status: mocks.workspaceStatus,
-    error: null,
-    fetching: false,
-  }),
+  useWorkspaceStatus: (name: string) => {
+    mocks.observeWorkspace(name);
+    return { status: mocks.workspaceStatus, error: null, fetching: false };
+  },
 }));
 
 beforeEach(() => {
@@ -76,6 +72,7 @@ beforeEach(() => {
   mocks.record.conflict_kind = "";
   mocks.record.conflict_name = "";
   mocks.workspaceStatus = null;
+  mocks.observeWorkspace.mockClear();
 });
 
 describe("AgentProvisioning", () => {
@@ -101,6 +98,7 @@ describe("AgentProvisioning", () => {
     expect(screen.getByText(/already has a workspace named “ws-taken”/)).toBeTruthy();
     expect(screen.getByText(enAgentsMessages["provisioning.conflictSources"] ?? "")).toBeTruthy();
     expect(screen.getByText("+3 / -0")).toBeTruthy();
+    expect(mocks.observeWorkspace).toHaveBeenCalledWith("ws-taken");
     expect(screen.queryByTestId("workspace-row")).toBeNull();
     expect(screen.queryByText(enAgentsMessages["provisioning.intro"] ?? "")).toBeNull();
   });
@@ -119,10 +117,11 @@ describe("AgentProvisioning", () => {
     expect(screen.queryByTestId("service-row")).toBeNull();
   });
 
-  test("renders the service row first and service logs underneath", () => {
+  test("renders the service row and logs without observing the workspace", () => {
     mocks.record.lifecycle = "READY";
     mocks.record.runtime_status = "RUNNING";
     mocks.record.last_error = "";
+    mocks.record.workspace = "agent-demo-workspace";
     mocks.record.service = "agent-demo-agent";
     const logsTitle = enAgentsMessages["provisioning.serviceLogs"] ?? "Service logs";
 
@@ -131,6 +130,7 @@ describe("AgentProvisioning", () => {
     expect(screen.getByTestId("service-row").textContent).toBe("agent-demo-agent");
     expect(screen.queryByText("Service actions")).toBeNull();
     expect(screen.getByText(logsTitle)).toBeTruthy();
+    expect(mocks.observeWorkspace).not.toHaveBeenCalled();
   });
 
   test("waits for an expected service that has not been recorded", () => {
@@ -171,5 +171,6 @@ describe("AgentProvisioning", () => {
     expect(screen.getByText(enAgentsMessages["provisioning.workspaceSources"] ?? "Sources")).toBeTruthy();
     expect(screen.getByText("notes")).toBeTruthy();
     expect(screen.getByText("+2 / -1")).toBeTruthy();
+    expect(mocks.observeWorkspace).toHaveBeenCalledWith("agent-demo-workspace");
   });
 });

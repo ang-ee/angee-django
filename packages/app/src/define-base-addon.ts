@@ -40,6 +40,8 @@ export interface BaseAddonRoute extends AddonRoute {
 export interface ResourcePageRoutesOptions {
   /** Layout for both routes. Defaults to the rendered addon's console layout. */
   layout?: string;
+  /** Title for the list route. */
+  title?: ReactNode;
   /** Menu id that owns the list route chrome. */
   menu?: string;
   /** Route name for the `$id` child. Defaults to `${name}.record`. */
@@ -85,6 +87,7 @@ export function resourcePageRoutes(
       ...(options.acceptsQueryFilter ? { acceptsQueryFilter: true } : {}),
       ...(options.recordMatch ? { recordMatch: options.recordMatch } : {}),
       ...(options.menu ? { menu: options.menu } : {}),
+      ...(options.title !== undefined ? { title: options.title } : {}),
       ...(options.defaultResourceView ? { defaultResourceView: options.defaultResourceView } : {}),
       ...(options.defaultFilter !== undefined ? { defaultFilter: options.defaultFilter } : {}),
     },
