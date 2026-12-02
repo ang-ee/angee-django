@@ -16,6 +16,7 @@ import { AgentChat } from "./AgentChat";
 import { AgentProvisioning } from "./AgentProvisioning";
 
 const CREATE_PERMISSION = `${MODEL}#create`;
+const NATIVE_READ_TOOLS = [{ field: "native_read_eligible", operator: "eq", value: true }] as const;
 const CATALOGUE_RECORD_FIELDS = ["permissions", "model_configured"] as const;
 const AGENT_RECORD_FIELDS = [
   ...CATALOGUE_RECORD_FIELDS,
@@ -158,11 +159,14 @@ function AgentResourceListPage({
           <Field name="workspace_template" />
         </Group>
         <Group label={t("agent.tools")} columns={1} pane={AGENT_TOOLS_TAB} savedOnly>
-          <Field name="mcp_tools" resolve={(values) => ({
-            ...toolFieldAccess(values),
-            description: `${t(booleanField(values, "native_read_tools_only")
-              ? "agent.nativeReadToolsOnly" : "agent.toolRuntimeEligibility")} ${t("agent.toolDataAccess")}`,
-          })} />
+          <Field name="mcp_tools" resolve={(values) => {
+            const nativeReadsOnly = booleanField(values, "native_read_tools_only");
+            return {
+              ...toolFieldAccess(values),
+              filters: nativeReadsOnly ? NATIVE_READ_TOOLS : undefined,
+              description: `${t(nativeReadsOnly ? "agent.nativeReadToolsOnly" : "agent.toolRuntimeEligibility")} ${t("agent.toolDataAccess")}`,
+            };
+          }} />
           <Field name="mcp_servers" description={t("agent.mcpServersDescription")}
             resolve={toolFieldAccess} showWhen={showsAdditionalToolSettings} />
           <Field name="resource_reader" description={t("agent.resourceReaderDescription")}

@@ -86,7 +86,7 @@ function renderToolsRecord({ canConfigureTools = true, nativeReadToolsOnly = fal
       { ...projected, name: "native_read_tools_only", kind: "scalar", scalar: "Boolean" },
       { ...projected, name: "runs_in_process", kind: "scalar", scalar: "Boolean" },
     ] }),
-    testDataResource("agents.MCPTool"),
+    testDataResource("agents.MCPTool", { modelName: "mcp_tool" }),
     testDataResource("agents.MCPServer"),
   ];
   mocks.formRecord = {
@@ -95,7 +95,9 @@ function renderToolsRecord({ canConfigureTools = true, nativeReadToolsOnly = fal
     native_read_tools_only: nativeReadToolsOnly, mcp_tools: [], mcp_servers: [], resource_reader: false,
   };
   mocks.requestedTab = "tools";
-  render(<Provider resources={resources}><ToastProvider><AgentsPage /></ToastProvider></Provider>);
+  const getList = vi.fn(async (_params: Parameters<DataProvider["getList"]>[0]) => ({ data: [], total: 0 }));
+  render(<Provider resources={resources} dataProvider={{ getList }}><ToastProvider><AgentsPage /></ToastProvider></Provider>);
+  return getList;
 }
 
 describe("agent record page", () => {
@@ -165,11 +167,15 @@ describe("agent record page", () => {
     expect(screen.queryByRole("switch", { name: /resource reader/i })).toBeNull();
   });
 
-  test("a native read-only runtime omits MCP servers and the generated resource readers", async () => {
-    renderToolsRecord({ nativeReadToolsOnly: true });
+  test("a native read-only runtime loads eligible tool choices and omits unsupported settings", async () => {
+    const getList = renderToolsRecord({ nativeReadToolsOnly: true });
 
     await screen.findByText(/this runtime accepts only selected native read tools/i);
     expect(screen.getByRole("combobox", { name: /mcp tools/i })).toBeTruthy();
+    await waitFor(() => expect(getList).toHaveBeenCalledWith(expect.objectContaining({
+      resource: "mcp_tools",
+      filters: [{ field: "native_read_eligible", operator: "eq", value: true }],
+    })));
     expect(screen.queryByText("Connect MCP servers to the agent.")).toBeNull();
     expect(screen.queryByText("Enable the generated resource readers.")).toBeNull();
   });
