@@ -7,7 +7,7 @@
 
 import type { AvailableCommand, SessionInfo, SessionNotification } from "@agentclientprotocol/sdk";
 import { SessionUpdate, StateUpdate, type UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2";
-import { jsonObjectFromUnknown } from "@angee/ui";
+import { isJsonObject, jsonObjectFromUnknown } from "@angee/ui";
 
 import { ACP_META_NAMESPACE } from "./acp-client";
 
@@ -48,8 +48,9 @@ export const emptySession: AcpSession = { availableCommands: [], state: "idle" }
 export function sessionAccessChange(note: SessionNotification | UpdateSessionNotification): "changed" | "revoked" | undefined {
   const update = note.update;
   if (update.sessionUpdate !== "session_info_update") return;
-  const metadata = jsonObjectFromUnknown(update._meta);
-  const access = jsonObjectFromUnknown(metadata?.[ACP_META_NAMESPACE])?.access;
+  const metadata = jsonObjectFromUnknown(update._meta)?.[ACP_META_NAMESPACE];
+  if (!isJsonObject(metadata)) return;
+  const { access } = metadata;
   if (access === "changed" || access === "revoked") return access;
 }
 
