@@ -342,11 +342,11 @@ def test_buffered_final_waits_for_provider_cleanup_and_serialization(
         if failure == "cleanup":
             raise error(failure)
 
-    def fail_serialization(_value: Any) -> Any:
+    def fail_serialization(_value: Any, **_kwargs: Any) -> Any:
         raise error(failure)
 
     if failure == "serialization":
-        monkeypatch.setattr(pydantic_runner, "to_jsonable_python", fail_serialization)
+        monkeypatch.setattr(ModelMessagesTypeAdapter, "dump_python", fail_serialization)
 
     saved: list[dict[str, Any]] = []
     with pytest.raises(error, match=failure):

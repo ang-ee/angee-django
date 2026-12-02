@@ -786,13 +786,14 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
     ) -> InferenceDeploymentIdentity | None:
         identity = self.deployment_identity()
         if required and not identity["endpoint"]:
-            raise PermissionDenied("Configure an explicit model endpoint for deployment approval.")
+            raise PermissionDenied("Configure an effective model endpoint for deployment approval.")
         return identity if any(entry.items() <= identity.items() for entry in approvals) else None
 
     def require_approved(self, role: str, *, required: bool = False) -> InferenceDeploymentIdentity | None:
         """Refuse an unapproved deployment and return the matched identity when locked.
 
-        Mandatory approval requires a configured lock and an explicit endpoint.
+        Mandatory approval requires a configured lock and an effective endpoint,
+        whether configured directly or supplied by the provider by default.
         """
 
         approvals = self.approvals_for(role)
@@ -2739,7 +2740,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             turn.sudo(reason="agents.turn.post").save(force_insert=True)
             turn.unsudo()
             if not locked.title:
-                locked.title = prompt[:200]
+                locked.title = prompt[:type(self).title.field.max_length]
                 locked.sudo(reason="agents.session.first_title").save(update_fields=["title", "updated_at"])
             self.enqueue_execution(expires=dispatch_expires)
             self.refresh_from_db()
@@ -3107,14 +3108,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
 
         evidence = [reference for reference, _ in candidates]
         evidence.extend(reference for _, requires in queries for reference in requires)
-        installed: set[str] = set()
-        for label in {ref.model.lower() for ref in evidence}:
-            try:
-                apps.get_model(label)
-            except (LookupError, ValueError):
-                continue
-            installed.add(label)
-        visible = set(readable_evidence([ref for ref in evidence if ref.model.lower() in installed], actor))
+        visible = set(readable_evidence(evidence, actor, ignore_missing_models=True))
         sources = {
             "references": [
                 {"model": ref.model, "id": ref.id, "label": label}

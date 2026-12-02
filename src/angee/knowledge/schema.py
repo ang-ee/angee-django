@@ -49,6 +49,7 @@ from angee.graphql.subscriptions import changes
 from angee.iam.audit import AuthoredRefMixin, TrashedRefMixin, user_label_prefetch, user_relation_label
 from angee.iam.identity import user_public_id
 from angee.knowledge.models import (
+    MAX_SEARCH_VAULTS,
     AmbiguousMatchError,
     PageQuerySet,
     RecordBindingManager,
@@ -555,7 +556,10 @@ class KnowledgeQuery:
 
         return cast(VaultType, Vault.objects.for_resource(reference))
 
-    @strawberry.field
+    @strawberry.field(description=(
+        "Return each matching page's best passage where its backend supplies one. "
+        f"Without a vault, search the first {MAX_SEARCH_VAULTS} readable vaults in name and id order."
+    ))
     def search_passages(
         self,
         info: strawberry.Info,
@@ -563,15 +567,16 @@ class KnowledgeQuery:
         vault: PublicID | None = None,
         first: int = 20,
     ) -> RetrievalResultType:
-        """Return each matching page's best passage, where its backend supplies one."""
-
         rows = Vault.objects.all()
         if vault is not None:
             target = require_instance_for_id(Vault, vault)
             rows = rows.filter(pk=target.pk)
         return RetrievalResultType.project(rows.search_passages(query, first=first), info)
 
-    @strawberry.field
+    @strawberry.field(description=(
+        "Search a selected readable vault. "
+        f"Without a vault, search the first {MAX_SEARCH_VAULTS} readable vaults in name and id order."
+    ))
     def search_pages(
         self,
         info: strawberry.Info,
@@ -579,7 +584,6 @@ class KnowledgeQuery:
         vault: PublicID | None = None,
         first: int = 20,
     ) -> list[PageType]:
-        """Search a selected readable vault, or bounded readable backend groups."""
         rows = Vault.objects.all()
         if vault is not None:
             target = require_instance_for_id(Vault, vault)

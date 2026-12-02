@@ -189,7 +189,9 @@ class AngeeToolset(AbstractToolset[Any]):
         if self.access.selected_only and isinstance(value, str) and value.endswith(TOOL_RESULT_TRUNCATED):
             raise ModelRetry("The tool result was too large. Narrow the query and try again.")
         sources = (result.meta or {}).get(PUBLIC_SOURCES_META)
-        if isinstance(sources, dict) and len(canonical_json(json_safe(sources))) <= MAX_TOOL_RESULT_CHARS:
+        if isinstance(sources, dict):
+            if len(canonical_json(json_safe(sources))) > MAX_TOOL_RESULT_CHARS:
+                raise ModelRetry("The tool source metadata was too large. Narrow the query and try again.")
             return ToolReturn(value, metadata={PUBLIC_SOURCES_META: sources})
         return value
 

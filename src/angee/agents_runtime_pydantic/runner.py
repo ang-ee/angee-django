@@ -26,14 +26,15 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelMessagesTypeAdapter,
     ModelRequest,
+    ModelResponse,
     TextPart,
+    ToolReturnPart,
     UserPromptPart,
 )
 from pydantic_ai.models import Model, ModelRequestContext
 from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
-from pydantic_core import to_jsonable_python
 from rebac import system_context
 
 from angee.agents.context import render_view_context
@@ -53,6 +54,11 @@ MAX_RESTRICTED_REQUEST_BYTES = 72_000
 
 _BINARY_CONTENT_OMITTED = "[Binary tool content omitted from persisted history; use a bounded file handle.]"
 """Replay-safe placeholder until the storage-handle follow-on lands."""
+_TOOL_RESULT_OMITTED = "[Tool result omitted from replay to fit the history budget.]"
+_TURN_DETAILS_OMITTED = "[Details of this turn omitted from replay for size.]"
+_QUESTION_OMITTED = "[Previous question omitted from replay for size.]"
+_ANSWER_OMITTED = "[Previous answer omitted from replay for size.]"
+_RESTRICTED_APPROVAL_ERROR = "This agent does not support deferred tool requests."
 
 type SessionOutput = str | DeferredToolRequests
 """The native output handled by both the turn outcome and the ACP transcript."""
@@ -84,10 +90,12 @@ class PydanticAISessionRunner(SessionRunner):
 
         agent = session.agent
         bounded = agent.runtime_backend.bounded_chat
+        if bounded and deferred_results:
+            return TurnOutcome(kind="failed", error=_RESTRICTED_APPROVAL_ERROR)
         deployment = agent.require_inference_deployment()
         history = ModelMessagesTypeAdapter.validate_python(session.replay_state or [])
         if bounded:
-            history = _bounded_history(history)
+            history = _bounded_history(history, budget=MAX_RESTRICTED_HISTORY_BYTES, compact_latest=True)
         toolsets = toolsets_for_session(session)
         inference_model = agent.inference_model()
         requested: ModelSettings = {"thinking": False} if bounded else {}
@@ -119,6 +127,7 @@ class PydanticAISessionRunner(SessionRunner):
             model_settings=model_settings,
             search_tools=agent.resource_reader and not agent.runtime_backend.native_read_tools_only,
             bounded=bounded,
+            allow_deferred=not bounded,
             deployment_check=_DeploymentCheck(agent, deployment, bounded=bounded) if deployment else None,
         )
 
@@ -137,6 +146,7 @@ class PydanticAISessionRunner(SessionRunner):
         model_settings: ModelSettings | None = None,
         search_tools: bool = True,
         bounded: bool = False,
+        allow_deferred: bool = True,
         deployment_check: _DeploymentCheck | None = None,
     ) -> TurnOutcome:
         async with asyncio.timeout(deadline - monotonic()), inference_model as model:
@@ -173,17 +183,24 @@ class PydanticAISessionRunner(SessionRunner):
                                 await sync_to_async(emit, thread_sensitive=True)(update)
                 else:
                     result = await _run_buffered(agent, prompt, buffered_updates, options)
+            except _RestrictedRequestTooLarge as error:
+                return TurnOutcome(kind="failed", error=str(error))
             except UsageLimitExceeded:
                 return TurnOutcome(kind="failed", error="The agent reached its turn limit. Try a narrower question.")
             if result is None:
                 raise RuntimeError("Pydantic AI completed without a result.")
 
-            messages = _without_binary_content(result.all_messages())
-            if bounded:
-                messages = _bounded_history(messages)
-            replay_state = to_jsonable_python(messages)
             usage = normalize_inference_usage(result.usage)
             output = result.output
+            pending = isinstance(output, DeferredToolRequests)
+            if pending and not allow_deferred:
+                return TurnOutcome(kind="failed", usage=usage, error=_RESTRICTED_APPROVAL_ERROR)
+            messages = _without_binary_content(result.all_messages())
+            if bounded:
+                messages = _bounded_history(messages, budget=MAX_RESTRICTED_HISTORY_BYTES, compact_latest=not pending)
+                if pending and not messages:
+                    return TurnOutcome(kind="failed", usage=usage, error="Deferred tools exceed the replay budget.")
+            replay_state = ModelMessagesTypeAdapter.dump_python(messages, mode="json")
             if isinstance(output, DeferredToolRequests):
                 requests = approval_requests(output)
                 if not requests and output.calls:
@@ -237,7 +254,9 @@ class _DeploymentCheck(AbstractCapability[None]):
         if self.bounded and len(ModelMessagesTypeAdapter.dump_json(messages)) > MAX_RESTRICTED_REQUEST_BYTES:
             bounded = _bounded_history(messages, budget=MAX_RESTRICTED_REQUEST_BYTES)
             if not bounded:
-                raise UsageLimitExceeded("The current question exceeds the model request budget.")
+                raise _RestrictedRequestTooLarge(
+                    "The current turn exceeds the model request budget. Try a narrower question."
+                )
             return dataclasses.replace(request_context, messages=bounded)
         return request_context
 
@@ -265,22 +284,59 @@ async def _run_buffered(
     return run.result
 
 
-def _bounded_history(
-    messages: Sequence[ModelMessage], *, budget: int = MAX_RESTRICTED_HISTORY_BYTES,
-) -> list[ModelMessage]:
-    """Keep a bounded suffix of complete user turns including tool call/return pairs."""
+class _RestrictedRequestTooLarge(UsageLimitExceeded):
+    """The current turn alone exceeds the request budget."""
 
+
+def _bounded_history(
+    messages: Sequence[ModelMessage], *, budget: int, compact_latest: bool = False,
+) -> list[ModelMessage]:
+    """Keep the newest whole turns within the serialized byte budget."""
+
+    if len(ModelMessagesTypeAdapter.dump_json(list(messages))) <= budget:
+        return list(messages)
     starts = [
         index for index, message in enumerate(messages)
         if isinstance(message, ModelRequest) and any(isinstance(part, UserPromptPart) for part in message.parts)
     ]
-    tail = len(messages)
+    suffix: list[ModelMessage] = []
     for start in reversed(starts):
-        budget -= len(ModelMessagesTypeAdapter.dump_json(list(messages[start:tail])))
-        if budget < 0:
+        candidate = list(messages[start:])
+        if len(ModelMessagesTypeAdapter.dump_json(candidate)) > budget:
+            if not suffix and compact_latest:
+                return _compact_completed_turn(candidate, budget)
             break
-        tail = start
-    return list(messages[tail:])
+        suffix = candidate
+    return suffix
+
+
+def _compact_completed_turn(messages: list[ModelMessage], budget: int) -> list[ModelMessage]:
+    """Retain prompt, answer and paired tool IDs with explicit replay omissions."""
+
+    compact = [
+        dataclasses.replace(message, parts=[
+            dataclasses.replace(part, content=_TOOL_RESULT_OMITTED, metadata=None)
+            if isinstance(part, ToolReturnPart) else part
+            for part in message.parts
+        ]) if isinstance(message, ModelRequest) else message
+        for message in messages
+    ]
+    if len(ModelMessagesTypeAdapter.dump_json(compact)) <= budget:
+        return compact
+
+    # If the remaining turn is oversized, keep the dialogue in native message
+    # roles and omit tool calls and results together.
+    prompt = ModelRequest(parts=[part for part in messages[0].parts if isinstance(part, UserPromptPart)])
+    answer = ModelResponse(parts=[
+        TextPart(_TURN_DETAILS_OMITTED),
+        *(part for part in messages[-1].parts if isinstance(part, TextPart)),
+    ])
+    dialogue: list[ModelMessage] = [prompt, answer]
+    if len(ModelMessagesTypeAdapter.dump_json(dialogue)) > budget:
+        dialogue[0] = ModelRequest.user_text_prompt(_QUESTION_OMITTED)
+    if len(ModelMessagesTypeAdapter.dump_json(dialogue)) > budget:
+        dialogue[1] = ModelResponse(parts=[TextPart(_ANSWER_OMITTED)])
+    return dialogue
 
 
 def _deferred_tool_results(results: list[Mapping[str, Any]]) -> DeferredToolResults | None:
