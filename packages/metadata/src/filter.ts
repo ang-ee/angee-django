@@ -38,21 +38,36 @@ export class Filter {
     return null;
   }
   hasEntries(): boolean { return Object.keys(this.value).length > 0; }
-  /** Every Boolean branch makes a comparison. Empty membership may match no rows, but not all rows. */
+  /** Reject empty branches and filters that empty membership makes true for every row. */
   isSubstantive(): boolean {
-    function hasComparisons(filter: QueryFilter, negated = false): boolean {
-      const entries = Object.entries(filter);
-      return entries.length > 0 && entries.every(([field, operand]) => {
-        if (field === "AND" || field === "OR") {
-          const branches = operand as readonly QueryFilter[];
-          return branches.length > 0 && branches.every((branch) => hasComparisons(branch, negated));
-        }
-        if (field === "NOT") return hasComparisons(operand as QueryFilter, !negated);
-        const membership = (operand as QueryFilter)[negated ? "inList" : "notInList"];
-        return !Array.isArray(membership) || membership.length > 0;
-      });
+    type Truth = boolean | "conditional" | "empty";
+
+    function combine(branches: Truth[], identity: boolean): Truth {
+      if (!branches.length || branches.includes("empty")) return "empty";
+      if (branches.includes(!identity)) return !identity;
+      return branches.includes("conditional") ? "conditional" : identity;
     }
-    return hasComparisons(this.value);
+
+    function evaluate(filter: QueryFilter): Truth {
+      return combine(Object.entries(filter).map(([field, operand]): Truth => {
+        if (field === "AND" || field === "OR") {
+          return combine((operand as readonly QueryFilter[]).map(evaluate), field === "AND");
+        }
+        if (field === "NOT") {
+          const branch = evaluate(operand as QueryFilter);
+          return typeof branch === "boolean" ? !branch : branch;
+        }
+        return combine(Object.entries(operand as QueryFilter).map(([operator, value]): Truth => {
+          if (Array.isArray(value) && value.length === 0 && (operator === "inList" || operator === "notInList")) {
+            return operator === "notInList";
+          }
+          return "conditional";
+        }), true);
+      }), true);
+    }
+
+    const truth = evaluate(this.value);
+    return truth === false || truth === "conditional";
   }
   /** Read an AND-only projection through its declared field comparisons.
    * Authored transports with narrower Boolean syntax must reject OR/NOT rather

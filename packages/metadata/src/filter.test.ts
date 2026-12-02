@@ -47,6 +47,7 @@ test.each([
   { OR: [] },
   { NOT: {} },
   { AND: [{ title: "One" }, { OR: [] }] },
+  { AND: [{ title: { inList: [] } }, {}] },
   { OR: [{ title: "One" }, {}] },
 ])("an empty Boolean branch makes a navigable filter non-substantive: %j", (filter) => {
   expect(Filter.from(filter).isSubstantive()).toBe(false);
@@ -71,5 +72,14 @@ test.each([
   { OR: [{ title: { inList: [] } }, { title: "One" }] },
   { title: { notInList: ["One"] } },
 ])("a match-none membership or nonempty exclusion stays substantive: %j", (filter) => {
+  expect(Filter.from(filter).isSubstantive()).toBe(true);
+});
+
+test.each([
+  { NOT: { OR: [{ title: { inList: [] } }, { title: "One" }] } },
+  { AND: [{ title: { notInList: [] } }, { title: "One" }] },
+  { title: { exact: "One", notInList: [] } },
+  { AND: [{ title: { inList: [] } }, { title: { notInList: [] } }] },
+])("membership constants compose with sibling predicates: %j", (filter) => {
   expect(Filter.from(filter).isSubstantive()).toBe(true);
 });
