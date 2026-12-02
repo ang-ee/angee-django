@@ -779,7 +779,7 @@ def test_prompt_context_reaches_each_turn_and_its_native_model_request(
     with system_context(reason="test ACP context principal"):
         principal = agent.principal_subject()
     with actor_context(owner):
-        blocks = [render_view_context(context) for context in contexts]
+        blocks = [render_view_context(None, context) for context in contexts]
     assert all(agent.name in block for block in blocks if block)
     requests: list[tuple[str | None, ModelRequest]] = []
 

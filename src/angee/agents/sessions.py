@@ -14,6 +14,7 @@ from typing import Any
 
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
+from django.core.exceptions import PermissionDenied
 from django.db import close_old_connections, connection
 from rebac import actor_context, system_context
 
@@ -54,7 +55,7 @@ class _TurnUpdateSink:
 
 
 def run_next_turn(session_id: int) -> None:
-    """Claim and execute at most one turn, outside a transaction as the agent."""
+    """Claim and execute one turn outside a transaction under its execution actor."""
 
     if connection.in_atomic_block:
         raise RuntimeError("Agent turns must run outside a database transaction.")
@@ -72,7 +73,7 @@ def run_next_turn(session_id: int) -> None:
     try:
         with system_context(reason="agents.session.principal"):
             agent = session.agent
-            principal = agent.principal_subject()
+            principal = session.execution_actor(turn)
         with actor_context(principal):
             try:
                 outcome = agent.runtime_backend.session_runner().run_turn(
@@ -93,7 +94,12 @@ def run_next_turn(session_id: int) -> None:
     except asyncio.CancelledError:
         logger.warning("Agent turn %s was interrupted.", turn.pk)
         outcome = TurnOutcome(kind="failed", error="The agent turn was interrupted.")
-    except Exception:  # noqa: BLE001 - runtime failures settle this turn without retry.
-        logger.exception("Agent turn %s failed.", turn.pk)
+    except PermissionDenied:
+        outcome = TurnOutcome(kind="failed", error="This conversation is no longer authorized.")
+    except Exception as error:  # noqa: BLE001 - runtime failures settle this turn without retry.
+        if session.protected_deployment is None:
+            logger.exception("Agent turn %s failed.", turn.pk)
+        else:
+            logger.warning("Protected agent turn %s failed (%s).", turn.pk, type(error).__name__)
         outcome = TurnOutcome(kind="failed", error="Agent runtime failed.")
     session.settle_turn(turn, outcome)

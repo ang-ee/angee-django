@@ -1,7 +1,7 @@
 // Authorization schema for the agents addon.
 // @rebac_package: agents
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 17
+// @rebac_schema_revision: 18
 
 definition agents/agent {
     relation owner: auth/user // rebac:field=owner
@@ -20,6 +20,8 @@ definition agents/agent {
     permission share_call = owner + admin->member
     permission delete = owner + admin->member
     permission call = owner + caller + admin->member
+    permission inspect_legacy_session = actor + admin->member
+    permission post_legacy_session = admin->member
     // An installed agent may have no owner until an administrator transfers it.
     permission transfer = owner + admin->member
     permission write__owner = transfer
@@ -105,13 +107,18 @@ definition agents/mcp_server {
 
 definition agents/session {
     relation user: auth/user // rebac:field=user
+    relation protected_user: auth/user // rebac:field={"path":"user","filters":{"protected_deployment__isnull":false}}
+    relation legacy_user: auth/user // rebac:field={"path":"user","filters":{"protected_deployment__isnull":true}}
     relation agent: agents/agent // rebac:field=agent
+    relation legacy_agent: agents/agent // rebac:field={"path":"agent","filters":{"protected_deployment__isnull":true}}
+    relation person: iam/kind // rebac:const=person
     relation admin: angee/role // rebac:const=admin
 
     permission create = (user & agent->call) + admin->member
-    permission read = user + agent->actor + admin->member
-    permission write = user + agent->actor + admin->member
-    permission post = (user & agent->call) + admin->member
+    permission protected_caller = protected_user & person->active_member & agent->call
+    permission read = protected_caller + legacy_user + legacy_agent->inspect_legacy_session
+    permission write = read
+    permission post = protected_caller + (legacy_user & agent->call) + legacy_agent->post_legacy_session
     permission delete = agent->delete + admin->member
 }
 

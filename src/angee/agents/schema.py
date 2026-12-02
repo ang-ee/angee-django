@@ -26,6 +26,7 @@ from strawberry_django.utils.requests import get_request
 
 from angee.agents import provisioning
 from angee.agents.context import render_view_context
+from angee.agents.models import Agent as AgentModel
 from angee.base.identity import public_subject_ref
 from angee.graphql.actions import (
     ActionResult,
@@ -205,7 +206,9 @@ class AgentType(AngeeNode):
     conflict_name: auto
     expects_service: bool = strawberry_django.field(only=["runtime_class"])
     runs_in_process: bool = strawberry_django.field(only=["runtime_class"])
-    can_chat: bool = strawberry_django.field(only=["runtime_status", "runtime_class", "service"])
+    can_chat: bool = strawberry_django.field(
+        only=["is_template", "runtime_status", "runtime_class", "service", "model_id"],
+    )
     can_provision: bool = strawberry_django.field(
         only=["lifecycle", "runtime_status", "workspace", "conflict_kind", "conflict_name"]
     )
@@ -286,6 +289,19 @@ class AgentChatTarget:
     model_handle: str
     runs_in_process: bool
     session_id: PublicID | None = None
+
+    @classmethod
+    def from_agent(cls, agent: AgentModel, *, session: Any = None) -> AgentChatTarget:
+        """Project an already admitted chat target for the current caller."""
+
+        return cls(
+            agent_id=PublicID(str(agent.sqid)),
+            agent_name=str(agent.name),
+            status=str(agent.runtime_status),
+            model_handle=agent.readable_model_handle(current_actor()),
+            runs_in_process=agent.runs_in_process,
+            session_id=PublicID(str(session.sqid)) if session is not None else None,
+        )
 
 
 _AGENT_RESOURCE = hasura_model_resource(
@@ -523,6 +539,12 @@ class AgentSessionQuery:
     """Authenticated agent session queries for chat surfaces."""
 
     @strawberry.field
+    def chat_agents(self, info: strawberry.Info) -> list[AgentChatTarget]:
+        """List agents the signed-in user may chat with."""
+
+        return [AgentChatTarget.from_agent(agent) for agent in Agent.objects.callable_for_user(session_user(info))]
+
+    @strawberry.field
     def resolve_session_for_view(self, view: JSON) -> AgentChatTarget | None:
         """Return the actor's current chat agent and open in-process session.
 
@@ -534,14 +556,7 @@ class AgentSessionQuery:
         if agent is None:
             return None
         session = AgentSessionModel.objects.current_for_agent(agent)
-        return AgentChatTarget(
-            agent_id=PublicID(str(agent.sqid)),
-            agent_name=str(agent.name),
-            status=str(agent.runtime_status),
-            model_handle=agent.readable_model_handle(current_actor()),
-            runs_in_process=agent.runs_in_process,
-            session_id=PublicID(str(session.sqid)) if session is not None else None,
-        )
+        return AgentChatTarget.from_agent(agent, session=session)
 
 
 @strawberry.type
@@ -619,6 +634,8 @@ class AgentActionMutation:
         """Format the endpoint selected by the agent's runtime."""
 
         agent = authorized_permission_target(info, Agent, id, "call")
+        if agent.runtime_backend.reads_as_user:
+            agent.require_chat_caller(session_user(info))
         return AgentChatEndpoint(**agent.runtime_backend.chat_endpoint(agent, get_request(info)))
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
@@ -632,8 +649,8 @@ class AgentActionMutation:
         Resolving the agent (admin-gated) confirms the caller may drive it.
         """
 
-        resolve_action_target(Agent, id, reason="agents.graphql.render_agent_prompt")
-        return render_view_context(dict(view) if isinstance(view, dict) else {})
+        agent = resolve_action_target(Agent, id, reason="agents.graphql.render_agent_prompt")
+        return render_view_context(agent, view if isinstance(view, dict) else {})
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
     def deprovision_agent(self, id: PublicID) -> ActionResult:

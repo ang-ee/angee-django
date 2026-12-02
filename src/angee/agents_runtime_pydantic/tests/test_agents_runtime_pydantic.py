@@ -445,7 +445,7 @@ def test_view_context_persists_in_native_history_at_its_turn(
         )
         expected: list[str | list[str]] = []
         for index, (prompt, context) in enumerate(zip(prompts, contexts, strict=True)):
-            block = render_view_context(context)
+            block = render_view_context(None, context)
             if block:
                 assert agent.name in block
             expected.append([block, prompt] if block else prompt)

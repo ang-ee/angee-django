@@ -12,14 +12,20 @@ per-model branch here.
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
+from django.conf import settings
 from django.core.exceptions import FieldDoesNotExist
 from django.db import models
 from rebac.resources import model_for_resource_type, model_resource_type
 
 from angee.base.fields.encrypted import EncryptedField
 from angee.base.models.identity import instance_from_public_id, public_id_of
+
+if TYPE_CHECKING:
+    from angee.agents.models import Agent
+
 
 _PREVIEW_CAP = 20
 """Most rows previewed for a list/dashboard view — full bodies come from the MCP tools."""
@@ -39,7 +45,18 @@ def record_view_context(record: models.Model) -> dict[str, str]:
     return {"kind": "record", "type": resource_type, "sqid": public_id_of(record)}
 
 
-def render_view_context(view: dict[str, Any]) -> str:
+def admitted_view_context(agent: Agent | None, view: Mapping[str, Any]) -> dict[str, Any]:
+    """Drop the entire protected envelope before selecting or retaining any rows."""
+
+    type_label = str(view.get("type") or "").strip()
+    if type_label in settings.ANGEE_AGENT_PROTECTED_VIEW_RESOURCES and (
+        agent is None or not agent.runtime_backend.reads_as_user or agent.protected_chat_blocker() is not None
+    ):
+        return {}
+    return dict(view)
+
+
+def render_view_context(agent: Agent | None, view: Mapping[str, Any]) -> str:
     """Return a ``<system_context>`` block describing the open ``view``.
 
     ``view`` is ``{kind, type: "<app>/<model>", sqid?, sqids?, params?}``. Returns an
@@ -49,6 +66,7 @@ def render_view_context(view: dict[str, Any]) -> str:
     previewed from a few public fields. Call within a resolved actor context.
     """
 
+    view = admitted_view_context(agent, view)
     type_label = str(view.get("type") or "").strip()
     if not type_label:
         return ""

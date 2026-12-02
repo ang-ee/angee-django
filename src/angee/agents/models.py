@@ -28,6 +28,7 @@ from acp.schema import ToolCall
 from asgiref.sync import async_to_sync
 from django.apps import apps
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import models, transaction
 from django_compose.models import Composable
@@ -46,11 +47,12 @@ from pydantic_ai.output import OutputObjectDefinition
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.usage import RequestUsage, RunUsage
-from rebac import SubjectRef, actor_context, current_actor, system_context, to_subject_ref
+from rebac import SubjectRef, actor_context, current_actor, evaluator_scope, system_context, to_subject_ref
 from rebac.mixins import RebacModelBase
 
 from angee.agents.backends import InferenceBackend, TransientInferenceError
 from angee.agents.constants import BUILTIN_MCP_ANGEE as BUILTIN_MCP_ANGEE
+from angee.agents.context import admitted_view_context
 from angee.agents.grants import sync_resource_reader_grants
 from angee.agents.reader_role import sync_resource_reader_role
 from angee.agents.resources import AgentResource
@@ -63,12 +65,14 @@ from angee.base.locks import LockKey, record_lock_key
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.implementations import ImplDefaultsMixin
+from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.roles import role_anchor
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.permissions import actor_user_id, instance_actor, require_rebac_queryset
 from angee.base.refs import RecordRef
 from angee.iam.models import ServiceUserMixin
+from angee.iam.permissions import is_authenticated, is_platform_admin
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.models import IntegrationCreateMode
 from angee.integrate_vcs.registry import VcsOutput, VcsOutputManager
@@ -635,17 +639,20 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
                 identity["embedding_task_prefixes"] = prefixes
         return identity
 
-    def require_approved(self, role: str) -> None:
+    def require_approved(self, role: str, *, required: bool = False) -> InferenceDeploymentIdentity | None:
         """Enforce this deployment's exact identity in the configured role allowlist.
 
-        An absent policy leaves the catalogue unrestricted. A configured policy
-        fails closed for missing roles, malformed entries and identity changes.
+        An absent policy leaves the catalogue unrestricted unless required. A
+        configured policy fails closed for missing roles, malformed entries and
+        identity changes, and returns the approved identity on success.
         Denial raises ``PermissionDenied``; malformed policy raises ``ValueError``.
         """
 
         policy = settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS
         if policy is None:
-            return
+            if required:
+                raise PermissionDenied(f"Configure an approved {role} model deployment.")
+            return None
         if not isinstance(policy, Mapping):
             raise ValueError("The inference deployment approval policy is invalid.")
         approved = policy.get(role, [])
@@ -654,6 +661,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         identity = self.deployment_identity()
         if not any(dict(item) == identity for item in approved):
             raise PermissionDenied(f"The configured {role} model deployment is not approved.")
+        return identity
 
     def require_capability(self, uses: Collection[InferenceModelUse]) -> None:
         """Require a callable lifecycle and one of the declared model uses."""
@@ -1052,6 +1060,8 @@ class MCPServer(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=True):
         credential, a kind the placement refuses and an empty secret are refused.
         """
 
+        if agent.runtime_backend.reads_as_user:
+            raise ValidationError("A read-as-caller agent cannot use an MCP authorization header.")
         if self.placement == MCPPlacement.INTERNAL:
             return f"Bearer {self.bearer_for(agent)}"
         credential = self._authorizing_credential()
@@ -1071,6 +1081,8 @@ class MCPServer(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=True):
         receives :meth:`authorization_for` instead, so it is refused here.
         """
 
+        if agent.runtime_backend.reads_as_user:
+            raise ValidationError("A read-as-caller agent cannot use an MCP bearer.")
         if self.placement != MCPPlacement.INTERNAL:
             raise ValidationError({"placement": "Only an internal MCP server mints per-agent bearers."})
         return f"{agent.sqid}.{self._bearer_digest(agent)}"
@@ -1165,10 +1177,15 @@ class MCPToolManager[ToolT: MCPTool](AngeeHistoryManager[ToolT]):
     def authorization_ids(self, server_sqid: str, tool_names: Iterable[str]) -> dict[str, str]:
         """Resolve public catalogue keys to primary-key authorization identities."""
 
+        rows = self.named_for_server(server_sqid, tool_names).values_list("name", "pk")
+        return {str(name): str(pk) for name, pk in rows}
+
+    def named_for_server(self, server_sqid: str, tool_names: Iterable[str]) -> Any:
+        """Select catalogue rows by their canonical server and tool keys."""
+
         server_model = apps.get_model("agents", "MCPServer")
         lookup = {f"server__{field}": value for field, value in server_model.public_id_lookup(server_sqid).items()}
-        rows = self.model._base_manager.filter(**lookup, name__in=tool_names).values_list("name", "pk")
-        return {str(name): str(pk) for name, pk in rows}
+        return self.model._base_manager.filter(**lookup, name__in=tool_names)
 
     def sync_builtin(self) -> int:
         """Mirror the live built-in registry into its deterministic pinning catalogue.
@@ -1180,7 +1197,7 @@ class MCPToolManager[ToolT: MCPTool](AngeeHistoryManager[ToolT]):
         generated-reader grants. Agent writes own bundle membership.
         """
 
-        registered = sorted(async_to_sync(mcp_server().list_tools)(), key=lambda tool: tool.name)
+        registered = sorted(async_to_sync(mcp_server().list_tools)(run_middleware=False), key=lambda tool: tool.name)
         tools = self.model._base_manager
         with system_context(reason="agents.builtin_tools.sync"), transaction.atomic():
             server = apps.get_model("agents", "MCPServer").objects.builtin(create=True)
@@ -1230,6 +1247,23 @@ class MCPTool(AuditMixin, AngeeDataModel, concrete=True):
 
 class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
     """Own the current actor's chat-agent selection."""
+
+    def callable_for_user(self, user: Any) -> Iterator[AgentT]:
+        """Yield ready agents the authenticated caller may open, most recent first."""
+
+        if not is_authenticated(user) or not user.is_active:
+            return
+        is_admin = is_platform_admin(user)
+        candidates = (
+            self.with_actor(user).with_action("call")
+            .filter(is_template=False, runtime_status=RuntimeStatus.RUNNING)
+            .select_related("model__provider__vendor")
+            .order_by("-updated_at", "-pk")
+        )
+        for agent in candidates:
+            if (is_admin or not agent.runtime_backend.chat_requires_admin) and agent.can_chat:
+                if not agent.runtime_backend.reads_as_user or user.is_person:
+                    yield agent
 
     def chat_for_actor(self) -> AgentT | None:
         """Return the user's most recently updated callable agent, if any."""
@@ -1493,16 +1527,58 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
     def can_chat(self) -> bool:
         """Whether the running agent has an in-process runtime or a rendered service."""
 
-        return self.runtime_status == RuntimeStatus.RUNNING and (self.runs_in_process or bool(self.service))
+        if self.is_template or self.runtime_status != RuntimeStatus.RUNNING:
+            return False
+        if self.runs_in_process:
+            return self.protected_chat_blocker() is None
+        return bool(self.service)
+
+    def protected_chat_deployment(self) -> InferenceDeploymentIdentity:
+        """Resolve the explicitly approved destination for a read-as-caller chat."""
+
+        if not self.runtime_backend.reads_as_user or not self.runs_in_process:
+            raise PermissionDenied("This runtime cannot prove a protected chat destination.")
+        if self.model_id is None:
+            raise PermissionDenied("Select an approved model for protected chat.")
+        model: Any = self.model
+        model.require_capability(TEXT_INFERENCE_MODEL_USES)
+        identity = model.require_approved("protected_chat", required=True)
+        assert identity is not None
+        return cast(InferenceDeploymentIdentity, identity)
+
+    def require_chat_caller(self, actor: Any) -> Any:
+        """Return this active human caller after a fresh call-grant check."""
+
+        with evaluator_scope():
+            user_id = actor_user_id(to_subject_ref(actor)) if actor is not None else None
+            if user_id is None:
+                raise PermissionDenied("Protected chat requires a human caller.")
+            user = get_user_model()._base_manager.filter(pk=user_id, is_active=True).first()
+            if user is None or not user.is_person:
+                raise PermissionDenied("Protected chat requires an active human caller.")
+            self.require_access("call", user)
+            return user
+
+    def protected_chat_blocker(self) -> str | None:
+        """Return the caller-facing refusal when protected deployment cannot be proven."""
+
+        if self.runtime_backend.reads_as_user:
+            try:
+                self.protected_chat_deployment()
+            except (PermissionDenied, InferenceModelUnavailable) as error:
+                return str(error)
+            except ValueError:
+                return "The protected chat model approval policy is invalid."
+        return None
 
     def chat_blocker(self) -> str | None:
         """Return the single refusal for in-process chat availability."""
 
         if not self.runs_in_process:
             return "This agent runtime uses container ACP sessions."
-        if not self.can_chat:
+        if self.is_template or self.runtime_status != RuntimeStatus.RUNNING:
             return "Agent is not running — provision it first."
-        return None
+        return self.protected_chat_blocker()
 
     # --- Lifecycle verb eligibility -------------------------------------------
     # Each lifecycle verb owns one ``<verb>_blocker``. ``can_<verb>`` is its visibility
@@ -2075,6 +2151,8 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
         drift. ``secret_name`` is ``""`` for an uncredentialed server.
         """
 
+        if self.runtime_backend.reads_as_user:
+            return
         for server in self.mcp_servers.select_related("credential"):
             if not server.is_addressable:
                 continue
@@ -2243,13 +2321,12 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
         user_id = actor_user_id(current_actor())
         if user_id is None or not agent.runs_in_process:
             return None
-        with system_context(reason="agents.session.current_for_agent"):
-            return (
-                self.filter(agent=agent, user_id=user_id)
-                .exclude(status=SessionStatus.CLOSED)
-                .order_by("-updated_at", "-pk")
-                .first()
-            )
+        return (
+            self.filter(agent=agent, user_id=user_id)
+            .exclude(status=SessionStatus.CLOSED)
+            .order_by("-updated_at", "-pk")
+            .first()
+        )
 
     def start(self, agent: Any, *, user: Any, context: Mapping[str, Any], actor: Any = None) -> Any:
         """Start an idle conversation with a callable, running in-process agent.
@@ -2266,7 +2343,18 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
             blocker = locked.chat_blocker()
             if blocker:
                 raise ValidationError({"agent": blocker})
-            return self.with_actor(actor).create(agent=locked, user=user, context=dict(context))
+            deployment = None
+            if locked.runtime_backend.reads_as_user:
+                caller = locked.require_chat_caller(actor)
+                if user is None or caller.pk != user.pk:
+                    raise PermissionDenied("Protected chat belongs to its caller.")
+                deployment = locked.protected_chat_deployment()
+            return self.with_actor(actor).create(
+                agent=locked,
+                user=user,
+                context=admitted_view_context(locked, context),
+                protected_deployment=deployment,
+            )
 
     def close_for_agent_as_system(self, agent: Any) -> None:
         """Close an agent's sessions as part of its authorized in-process teardown."""
@@ -2274,7 +2362,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
         self.model.system_queryset().filter(agent=agent).close_as_system(reason="agents.session.deprovision")
 
 
-class AgentSession(AuditMixin, AngeeDataModel, concrete=True):
+class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
     """Runtime-neutral conversation whose turns run once, without crash recovery.
 
     A pending turn retained across a rebuild runs first when the user next posts.
@@ -2284,6 +2372,7 @@ class AgentSession(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     sqid_prefix = "ase_"
+    immutable_fields = ("agent_id", "user_id", "protected_deployment")
     agent = models.ForeignKey("agents.Agent", on_delete=models.CASCADE, related_name="sessions")
     # A session is its user's own conversation, not a transferable grant root: deleting
     # the user deletes it, and refuses while one of its turns still runs.
@@ -2294,6 +2383,8 @@ class AgentSession(AuditMixin, AngeeDataModel, concrete=True):
     context = models.JSONField(default=dict, blank=True)
     """The view from which this conversation was started, independent of its turns."""
     status = StateField(choices_enum=SessionStatus, default=SessionStatus.IDLE)
+    protected_deployment = models.JSONField(default=None, null=True, blank=True, editable=False)
+    """Immutable destination fingerprint for read-as-caller sessions; null means legacy."""
     replay_state = models.JSONField(default=list, blank=True)
     usage = models.JSONField(default=dict, blank=True)
     last_error = DiagnosticTextField(blank=True)
@@ -2347,6 +2438,38 @@ class AgentSession(AuditMixin, AngeeDataModel, concrete=True):
 
         return self.title or str(self.agent)
 
+    def execution_actor(self, turn: Any | None = None, *, actor: Any = None) -> SubjectRef:
+        """Admit the persisted caller and destination before post, claim or replay."""
+
+        agent = self.agent
+        if self.protected_deployment is None:
+            if agent.runtime_backend.reads_as_user:
+                raise PermissionDenied("Start a new session for this protected chat runtime.")
+            return agent.principal_subject()
+        if not agent.runtime_backend.reads_as_user:
+            raise PermissionDenied("This conversation requires its protected chat runtime.")
+        if (blocker := agent.chat_blocker()) is not None:
+            raise PermissionDenied(blocker)
+        caller = agent.require_chat_caller(actor if actor is not None else self.user)
+        if caller.pk != self.user_id or (turn is not None and turn.created_by_id != caller.pk):
+            raise PermissionDenied("Protected chat belongs to its original caller.")
+        if self.protected_deployment != agent.protected_chat_deployment():
+            raise PermissionDenied("Start a new session after changing the protected model deployment.")
+        return to_subject_ref(caller)
+
+    def require_running_caller(self, turn: Any) -> SubjectRef:
+        """Recheck identity, access and destination before every protected model/tool call."""
+
+        with system_context(reason="agents.session.running_caller"):
+            fresh_turn = self.turn_model().system_queryset().select_related(
+                "session__user", "session__agent__model__provider__vendor",
+            ).get(pk=turn.pk, session_id=self.pk)
+            if fresh_turn.status != TurnStatus.RUNNING or fresh_turn.session.status == SessionStatus.CLOSED:
+                raise PermissionDenied("This conversation is no longer running.")
+            if fresh_turn.session.protected_deployment is None:
+                raise PermissionDenied("A protected conversation is required.")
+            return fresh_turn.session.execution_actor(fresh_turn)
+
     def post(
         self, text: str, *, context: Mapping[str, Any] = MappingProxyType({}), actor: Any = None,
         dispatch_expires: datetime | None = None,
@@ -2375,9 +2498,14 @@ class AgentSession(AuditMixin, AngeeDataModel, concrete=True):
                 raise ValidationError({"agent": blocker})
             if locked.status == SessionStatus.AWAITING_APPROVAL:
                 raise ValidationError({"session": "Stop the pending tool approval before sending another message."})
+            if locked.protected_deployment is not None or locked.agent.runtime_backend.reads_as_user:
+                locked.execution_actor(actor=actor)
             turns = locked.turns.with_actor(actor)
             next_index = int(turns.aggregate(last=models.Max("index"))["last"] or 0) + 1
-            turn = turns.create(session=locked, index=next_index, prompt=prompt, context=dict(context))
+            turn = turns.create(
+                session=locked, index=next_index, prompt=prompt,
+                context=admitted_view_context(locked.agent, context),
+            )
             if not locked.title:
                 locked.title = prompt[:200]
                 locked.save(update_fields=["title", "updated_at"])
@@ -2467,6 +2595,13 @@ class AgentSession(AuditMixin, AngeeDataModel, concrete=True):
                 turn.mark_running()
                 locked.mark_running()
                 blocker = locked.agent.chat_blocker()
+                if blocker is None and (
+                    locked.protected_deployment is not None or locked.agent.runtime_backend.reads_as_user
+                ):
+                    try:
+                        locked.execution_actor(turn)
+                    except PermissionDenied as error:
+                        blocker = str(error)
                 if blocker:
                     locked.settle_turn(
                         turn,
@@ -2603,10 +2738,11 @@ class AgentTurnQuerySet[TurnT: AgentTurn](AngeeHistoryQuerySet[TurnT]):
 _AgentTurnManager = AngeeHistoryManager.from_queryset(AgentTurnQuerySet)
 
 
-class AgentTurn(AuditMixin, AngeeDataModel, concrete=True):
+class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
     """One prompt-to-response cycle with append-only ACP updates."""
 
     sqid_prefix = "atn_"
+    immutable_fields = ("session_id", "index", "created_by_id", "prompt", "context")
     session = models.ForeignKey("agents.AgentSession", on_delete=models.CASCADE, related_name="turns")
     index = models.PositiveIntegerField()
     prompt = models.TextField()
