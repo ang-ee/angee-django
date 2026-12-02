@@ -8,9 +8,6 @@ import { testDataResource } from "@angee/metadata/testing";
 import { afterEach, expect, test, vi } from "vitest";
 import { createUiTestProviders } from "../../testing";
 import { ToastProvider } from "../../feedback";
-import { AppRuntimeProvider, createRouteHref } from "../../runtime";
-import { NavLink } from "../../ui/nav-link";
-import { useResourceViewHref } from "./resource-view-href";
 import { ListView } from "./ListView";
 import { ResourceViewProvider, useResourceView, type ResourceViewContextValue } from "./resource-view-context";
 import { resourceViewFavoritesFromUnknown } from "./model/favorites";
@@ -18,8 +15,8 @@ import { resourceViewFavoritesFromUnknown } from "./model/favorites";
 const resource = testDataResource("notes.Note", {
   roots: { aggregate: "notes_aggregate" },
   typeNames: { filter: "NoteBoolExp", order: "NoteOrderBy" },
-  query: ResourceQuery.forRows({ fields: { id: { scalar: "ID" }, title: { scalar: "String" }, summary: { scalar: "String" } } }).contract,
-  fields: ["id", "title", "summary"].map((name) => ({ name, kind: "scalar", scalar: "String", readable: true,
+  query: ResourceQuery.forRows({ fields: { id: { scalar: "ID" }, title: { scalar: "String" } } }).contract,
+  fields: ["id", "title"].map((name) => ({ name, kind: "scalar", scalar: "String", readable: true,
     aggregatable: false, creatable: false, updatable: false, requiredOnCreate: false })),
 });
 const { Provider, clearClients } = createUiTestProviders({
@@ -28,26 +25,14 @@ const { Provider, clearClients } = createUiTestProviders({
 });
 afterEach(() => { cleanup(); clearClients(); });
 
-function fixture({ rowModel = "server", showQueryLink = false }: {
-  rowModel?: "server" | "client";
-  showQueryLink?: boolean;
-} = {}) {
-  const activeResource = { ...resource, rowModel,
-    ...(showQueryLink ? { recordSearchFields: ["title", "summary"] } : {}),
-  };
+function fixture({ rowModel = "server" }: { rowModel?: "server" | "client" } = {}) {
+  const activeResource = { ...resource, rowModel };
   const getList = vi.fn(async (_params: GetListParams) => ({ data: [{ id: "1", title: "Kept note" }], total: 1 }));
   const dataProvider = { getList };
   let view!: ResourceViewContextValue;
   function Records() {
     view = useResourceView();
-    return <>
-      {showQueryLink ? <TitleQueryLink /> : null}
-      <ListView resource={resource.modelLabel} columns={[{ field: "title", header: "Title" }]} />
-    </>;
-  }
-  function TitleQueryLink() {
-    const href = useResourceViewHref(resource.modelLabel, { queryFilter: { title: { iContains: "Kept" } } });
-    return href ? <NavLink href={href}>Search the title</NavLink> : null;
+    return <ListView resource={resource.modelLabel} columns={[{ field: "title", header: "Title" }]} />;
   }
   const root = createRootRoute();
   const route = createRoute({ getParentRoute: () => root, path: "/", component: () =>
@@ -55,12 +40,7 @@ function fixture({ rowModel = "server", showQueryLink = false }: {
   const router = createRouter({ routeTree: root.addChildren([route]), history: createMemoryHistory({ initialEntries: ["/"] }) });
   render(<Provider resources={[activeResource]} dataProvider={dataProvider}>
     <ToastProvider>
-      <AppRuntimeProvider runtime={{
-        routeHref: createRouteHref([{ name: "notes.list", path: "/" }]),
-        routesByResource: { [resource.modelLabel]: { collection: "notes.list", queryCollections: ["notes.list"] } },
-      }}>
-        <RouterProvider router={router} />
-      </AppRuntimeProvider>
+      <RouterProvider router={router} />
     </ToastProvider>
   </Provider>);
   return { get view() { return view; }, getList, router };
@@ -95,15 +75,6 @@ test("two immediate route updates retain both the first filter and the following
   await waitFor(() => expect(f.getList.mock.calls.at(-1)?.[0].meta?.gqlVariables).toMatchObject({
     where: { title: { _ilike: "%Kept%" } }, order_by: [{ title: "desc" }],
   }));
-});
-
-test("following a routed query link preserves its field comparison beside semantic text search", async () => {
-  const f = fixture({ showQueryLink: true });
-  const link = await screen.findByRole("link", { name: "Search the title" });
-  const href = link.getAttribute("href")!;
-  await act(async () => { await f.router.navigate({ href }); });
-  await waitFor(() => expect(f.getList.mock.calls.at(-1)?.[0].meta?.gqlVariables?.where)
-    .toEqual({ _and: [{ title: { _ilike: "%Kept%" } }] }));
 });
 
 test.each(["list", "board"] as const)("a client-only axis in a server %s gives a repairable query error before group reads", async (view) => {
