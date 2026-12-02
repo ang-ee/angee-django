@@ -474,6 +474,51 @@ test("an authoritative endpoint refusal purges the selected session on reconnect
   expect(text(hook)).toBe("");
 });
 
+test("revocation of the previous attachment remints the socket and preserves a local draft", async () => {
+  const agent = new FakeAcpAgent(2);
+  const previous = await agent.history("Earlier question", "Earlier answer");
+  const mint = vi.fn(async () => undefined);
+  const hook = await mount(agent, previous, 2, {}, { sessionBootstrap: { session_id: previous }, mint });
+  act(() => { expect(hook.result.current.sessions.select(null)).toBe(true); });
+  await waitFor(() => expect(hook.result.current.sessions.currentId).toBeNull());
+  act(() => hook.result.current.runtime.thread.composer.setText("Keep this draft."));
+  expect(agent.opened).toHaveLength(1);
+
+  await act(async () => {
+    agent.sessions.delete(previous);
+    await agent.notifyAccess(previous, "revoked");
+    agent.disconnect(4403, previous);
+  });
+  await waitFor(() => expect(agent.opened).toHaveLength(2));
+  await waitFor(() => expect(hook.result.current.sessions.ready).toBe(true));
+  expect(mint).toHaveBeenCalledTimes(2);
+  expect(hook.result.current.sessions.currentId).toBeNull();
+  expect(hook.result.current.sessions.unavailableId).toBeUndefined();
+  expect(hook.result.current.sessions.canCreate).toBe(true);
+  const composer = hook.result.current.runtime.thread.composer;
+  expect(composer.getState().text).toBe("Keep this draft.");
+  act(() => composer.send());
+  await waitFor(() => expect(agent.prompts[0]?.prompt).toEqual([{ type: "text", text: "Keep this draft." }]));
+});
+
+test("the old attachment's authorization close preserves a concurrently selected session", async () => {
+  const agent = new FakeAcpAgent(2);
+  const previous = await agent.history("Earlier question", "Earlier answer");
+  const selected = await agent.history("Current question", "Current answer");
+  const hook = await mount(agent, previous, 2, {}, { sessionBootstrap: { session_id: previous } });
+  await act(async () => {
+    expect(hook.result.current.sessions.select(selected)).toBe(true);
+    agent.sessions.delete(previous);
+    await agent.notifyAccess(previous, "revoked");
+    expect(agent.opened).toHaveLength(1);
+    agent.disconnect(4403, previous);
+  });
+  await waitFor(() => expect(text(hook)).toContain("Current answer"));
+  expect(hook.result.current.sessions.currentId).toBe(selected);
+  expect(hook.result.current.sessions.unavailableId).toBeUndefined();
+  expect(text(hook)).not.toContain("Earlier answer");
+});
+
 test("an empty native bootstrap leaves history unbound and is consumed once", async () => {
   const agent = new FakeAcpAgent(2);
   const closed = await agent.history("Closed conversation", "Historical answer");
