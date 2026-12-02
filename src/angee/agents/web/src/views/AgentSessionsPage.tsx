@@ -23,6 +23,14 @@ export function AgentSessionsPage(): React.ReactElement {
   const navigateSession = React.useCallback((id: string, replace = false) => {
     void navigate({ to: ".", search: updateRouteSearch({ session: id }), replace, state: true });
   }, [navigate]);
+  const prepareSessionChange = React.useCallback(() => {
+    const origin = router.history.location;
+    return (sessionId: string) => {
+      if (router.history.location !== origin) return false;
+      navigateSession(sessionId);
+      return true;
+    };
+  }, [navigateSession, router]);
   const agentsHref = routeHref("agents.agents");
   const sessionHref = React.useCallback(
     (id: string) => routeHref("agents.session", { id }),
@@ -135,7 +143,7 @@ export function AgentSessionsPage(): React.ReactElement {
               modelHandle={agent.model_handle}
               sessionId={(id === activeId ? selectedSessionId : undefined)
                 ?? (agent.runs_in_process ? agent.session_id : undefined)}
-              onSessionChange={(sessionId) => { if (id === activeId) navigateSession(sessionId); }}
+              prepareSessionChange={id === activeId ? prepareSessionChange : undefined}
               renderSessionNavigation={(sessions) => id === activeId ? <SessionNavigation rail={rail} sessions={sessions} selectedId={selectedSessionId} navigate={navigateSession} /> : null}
             />;
           }}
@@ -149,8 +157,9 @@ function SessionNavigation({ rail, sessions, selectedId, navigate }: { rail: Rea
   // Dispatch each route selection once; a newly created id precedes its URL update.
   const routedSession = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
+    if (!sessions.ready) return;
     if (!selectedId && sessions.currentId) navigate(sessions.currentId, true);
-    else if (sessions.ready && selectedId && selectedId !== routedSession.current) {
+    else if (selectedId && selectedId !== routedSession.current) {
       routedSession.current = selectedId;
       if (selectedId !== sessions.currentId) sessions.select(selectedId, sessions.items.find((item) => item.sessionId === selectedId)?.cwd ?? "/workspace");
     }

@@ -63,6 +63,36 @@ describe.each([1, 2] as const)("ACP v%s sessions page", (version) => {
   });
 });
 
+test.each(["back", "forward"] as const)("browser %s wins over delayed ACP session creation", async (direction) => {
+  const agent = new FakeAcpAgent(2);
+  const first = await agent.history("First conversation", "First answer");
+  const second = await agent.history("Second conversation", "Second answer");
+  const { router } = mount(agent, `/agents/sessions/agt-1?keep=scope&session=${first}`);
+  await screen.findByText("First answer");
+  fireEvent.click(await screen.findByRole("button", { name: /Second conversation/ }));
+  await screen.findByText("Second answer");
+  if (direction === "forward") {
+    act(() => router.history.back());
+    await screen.findByText("First answer");
+  }
+
+  let releaseCreate!: () => void;
+  agent.beforeCreate = () => new Promise<void>((resolve) => { releaseCreate = resolve; });
+  fireEvent.click(screen.getByRole("button", { name: "New session" }));
+  await waitFor(() => expect(agent.created).toHaveLength(1));
+
+  act(() => router.history[direction]());
+  const expectedId = direction === "back" ? first : second;
+  const expectedAnswer = direction === "back" ? "First answer" : "Second answer";
+  await waitFor(() => expect(router.state.location.search.session).toBe(expectedId));
+  await act(async () => releaseCreate());
+
+  await waitFor(() => expect(agent.restored.at(-1)?.sessionId).toBe(expectedId));
+  await screen.findByText(expectedAnswer);
+  expect(agent.sessions.size).toBe(3);
+  expect(router.state.location.search).toEqual({ keep: "scope", session: expectedId });
+});
+
 test("an empty sessions page inserts nothing until New session or the first send", async () => {
   const agent = new FakeAcpAgent(2);
   const mounted = mount(agent);
