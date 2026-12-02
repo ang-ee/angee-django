@@ -10,11 +10,26 @@ from time import monotonic
 from typing import Any, TypedDict
 
 from asgiref.sync import async_to_sync, sync_to_async
-from pydantic_ai import Agent, AgentRunResultEvent, DeferredToolRequests, DeferredToolResults, RunContext
+from pydantic_ai import (
+    Agent,
+    AgentRunResult,
+    AgentRunResultEvent,
+    DeferredToolRequests,
+    DeferredToolResults,
+    RunContext,
+)
 from pydantic_ai.capabilities import AbstractCapability, ToolSearch
 from pydantic_ai.exceptions import UsageLimitExceeded
-from pydantic_ai.messages import BinaryContent, ModelMessage, ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
+from pydantic_ai.messages import (
+    BinaryContent,
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    TextPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import Model, ModelRequestContext
+from pydantic_ai.output import OutputSpec
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
 from pydantic_core import to_jsonable_python
@@ -23,7 +38,12 @@ from rebac import actor_context
 from angee.agents.context import render_view_context
 from angee.agents.models import normalize_inference_usage
 from angee.agents.runners import SessionRunner, SessionUpdateSink, TurnOutcome
-from angee.agents_runtime_pydantic.acp import approval_requests, updates_for_event, updates_for_part
+from angee.agents_runtime_pydantic.acp import (
+    BufferedToolUpdates,
+    approval_requests,
+    updates_for_event,
+    updates_for_part,
+)
 from angee.agents_runtime_pydantic.toolsets import toolsets_for_session
 from angee.base.permissions import user_subject_ref
 
@@ -34,9 +54,22 @@ MAX_PROTECTED_REQUEST_BYTES = 72_000
 _BINARY_CONTENT_OMITTED = "[Binary tool content omitted from persisted history; use a bounded file handle.]"
 """Replay-safe placeholder until the storage-handle follow-on lands."""
 
+type SessionOutput = str | DeferredToolRequests
+"""The native output handled by both the turn outcome and the ACP transcript."""
+
 
 class PydanticAISessionRunner(SessionRunner):
     """Execute one bounded turn with pydantic-ai and return neutral state."""
+
+    def agent_capabilities(self) -> tuple[AbstractCapability[Any], ...]:
+        """Return additional native capabilities constructed for this run."""
+
+        return ()
+
+    def agent_output_type(self) -> tuple[OutputSpec[SessionOutput], ...]:
+        """Return native output forms that render text or request deferred tools."""
+
+        return (str, DeferredToolRequests)
 
     def run_turn(
         self,
@@ -116,15 +149,18 @@ class PydanticAISessionRunner(SessionRunner):
     ) -> TurnOutcome:
         async with asyncio.timeout(deadline - monotonic()), inference_model as model:
             capabilities: list[AbstractCapability[Any]] = [ToolSearch()] if search_tools else []
+            capabilities.extend(self.agent_capabilities())
+            buffered_updates = None
             if protected_run is not None:
-                capabilities.append(protected_run)
-            agent = Agent(
+                buffered_updates = BufferedToolUpdates(emit, deferred)
+                capabilities.extend((protected_run, buffered_updates))
+            agent: Agent[None, SessionOutput] = Agent(
                 model=model,
                 model_settings=model_settings,
                 instructions=instructions,
                 toolsets=toolsets,
                 capabilities=capabilities,
-                output_type=[str, DeferredToolRequests],
+                output_type=self.agent_output_type(),
             )
             options: _RunOptions = {
                 "message_history": history,
@@ -132,8 +168,8 @@ class PydanticAISessionRunner(SessionRunner):
                 "usage_limits": limits,
             }
             try:
-                if protected_run is None:
-                    result = None
+                if buffered_updates is None:
+                    result: AgentRunResult[SessionOutput] | None = None
                     async with agent.run_stream_events(prompt, **options) as events:
                         async for event in events:
                             if isinstance(event, AgentRunResultEvent):
@@ -142,7 +178,7 @@ class PydanticAISessionRunner(SessionRunner):
                             for update in updates_for_event(event):
                                 await sync_to_async(emit, thread_sensitive=True)(update)
                 else:
-                    result = await _run_buffered(agent, prompt, emit, options)
+                    result = await _run_buffered(agent, prompt, buffered_updates, options)
             except UsageLimitExceeded:
                 return TurnOutcome(kind="failed", error="The agent reached its turn limit. Try a narrower question.")
             if result is None:
@@ -153,14 +189,10 @@ class PydanticAISessionRunner(SessionRunner):
                 messages = _bounded_history(messages)
             replay_state = to_jsonable_python(messages)
             usage = normalize_inference_usage(result.usage)
-            if protected_run is not None and isinstance(result.output, str) and not result.output.strip():
-                return TurnOutcome(
-                    kind="failed", usage=usage,
-                    error="The model returned no answer. Retry or narrow your question.",
-                )
-            if isinstance(result.output, DeferredToolRequests):
-                requests = approval_requests(result.output)
-                if not requests and result.output.calls:
+            output = result.output
+            if isinstance(output, DeferredToolRequests):
+                requests = approval_requests(output)
+                if not requests and output.calls:
                     raise ValueError("External deferred tools are not supported by the pydantic runtime.")
                 return TurnOutcome(
                     kind="needs_approval",
@@ -168,12 +200,23 @@ class PydanticAISessionRunner(SessionRunner):
                     approval_requests=requests,
                     replay_state=replay_state,
                 )
-            return TurnOutcome(
+            if not isinstance(output, str):
+                raise TypeError("Pydantic AI session output must be text or a deferred tool request.")
+            if buffered_updates is not None and not output.strip():
+                return TurnOutcome(
+                    kind="failed", usage=usage,
+                    error="The model returned no answer. Retry or narrow your question.",
+                )
+            outcome = TurnOutcome(
                 kind="completed",
                 usage=usage,
-                text=str(result.output),
+                text=output,
                 replay_state=replay_state,
             )
+        if buffered_updates is not None:
+            for update in updates_for_part(TextPart(outcome.text)):
+                await sync_to_async(emit, thread_sensitive=True)(update)
+        return outcome
 
 
 @dataclasses.dataclass
@@ -205,24 +248,20 @@ class _RunOptions(TypedDict):
 
 
 async def _run_buffered(
-    agent: Agent[Any, Any],
+    agent: Agent[Any, SessionOutput],
     prompt: str | list[str] | None,
-    emit: SessionUpdateSink,
+    updates: BufferedToolUpdates,
     options: _RunOptions,
-) -> Any:
-    """Use native complete responses and stream tool events through the same ACP mapper."""
+) -> AgentRunResult[SessionOutput] | None:
+    """Drive native inference and publish function tool progress as it occurs."""
 
     async with agent.iter(prompt, **options) as run:
         async for node in run:
             if Agent.is_call_tools_node(node):
-                for part in node.model_response.parts:
-                    for update in updates_for_part(part):
-                        await sync_to_async(emit, thread_sensitive=True)(update)
                 async with node.stream(run.ctx) as events:
                     async for event in events:
-                        for update in updates_for_event(event):
-                            await sync_to_async(emit, thread_sensitive=True)(update)
-        return run.result
+                        await updates.publish(event)
+    return run.result
 
 
 def _bounded_history(
