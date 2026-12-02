@@ -70,6 +70,66 @@ def test_exact_vector_rank_is_scoped_and_never_mixes_dimensions(passage_records,
     embed.assert_called_once()
 
 
+def test_search_and_related_centroid_ignore_unselected_vectors_on_the_same_passage(passage_records, monkeypatch):
+    records = passage_records
+    neighbour = _indexed_page(records, title="Vector neighbour", body="Unlinked evidence", vector=[1, 0])
+    _add_vectors(records.passages, records.model)
+    with system_context(reason="test.pgvector.unselected_space"):
+        unselected = InferenceModel.objects.create(
+            provider=records.model.provider, name="unselected-three", model_use="embedding",
+        )
+    _add_vectors([*records.passages, *rebuild_page(neighbour)], unselected, vector=[1, 0, 0])
+    embed = Mock(return_value=[[1.0, 0.0]])
+    monkeypatch.setattr(InferenceModel, "embed", embed)
+
+    with actor_context(records.owner):
+        result = search("unmatchedphrase")
+        assert [hit.citation.id for hit in result.hits] == [str(records.page.sqid), str(neighbour.sqid)]
+        assert result.failures == ()
+        assert [hit.page.pk for hit in PgvectorRetrievalBackend.related_to(records.page)] == [neighbour.pk]
+    embed.assert_called_once_with(["unmatchedphrase"], input_type="query", role="knowledge_embedding")
+
+
+def test_vector_space_budget_counts_only_spaces_with_eligible_vectors(passage_records, monkeypatch):
+    records = passage_records
+    monkeypatch.setattr("angee.knowledge_graph_pgvector.retrieval.MAX_SEARCH_PAGE_SIZE", 1)
+    for index in range(3):
+        vault = vault_for(records.owner, name=f"Selected deployment {index}")
+        with system_context(reason="test.pgvector.space_budget"):
+            model = InferenceModel.objects.create(
+                provider=records.model.provider, name=f"budget-{index}", model_use="embedding",
+            )
+            Vault.objects.filter(pk=vault.pk).update(retrieval_class="pgvector", embedding_model=model)
+        vault.refresh_from_db()
+        with actor_context(records.owner):
+            page = Page.objects.create_in(vault, title=f"Selected source {index}", body="Selection evidence")
+        passages = rebuild_page(page)
+
+    # This last deployment sorts after all selected spaces without vectors.
+    _add_vectors(passages, model)
+    calls = []
+
+    def embed(self, texts, **kwargs):
+        calls.append(self.pk)
+        return [[1.0, 0.0]]
+
+    monkeypatch.setattr(InferenceModel, "embed", embed)
+    with actor_context(records.owner):
+        result = search("unmatchedphrase")
+    assert [hit.citation.id for hit in result.hits] == [str(page.sqid)]
+    assert not result.truncated
+    assert result.failures == ()
+    assert calls == [model.pk]
+
+    _add_vectors(records.passages, records.model)
+    with actor_context(records.owner):
+        result = search("anotherunmatchedphrase")
+    assert [hit.citation.id for hit in result.hits] == [str(records.page.sqid)]
+    assert result.truncated
+    assert result.failures == ()
+    assert calls == [model.pk, records.model.pk]
+
+
 def test_full_text_uses_simple_websearch_and_returns_best_passage(passage_records, monkeypatch):
     records = passage_records
     page = _indexed_page(
@@ -93,10 +153,8 @@ def test_direct_hybrid_fuses_vector_and_lexical_rankings(passage_records, monkey
 
     with actor_context(records.owner):
         direct = search("Alpha")
-        projected = search("Alpha", include_graph=True)
         knowledge = Vault.objects.search_passages("Alpha")
 
-    assert projected.hits == direct.hits
     assert [hit.citation.id for hit in direct.hits] == [str(records.page.sqid), str(vector_only.sqid)]
     assert [hit.page.pk for hit in knowledge.hits] == [records.page.pk, vector_only.pk]
     assert [hit.score for hit in knowledge.hits] == pytest.approx([1 / 61 + 1 / 62, 1 / 61])
@@ -228,11 +286,9 @@ def test_query_failure_is_reported_even_without_hits(passage_records, monkeypatc
     with actor_context(passage_records.owner):
         result = Vault.objects.search_passages("absent term")
         direct = search("absent term")
-        projected = search("absent term", include_graph=True)
     assert result.hits == []
     assert len(result.failures) == 1
-    assert direct == projected
-    assert direct.hits == direct.nodes == direct.edges == ()
+    assert direct.hits == ()
     (failure,) = direct.failures
     assert failure.arm == result.failures[0].arm == "vector"
     assert failure.message == result.failures[0].message

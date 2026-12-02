@@ -22,9 +22,6 @@ PINS = {
 }
 Passage = apps.get_model(LABEL, "Passage")
 Embedding = apps.get_model(LABEL, "PassageEmbedding")
-Entity = apps.get_model(LABEL, "Entity")
-Mention = apps.get_model(LABEL, "EntityMention")
-Edge = apps.get_model(LABEL, "EntityEdge")
 
 
 @pytest.mark.django_db(transaction=True)
@@ -35,11 +32,7 @@ def test_populated_page_vault_history_adopts_evidence_only_with_declared_drops(p
     with system_context(reason="test.pgvector.retained_history"):
         row = records.passages[0]
         namespace = SourceKey("knowledge.vault", records.vault.pk)
-        subject = Entity.objects.resolve_in(namespace, "Alpha", "concept", candidate_id=None)
-        target = Entity.objects.resolve_in(namespace, "Beta", "concept", candidate_id=None)
         embedding = Embedding.objects.create(passage=row, model=records.model, embedding=[1, 0])
-        mention = Mention.objects.create(passage=row, entity=subject, name=" ＡLPHA\tName ")
-        edge = Edge.objects.create(passage=row, subject=subject, object=target, predicate="relates_to")
 
         installed = ProjectState.from_apps(apps)
         legacy = migrations.Migration("previous_release", LABEL)
@@ -48,19 +41,12 @@ def test_populated_page_vault_history_adopts_evidence_only_with_declared_drops(p
                 "passage", "page", models.ForeignKey("knowledge.Page", on_delete=models.CASCADE, null=True)
             ),
             migrations.AddField("passage", "source_vault_id", models.BigIntegerField(null=True)),
-            migrations.AddField(
-                "entity", "vault", models.ForeignKey("knowledge.Vault", on_delete=models.CASCADE, null=True)
-            ),
             migrations.RemoveConstraint("passage", "pgv_passage_source_ordinal"),
-            migrations.RemoveConstraint("entity", "pgv_entity_namespace_key"),
             migrations.AlterModelOptions("passage", {"ordering": ("page_id", "ordinal")}),
             migrations.RemoveField("passage", "source_content_type"),
             migrations.RemoveField("passage", "source_id"),
             migrations.RemoveField("passage", "namespace_content_type"),
             migrations.RemoveField("passage", "namespace_id"),
-            migrations.RemoveField("entity", "namespace_content_type"),
-            migrations.RemoveField("entity", "namespace_id"),
-            migrations.RemoveField("entitymention", "name_key"),
             migrations.AddConstraint(
                 "passage",
                 models.UniqueConstraint(
@@ -68,62 +54,103 @@ def test_populated_page_vault_history_adopts_evidence_only_with_declared_drops(p
                     name="pgv_passage_page_ordinal",
                 ),
             ),
-            migrations.AddConstraint(
-                "entity",
-                models.UniqueConstraint(
-                    fields=("vault", "key", "kind"),
-                    name="pgv_entity_vault_key_kind",
-                ),
+            # This fixture models pre-generic host history. The retired rows
+            # exist only in this migration state and its temporary tables.
+            migrations.CreateModel(
+                "Entity",
+                fields=[
+                    ("id", models.BigAutoField(primary_key=True)),
+                    ("vault", models.ForeignKey("knowledge.Vault", on_delete=models.CASCADE)),
+                    ("key", models.CharField(max_length=200)),
+                    ("kind", models.CharField(max_length=64)),
+                ],
+                options={
+                    "constraints": [
+                        models.UniqueConstraint(fields=("vault", "key", "kind"), name="pgv_entity_vault_key_kind")
+                    ],
+                },
+            ),
+            migrations.CreateModel(
+                "EntityMention",
+                fields=[
+                    ("id", models.BigAutoField(primary_key=True)),
+                    ("passage", models.ForeignKey(f"{LABEL}.Passage", on_delete=models.CASCADE)),
+                    ("entity", models.ForeignKey(f"{LABEL}.Entity", on_delete=models.CASCADE)),
+                    ("name", models.CharField(max_length=200)),
+                ],
+            ),
+            migrations.CreateModel(
+                "EntityEdge",
+                fields=[
+                    ("id", models.BigAutoField(primary_key=True)),
+                    ("passage", models.ForeignKey(f"{LABEL}.Passage", on_delete=models.CASCADE)),
+                    ("subject", models.ForeignKey(f"{LABEL}.Entity", on_delete=models.CASCADE, related_name="+")),
+                    ("object", models.ForeignKey(f"{LABEL}.Entity", on_delete=models.CASCADE, related_name="+")),
+                    ("predicate", models.CharField(max_length=128)),
+                ],
             ),
         ]
         with connection.schema_editor() as editor:
             before = legacy.apply(installed, editor)
+        Entity = before.apps.get_model(LABEL, "Entity")
+        Mention = before.apps.get_model(LABEL, "EntityMention")
+        Edge = before.apps.get_model(LABEL, "EntityEdge")
         old_passages = before.apps.get_model(LABEL, "Passage")._base_manager
-        old_entities = before.apps.get_model(LABEL, "Entity")._base_manager
         old_passages.filter(pk__in=[passage.pk for passage in records.passages]).update(
             page_id=records.page.pk,
             source_vault_id=records.vault.pk,
         )
-        old_entities.filter(pk__in=(subject.pk, target.pk)).update(vault_id=records.vault.pk)
+        subject = Entity._base_manager.create(vault_id=records.vault.pk, key="alpha", kind="concept")
+        target = Entity._base_manager.create(vault_id=records.vault.pk, key="beta", kind="concept")
+        mention = Mention._base_manager.create(passage_id=row.pk, entity=subject, name=" ＡLPHA\tName ")
+        edge = Edge._base_manager.create(passage_id=row.pk, subject=subject, object=target, predicate="relates_to")
 
-        with project_history(tmp_path) as history:
-            history.start(before, LABEL, "contenttypes")
-            history.copy(LABEL, template, COPY, PINS, declarations=declared)
-            if not declared:
-                try:
-                    with pytest.raises(CommandError) as refused:
-                        history.migrate(LABEL, COPY)
-                    assert not history.applied(LABEL, COPY)
-                    assert old_passages.filter(pk=row.pk).values_list("page_id", flat=True).get() == records.page.pk
-                    message = str(refused.value)
-                    assert "holds data" in message and "IntendedRemoveField" in message
-                    assert Passage._meta.db_table in message and Entity._meta.db_table in message
-                finally:
-                    # Restore the installed schema for the next test without changing
-                    # the refusal result left in the isolated project's recorder.
-                    with connection.schema_editor() as editor:
-                        template.Migration(COPY, LABEL).apply(before.clone(), editor)
-                return
+        try:
+            with project_history(tmp_path) as history:
+                history.start(before, LABEL, "contenttypes")
+                history.copy(LABEL, template, COPY, PINS, declarations=declared)
+                if not declared:
+                    try:
+                        with pytest.raises(CommandError) as refused:
+                            history.migrate(LABEL, COPY)
+                        assert not history.applied(LABEL, COPY)
+                        assert old_passages.filter(pk=row.pk).values_list("page_id", flat=True).get() == records.page.pk
+                        message = str(refused.value)
+                        assert "holds data" in message and "IntendedRemoveField" in message
+                        assert Passage._meta.db_table in message and Entity._meta.db_table in message
+                    finally:
+                        # Restore the installed schema for the next test without changing
+                        # the refusal result left in the isolated project's recorder.
+                        with connection.schema_editor() as editor:
+                            template.Migration(COPY, LABEL).apply(before.clone(), editor)
+                    return
 
-            history.migrate(LABEL, COPY)
-            assert history.applied(LABEL, COPY)
-            executor = MigrationExecutor(connection)
-            with CaptureQueriesContext(connection) as queries, pytest.raises(IrreversibleError):
-                executor.migrate([(LABEL, INITIAL)])
-            assert not any(query["sql"].lstrip().upper().startswith("ALTER TABLE") for query in queries)
-            assert history.applied(LABEL, COPY)
-            with connection.cursor() as cursor:
-                columns = {
-                    column.name
-                    for column in connection.introspection.get_table_description(cursor, Passage._meta.db_table)
-                }
-            assert {"page_id", "source_vault_id"}.isdisjoint(columns)
+                history.migrate(LABEL, COPY)
+                assert history.applied(LABEL, COPY)
+                migrated_state = MigrationExecutor(connection).loader.project_state([(LABEL, COPY)])
+                executor = MigrationExecutor(connection)
+                with CaptureQueriesContext(connection) as queries, pytest.raises(IrreversibleError):
+                    executor.migrate([(LABEL, INITIAL)])
+                assert not any(query["sql"].lstrip().upper().startswith("ALTER TABLE") for query in queries)
+                assert history.applied(LABEL, COPY)
+                with connection.cursor() as cursor:
+                    columns = {
+                        column.name
+                        for column in connection.introspection.get_table_description(cursor, Passage._meta.db_table)
+                    }
+                assert {"page_id", "source_vault_id"}.isdisjoint(columns)
 
-        migrated = Passage.objects.get(pk=row.pk)
-        assert migrated.source_key == SourceKey("knowledge.markdownpage", records.page.pk)
-        assert migrated.namespace_key == namespace
-        assert Embedding.objects.get(pk=embedding.pk).passage_id == row.pk
-        assert Mention.objects.get(pk=mention.pk).passage_id == row.pk
-        assert Mention.objects.get(pk=mention.pk).name_key == "alpha name"
-        assert Edge.objects.get(pk=edge.pk).subject_id == subject.pk
-        assert Edge.objects.get(pk=edge.pk).object_id == target.pk
+            migrated = Passage.objects.get(pk=row.pk)
+            assert migrated.source_key == SourceKey("knowledge.markdownpage", records.page.pk)
+            assert migrated.namespace_key == namespace
+            assert Embedding.objects.get(pk=embedding.pk).passage_id == row.pk
+            migrated_mention = migrated_state.apps.get_model(LABEL, "EntityMention")._base_manager.get(pk=mention.pk)
+            assert migrated_mention.passage_id == row.pk
+            assert migrated_mention.name_key == "alpha name"
+            migrated_edge = migrated_state.apps.get_model(LABEL, "EntityEdge")._base_manager.get(pk=edge.pk)
+            assert migrated_edge.subject_id == subject.pk
+            assert migrated_edge.object_id == target.pk
+        finally:
+            with connection.schema_editor() as editor:
+                for model in (Edge, Mention, Entity):
+                    editor.delete_model(model)

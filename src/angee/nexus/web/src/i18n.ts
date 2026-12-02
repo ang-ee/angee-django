@@ -19,7 +19,6 @@ export const enNexusMessages: Record<string, string> = {
   "cadences.group.schedule": "Schedule",
   "network.label": "Network",
   "network.empty": "No actor-visible network neighbors yet.",
-  "graph.modeTitle": "Graph",
   "graph.title": "Party graph",
   "graph.description": "Explore relationship, circle, and identity connections.",
   "graph.root": "Graph root",

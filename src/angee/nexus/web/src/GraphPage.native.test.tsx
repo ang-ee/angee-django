@@ -2,11 +2,10 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { ChatterTabsTestHost, ShellPageTestProviders } from "@angee/app/testing";
-import { containersFromChildren, useChatter } from "@angee/ui";
+import { useChatter } from "@angee/ui";
 import { NexusGraphParties } from "./documents";
 import { GraphPage } from "./GraphPage";
 import { NetworkPane } from "./NetworkPane";
-import { GRAPH_MODES } from "./graph-modes";
 
 // The real hooks return stable references; the published inspector depends on them.
 const state = vi.hoisted(() => ({
@@ -93,22 +92,4 @@ test("the inspector resolves a synthetic node through its explicit record pointe
   const inspector = await screen.findByTestId("tab-graph-inspector");
   expect((await within(inspector).findByRole("button", { name: "Open record" })).getAttribute("href"))
     .toBe("/relationship/record-42");
-});
-
-test("a contributed mode can be reached without any relationship root and mounts independently", async () => {
-  const containers = containersFromChildren([{ address: GRAPH_MODES }], {
-    [GRAPH_MODES]: {
-      "test.evidence": { content: { label: "Evidence", component: () => <p>Independent mode</p> } },
-    },
-  });
-  state.roots = false;
-  const view = render(<ShellPageTestProviders runtime={{ containers }}><GraphPage /></ShellPageTestProviders>);
-  expect(await screen.findByText("No graph roots")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Evidence" }));
-  expect(state.navigate).toHaveBeenCalled();
-  state.query.mockClear();
-  state.search = { lens: "test.evidence" };
-  view.rerender(<ShellPageTestProviders runtime={{ containers }}><GraphPage /></ShellPageTestProviders>);
-  expect(await screen.findByText("Independent mode")).toBeTruthy();
-  expect(state.query).not.toHaveBeenCalled();
 });

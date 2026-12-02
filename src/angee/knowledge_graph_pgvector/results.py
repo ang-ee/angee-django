@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(frozen=True)
-class GraphCitation:
+class SourceCitation:
     """The registered resource model and public record ID."""
 
     model: str
@@ -18,16 +18,16 @@ class GraphCitation:
     title: str
 
     @classmethod
-    def from_snapshot(cls, snapshot: SourceSnapshot) -> GraphCitation:
+    def from_snapshot(cls, snapshot: SourceSnapshot) -> SourceCitation:
         return cls(snapshot.citation_model, snapshot.citation_id, snapshot.title)
 
 
 @dataclass(frozen=True)
-class GraphHit:
+class SourceHit:
     id: str
     rank: int
     kind: str
-    citation: GraphCitation
+    citation: SourceCitation
     text: str
     field: str
     heading_path: tuple[str, ...]
@@ -36,33 +36,14 @@ class GraphHit:
 
 
 @dataclass(frozen=True)
-class GraphNode:
-    id: str
-    kind: str
-    label: str
-    citation: GraphCitation | None = None
-
-
-@dataclass(frozen=True)
-class GraphEdge:
-    id: str
-    source: str
-    target: str
-    predicate: str
-    citations: tuple[GraphCitation, ...]
-
-
-@dataclass(frozen=True)
-class GraphSearchFailure:
+class SourceSearchFailure:
     backend: str
     arm: str
     message: str
 
 
 @dataclass(frozen=True)
-class GraphSearchResult:
-    hits: tuple[GraphHit, ...] = ()
-    nodes: tuple[GraphNode, ...] = ()
-    edges: tuple[GraphEdge, ...] = ()
+class SourceSearchResult:
+    hits: tuple[SourceHit, ...] = ()
     truncated: bool = False
-    failures: tuple[GraphSearchFailure, ...] = ()
+    failures: tuple[SourceSearchFailure, ...] = ()

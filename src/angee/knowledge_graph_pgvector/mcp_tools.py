@@ -10,9 +10,9 @@ def register(server: FastMCP) -> None:
         server,
         [
             GraphQLTool(
-                operation="graph_search",
+                operation="search_sources",
                 schema="console",
-                name="graph_search",
+                name="search_sources",
                 args=("query",),
                 limit_arg="first",
                 fields=(
@@ -30,14 +30,10 @@ def register(server: FastMCP) -> None:
                             ("citation", ("model", "id", "title")),
                         ),
                     ),
-                    ("nodes", ("id", "kind", "label", ("citation", ("model", "id", "title")))),
-                    ("edges", ("id", "source", "target", "predicate", ("citations", ("model", "id", "title")))),
                     "truncated",
                     ("failures", ("backend", "arm", "message")),
                 ),
-                description=(
-                    "Rank readable passages with full-text and vector search and show a graph of supporting evidence."
-                ),
+                description="Search current readable source passages by full-text and embedding similarity.",
             ),
             GraphQLTool(
                 operation="related_pages",

@@ -1,11 +1,10 @@
-"""Scoped graph evidence and Knowledge compatibility projections."""
+"""Scoped source search and related Knowledge pages."""
 
 from typing import cast
 
 import strawberry
 import strawberry_django
 from django.apps import apps
-from strawberry import auto
 from strawberry_django.optimizer import optimize
 
 from angee.graphql.ids import PublicID, public_id_field, require_instance_for_id
@@ -21,14 +20,8 @@ class VaultEmbeddingExtension:
     embedding_model = public_id_field("embedding_model", nullable=True)
 
 
-@strawberry_django.type(Vault, name="VaultType", extend=True)
-class VaultGraphExtractionExtension:
-    extraction_model = public_id_field("extraction_model", nullable=True)
-    graph_entity_kinds: auto
-
-
 @strawberry.type
-class GraphPgvectorQuery:
+class PgvectorQuery:
     @strawberry.field
     def related_pages(self, info: strawberry.Info, page: PublicID, first: int = 5) -> list[PageType]:
         target = require_instance_for_id(Page, page)
@@ -38,24 +31,24 @@ class GraphPgvectorQuery:
 
 
 _PGVECTOR_BUCKET = {
-    "query": [GraphPgvectorQuery],
-    "type_extensions": [VaultEmbeddingExtension, VaultGraphExtractionExtension],
+    "query": [PgvectorQuery],
+    "type_extensions": [VaultEmbeddingExtension],
 }
 
 
 @strawberry.type
-class GraphCitationType:
+class SourceCitationType:
     model: str
     id: str
     title: str
 
 
 @strawberry.type
-class GraphHitType:
+class SourceHitType:
     id: str
     rank: int
     kind: str
-    citation: GraphCitationType
+    citation: SourceCitationType
     text: str
     field: str
     heading_path: list[str]
@@ -64,46 +57,27 @@ class GraphHitType:
 
 
 @strawberry.type
-class GraphNodeType:
-    id: str
-    kind: str
-    label: str
-    citation: GraphCitationType | None
-
-
-@strawberry.type
-class GraphEdgeType:
-    id: str
-    source: str
-    target: str
-    predicate: str
-    citations: list[GraphCitationType]
-
-
-@strawberry.type
-class GraphSearchFailureType:
+class SourceSearchFailureType:
     backend: str
     arm: str
     message: str
 
 
 @strawberry.type
-class GraphSearchResultType:
-    hits: list[GraphHitType]
-    nodes: list[GraphNodeType]
-    edges: list[GraphEdgeType]
+class SourceSearchResultType:
+    hits: list[SourceHitType]
     truncated: bool
-    failures: list[GraphSearchFailureType]
+    failures: list[SourceSearchFailureType]
 
 
 @strawberry.type
-class GraphSearchQuery:
-    @strawberry.field(description="Search text and vectors, then project stored graph evidence around the hits.")
-    def graph_search(self, query: str, first: int = 20) -> GraphSearchResultType:
-        return cast(GraphSearchResultType, search(query, first=first, include_graph=True))
+class SourceSearchQuery:
+    @strawberry.field(description="Search current readable source passages by full-text and embedding similarity.")
+    def search_sources(self, query: str, first: int = 20) -> SourceSearchResultType:
+        return cast(SourceSearchResultType, search(query, first=first))
 
 
 schemas = {
     "public": {**_PGVECTOR_BUCKET},
-    "console": {**_PGVECTOR_BUCKET, "query": [GraphPgvectorQuery, GraphSearchQuery]},
+    "console": {**_PGVECTOR_BUCKET, "query": [PgvectorQuery, SourceSearchQuery]},
 }

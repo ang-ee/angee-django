@@ -9,9 +9,6 @@ import { NetworkPane } from "./NetworkPane";
 import { NexusOverviewContribution } from "./NexusOverviewContribution";
 import { FileMessages } from "./inbox/FileMessages";
 import { INBOX_MODELS } from "./inbox/state";
-import { GRAPH_MODES } from "./graph-modes";
-
-export { GRAPH_MODES, type GraphModeContribution } from "./graph-modes";
 
 const nexus = defineBaseAddon({
   id: "nexus",
@@ -45,7 +42,6 @@ const nexus = defineBaseAddon({
   vocabulary: [{ app: "nexus", resources: { "messaging.Message": { fields: { status: { tones: MESSAGE_STATUS_TONES } } } } }],
   i18n: { nexus: enNexusMessages },
   containers: {
-    [GRAPH_MODES]: {},
     "storage.File#groups": {
       "nexus.messages": { sequence: 40, content: {
         label: "Message backlinks",

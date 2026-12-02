@@ -1,14 +1,12 @@
 """Source-addon records shared by passage index and PostgreSQL retrieval contracts."""
 
 from contextlib import asynccontextmanager
-from datetime import timedelta
 from types import SimpleNamespace
 
 import pytest
 from django.apps import apps
 from django.core.cache import cache
 from django.db import connection
-from django.utils import timezone
 from pydantic_ai.embeddings import TestEmbeddingModel
 from rebac import actor_context, system_context
 
@@ -17,12 +15,8 @@ from angee.agents.models import InferenceModelUse
 from angee.iam.testing import create_user
 from angee.integrate.testing.records import make_integration
 from angee.knowledge.testing import vault_for
-from angee.knowledge_graph_pgvector.extraction import EXTRACTION_REVISION, entity_key
 from angee.knowledge_graph_pgvector.sources import SourceKey, snapshots_for
 
-Entity = apps.get_model("knowledge_graph_pgvector", "Entity")
-EntityEdge = apps.get_model("knowledge_graph_pgvector", "EntityEdge")
-EntityMention = apps.get_model("knowledge_graph_pgvector", "EntityMention")
 InferenceModel = apps.get_model("agents", "InferenceModel")
 InferenceProvider = apps.get_model("agents", "InferenceProvider")
 MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
@@ -86,66 +80,3 @@ class NativeEmbeddingBackend(InferenceBackend):
             yield TestEmbeddingModel(dimensions=2)
 
         return binding()
-
-
-@pytest.fixture
-def graph_records(passage_records):
-    records = passage_records
-    with system_context(reason="test.pgvector.graph_selection"):
-        records.extraction_model = InferenceModel.objects.create(
-            provider=records.model.provider,
-            name="graph-test",
-            model_use=InferenceModelUse.CHAT,
-        )
-        Vault.objects.filter(pk=records.vault.pk).update(
-            extraction_model=records.extraction_model, embedding_model=None
-        )
-        Page.objects.filter(pk=records.page.pk).update(updated_at=timezone.now() - timedelta(minutes=10))
-    records.vault.refresh_from_db()
-    records.passages = rebuild_page(records.page)
-    return records
-
-
-def graph_page(records, title, *, body=None, names=(), edges=(), vault=None):
-    vault = vault or records.vault
-    body = body or f"{title}: " + "; ".join(f"{left} relates to {right}" for left, right in edges)
-    with system_context(reason="test.pgvector.graph_selection"):
-        Vault.objects.filter(pk=vault.pk).update(
-            retrieval_class="pgvector",
-            extraction_model=records.extraction_model,
-        )
-    with actor_context(records.owner):
-        page = Page.objects.create_in(vault, title=title, body=body)
-    passage, entities = graph_source(MarkdownPage(pk=page.pk), names=names, edges=edges)
-    return page, passage, entities
-
-
-def graph_source(record, *, names=(), edges=()):
-    passage = rebuild_source(record)[0]
-    with system_context(reason="test.pgvector.graph_evidence"):
-        Passage.objects.filter(pk=passage.pk).update(
-            graph_model_id=passage.extraction_model_id,
-            graph_deployment=passage.extraction_deployment,
-            graph_kinds=passage.entity_kinds,
-            graph_input_revision=EXTRACTION_REVISION,
-        )
-        namespace = passage.namespace_key
-        entities = {}
-        for name in sorted(set(names) | {name for edge in edges for name in edge}):
-            entity, _ = Entity.objects.get_or_create(
-                namespace_content_type_id=namespace.content_type(Passage.objects.db).pk,
-                namespace_id=namespace.pk,
-                key=entity_key(name),
-                kind="concept",
-            )
-            entities[name] = entity
-            EntityMention.objects.create(passage=passage, entity=entity, name=name)
-        for left, right in edges:
-            EntityEdge.objects.create(
-                passage=passage,
-                subject=entities[left],
-                object=entities[right],
-                predicate="relates_to",
-                weight=1,
-            )
-    return passage, entities

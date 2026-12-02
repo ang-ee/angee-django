@@ -106,7 +106,8 @@ def test_private_party_notes_require_read_and_field_permission_and_keep_one_pare
     with system_context(reason="test.pgvector.party_setup"):
         person = Person.objects.create(display_name="Private person", notes="Private appointment", owner=owner)
         organization = Organization.objects.create(display_name="Private company", notes="Private merger", owner=owner)
-        Party.objects.filter(pk__in=(person.pk, organization.pk)).update(graph_index_enabled=True)
+        assert not person.search_index_enabled and not organization.search_index_enabled
+        Party.objects.filter(pk__in=(person.pk, organization.pk)).update(search_index_enabled=True)
         parties = list(Party.objects.filter(pk__in=(person.pk, organization.pk)).order_by("pk"))
         keys = [SourceKey("parties.party", party.pk) for party in parties]
         snapshots = snapshots_for((*keys, SourceKey("parties.person", person.pk)))
@@ -133,11 +134,11 @@ def test_private_party_notes_require_read_and_field_permission_and_keep_one_pare
 
 @pytest.mark.django_db
 def test_message_copies_project_full_parts_with_channel_opt_in_and_live_freshness():
-    first = make_integration("graph-channel-first", model=Channel, backend_class="manual")
-    second = make_integration("graph-channel-second", model=Channel, backend_class="manual")
+    first = make_integration("search-channel-first", model=Channel, backend_class="manual")
+    second = make_integration("search-channel-second", model=Channel, backend_class="manual")
     with system_context(reason="test.pgvector.message_setup"):
-        assert not first.graph_index_enabled and not second.graph_index_enabled
-        Channel.objects.filter(pk__in=(first.pk, second.pk)).update(graph_index_enabled=True)
+        assert not first.search_index_enabled and not second.search_index_enabled
+        Channel.objects.filter(pk__in=(first.pk, second.pk)).update(search_index_enabled=True)
         shared = Fragment.objects.upsert(text="Shared first paragraph")
         extra = Fragment.objects.upsert(text="The second paragraph is essential")
         title = Fragment.objects.upsert(text="Current title")
@@ -174,15 +175,23 @@ def test_message_copies_project_full_parts_with_channel_opt_in_and_live_freshnes
         assert evidence_read(lambda: list(visible.values_list("source_id", flat=True))) == [messages[1].pk]
 
 
-def test_vault_selection_checks_writer_model_access_and_capability(passage_records, monkeypatch):
+def test_vault_selection_checks_model_read_approval_and_capability(passage_records, monkeypatch, settings):
     records = passage_records
     monkeypatch.setattr(PgvectorRetrievalBackend, "require_database", staticmethod(lambda: None))
+    with actor_context(records.owner):
+        assert not records.model.with_actor(records.owner).has_access("read")
+        records.vault.clean()
     with system_context(reason="test.selection_change"):
         Vault.objects.filter(pk=records.vault.pk).update(embedding_model=None)
     with actor_context(records.owner), pytest.raises(PermissionDenied, match="cannot read"):
         records.vault.clean()
-    with actor_context(records.model.provider.owner):
+    selector = records.model.provider.owner
+    with actor_context(selector):
         records.vault.clean()
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"knowledge_embedding": []}
+    with actor_context(selector), pytest.raises(PermissionDenied, match="not approved"):
+        records.vault.clean()
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = None
     with system_context(reason="test.pgvector.wrong_use"):
         type(records.model).objects.filter(pk=records.model.pk).update(model_use=InferenceModelUse.CHAT)
     records.model.refresh_from_db()

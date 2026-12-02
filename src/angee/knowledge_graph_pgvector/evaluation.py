@@ -1,4 +1,4 @@
-"""Actor-scoped retrieval and graph-ranking ablations over a YAML or JSON golden set."""
+"""Evaluate actor-scoped lexical, vector and hybrid retrieval on a golden set."""
 
 from __future__ import annotations
 
@@ -84,7 +84,7 @@ def evaluate(golden: GoldenSet, vaults: Iterable[Any]) -> EvaluationResult:
         rankings = PgvectorRetrievalBackend.rankings(vaults, case.query, first=MAX_SEARCH_PAGE_SIZE)
         failures.extend(
             {"query": case.query, "backend": failure.backend, "arm": failure.arm, "message": failure.message}
-            for failure in rankings["hybrid+G1"].failures
+            for failure in rankings["hybrid"].failures
         )
         measured.append(
             (case.category, {arm: RetrievalMetrics.measure(rankings[arm].hits, expected) for arm in RETRIEVAL_ARMS})

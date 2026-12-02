@@ -4,7 +4,7 @@ import { useAuthoredQuery } from "@angee/refine";
 import {
   Button, Chip, EmptyState, ErrorBanner, GraphView, InlineEmpty, LoadingPanel, MiniCard,
   NavLink, Page, PageBody, PageHeader, RailPanel, RelationPicker, SegmentedControl,
-  formatNumber, updateRouteSearch, useChatter, useChatterContent, useContainer, useInAppNavigator,
+  formatNumber, updateRouteSearch, useChatter, useChatterContent, useInAppNavigator,
   useResourceRecordHrefLookup, useRouteHref, useRouteSearch, type ChatterContent,
   type ResourceRecordHrefLookup, type RouteHref,
 } from "@angee/ui";
@@ -21,7 +21,6 @@ import {
   type NexusNode,
 } from "./graph-data";
 import { useNexusT, type NexusT } from "./i18n";
-import { GRAPH_MODES, type GraphModeContribution } from "./graph-modes";
 
 const ROOT_LIMIT = 200;
 const GRAPH_LIMIT = 60;
@@ -30,13 +29,11 @@ const INSPECTOR_TAB = "graph-inspector";
 
 type GraphLens = "ego" | "circle" | "identity";
 
-/** The graph route selects an existing relationship lens or a contributed mode. */
+/** Explore the native relationship, circle, and identity lenses. */
 export function GraphPage(): React.ReactElement {
   const t = useNexusT();
   const search = useRouteSearch();
   const navigate = useNavigate();
-  const modes = useContainer<GraphModeContribution>(GRAPH_MODES);
-  const mode = modes.find(({ id }) => id === search.lens);
   const lens = isLens(search.lens) ? search.lens : "ego";
   const setSearch = React.useCallback(
     (patch: Record<string, unknown>) => {
@@ -47,38 +44,15 @@ export function GraphPage(): React.ReactElement {
   const lenses = (
     <SegmentedControl
       aria-label={t("graph.lens")}
-      value={mode?.id ?? lens}
+      value={lens}
       options={[
         { value: "ego", label: t("graph.lens.ego") },
         { value: "circle", label: t("graph.lens.circle") },
         { value: "identity", label: t("graph.lens.identity") },
-        ...modes.map(({ id, content }) => ({ value: id, label: content.label })),
       ]}
       onValueChange={(next) => setSearch({ lens: next })}
     />
   );
-  if (mode) {
-    const Mode = mode.content.component;
-    return (
-      <Page>
-        <PageHeader title={t("graph.modeTitle")} actions={lenses} />
-        <PageBody gutter="none" scroll="hidden"><Mode key={mode.id} /></PageBody>
-      </Page>
-    );
-  }
-  return (
-    <RelationshipGraph lens={lens} lenses={lenses} root={search.root} onRootChange={(root) => setSearch({ root })} />
-  );
-}
-
-function RelationshipGraph({ lens, lenses, root, onRootChange }: {
-  lens: GraphLens;
-  lenses: React.ReactNode;
-  root: unknown;
-  onRootChange: (root: string) => void;
-}): React.ReactElement {
-  const t = useNexusT();
-  const navigate = useNavigate();
   const navigateInApp = useInAppNavigator();
   const routeHref = useRouteHref();
   const recordHref = useResourceRecordHrefLookup();
@@ -101,7 +75,7 @@ function RelationshipGraph({ lens, lenses, root, onRootChange }: {
     ],
     [roots.data, t],
   );
-  const searchedRoot = typeof root === "string" ? root : "";
+  const searchedRoot = typeof search.root === "string" ? search.root : "";
   const selectedRoot = options.some((option) => option.value === searchedRoot)
     ? searchedRoot
     : (options[0]?.value ?? "");
@@ -181,7 +155,7 @@ function RelationshipGraph({ lens, lenses, root, onRootChange }: {
                   value={selectedRoot}
                   options={options}
                   searchPlaceholder={t("graph.searchRoots")}
-                  onChange={onRootChange}
+                  onChange={(root) => setSearch({ root })}
                 />
               </div>
             ) : null}
