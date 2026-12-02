@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from typing import Any, ClassVar, Self, TypeVar
 
 from django.core import checks
@@ -34,15 +34,18 @@ class _AppendOnlyWritesMixin(ClosedUpdateQuerySet[_ModelT], OwnerDeleteQuerySet[
         batch_size: int | None = None,
         ignore_conflicts: bool = False,
         update_conflicts: bool = False,
-        update_fields: Iterable[str] | None = None,
-        unique_fields: Iterable[str] | None = None,
+        update_fields: Collection[str] | None = None,
+        unique_fields: Collection[str] | None = None,
     ) -> list[_ModelT]:
         """Reject conflict handling before asking the owner to admit inserts."""
 
-        if ignore_conflicts or update_conflicts:
+        if ignore_conflicts:
             raise self.immutable_error("bulk_create")
-        self.validate_insert()
-        return self.owner_bulk_create(objs, batch_size=batch_size)
+        if not update_conflicts:
+            self.validate_insert()
+        return super().bulk_create(
+            objs, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields,
+        )
 
     def owner_bulk_create(self, objs: Iterable[_ModelT], *, batch_size: int | None = None) -> list[_ModelT]:
         """Protected API: insert an owner-validated batch through downstream guards."""

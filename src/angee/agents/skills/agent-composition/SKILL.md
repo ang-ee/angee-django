@@ -87,7 +87,12 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS`. An approved entry includes
    `model`, `provider`, `backend`, `native_model` and `endpoint`.
    A session stays private to its original active caller while they may call
-   the agent. Changing the approved destination requires a new session.
+   the agent. Its retained evidence remains part of the caller's transcript
+   after source access changes. Subsequent tool calls and opening source
+   links use current source permissions. Changing the approved destination
+   requires a new executable session. A null `chat_agents.session_id` tells
+   persisted chat clients to start fresh. Deliberate transcript reads retain
+   their original caller policy.
 
    Contribute canonical REBAC resource types through
    `ANGEE_AGENT_PROTECTED_VIEW_RESOURCES:append` for views whose context must

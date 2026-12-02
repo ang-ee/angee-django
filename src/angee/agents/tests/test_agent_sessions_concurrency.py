@@ -72,6 +72,7 @@ def test_claim_prevents_a_user_delete_that_collected_a_pending_turn(session: Age
     admin = create_platform_admin("claim-delete-admin")
     with actor_context(admin):
         session.user = session_user
+        session.allow_immutable_save("user_id")
         session.save(update_fields=["user"])
 
     def delete_session_user() -> Any:

@@ -459,7 +459,7 @@ def test_database_allows_only_one_active_turn(session: AgentSession, other_statu
     pending = session.post("Also active")
     session.claim_turn()
     with system_context(reason="test active turn constraint"), pytest.raises(IntegrityError), transaction.atomic():
-        AgentTurn.objects.filter(pk=pending.pk).update(status=other_status)
+        AgentTurn.objects.filter(pk=pending.pk).owner_update(status=other_status)
 
 
 @pytest.mark.parametrize("close", [False, True])
@@ -844,6 +844,26 @@ def test_claim_rechecks_the_agent_runtime_before_running(
     assert runner.prompts == []
 
 
+def test_transcript_collection_writes_cannot_change_identity(session: AgentSession) -> None:
+    turn = session.post("Original prompt")
+    other = get_user_model().objects.create_user(username="transcript-transfer-refused")
+    with system_context(reason="test transcript closed collection writes"):
+        for row, field, new in ((session, "user", other), (turn, "prompt", "Rewritten prompt")):
+            cls = type(row)
+            original = getattr(row, field)
+            for manager in (cls.objects, cls._base_manager):
+                rows = manager.filter(pk=row.pk)
+                with pytest.raises(ValidationError, match="cannot be edited"):
+                    rows.update(**{field: new})
+                setattr(row, field, new)
+                with pytest.raises(ValidationError, match="cannot be edited"):
+                    manager.bulk_update([row], [field])
+                with pytest.raises(ValidationError, match="cannot be edited"):
+                    manager.bulk_create([row], update_conflicts=True, update_fields=[field], unique_fields=["id"])
+                row.refresh_from_db()
+                assert getattr(row, field) == original
+
+
 def test_start_cannot_assign_another_session_user(session: AgentSession) -> None:
     stranger = get_user_model().objects.create_user(username="other-session-user")
     with pytest.raises(PermissionDenied):
@@ -854,7 +874,9 @@ def test_deprovision_closes_sessions_of_another_person(session: AgentSession) ->
     session.post("A historical session of another person")
     other = get_user_model().objects.create_user(username="historical-session-user")
     with system_context(reason="test historical session user"):
-        AgentSession.objects.filter(pk=session.pk).update(user=other)
+        session.user = other
+        session.allow_immutable_save("user_id")
+        session.save(update_fields=["user"])
 
     assert provisioning.deprovision_agent(session.agent) == "Deprovisioned."
     with system_context(reason="test deprovisioned session"):

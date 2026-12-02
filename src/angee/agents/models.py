@@ -29,7 +29,7 @@ from asgiref.sync import async_to_sync
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
+from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import models, transaction
 from django_compose.models import Composable
 from pydantic_ai.embeddings import EmbedInputType
@@ -54,6 +54,7 @@ from angee.agents.backends import InferenceBackend, TransientInferenceError
 from angee.agents.constants import BUILTIN_MCP_ANGEE as BUILTIN_MCP_ANGEE
 from angee.agents.context import admitted_view_context
 from angee.agents.grants import sync_resource_reader_grants
+from angee.agents.protocol import CHAT_ACCESS_REVOKED_MESSAGE
 from angee.agents.reader_role import sync_resource_reader_role
 from angee.agents.resources import AgentResource
 from angee.agents.runners import TurnOutcome
@@ -62,6 +63,7 @@ from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.fields.text import DiagnosticTextField
 from angee.base.locks import LockKey, record_lock_key
+from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.implementations import ImplDefaultsMixin
@@ -70,6 +72,7 @@ from angee.base.models.ownership import OwnerMixin
 from angee.base.models.roles import role_anchor
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.permissions import actor_user_id, instance_actor, require_rebac_queryset
+from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet
 from angee.base.refs import RecordRef
 from angee.iam.models import ServiceUserMixin
 from angee.iam.permissions import is_authenticated, is_platform_admin
@@ -313,6 +316,12 @@ class SessionStatus(models.TextChoices):
     AWAITING_APPROVAL = "awaiting_approval", "Awaiting approval"
     CLOSED = "closed", "Closed"
     ERROR = "error", "Error"
+
+
+SESSION_POST_BLOCKERS = MappingProxyType({
+    SessionStatus.CLOSED: "This agent session is closed.",
+    SessionStatus.AWAITING_APPROVAL: "Stop the pending tool approval before sending another message.",
+})
 
 
 class TurnStatus(models.TextChoices):
@@ -1265,6 +1274,19 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
                 if not agent.runtime_backend.reads_as_user or user.is_person:
                     yield agent
 
+    def readable_model_handles(self, agents: Sequence[AgentT], *, actor: Any) -> dict[Any, str]:
+        """Compute each agent's model handle in one actor-scoped catalogue read."""
+
+        model_ids = {agent.model_id for agent in agents if agent.model_id is not None}
+        if not model_ids:
+            return {}
+        rows = require_rebac_queryset(apps.get_model("agents", "InferenceModel"), actor=actor)
+        readable = rows.filter(pk__in=model_ids).select_related("provider__vendor").in_bulk()
+        return {
+            agent.pk: agent.runtime_backend.model_handle(readable[agent.model_id])
+            for agent in agents if agent.model_id in readable
+        }
+
     def chat_for_actor(self) -> AgentT | None:
         """Return the user's most recently updated callable agent, if any."""
 
@@ -2120,11 +2142,7 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
         model structurally.
         """
 
-        if self.model_id is None:
-            return ""
-        rows = require_rebac_queryset(apps.get_model("agents", "InferenceModel"), actor=actor)
-        model = rows.filter(pk=self.model_id).first()
-        return self.runtime_backend.model_handle(model) if model is not None else ""
+        return type(self).objects.readable_model_handles((self,), actor=actor).get(self.pk, "")
 
     def mcp_config(self) -> dict[str, Any]:
         """Return the ``.mcp.json`` document for this agent's reachable MCP servers.
@@ -2293,7 +2311,14 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
         return model.credential
 
 
-class AgentSessionQuerySet[SessionT: AgentSession](AngeeHistoryQuerySet[SessionT]):
+class _TranscriptBaseQuerySet[RowT: models.Model](ClosedUpdateQuerySet[RowT], AngeeUnscopedQuerySet[RowT]):
+    """Keep Django relation and collector paths with generic transcript edits closed."""
+
+
+_TranscriptBaseManager = AngeeUnscopedManager.from_queryset(_TranscriptBaseQuerySet)
+
+
+class AgentSessionQuerySet[SessionT: AgentSession](ClosedUpdateQuerySet[SessionT], AngeeHistoryQuerySet[SessionT]):
     """Conversation selections and their selected-set lifecycle writes."""
 
     def close_as_system(self, *, reason: str) -> None:
@@ -2315,18 +2340,37 @@ _AgentSessionManagerBase = AngeeHistoryManager.from_queryset(AgentSessionQuerySe
 class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[SessionT]):
     """Create conversations under the caller's native REBAC create gate."""
 
-    def current_for_agent(self, agent: Any) -> SessionT | None:
-        """Return this actor's latest open session for an in-process agent."""
+    def current_for_agents(self, agents: Iterable[Agent], *, actor: Any = None) -> dict[Any, SessionT]:
+        """Return the latest session that can accept a new post for each agent."""
 
-        user_id = actor_user_id(current_actor())
-        if user_id is None or not agent.runs_in_process:
-            return None
-        return (
-            self.filter(agent=agent, user_id=user_id)
-            .exclude(status=SessionStatus.CLOSED)
-            .order_by("-updated_at", "-pk")
-            .first()
+        actor = to_subject_ref(actor) if actor is not None else current_actor()
+        user_id = actor_user_id(actor)
+        if user_id is None:
+            return {}
+        legacy_ids: list[Any] = []
+        matching = models.Q(pk__in=[])
+        for agent in agents:
+            if agent.chat_blocker() is not None:
+                continue
+            if agent.runtime_backend.reads_as_user:
+                matching |= models.Q(agent_id=agent.pk, protected_deployment=agent.protected_chat_deployment())
+            else:
+                legacy_ids.append(agent.pk)
+        if legacy_ids:
+            matching |= models.Q(agent_id__in=legacy_ids, protected_deployment__isnull=True)
+        rows = (
+            self.with_actor(actor).with_action("post")
+            .filter(matching, user_id=user_id)
+            .exclude(status__in=SESSION_POST_BLOCKERS)
+            .first_per_group("agent_id", order_by=("-updated_at", "-pk"), limit=1)
+            .only("agent_id", "sqid")
         )
+        return {session.agent_id: session for session in rows}
+
+    def current_for_agent(self, agent: Agent) -> SessionT | None:
+        """Return this actor's latest executable session, if there is one."""
+
+        return self.current_for_agents((agent,)).get(agent.pk)
 
     def start(self, agent: Any, *, user: Any, context: Mapping[str, Any], actor: Any = None) -> Any:
         """Start an idle conversation with a callable, running in-process agent.
@@ -2416,6 +2460,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
     )
 
     objects = AgentSessionManager()
+    _angee_base: ClassVar[models.Manager[Self]] = _TranscriptBaseManager()
 
     @classmethod
     def turn_model(cls) -> type[AgentTurn]:
@@ -2491,13 +2536,10 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
             actor = locked.require_access("post", actor)
-            if locked.status == SessionStatus.CLOSED:
-                raise ValidationError({"session": "This agent session is closed."})
-            blocker = locked.agent.chat_blocker()
-            if blocker:
-                raise ValidationError({"agent": blocker})
-            if locked.status == SessionStatus.AWAITING_APPROVAL:
-                raise ValidationError({"session": "Stop the pending tool approval before sending another message."})
+            if session_blocker := SESSION_POST_BLOCKERS.get(locked.status):
+                raise ValidationError({"session": session_blocker})
+            if agent_blocker := locked.agent.chat_blocker():
+                raise ValidationError({"agent": agent_blocker})
             if locked.protected_deployment is not None or locked.agent.runtime_backend.reads_as_user:
                 locked.execution_actor(actor=actor)
             turns = locked.turns.with_actor(actor)
@@ -2624,6 +2666,11 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             current = locked.turns.lock_if_supported().filter(pk=turn.pk).order_by("pk").first()
             if current is None or current.status != TurnStatus.RUNNING:
                 return
+            if locked.protected_deployment is not None and outcome.kind == "completed":
+                try:
+                    locked.execution_actor(current)
+                except PermissionDenied:
+                    outcome = TurnOutcome(kind="failed", error=CHAT_ACCESS_REVOKED_MESSAGE)
             usage = dict(locked.usage or {})
             for key, value in outcome.usage.items():
                 usage[key] = usage.get(key, 0) + value
@@ -2721,7 +2768,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         self.transition_fields = {"last_error"}
 
 
-class AgentTurnQuerySet[TurnT: AgentTurn](AngeeHistoryQuerySet[TurnT]):
+class AgentTurnQuerySet[TurnT: AgentTurn](ClosedUpdateQuerySet[TurnT], AngeeHistoryQuerySet[TurnT]):
     """Turn scopes shared by session execution and transport callers."""
 
     def open(self) -> Self:
@@ -2773,6 +2820,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     )
 
     objects = _AgentTurnManager()
+    _angee_base: ClassVar[models.Manager[Self]] = _TranscriptBaseManager()
 
     class Meta:
         """Django model options for agent turns."""
@@ -2792,22 +2840,28 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     def append_updates(self, batch: Sequence[dict[str, Any]]) -> bool:
         """Save the worker's emitted batch, then report whether it may keep running.
 
-        The claiming worker is the sole transcript writer. A canceled turn retains
-        its final batch emitted before Stop was observed at this flush. A deleted
-        turn is stopped and no longer has a transcript to retain.
+        The claiming worker is the sole transcript writer. A legacy canceled
+        turn retains its pre-Stop batch. Protected writes check the caller and
+        destination separately from row liveness, so revocation settles a
+        running turn rather than looking like cancellation or deletion.
         """
 
+        try:
+            protected = self.session.protected_deployment is not None
+        except ObjectDoesNotExist:
+            return False
         with transaction.atomic():
-            locked = (
-                type(self)
-                .objects.only("pk", "status", "updated_at")
-                .lock_if_supported()
-                .filter(pk=self.pk)
-                .order_by("pk")
-                .first()
-            )
-            if locked is None:
+            if protected:
+                rows = type(self).system_queryset(lock=("self",)).select_related(
+                    "session__user", "session__agent__model__provider__vendor",
+                )
+            else:
+                rows = type(self).objects.only("pk", "status", "updated_at").lock_if_supported()
+            locked = rows.filter(pk=self.pk).order_by("pk").first()
+            if locked is None or (protected and locked.status != TurnStatus.RUNNING):
                 return False
+            if protected:
+                locked.session.execution_actor(locked, actor=current_actor())
             if batch and locked.status in (TurnStatus.RUNNING, TurnStatus.CANCELED):
                 locked.updates = [*(self.updates or []), *batch]
                 locked.save(update_fields=["updates", "updated_at"])

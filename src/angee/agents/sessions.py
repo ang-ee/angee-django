@@ -18,6 +18,7 @@ from django.core.exceptions import PermissionDenied
 from django.db import close_old_connections, connection
 from rebac import actor_context, system_context
 
+from angee.agents.protocol import CHAT_ACCESS_REVOKED_MESSAGE
 from angee.agents.runners import TurnOutcome
 from angee.jobs.timeouts import task_time_budget
 
@@ -95,7 +96,7 @@ def run_next_turn(session_id: int) -> None:
         logger.warning("Agent turn %s was interrupted.", turn.pk)
         outcome = TurnOutcome(kind="failed", error="The agent turn was interrupted.")
     except PermissionDenied:
-        outcome = TurnOutcome(kind="failed", error="This conversation is no longer authorized.")
+        outcome = TurnOutcome(kind="failed", error=CHAT_ACCESS_REVOKED_MESSAGE)
     except Exception as error:  # noqa: BLE001 - runtime failures settle this turn without retry.
         if session.protected_deployment is None:
             logger.exception("Agent turn %s failed.", turn.pk)

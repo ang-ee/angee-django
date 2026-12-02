@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextvars import ContextVar
 from itertools import batched
 from typing import Any, Self, TypeVar, cast
@@ -52,6 +52,23 @@ class ClosedUpdateQuerySet(models.QuerySet[_ModelT]):
         """Reject every batched edit."""
 
         raise self.immutable_error("bulk_update")
+
+    def bulk_create(
+        self,
+        objs: Iterable[_ModelT],
+        batch_size: int | None = None,
+        ignore_conflicts: bool = False,
+        update_conflicts: bool = False,
+        update_fields: Collection[str] | None = None,
+        unique_fields: Collection[str] | None = None,
+    ) -> list[_ModelT]:
+        """Allow inserts through downstream admission, but close the conflict-update path."""
+
+        if update_conflicts:
+            raise self.immutable_error("bulk_create")
+        return super().bulk_create(
+            objs, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields,
+        )
 
 
 _owner_deletes: ContextVar[frozenset[type[models.Model]]] = ContextVar("angee_owner_deletes", default=frozenset())

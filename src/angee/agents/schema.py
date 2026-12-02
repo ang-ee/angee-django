@@ -291,14 +291,14 @@ class AgentChatTarget:
     session_id: PublicID | None = None
 
     @classmethod
-    def from_agent(cls, agent: AgentModel, *, session: Any = None) -> AgentChatTarget:
+    def from_agent(cls, agent: AgentModel, *, model_handle: str, session: Any) -> AgentChatTarget:
         """Project an already admitted chat target for the current caller."""
 
         return cls(
             agent_id=PublicID(str(agent.sqid)),
             agent_name=str(agent.name),
             status=str(agent.runtime_status),
-            model_handle=agent.readable_model_handle(current_actor()),
+            model_handle=model_handle,
             runs_in_process=agent.runs_in_process,
             session_id=PublicID(str(session.sqid)) if session is not None else None,
         )
@@ -540,9 +540,20 @@ class AgentSessionQuery:
 
     @strawberry.field
     def chat_agents(self, info: strawberry.Info) -> list[AgentChatTarget]:
-        """List agents the signed-in user may chat with."""
+        """List callable agents and their initial executable sessions.
 
-        return [AgentChatTarget.from_agent(agent) for agent in Agent.objects.callable_for_user(session_user(info))]
+        For a persisted runtime, a null session id asks the client to start a
+        fresh session. A container keeps its own ACP session selection.
+        """
+
+        user = session_user(info)
+        agents = tuple(Agent.objects.callable_for_user(user))
+        handles = Agent.objects.readable_model_handles(agents, actor=user)
+        sessions = AgentSessionModel.objects.current_for_agents(agents, actor=user)
+        return [
+            AgentChatTarget.from_agent(agent, model_handle=handles.get(agent.pk, ""), session=sessions.get(agent.pk))
+            for agent in agents
+        ]
 
     @strawberry.field
     def resolve_session_for_view(self, view: JSON) -> AgentChatTarget | None:
@@ -556,7 +567,9 @@ class AgentSessionQuery:
         if agent is None:
             return None
         session = AgentSessionModel.objects.current_for_agent(agent)
-        return AgentChatTarget.from_agent(agent, session=session)
+        return AgentChatTarget.from_agent(
+            agent, model_handle=agent.readable_model_handle(current_actor()), session=session,
+        )
 
 
 @strawberry.type

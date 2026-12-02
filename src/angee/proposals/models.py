@@ -241,7 +241,9 @@ class _RoundRequesterWrites(ClosedUpdateQuerySet):
         unique = tuple(unique_fields) if unique_fields is not None else None
         if update_conflicts and {"requester_party", "requester_party_id"}.intersection(fields or ()):
             raise ValidationError({"requester_party": "Change requester identity through the round instance."})
-        return super().bulk_create(objs, batch_size, ignore_conflicts, update_conflicts, fields, unique)
+        return super(ClosedUpdateQuerySet, self).bulk_create(
+            objs, batch_size, ignore_conflicts, update_conflicts, fields, unique,
+        )
 
 
 class _RoundBaseQuerySet(_RoundRequesterWrites, AngeeHistoryUnscopedQuerySet):

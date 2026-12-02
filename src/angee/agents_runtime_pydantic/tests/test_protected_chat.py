@@ -172,8 +172,18 @@ def test_protected_view_fails_before_resolution_and_history_cannot_cross_posture
     roster_query = "{ chat_agents { agent_name status runs_in_process session_id } }"
     assert result_data(execute_schema(schema, roster_query, user=caller)) == {
         "chat_agents": [
-            {"agent_name": "Legacy test agent", "status": "running", "runs_in_process": True, "session_id": None},
-            {"agent_name": "Protected test agent", "status": "running", "runs_in_process": True, "session_id": None},
+            {
+                "agent_name": "Legacy test agent",
+                "status": "running",
+                "runs_in_process": True,
+                "session_id": str(ordinary.sqid),
+            },
+            {
+                "agent_name": "Protected test agent",
+                "status": "running",
+                "runs_in_process": True,
+                "session_id": str(protected.sqid),
+            },
         ],
     }
     with actor_context(caller):
@@ -202,3 +212,45 @@ def test_protected_view_fails_before_resolution_and_history_cannot_cross_posture
             protected.post("Legacy cannot replay private history")
         with pytest.raises(PermissionDenied, match="Start a new session"):
             ordinary.post("Protected cannot replay a service user's history")
+    after_switch = result_data(execute_schema(schema, roster_query, user=caller))
+    assert [row["session_id"] for row in after_switch["chat_agents"]] == [None, None]
+
+
+def test_roster_selects_current_binding_and_leaves_other_history_readable(settings: Any) -> None:
+    caller = create_user("protected-roster-owner")
+    agent, first_model = _chat(settings, owner=caller)
+    previous = AgentSession.objects.start(agent, actor=caller, user=caller, context={})
+    schema = console_schema()
+    query = "{ chat_agents { session_id } agent_sessions { id } }"
+
+    def roster() -> dict[str, Any]:
+        return result_data(execute_schema(schema, query, user=caller))
+
+    hosted = make_provider(
+        "unapproved-hosted", backend_class="ollama", credential=None, base_url="https://models.example.invalid/v1",
+    )
+    with system_context(reason="tests.protected_roster.change_model"):
+        hosted_model = InferenceModel.objects.create(provider=hosted, name="invented-hosted", model_use="chat")
+        second_model = InferenceModel.objects.create(
+            provider=first_model.provider, name="second-invented-local", model_use="chat",
+        )
+        agent.model = hosted_model
+        agent.save(update_fields=["model"])
+    assert roster() == {"chat_agents": [], "agent_sessions": [{"id": str(previous.sqid)}]}
+    with pytest.raises(ValidationError, match="not approved"):
+        AgentSession.objects.start(agent, actor=caller, user=caller, context={})
+
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {
+        "protected_chat": [first_model.deployment_identity(), second_model.deployment_identity()],
+    }
+    with system_context(reason="tests.protected_roster.bind_approved_model"):
+        agent.model = second_model
+        agent.save(update_fields=["model"])
+    assert roster() == {"chat_agents": [{"session_id": None}], "agent_sessions": [{"id": str(previous.sqid)}]}
+
+    current = AgentSession.objects.start(agent, actor=caller, user=caller, context={})
+    closed = AgentSession.objects.start(agent, actor=caller, user=caller, context={})
+    closed.close(actor=caller)
+    results = roster()
+    assert results["chat_agents"] == [{"session_id": str(current.sqid)}]
+    assert {row["id"] for row in results["agent_sessions"]} == {str(row.sqid) for row in (previous, current, closed)}
