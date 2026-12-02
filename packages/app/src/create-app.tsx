@@ -82,6 +82,7 @@ import {
 } from "@angee/ui/runtime";
 import { isBuiltInResourceViewKind, validateResourceViewPreset } from "@angee/ui/views/resource-view-model";
 import { validateResourceCard, validateSearchShortcut } from "@angee/ui/views/resource-view-types";
+import { useRouteRecordId } from "@angee/ui/views/resource-routing";
 import { composeAddons, type HostAppearanceRead, type ShellSettings } from "./define-addon";
 import {
   ModalsHost,
@@ -599,6 +600,7 @@ export function createApp(input: CreateAppInput): AngeeApp {
     const pathname = useRouterState({ select: (state) => state.location.pathname });
     const searchStr = useRouterState({ select: (state) => state.location.searchStr });
     const activeRoute = useActiveRoute(routes);
+    const activeRecordId = useRouteRecordId();
     // The rail, menus and palette show what the session's identity holds; Refine fetches it into the shared entry.
     const identity = useQuery({ ...identityQueryOptions(refineAuthProvider), enabled: false }, queryClient);
     const navigation = projection.navigationFor(sessionPermitted(identity.data));
@@ -613,7 +615,7 @@ export function createApp(input: CreateAppInput): AngeeApp {
     // Public routes and sign-in sit outside every app, so app-scoped narrowing never reaches them.
     const appTrail = publicRoute ? "" : trail.join("\0");
     const scopedRuntime = useMemo(() => {
-      const selected = projection.resourceRoutes(app, activeRoute?.name);
+      const selected = projection.resourceRoutes(app, activeRoute?.name, activeRecordId);
       const menuResourceViewIds = new Set<string>();
       let route = activeRoute;
       while (route) {
@@ -640,7 +642,7 @@ export function createApp(input: CreateAppInput): AngeeApp {
         activeMenuId,
         activeApp: app ?? null,
       };
-    }, [app, appTrail, activeRoute, activeMenuId, words]);
+    }, [app, appTrail, activeRoute, activeRecordId, activeMenuId, words]);
     return (
       <NuqsAdapter>
         <OperationDocumentsProvider documents={operationDocuments}>
