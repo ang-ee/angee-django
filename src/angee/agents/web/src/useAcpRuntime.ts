@@ -41,8 +41,8 @@ interface SessionOperation {
 export interface AcpRuntimeOptions {
   agentId: string;
   view?: AgentChatView;
-  /** Explicit session selection at bind time, ahead of discovery. */
-  knownSessionId?: string;
+  /** Explicit saved session or local draft (null) at bind time, ahead of discovery. */
+  knownSessionId?: string | null;
   protocolVersion?: 1 | 2;
   showSessions?: boolean;
   onSessionCreated?: (id: string, origin: AcpSessionCreation, previousId: string | null) => void;
@@ -221,8 +221,9 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
 
   React.useEffect(() => {
     if (bindingRef.current?.agentId !== agentId) {
-      const sessionId = optionsRef.current.knownSessionId ?? null;
-      bindSession({ agentId, sessionId, cwd: DEFAULT_CWD, threadId: sessionId ?? `draft-${agentId}`, discover: sessionId === null });
+      const knownSessionId = optionsRef.current.knownSessionId;
+      const sessionId = knownSessionId ?? null;
+      bindSession({ agentId, sessionId, cwd: DEFAULT_CWD, threadId: sessionId ?? `draft-${agentId}`, discover: knownSessionId === undefined });
     }
     if (readOnly) {
       setStatus("idle");
@@ -579,7 +580,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const threadId = binding?.threadId ?? options.knownSessionId ?? `draft-${agentId}`;
   const ready = !readOnly && status === "ready";
   const runtime = useExternalStoreRuntime({
-    isRunning: !readOnly && (client?.protocolVersion === 2 ? session.state !== "idle" || pendingTurn : v1Running),
+    isRunning: !readOnly && (client?.protocolVersion === 2 ? session.state !== "idle" || pendingTurn || operationKind === "send" : v1Running),
     isDisabled: !ready || sessionChanging, isSendDisabled: operationPending,
     isLoading: status === "connecting" && activeSessionId !== null,
     messages, onNew: append, onCancel, convertMessage, adapters: { attachments: attachmentAdapter,

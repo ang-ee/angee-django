@@ -8,8 +8,18 @@ import { AgentSessionsRail } from "./AgentSessionsRail";
 
 const SESSION_SEARCH_KEY = "session";
 
+declare module "@tanstack/react-router" {
+  interface HistoryState {
+    agentSessionDraft?: true;
+  }
+}
+
 function locationKey(location: Pick<ParsedLocation, "href" | "state">): string {
   return location.state.__TSR_key ?? location.href;
+}
+
+function sessionSelection(location: ParsedLocation): string | null | undefined {
+  return routeSearchParam(location.search, SESSION_SEARCH_KEY) || (location.state.agentSessionDraft === true ? null : undefined);
 }
 
 /** Change the session selection while retaining the route's unrelated search. */
@@ -26,27 +36,21 @@ type RoutedAgentChatProps = Omit<AgentChatProps, "sessionId" | "onSessionCreated
 export function RoutedAgentChat({ active = true, roster, ...chat }: RoutedAgentChatProps): React.ReactElement {
   const navigate = useNavigate();
   const router = useRouter();
-  // Only the default entry that activates this chat can be filled by automatic restoration.
-  const activation = React.useRef<{ pathname: string; defaultEntry?: string } | null>(null);
-  if (!active) activation.current = null;
-  else if (activation.current === null) {
-    const { location } = router.state;
-    activation.current = { pathname: location.pathname, defaultEntry: locationKey(location) };
-  }
-  const pathname = activation.current?.pathname;
-  const entry = useRouterState({ select: ({ location }) => location.pathname === pathname ? locationKey(location) : undefined });
-  if (activation.current && entry !== activation.current.defaultEntry) activation.current.defaultEntry = undefined;
-  const defaultEntry = entry !== undefined && entry === activation.current?.defaultEntry;
+  const pathname = React.useRef<string | undefined>(undefined);
+  if (!active) pathname.current = undefined;
+  else pathname.current ??= router.state.location.pathname;
+  const activePath = pathname.current;
+  const entry = useRouterState({ select: ({ location }) => location.pathname === activePath ? locationKey(location) : undefined });
   const selectedId = useRouterState({
-    select: ({ location }) => location.pathname === pathname
-      ? routeSearchParam(location.search, SESSION_SEARCH_KEY) || undefined
-      : undefined,
+    select: ({ location }) => location.pathname === activePath ? sessionSelection(location) : undefined,
   });
-  const writeSession = React.useCallback((id: string | undefined, replace: boolean) => {
+  const writeSession = React.useCallback((id: string | null, replace: boolean) => {
     const { location } = router.state;
-    if (location.pathname !== activation.current?.pathname || locationKey(router.history.location) !== entry
-      || routeSearchParam(location.search, SESSION_SEARCH_KEY) === id) return false;
-    void navigate({ to: ".", search: agentSessionSearch(id), replace, state: true });
+    if (location.pathname !== pathname.current || locationKey(router.history.location) !== entry || sessionSelection(location) === id) return false;
+    void navigate({
+      to: ".", search: agentSessionSearch(id ?? undefined), replace,
+      state: (previous) => ({ ...previous, agentSessionDraft: id === null ? true : undefined }),
+    });
     return true;
   }, [entry, navigate, router]);
   const onSessionCreated = React.useCallback((id: string, origin: AcpSessionCreation, previousId: string | null) => {
@@ -59,43 +63,41 @@ export function RoutedAgentChat({ active = true, roster, ...chat }: RoutedAgentC
     onSessionCreated={entry === undefined ? undefined : onSessionCreated}
     renderSessionNavigation={entry === undefined ? undefined : (sessions) => (
       <RoutedSessionNavigation roster={roster} sessions={sessions} selectedId={selectedId}
-        entry={entry} defaultEntry={defaultEntry} writeSession={writeSession} />
+        entry={entry} writeSession={writeSession} />
     )}
   />;
 }
 
 function RoutedSessionNavigation({
-  roster, sessions, selectedId, entry, defaultEntry, writeSession,
+  roster, sessions, selectedId, entry, writeSession,
 }: {
   roster: React.ReactNode;
   sessions: AcpSessionNavigation;
-  selectedId?: string;
+  selectedId?: string | null;
   entry: string;
-  defaultEntry: boolean;
-  writeSession: (id: string | undefined, replace: boolean) => boolean;
+  writeSession: (id: string | null, replace: boolean) => boolean;
 }): React.ReactElement {
   const router = useRouter();
   const handled = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
     if (!sessions.ready || locationKey(router.history.location) !== entry) return;
-    if (selectedId === undefined) {
+    if (selectedId === null) {
       handled.current = undefined;
-      if (defaultEntry) {
-        if (sessions.currentId) writeSession(sessions.currentId, true);
-      } else {
-        sessions.select(null);
-      }
+      sessions.select(null);
+    } else if (selectedId === undefined) {
+      handled.current = undefined;
+      if (sessions.currentId) writeSession(sessions.currentId, true);
     } else if (selectedId === sessions.unavailableId) {
-      writeSession(undefined, true);
+      writeSession(null, true);
     } else if (entry !== handled.current && (
       selectedId === sessions.currentId || sessions.select(selectedId, sessions.items.find((item) => item.sessionId === selectedId)?.cwd)
     )) {
       handled.current = entry;
     }
-  }, [defaultEntry, entry, router, selectedId, sessions, writeSession]);
+  }, [entry, router, selectedId, sessions, writeSession]);
   const node = React.useMemo(() => <div className="flex h-full min-h-0 flex-col">
     {roster}
-    <AgentSessionsRail sessions={{ ...sessions, select: (id) => writeSession(id ?? undefined, sessions.currentId === null) }} />
+    <AgentSessionsRail sessions={{ ...sessions, select: (id) => writeSession(id, sessions.currentId === null) }} />
   </div>, [roster, sessions, writeSession]);
   return <PrimaryPanePublisher node={node} />;
 }

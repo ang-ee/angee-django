@@ -39,7 +39,7 @@ export interface AgentChatProps {
   selectedAgentId?: string;
   onSelectAgent?: (id: string) => void;
   fallbackName?: string;
-  sessionId?: string;
+  sessionId?: string | null;
   protocolVersion?: 1 | 2;
   onSessionCreated?: (id: string, origin: AcpSessionCreation, previousId: string | null) => void;
   /** A routed conversation supplies the sessions rail; the ACP runtime owns the session operations. */
