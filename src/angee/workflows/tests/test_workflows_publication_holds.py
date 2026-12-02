@@ -94,6 +94,9 @@ def test_held_workflow_preserves_token_on_stale_save_and_refuses_collection_edit
             Workflow.objects.filter(pk=workflow.pk).update(publication_hold=None)
         with pytest.raises(PublicationHeld):
             workflow.save(update_fields=("publication_hold",))
+        reconstructed = Workflow(pk=workflow.pk, key="stale_detached_identity", name="Detached instance")
+        with pytest.raises(PublicationHeld):
+            reconstructed.save()
 
 
 def test_async_child_uses_held_live_publication(child_graph):

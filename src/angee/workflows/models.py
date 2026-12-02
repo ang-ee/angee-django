@@ -250,7 +250,7 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
         alias = kwargs.get("using") or router.db_for_write(type(self), instance=self)
         previous_name = None
         with transaction.atomic(using=alias):
-            if not creating:
+            if self.pk is not None:
                 current = type(self)._base_manager.using(alias).filter(pk=self.pk).select_for_update(
                     no_key=True,
                 ).values("name", "publication_hold", "published_id", "key", "subject_model").first()
