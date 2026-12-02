@@ -81,6 +81,16 @@ public vault id. See the [knowledge addon](../../src/angee/knowledge/README.md).
 - Record display representation is a backend-emitted metadata fact in the
   `angee.resources` artifact. Frontend code reads that field and keeps only the
   `id` floor; it does not probe candidate display fields.
+- Text search comes from the resource's `record_search_fields` declaration in
+  [`hasura_model_resource`](../../src/angee/graphql/data/hasura.py) or
+  [`hasura_pydantic_resource`](../../src/angee/graphql/data/pydantic_resource.py).
+  Declare readable String fields with a native `iContains` filter; nested input
+  paths such as `title__text` project to canonical row paths such as `title.text`.
+  [`ResourceQuery.textSearchFields`](../../packages/metadata/src/query.ts) uses
+  the record representation only when it supports that same operation. A display
+  label alone does not make a resource searchable; fix the resource declaration.
+  A chosen field remains that field's predicate through flat and grouped reads;
+  declaring several search fields never widens an individual filter into an OR.
 - The composed web manifest is the Tailwind source list: the composer emits
   `runtime/web/tailwind.sources.css` from the declared package sources,
   resolving workspace links to real directories so the dev watcher sees edits.
@@ -995,7 +1005,9 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   record page hides groups that have no records on that page. The shared grouped
   surface owns discovery and paging; board components render its results.
   Explicit `laneSource` boards retain their relation-catalogue contract for empty
-  lanes, drag ordering and lane creation; bounded local collections keep native
+  lanes, drag ordering and lane creation. Their fixed grouping appears as a label,
+  without a remove action; search filters and editable grouping keep their normal
+  controls. Bounded local collections keep native
   client grouping. The read-only `gantt` view kind composes both owners: a
   `ListView` declaring `gantt` and `laneSource` pages its rows, empty ones
   included, through the board's relation-options owner and loads their bars

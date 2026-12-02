@@ -3146,7 +3146,34 @@
       "values": []
      },
      "name": {
-      "filter": null,
+      "filter": {
+       "field": "name",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "isNull",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
       "kind": "scalar",
       "nullable": false,
       "relation": null,
@@ -3348,7 +3375,10 @@
     "integrate.RecordLink"
    ],
    "recordRepresentation": "name",
-   "recordSearchFields": [],
+   "recordSearchFields": [
+    "name",
+    "key"
+   ],
    "requiredCreateFields": [
     "kind",
     "key",

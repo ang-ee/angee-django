@@ -733,6 +733,7 @@ _GRANT_RESOURCE = hasura_pydantic_resource(
         "namespace",
         "caveat_name",
     ],
+    record_search_fields=("subject_label", "role_name"),
     sortable=["subject_label", "subject_type", "role", "role_name", "namespace", "caveat_name"],
     rows=_grant_rows_for,
 )
@@ -746,6 +747,7 @@ _USER_RESOURCE = hasura_model_resource(
     model=User,
     name="users",
     filterable=["id", "first_name", "last_name", "active", "directory"],
+    record_search_fields=("first_name", "last_name"),
     filter_expressions={
         "active": methodcaller("readable", "is_active"),
         "directory": partial(permission_expression, name="list"),
@@ -801,6 +803,7 @@ _REBAC_RELATIONSHIP_RESOURCE = hasura_model_resource(
     model=active_relationship_model(),
     name="rebac_relationships",
     filterable=list(_RELATIONSHIP_FILTER_FIELDS),
+    record_search_fields=("relation", "caveat_name"),
     sortable=list(_RELATIONSHIP_FILTER_FIELDS),
     aggregatable=["id"],
     get_queryset=_admin_relationship_queryset,

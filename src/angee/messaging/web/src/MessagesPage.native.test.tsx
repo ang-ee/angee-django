@@ -35,6 +35,7 @@ const resource = testDataResource("messaging.Message", {
   resourceType: "messaging/message",
   roots: { groups: "messages_groups", aggregate: "messages_aggregate", deletePreview: "preview_delete_message", update: undefined, create: undefined },
   capabilities: ["list", "detail", "delete"], fields, query, recordRepresentation: "title",
+  recordSearchFields: ["title", "preview"],
   typeNames: { filter: "MessageBoolExp", order: "MessageOrderBy" },
 });
 const { Provider, clearClients } = createUiTestProviders({
@@ -133,6 +134,15 @@ test("each message row reads like an email: sender, subject, preview and channel
   await fixture();
   const row = within(screen.getByText("Message 1").closest("tr")!);
   for (const text of ["Billing Desk", "A held reply", "Discussion"]) expect(row.getByText(text)).toBeTruthy();
+});
+
+test("a chosen text field reaches grouped reads without widening into other search fields", async () => {
+  const f = await fixture();
+  const before = f.groupReads();
+  await f.showFilter({ title: { iContains: "Message" } });
+  await waitFor(() => expect(f.groupReads()).toBeGreaterThan(before));
+  const request = f.custom.mock.calls.filter(([request]) => request.meta?.gqlQuery !== ActionSelectionLimit).at(-1)?.[0];
+  expect(request?.meta?.gqlVariables).toHaveProperty("where", { title: { _ilike: "%Message%" } });
 });
 
 test("route edits and browser back clear selection while preserving grouping", async () => {

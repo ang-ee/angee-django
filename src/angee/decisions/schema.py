@@ -118,6 +118,7 @@ _DECISIONS = hasura_model_resource(
     DecisionType, model=Decision, name="decisions",
     filterable=["id", "kind", "assignees", "requester", "is_open", "is_overdue", "can_act", "due_at",
                 *declared_hasura_resource_fields(Decision, "hasura_filterable_fields")],
+    record_search_fields=("kind",),
     sortable=["id", "created_at", "due_at"], aggregatable=["id"], groupable=["kind"],
     insert=False, update=False, delete=False,
     field_id_decode={"assignees": public_pk_decoder(Decision._meta.get_field("assignees").related_model)},

@@ -289,7 +289,11 @@ _EVENT_RESOURCE = hasura_model_resource(
     CalendarEventType,
     model=CalendarEvent,
     name="calendar_events",
-    filterable=["id", "calendar", "series", "start", "end", "all_day", "status", "transparency", "visibility"],
+    filterable=[
+        "id", "title", "location", "calendar", "series", "start", "end", "all_day",
+        "status", "transparency", "visibility",
+    ],
+    record_search_fields=("title", "location"),
     sortable=["start", "end", "title", "created_at", "updated_at"],
     aggregatable=["id"],
     groupable=["calendar", "status", "all_day"],
