@@ -65,6 +65,33 @@ describe("agent chat composition", () => {
     expect(renderPrompt).not.toHaveBeenCalled();
   });
 
+  test("the context inspector removes the old view on navigation and drops late responses", async () => {
+    let resolveLate!: (text: string) => void;
+    const delayed = new Promise<string>((resolve) => { resolveLate = resolve; });
+    const renderPrompt = vi.fn<() => Promise<string>>()
+      .mockResolvedValueOnce("Original view context")
+      .mockReturnValueOnce(delayed)
+      .mockResolvedValueOnce("Current view context");
+    const { Provider } = native(undefined, { renderPrompt });
+    const chat = (sqid: string) => <Provider><AgentChat agentId="agt-1" view={{ ...props.view, sqid }} /></Provider>;
+    const mounted = render(chat("note-original"));
+    await screen.findByPlaceholderText("Message the agent…");
+    fireEvent.click(screen.getByRole("button", { name: "Conversation options" }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Session settings" }));
+    await screen.findByText("Original view context");
+
+    mounted.rerender(chat("note-original"));
+    expect(renderPrompt).toHaveBeenCalledOnce();
+    mounted.rerender(chat("note-delayed"));
+    expect(screen.queryByText("Original view context")).toBeNull();
+    await waitFor(() => expect(renderPrompt).toHaveBeenCalledTimes(2));
+    mounted.rerender(chat("note-current"));
+    await screen.findByText("Current view context");
+    await act(async () => { resolveLate("Late view context"); await delayed; });
+    expect(screen.queryByText("Late view context")).toBeNull();
+    expect(screen.getByText("Current view context")).toBeTruthy();
+  });
+
   test("Stop becomes available when the first prompt has a session to cancel", async () => {
     const agent = new FakeAcpAgent(2);
     agent.startWork = false;

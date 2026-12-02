@@ -61,6 +61,14 @@ def send_bulk_update(
             )
 
 
+record_access_granted = Signal()
+"""A direct record relation was granted (instance, relation, subject).
+
+Receivers run inside the native relationship write transaction. The subject
+is the normalized SubjectRef.
+"""
+
+
 record_access_revoked = Signal()
 """A direct record relation was revoked (instance, relation, subject).
 

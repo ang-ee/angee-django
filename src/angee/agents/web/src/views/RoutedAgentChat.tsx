@@ -80,15 +80,18 @@ function RoutedSessionNavigation({
   const router = useRouter();
   const handled = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
-    if (!sessions.ready || locationKey(router.history.location) !== entry) return;
+    if (locationKey(router.history.location) !== entry) return;
+    if (selectedId && selectedId === sessions.unavailableId) {
+      writeSession(null, true);
+      return;
+    }
+    if (!sessions.ready) return;
     if (selectedId === null) {
       handled.current = undefined;
       sessions.select(null);
     } else if (selectedId === undefined) {
       handled.current = undefined;
       if (sessions.currentId) writeSession(sessions.currentId, true);
-    } else if (selectedId === sessions.unavailableId) {
-      writeSession(null, true);
     } else if (entry !== handled.current && (
       selectedId === sessions.currentId || sessions.select(selectedId, sessions.items.find((item) => item.sessionId === selectedId)?.cwd)
     )) {

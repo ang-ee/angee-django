@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { SimpleImageAttachmentAdapter } from "@assistant-ui/react";
+import { AuthoredEnvelopeError } from "@angee/refine";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -432,6 +433,45 @@ test("native bootstrap prefers the latest open session over newer closed history
   const explicit = await mount(agent, closed, 2, {}, { sessionBootstrap: bootstrap });
   expect(explicit.result.current.sessions.currentId).toBe(closed);
   expect(text(explicit)).toContain("Historical answer");
+});
+
+test("an access change refreshes the saved record and releases private permission prompts while retaining the readable transcript", async () => {
+  const agent = new FakeAcpAgent(2);
+  const sessionId = await agent.history("Shared question", "Shared answer");
+  let permissions = ["inspect", "post"];
+  const hook = await mount(agent, sessionId, 2, {}, {
+    sessionBootstrap: { session_id: sessionId },
+    sessionAccess: () => ({ status: "IDLE", permissions }),
+  });
+  await waitFor(() => expect(hook.result.current.canInspect).toBe(true));
+  const request = agent.ask(sessionId);
+  await waitFor(() => expect(hook.result.current.permissions).toHaveLength(1));
+
+  permissions = ["post"];
+  await act(async () => { await agent.notifyAccess(sessionId, "changed"); await request; });
+  await waitFor(() => expect(hook.result.current.canPost).toBe(true));
+  expect(hook.result.current.contextScope).toBeUndefined();
+  expect(hook.result.current.canInspect).toBe(false);
+  expect(hook.result.current.permissions).toHaveLength(0);
+  expect(hook.result.current.sessions.currentId).toBe(sessionId);
+  expect(text(hook)).toContain("Shared answer");
+});
+
+test("an authoritative endpoint refusal purges the selected session on reconnect", async () => {
+  const agent = new FakeAcpAgent(2);
+  const sessionId = await agent.history("Shared question", "Shared answer");
+  let allowed = true;
+  const hook = await mount(agent, sessionId, 2, {}, {
+    sessionBootstrap: { session_id: sessionId },
+    mint: async () => { if (!allowed) throw new AuthoredEnvelopeError("Access was revoked.", "PERMISSION_DENIED"); },
+  });
+  expect(text(hook)).toContain("Shared answer");
+  allowed = false;
+  act(() => hook.result.current.reconnect());
+  await waitFor(() => expect(hook.result.current.status).toBe("error"));
+  expect(hook.result.current.sessions.currentId).toBeNull();
+  expect(hook.result.current.sessions.unavailableId).toBe(sessionId);
+  expect(text(hook)).toBe("");
 });
 
 test("an empty native bootstrap leaves history unbound and is consumed once", async () => {
