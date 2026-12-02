@@ -21,7 +21,8 @@ export const calendarVariants = tv({
     month: "space-y-2",
     caption:
       "flex h-7 items-center justify-center px-1 text-13 font-semibold text-fg",
-    captionLabel: "text-13 font-semibold text-fg",
+    // A dropdown's label also holds its chevron (react-day-picker's `Dropdown`): one centred row.
+    captionLabel: "inline-flex items-center gap-0.5 text-13 font-semibold text-fg",
     dropdowns: "relative inline-flex items-center gap-2",
     dropdown:
       "absolute inset-0 z-10 size-full cursor-pointer appearance-none border-0 p-0 opacity-0",
