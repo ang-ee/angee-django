@@ -5,7 +5,8 @@ import { cleanup, fireEvent, render, renderHook, screen, waitFor, within } from 
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { Row } from "@angee/metadata";
 import { testDataResource } from "@angee/metadata/testing";
-import { AppRuntimeProvider, ModalsHost, RecordActionBar, ToastProvider, createRouteHref, parsePageActions } from "@angee/ui";
+import type { DataProvider } from "@angee/refine";
+import { AppRuntimeProvider, ModalsHost, RecordActionBar, ToastProvider, createRouteHref, jsonObjectFromUnknown, parsePageActions } from "@angee/ui";
 import { createUiTestProviders } from "@angee/ui/testing";
 
 import { CreateAgentFromTemplate } from "../documents";
@@ -83,12 +84,13 @@ test("template creation reuses a lost response's key, rotates on a confirmed con
   const route = { name: "agents.agent", path: "/agents/$id" };
   function mount(person: string, permissions: string[]) {
     const providers = createUiTestProviders({
-      navigate, resources: [testDataResource(AGENT_MODEL)],
+      navigate, resources: [testDataResource(AGENT_MODEL)], router: true,
       dataProvider: {
-        custom: async ({ meta, payload }) => {
+        custom: async ({ meta, payload }: Parameters<NonNullable<DataProvider["custom"]>>[0]) => {
           if (meta?.gqlMutation !== CreateAgentFromTemplate) throw new Error("Unexpected operation");
-          expect(payload).toMatchObject({ id: "agt_template" });
-          keys.push(payload?.idempotency_key);
+          const variables = jsonObjectFromUnknown(payload);
+          expect(variables).toMatchObject({ id: "agt_template" });
+          keys.push(variables?.idempotency_key);
           if (keys.length === 1) throw new Error("Response lost");
           if (keys.length === 2) return { data: { create_agent_from_template: {
             ok: false, message: "Creation key already spent", code: "CREATION_KEY_CONFLICT",
@@ -100,7 +102,7 @@ test("template creation reuses a lost response's key, rotates on a confirmed con
     const mounted = render(<providers.Provider><AppRuntimeProvider runtime={{
       routeHref: createRouteHref([route]),
       routesByResource: { [AGENT_MODEL]: { collection: "agents.agents", record: { name: route.name, param: "id" } } },
-    }}><TemplateToolbar permissions={permissions} /></AppRuntimeProvider></providers.Provider>);
+    }}><ToastProvider><TemplateToolbar permissions={permissions} /></ToastProvider></AppRuntimeProvider></providers.Provider>);
     return () => { mounted.unmount(); providers.clearClients(); };
   }
   const label = "Create my agent";

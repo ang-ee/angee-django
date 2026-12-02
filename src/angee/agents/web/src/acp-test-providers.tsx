@@ -35,7 +35,7 @@ export function createAcpTestProviders(agent: FakeAcpAgent, protocolVersion: num
     resources: options.sessionBootstrap ? [sessionResource, ...(options.resources ?? [])] : options.resources,
     queryClientConfig: { defaultOptions: { queries: { retry: false, staleTime: Infinity } } },
     dataProvider: {
-      getOne: async ({ id, resource }) => {
+      getOne: async ({ id, resource }: Parameters<DataProvider["getOne"]>[0]) => {
         if (resource !== "agent_sessions" || typeof id !== "string" || !agent.sessions.has(id)) return { data: null };
         const access = options.sessionAccess ? options.sessionAccess(id) : { status: "IDLE", permissions: ["post", "cancel", "inspect"] };
         return { data: access && { id, title: agent.sessions.get(id)?.title, ...access } };
