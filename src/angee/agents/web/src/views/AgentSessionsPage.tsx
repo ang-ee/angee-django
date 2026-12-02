@@ -133,7 +133,8 @@ export function AgentSessionsPage(): React.ReactElement {
               agentId={id}
               view={{ kind: "record", type: "agents/agent", sqid: id }}
               modelHandle={agent.model_handle}
-              sessionId={id === activeId ? selectedSessionId : undefined}
+              sessionId={(id === activeId ? selectedSessionId : undefined)
+                ?? (agent.runs_in_process ? agent.session_id : undefined)}
               onSessionChange={(sessionId) => { if (id === activeId) navigateSession(sessionId); }}
               renderSessionNavigation={(sessions) => id === activeId ? <SessionNavigation rail={rail} sessions={sessions} selectedId={selectedSessionId} navigate={navigateSession} /> : null}
             />;

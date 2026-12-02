@@ -151,6 +151,7 @@ export function resourceRouteIndex(
       : undefined;
     byResource[route.resource] = {
       collection: route.name,
+      ...(route.acceptsQueryFilter ? { queryCollections: [route.name] } : {}),
       ...(recordRoute && recordParam
         ? { record: { name: recordRoute.name, param: recordParam } }
         : {}),
@@ -190,7 +191,7 @@ export class AppRouteProjection {
   readonly homeApp: string | undefined;
   private readonly roots = new Map<string, string | undefined>();
   /** Collection claims grouped by resource, then app. */
-  private readonly claims = new Map<string, Map<string, RuntimeResourceRoutes[]>>();
+  private readonly claims = new Map<string, Map<string | undefined, RuntimeResourceRoutes[]>>();
   /** Record match claims per resource, in every app: a matching row opens there. */
   private readonly recordDestinations = new Map<string, NonNullable<RuntimeResourceRoutes["recordDestinations"]>>();
   private readonly routesByName: ReadonlyMap<string, BaseAddonRoute>;
@@ -246,6 +247,11 @@ export class AppRouteProjection {
       if (this.unavailable.has(route.name)) continue;
       const root = this.rootFor(route);
       const resource = route.resource ?? route.recordModel;
+      if (route.acceptsQueryFilter && (!resource || route.path.includes("$") || (
+        route.recordModel !== undefined && route.recordModel !== resource
+      ))) {
+        throw new Error(`Route "${route.name}" must name one resource and have a static collection path to accept query filters.`);
+      }
       const claimOf = (model: string) => resourceRouteIndex([
         { ...route, resource: model },
         ...routes.filter((child) => child.parent === route.name),
@@ -267,14 +273,16 @@ export class AppRouteProjection {
       }
       if (!resource || !root) {
         canonical.push(route);
-        continue;
+        // An unscoped borrowed route can be an explicit query destination
+        // without becoming the canonical record or collection owner.
+        if (!resource || !route.acceptsQueryFilter || route.resource) continue;
       }
       if (route.path.includes("$")) {
         if (route.resource) resourceRouteIndex([route]); // Same collection contract in every scope.
         continue;
       }
       const claim = claimOf(resource);
-      const apps = this.claims.get(resource) ?? new Map<string, RuntimeResourceRoutes[]>();
+      const apps = this.claims.get(resource) ?? new Map<string | undefined, RuntimeResourceRoutes[]>();
       apps.set(root, [...(apps.get(root) ?? []), claim]);
       this.claims.set(resource, apps);
       // A borrowed model (`recordModel`, as a mount's alias) never claims canonically.
@@ -441,13 +449,16 @@ export class AppRouteProjection {
         (ancestor) => ancestor.name === claim.collection ? true : undefined)) ?? owned?.[0] ?? canonical;
       if (!selected) continue;
       const record = selected.record ?? owned?.find((claim) => claim.record)?.record ?? canonical?.record;
-      const collectionAlternates = new Set([...apps.values()].flatMap((claims) => claims.map((claim) => claim.collection)));
-      if (canonical) collectionAlternates.add(canonical.collection);
-      collectionAlternates.delete(selected.collection);
+      const queryCollections = new Set(canonical?.queryCollections);
+      for (const claims of apps.values()) {
+        for (const claim of claims) {
+          for (const name of claim.queryCollections ?? []) queryCollections.add(name);
+        }
+      }
       result[resource] = {
         ...selected,
         ...(record ? { record } : {}),
-        ...(collectionAlternates.size ? { collectionAlternates: [...collectionAlternates] } : {}),
+        ...(queryCollections.size ? { queryCollections: [...queryCollections] } : {}),
       };
     }
     for (const [resource, destinations] of this.recordDestinations) {

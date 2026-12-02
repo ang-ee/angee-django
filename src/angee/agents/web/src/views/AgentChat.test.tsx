@@ -10,6 +10,7 @@ import { createAcpTestProviders, type AcpProviderOptions } from "../acp-test-pro
 
 import type { AgentRosterItem } from "../documents";
 import { AgentChat } from "./AgentChat";
+import { AgentChatterPane } from "./AgentChatterPane";
 
 const transport = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("../acp-transport", async (original) => ({
@@ -55,7 +56,7 @@ describe("agent chat composition", () => {
   test("the chooser in the bar switches the ACP chat to another agent", async () => {
     const { Provider } = native();
     const agents: AgentRosterItem[] = ["external", "opencode"].map((id) => ({
-      agent_id: id, agent_name: id, status: "running", model_handle: "",
+      agent_id: id, agent_name: id, status: "running", model_handle: "", runs_in_process: false, session_id: null,
     }));
     function Switcher() {
       const [selected, select] = useState("external");
@@ -76,6 +77,31 @@ describe("agent chat composition", () => {
   });
 });
 
+test("keyboard agent selection focuses the visible drawer trigger", async () => {
+  const roster: AgentRosterItem[] = [
+    { agent_id: "agt-1", agent_name: "Scout", status: "running", model_handle: "", runs_in_process: true, session_id: null },
+    { agent_id: "agt-2", agent_name: "Archivist", status: "running", model_handle: "", runs_in_process: true, session_id: null },
+  ];
+  const { Provider } = native(2, { agents: roster, preferredAgentId: "agt-1" });
+  render(<Provider><AgentChatterPane view={props.view} /></Provider>);
+  const original = await screen.findByRole("combobox", { name: "Switch agent" });
+  original.focus();
+  fireEvent.keyDown(original, { key: "ArrowDown" });
+  const scout = await screen.findByRole("option", { name: /Scout/ });
+  const archivist = screen.getByRole("option", { name: /Archivist/ });
+  await waitFor(() => expect(document.activeElement).toBe(scout));
+  fireEvent.keyDown(scout, { key: "ArrowDown" });
+  await waitFor(() => expect(document.activeElement).toBe(archivist));
+  fireEvent.keyDown(archivist, { key: "Enter" });
+
+  await waitFor(() => {
+    const selected = screen.getByRole("combobox", { name: "Switch agent" });
+    expect(selected.textContent).toContain("Archivist");
+    expect(document.activeElement).toBe(selected);
+    expect(original.closest("[hidden]")).not.toBeNull();
+  });
+});
+
 test("renders completed tool sources outside the inspector in live and restored chat", async () => {
   const resource = testDataResource("notes.Note", {
     query: testResourceQuery({ fields: { topic: testQueryField("topic") } }),
@@ -86,12 +112,13 @@ test("renders completed tool sources outside the inspector in live and restored 
       { name: "notes.list", path: "/notes" },
       { name: "notes.inbox", path: "/notes/inbox" },
       { name: "notes.record", path: "/notes/$id" },
+      { name: "notes.redirect", path: "/notes/redirect" },
       { name: "profile", path: "/profile" },
     ]),
     routesByResource: {
       "notes.Note": {
         collection: "notes.list",
-        collectionAlternates: ["notes.inbox"],
+        queryCollections: ["notes.list", "notes.inbox"],
         record: { name: "notes.record", param: "id" },
       },
     },
@@ -118,6 +145,8 @@ test("renders completed tool sources outside the inspector in live and restored 
         references: [
           { model: "notes.Note", id: "nte_1", label: "Summer review note", pointer: "summary", href: "/wrong" },
           { model: "notes.Note", id: "..", label: "Malformed identity" },
+          { model: "notes.Note", id: "new", label: "Create form sentinel" },
+          { model: "notes.Note", id: "\uD800", label: "Malformed Unicode identity" },
         ],
         queries: [
           { resource: "notes.Note", label: "All matching notes", filter },
@@ -125,8 +154,11 @@ test("renders completed tool sources outside the inspector in live and restored 
           { resource: "notes.Note", route: "profile", label: "Unrelated route", filter },
           { resource: "notes.Note", route: "unknown", label: "Unknown route", filter },
           { resource: "notes.Note", route: "notes.record", label: "Record route", filter },
+          { resource: "notes.Note", route: "notes.redirect", label: "Redirect without filter support", filter },
           { resource: "notes.Missing", route: "notes.inbox", label: "Unknown resource", filter },
           { resource: "notes.Note", label: "Empty filter", filter: {} },
+          { resource: "notes.Note", label: "Empty Boolean filter", filter: { AND: [] } },
+          { resource: "notes.Note", label: "Empty alternative", filter: { OR: [filter, {}] } },
           { resource: "notes.Note", label: "Partly invalid filter", filter: { ...filter, forbidden: { exact: "x" } } },
         ],
       },
@@ -153,7 +185,7 @@ test("renders completed tool sources outside the inspector in live and restored 
       const link = screen.getByRole<HTMLAnchorElement>("link", { name: label });
       const url = new URL(link.href);
       expect(url.pathname).toBe(path);
-      expect(JSON.parse(url.searchParams.get("filter")!)).toEqual(filter);
+      expect(JSON.parse(url.searchParams.get("filter")!)).toEqual({ AND: [filter] });
       expect(link.closest("details")).toBeNull();
     }
     expect(screen.getAllByRole("link")).toHaveLength(3);

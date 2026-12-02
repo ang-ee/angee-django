@@ -34,7 +34,9 @@ export interface AgentChatProps {
   modelHandle?: string;
   agents?: readonly AgentRosterItem[];
   onSelectAgent?: (id: string) => void;
-  sessionId?: string;
+  chooserTriggerRef?: React.Ref<HTMLButtonElement>;
+  /** Null is an authoritative fresh session; undefined permits ACP discovery. */
+  sessionId?: string | null;
   protocolVersion?: 1 | 2;
   onSessionChange?: (id: string) => void;
   /** The sessions page supplies its rail; the ACP runtime owns the session operations. */
@@ -68,6 +70,7 @@ function AgentChatContent({
   modelHandle,
   agents,
   onSelectAgent,
+  chooserTriggerRef,
   runtimeState,
 }: AgentChatProps & { runtimeState: AcpRuntime }): React.ReactElement {
   const statusTone = useStatusTone();
@@ -110,6 +113,7 @@ function AgentChatContent({
                   agents={agents}
                   value={agentId}
                   onSelect={onSelectAgent}
+                  triggerRef={chooserTriggerRef}
                   status={status}
                   statusLabel={statusLabel}
                   modelHandle={effectiveModelHandle}

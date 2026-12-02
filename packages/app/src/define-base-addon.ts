@@ -52,6 +52,8 @@ export interface ResourcePageRoutesOptions {
   detailComponent?: RouteComponent;
   /** Model displayed when this route deliberately does not own a resource. */
   recordModel?: string;
+  /** The collection component consumes the resource-view filter URL state. */
+  acceptsQueryFilter?: true;
   recordMatch?: AddonRoute["recordMatch"];
   /** Named shipped view to seed this collection and its record navigation. */
   defaultResourceView?: string;
@@ -80,6 +82,7 @@ export function resourcePageRoutes(
       ...(options.detailComponent ? { indexComponent: component } : { component }),
       ...(resource ? { resource } : {}),
       ...(options.recordModel ? { recordModel: options.recordModel } : {}),
+      ...(options.acceptsQueryFilter ? { acceptsQueryFilter: true } : {}),
       ...(options.recordMatch ? { recordMatch: options.recordMatch } : {}),
       ...(options.menu ? { menu: options.menu } : {}),
       ...(options.defaultResourceView ? { defaultResourceView: options.defaultResourceView } : {}),
