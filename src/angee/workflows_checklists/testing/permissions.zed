@@ -1,0 +1,17 @@
+// A checked record whose check workflow's principal reads and writes it.
+// @rebac_package: workflows_checklists_testing
+// @rebac_schema_revision: 1
+
+definition workflows_checklists_testing/survey {
+    relation reader: auth/user
+    relation writer: auth/user
+    // The workflow that runs this survey's checklist. Its service user gets its
+    // reach here, through the workflow's own `principal` relation.
+    relation checker: workflows/workflow
+    relation admin: angee/role // rebac:const=admin
+
+    permission create = admin->member
+    permission read = reader + writer + checker->principal + admin->member
+    permission write = writer + checker->principal + admin->member
+    permission delete = admin->member
+}

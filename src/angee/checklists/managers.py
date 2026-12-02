@@ -23,7 +23,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import cached_property, reduce
+from functools import cached_property, partial, reduce
 from operator import and_
 from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
@@ -55,6 +55,7 @@ from angee.checklists.contracts import (
     ChecklistFinding,
     ChecklistStatus,
 )
+from angee.checklists.signals import checklist_completed
 from angee.provenance.evidence import EvidenceReference, readable_records
 
 if TYPE_CHECKING:
@@ -771,26 +772,80 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         detail: str = "",
         *,
         evidence: Iterable[models.Model] = (),
+        revision: str | None = None,
     ) -> ResultT:
         """Record one result for item ``key`` on ``record`` under the ambient actor.
 
         The key must be declared by the record's checklist, and ``status`` must be
         an outcome of :class:`~angee.checklists.contracts.ChecklistStatus`: ``not_checked``
-        is the absence of a result, never one. The record's content token is read
-        here and stored with the result, so the caller holds the record's row lock
-        from the reads its check made until this call; otherwise a concurrent edit
-        could be stamped as checked content. Each evidence record must be of a type
+        is the absence of a result, never one. Each evidence record must be of a type
         the recording addon declares on ``checklists/evidence``, and readable by the
         recording actor; actorless recording requires a named system context. The
         result's own ``create`` gate requires the record type's declared write.
+
+        With ``revision``, the token the caller read its facts at, the recorder takes
+        the record's row lock, compares the canonical token and appends, as
+        :meth:`record_batch` does for a whole checklist; a changed token raises
+        :class:`StaleChecklistRevision` and records nothing. Without it the record's
+        current token is read here and stored, so the caller holds the record's row
+        lock from the reads its check made until this call; otherwise a concurrent
+        edit could be stamped as checked content.
         """
 
         finding = ChecklistFinding(key, status, detail, evidence)
         checklist = self._checklist(record)
+        model = type(record)
         with transaction.atomic():
             self._require_policy(record, "create", (finding,))
+            if revision is not None or checklist_completed.has_listeners(model):
+                row_lock_queryset(model, no_key=True).get(pk=record.pk)
             token = self._revision(record)
-            return self._append(record, checklist, finding, token or "")
+            if revision is not None and revision != token:
+                raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")
+            result = self._append(record, checklist, finding, token or "")
+            self._announce_completion(record, checklist, token)
+            return result
+
+    def announce_completion(self, record: ChecklistMixin) -> bool:
+        """Send ``checklist_completed`` after commit when the record's checklist is complete and current.
+
+        The test is the status rule's own: every declared item's latest result is
+        stamped with the record's current content token. It is a fact of the
+        record, not of a reader, so it reads results under no actor. Every
+        recording makes it once it holds the record's row lock, so two recordings
+        that commit together cannot each miss the other's result. A caller may
+        repeat it for a record whose announcement might have been lost; receivers
+        are idempotent by content. Returns whether the signal was scheduled; with
+        no receiver for the record's model it reads nothing.
+        """
+
+        checklist = self._checklist(record)
+        if not checklist_completed.has_listeners(type(record)):
+            return False
+        return self._announce_completion(record, checklist, self._revision(record))
+
+    def _announce_completion(self, record: ChecklistMixin, checklist: Checklist, token: str | None) -> bool:
+        model = type(record)
+        if not token or not checklist.keys or not checklist_completed.has_listeners(model):
+            return False
+        results = self.model._base_manager.filter(
+            **generic_target(record).lookups(self.model, "record"), key__in=checklist.keys,
+        )
+        newer = results.filter(key=models.OuterRef("key")).filter(
+            models.Q(created_at__gt=models.OuterRef("created_at"))
+            | models.Q(created_at=models.OuterRef("created_at"), pk__gt=models.OuterRef("pk")),
+        )
+        current = results.filter(revision=token).exclude(models.Exists(newer)).values("key").distinct().count()
+        if current != len(checklist.keys):
+            return False
+        transaction.on_commit(
+            partial(
+                checklist_completed.send_robust, sender=model,
+                model_label=model._meta.label, object_id=record.pk, revision=token,
+            ),
+            robust=True,
+        )
+        return True
 
     @staticmethod
     def _checklist(record: ChecklistMixin) -> Checklist:
@@ -854,7 +909,9 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             self._require_policy(record, "create", findings)
             if revision is None or revision != self._revision(record):
                 raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")
-            return tuple(self._append(record, checklist, by_key[key], revision) for key in checklist.keys)
+            appended = tuple(self._append(record, checklist, by_key[key], revision) for key in checklist.keys)
+            self._announce_completion(record, checklist, revision)
+            return appended
 
     def _append(
         self, record: ChecklistMixin, checklist: Checklist, finding: ChecklistFinding, token: str,

@@ -89,6 +89,7 @@ dependencies = [
     "angee-work==3.0.0",
     "angee-workflows==3.0.0",
     "angee-workflows-agents==3.0.0",
+    "angee-workflows-checklists==3.0.0",
     "angee-workflows-extraction==3.0.0",
     "angee-workflows-integrate==3.0.0",
     "angee-workflows-messaging==3.0.0",
@@ -222,6 +223,7 @@ angee-webforms-messaging = {workspace = true}
 angee-work = {workspace = true}
 angee-workflows = {workspace = true}
 angee-workflows-agents = {workspace = true}
+angee-workflows-checklists = {workspace = true}
 angee-workflows-extraction = {workspace = true}
 angee-workflows-integrate = {workspace = true}
 angee-workflows-messaging = {workspace = true}
@@ -315,7 +317,8 @@ name = "Integrate does not import workflows"
 type = "forbidden"
 source_modules = ["angee.integrate"]
 forbidden_modules = [
-  "angee.workflows", "angee.workflows_agents", "angee.workflows_extraction", "angee.workflows_integrate",
+  "angee.workflows", "angee.workflows_agents", "angee.workflows_checklists", "angee.workflows_extraction",
+  "angee.workflows_integrate",
   "angee.workflows_messaging", "angee.workflows_parties", "angee.workflows_posts",
 ]
 
@@ -324,7 +327,8 @@ name = "Checklists do not import workflows"
 type = "forbidden"
 source_modules = ["angee.checklists"]
 forbidden_modules = [
-  "angee.workflows", "angee.workflows_agents", "angee.workflows_extraction", "angee.workflows_integrate",
+  "angee.workflows", "angee.workflows_agents", "angee.workflows_checklists", "angee.workflows_extraction",
+  "angee.workflows_integrate",
   "angee.workflows_messaging", "angee.workflows_parties", "angee.workflows_posts",
 ]
 

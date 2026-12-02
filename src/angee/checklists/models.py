@@ -103,6 +103,17 @@ class ChecklistMixin(models.Model):
 
         return None
 
+    def checklist_finding(self, key: str, *, actor: Any) -> ChecklistFinding:
+        """Return the finding for one declared item, from this record's stored facts.
+
+        The rule of one item. It only reads, scoping its reads by ``actor``, and
+        returns ``unresolved`` with the reason in ``detail`` when the item cannot
+        be judged yet. Its caller records the finding, so the checklist stays
+        recorded, never derived. A model whose items are evaluated implements it.
+        """
+
+        raise NotImplementedError(f"{type(self).__name__} must implement checklist_finding().")
+
     def checklist_record(
         self,
         key: str,
@@ -110,10 +121,15 @@ class ChecklistMixin(models.Model):
         detail: str = "",
         *,
         evidence: Iterable[models.Model] = (),
+        revision: str | None = None,
     ) -> ChecklistResult:
-        """Record one result for item ``key`` under the ambient actor; see :meth:`ChecklistResultManager.record`."""
+        """Record one result for item ``key`` under the ambient actor; see :meth:`ChecklistResultManager.record`.
 
-        return _result_model().objects.record(self, key, status, detail, evidence=evidence)
+        ``revision`` is the token the finding was evaluated at; the recorder
+        refuses it when the record has moved on.
+        """
+
+        return _result_model().objects.record(self, key, status, detail, evidence=evidence, revision=revision)
 
     def checklist_revision(self) -> str | None:
         """Capture the canonical revision in the snapshot used for evaluation."""

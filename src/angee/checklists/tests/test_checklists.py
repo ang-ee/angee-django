@@ -48,6 +48,7 @@ from angee.checklists.managers import (
 )
 from angee.checklists.models import ChecklistMixin
 from angee.checklists.schema import ChecklistNode, ChecklistResultChangeGate, resource_filters
+from angee.checklists.signals import checklist_completed
 from angee.checklists.timeline import ChecklistResultKind
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.graphql.node import AngeeNode
@@ -1107,3 +1108,111 @@ def test_capturing_or_publishing_a_checklist_token_requires_evaluation_authority
         assert world.inspection.checklist_revision()
         with pytest.raises(PermissionDenied):
             world.inspection.checklist_record_batch(revision=None, results=())
+
+
+def test_a_model_without_an_item_rule_refuses_to_evaluate(world: Any) -> None:
+    with pytest.raises(NotImplementedError, match="checklist_finding"):
+        world.inspection.checklist_finding("owner", actor=world.writer)
+
+
+def test_recording_against_a_token_refuses_once_the_record_has_moved(world: Any) -> None:
+    with actor_context(world.writer):
+        token = world.inspection.checklist_revision()
+        current = world.inspection.checklist_record("owner", "passed", "Owner on file.", revision=token)
+    assert current.revision == token
+    with system_context(reason="tests.checklists.revision.inputs"):
+        Inspection.objects.filter(pk=world.inspection.pk).update(notes="Revised survey")
+    with actor_context(world.writer), pytest.raises(StaleChecklistRevision):
+        world.inspection.checklist_record("totals", "passed", "Totals agree.", revision=token)
+    assert list(ChecklistResult._base_manager.values_list("key", flat=True)) == ["owner"]
+
+
+@pytest.fixture
+def completions() -> Any:
+    """Receive ``checklist_completed`` for inspections, as a subscriber does."""
+
+    received: list[dict[str, Any]] = []
+
+    def receive(sender: Any, **facts: Any) -> None:
+        received.append({"sender": sender, **{name: facts[name] for name in ("model_label", "object_id", "revision")}})
+
+    checklist_completed.connect(receive, sender=Inspection)
+    try:
+        yield received
+    finally:
+        checklist_completed.disconnect(receive, sender=Inspection)
+
+
+def _record_current(world: Any, *keys: str, status: str = "passed") -> str:
+    """Record the named items against the inspection's current token, as its writer."""
+
+    with actor_context(world.writer):
+        token = world.inspection.checklist_revision()
+        for key in keys:
+            world.inspection.checklist_record(key, status, revision=token)
+    return cast(str, token)
+
+
+def _revise(world: Any, notes: str) -> None:
+    with system_context(reason="tests.checklists.completion.inputs"):
+        Inspection.objects.filter(pk=world.inspection.pk).update(notes=notes)
+
+
+def test_completion_is_announced_after_commit_once_every_item_has_a_current_result(
+    world: Any, completions: list[dict[str, Any]], django_capture_on_commit_callbacks: Any,
+) -> None:
+    *first, last = world.inspection.checklist().keys
+    with django_capture_on_commit_callbacks(execute=True):
+        token = _record_current(world, *first)
+    assert completions == []
+    with django_capture_on_commit_callbacks(execute=True):
+        _record_current(world, last, status="risk")
+        assert completions == []
+    assert completions == [
+        {
+            "sender": Inspection, "model_label": Inspection._meta.label,
+            "object_id": world.inspection.pk, "revision": token,
+        },
+    ]
+
+
+def test_a_record_back_at_earlier_content_is_complete_only_when_its_latest_results_are(
+    world: Any, completions: list[dict[str, Any]], django_capture_on_commit_callbacks: Any,
+) -> None:
+    keys = world.inspection.checklist().keys
+    with django_capture_on_commit_callbacks(execute=True):
+        first = _record_current(world, *keys)
+        _revise(world, "Second survey")
+        _record_current(world, "owner")
+        _revise(world, "Annual survey")
+    assert [fact["revision"] for fact in completions] == [first]
+    with django_capture_on_commit_callbacks(execute=True):
+        assert ChecklistResult.objects.announce_completion(world.inspection) is False
+    assert len(completions) == 1
+    with django_capture_on_commit_callbacks(execute=True):
+        assert _record_current(world, "owner") == first
+    assert [fact["revision"] for fact in completions] == [first, first]
+
+
+def test_every_recording_path_announces_and_a_lost_announcement_can_be_repeated(
+    world: Any, completions: list[dict[str, Any]], django_capture_on_commit_callbacks: Any,
+) -> None:
+    keys = world.inspection.checklist().keys
+    with django_capture_on_commit_callbacks(execute=True), actor_context(world.writer):
+        world.inspection.checklist_record_batch(
+            revision=world.inspection.checklist_revision(), results=[ChecklistFinding(key, "passed") for key in keys],
+        )
+    assert len(completions) == 1
+    with django_capture_on_commit_callbacks(execute=True):
+        assert ChecklistResult.objects.announce_completion(world.inspection) is True
+    assert len(completions) == 2
+    with django_capture_on_commit_callbacks(execute=True):
+        _record(world, "owner", "risk")
+    assert len(completions) == 3
+
+
+def test_completion_is_not_tested_when_nothing_listens(world: Any) -> None:
+    _record_current(world, *world.inspection.checklist().keys)
+    with CaptureQueriesContext(connection) as queries:
+        assert ChecklistResult.objects.announce_completion(world.inspection) is False
+    assert len(queries) == 0

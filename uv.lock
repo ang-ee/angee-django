@@ -90,6 +90,7 @@ members = [
     "angee-work",
     "angee-workflows",
     "angee-workflows-agents",
+    "angee-workflows-checklists",
     "angee-workflows-extraction",
     "angee-workflows-integrate",
     "angee-workflows-messaging",
@@ -221,6 +222,7 @@ dependencies = [
     { name = "angee-work" },
     { name = "angee-workflows" },
     { name = "angee-workflows-agents" },
+    { name = "angee-workflows-checklists" },
     { name = "angee-workflows-extraction" },
     { name = "angee-workflows-integrate" },
     { name = "angee-workflows-messaging" },
@@ -354,6 +356,7 @@ requires-dist = [
     { name = "angee-work", editable = "src/angee/work" },
     { name = "angee-workflows", editable = "src/angee/workflows" },
     { name = "angee-workflows-agents", editable = "src/angee/workflows_agents" },
+    { name = "angee-workflows-checklists", editable = "src/angee/workflows_checklists" },
     { name = "angee-workflows-extraction", editable = "src/angee/workflows_extraction" },
     { name = "angee-workflows-integrate", editable = "src/angee/workflows_integrate" },
     { name = "angee-workflows-messaging", editable = "src/angee/workflows_messaging" },
@@ -2291,6 +2294,27 @@ dependencies = [
 requires-dist = [
     { name = "angee-agents", editable = "src/angee/agents" },
     { name = "angee-base", editable = "src/angee/base" },
+    { name = "angee-jobs", editable = "src/angee/jobs" },
+    { name = "angee-workflows", editable = "src/angee/workflows" },
+]
+
+[[package]]
+name = "angee-workflows-checklists"
+version = "3.0.0"
+source = { editable = "src/angee/workflows_checklists" }
+dependencies = [
+    { name = "angee-base" },
+    { name = "angee-checklists" },
+    { name = "angee-decisions" },
+    { name = "angee-jobs" },
+    { name = "angee-workflows" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-base", editable = "src/angee/base" },
+    { name = "angee-checklists", editable = "src/angee/checklists" },
+    { name = "angee-decisions", editable = "src/angee/decisions" },
     { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-workflows", editable = "src/angee/workflows" },
 ]
