@@ -191,18 +191,18 @@ function AgentChatContent({
           </ThreadPrimitive.Viewport>
           <ThreadPrimitive.ScrollToBottom asChild>
             <Button type="button" variant="secondary" size="iconSm" aria-label={t("chat.scrollToBottom")}
-              className="absolute bottom-3 right-3 z-10 rounded-full disabled:pointer-events-none disabled:opacity-0">
+              className="absolute bottom-3 right-3 z-10 rounded-full data-[disabled]:pointer-events-none data-[disabled]:opacity-0">
               <Glyph name="arrow-down" />
             </Button>
           </ThreadPrimitive.ScrollToBottom>
         </div>
-        <SlashCommandComposer commands={availableCommands}>
-          <ComposerPrimitive.Root className={page ? `w-full max-w-3xl rounded-2xl border border-border-subtle bg-sheet p-4 shadow-sm ${empty ? "mb-auto" : "mt-3"}` : "border-t border-border-subtle p-3"}>
+        <SlashCommandComposer commands={availableCommands} className={page ? `w-full max-w-3xl ${empty ? "mb-auto" : "mt-3"}` : undefined}>
+          <ComposerPrimitive.Root className={page ? "rounded-2xl border border-border-subtle bg-sheet p-4 shadow-sm focus-within:focus-ring" : "border-t border-border-subtle p-3"}>
             <MessageComposer
               input={
                 <ComposerPrimitive.Input
                   ref={composerRef}
-                  render={<Textarea size="md" resize="none" />}
+                  render={<Textarea size={page ? "lg" : "md"} presentation={page ? "document" : undefined} resize="none" />}
                   rows={3}
                   placeholder={ready ? placeholder : t(`chat.status.${status}`)}
                   aria-label={placeholder}
