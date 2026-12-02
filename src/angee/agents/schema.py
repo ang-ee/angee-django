@@ -311,7 +311,7 @@ class AgentChatTarget:
     session_id: PublicID | None = None
 
     @classmethod
-    def from_agent(cls, agent: AgentModel, *, model_handle: str, session: Any) -> AgentChatTarget:
+    def from_agent(cls, agent: AgentModel, *, model_handle: str, session_id: str | None) -> AgentChatTarget:
         """Project an already admitted chat target for the current caller."""
 
         return cls(
@@ -321,7 +321,7 @@ class AgentChatTarget:
             model_handle=model_handle,
             runs_in_process=agent.runs_in_process,
             can_start=agent.has_access("call"),
-            session_id=PublicID(str(session.sqid)) if session is not None else None,
+            session_id=PublicID(session_id) if session_id is not None else None,
         )
 
 
@@ -595,9 +595,9 @@ class AgentSessionQuery:
         user = session_user(info)
         agents = tuple(Agent.objects.callable_for_user(user, permission="connect"))
         handles = Agent.objects.readable_model_handles(agents, actor=user)
-        sessions = AgentSessionModel.objects.current_for_agents(agents, actor=user)
+        sessions = AgentSessionModel.objects.current_ids_for_agents(agents, actor=user)
         return [
-            AgentChatTarget.from_agent(agent, model_handle=handles.get(agent.pk, ""), session=sessions.get(agent.pk))
+            AgentChatTarget.from_agent(agent, model_handle=handles.get(agent.pk, ""), session_id=sessions.get(agent.pk))
             for agent in agents
         ]
 
@@ -612,9 +612,9 @@ class AgentSessionQuery:
         agent = Agent.objects.chat_for_actor()
         if agent is None:
             return None
-        session = AgentSessionModel.objects.current_for_agent(agent)
+        session_id = AgentSessionModel.objects.current_id_for_agent(agent)
         return AgentChatTarget.from_agent(
-            agent, model_handle=agent.readable_model_handle(current_actor()), session=session,
+            agent, model_handle=agent.readable_model_handle(current_actor()), session_id=session_id,
         )
 
 
