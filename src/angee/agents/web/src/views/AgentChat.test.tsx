@@ -62,6 +62,30 @@ describe("agent chat composition", () => {
     expect(renderPrompt).not.toHaveBeenCalled();
   });
 
+  test("Stop becomes available when the first prompt has a session to cancel", async () => {
+    const agent = new FakeAcpAgent(2);
+    agent.startWork = false;
+    let completeModel!: () => void;
+    const configuring = new Promise<void>((resolve) => { completeModel = resolve; });
+    agent.beforeModelChange = vi.fn(() => configuring);
+    const Provider = native(agent, { modelHandle: "alternate" });
+    render(<Provider><AgentChat agentId="agt-1" /></Provider>);
+    const input = await screen.findByPlaceholderText("Message the agent…");
+    fireEvent.change(input, { target: { value: "Start working" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(agent.beforeModelChange).toHaveBeenCalledOnce());
+    const stop = screen.getByRole<HTMLButtonElement>("button", { name: "Stop" });
+    expect(stop.disabled).toBe(true);
+    expect(agent.promptCalls).toBe(0);
+
+    await act(async () => { completeModel(); await configuring; });
+    await waitFor(() => expect(agent.promptCalls).toBe(1));
+    await waitFor(() => expect(stop.disabled).toBe(false));
+    fireEvent.click(stop);
+    await waitFor(() => expect(agent.sessions.get("s-1")?.stopReason).toBe("cancelled"));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Stop" })).toBeNull());
+  });
+
   test("pending and active View As pause ACP and returning restores the real conversation", async () => {
     const agent = new FakeAcpAgent(2);
     const saved = await agent.history("Real conversation", "Real answer");
