@@ -34,7 +34,7 @@ const choices: v1.PermissionOption[] = [
 export class FakeAcpAgent {
   readonly sessions = new Map<string, FakeSession>();
   readonly peers = new Set<Peer>();
-  readonly restored: Array<{ method: string; sessionId: string; replayFrom?: v2.ReplayFrom | null }> = [];
+  readonly restored: Array<{ method: string; sessionId: string; cwd?: string; replayFrom?: v2.ReplayFrom | null }> = [];
   readonly permissions: Array<v1.RequestPermissionResponse | v2.RequestPermissionResponse> = [];
   readonly opened: AcpTransport[] = [];
   readonly initialized: number[] = [];
@@ -47,6 +47,7 @@ export class FakeAcpAgent {
   failPrompt = false;
   repeatCursor = false;
   imageSupported = false;
+  beforeList?: () => Promise<void>;
   beforeModelChange?: () => Promise<void>;
   private session = 0;
   private turn = 0;
@@ -93,7 +94,7 @@ export class FakeAcpAgent {
           return { configOptions: [] };
         })
         .onRequest(v2.methods.agent.session.resume, async ({ params, client }) => {
-          this.restored.push({ method: "session/resume", sessionId: params.sessionId, replayFrom: params.replayFrom });
+          this.restored.push({ method: "session/resume", sessionId: params.sessionId, cwd: params.cwd, replayFrom: params.replayFrom });
           const session = this.sessions.get(params.sessionId);
           if (!session) throw v2.RequestError.resourceNotFound(params.sessionId);
           peer.sessionId = session.id;
@@ -139,9 +140,9 @@ export class FakeAcpAgent {
       });
       transport = { ...lifecycle, protocolVersion: 2, stream: v2.ndJsonStream(toAgent.writable, toClient.readable) };
     } else {
-      const restore = async (sessionId: string, client: v1.AgentContext, method: string) => {
+      const restore = async ({ sessionId, cwd }: Pick<v1.LoadSessionRequest, "sessionId" | "cwd">, client: v1.AgentContext, method: string) => {
         peer.sessionId = sessionId;
-        this.restored.push({ method, sessionId });
+        this.restored.push({ method, sessionId, cwd });
         const session = this.sessions.get(sessionId);
         if (!session) throw v1.RequestError.resourceNotFound(sessionId);
         if (method === "session/load") for (const note of session.v1History) await client.notify(v1.methods.client.session.update, note);
@@ -160,8 +161,8 @@ export class FakeAcpAgent {
           this.created.push(params);
           const sessionId = this.create(); peer.sessionId = sessionId; return { sessionId };
         })
-        .onRequest(v1.methods.agent.session.load, ({ params, client }) => restore(params.sessionId, client, "session/load"))
-        .onRequest(v1.methods.agent.session.resume, ({ params, client }) => restore(params.sessionId, client, "session/resume"))
+        .onRequest(v1.methods.agent.session.load, ({ params, client }) => restore(params, client, "session/load"))
+        .onRequest(v1.methods.agent.session.resume, ({ params, client }) => restore(params, client, "session/resume"))
         .onRequest(v1.methods.agent.session.list, ({ params }) => this.list(params.cursor))
         .onRequest(v1.methods.agent.session.prompt, ({ params }) => {
           this.prompts.push(params);
@@ -237,8 +238,8 @@ export class FakeAcpAgent {
     }));
   }
 
-  async history(title: string, text: string): Promise<string> {
-    const id = this.create(title);
+  async history(title: string, text: string, cwd?: string): Promise<string> {
+    const id = this.create(title, cwd);
     this.get(id).messageIds.push(`history-user-${id}`);
     await this.emitV2({ sessionId: id, update: { sessionUpdate: "user_message", messageId: `history-user-${id}`, content: [{ type: "text", text: title }] } });
     await this.state(id, "running");
@@ -253,8 +254,9 @@ export class FakeAcpAgent {
 
   close(): void { for (const transport of this.opened) transport.close(); }
 
-  private list(cursor?: string | null): v1.ListSessionsResponse {
+  private async list(cursor?: string | null): Promise<v1.ListSessionsResponse> {
     this.listCalls += 1;
+    await this.beforeList?.();
     const all = [...this.sessions.values()].reverse();
     const start = Number(cursor ?? 0);
     const sessions = all.slice(start, start + 2).map(({ id, title, cwd, updatedAt }) => ({ sessionId: id, title, cwd, updatedAt }));

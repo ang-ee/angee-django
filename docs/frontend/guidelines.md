@@ -1682,6 +1682,8 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
 - **Agent sessions are URL selections, created on intent.** The
   [routed chat](../../src/angee/agents/web/src/views/RoutedAgentChat.tsx)
   owns `?session=` and the primary pane for the sessions page and page chat widget.
+  Optional `sessionCwd` carries an external session's working directory for
+  reload, shared links, and browser history. New and agent switches clear it.
   The first session restores, starts, or opens from history by replacing the
   empty selection. Later New and history selections push a location. At bind
   time an explicit session or draft takes precedence over the native endpoint's
