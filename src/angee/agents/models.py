@@ -2562,13 +2562,15 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
         with transaction.atomic():
             # Serialize lifecycle updates while permitting unrelated FK inserts.
             locked = type(agent).system_queryset().lock_if_supported(no_key=True).get(pk=agent.pk)
-            actor = locked.require_access("call", actor)
+            session = self.model(agent=locked, user=user, context=admitted_view_context(locked, context))
+            session.require_access("create", actor)
             blocker = locked.chat_blocker()
             if blocker:
                 raise ValidationError({"agent": blocker})
-            session = self.with_actor(actor).create(
-                agent=locked, user=user, context=admitted_view_context(locked, context),
-            )
+            # The proposed-row rule authorizes this specific edge. Starting a
+            # session does not also grant write access to the Agent definition.
+            session.sudo(reason="agents.session.start").save(force_insert=True)
+            session.unsudo()
             with system_context(reason="agents.session.initial_access"):
                 if user is not None:
                     session.system_grant_record_access("contributor", user)
@@ -2669,7 +2671,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         """Match a conversation to a workflow subject without revealing the retained envelope."""
 
         self.require_access("read", actor)
-        return self.agent_id == agent.pk and type(self).system_queryset().filter(pk=self.pk, context=context).exists()
+        return self.agent_id == agent.pk and type(self)._base_manager.filter(pk=self.pk, context=context).exists()
 
     def post(
         self, text: str, *, context: Mapping[str, Any] = MappingProxyType({}), actor: Any = None,
@@ -2696,16 +2698,17 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 raise ValidationError({"session": session_blocker})
             if agent_blocker := locked.agent.chat_blocker():
                 raise ValidationError({"agent": agent_blocker})
-            turns = locked.turns.with_actor(actor)
-            next_index = int(turns.aggregate(last=models.Max("index"))["last"] or 0) + 1
-            turn = turns.create(
+            next_index = int(locked.turns.with_actor(actor).aggregate(last=models.Max("index"))["last"] or 0) + 1
+            turn = self.turn_model()(
                 session=locked, index=next_index, prompt=prompt,
                 context=admitted_view_context(locked.agent, context),
             )
+            turn.require_access("create", actor)
+            turn.sudo(reason="agents.turn.post").save(force_insert=True)
+            turn.unsudo()
             if not locked.title:
                 locked.title = prompt[:200]
-                with system_context(reason="agents.session.first_title"):
-                    locked.save(update_fields=["title", "updated_at"])
+                locked.sudo(reason="agents.session.first_title").save(update_fields=["title", "updated_at"])
             self.enqueue_execution(expires=dispatch_expires)
             self.refresh_from_db()
         return turn
@@ -2754,7 +2757,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                     active = current.status in ACTIVE_TURN_STATUSES
                     current.mark_canceled()
                     if active and locked.status != SessionStatus.CLOSED:
-                        locked.mark_idle()
+                        locked.sudo(reason="agents.session.cancel_turn").mark_idle()
                     locked._enqueue_pending_turn()
                 turn.refresh_from_db()
             self.refresh_from_db()
@@ -3002,7 +3005,9 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         """
 
         self.require_access("read", actor)
-        updates = type(self).system_queryset().values_list("updates", flat=True).get(pk=self.pk)
+        # A reader's raw journal is field-redacted. This owner reads storage
+        # only after the native row check and returns the public projection.
+        updates = type(self)._base_manager.using(self._state.db).values_list("updates", flat=True).get(pk=self.pk)
         calls: dict[str, str] = {}
         for position, update in enumerate(updates):
             kind = update.get("sessionUpdate")
@@ -3093,7 +3098,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         self.require_access("read", actor)
         if self.created_by_id is None or actor_user_id(to_subject_ref(actor)) != self.created_by_id:
             raise PermissionDenied("Tool progress belongs to the turn author.")
-        saved = type(self).system_queryset().only("updates").get(pk=self.pk)
+        saved = type(self)._base_manager.using(self._state.db).only("updates").get(pk=self.pk)
         return tuple((call.title, call.status) for call in saved.tool_calls())
 
     def tool_calls(self, *names: str) -> tuple[ToolCall, ...]:
