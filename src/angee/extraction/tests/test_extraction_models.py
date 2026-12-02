@@ -20,13 +20,12 @@ from django.db.models.deletion import PROTECT
 from rebac import actor_context, generic_target, system_context
 from tests.mtidemo.models import MtiChild
 
+from angee.agents.backends import InferenceDiagnostic
 from angee.base.fields.state import StateField
 from angee.base.models.derived import DerivedFrom
 from angee.base.testing.locks import submit, wait_for_lock
 from angee.extraction.acquisition import PageCarrier, PartCarrier
-from angee.extraction.contracts import (
-    Source,
-)
+from angee.extraction.contracts import PipelineError, Source
 from angee.extraction.managers import StaleExtraction
 from angee.extraction.testing.fixtures import SCHEMA
 from angee.extraction.testing.fixtures import evidence as evidence
@@ -144,7 +143,12 @@ def test_retained_inference_admission_settles_without_reading_sources(evidence, 
     row = retain()
     unresolved = replace(values["result"], provider_metadata={"unresolved_reasons": ["missing total"]})
     pending = retain(result=unresolved, request_key="unresolved")
-    held = retain(result=unresolved, request_key="held", error_code="source_hold")
+    diagnostic = PipelineError(
+        "Private provider detail.", stage="inference", code="request_failed",
+        diagnostic=InferenceDiagnostic.CONTEXT_LIMIT,
+    )
+    held = retain(result=unresolved, request_key="held", error_code="source_hold", failure=diagnostic)
+    replay = retain(result=unresolved, request_key="held", error_code="source_hold", failure=diagnostic)
     monkeypatch.setattr(Extraction, "document_sources", lambda self: pytest.fail("Admission must not read sources."))
 
     assert row.inference_admission(allow_inference=True, identity_mapping={}) == "unchanged"
@@ -152,6 +156,11 @@ def test_retained_inference_admission_settles_without_reading_sources(evidence, 
     assert pending.inference_admission(allow_inference=True, identity_mapping={}) == "infer"
     assert row.retained_inference_parts() == row.document_parts()
     assert held.retained_inference_parts() == ()
+    assert held.pk == replay.pk
+    assert held.outcome["code"] == "source_hold"
+    assert replay.diagnostics == held.diagnostics
+    assert held.diagnostics[0].code is InferenceDiagnostic.CONTEXT_LIMIT
+    assert "Private provider detail." not in repr(held.outcome)
 
 
 @pytest.mark.django_db(transaction=True)

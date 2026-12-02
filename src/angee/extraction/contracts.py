@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 from django.db.models import TextChoices
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
+from angee.agents.backends import InferenceDiagnostic
 from angee.base.models.identity import public_id_of
 from angee.extraction.enums import ExtractionRole, ExtractionSourceKind
 from angee.provenance.evidence import EvidenceReference
@@ -58,6 +59,18 @@ class CurrentExtraction[ExtractionT: Extraction]:
     identity_authority: ExtractionT | None
 
 
+class ExtractionDiagnostic(BaseModel):
+    """One reader-safe inference reason at a retained processing stage."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    stage: str
+    code: InferenceDiagnostic
+
+    @property
+    def message(self) -> str:
+        return self.code.message
+
+
 class _Outcome(BaseModel):
     """Facts shared by the two exclusive retained revision outcomes."""
 
@@ -68,6 +81,7 @@ class _Outcome(BaseModel):
     document: dict[str, Any] = Field(default_factory=dict)
     request_digest: str
     identity_correspondence: dict[str, Any] | None = None
+    diagnostics: tuple[ExtractionDiagnostic, ...] | None = None
 
 
 class SucceededOutcome(_Outcome):
@@ -199,6 +213,7 @@ class PipelineError(RuntimeError):
         code: str = "",
         metadata: dict[str, Any] | None = None,
         usage_delta: Mapping[str, int] | None = None,
+        diagnostic: InferenceDiagnostic | None = None,
     ) -> None:
         super().__init__(message)
         self.parts = tuple(parts)
@@ -206,3 +221,4 @@ class PipelineError(RuntimeError):
         self.code = code
         self.metadata = dict(metadata or {})
         self.usage_delta = dict(usage_delta or {})
+        self.diagnostic = diagnostic
