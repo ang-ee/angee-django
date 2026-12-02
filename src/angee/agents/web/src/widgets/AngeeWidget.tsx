@@ -5,7 +5,7 @@ import {
   useRouteHref, useRuntimeAuth, type DashboardWidgetRenderProps,
 } from "@angee/ui";
 
-import { HomeAgent } from "../documents";
+import { CHAT_AVAILABILITY_MODELS, HomeAgent } from "../documents";
 import { useAgentsT } from "../i18n";
 import { AgentChat } from "../views/AgentChat";
 import { RoutedAgentChat } from "../views/RoutedAgentChat";
@@ -15,7 +15,7 @@ export default function AngeeWidget({ presentation }: DashboardWidgetRenderProps
   const t = useAgentsT();
   const { user } = useRuntimeAuth();
   const routeHref = useRouteHref();
-  const query = useAuthoredQuery(HomeAgent, {}, { models: ["agents.Agent", "agents.InferenceModel"], errorNotification: false });
+  const query = useAuthoredQuery(HomeAgent, {}, { models: CHAT_AVAILABILITY_MODELS, errorNotification: false });
   const agent = query.data?.home_agent;
   const greeting = user?.name ? t("home.greeting", { name: user.name }) : t("home.greetingAnonymous");
 

@@ -9,6 +9,8 @@ Native scoped documents also exercise the synthetic-request MCP execution bounda
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
@@ -45,6 +47,7 @@ from rebac import (
 from rebac.backends import LocalBackend, backend, reset_backend
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
+from strawberry.schema.config import StrawberryConfig
 from tests.scopedemo.models import Scope, ScopedDoc
 
 from angee.graphql.actions import ActionResult, action_guard, session_user
@@ -96,6 +99,38 @@ def test_domain_arguments_and_non_null_defaults_execute_without_breaking_registr
 
 
 @strawberry.type
+class ReportValue:
+    amount: Decimal
+
+
+@strawberry.type
+class ScalarQuery:
+    @strawberry.field
+    def scalar_value(self, report_date: date, minimum: Decimal) -> ReportValue:
+        assert report_date == date(2026, 11, 1)
+        return ReportValue(amount=minimum)
+
+
+def test_date_and_decimal_use_native_string_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    schema = strawberry.Schema(query=ScalarQuery, config=StrawberryConfig(auto_camel_case=False))
+    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(
+        lambda cls: SimpleNamespace(graphql_schema=lambda name: schema._schema),
+    ))
+    tool = _compile(GraphQLTool(
+        operation="scalar_value",
+        name="scalar_value",
+        fields=("amount",),
+        args=("report_date", "minimum"),
+        description="Read the invented exact amount as of the given date.",
+    ))
+    assert tool.parameters["properties"] == {"report_date": {"type": "string"}, "minimum": {"type": "string"}}
+    variables = tool._variables({"report_date": "2026-11-01", "minimum": "123.45"})
+    result = graphql_sync(schema._schema, tool.document, variable_values=variables)
+    assert result.errors is None
+    assert result.data == {"scalar_value": {"amount": "123.45"}}
+
+
+@strawberry.type
 class AnchorT:
     """A third object level — only reachable by an (illegal) depth-3 projection."""
 
@@ -114,7 +149,7 @@ class OutlineEntryT:
 class MarkdownT:
     body: str
     body_hash: str
-    outline: list[OutlineEntryT]
+    outline: list[OutlineEntryT] = strawberry.field(description="Headings in document order.")
 
 
 @strawberry.type
@@ -126,10 +161,10 @@ class BacklinkT:
 
 @strawberry.type
 class PageT:
-    id: strawberry.ID
-    title: str
+    id: strawberry.ID = strawberry.field(description="Public identity of the page.")
+    title: str = strawberry.field(description="Title as stored in the source.")
     kind: str
-    markdown: MarkdownT | None
+    markdown: MarkdownT | None = strawberry.field(description="Markdown source and its revision.")
     backlinks: list[BacklinkT]
 
 
@@ -298,7 +333,9 @@ def test_flat_spec_still_compiles() -> None:
         "kind": "note",
     }
     assert compiled.output_schema is not None
-    assert compiled.output_schema["properties"]["sqid"] == {"type": "string"}
+    assert compiled.output_schema["properties"]["sqid"] == {
+        "type": "string", "description": "Public identity of the page.",
+    }
 
 
 @pytest.mark.usefixtures("tiny_schema")
@@ -319,20 +356,25 @@ def test_nested_spec_compiles_to_a_nested_document() -> None:
 
 
 @pytest.mark.usefixtures("tiny_schema")
-def test_nested_output_schema_describes_objects_and_arrays() -> None:
-    """The advertised output schema mirrors the nested object/array shape."""
+def test_nested_output_schema_describes_projected_graphql_fields() -> None:
+    """FastMCP advertises GraphQL field descriptions with the projected shape."""
 
-    schema = _compile(_read_page()).output_schema
+    schema = _compile(_read_page()).to_mcp_tool().outputSchema
     assert schema is not None
     properties = schema["properties"]
 
+    assert properties["sqid"] == {"type": "string", "description": "Public identity of the page."}
+    assert properties["title"] == {"type": "string", "description": "Title as stored in the source."}
+    assert properties["kind"] == {"type": "string"}
     assert properties["markdown"] == {
         "type": "object",
+        "description": "Markdown source and its revision.",
         "properties": {
             "body": {"type": "string"},
             "body_hash": {"type": "string"},
             "outline": {
                 "type": "array",
+                "description": "Headings in document order.",
                 "items": {
                     "type": "object",
                     "properties": {

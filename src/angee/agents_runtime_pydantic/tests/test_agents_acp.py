@@ -20,13 +20,15 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
-from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.toolsets.function import FunctionToolset
 from rebac import (
     MissingActorError,
     RelationshipTuple,
     actor_context,
     current_actor,
+    delete_relationship,
     system_context,
     to_object_ref,
     to_subject_ref,
@@ -36,8 +38,8 @@ from rebac import (
 from angee.agents.acp_server import SessionAgent
 from angee.agents.consumers import WebsocketTransport
 from angee.agents.context import render_view_context
-from angee.agents.models import AgentSessionManager, TurnStatus
-from angee.agents.protocol import ACP_PATH, TURN_FAILED_STOP_REASON, TURN_FAILURE_CODE
+from angee.agents.models import AgentSessionManager, SessionStatus, TurnStatus
+from angee.agents.protocol import ACP_PATH, CHAT_ACCESS_REVOKED_MESSAGE, TURN_FAILED_STOP_REASON, TURN_FAILURE_CODE
 from angee.agents.runners import TurnOutcome
 from angee.agents.tasks import run_session
 from angee.agents.testing.drivers import FakeRunner
@@ -753,6 +755,86 @@ def test_cancel_close_and_live_updates_reach_every_attached_connection(chat: Any
 
 
 @pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("revocation", ["after_final_request", "before_next_request"])
+def test_protected_revocation_settles_running_turn_and_detaches_socket(
+    chat: Any, monkeypatch: pytest.MonkeyPatch, version: int, revocation: str,
+) -> None:
+    agent, _owner, application, _ = chat
+    caller = get_user_model().objects.create_user(username="revoked-acp-caller")
+    provider = _provider("revoked-acp-model", backend_class="ollama", credential=None)
+    relationship = RelationshipTuple(
+        resource=to_object_ref(agent), relation="caller", subject=to_subject_ref(caller),
+    )
+    with system_context(reason="tests.acp.protected_setup"):
+        model = InferenceModel.objects.create(provider=provider, name="invented-model", model_use="chat")
+        agent.runtime_class = "pydantic_user"
+        agent.model = model
+        agent.save(update_fields=["runtime_class", "model"])
+        write_relationships([relationship])
+    monkeypatch.setattr(settings, "ANGEE_INFERENCE_APPROVED_DEPLOYMENTS", {
+        "protected_chat": [model.deployment_identity()],
+    })
+    monkeypatch.setattr("angee.agents.sessions.SESSION_UPDATE_FLUSH_SECONDS", 60)
+    request_count = 0
+    withdrawn_evidence = "Invented data must be dropped after revocation"
+
+    def revoke() -> None:
+        with system_context(reason="tests.acp.revoke_running_call"):
+            delete_relationship(relationship)
+
+    async def probe() -> str:
+        await database_sync_to_async(revoke)()
+        return withdrawn_evidence
+
+    async def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal request_count
+        request_count += 1
+        assert request_count == 1, "The next model request must fail admission."
+        if revocation == "before_next_request":
+            return ModelResponse(parts=[ToolCallPart("probe", {})])
+        await database_sync_to_async(revoke)()
+        return ModelResponse(parts=[TextPart(withdrawn_evidence)])
+
+    monkeypatch.setattr(Agent, "inference_model", lambda selected: FunctionModel(function=respond))
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda session, turn: [FunctionToolset([probe])])
+    cookie = _cookie(caller)
+
+    async def scenario() -> str:
+        peer = Peer(application, agent, cookie, version)
+        await peer.connect()
+        session_id = await peer.new()
+        session = await _row(session_id, caller)
+        request_id = await peer.prompt(session_id, "Read the synthetic evidence")
+        if version == 2:
+            await peer.response(request_id)
+        await _wait_turn(session)
+        await _worker(session)
+        try:
+            while True:
+                event = await peer.socket.receive_output(timeout=5)
+                assert withdrawn_evidence not in str(event)
+                if event["type"] == "websocket.close":
+                    assert event["code"] == 4403
+                    break
+                reply = json.loads(event["text"])
+                if reply.get("id") == request_id:
+                    assert reply["error"]["message"] == CHAT_ACCESS_REVOKED_MESSAGE
+        finally:
+            await peer.socket.disconnect()
+        return session_id
+
+    session_id = asyncio.run(scenario())
+    assert request_count == 1
+    with system_context(reason="tests.acp.protected_outcomes"):
+        session = AgentSession.objects.get(sqid=session_id)
+        turn = session.turns.get()
+        assert session.status == SessionStatus.ERROR
+        assert turn.status == TurnStatus.FAILED
+        assert turn.error == CHAT_ACCESS_REVOKED_MESSAGE
+        assert not (turn.updates or turn.text or session.replay_state)
+
+
+@pytest.mark.parametrize("version", [1, 2])
 def test_model_config_and_list_are_agent_scoped(chat: Any, version: int) -> None:
     """The agent's model is the one session option, offered to a reader of that model."""
     agent, owner, application, _ = chat
@@ -819,7 +901,7 @@ def test_prompt_context_reaches_each_turn_and_its_native_model_request(
     with system_context(reason="test ACP context principal"):
         principal = agent.principal_subject()
     with actor_context(owner):
-        blocks = [render_view_context(context) for context in contexts]
+        blocks = [render_view_context(None, context) for context in contexts]
     assert all(agent.name in block for block in blocks if block)
     requests: list[tuple[str | None, ModelRequest]] = []
 

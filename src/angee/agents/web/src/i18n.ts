@@ -14,9 +14,10 @@ export const enAgentsMessages: Record<string, string> = {
   "agent.tabService": "Service",
   "agent.tabWorkspace": "Workspace",
   "agent.tabChat": "Chat",
-  "agent.noRunningAgent": "No agent yet",
   "agent.chatUnavailable":
     "The agent isn't running yet — provision it to start chatting.",
+  "agent.noChatAgent": "No agent yet",
+  "agent.rosterFailed": "Could not load the agents available to chat.",
   "agent.setupAssistant": "Set up your assistant",
 
   "home.greeting": "What do you want to do, {name}?",
@@ -30,12 +31,13 @@ export const enAgentsMessages: Record<string, string> = {
   // AgentChat — the live ACP chat surface (header, composer, settings cog).
   "chat.title": "Agent",
   "chat.resolving": "Connecting to your agent…",
-  "chat.empty": "Ask the agent about what you're looking at — it has the notes tools.",
+  "chat.empty": "Ask the agent about your work.",
   "chat.placeholder": "Message the agent…",
   "chat.namedPlaceholder": "Message {name}…",
   "chat.send": "Send",
   "chat.stop": "Stop",
   "chat.copy": "Copy",
+  "chat.toolSources": "Tool sources",
   "chat.scrollToBottom": "Scroll to latest",
   "chat.commands": "Slash commands",
   "chat.commandsEmpty": "No matching commands",
@@ -44,13 +46,12 @@ export const enAgentsMessages: Record<string, string> = {
   "chat.viewAttachment": "Current view",
   "chat.attachView": "Attach current view",
   "chat.inspectContext": "View context",
-  "chat.clear": "Clear",
+  "chat.newConversation": "New conversation",
   "chat.reconnect": "Reconnect",
   "chat.settings": "Session settings",
   // Dense top bar: the agent (session/thread) chooser + the ⋯ overflow menu.
   "chat.switchAgent": "Switch agent",
   "chat.conversationOptions": "Conversation options",
-  "chat.running": "Running",
   "chat.model": "Model",
   "chat.viewLabel": "View",
   "chat.viewOf": "{kind} · {type}",
@@ -77,9 +78,8 @@ export const enAgentsMessages: Record<string, string> = {
   "permission.reason": "Reason (optional)",
 
   // AgentSessionsPage — the full-page sessions view (left rail + conversation).
-  "sessions.railLabel": "Running agents",
+  "sessions.railLabel": "Available agents",
   "sessions.new": "New agent",
-  "sessions.running": "Running",
   "sessions.sessionsLabel": "Sessions",
   "sessions.create": "New session",
   "sessions.loadMore": "Load more sessions",

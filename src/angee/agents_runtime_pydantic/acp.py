@@ -11,11 +11,8 @@ The persisted vocabulary is deliberately the exact subset reduced by
 * tool results: ``{sessionUpdate: "tool_call_update", toolCallId, status,
   rawOutput}``, ``failed`` for every ``ToolReturnPart.outcome`` but success.
 
-``title`` is the tool's name. Provider-native tool calls (``NativeToolCallPart``)
-are not function tool calls and are not saved. The mapping assumes the runner's
-plain-text output: pydantic-ai stubs the function calls it skips after an output
-tool's final result with a successful return, which would be saved completed,
-so a structured-output change must revisit that skip-call path.
+``title`` is the function tool's name. The buffered runner uses native
+function-tool events for progress and publishes text from the completed run.
 
 Keeping the mapping in this runtime addon lets a future container recorder emit
 the same runtime-neutral transcript without teaching the agents models about
@@ -28,10 +25,15 @@ import json
 from collections.abc import Iterable
 from typing import Any
 
+from asgiref.sync import sync_to_async
 from pydantic import BaseModel
+from pydantic_ai import DeferredToolResults, RunContext
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.messages import (
+    AgentStreamEvent,
     FunctionToolCallEvent,
     FunctionToolResultEvent,
+    ModelResponsePart,
     PartDeltaEvent,
     PartStartEvent,
     TextPart,
@@ -40,38 +42,74 @@ from pydantic_ai.messages import (
     ThinkingPartDelta,
     ToolCallPart,
 )
+from pydantic_ai.tools import ToolDefinition
+
+from angee.agents.runners import SessionUpdateSink
+
+
+class BufferedToolUpdates(AbstractCapability[None]):
+    """Project actual function attempts and the native results they receive."""
+
+    def __init__(self, emit: SessionUpdateSink, deferred: DeferredToolResults | None) -> None:
+        self._emit = sync_to_async(emit, thread_sensitive=True)
+        self._supplied = set(deferred.to_tool_call_results()) if deferred is not None else set()
+        self._skipped: set[str] = set()
+
+    async def publish(self, event: AgentStreamEvent) -> None:
+        """Pair unvalidated skip stubs without reporting them as actual tool work."""
+
+        if isinstance(event, FunctionToolCallEvent):
+            call_id = event.tool_call_id
+            if event.args_valid is None and call_id not in self._supplied:
+                self._skipped.add(call_id)
+                return
+            self._supplied.discard(call_id)
+            await self._emit(_tool_call(event.part))
+        elif isinstance(event, FunctionToolResultEvent):
+            if event.tool_call_id in self._skipped:
+                self._skipped.remove(event.tool_call_id)
+                return
+            await self._emit(_tool_result(event))
+
+    async def before_tool_execute(
+        self,
+        ctx: RunContext[None],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Mark an admitted function call running at the execution boundary."""
+
+        await self._emit(_tool_started(call))
+        return args
 
 
 def updates_for_event(event: Any) -> Iterable[dict[str, Any]]:
-    """Yield zero or more reducer-compatible ACP update payloads."""
+    """Project the native stream into ACP updates."""
 
     if isinstance(event, PartStartEvent):
-        if isinstance(event.part, TextPart) and event.part.content:
-            yield _text_update("agent_message_chunk", event.part.content)
-        elif isinstance(event.part, ThinkingPart) and event.part.content:
-            yield _text_update("agent_thought_chunk", event.part.content)
-        elif isinstance(event.part, ToolCallPart):
-            yield _tool_call(event.part)
+        yield from updates_for_part(event.part)
     elif isinstance(event, PartDeltaEvent):
         if isinstance(event.delta, TextPartDelta) and event.delta.content_delta:
             yield _text_update("agent_message_chunk", event.delta.content_delta)
         elif isinstance(event.delta, ThinkingPartDelta) and event.delta.content_delta:
             yield _text_update("agent_thought_chunk", event.delta.content_delta)
     elif isinstance(event, FunctionToolCallEvent):
-        yield {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": event.part.tool_call_id,
-            "title": event.part.tool_name,
-            "status": "in_progress",
-            "rawInput": _tool_args(event.part),
-        }
+        yield _tool_started(event.part)
     elif isinstance(event, FunctionToolResultEvent):
-        yield {
-            "sessionUpdate": "tool_call_update",
-            "toolCallId": event.tool_call_id,
-            "status": "completed" if event.part.outcome == "success" else "failed",
-            "rawOutput": _json_value(event.part.content),
-        }
+        yield _tool_result(event)
+
+
+def updates_for_part(part: ModelResponsePart) -> Iterable[dict[str, Any]]:
+    """Project a whole response part for both buffered and streamed models."""
+
+    if isinstance(part, TextPart) and part.content:
+        yield _text_update("agent_message_chunk", part.content)
+    elif isinstance(part, ThinkingPart) and part.content:
+        yield _text_update("agent_thought_chunk", part.content)
+    elif isinstance(part, ToolCallPart):
+        yield _tool_call(part)
 
 
 def approval_requests(requests: Any) -> list[dict[str, Any]]:
@@ -100,6 +138,25 @@ def _tool_call(part: Any) -> dict[str, Any]:
         "title": part.tool_name,
         "status": "pending",
         "rawInput": _tool_args(part),
+    }
+
+
+def _tool_started(part: ToolCallPart) -> dict[str, Any]:
+    return {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": part.tool_call_id,
+        "title": part.tool_name,
+        "status": "in_progress",
+        "rawInput": _tool_args(part),
+    }
+
+
+def _tool_result(event: FunctionToolResultEvent) -> dict[str, Any]:
+    return {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": event.tool_call_id,
+        "status": "completed" if event.part.outcome == "success" else "failed",
+        "rawOutput": _json_value(event.part.content),
     }
 
 

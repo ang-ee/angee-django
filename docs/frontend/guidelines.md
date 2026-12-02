@@ -1688,6 +1688,17 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   creation only writes to the history entry where it began.
   Native Query pages own the list, with the history observer active only for the
   visible routed chat. The app's pending and active View As states pause ACP transport.
+  The sessions page and side drawer use the callable agent roster. The drawer
+  prefers the actor's default when callable and keeps an open transcript for each
+  selected agent.
+- **Tool results supply chat source links.** A successful ACP tool result can
+  return `references` with `model`, public `id`, `label`, and optional `pointer`,
+  and `queries` with canonical `resource`, `label`, `filter`, and optional
+  collection `route`. The chat renders these alongside the tool card on live
+  delivery and replay. Queries must contain field comparisons in every
+  Boolean branch and pass resource metadata validation. Their route declares
+  `acceptsQueryFilter: true` with the matching resource, and the filter retains
+  its field comparisons independently of the list's text search control.
 - **ACP view context follows the protocol owner.** The
   [runtime](../../src/angee/agents/web/src/useAcpRuntime.ts) derives Current view
   attachment from the session's sent prompts: first/changed views attach automatically,

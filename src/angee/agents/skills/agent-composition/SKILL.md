@@ -23,10 +23,10 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 |---|---|---|
 | `<addon>/resources/<tier>/NNN_agents.agent.yaml` + `pyproject.toml [tool.angee.resources]` | the agent row and its catalogue dependencies | `examples/src/example/notes/resources/demo/095_agents.agent.yaml`, `[[tool.angee.resources.demo]]` in `notes/pyproject.toml` |
 | `src/angee/agents/models.py` | `Agent` (`principal_subject`, `runtime_backend`, `provision_blocker`, `mcp_config`), `Skill`, `MCPServer`, `MCPTool`, `InferenceProvider`, `InferenceModel` (`choose`, `usable`, `require_usable`, `approvals_for`, `infer`, `embed`, `record_usage`), `InferenceRole`, `inference_model_field`; `checks.py` `check_approved_deployments`, `AgentSession`, `AgentTurn` (`tool_calls`) | docstrings |
-| `src/angee/agents/runtimes.py`; `agents_runtime_pydantic/runtime.py` | `AgentRuntime`, `NoRuntime`, `OpenCodeRuntime`, `ClaudeCodeRuntime`, `operator_secret_ref`; `PydanticAIRuntime` | docstrings |
+| `src/angee/agents/runtimes.py`; `agents_runtime_pydantic/runtime.py` | `AgentRuntime`, `NoRuntime`, `OpenCodeRuntime`, `ClaudeCodeRuntime`, `operator_secret_ref`; `PydanticAIRuntime`, `PydanticAIUserRuntime` | docstrings |
 | `src/angee/agents/backends.py`, `sdk_backends.py`; vendor `agents_integrate_*/backend.py` | `InferenceBackend` (`chat`, `embed`, `embedding_model`, `TransientInferenceError`), `ManualInferenceBackend`; `SDKInferenceBackend`; `AnthropicInferenceBackend` (`agents_integrate_anthropic/backend.py`) | module docstring |
-| `src/angee/agents/autoconfig.py`; runtime/vendor `autoconfig.py` | `ANGEE_INFERENCE_BACKEND_CLASSES`, `ANGEE_AGENT_RUNTIME_CLASSES`, `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS`, `ANGEE_MCP_ACTOR_VERIFIER`, `ANGEE_AGENT_CHAT_TOKEN_TTL` (`SETTINGS`); contributed keys (`SETTINGS` in `agents_runtime_pydantic/autoconfig.py`, `agents_integrate_anthropic/autoconfig.py`) | comments |
-| `src/angee/agents/models.py`; `grants.py`, `permissions.zed`; `agents_runtime_pydantic/toolsets.py` | `MCPServerManager.builtin`, `MCPToolManager.sync_builtin`, `MCPToolManager.authorization_ids`; `tool_grant_ref`, `sync_resource_reader_grants`; `agents/agent`, `agents/toolrole`, `agents/tool_grant` definitions; `ToolGrantAccess`, `toolsets_for_session` | docstrings, zed comments |
+| `src/angee/agents/autoconfig.py`; runtime/vendor `autoconfig.py` | `ANGEE_INFERENCE_BACKEND_CLASSES`, `ANGEE_AGENT_RUNTIME_CLASSES`, `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS`, `ANGEE_MCP_ACTOR_VERIFIER`, `ANGEE_MCP_TOOL_ACCESS`, `ANGEE_AGENT_PROTECTED_VIEW_RESOURCES`, `ANGEE_AGENT_CHAT_TOKEN_TTL` (`SETTINGS`); contributed keys (`SETTINGS` in `agents_runtime_pydantic/autoconfig.py`, `agents_integrate_anthropic/autoconfig.py`) | comments |
+| `src/angee/agents/models.py`; `grants.py`, `permissions.zed`; `agents_runtime_pydantic/toolsets.py` | `MCPServerManager.builtin`, `MCPToolManager.sync_builtin`, `MCPToolManager.authorization_ids`; `tool_grant_ref`, `allowed_tool_names`, `sync_resource_reader_grants`; `agents/agent`, `agents/toolrole`, `agents/tool_grant` definitions; `ToolGrantAccess`, `toolsets_for_session` | docstrings, zed comments |
 | `src/angee/agents/models.py` | `Skill.parse_manifest`; `SkillManager.sync_from_source` | docstrings |
 | `src/angee/agents/runners.py`, `sessions.py`, `tasks.py`, `acp_server.py`, `protocol.py` | `SessionRunner`, `TurnOutcome`; `run_next_turn`; `run_session`; ACP mappings; `ACP_PATH` | docstrings |
 | `src/angee/agents/provisioning.py` | `provision_agent`, `adopt_agent`, `replace_agent`, `reprovision_agent`, `deprovision_agent`, `ProvisioningError` | module docstring |
@@ -74,13 +74,34 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    transfer (`Agent` docstring).
 
 3. **Treat the service user as the subject.** `Agent.save` keeps a `kind=service` user in `agent.user`; `principal_subject()` is
-   the actor for turns, tool calls and workflow conversations, and its reach is exactly the grants on that user (zed `actor`
+   the default actor for turns, tool calls and workflow conversations, with the grants on that user (zed `actor`
    relation; `tool_grant.selected_agent`). To widen reach, grant the service user (`grant_record_access`, group membership,
    a role), never the owner. **Owner rule:** [REBAC](../../../../../docs/backend/guidelines.md#rebac), "One user identity for
    authorization and attribution"; [Glossary: Agent](../../../../../docs/glossary.md#backend).
 
+   Use `pydantic_user` when selected native read tools must run with the active
+   human caller's permissions. Set `resource_reader: false` and select the
+   tools explicitly. The linked service user identifies tool selections only.
+   Protected chat does not accept HTTP bearers, remote tools, writes or tools
+   requiring per-call approval. The deployment must explicitly list the
+   model's `deployment_identity()` under the `protected_chat` key in
+   `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS`. An approved entry includes
+   `model`, `provider`, `backend`, `native_model` and `endpoint`.
+   A session stays private to its original active caller while they may call
+   the agent. Its retained evidence remains part of the caller's transcript
+   after source access changes. Subsequent tool calls and opening source
+   links use current source permissions. Changing the approved destination
+   requires a new executable session. A null `chat_agents.session_id` tells
+   persisted chat clients to start fresh. Deliberate transcript reads retain
+   their original caller policy.
+
+   Contribute canonical REBAC resource types through
+   `ANGEE_AGENT_PROTECTED_VIEW_RESOURCES:append` for views whose context must
+   reach only a protected chat. The full view envelope is discarded before
+   row lookup unless the destination passes strict approval.
+
 4. **Select or add a runtime.** `runtime_class` is an `ImplClassField(AgentRuntime)` keyed by `ANGEE_AGENT_RUNTIME_CLASSES`
-   (`none`, `claude_code`, `opencode` from agents; `pydantic` from `agents_runtime_pydantic`). A runtime owns the operator
+   (`none`, `claude_code`, `opencode` from agents; `pydantic` and `pydantic_user` from `agents_runtime_pydantic`). A runtime owns the operator
    service template, credential-to-env mapping (`auth_env`), the model-handle convention and, for in-process runtimes, a
    `session_runner_class`:
 
@@ -118,7 +139,7 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    operator daemon owns instances, `provisioning.py` the orchestration (module docstring); stack operations are `angee-runtime`.
 
 8. **Converse over ACP.** `AgentSession`/`AgentTurn` persist the chat; `run_session` (`tasks.py`) calls `run_next_turn`, which
-   claims one turn outside any transaction and runs it under `actor_context(principal)` through the runtime's
+   claims one turn and runs it outside the transaction under the session's execution actor through the runtime's
    `SessionRunner.run_turn`, streaming ACP `session/update` payloads; the WebSocket route is `ACP_PATH` (`acp_server.py`).
    A `tool_call` update's `title` is the called tool's name, and `AgentTurn.tool_calls` folds the saved calls per `toolCallId`.
    **Owner rule:** agents owns the seam, runtime addons the loop (`runners.py` docstring); the SDK owns protocol and schemas
@@ -135,7 +156,7 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 - A `kind` column, dotted path or per-agent branch to pick a runtime or backend: `runtime_class`/`backend_class` registries ([Rules](../../../../../docs/backend/guidelines.md#rules)).
 - A vendor SDK import or product OAuth client in `angee.agents`: the vendor backend addon (the `backends.py` module docstring, "Vendor-neutral").
 - A secret value in a row, config file or browser payload: `operator_secret_ref` and the operator secret store (`runtimes.py`).
-- Calling a tool body with the agent's bearer around the grant check: `ToolGrantAccess` per call (`toolsets.py`; `mcp_verifier.py` docstring).
+- Calling a tool body around the grant check: `agents.grants.allowed_tool_names` per call from both MCP transports.
 - An agent-local FastMCP server or tool table: the addon `mcp_tools.py` registrar (`tool_registrar` in `src/angee/mcp/server.py`).
 - Running a turn inside `transaction.atomic` or retrying a crashed turn: `run_next_turn` refuses, no delivery reclaims (`run_next_turn` and the `sessions.py` module docstring).
 - Creating agents with `Agent.objects.create` in seeds or commands: a resource row (`AgentResource`, `resources/__init__.py`).

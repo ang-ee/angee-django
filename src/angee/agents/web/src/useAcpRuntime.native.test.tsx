@@ -17,7 +17,7 @@ const fixtures: Array<{ close: () => void }> = [];
 afterEach(() => { cleanup(); fixtures.splice(0).forEach((fixture) => fixture.close()); vi.restoreAllMocks(); vi.useRealTimers(); });
 const view = { kind: "dashboard", type: "agents/agent" } as const;
 
-async function mount(agent: FakeAcpAgent, sessionId?: string, protocolVersion: number = agent.version, options: Partial<AcpRuntimeOptions> = {}, providerOptions: AcpProviderOptions = {}) {
+async function mount(agent: FakeAcpAgent, sessionId?: string | null, protocolVersion: number = agent.version, options: Partial<AcpRuntimeOptions> = {}, providerOptions: AcpProviderOptions = {}) {
   const providers = createAcpTestProviders(agent, protocolVersion, providerOptions);
   fixtures.push(agent, { close: providers.clearClients });
   transport.open.mockImplementation(agent.open);
@@ -35,6 +35,18 @@ async function send(hook: Pick<Awaited<ReturnType<typeof mount>>, "result">, age
   act(() => hook.result.current.runtime.thread.append(message));
   await waitFor(() => expect(agent.promptCalls).toBe(before + 1));
 }
+
+test("an authoritative fresh session does not implicitly replay listed history", async () => {
+  const agent = new FakeAcpAgent(2);
+  await agent.history("Earlier request", "Earlier reply");
+  const hook = await mount(agent, null);
+  expect(agent.listCalls).toBe(0);
+  expect(agent.restored).toEqual([]);
+  expect(hook.result.current.sessions.currentId).toBeNull();
+
+  await send(hook, agent, "Current request");
+  expect(agent.prompts[0]?.sessionId).toBe("s-2");
+});
 
 describe("ACP v2 runtime", () => {
   test("prompt acceptance keeps Stop active until streamed work becomes idle", async () => {

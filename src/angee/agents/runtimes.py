@@ -96,6 +96,7 @@ class AgentRuntime(ImplBase):
     service_template_name: ClassVar[str] = ""
     service_template_kind: ClassVar[str] = "service"
     session_runner_class: ClassVar[str] = ""
+    reads_as_user: ClassVar[bool] = False
     # Credential kinds this runtime can consume for inference. The generic runtime
     # accepts only a static API key; OAuth support is runtime-specific. Typed as a bare
     # ClassVar because (without django-stubs) mypy reads a TextChoices member as its
@@ -121,6 +122,12 @@ class AgentRuntime(ImplBase):
         return "cookie" if self.runs_in_process else "operator"
 
     @property
+    def supports_protected_chat(self) -> bool:
+        """Whether chat stays in the authenticated, in-process ACP runtime."""
+
+        return self.runs_in_process and self.chat_transport == "cookie"
+
+    @property
     def chat_protocol_version(self) -> int:
         return 2 if self.runs_in_process else 1
 
@@ -133,6 +140,7 @@ class AgentRuntime(ImplBase):
 
         return bool(
             is_authenticated(user) and user.is_active
+            and (not self.reads_as_user or (self.supports_protected_chat and user.is_person))
             and (not self.chat_requires_admin or is_platform_admin(user))
         )
 

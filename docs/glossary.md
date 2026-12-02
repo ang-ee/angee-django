@@ -260,7 +260,9 @@ user eligible to enable the trigger may see it.
 
 **Agent** — an autonomous capability represented by an `agents.Agent` and its
 linked service-account user row. The agent acts as that ordinary `auth/user`
-subject, and its reach is exactly the grants assigned to the service user.
+subject by default, with the grants assigned to the service user. A
+read-as-caller runtime uses its linked service user to identify selected tools
+and executes reads under the active human who owns the protected chat session.
 
 **Inference role** — the purpose an inference model serves, such as mapping or
 classification: an approval-policy name that carries the catalogue uses able to

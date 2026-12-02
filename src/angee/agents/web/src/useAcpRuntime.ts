@@ -56,7 +56,6 @@ export interface AcpRuntime {
   sessionChanging: boolean;
   error: string | null;
   reconnect: () => void;
-  clear: () => void;
   mcpServers: Record<string, McpServerConfig>;
   modelHandle: string;
   availableCommands: readonly AvailableCommand[];
@@ -516,9 +515,6 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const reconnect = React.useCallback(() => {
     if (!readOnlyRef.current && !operationRef.current) setReconnectNonce((nonce) => nonce + 1);
   }, [readOnlyRef]);
-  const clear = React.useCallback(() => {
-    if (!readOnlyRef.current && !operationRef.current) setMessages([]);
-  }, [readOnlyRef, setMessages]);
   const setRecordAttached = React.useCallback((attached: boolean) => {
     const view = viewRef.current;
     if (view && !readOnlyRef.current) setRecordOverride({ viewKey: stableKey(view), attached });
@@ -606,7 +602,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   }), [activeSessionId, unavailableId, navigationAvailable, ready, operationPending, readOnly, sessionQuery.data, sessionQuery.isFetching, sessionQuery.hasNextPage, sessionQuery.isFetchingNextPage, sessionQuery.error, t, loadMore, selectSession, newSession, refreshSessions]);
   return {
     runtime, protocolVersion: client?.protocolVersion, status: readOnly ? "idle" : status, readOnly, operationPending, sessionChanging,
-    error: readOnly ? null : error, reconnect, clear,
+    error: readOnly ? null : error, reconnect,
     mcpServers: endpoint?.mcp_servers ?? {}, modelHandle: endpoint?.model_handle ?? "",
     availableCommands: session.availableCommands, imageSupported, recordAttached,
     attachRecord, clearRecord, renderContext, permissions, answerPermission, sessions,

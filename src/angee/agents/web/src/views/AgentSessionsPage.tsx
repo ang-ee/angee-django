@@ -1,16 +1,16 @@
 import * as React from "react";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
-  EmptyState, Glyph, LoadingPanel, NavLink, PrimaryPanePublisher, SessionRail, SessionRailItem, SkeletonText, StatusDot, buttonVariants, useStatusTone, useRouteHref, useRouteRecordId, useRouteSearch } from "@angee/ui";
+  EmptyState, ErrorBanner, Glyph, LoadingPanel, NavLink, PrimaryPanePublisher, SessionRail, SessionRailItem, SkeletonText, StatusDot, buttonVariants, statusLabel, useStatusTone, useRouteHref, useRouteRecordId, useRouteSearch } from "@angee/ui";
 
 import { useAgentsT } from "../i18n";
 import type { AgentChatView } from "../documents";
 import { RoutedAgentChat, agentSessionSearch } from "./RoutedAgentChat";
 import { KeptAliveAgents, useOpenedAgents } from "./useOpenedAgents";
-import { useRunningAgents } from "./useRunningAgents";
+import { useChatAgents } from "./useChatAgents";
 
 /**
- * The full-page agent sessions view: shared rails select the running agent and its
+ * The full-page agent sessions view: shared rails select the callable agent and its
  * ACP session; the selected session's replay and live conversation fill the rest.
  *
  * The rail is published into the shell's primary (left explorer) pane; this
@@ -37,25 +37,17 @@ export function AgentSessionsPage(): React.ReactElement {
     [routeHref],
   );
 
-  // The shared running-agents owner (same hook the side-chatter uses) — live-refreshing,
-  // already filtered to the running, non-template agents.
-  const { running: agents, loading } = useRunningAgents();
+  const { agents, error, loading } = useChatAgents();
+  const selected = agents.find((agent) => agent.agent_id === selectedId);
 
-  // Only a RUNNING agent backs a session; a stopped/removed `:id` is absent from the set.
-  const selectedRunning = agents.find((agent) => agent.id === selectedId);
-
-  // Heal the URL: no id — or an id that is not a running agent (a deep-link to a stopped or
-  // removed one) — falls through to the first running agent, so we never mount a chat
-  // for an id that would error on `mintEndpoint`.
   React.useEffect(() => {
     const first = agents[0];
-    if (first && (!selectedId || !selectedRunning)) {
-      void navigate({ to: sessionHref(first.id), search: agentSessionSearch(), replace: true });
+    if (first && !selected) {
+      void navigate({ to: sessionHref(first.agent_id), search: agentSessionSearch(), replace: true });
     }
-  }, [selectedId, selectedRunning, agents, navigate, sessionHref]);
+  }, [selected, agents, navigate, sessionHref]);
 
-  // Feed only a valid running id into the keep-alive substrate.
-  const activeId = selectedRunning?.id;
+  const activeId = selected?.agent_id;
   const { openedIds } = useOpenedAgents({ selectedId: activeId });
 
   // A stable per-agent view envelope (mirrors `AgentChatPanel`): the agent-as-record view
@@ -98,18 +90,18 @@ export function AgentSessionsPage(): React.ReactElement {
       >
         {agents.map((agent) => (
           <SessionRailItem
-            key={agent.id}
-            active={agent.id === selectedId}
+            key={agent.agent_id}
+            active={agent.agent_id === selectedId}
             status={
               <StatusDot
-                tone={statusTone(agent.runtime_status)}
-                label={t("sessions.running")}
+                tone={statusTone(agent.status)}
+                label={statusLabel(agent.status)}
               />
             }
-            handle={agent.model?.name ?? undefined}
-            render={<NavLink href={router.buildLocation({ to: sessionHref(agent.id), search: agentSessionSearch()(search) }).href} variant="inline" />}
+            handle={agent.model_handle || undefined}
+            render={<NavLink href={router.buildLocation({ to: sessionHref(agent.agent_id), search: agentSessionSearch()(search) }).href} variant="inline" />}
           >
-            {agent.name}
+            {agent.agent_name}
           </SessionRailItem>
         ))}
       </SessionRail>
@@ -125,13 +117,14 @@ export function AgentSessionsPage(): React.ReactElement {
     );
   }
 
-  // Empty: no running agent → the provision call-to-action (no rail to switch).
+  if (error) {
+    return <ErrorBanner description={t("agent.rosterFailed")} />;
+  }
   if (agents.length === 0) {
     return (
       <EmptyState
         icon="agent"
-        title={t("agent.noRunningAgent")}
-        description={t("agent.chatUnavailable")}
+        title={t("agent.noChatAgent")}
         actions={
           <NavLink className={buttonVariants({ variant: "primary", size: "sm" })} href={agentsHref} variant="unstyled">
             {t("agent.setupAssistant")}
@@ -148,7 +141,7 @@ export function AgentSessionsPage(): React.ReactElement {
       <KeptAliveAgents
         openedIds={openedIds}
         selectedId={activeId}
-        renderAgent={(id) => agents.some((agent) => agent.id === id) ? (
+        renderAgent={(id) => agents.some((agent) => agent.agent_id === id) ? (
           <RoutedAgentChat agentId={id} view={viewForAgent(id)} active={id === activeId} roster={rail} />
         ) : null}
       />

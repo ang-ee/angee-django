@@ -15,3 +15,11 @@ class PydanticAIRuntime(AgentRuntime):
     service_template_name = ""
     session_runner_class = "angee.agents_runtime_pydantic.runner.PydanticAISessionRunner"
     supported_credential_kinds = frozenset({CredentialKind.STATIC_TOKEN, CredentialKind.OAUTH})
+
+
+class PydanticAIUserRuntime(PydanticAIRuntime):
+    """Run a protected conversation and its selected read tools as the caller."""
+
+    key = "pydantic_user"
+    label = "In-process (pydantic-ai, as caller)"
+    reads_as_user = True

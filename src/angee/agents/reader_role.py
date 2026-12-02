@@ -14,7 +14,12 @@ def sync_resource_reader_role(agent: Any) -> None:
 
     if agent.user_id is None:
         return
-    if agent.resource_reader and agent.lifecycle == "ready" and agent.runs_in_process:
+    if (
+        agent.resource_reader
+        and agent.lifecycle == "ready"
+        and agent.runs_in_process
+        and not agent.runtime_backend.reads_as_user
+    ):
         grant(actor=agent.principal_subject(), role=RESOURCE_READER_ROLE)
     else:
         revoke(actor=agent.principal_subject(), role=RESOURCE_READER_ROLE)

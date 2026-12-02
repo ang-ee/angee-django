@@ -69,6 +69,8 @@ _SCALAR_JSON = {
     "ID": "string",
     "String": "string",
     "DateTime": "string",
+    "Date": "string",
+    "Decimal": "string",
 }
 """GraphQL scalar name → JSON Schema ``type``. ``JSON`` maps to an unconstrained schema."""
 
@@ -204,8 +206,8 @@ class GraphQLTool:
     tool name. ``fields`` is the response projection in snake_case (``sqid`` selects the
     node's public id). Each entry is a scalar leaf or a ``(name, (child, ...))`` branch
     that projects a nested object/list one or two levels deep (see
-    :data:`ProjectionSpec`). The compiler derives the input schema and document
-    from introspection; the hints below name the input args the tool drives:
+    :data:`ProjectionSpec`). The compiler derives the document and tool schemas
+    from GraphQL and preserves projected field descriptions.
     ``flatten`` lifts an input object's fields to top-level args, ``id_arg`` exposes a
     scalar GraphQL id arg as ``sqid``, ``limit_arg`` maps a top-level int to
     ``pagination.limit`` for an offset-paginated list, ``args`` passes named root
@@ -267,16 +269,22 @@ class _Projection(BaseModel):
         return f"{self.wire} {{ {inner} }}"
 
     def json_schema(self, node: Any) -> dict[str, Any]:
-        """Build this node's JSON output schema, descending ``node`` for child types."""
+        """Build this node's JSON schema from its GraphQL field and projected children."""
 
+        field = node.fields.get(self.wire)
+        schema: dict[str, Any]
         if self.is_id:
-            return {"type": "string"}
-        if not self.children:
-            schema, _ = _json_type(node.fields[self.wire].type)
-            return schema
-        child_node = get_named_type(node.fields[self.wire].type)
-        obj = {"type": "object", "properties": {child.key: child.json_schema(child_node) for child in self.children}}
-        return {"type": "array", "items": obj} if self.is_list else obj
+            schema = {"type": "string"}
+        elif not self.children:
+            schema, _ = _json_type(field.type)
+        else:
+            child_node = get_named_type(field.type)
+            properties = {child.key: child.json_schema(child_node) for child in self.children}
+            obj = {"type": "object", "properties": properties}
+            schema = {"type": "array", "items": obj} if self.is_list else obj
+        if field is not None and field.description:
+            schema["description"] = field.description
+        return schema
 
     def value(self, row: dict[str, Any]) -> Any:
         """Extract this node's projected value from a parent GraphQL ``row``."""

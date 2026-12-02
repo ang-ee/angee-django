@@ -76,9 +76,12 @@ export function recordMatchValues(match: RecordMatch): readonly string[] {
   return typeof match.equals === "string" ? [match.equals] : match.equals;
 }
 
-/** Collection/record route names selected by the app's resource projection. */
+/** Resource route names resolved by the app's projection. */
 export interface RuntimeResourceRoutes {
-  collection: string;
+  /** Collection selected for implicit navigation, when one is available in this app. */
+  collection?: string;
+  /** Collection routes declared to read query filters for this resource. */
+  queryCollections?: readonly string[];
   record?: { name: string; param: string };
   recordDestinations?: readonly { record: { name: string; param: string }; match: RecordMatch }[];
   recordFallback?: { name: string; param: string };

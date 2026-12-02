@@ -40,6 +40,7 @@ from angee.agents import signals as agent_signals
 from angee.agents.context import render_view_context
 from angee.agents.models import MCPPlacement
 from angee.agents.reader_role import RESOURCE_READER_ROLE
+from angee.agents.runtimes import ClaudeCodeRuntime
 from angee.agents.testing.providers import make_provider as _provider
 from angee.agents.testing.schemas import console_schema as _schema
 from angee.base.exceptions import TransitionNotAllowed
@@ -1314,6 +1315,57 @@ def test_agent_update_is_platform_admin_gated(db: None) -> None:
     assert execute_schema(console := _schema(), update, {"id": agent_id}, user=plain).errors is not None
     renamed = _data(execute_schema(console, update, {"id": agent_id}, user=admin))["update_agents_by_pk"]
     assert renamed == {"name": "Renamed"}
+
+
+def test_ready_agent_configuration_projects_held_record_permissions(db: None) -> None:
+    """The detail exposes edit and Share capabilities while retaining the separate call grant."""
+
+    admin = _platform_admin("agt-config-admin")
+    owner = User.objects.create_user(username="agt-config-owner")
+    editor = User.objects.create_user(username="agt-config-editor")
+    caller = User.objects.create_user(username="agt-config-caller")
+    reader = User.objects.create_user(username="agt-config-reader")
+    provider = _provider("agt-config-provider")
+    with system_context(reason="tests.agents.configuration"):
+        model = InferenceModel.objects.create(provider=provider, name="Invented configuration model")
+        agent = Agent.objects.create(
+            name="Configurable assistant", owner=owner, runtime_class="pydantic",
+            lifecycle="ready", runtime_status="running",
+        )
+        write_relationships([
+            RelationshipTuple(to_object_ref(agent), role, to_subject_ref(actor))
+            for role, actor in (("editor", editor), ("caller", caller), ("reader", caller), ("reader", reader))
+        ])
+
+    console = _schema()
+    variables = {"id": str(agent.sqid)}
+    detail = "query Configure($id: String!) { agents_by_pk(id: $id) { lifecycle permissions } }"
+    full_access = ["call", "delete", "share", "share_call", "transfer", "write"]
+    for actor, expected in (
+        (admin, full_access),
+        (owner, full_access),
+        (editor, ["share", "write"]),
+        (caller, ["call"]),
+        (reader, []),
+    ):
+        row = _data(execute_schema(console, detail, variables, user=actor))["agents_by_pk"]
+        assert row == {"lifecycle": "READY", "permissions": expected}
+
+    update = """
+        mutation Configure($id: String!, $model: ID!) {
+          update_agents_by_pk(pk_columns: {id: $id}, _set: {model: $model, instructions: "Synthetic policy"}) {
+            instructions model { id } permissions
+          }
+        }
+    """
+    variables["model"] = str(model.sqid)
+    assert execute_schema(console, update, variables, user=caller).errors is not None
+    updated = _data(execute_schema(console, update, variables, user=admin))["update_agents_by_pk"]
+    assert updated == {
+        "instructions": "Synthetic policy",
+        "model": {"id": str(model.sqid)},
+        "permissions": full_access,
+    }
 
 
 def test_refresh_provider_models_is_admin_gated(db: None) -> None:
@@ -3391,9 +3443,9 @@ def test_native_chat_bootstrap_reads_only_the_callers_latest_open_session(db: No
         foreign = AgentSession.objects.start(agent, user=other, context={})
     with system_context(reason="test.agents.chat_bootstrap.order"):
         now = timezone.now()
-        AgentSession.objects.filter(pk=older.pk).update(updated_at=now - timedelta(minutes=2))
-        AgentSession.objects.filter(pk=current.pk).update(updated_at=now - timedelta(minutes=1))
-        AgentSession.objects.filter(pk__in=[closed.pk, foreign.pk]).update(updated_at=now)
+        AgentSession.objects.filter(pk=older.pk).owner_update(updated_at=now - timedelta(minutes=2))
+        AgentSession.objects.filter(pk=current.pk).owner_update(updated_at=now - timedelta(minutes=1))
+        AgentSession.objects.filter(pk__in=[closed.pk, foreign.pk]).owner_update(updated_at=now)
 
     query = """
         mutation Bootstrap($id: ID!) {
@@ -3410,13 +3462,14 @@ def test_native_chat_bootstrap_reads_only_the_callers_latest_open_session(db: No
     with CaptureQueriesContext(connection) as captured:
         assert bootstrap(caller) == {"session_id": str(current.sqid)}
     table = connection.ops.quote_name(AgentSession._meta.db_table)
-    pk = connection.ops.quote_name(AgentSession._meta.pk.column)
     session_reads = [
         query["sql"] for query in captured.captured_queries
         if statement_startswith(query["sql"], "SELECT ") and f"FROM {table} " in query["sql"]
     ]
     assert len(session_reads) == 1, session_reads
-    assert statement_startswith(session_reads[0], f"SELECT {table}.{pk} FROM {table} ")
+    for field_name in ("title", "context", "replay_state", "usage", "last_error"):
+        column = connection.ops.quote_name(AgentSession._meta.get_field(field_name).column)
+        assert column not in session_reads[0], session_reads[0]
 
     assert bootstrap(other) == {"session_id": str(foreign.sqid)}
     assert execute_schema(console, query, variables).errors
@@ -3443,6 +3496,46 @@ def test_container_chat_endpoint_still_requires_platform_admin_for_its_owner(db:
     )
     assert result.errors
     assert "Platform admin" in result.errors[0].message
+
+
+class _ReadAsCallerContainer(ClaudeCodeRuntime):
+    reads_as_user = True
+
+
+def test_protected_chat_rejects_container_transport(
+    db: None, settings: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Caller-scoped chat requires native execution even with an approved model."""
+
+    settings.ANGEE_AGENT_RUNTIME_CLASSES = {
+        **settings.ANGEE_AGENT_RUNTIME_CLASSES,
+        ClaudeCodeRuntime.key: f"{__name__}._ReadAsCallerContainer",
+    }
+    admin = _platform_admin("agt-protected-container")
+    provider = _provider("agt-protected-container-provider")
+    with system_context(reason="test.agents.protected_container"):
+        model = InferenceModel.objects.create(provider=provider, name="Invented chat model", model_use="chat")
+        agent = Agent.objects.create(
+            name="Protected container", owner=admin, model=model,
+            runtime_class=ClaudeCodeRuntime.key, service="svc", runtime_status="running",
+        )
+        identity = model.deployment_identity()
+        settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [identity]}
+        assert model.require_approved("protected_chat", required=True) == identity
+
+    def unexpected_operator() -> Any:
+        pytest.fail("Protected chat reached the operator transport.")
+
+    monkeypatch.setattr("angee.agents.runtimes.OperatorDaemon.from_settings", unexpected_operator)
+    assert not agent.can_chat
+    assert not agent.supports_chat_for(admin)
+    roster = _data(execute_schema(console := _schema(), "{ chat_agents { agent_id } }", user=admin))["chat_agents"]
+    assert {"agent_id": str(agent.sqid)} not in roster
+    result = execute_schema(
+        console, "mutation($id: ID!) { agent_chat_endpoint(id: $id) { url } }",
+        {"id": str(agent.sqid)}, user=admin,
+    )
+    assert result.errors and result.errors[0].extensions["code"] == "PERMISSION_DENIED"
 
 
 def test_agent_chat_endpoint_errors_when_agent_not_running(db: None) -> None:
@@ -3569,7 +3662,7 @@ def test_chat_selection_breaks_timestamp_ties_and_keeps_actor_sessions(db: None)
         closed.close()
     with system_context(reason="test.agents.chat_selection.sessions"):
         foreign = AgentSession.objects.create(agent=selected, user=other, context={})
-        AgentSession.objects.filter(pk__in=[older.pk, current.pk, closed.pk, foreign.pk]).update(
+        AgentSession.objects.filter(pk__in=[older.pk, current.pk, closed.pk, foreign.pk]).owner_update(
             updated_at=older.updated_at,
         )
     result = _data(execute_schema(
@@ -3616,7 +3709,11 @@ def test_agent_session_reads_and_view_resolution(db: None, capture_tasks: list[A
     """
     mine = _data(execute_schema(console, query, {"id": str(turn.sqid)}, user=owner))
     assert mine == {
-        "agent_sessions": [{"id": str(session.sqid), "context": {"kind": "list"}, "agent": {"permissions": ["call"]}}],
+        "agent_sessions": [{
+            "id": str(session.sqid),
+            "context": {"kind": "list"},
+            "agent": {"permissions": ["call", "delete", "share", "share_call", "transfer", "write"]},
+        }],
         "agent_turns": [{"id": str(turn.sqid), "prompt": "Private question", "context": {"kind": "record"}}],
         "agent_turns_by_pk": {"id": str(turn.sqid), "prompt": "Private question", "context": {"kind": "record"}},
     }
@@ -3724,7 +3821,7 @@ def test_render_view_context_never_previews_encrypted_secret(db: None) -> None:
             material={"api_key": "SUPER-SECRET-XYZ"},
         )
         view = {"kind": "record", "type": "integrate/credential", "sqid": str(credential.sqid)}
-        rendered = render_view_context(view)
+        rendered = render_view_context(None, view)
 
     assert str(credential.sqid) in rendered  # the row IS previewed (name, kind, …)
     assert "leaky-cred" in rendered
