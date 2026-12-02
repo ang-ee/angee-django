@@ -18,7 +18,7 @@ def sync_resource_reader_role(agent: Any) -> None:
         agent.resource_reader
         and agent.lifecycle == "ready"
         and agent.runs_in_process
-        and not agent.runtime_backend.reads_as_user
+        and not agent.runtime_backend.native_read_tools_only
     ):
         grant(actor=agent.principal_subject(), role=RESOURCE_READER_ROLE)
     else:

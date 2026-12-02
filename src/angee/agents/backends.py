@@ -165,6 +165,11 @@ class InferenceBackend(OAuthConnectIntent, ImplBase):
 
         return normalize_endpoint(str(self.provider.base_url or self.default_base_url))
 
+    def native_model_handle(self, handle: str) -> str:
+        """Return the handle used by this backend's actual inference binding."""
+
+        return handle
+
     TRANSIENT_MODEL_ERRORS: ClassVar[tuple[type[ModelAPIError], ...]] = (
         ModelConnectionError,
         ModelRateLimitError,

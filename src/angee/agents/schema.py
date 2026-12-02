@@ -30,6 +30,7 @@ from angee.agents.models import Agent as AgentModel
 from angee.base.identity import public_subject_ref
 from angee.graphql.actions import (
     ActionResult,
+    action_guard,
     action_target,
     authorized_permission_target,
     resolve_action_target,
@@ -39,6 +40,7 @@ from angee.graphql.capabilities import permissions_field
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, hasura_model_resource, public_pk_decoder
 from angee.graphql.ids import PublicID
 from angee.graphql.node import AngeeNode
+from angee.graphql.relations import actor_scoped_to_one
 from angee.graphql.subscriptions import changes
 from angee.iam.permissions import ADMIN_PERMISSION_CLASSES as _ADMIN_PERMISSION_CLASSES
 from angee.iam.permissions import PlatformAdminPermission
@@ -172,10 +174,14 @@ class MCPToolType(AngeeNode):
 
 @strawberry_django.type(Agent)
 class AgentType(AngeeNode):
-    """Admin projection of an agent (or, when ``is_template``, an agent template)."""
+    """Projection of an agent or template under the reader's configuration access."""
 
     owner: UserType | None
-    permissions = permissions_field(("call", "delete", "transfer", "write", *Agent.get_rebac_grantable().values()))
+    user: UserType | None = actor_scoped_to_one("user")
+    permissions = permissions_field((
+        "call", "connect", "delete", "instantiate", "provision", "transfer", "write",
+        *Agent.get_rebac_grantable().values(),
+    ))
 
     @strawberry.field
     def assignment_subject(self) -> str:
@@ -187,14 +193,21 @@ class AgentType(AngeeNode):
     description: auto
     is_template: auto
     instructions: auto
-    model: InferenceModelType | None
-    inference_credential: CredentialType | None
+    model: InferenceModelType | None = actor_scoped_to_one("model")
+
+    @strawberry_django.field(only=["model_id"])
+    def model_configured(self) -> bool:
+        """Whether an inference model is set, including when the reader cannot see it."""
+
+        return cast(AgentModel, self).model_id is not None
+
+    inference_credential: CredentialType | None = actor_scoped_to_one("inference_credential")
     skills: list[SkillType]
     mcp_servers: list[MCPServerType]
     mcp_tools: list[MCPToolType]
     resource_reader: auto
     runtime_class: auto
-    workspace_template: TemplateType | None
+    workspace_template: TemplateType | None = actor_scoped_to_one("workspace_template")
     service_inputs: JSON
     workspace_inputs: JSON
     service: auto
@@ -210,7 +223,7 @@ class AgentType(AngeeNode):
         only=["is_template", "runtime_status", "runtime_class", "service", "model_id"],
     )
     can_provision: bool = strawberry_django.field(
-        only=["lifecycle", "runtime_status", "workspace", "conflict_kind", "conflict_name"]
+        only=["is_template", "lifecycle", "runtime_status", "workspace", "conflict_kind", "conflict_name"]
     )
     can_adopt: bool = strawberry_django.field(only=["lifecycle", "conflict_kind"])
     can_replace: bool = strawberry_django.field(only=["lifecycle", "conflict_kind"])
@@ -228,15 +241,19 @@ class AgentType(AngeeNode):
 
 @strawberry_django.type(AgentSessionModel)
 class AgentSessionType(AngeeNode):
-    """Projection of one persisted agent conversation, readable by its user."""
+    """Projection of one persisted conversation under its participation grants."""
+
+    permissions = permissions_field((
+        "post", "close", "cancel", "inspect", *AgentSessionModel.get_rebac_grantable().values(),
+    ))
 
     agent: AgentType
     user: UserType | None
     title: auto
-    context: JSON
+    context: JSON | None
     status: auto
     usage: JSON
-    last_error: auto
+    last_error: str | None
     created_at: auto
     updated_at: auto
 
@@ -248,12 +265,12 @@ class AgentTurnType(AngeeNode):
     session: AgentSessionType
     index: auto
     prompt: auto
-    context: JSON
+    context: JSON | None
     status: auto
-    updates: JSON
+    updates: JSON | None
     text: auto
     usage: JSON
-    error: auto
+    error: str | None
     created_at: auto
     updated_at: auto
 
@@ -284,6 +301,7 @@ class AgentChatEndpoint:
     protocol_version: int = strawberry.field(
         description="the ACP protocol version the endpoint speaks; the client must know it before it connects",
     )
+    can_start: bool
     session_bootstrap: AgentSessionBootstrap | None = strawberry.field(
         default=None,
         description="Present for native session startup. Container sessions use ACP discovery.",
@@ -296,22 +314,28 @@ class AgentChatTarget:
 
     agent_id: PublicID
     agent_name: str
+    owner_name: str | None
     status: str
     model_handle: str
     runs_in_process: bool
+    can_start: bool
     session_id: PublicID | None = None
 
     @classmethod
-    def from_agent(cls, agent: AgentModel, *, model_handle: str, session: Any) -> AgentChatTarget:
+    def from_agent(
+        cls, agent: AgentModel, *, model_handle: str, owner_name: str | None, session_id: str | None,
+    ) -> AgentChatTarget:
         """Project an already admitted chat target for the current caller."""
 
         return cls(
             agent_id=PublicID(str(agent.sqid)),
             agent_name=str(agent.name),
+            owner_name=owner_name,
             status=str(agent.runtime_status),
             model_handle=model_handle,
             runs_in_process=agent.runs_in_process,
-            session_id=PublicID(str(session.sqid)) if session is not None else None,
+            can_start=agent.has_access("call"),
+            session_id=PublicID(session_id) if session_id is not None else None,
         )
 
 
@@ -583,11 +607,17 @@ class AgentSessionQuery:
         """
 
         user = session_user(info)
-        agents = tuple(Agent.objects.callable_for_user(user))
+        agents = tuple(Agent.objects.callable_for_user(user, permission="connect"))
         handles = Agent.objects.readable_model_handles(agents, actor=user)
-        sessions = AgentSessionModel.objects.current_for_agents(agents, actor=user)
+        owner_names = Agent.objects.readable_owner_names(agents, actor=user)
+        sessions = AgentSessionModel.objects.current_ids_for_agents(agents, actor=user)
         return [
-            AgentChatTarget.from_agent(agent, model_handle=handles.get(agent.pk, ""), session=sessions.get(agent.pk))
+            AgentChatTarget.from_agent(
+                agent,
+                model_handle=handles.get(agent.pk, ""),
+                owner_name=owner_names.get(agent.owner_id),
+                session_id=sessions.get(agent.pk),
+            )
             for agent in agents
         ]
 
@@ -602,9 +632,13 @@ class AgentSessionQuery:
         agent = Agent.objects.chat_for_actor()
         if agent is None:
             return None
-        session = AgentSessionModel.objects.current_for_agent(agent)
+        session_id = AgentSessionModel.objects.current_id_for_agent(agent)
+        actor = current_actor()
         return AgentChatTarget.from_agent(
-            agent, model_handle=agent.readable_model_handle(current_actor()), session=session,
+            agent,
+            model_handle=agent.readable_model_handle(actor),
+            owner_name=Agent.objects.readable_owner_names((agent,), actor=actor).get(agent.owner_id),
+            session_id=session_id,
         )
 
 
@@ -629,23 +663,22 @@ class InferenceActionMutation:
         return ActionResult(ok=True, message=f"Synced {count} model(s).")
 
 
-class AgentChatEndpointPermission(BasePermission):
-    """Declare the callable-agent gate and the runtime's additional admin policy."""
+class AgentChatPermission(BasePermission):
+    """Require chat connection access and the runtime’s transport policy."""
 
     message = PlatformAdminPermission.message
     error_extensions = {"code": "PERMISSION_DENIED"}
 
     def has_permission(self, source: Any, info: strawberry.Info, **kwargs: Any) -> bool:
-        agent = authorized_permission_target(info, Agent, kwargs["id"], "call")
+        agent = authorized_permission_target(info, Agent, kwargs["id"], "connect")
         return agent.runtime_backend.allows_chat_for(session_user(info))
 
 
-def _provisioning_result(verb: Callable[[Any], str], id: PublicID, *, reason: str) -> ActionResult:
+def _provisioning_result(verb: Callable[[], str]) -> ActionResult:
     """Run one provisioning verb on the addressed agent and format its outcome in band."""
 
-    agent = resolve_action_target(Agent, id, reason=reason)
     try:
-        return ActionResult(ok=True, message=verb(agent))
+        return ActionResult(ok=True, message=verb())
     except provisioning.ProvisioningError as error:
         return ActionResult(ok=False, message=str(error))
 
@@ -654,37 +687,59 @@ def _provisioning_result(verb: Callable[[Any], str], id: PublicID, *, reason: st
 class AgentActionMutation:
     """GraphQL action bridge for agent runtime operations."""
 
-    @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
-    def provision_agent(self, id: PublicID) -> ActionResult:
-        """Render the agent into an operator workspace and service."""
+    @strawberry.mutation
+    @action_guard("Could not create an agent from this template.", camel_case_keys=False)
+    def create_agent_from_template(
+        self, info: strawberry.Info, id: PublicID, idempotency_key: str, name: str | None = None,
+    ) -> ActionResult:
+        """Create an independently owned draft and return its public ID."""
 
-        return _provisioning_result(provisioning.provision_agent, id, reason="agents.graphql.provision_agent")
+        template = authorized_permission_target(info, Agent, id, "instantiate")
+        agent = Agent.objects.create_from_template(template, idempotency_key=idempotency_key, name=name)
+        return ActionResult(ok=True, message="Created the agent.", id=strawberry.ID(str(agent.sqid)))
+
+    @strawberry.mutation
+    def provision_agent(self, info: strawberry.Info, id: PublicID) -> ActionResult:
+        """Provision an owned in-process agent or an administrator's external deployment."""
+
+        agent = authorized_permission_target(info, Agent, id, "provision")
+        return _provisioning_result(lambda: provisioning.provision_agent(agent, actor=session_user(info)))
+
+    @strawberry.mutation
+    @action_guard("Could not close the conversation.")
+    def close_agent_session(self, info: strawberry.Info, id: PublicID) -> ActionResult:
+        """Close a session and cancel its open turns."""
+
+        session = authorized_permission_target(info, AgentSessionModel, id, "close")
+        session.close(actor=session_user(info))
+        return ActionResult(ok=True, message="Closed the conversation.")
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
     def reprovision_agent(self, id: PublicID) -> ActionResult:
         """Recreate the agent service over its existing workspace."""
 
-        return _provisioning_result(provisioning.reprovision_agent, id, reason="agents.graphql.reprovision_agent")
+        agent = resolve_action_target(Agent, id, reason="agents.graphql.reprovision_agent")
+        return _provisioning_result(lambda: provisioning.reprovision_agent(agent))
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
     def adopt_agent(self, id: PublicID) -> ActionResult:
         """Record the conflicting instance as the agent's own, keeping its container as it is."""
 
-        return _provisioning_result(provisioning.adopt_agent, id, reason="agents.graphql.adopt_agent")
+        agent = resolve_action_target(Agent, id, reason="agents.graphql.adopt_agent")
+        return _provisioning_result(lambda: provisioning.adopt_agent(agent))
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
     def replace_agent(self, id: PublicID) -> ActionResult:
         """Destroy the conflicting instance, then provision the agent afresh."""
 
-        return _provisioning_result(provisioning.replace_agent, id, reason="agents.graphql.replace_agent")
+        agent = resolve_action_target(Agent, id, reason="agents.graphql.replace_agent")
+        return _provisioning_result(lambda: provisioning.replace_agent(agent))
 
-    @strawberry.mutation(permission_classes=[AgentChatEndpointPermission])
+    @strawberry.mutation(permission_classes=[AgentChatPermission])
     def agent_chat_endpoint(self, info: strawberry.Info, id: PublicID) -> AgentChatEndpoint:
         """Format the endpoint selected by the agent's runtime."""
 
-        agent = authorized_permission_target(info, Agent, id, "call")
-        if agent.runtime_backend.reads_as_user:
-            agent.require_chat_caller(session_user(info))
+        agent = authorized_permission_target(info, Agent, id, "connect")
         endpoint = agent.runtime_backend.chat_endpoint(agent, get_request(info))
         if (bootstrap := endpoint.get("session_bootstrap")) is not None:
             session_id = bootstrap["session_id"]
@@ -694,27 +749,27 @@ class AgentActionMutation:
                     session_id=PublicID(session_id) if session_id is not None else None,
                 ),
             }
-        return AgentChatEndpoint(**endpoint)
+        return AgentChatEndpoint(can_start=agent.has_access("call"), **endpoint)
 
-    @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
-    def render_agent_prompt(self, id: PublicID, view: JSON) -> str:
+    @strawberry.mutation(permission_classes=[AgentChatPermission])
+    def render_agent_prompt(self, info: strawberry.Info, id: PublicID, view: JSON) -> str:
         """Render the ``<system_context>`` block for an agent and the user's open view.
 
-        ``view`` is the view envelope ``{kind, type: "<app>/<model>", sqid?, sqids?,
-        params?}``. This preview does not modify a session or a stored prompt.
+        ``view`` contains a resource type and selected public IDs. The preview
+        leaves the stored session and prompt untouched.
         In-process chat supplies the envelope on each ACP prompt; its runtime
         renders the retained turn context through the same ``agents.context`` owner.
-        Resolving the agent (admin-gated) confirms the caller may drive it.
         """
 
-        agent = resolve_action_target(Agent, id, reason="agents.graphql.render_agent_prompt")
+        agent = authorized_permission_target(info, Agent, id, "connect")
         return render_view_context(agent, view if isinstance(view, dict) else {})
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
     def deprovision_agent(self, id: PublicID) -> ActionResult:
         """Tear down the agent's operator workspace and service."""
 
-        return _provisioning_result(provisioning.deprovision_agent, id, reason="agents.graphql.deprovision_agent")
+        agent = resolve_action_target(Agent, id, reason="agents.graphql.deprovision_agent")
+        return _provisioning_result(lambda: provisioning.deprovision_agent(agent))
 
 
 _CONSOLE_TYPES: list[object] = [

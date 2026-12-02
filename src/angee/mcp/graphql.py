@@ -219,7 +219,9 @@ class GraphQLTool:
     ``_or`` over the named string fields. List-returning queries must declare
     ``limit_arg``; the compiler applies :data:`DEFAULT_QUERY_LIMIT` and
     :data:`MAX_QUERY_LIMIT`. ``tags`` carries registration-owned classification such as the
-    generated-resource-reader bundle marker.
+    generated-resource-reader bundle marker. ``result_metadata`` explicitly
+    names projected fields to include under each FastMCP result metadata key
+    for a single-object query. Tool authors choose what to publish to transports.
     """
 
     operation: str
@@ -234,6 +236,7 @@ class GraphQLTool:
     fixed: dict[str, Any] = field(default_factory=dict)
     search_fields: tuple[str, ...] = ()
     tags: frozenset[str] = frozenset()
+    result_metadata: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 def register_graphql_tools(server: Any, specs: list[GraphQLTool]) -> None:
@@ -330,6 +333,7 @@ class _CompiledTool(Tool):
     limit_wire_arg: str | None = None
     fixed: dict[str, Any] = {}
     search_fields: tuple[str, ...] = ()
+    result_metadata: dict[str, tuple[str, ...]] = {}
 
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
         """Execute the operation and return the projected payload as structured content."""
@@ -341,7 +345,12 @@ class _CompiledTool(Tool):
             return ToolResult(structured_content={"result": [self._project(row) for row in rows]})
         if payload is None:
             raise ToolError("No matching record.")
-        return ToolResult(structured_content=self._project(payload))
+        projected = self._project(payload)
+        metadata = {
+            key: {name: projected[name] for name in fields}
+            for key, fields in self.result_metadata.items()
+        }
+        return ToolResult(structured_content=projected, meta=metadata or None)
 
     def _variables(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """Map tool inputs to native limits, identity, named arguments and input objects."""
@@ -392,6 +401,13 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
     node, is_list, list_result_field = _return_node(field.type)
     _validate(spec, field, node, op_type=op_type, is_list=is_list)
     leaves = _plan(node, spec.fields)
+    if spec.result_metadata:
+        keys = {projection.key for projection in leaves}
+        requested = {name for fields in spec.result_metadata.values() for name in fields}
+        if is_list or op_type != "query" or not requested <= keys:
+            raise ImproperlyConfigured(
+                f"MCP tool {spec.name!r}: result_metadata must select projected fields from a single query result."
+            )
     flatten_fields = _flatten_fields(field, spec)
     id_arg_is_input = _id_arg_is_input(field, spec)
     limit_wire_arg = _limit_wire_arg(field, spec)
@@ -430,6 +446,7 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
         limit_wire_arg=limit_wire_arg,
         fixed=spec.fixed,
         search_fields=spec.search_fields,
+        result_metadata=spec.result_metadata,
     )
 
 

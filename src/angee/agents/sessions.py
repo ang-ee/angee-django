@@ -14,11 +14,9 @@ from typing import Any
 
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
-from django.core.exceptions import PermissionDenied
 from django.db import close_old_connections, connection
 from rebac import actor_context, system_context
 
-from angee.agents.protocol import CHAT_ACCESS_REVOKED_MESSAGE
 from angee.agents.runners import TurnOutcome
 from angee.jobs.timeouts import task_time_budget
 
@@ -29,7 +27,7 @@ SESSION_UPDATE_FLUSH_SECONDS = 0.25
 
 
 class TurnStopped(Exception):
-    """The turn no longer accepts updates; end its stream without recording failure."""
+    """The worker cannot append another update to the turn."""
 
 
 @dataclass
@@ -71,10 +69,12 @@ def run_next_turn(session_id: int) -> None:
             return
 
     sink = _TurnUpdateSink(turn)
+    approval_bound = False
     try:
         with system_context(reason="agents.session.principal"):
             agent = session.agent
-            principal = session.execution_actor(turn)
+            approval_bound = agent.runtime_backend.inference_approval_role is not None
+            principal = agent.principal_subject()
         with actor_context(principal):
             try:
                 outcome = agent.runtime_backend.session_runner().run_turn(
@@ -88,19 +88,19 @@ def run_next_turn(session_id: int) -> None:
                 close_old_connections()
                 sink.flush()
     except TurnStopped:
-        return
+        # The original claim can only settle while it is still RUNNING.
+        # A concurrent Stop, Close or deletion leaves nothing to settle.
+        outcome = TurnOutcome(kind="failed", error="The agent lost access to the running turn.")
     except (TimeoutError, SoftTimeLimitExceeded):
         logger.warning("Agent turn %s exceeded its time limit.", turn.pk)
         outcome = TurnOutcome(kind="failed", error="The agent turn exceeded its time limit.")
     except asyncio.CancelledError:
         logger.warning("Agent turn %s was interrupted.", turn.pk)
         outcome = TurnOutcome(kind="failed", error="The agent turn was interrupted.")
-    except PermissionDenied:
-        outcome = TurnOutcome(kind="failed", error=CHAT_ACCESS_REVOKED_MESSAGE)
     except Exception as error:  # noqa: BLE001 - runtime failures settle this turn without retry.
-        if session.protected_deployment is None:
+        if not approval_bound:
             logger.exception("Agent turn %s failed.", turn.pk)
         else:
-            logger.warning("Protected agent turn %s failed (%s).", turn.pk, type(error).__name__)
+            logger.warning("Approval-bound agent turn %s failed (%s).", turn.pk, type(error).__name__)
         outcome = TurnOutcome(kind="failed", error="Agent runtime failed.")
     session.settle_turn(turn, outcome)

@@ -92,6 +92,15 @@ def configure(namespace: MutableMapping[str, Any], *, settings_file: str | os.Pa
         _start_error_reporting(namespace, env)
 
 
+def sqlite_connection_options(*, timeout: int = 20) -> dict[str, int | str]:
+    """Use WAL for concurrent readers and reserve the SQLite writer at transaction start."""
+    return {
+        "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
+        "transaction_mode": "IMMEDIATE",
+        "timeout": timeout,
+    }
+
+
 # The PostgreSQL engines django-environ's URL schemes select. Its `POSTGRES_FAMILY` is
 # undocumented, so the set is explicit, and a test pins it to django-environ's mapping.
 _POSTGRESQL_ENGINES = frozenset({

@@ -38,6 +38,21 @@ AgentSession = apps.get_model("agents", "AgentSession")
 AgentTurn = apps.get_model("agents", "AgentTurn")
 
 
+def test_deleted_creator_leaves_the_shared_transcript_readable(session: AgentSession) -> None:
+    viewer = get_user_model().objects.create_user(username="retained-session-viewer")
+    session.grant_record_access("reader", viewer)
+    turn = session.post("A retained prompt")
+    creator = session.user
+    with actor_context(viewer), system_context(reason="tests.agent_session.delete_creator"):
+        creator.delete()
+    with actor_context(viewer):
+        remaining = AgentSession.objects.get(pk=session.pk)
+        assert remaining.user_id is None
+        retained_turn = remaining.turns.get(pk=turn.pk)
+        assert retained_turn.created_by_id is None
+        assert retained_turn.prompt == "A retained prompt"
+
+
 @pytest.mark.django_db(transaction=True)
 def test_turns_drain_in_order_one_per_task(
     session: AgentSession,
@@ -48,7 +63,7 @@ def test_turns_drain_in_order_one_per_task(
     second = session.post("Second question")
     session.refresh_from_db()
     assert session.title == "First question"
-    assert session.context == {"label": "Session context"}
+    assert session.context == {"kind": "record", "type": "agents/agent", "sqid": str(session.agent.sqid)}
     assert (first.index, second.index) == (1, 2)
     capture_tasks.clear()
 
@@ -85,10 +100,10 @@ def test_post_retains_each_messages_context_without_inheriting_the_session(sessi
     first.refresh_from_db()
     second.refresh_from_db()
     session.refresh_from_db()
-    assert first.context == {"kind": "list", "type": "agents/agent", "params": {"search": "First view"}}
+    assert first.context == {"kind": "list", "type": "agents/agent"}
     assert second.context == {}
     assert first.created_by_id == second.created_by_id == session.user_id
-    assert session.context == {"label": "Session context"}
+    assert session.context == {"kind": "record", "type": "agents/agent", "sqid": str(session.agent.sqid)}
     assert (first.prompt, second.prompt) == ("First", "Second")
     assert session.title == "First"
 
@@ -153,7 +168,8 @@ def test_running_turn_is_never_reclaimed(session: AgentSession, runner: FakeRunn
     second = session.post("Second")
     claimed = session.claim_turn()
     assert claimed is not None and claimed.pk == first.pk
-    assert claimed.append_updates([_chunk("Retain this")])
+    with actor_context(session.agent.principal_subject()):
+        assert claimed.append_updates([_chunk("Retain this")])
 
     assert session.claim_turn() is None
     run_session.run(session.pk)
@@ -183,12 +199,8 @@ def test_session_delete_refuses_a_hidden_turn_claimed_after_collection(session: 
     """A collected pending turn may become active before the session delete guard runs."""
 
     pending = session.post("Claim after collection")
-    other = get_user_model().objects.create_user(username="hidden-claim-session-user")
     with system_context(reason="test.agents.hidden_claim.user"):
-        # Simulate a pending turn whose original conversation the deleting actor cannot read.
-        session.user = other
-        session.allow_immutable_save("user_id")
-        session.save(update_fields=["user"])
+        session.system_revoke_record_access("contributor", session.user)
     target = AgentSession.objects.with_action("delete").get(pk=session.pk)
     assert not target.turns.exists()
     collector = Collector(using=connection.alias, origin=target)
@@ -421,13 +433,13 @@ def test_append_updates_publishes_and_keeps_the_final_stopped_batch(session: Age
     already_wired = disconnect_publishers(AgentTurn)
     connect_publishers(AgentTurn, readable_fields=("updates", "status"))
     try:
-        with observe(AgentTurn) as published:
+        with actor_context(session.agent.principal_subject()), observe(AgentTurn) as published:
             assert turn.append_updates([_chunk("First"), _chunk(" second")])
         assert len(published) == 1
         turn.refresh_from_db()
         assert turn.updates == [_chunk("First"), _chunk(" second")]
         session.cancel_turn(turn)
-        with observe(AgentTurn) as published:
+        with actor_context(session.agent.principal_subject()), observe(AgentTurn) as published:
             assert turn.append_updates([_chunk("Before observing stop")]) is False
         assert len(published) == 1
         turn.refresh_from_db()
@@ -483,7 +495,7 @@ def test_legacy_awaiting_approval_is_released_only_by_stop_or_close(session: Age
     assert session.status == (SessionStatus.CLOSED if close else SessionStatus.IDLE)
 
 
-def test_start_and_post_enforce_call_at_the_model_verbs(session: AgentSession) -> None:
+def test_start_requires_call_and_post_requires_session_contribution(session: AgentSession) -> None:
     stranger = get_user_model().objects.create_user(username="session-stranger")
     with actor_context(stranger), pytest.raises(PermissionDenied):
         AgentSession.objects.start(session.agent, user=stranger, context={})
@@ -493,8 +505,7 @@ def test_start_and_post_enforce_call_at_the_model_verbs(session: AgentSession) -
         agent = Agent.objects.get(pk=session.agent_id)
         agent.owner = stranger
         agent.save(update_fields=["owner"])
-    with pytest.raises(PermissionDenied):
-        session.post("Former owner cannot call")
+    assert session.post("The session contributor retains participation").created_by_id == session.user_id
 
 
 def test_stop_and_close_check_the_explicit_actor_for_bound_instances(session: AgentSession) -> None:
@@ -523,7 +534,7 @@ def test_start_requires_an_available_in_process_runtime(
     runtime_status: str,
 ) -> None:
     with system_context(reason="test unavailable agent"):
-        agent = session.agent
+        agent = Agent.objects.get(pk=session.agent_id)
         agent.runtime_class = runtime_class
         agent.runtime_status = runtime_status
         agent.save(update_fields=["runtime_class", "runtime_status"])
@@ -667,6 +678,48 @@ def test_final_flush_uses_the_agent_principal(
     run_session.run(session.pk)
 
     assert actors and all(actor == session.agent.principal_subject() for actor in actors)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_revoking_inspection_does_not_interrupt_the_agent(
+    session: AgentSession, runner: FakeRunner,
+) -> None:
+    admin = create_platform_admin("session-inspection-admin")
+    principal = session.agent.principal_subject()
+    turn = session.post("Keep the turn running")
+
+    def revoke_inspection(active: Any, running: Any, emit: SessionUpdateSink) -> None:
+        with actor_context(admin):
+            target = AgentSession.objects.get(pk=active.pk)
+            target.revoke_record_access("inspector", principal)
+            assert all(grant.subject != principal for grant in target.direct_record_access(("inspector",)))
+        emit(_chunk("After inspection was revoked"))
+
+    runner.during_turn = revoke_inspection
+    run_session.run(session.pk)
+    turn.refresh_from_db()
+    assert turn.status == TurnStatus.COMPLETED
+    assert turn.updates == [_chunk("After inspection was revoked")]
+    session.close()
+    assert not AgentSession.objects.with_actor(principal).filter(pk=session.pk).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_losing_worker_identity_settles_the_running_turn(session: AgentSession, runner: FakeRunner) -> None:
+    turn = session.post("The worker will lose access")
+
+    def disable_worker(active: Any, running: Any, emit: SessionUpdateSink) -> None:
+        with system_context(reason="tests.agent_session.disable_worker"):
+            Agent.objects.get(pk=active.agent_id).deactivate_service_user()
+        emit(_chunk("Pending worker update"))
+
+    runner.during_turn = disable_worker
+    run_session.run(session.pk)
+    turn.refresh_from_db()
+    session.refresh_from_db()
+    assert turn.status == TurnStatus.FAILED
+    assert turn.error == "The agent lost access to the running turn."
+    assert session.status == SessionStatus.ERROR
 
 
 def test_append_reads_only_lock_and_save_fields_without_system_audits(session: AgentSession) -> None:
