@@ -137,7 +137,7 @@ test("keyboard agent selection focuses the visible drawer trigger", async () => 
   });
 });
 
-test("renders completed tool sources outside the inspector in live and restored chat", async () => {
+test("renders tool sources and safe Markdown navigation in live and restored chat", async () => {
   const resource = testDataResource("notes.Note", {
     query: testResourceQuery({ fields: { topic: testQueryField("topic") } }),
   });
@@ -205,10 +205,24 @@ test("renders completed tool sources outside the inspector in live and restored 
       status: "failed",
       rawOutput: { references: [{ model: "notes.Note", id: "nte_2", label: "Failed result" }] },
     });
+    await agent.chunk("s-1",
+      "[**Placeholder source**](#) [Empty destination]() " +
+      "[Unsafe destination](javascript:void%280%29) [External document](https://example.test/notes)");
     await agent.finish("s-1");
   });
 
   async function expectSources(): Promise<void> {
+    const placeholder = await screen.findByText("Placeholder source");
+    expect(placeholder.parentElement?.textContent).toBe("Placeholder source");
+    expect(placeholder.closest("a, button")).toBeNull();
+    expect(screen.getByText("Empty destination").closest("a, button")).toBeNull();
+    expect(screen.getByText("Unsafe destination [blocked]").closest("a, button")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "External document" }));
+    await screen.findByText("Open external link?");
+    expect(screen.getByText("https://example.test/notes")).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByText("Open external link?")).toBeNull());
+
     const reference = await screen.findByRole("link", { name: "Summer review note" });
     expect(reference.getAttribute("href")).toBe("/notes/nte_1");
     expect(reference.closest("details")).toBeNull();

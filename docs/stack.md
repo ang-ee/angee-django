@@ -440,7 +440,7 @@ binding limits above apply there too.
 | @sentry/react >= 11.4 | Browser error capture and the React 19 root error handler (`reactErrorHandler`) | `bootApp` takes `errorReporting`; [`startErrorReporting`](../packages/app/src/error-reporting.ts) imports the SDK only for a non-empty DSN (`VITE_SENTRY_DSN`, stack input `sentry_web_dsn`) and gives the app root uncaught, caught and recoverable handlers that keep React's console output |
 | @agentclientprotocol/sdk | ACP v1/v2 clients — JSON-RPC sessions, list/load/resume, prompt/cancel, permissions and session updates | [One chat runtime](../src/angee/agents/web/src/useAcpRuntime.ts) selects the SDK client from the endpoint's protocol version; v2 uses the SDK's `experimental` surface, pinned together with the Python SDK. [WebSocket transport](../src/angee/agents/web/src/acp-transport.ts) composes the SDK stream with routed tokens or same-origin cookies |
 | @assistant-ui/react | Chat thread UI — message store, composer, tool-call rendering | ACP-streaming runtime adapter and styled thread surface |
-| streamdown | Streamed-markdown render for assistant chunks | Assistant message body in the agent chat |
+| streamdown + unist-util-visit | Streaming Markdown rendering and HTML syntax tree traversal | Agent chat renders empty link destinations as prose before Streamdown's default link hardening. |
 | @noble/hashes | Portable audited SHA-256 for browser file bytes, including non-secure LAN HTTP origins where WebCrypto digest is unavailable | `@angee/storage` emits the lowercase content hash used by upload deduplication and finalize verification |
 | react-pdf (+ pdfjs-dist) | Inline PDF rendering (pdf.js) | storage file previewer |
 | @vidstack/react | Inline video/audio player | storage file previewer |

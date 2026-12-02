@@ -17,7 +17,9 @@ import {
   type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
 import { code } from "@streamdown/code";
-import { Streamdown } from "streamdown";
+import type { Root } from "hast";
+import { Streamdown, defaultRehypePlugins } from "streamdown";
+import { visit } from "unist-util-visit";
 
 import { useAcpRuntime, type AcpRuntime, type AcpRuntimeOptions } from "../useAcpRuntime";
 import type { AcpSessionNavigation } from "../acp-session";
@@ -424,10 +426,27 @@ const PlainText: TextMessagePartComponent = ({ text }) => (
   <span className="whitespace-pre-wrap">{text}</span>
 );
 
+/** An empty destination is a label, so leave it as formatted prose. */
+function rehypePlaceholderLinks() {
+  return (tree: Root) => {
+    visit(tree, "element", (node) => {
+      const href = node.properties.href;
+      if (node.tagName !== "a" || (href !== "#" && href !== "")) return;
+      node.tagName = "span";
+      node.properties = {};
+    });
+  };
+}
+
+const assistantRehypePlugins = Object.entries(defaultRehypePlugins).flatMap(([name, plugin]) =>
+  name === "harden" ? [rehypePlaceholderLinks, plugin] : [plugin],
+);
+
 const AssistantText: TextMessagePartComponent = ({ text }) => (
   <Streamdown
     parseIncompleteMarkdown
     plugins={{ code }}
+    rehypePlugins={assistantRehypePlugins}
     lineNumbers={false}
     className="text-13 leading-relaxed"
   >

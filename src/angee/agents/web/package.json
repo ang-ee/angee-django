@@ -27,6 +27,7 @@
     "@streamdown/code": "^1.1.1",
     "lucide-react": "^1.21.0",
     "streamdown": "^2.5.0",
+    "unist-util-visit": "^5.2.0",
     "valibot": "^1.4.0"
   },
   "peerDependencies": {
@@ -37,6 +38,7 @@
   "devDependencies": {
     "@tanstack/react-router": "^1.170.41",
     "@testing-library/react": "^16.1.0",
+    "@types/hast": "^3.0.5",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "happy-dom": "^20.10.6",
