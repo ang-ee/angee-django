@@ -14,10 +14,15 @@ and updates to other agents. Home conversations carry no current view.
 Installation leaves the model and runtime unconfigured and adds no tool or
 business grants. An administrator opens **Set up Angee**, selects a runtime
 and model, configures the intended tools, and provisions the agent in the
-native agent form. Install reloads preserve those edits and the assistant's
-customized name and instructions. The in-process **PydanticAI** runtime, when
-installed, runs tools as the agent's service user with that user's configured
-grants.
+native agent form. Install reloads preserve those edits, including tool
+selections, and the assistant's customized name and instructions.
+
+In the general `pydantic` runtime, granted built-in shortcuts appear immediately.
+The model uses tool search for other available tools, independently of the
+generated resource reader bundle. The `pydantic_restricted` runtime exposes
+selected native read tools directly. Both runtimes execute native tools as the
+agent's service user. Remote tools in the general runtime can use the configured
+credential for their MCP server. [Toolset implementation](../agents_runtime_pydantic/toolsets.py)
 
 Home offers setup to people with write access. An active person needs Chat
 access to a running Angee to open a conversation. Angee's owner or a platform

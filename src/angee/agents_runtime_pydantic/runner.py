@@ -7,7 +7,7 @@ import dataclasses
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from time import monotonic
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
 from asgiref.sync import async_to_sync, sync_to_async
 from django.core.exceptions import PermissionDenied
@@ -19,7 +19,7 @@ from pydantic_ai import (
     DeferredToolResults,
     RunContext,
 )
-from pydantic_ai.capabilities import AbstractCapability, ToolSearch
+from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import (
     BinaryContent,
@@ -127,7 +127,6 @@ class PydanticAISessionRunner(SessionRunner):
             emit=emit,
             deadline=deadline,
             model_settings=model_settings,
-            search_tools=agent.resource_reader and not agent.runtime_backend.native_read_tools_only,
             bounded=bounded,
             deployment_check=_DeploymentCheck(agent, deployment, bounded=bounded) if deployment else None,
         )
@@ -145,13 +144,11 @@ class PydanticAISessionRunner(SessionRunner):
         emit: SessionUpdateSink,
         deadline: float,
         model_settings: ModelSettings | None = None,
-        search_tools: bool = True,
         bounded: bool = False,
         deployment_check: _DeploymentCheck | None = None,
     ) -> TurnOutcome:
         async with asyncio.timeout(deadline - monotonic()), inference_model as model:
-            capabilities: list[AbstractCapability[Any]] = [ToolSearch()] if search_tools else []
-            capabilities.extend(self.agent_capabilities())
+            capabilities = list(self.agent_capabilities())
             buffered_updates = None
             if deployment_check is not None:
                 capabilities.append(deployment_check)
@@ -311,12 +308,12 @@ def _bounded_history(
 
 
 def _compact_completed_turn(messages: list[ModelMessage], budget: int) -> list[ModelMessage]:
-    """Retain prompt, answer and paired tool IDs with explicit replay omissions."""
+    """Omit ordinary tool contents while preserving typed tool results and paired IDs."""
 
     compact = [
         dataclasses.replace(message, parts=[
-            dataclasses.replace(part, content=_TOOL_RESULT_OMITTED, metadata=None)
-            if isinstance(part, ToolReturnPart) else part
+            dataclasses.replace(cast(ToolReturnPart[Any], part), content=_TOOL_RESULT_OMITTED, metadata=None)
+            if type(part) is ToolReturnPart else part
             for part in message.parts
         ]) if isinstance(message, ModelRequest) else message
         for message in messages
