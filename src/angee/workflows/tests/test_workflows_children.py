@@ -266,3 +266,11 @@ def test_observed_and_frozen_tree_includes_each_native_child_relation(child_grap
         pytest.fail("A reader cannot lock a structural run forest.")
     with system_context(reason="tests.workflows.freeze"), WorkflowRun.objects.lock_run_tree((parent.pk,)) as runs:
         assert [(run.pk, run.status) for run in runs] == [(parent.pk, "waiting"), (child.pk, "running")]
+
+
+def test_native_run_tree_with_statically_empty_seeds(child_graph):
+    actor, _, _, _ = child_graph
+    readable = WorkflowRun.objects.with_actor(actor)
+    for empty in (readable.none(), readable.filter(pk__in=())):
+        assert not empty.with_ancestors().exists()
+        assert not empty.with_descendants().exists()

@@ -514,6 +514,8 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         return self._with_tree(ancestors=False)
 
     def _with_tree(self, *, ancestors: bool) -> Self:
+        if self.query.is_empty():
+            return self
         seeds = self if self.query.is_sliced else self.order_by()
         return cast("Self", relation_read_queryset(self.model, self).filter(
             pk__in=seeds._tree_ids(ancestors=ancestors),
@@ -561,7 +563,10 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         parent = F("parent_step__run_id")
 
         def walk(tree: CTE) -> QuerySet[T, dict[str, Any]]:
-            start = base.filter(pk__in=self.values("pk")).values("pk", parent=parent)
+            # Django prunes a statically empty UNION branch. Keep the
+            # nonrecursive term syntactically present even for an empty seed.
+            seed = Q(pk__in=self.values("pk")) | Q(pk__isnull=True)
+            start = base.filter(seed).values("pk", parent=parent)
             reached = (tree.join(base, pk=tree.col.parent) if ancestors
                        else tree.join(base, parent_step__run_id=tree.col.pk))
             return start.union(reached.values("pk", parent=parent))
