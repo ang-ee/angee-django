@@ -34,3 +34,6 @@ class InferenceDeploymentApproval(TypedDict):
     endpoint: Annotated[StrictStr, AfterValidator(normalize_endpoint)]
     model: NotRequired[StrictStr]
     provider: NotRequired[StrictStr]
+
+
+HOME_AGENT_XREF = "agents.angee"
