@@ -950,9 +950,10 @@ def test_prompt_context_reaches_each_turn_and_its_native_model_request(
             await peer.settlements(3)
         else:
             assert not any(update["sessionUpdate"] == "state_update" for update in peer.updates)
-        assert (await _row(session_id, owner)).context is None
+        visible_session = await _row(session_id, owner)
+        assert visible_session.context is None
+        assert visible_session.title == prompts[0]
         assert (await _row(session_id, principal)).context == {"kind": "list", "type": "agents/agent"}
-        assert session.title == prompts[0]
         assert len(requests) == 3
         for index, (instructions, request) in enumerate(requests):
             assert instructions == request.instructions == agent.instructions
