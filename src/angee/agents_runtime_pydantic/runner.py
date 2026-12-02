@@ -90,7 +90,8 @@ class PydanticAISessionRunner(SessionRunner):
 
         agent = session.agent
         bounded = agent.runtime_backend.bounded_chat
-        deployment = agent.require_inference_deployment()
+        model = session.effective_model
+        deployment = session.require_inference_deployment()
         history = ModelMessagesTypeAdapter.validate_python(session.replay_state or [])
         if bounded:
             history = _bounded_history(
@@ -99,21 +100,21 @@ class PydanticAISessionRunner(SessionRunner):
             if deferred_results and not history:
                 return TurnOutcome(kind="failed", error=_DEFERRED_REPLAY_ERROR)
         toolsets = toolsets_for_session(session)
-        inference_model = agent.inference_model()
+        inference_model = agent.inference_model(model)
         requested: ModelSettings = {"thinking": False} if bounded else {}
-        model_settings = agent.model.provider.backend.request_settings(requested) if agent.model_id else None
+        model_settings = model.provider.backend.request_settings(requested) if model is not None else None
         if bounded:
             model_settings = model_settings or {}
             model_settings["max_tokens"] = min(
                 model_settings.get("max_tokens") or MAX_RESTRICTED_OUTPUT_TOKENS,
-                agent.model.max_output_tokens or MAX_RESTRICTED_OUTPUT_TOKENS,
+                model.max_output_tokens or MAX_RESTRICTED_OUTPUT_TOKENS,
                 MAX_RESTRICTED_OUTPUT_TOKENS,
             )
         limits = _usage_limits(bounded=bounded)
         deferred = _deferred_tool_results(deferred_results)
         prompt: str | list[str] | None = None
         if deferred is None:
-            context = render_view_context(agent, turn.context)
+            context = render_view_context(agent, turn.context, session=session)
             # Native user content persists in all_messages(); instructions apply only to this run.
             prompt = [context, str(turn.prompt)] if context else str(turn.prompt)
         return async_to_sync(self._run_async)(
@@ -128,7 +129,7 @@ class PydanticAISessionRunner(SessionRunner):
             deadline=deadline,
             model_settings=model_settings,
             bounded=bounded,
-            deployment_check=_DeploymentCheck(agent, deployment, bounded=bounded) if deployment else None,
+            deployment_check=_DeploymentCheck(session, str(agent.runtime_class), deployment, bounded=bounded),
         )
 
     async def _run_async(
@@ -229,15 +230,21 @@ class PydanticAISessionRunner(SessionRunner):
 class _DeploymentCheck(AbstractCapability[None]):
     """Validate the bound destination and any request budget before native inference."""
 
-    agent: Any
-    deployment: Mapping[str, str]
+    session: Any
+    runtime_class: str
+    deployment: Mapping[str, str] | None
     bounded: bool = False
 
     def _check(self) -> None:
         with system_context(reason="agents.inference.recheck_deployment"):
-            fresh = type(self.agent).system_queryset().select_related("model__provider__vendor").get(pk=self.agent.pk)
+            fresh = type(self.session).system_queryset().select_related("agent").filter(pk=self.session.pk).first()
+            if (
+                fresh is None or str(fresh.agent.runtime_class) != self.runtime_class
+                or fresh.agent.chat_runtime_blocker() is not None
+            ):
+                raise PermissionDenied("The inference runtime changed during this turn.")
             if fresh.require_inference_deployment() != self.deployment:
-                raise PermissionDenied("The approved inference deployment changed during this turn.")
+                raise PermissionDenied("The inference deployment changed during this turn.")
 
     async def prepare_model_request(
         self,

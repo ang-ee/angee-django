@@ -8,7 +8,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
-from rebac import actor_context
+from rebac import actor_context, system_context
 
 from angee.agents import provisioning
 from angee.agents.models import SessionStatus, TurnStatus
@@ -61,6 +61,44 @@ def test_post_blocked_behind_settlement_sends_exactly_one_wakeup(
         posted = contender.result(timeout=10)
     assert posted.status == TurnStatus.PENDING
     assert [name for name, _options in capture_tasks] == ["agents.run_session"]
+
+
+@pytest.mark.parametrize("winner", ["settings", "pending", "running"])
+def test_settings_serialize_with_post_and_claim_on_the_session_row(session: AgentSession, winner: str) -> None:
+    actor = session.user
+    agent = session.agent
+    with system_context(reason="test concurrent session configuration"):
+        server = apps.get_model("agents", "MCPServer").objects.create(
+            name="Race tool server", url="https://test.invalid/mcp",
+        )
+        tool = apps.get_model("agents", "MCPTool").objects.create(server=server, name="race_tool")
+        agent.mcp_servers.add(server)
+        agent.mcp_tools.add(tool)
+
+    def configure() -> None:
+        session.set_tool_enabled(str(tool.sqid), False, actor=actor)
+
+    def post() -> Any:
+        return session.post("Turn competing with configuration", actor=actor)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            AgentSession.system_queryset(lock=("self",)).get(pk=session.pk)
+            if winner == "settings":
+                configure()
+                contender, pid = submit(pool, post)
+            else:
+                post()
+                if winner == "running":
+                    assert session.claim_turn() is not None
+                contender, pid = submit(pool, configure)
+            wait_for_lock(pid, contender)
+        if winner == "settings":
+            assert contender.result(timeout=10).status == TurnStatus.PENDING
+        else:
+            with pytest.raises(ValidationError, match="open turns"):
+                contender.result(timeout=10)
+    assert session.disabled_tool_ids().filter(pk=tool.pk).exists() is (winner == "settings")
 
 
 def test_creator_delete_waits_for_claim_and_preserves_the_running_turn(session: AgentSession) -> None:

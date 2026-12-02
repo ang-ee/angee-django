@@ -142,7 +142,7 @@ class AgentRuntime(ImplBase):
         """Resolve browser transport and startup facts for an authorized caller."""
 
         if self.chat_transport == "cookie":
-            blocker = agent.chat_blocker()
+            blocker = agent.chat_runtime_blocker()
             if blocker:
                 raise ValidationError(blocker)
             url = request.build_absolute_uri(f"{ACP_PATH}{agent.sqid}/")

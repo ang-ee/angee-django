@@ -4,6 +4,7 @@ import pytest
 from django.apps import apps
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
+from mcp.types import ToolAnnotations
 from rebac import system_context
 
 from angee.agents import models as agent_models
@@ -11,7 +12,6 @@ from angee.agents.testing.schemas import console_schema
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam.testing import create_platform_admin, create_user
 from angee.mcp.graphql import ACTOR_EXECUTION_META
-from mcp.types import ToolAnnotations
 
 MCPServer = apps.get_model("agents", "MCPServer")
 MCPTool = apps.get_model("agents", "MCPTool")
