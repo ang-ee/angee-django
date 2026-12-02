@@ -229,14 +229,21 @@ export interface DashboardDefinition {
   revision: string;
   /** Display the declared layout without offering layout edits. */
   editable?: boolean;
+  /** Fill the page body with one active widget from a locked declaration. Defaults to a grid. */
+  presentation?: "page" | "grid";
   columns?: number;
   resource?: string;
   widgets: readonly WidgetSpec[];
   routeName?: string;
   /** Code-only components for shape=none widgets, keyed by stable widget id. */
-  authored?: Readonly<Record<string, ComponentType>>;
+  authored?: Readonly<Record<string, ComponentType<AuthoredDashboardWidgetProps>>>;
   /** Code-only list declarations keyed by the shipped resource-view preset they host. */
   views?: Readonly<Record<string, ComponentType<HostedResourceViewProps>>>;
+}
+
+export interface AuthoredDashboardWidgetProps {
+  /** Only the page presentation owns route and shell pane state. */
+  presentation: "page" | "embedded";
 }
 
 export interface HostedResourceViewProps {

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { DashboardDefinition, DashboardLoadState, DashboardRegistry, DashboardWidgetData, WidgetSpec } from "./headless";
 import { BUILTIN_DASHBOARD_WIDGET_KINDS } from "./kinds";
 import { DashboardSurface, visibleDashboardSnapshot } from "./surface";
+import { Page } from "../page/Page";
 import { AppRuntimeProvider } from "../runtime/runtime";
 import { createRouteHref } from "../runtime/route-href";
 import type { ReactElement } from "react";
@@ -46,6 +47,24 @@ const definition: DashboardDefinition = {
   widgets: [widget, { ...widget, id: "public", title: "Shared work", x: 6, visibility: undefined }],
 };
 const unused = async (): Promise<never> => { throw new Error("Unused dashboard write"); };
+
+const pageDefinition: DashboardDefinition = {
+  key: "overview",
+  title: "Overview",
+  revision: "1",
+  editable: false,
+  presentation: "page",
+  widgets: [{
+    ...widget,
+    id: "conversation",
+    title: "Conversation widget",
+    kind: "authored",
+    data: { shape: "none", binding: { dashboardKey: "overview", widgetId: "conversation" } },
+  }],
+  authored: {
+    conversation: ({ presentation }) => <div data-presentation={presentation}>Conversation body</div>,
+  },
+};
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", undefined);
@@ -94,6 +113,66 @@ test("pending visibility never starts a protected data query", () => {
   state.loading = true;
   renderDashboard(<DashboardSurface target={{ scope: "addon", key: "overview" }} />);
   expect(state.reads).not.toHaveBeenCalled();
+});
+
+test("a page dashboard renders the visible widget in the filling page body", () => {
+  registry.definitions = { overview: pageDefinition };
+  state.loading = true;
+  const page = () => <Page><DashboardSurface target={{ scope: "addon", key: "overview" }} /></Page>;
+  const { rerender } = renderDashboard(page());
+  expect(screen.getByRole("status")).toBeTruthy();
+  expect(screen.queryByText("Conversation body")).toBeNull();
+  expect(state.reads).not.toHaveBeenCalled();
+
+  state.loading = false;
+  rerender(page());
+  expect(screen.queryByText("Conversation body")).toBeNull();
+  expect(state.reads).not.toHaveBeenCalled();
+
+  state.allowed = [true];
+  rerender(page());
+  const conversation = screen.getByText("Conversation body");
+  expect(conversation.getAttribute("data-presentation")).toBe("page");
+  expect(conversation.parentElement!.classList.contains("flex-1")).toBe(true);
+  expect(conversation.parentElement!.parentElement!.classList.contains("p-0")).toBe(true);
+  expect(conversation.closest("article")).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Overview" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Conversation widget" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
+});
+
+test("a copied authored widget resolves its registered binding in the grid", () => {
+  registry.definitions = { overview: pageDefinition };
+  loadState = {
+    status: "ready", capabilities: { canEdit: true, canReset: false, canTrash: false },
+    persistedId: "1", revision: 1, declarationRevision: "", name: "Personal copy",
+    snapshot: { schemaVersion: 1, columns: 12, widgets: [{ ...pageDefinition.widgets[0]!, id: "copy-1", visibility: undefined }] },
+  };
+  renderDashboard(<DashboardSurface target={{ scope: "personal", id: "1" }} />);
+  const conversation = screen.getByText("Conversation body");
+  expect(conversation.getAttribute("data-presentation")).toBe("embedded");
+  expect(conversation.closest("article")).toBeTruthy();
+});
+
+test("a page dashboard always uses its code declaration", () => {
+  registry.definitions = { overview: pageDefinition };
+  const target = { scope: "addon" as const, key: "overview" };
+  const ready: Extract<DashboardLoadState, { status: "ready" }> = {
+    status: "ready", capabilities: { canEdit: false, canReset: false, canTrash: false },
+    persistedId: "1", revision: 1, declarationRevision: pageDefinition.revision, name: "Saved",
+    snapshot: { schemaVersion: 1, columns: 12, widgets: definition.widgets.slice() },
+  };
+  expect(visibleDashboardSnapshot(registry, target, ready).widgets.map(({ id }) => id)).toEqual(["conversation"]);
+});
+
+test.each([
+  { ...pageDefinition, editable: true },
+  { ...pageDefinition, widgets: [] },
+  { ...pageDefinition, widgets: definition.widgets },
+  { ...pageDefinition, widgets: [{ ...pageDefinition.widgets[0]!, isArchived: true }] },
+])("rejects invalid page dashboard declarations", (invalid) => {
+  expect(() => renderDashboard(<DashboardSurface target={{ scope: "addon", key: "overview" }} definition={invalid} />))
+    .toThrow('Page dashboard "overview" must be locked and declare one active widget.');
 });
 
 test("query widgets keep refresh in their menu and never show a status footer", async () => {
