@@ -60,7 +60,8 @@ def test_registered_agent_tools_declare_their_posture(tools: dict[str, Tool]) ->
     }
 
 
-def test_specialist_listing_is_paged_and_call_scoped(db: None, tools: dict[str, Tool]) -> None:
+@pytest.mark.django_db(transaction=True)
+def test_specialist_listing_is_paged_and_call_scoped(tools: dict[str, Tool]) -> None:
     owner = create_user("specialist-list-owner")
     home = ready_agent(owner, "Home")
     first = ready_agent(owner, "Tax", description="Internal description", instructions="Internal instructions")
