@@ -440,10 +440,11 @@ export class AppRouteProjection {
 
   /**
    * The resource routes on a page of `app`. A record opens, in order: at the
-   * record match claim its row matches, in every app; at the app's own claim;
-   * at the canonical route.
+   * record match claim its row matches, in every app; at the open concrete
+   * record if the base identity matches; at the app's own claim; at the
+   * canonical route.
    */
-  resourceRoutes(app?: string, activeRoute?: string): Readonly<Record<string, RuntimeResourceRoutes>> {
+  resourceRoutes(app?: string, activeRoute?: string, activeRecordId?: string): Readonly<Record<string, RuntimeResourceRoutes>> {
     const result: Record<string, RuntimeResourceRoutes> = { ...this.canonical };
     const route = activeRoute ? this.routesByName.get(activeRoute) : undefined;
     for (const [resource, apps] of this.claims) {
@@ -477,20 +478,18 @@ export class AppRouteProjection {
         ...(fallback ? { recordFallback: fallback } : {}),
       };
     }
-    // MTI/base references on a concrete record page name the same identity.
-    // Keep those links on the concrete page the active app selected, while the
-    // base collection remains at its own canonical route.
+    // A base reference to the open record can use its concrete route. Other
+    // base IDs may belong to a different subtype or have no concrete subtype.
     const activeModel = route
       ? inheritedRouteFact(route, this.routesByName, (item) => item.recordModel ?? item.resource)
       : undefined;
     const canonicalModel = activeModel ? this.canonicalModels[activeModel] : undefined;
     const activeRecord = activeModel ? result[activeModel]?.record : undefined;
-    if (canonicalModel && activeRecord && result[canonicalModel]) {
-      const canonical = result[canonicalModel];
+    const baseRoutes = canonicalModel ? result[canonicalModel] : undefined;
+    if (canonicalModel && baseRoutes && activeRecord && activeRecord.name === activeRoute && activeRecordId) {
       result[canonicalModel] = {
-        ...canonical,
-        record: activeRecord,
-        ...(canonical.recordDestinations ? { recordFallback: activeRecord } : {}),
+        ...baseRoutes,
+        currentRecord: { id: activeRecordId, record: activeRecord },
       };
     }
     return result;

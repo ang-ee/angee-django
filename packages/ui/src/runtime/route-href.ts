@@ -85,6 +85,8 @@ export interface RuntimeResourceRoutes {
   record?: { name: string; param: string };
   recordDestinations?: readonly { record: { name: string; param: string }; match: RecordMatch }[];
   recordFallback?: { name: string; param: string };
+  /** Concrete route for the base identity of the currently open record. */
+  currentRecord?: { id: string; record: { name: string; param: string } };
 }
 
 /** Build one href from a composed route name, its params, and optional search. */
