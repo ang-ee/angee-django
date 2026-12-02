@@ -10,6 +10,7 @@ import {
 } from "@angee/metadata";
 import {
   refineFieldsFromPaths,
+  useAuthoredQuery,
 } from "@angee/refine";
 import {
   refineResourceName,
@@ -21,11 +22,12 @@ import { AGENT_LIFECYCLE_FIELDS, AGENT_MODEL as MODEL, useAgentInstantiateAction
 import { booleanField } from "./agent-record";
 import { AgentChat } from "./AgentChat";
 import { AgentProvisioning } from "./AgentProvisioning";
-import { type AgentChatView } from "../documents";
+import { AgentCataloguePermissions, type AgentChatView } from "../documents";
 
 // (`sqid` is not a GraphQL field — the agent's public id is carried by `id` for
 // the view envelope; see below.)
 const CHAT_FIELDS = ["id", "can_chat"] as const;
+const CREATE_PERMISSION = `${MODEL}#create`;
 
 function canDeleteAgent(record: Row): boolean {
   return booleanField(record, "can_delete");
@@ -99,6 +101,8 @@ function AgentResourceListPage({
   const accessTab = usePrincipalAccessRecordTab();
   const lifecycleActions = useAgentLifecycleActions();
   const instantiateAction = useAgentInstantiateAction();
+  const creation = useAuthoredQuery(AgentCataloguePermissions, { refs: [CREATE_PERMISSION] }, { errorNotification: false });
+  const canCreate = !creation.error && creation.data?.current_user?.permitted.includes(CREATE_PERMISSION) === true;
   const recordTabs: readonly RecordTabDescriptor[] | undefined = isTemplate
     ? undefined
     : [
@@ -125,6 +129,7 @@ function AgentResourceListPage({
       placement="inline"
       routed
       baseFilter={{ is_template: { exact: isTemplate } }}
+      hideCreate={!canCreate}
       createDefaults={{ is_template: isTemplate }}
       recordTabs={recordTabs}
       returning={

@@ -40,6 +40,7 @@ from angee.graphql.capabilities import permissions_field
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, hasura_model_resource, public_pk_decoder
 from angee.graphql.ids import PublicID
 from angee.graphql.node import AngeeNode
+from angee.graphql.relations import actor_scoped_to_one
 from angee.graphql.subscriptions import changes
 from angee.iam.permissions import ADMIN_PERMISSION_CLASSES as _ADMIN_PERMISSION_CLASSES
 from angee.iam.permissions import PlatformAdminPermission
@@ -173,7 +174,7 @@ class MCPToolType(AngeeNode):
 
 @strawberry_django.type(Agent)
 class AgentType(AngeeNode):
-    """Admin projection of an agent (or, when ``is_template``, an agent template)."""
+    """Projection of an agent or template under the reader's configuration access."""
 
     owner: UserType | None
     permissions = permissions_field((
@@ -190,14 +191,14 @@ class AgentType(AngeeNode):
     description: auto
     is_template: auto
     instructions: auto
-    model: InferenceModelType | None
-    inference_credential: CredentialType | None
+    model: InferenceModelType | None = actor_scoped_to_one("model")
+    inference_credential: CredentialType | None = actor_scoped_to_one("inference_credential")
     skills: list[SkillType]
     mcp_servers: list[MCPServerType]
     mcp_tools: list[MCPToolType]
     resource_reader: auto
     runtime_class: auto
-    workspace_template: TemplateType | None
+    workspace_template: TemplateType | None = actor_scoped_to_one("workspace_template")
     service_inputs: JSON
     workspace_inputs: JSON
     service: auto
