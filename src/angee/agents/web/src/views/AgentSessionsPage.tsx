@@ -1,10 +1,12 @@
 import * as React from "react";
+import { useModelMetadata } from "@angee/metadata";
 import { useNavigate, useRouter } from "@tanstack/react-router";
 import {
   EmptyState, ErrorBanner, Glyph, LoadingPanel, NavLink, PrimaryPanePublisher, SessionRail, SessionRailItem, SkeletonText, StatusDot, buttonVariants, statusLabel, useBreadcrumbLeafLabel, useStatusTone, useRouteHref, useRouteRecordId, useRouteSearch } from "@angee/ui";
 
 import { useAgentsT } from "../i18n";
 import type { AgentChatView } from "../documents";
+import { AGENT_MODEL } from "./agent-actions";
 import { AgentChooser, useAgentChooserFocus } from "./AgentChooser";
 import { RoutedAgentChat, agentSessionSearch } from "./RoutedAgentChat";
 import { KeptAliveAgents, useOpenedAgents } from "./useOpenedAgents";
@@ -56,18 +58,10 @@ export function AgentSessionsPage(): React.ReactElement {
   const activeId = selected?.agent_id;
   const { openedIds } = useOpenedAgents({ selectedId: activeId });
 
-  // A stable per-agent view envelope (mirrors `AgentChatPanel`): the agent-as-record view
-  // that drives the per-send `<system_context>`. Cached per id so its identity never churns.
-  const viewCacheRef = React.useRef(new Map<string, AgentChatView>());
-  const viewForAgent = React.useCallback((id: string): AgentChatView => {
-    const cache = viewCacheRef.current;
-    let view = cache.get(id);
-    if (!view) {
-      view = { kind: "record", type: "agents/agent", sqid: id };
-      cache.set(id, view);
-    }
-    return view;
-  }, []);
+  const resourceType = useModelMetadata(AGENT_MODEL)?.resource.resourceType;
+  const views = React.useMemo(() => new Map(openedIds.map((id): [string, AgentChatView | undefined] => [
+    id, resourceType ? { kind: "record", type: resourceType, sqid: id } : undefined,
+  ])), [openedIds, resourceType]);
 
   // The rail published into the shell primary pane (memoized so it republishes only when the
   // roster / selection changes): skeleton rows while loading, the live switcher once loaded,
@@ -162,7 +156,7 @@ export function AgentSessionsPage(): React.ReactElement {
             agentName={agent.agent_name}
             agentLabel={agentRosterLabel(agent, t)}
             headingRef={id === activeId ? destinationRef : undefined}
-            view={viewForAgent(id)}
+            view={views.get(id)}
             active={id === activeId}
             roster={rail}
           /> : null;

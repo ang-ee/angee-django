@@ -17,6 +17,9 @@ MCP exposes vault-scoped `create_page` through the same GraphQL tool compiler as
 Retrieval backends implement `search_many` over each bounded readable vault group
 and return a `RetrievalResult` containing actor-scoped `hits` and visible
 `failures`. The bound vault's `retrieval.search` uses the same contract.
+An unscoped search covers the first 100 readable vaults in name and id order.
+Page through `list_vaults` with `limit` and `offset`, then pass a vault id to
+`search_pages` or `search_passages` to search other vaults.
 `search_pages` preserves its page projection; `search_passages` exposes the full
 result through GraphQL and MCP, including degradation when a provider arm fails.
 The optional pgvector addon supplies hybrid passage, link and graph retrieval;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from itertools import islice
 from typing import TYPE_CHECKING, Any
 
 from django.conf import settings
@@ -41,7 +42,7 @@ def admitted_view_context(agent: Agent | None, view: Mapping[str, Any]) -> dict[
     if isinstance(sqid := view.get("sqid"), str) and len(sqid) <= 128:
         context["sqid"] = sqid
     if isinstance(sqids := view.get("sqids"), list):
-        context["sqids"] = [value for value in sqids[:5] if isinstance(value, str) and len(value) <= 128]
+        context["sqids"] = list(islice((value for value in sqids if isinstance(value, str) and len(value) <= 128), 5))
     return context
 
 

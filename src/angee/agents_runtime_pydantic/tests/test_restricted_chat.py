@@ -11,16 +11,26 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from fastmcp import FastMCP
 from fastmcp.tools import Tool, ToolResult
 from mcp.types import ToolAnnotations
-from pydantic_ai.messages import ModelMessage
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelMessagesTypeAdapter,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 from rebac import RelationshipTuple, current_actor, system_context, to_object_ref, write_relationships
 
-from angee.agents.context import render_view_context
+from angee.agents.context import admitted_view_context, render_view_context
 from angee.agents.models import AgentLifecycle, RuntimeStatus, TurnStatus
 from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.agents.tasks import run_session
 from angee.agents.testing.providers import make_provider
 from angee.agents.testing.schemas import console_schema
+from angee.agents_runtime_pydantic import runner as runner_module
 from angee.agents_runtime_pydantic import toolsets as toolsets_module
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam.testing import create_platform_admin, create_user
@@ -99,11 +109,12 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
             ("read_probe", read_probe, True, True),
             ("write_probe", forbidden_probe, False, True),
             ("unselected_probe", forbidden_probe, True, False),
+            ("approval_probe", forbidden_probe, True, True),
         ):
             registry.add_tool(Tool.from_function(
                 body, name=name, annotations=ToolAnnotations(readOnlyHint=read_only), meta=ACTOR_EXECUTION_META,
             ))
-            row = MCPTool.objects.create(server=server, name=name)
+            row = MCPTool.objects.create(server=server, name=name, requires_approval=name == "approval_probe")
             if selected:
                 agent.mcp_tools.add(row)
             else:
@@ -163,6 +174,10 @@ def test_deployment_approval_guards_view_identity_and_new_turns(
     rendered = render_view_context(agent, envelope)
     assert str(agent.sqid) in rendered
     assert "invented" not in rendered
+    valid_ids = [f"agt_{index}" for index in range(6)]
+    assert admitted_view_context(agent, {
+        "kind": "list", "type": "agents/agent", "sqids": [None, 4, "a" * 129, *valid_ids],
+    })["sqids"] == valid_ids[:5]
     settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [
         {**model.deployment_identity(), "native_model": "other"},
     ]}
@@ -194,7 +209,7 @@ def test_deployment_approval_uses_the_effective_sdk_model(settings: Any) -> None
         agent.require_inference_deployment()
 
 
-def test_restricted_approval_requires_an_explicit_sdk_endpoint(settings: Any) -> None:
+def test_restricted_approval_requires_a_known_effective_sdk_endpoint(settings: Any) -> None:
     owner = create_user("restricted-endpoint-owner")
     agent, _model = _chat(settings, owner=owner)
     provider = make_provider("sdk-default-endpoint", backend_class="openai")
@@ -204,5 +219,112 @@ def test_restricted_approval_requires_an_explicit_sdk_endpoint(settings: Any) ->
     approved = agent.model.deployment_identity()
     assert approved["endpoint"] == ""
     settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [approved]}
-    with pytest.raises(PermissionDenied, match="explicit model endpoint"):
+    with pytest.raises(PermissionDenied, match="effective model endpoint"):
         agent.require_inference_deployment()
+
+
+def test_restricted_history_retains_native_dialogue_and_paired_tool_ids(
+    settings: Any, monkeypatch: pytest.MonkeyPatch, capture_tasks: list[Any],
+) -> None:
+    del capture_tasks
+    owner = create_user("restricted-history-owner")
+    agent, _model = _chat(settings, owner=owner)
+
+    async def probe(source: str) -> ToolResult:
+        """Produce a large readable tool value or an oversized source envelope."""
+        assert current_actor() == principal
+        if source == "large-metadata":
+            return ToolResult(
+                structured_content={"ok": True},
+                meta={PUBLIC_SOURCES_META: {"queries": [{"label": "x" * toolsets_module.MAX_TOOL_RESULT_CHARS}]}},
+            )
+        return ToolResult(structured_content={"source": source, "value": "é" * 12_000})
+
+    principal = agent.principal_subject()
+    registry = FastMCP("restricted history tests")
+    registry.add_tool(Tool.from_function(
+        probe, annotations=ToolAnnotations(readOnlyHint=True), meta=ACTOR_EXECUTION_META,
+    ))
+    with system_context(reason="test bounded restricted tools"):
+        server = MCPServer.objects.builtin(create=True)
+        agent.mcp_tools.add(MCPTool.objects.create(server=server, name="probe"))
+    monkeypatch.setattr(toolsets_module, "mcp_server", lambda: registry)
+
+    requests: list[list[ModelMessage]] = []
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        assert {tool.name for tool in info.function_tools} == {"probe"}
+        requests.append(list(messages))
+        current = messages[-1].parts
+        if any(isinstance(part, UserPromptPart) and part.content == "Find details" for part in current):
+            return ModelResponse(parts=[
+                ToolCallPart("probe", {"source": "first"}, tool_call_id="first"),
+                ToolCallPart("probe", {"source": "second"}, tool_call_id="second"),
+            ])
+        if any(isinstance(part, UserPromptPart) and part.content == "List sources" for part in current):
+            return ModelResponse(parts=[ToolCallPart("probe", {"source": "large-metadata"}, tool_call_id="sources")])
+        if any(isinstance(part, ToolReturnPart) and part.tool_call_id == "sources" for part in current):
+            assert len(current) == 1
+            assert "source metadata was too large" in str(current[0].content)
+            return ModelResponse(parts=[TextPart("Please narrow the search.")])
+        return ModelResponse(parts=[TextPart("The answer.")])
+
+    monkeypatch.setattr(Agent, "inference_model", lambda selected: FunctionModel(respond))
+    session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
+    for prompt, expected in (("Find details", "The answer."), ("Follow-up", "The answer."),
+                             ("List sources", "Please narrow the search.")):
+        turn = session.post(prompt, actor=owner)
+        run_session.run(session.pk)
+        with system_context(reason="test retained restricted messages"):
+            turn.refresh_from_db()
+            session.refresh_from_db()
+            assert turn.status == TurnStatus.COMPLETED, turn.error
+            assert turn.text == expected
+            state = ModelMessagesTypeAdapter.validate_python(session.replay_state)
+        assert len(ModelMessagesTypeAdapter.dump_json(state)) <= runner_module.MAX_RESTRICTED_HISTORY_BYTES
+    sent_bytes = len(ModelMessagesTypeAdapter.dump_json(requests[1]))
+    assert runner_module.MAX_RESTRICTED_HISTORY_BYTES < sent_bytes <= runner_module.MAX_RESTRICTED_REQUEST_BYTES
+    replay = [part for message in requests[2][:-1] for part in message.parts]
+    assert [part.content for part in replay if isinstance(part, UserPromptPart)] == ["Find details"]
+    assert [part.content for part in replay if isinstance(part, TextPart)] == ["The answer."]
+    assert [part.tool_call_id for part in replay if isinstance(part, ToolCallPart)] == ["first", "second"]
+    returns = [part for part in replay if isinstance(part, ToolReturnPart)]
+    assert [part.tool_call_id for part in returns] == ["first", "second"]
+    assert all("omitted from replay" in part.content for part in returns)
+
+
+def test_restricted_history_marks_oversized_dialogue_and_refuses_an_overbudget_current_question(
+    settings: Any, monkeypatch: pytest.MonkeyPatch, capture_tasks: list[Any],
+) -> None:
+    del capture_tasks
+    owner = create_user("restricted-long-prompt-owner")
+    agent, _model = _chat(settings, owner=owner)
+    session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
+    requests: list[list[ModelMessage]] = []
+
+    def respond(messages: list[ModelMessage], _info: AgentInfo) -> ModelResponse:
+        requests.append(list(messages))
+        return ModelResponse(parts=[TextPart("A short answer.")])
+
+    monkeypatch.setattr(runner_module, "toolsets_for_session", lambda selected: [])
+    monkeypatch.setattr(Agent, "inference_model", lambda selected: FunctionModel(respond))
+    accepted = session.post("é" * 24_000, actor=owner)
+    run_session.run(session.pk)
+    with system_context(reason="test restricted dialogue replay"):
+        accepted.refresh_from_db()
+        session.refresh_from_db()
+        previous = session.replay_state
+        retained = ModelMessagesTypeAdapter.validate_python(previous)
+        assert accepted.status == TurnStatus.COMPLETED, accepted.error
+        assert "Previous question omitted" in retained[0].parts[0].content
+        assert retained[-1].parts[-1].content == "A short answer."
+
+    refused = session.post("é" * 36_000, actor=owner)
+    run_session.run(session.pk)
+    with system_context(reason="test restricted request refusal"):
+        refused.refresh_from_db()
+        session.refresh_from_db()
+        assert refused.status == TurnStatus.FAILED
+        assert "current turn exceeds the model request budget" in refused.error
+        assert session.replay_state == previous
+    assert len(requests) == 1

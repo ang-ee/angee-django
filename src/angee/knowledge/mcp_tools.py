@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from fastmcp import FastMCP
 
+from angee.knowledge.models import MAX_SEARCH_VAULTS
 from angee.mcp.graphql import GraphQLTool, register_graphql_tools
 
 # Backlinks resolve to the linking page's sqid, title, and the link's display text.
@@ -45,8 +46,10 @@ def register(server: FastMCP) -> None:
                 operation="vaults",
                 name="list_vaults",
                 fields=("sqid", "name", "description"),
+                args=("offset",),
                 limit_arg="limit",
-                description="List readable knowledge vaults and their public ids for a scoped search.",
+                description="List readable knowledge vaults in name and id order. "
+                "Advance offset by the number returned to discover more vaults for a scoped search.",
             ),
             GraphQLTool(
                 operation="pages_by_pk",
@@ -63,7 +66,8 @@ def register(server: FastMCP) -> None:
                 args=("vault", "query"),
                 limit_arg="first",
                 description="Search readable pages. Supply a vault public id to restrict the search, "
-                "or omit vault to search up to 100 readable vaults by backend. first bounds the total result count.",
+                f"or omit vault to search the first {MAX_SEARCH_VAULTS} readable vaults in name and id order. "
+                "Use list_vaults to discover vault ids. first bounds the total result count.",
             ),
             GraphQLTool(
                 operation="search_passages",
@@ -77,7 +81,9 @@ def register(server: FastMCP) -> None:
                 args=("vault", "query"),
                 limit_arg="first",
                 description="Search readable knowledge and return each page's best passage with source offsets. "
-                "Lexical vaults return page-only hits. Omit vault to search readable vaults by their chosen backend.",
+                "Lexical vaults return page-only hits. "
+                f"Omit vault to search the first {MAX_SEARCH_VAULTS} readable vaults in name and id order. "
+                "Use list_vaults to discover vault ids for a scoped search.",
             ),
             GraphQLTool(
                 operation="patch_page_section",

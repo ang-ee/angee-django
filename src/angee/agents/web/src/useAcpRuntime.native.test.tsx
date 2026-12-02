@@ -96,7 +96,7 @@ describe("ACP v2 runtime", () => {
     await waitFor(() => expect(agent.restored).toHaveLength(1), { timeout: 3000 });
     await waitFor(() => expect(hook.result.current.status).toBe("ready"));
     expect(agent.sessions.size).toBe(1);
-    expect(agent.restored[0]).toEqual({ method: "session/resume", sessionId: "s-1", replayFrom: { type: "start" } });
+    expect(agent.restored[0]).toEqual({ method: "session/resume", sessionId: "s-1", cwd: "/workspace", replayFrom: { type: "start" } });
     expect(text(hook).match(/Before/g)).toHaveLength(1);
     if (when === "mid-turn") {
       expect(hook.result.current.runtime.thread.getState().isRunning).toBe(true);
@@ -858,8 +858,8 @@ test("v1 resume-only restores the newest live session without claiming replayabl
   await agent.history("Previous conversation", "Previous answer");
   const hook = await mount(agent);
   expect(agent.sessions.size).toBe(1);
-  expect(agent.restored).toEqual([{ method: "session/resume", sessionId: "s-1" }]);
-  expect(hook.result.current.sessions.available).toBe(false);
+  expect(agent.restored).toEqual([{ method: "session/resume", sessionId: "s-1", cwd: "/workspace" }]);
+  expect(hook.result.current.sessions.available).toBe(true);
   expect(hook.result.current.sessions.currentId).toBe("s-1");
   expect(text(hook)).toBe("");
   await send(hook, agent, "Continue this session");

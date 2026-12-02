@@ -353,19 +353,110 @@ test("a repeated cursor ends native pagination", async () => {
   expect(agent.listCalls).toBe(2);
 });
 
-test.each([{ list: false, load: true, resume: false }, { list: true, load: false, resume: true }])("offers New session without history capabilities (%j)", async (capabilities) => {
-  const agent = new FakeAcpAgent(1, capabilities);
+test("offers New session without list capability", async () => {
+  const agent = new FakeAcpAgent(1, { list: false, load: true, resume: false });
   await agent.history("Hidden history", "Hidden answer");
   mount(agent);
   const input = await screen.findByPlaceholderText("Message Scout…");
   expect(screen.getByRole("button", { name: "New session" })).toBeTruthy();
   expect(screen.queryByText("Hidden history")).toBeNull();
-  expect(agent.listCalls).toBe(capabilities.resume ? 1 : 0);
+  expect(agent.listCalls).toBe(0);
   expect(agent.sessions.size).toBe(1);
   fireEvent.change(input, { target: { value: "Live prompt" } });
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(agent.promptCalls).toBe(1));
   await screen.findByRole("button", { name: "Live session" });
+});
+
+test("resume-only navigation restores a page-two session and its shareable working directory without replay", async () => {
+  const agent = new FakeAcpAgent(1, { list: true, load: false, resume: true });
+  const cwd = "/projects/earlier work";
+  const first = await agent.history("Earlier conversation", "Earlier answer", cwd);
+  await agent.history("Middle conversation", "Middle answer");
+  const newest = await agent.history("Latest conversation", "Latest answer");
+  const mounted = mount(agent);
+  await waitFor(() => expect(mounted.router.state.location.search.session).toBe(newest));
+  expect(screen.queryByRole("button", { name: /Earlier conversation/ })).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Load more sessions" }));
+  fireEvent.click(await screen.findByRole("button", { name: /Earlier conversation/ }));
+  await waitFor(() => expect(agent.restored.at(-1)).toEqual({ method: "session/resume", sessionId: first, cwd }));
+  await waitFor(() => expect(screen.getByRole("button", { name: /Earlier conversation/ }).getAttribute("aria-current")).toBe("page"));
+  expect(screen.queryByText("Earlier answer")).toBeNull();
+  expect(mounted.router.state.location.search).toEqual({ keep: "scope", session: first, sessionCwd: cwd });
+  const sharedHref = mounted.router.state.location.href;
+  await act(async () => { mounted.router.history.back(); });
+  await waitFor(() => expect(agent.restored.at(-1)?.sessionId).toBe(newest));
+  await act(async () => { mounted.router.history.forward(); });
+  await waitFor(() => expect(agent.restored.at(-1)).toEqual({ method: "session/resume", sessionId: first, cwd }));
+
+  mounted.unmount();
+  const priorListCalls = agent.listCalls;
+  mount(agent, sharedHref);
+  await waitFor(() => expect(agent.restored).toHaveLength(5));
+  await screen.findByRole("button", { name: /Latest conversation/ });
+  expect(agent.listCalls - priorListCalls).toBe(1);
+  expect(agent.restored.at(-1)).toEqual({ method: "session/resume", sessionId: first, cwd });
+  expect(screen.queryByText("Earlier answer")).toBeNull();
+});
+
+test("load more waits for an invalidated session list and uses its refreshed cursor", async () => {
+  const agent = new FakeAcpAgent(2);
+  await agent.history("First conversation", "First answer");
+  await agent.history("Second conversation", "Second answer");
+  await agent.history("Third conversation", "Third answer");
+  const mounted = mount(agent);
+  await screen.findByText("Third answer");
+  const more = await screen.findByRole<HTMLButtonElement>("button", { name: "Load more sessions" });
+  let release = () => {};
+  const deferred = new Promise<void>((resolve) => { release = resolve; });
+  agent.beforeList = () => deferred;
+  const cache = mounted.providers.clients[0];
+  try {
+    const list = cache?.getQueryCache().getAll().find((query) => query.queryKey.includes("acp"));
+    expect(list).toBeDefined();
+    await act(async () => { void cache?.invalidateQueries({ queryKey: list?.queryKey, exact: true }); });
+    await waitFor(() => expect(more.disabled).toBe(true));
+    await waitFor(() => expect(agent.listCalls).toBe(2));
+    fireEvent.click(more);
+    expect(agent.listCalls).toBe(2);
+    agent.create("Fourth conversation");
+  } finally {
+    release();
+  }
+  await screen.findByRole("button", { name: /Fourth conversation/ });
+  await waitFor(() => expect(more.disabled).toBe(false));
+  fireEvent.click(more);
+  await screen.findByRole("button", { name: /First conversation/ });
+  expect(agent.listCalls).toBe(3);
+});
+
+test("an ACP session update refreshes labels after the requested older page commits", async () => {
+  const agent = new FakeAcpAgent(2);
+  await agent.history("First conversation", "First answer");
+  await agent.history("Second conversation", "Second answer");
+  const third = await agent.history("Third conversation", "Third answer");
+  mount(agent);
+  await screen.findByText("Third answer");
+  const more = await screen.findByRole("button", { name: "Load more sessions" });
+  let release = () => {};
+  const deferred = new Promise<void>((resolve) => { release = resolve; });
+  agent.beforeList = () => agent.listCalls === 2 ? deferred : Promise.resolve();
+  try {
+    fireEvent.click(more);
+    await waitFor(() => expect(agent.listCalls).toBe(2));
+    const session = agent.sessions.get(third);
+    if (!session) throw new Error("Missing third session fixture");
+    session.title = "Renamed conversation";
+    await act(async () => {
+      await agent.update(third, { sessionUpdate: "session_info_update", title: session.title });
+    });
+    expect(agent.listCalls).toBe(2);
+  } finally {
+    release();
+  }
+  await screen.findByRole("button", { name: /First conversation/ });
+  await screen.findByRole("button", { name: /Renamed conversation/ });
+  expect(agent.listCalls).toBe(4);
 });
 
 test("an inactive kept-alive chat keeps its socket but has no route selection or history observer", async () => {
