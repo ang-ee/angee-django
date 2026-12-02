@@ -78,8 +78,8 @@ export function AgentChatterPane({
         title={t("agent.noChatAgent")}
         actions={
           // A link wearing the button recipe: the shared idiom for a navigating verb.
-          <NavLink className={buttonVariants({ variant: "primary", size: "sm" })} href={routeHref("agents.agents")} variant="unstyled">
-            {t("agent.setupAssistant")}
+          <NavLink className={buttonVariants({ variant: "primary", size: "sm" })} href={routeHref("agents.templates")} variant="unstyled">
+            {t("agent.browseTemplates")}
           </NavLink>
         }
       />

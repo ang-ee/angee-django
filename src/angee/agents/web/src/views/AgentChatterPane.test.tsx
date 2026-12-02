@@ -123,7 +123,7 @@ describe("AgentChatterPane", () => {
     const view = render(<AgentChatterPane view={record} />);
 
     expect(screen.getByText("No agent yet")).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Set up your assistant" }).getAttribute("href")).toBe("/agents");
+    expect(screen.getByRole("link", { name: "Browse agent templates" }).getAttribute("href")).toBe("/agents/templates");
 
     sdkMocks.rosterData = {
       chat_agents: [agent("agt_shared", "Shared Agent")],

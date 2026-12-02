@@ -48,7 +48,8 @@ export const emptySession: AcpSession = { availableCommands: [], state: "idle" }
 export function sessionAccessChange(note: SessionNotification | UpdateSessionNotification): "changed" | "revoked" | undefined {
   const update = note.update;
   if (update.sessionUpdate !== "session_info_update") return;
-  const access = jsonObjectFromUnknown(update._meta?.[ACP_META_NAMESPACE])?.access;
+  const metadata = jsonObjectFromUnknown(update._meta);
+  const access = jsonObjectFromUnknown(metadata?.[ACP_META_NAMESPACE])?.access;
   if (access === "changed" || access === "revoked") return access;
 }
 
