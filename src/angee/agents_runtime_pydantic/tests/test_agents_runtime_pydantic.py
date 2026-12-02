@@ -44,14 +44,7 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.output import OutputContext, OutputSpec
 from pydantic_ai.toolsets import ApprovalRequiredToolset
 from pydantic_ai.toolsets.function import FunctionToolset
-from rebac import (
-    RelationshipTuple,
-    actor_context,
-    current_actor,
-    system_context,
-    to_object_ref,
-    write_relationships,
-)
+from rebac import actor_context, current_actor, system_context
 
 from angee.agents.context import render_view_context
 from angee.agents.models import AgentLifecycle, MCPPlacement, RuntimeStatus, SessionStatus, TurnStatus
@@ -691,7 +684,7 @@ def test_view_context_persists_in_native_history_at_its_turn(
 
 @pytest.mark.parametrize(
     ("poster_kind", "poster_can_read"),
-    [("owner", True), ("owner", False), ("admin", True), ("unattributed", True)],
+    [("owner", True), ("owner", False), ("admin", True), ("deleted_contributor", True)],
 )
 def test_view_identity_and_agent_tool_access_are_independent(
     capture_tasks: list[Any],
@@ -704,7 +697,11 @@ def test_view_identity_and_agent_tool_access_are_independent(
     del capture_tasks
     owner = get_user_model().objects.create_user(username="render-owner")
     stranger = get_user_model().objects.create_user(username="record-owner")
-    poster = create_platform_admin("render-admin") if poster_kind == "admin" else owner
+    poster = owner
+    if poster_kind == "admin":
+        poster = create_platform_admin("render-admin")
+    elif poster_kind == "deleted_contributor":
+        poster = get_user_model().objects.create_user(username="render-contributor")
     with system_context(reason="test view context actors"):
         agent = Agent.objects.create(
             name="Rendering agent",
@@ -716,29 +713,27 @@ def test_view_identity_and_agent_tool_access_are_independent(
         principal = agent.principal_subject()
         record = Agent.objects.create(
             name="Attached record contents",
-            owner=owner if poster_kind != "admin" and poster_can_read else stranger,
+            owner=poster if poster_kind != "admin" and poster_can_read else stranger,
         )
         if not poster_can_read:
-            write_relationships(
-                [RelationshipTuple(resource=to_object_ref(record), relation="reader", subject=principal)]
-            )
+            record.system_grant_record_access("reader", principal)
     with actor_context(poster):
         assert Agent.objects.filter(pk=record.pk).exists() == poster_can_read
     with actor_context(owner):
         if poster_kind == "admin":
             assert not Agent.objects.filter(pk=record.pk).exists()
         session = AgentSession.objects.start(agent, user=owner, context={})
+        if poster_kind == "deleted_contributor":
+            session.grant_record_access("contributor", poster)
         turn = session.post(
             "Read the attached record.",
             context={"kind": "record", "type": "agents/agent", "sqid": str(record.sqid)},
             actor=poster,
         )
     assert turn.created_by_id == poster.pk
-    if poster_kind == "unattributed":
-        with system_context(reason="test unattributed historical turn"):
-            turn.created_by = None
-            turn.allow_immutable_save("created_by_id")
-            turn.save(update_fields=["created_by"])
+    if poster_kind == "deleted_contributor":
+        with system_context(reason="test contributor leaves attributed history"):
+            poster.delete()
     calls: list[tuple[Any, list[str]]] = []
 
     def read_record() -> list[str]:
@@ -763,11 +758,10 @@ def test_view_identity_and_agent_tool_access_are_independent(
     prior_actor = current_actor()
     run_session.run(session.pk)
     assert current_actor() == prior_actor
-    with actor_context(owner):
-        turn.refresh_from_db()
-        session.refresh_from_db()
+    turn = AgentTurn.objects.with_actor(principal).get(pk=turn.pk)
+    session = AgentSession.objects.with_actor(principal).get(pk=session.pk)
     assert turn.status == TurnStatus.COMPLETED
-    assert turn.created_by_id == (None if poster_kind == "unattributed" else poster.pk)
+    assert turn.created_by_id == (None if poster_kind == "deleted_contributor" else poster.pk)
     assert calls == [(principal, [] if poster_can_read else [record.name])]
     retained = ModelMessagesTypeAdapter.validate_python(session.replay_state)
     prompts = [
