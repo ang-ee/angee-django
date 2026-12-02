@@ -94,6 +94,7 @@ function AgentChatContent({
     status,
     readOnly,
     operationPending,
+    sessionChanging,
     error,
     reconnect,
     clear,
@@ -107,6 +108,7 @@ function AgentChatContent({
   } = runtimeState;
   const effectiveModelHandle = runtimeState.modelHandle || modelHandle;
   const ready = !readOnly && status === "ready";
+  const canEdit = ready && !sessionChanging;
   const statusLabel = readOnly ? uiT("viewAs.readOnly") : t(`chat.status.${status}`);
   const [settingsOpen, setSettingsOpen] = React.useState(false);
   const composerRef = React.useRef<HTMLTextAreaElement>(null);
@@ -119,7 +121,7 @@ function AgentChatContent({
   }, [runtimeState.permissions.length]);
 
   return (
-    <div className={page ? "flex h-full min-h-0 flex-col bg-sheet" : "flex h-full min-h-[28rem] flex-col bg-sheet"}>
+    <div className="flex h-full min-h-0 flex-col bg-sheet">
       <ChatBar
         start={
           <>
@@ -200,7 +202,7 @@ function AgentChatContent({
             </Button>
           </ThreadPrimitive.ScrollToBottom>
         </div>
-        <SlashCommandComposer commands={availableCommands} className={page ? `w-full max-w-3xl ${empty ? "mb-auto" : "mt-3"}` : undefined}>
+        <SlashCommandComposer commands={canEdit ? availableCommands : []} className={page ? `w-full max-w-3xl ${empty ? "mb-auto" : "mt-3"}` : undefined}>
           <ComposerPrimitive.Root className={page ? "rounded-2xl border border-border-subtle bg-sheet p-4 shadow-sm focus-within:focus-ring" : "border-t border-border-subtle p-3"}>
             <MessageComposer
               input={
@@ -210,26 +212,26 @@ function AgentChatContent({
                   rows={3}
                   placeholder={ready ? placeholder : statusLabel}
                   aria-label={placeholder}
-                  disabled={!ready}
+                  disabled={!canEdit}
                 />
               }
               attachments={
                 <>
-                  {view && !readOnly ? <RecordAttachmentChip
+                  {view && canEdit ? <RecordAttachmentChip
                     attached={recordAttached}
                     attachRecord={attachRecord}
                     clearRecord={clearRecord}
                     renderContext={renderContext}
                   /> : null}
                   <ComposerPrimitive.Attachments>
-                    {() => <ComposerImageAttachment readOnly={readOnly} />}
+                    {() => <ComposerImageAttachment readOnly={!canEdit} />}
                   </ComposerPrimitive.Attachments>
                 </>
               }
               hint={<MessageComposerHint />}
               actions={
                 <>
-                  {imageSupported && !readOnly ? (
+                  {imageSupported && canEdit ? (
                     <ComposerPrimitive.AddAttachment asChild>
                       <Button type="button" variant="ghost" size="iconSm" aria-label={t("chat.attach")}>
                         <Glyph name="attachment" />

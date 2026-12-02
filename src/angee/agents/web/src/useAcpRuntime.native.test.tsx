@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { SimpleImageAttachmentAdapter } from "@assistant-ui/react";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
@@ -481,6 +482,49 @@ test("model setup from a disconnected New cannot bind over the replacement conne
   expect(created).not.toHaveBeenCalled();
   expect(hook.result.current.sessions.currentId).toBe(old);
   expect(text(hook)).toContain("Old answer");
+});
+
+test.each([
+  [1, "history"],
+  [1, "new"],
+  [2, "history"],
+  [2, "new"],
+] as const)("v%s discards a delayed attachment send after switching via %s", async (version, switcher) => {
+  const agent = new FakeAcpAgent(version);
+  agent.imageSupported = true;
+  const before = await agent.history("Original", "Original answer");
+  const other = await agent.history("Other", "Other answer");
+  const hook = await mount(agent, before, version);
+  let finishImage!: () => void;
+  const converting = new Promise<void>((resolve) => { finishImage = resolve; });
+  const convert = vi.spyOn(SimpleImageAttachmentAdapter.prototype, "send").mockImplementation(async (attachment) => {
+    await converting;
+    return { ...attachment, status: { type: "complete" }, content: [{ type: "image", image: "data:image/png;base64,eA==" }] };
+  });
+  const originalComposer = hook.result.current.runtime.thread.composer;
+  await act(async () => {
+    await originalComposer.addAttachment(new File(["x"], "example.png", { type: "image/png" }));
+    originalComposer.setText("Original attachment");
+  });
+  act(() => originalComposer.send());
+  await waitFor(() => expect(convert).toHaveBeenCalledOnce());
+  act(() => {
+    if (switcher === "new") hook.result.current.sessions.create();
+    else hook.result.current.sessions.select(other);
+  });
+  const selected = switcher === "new" ? "s-3" : other;
+  await waitFor(() => {
+    expect(hook.result.current.sessions.currentId).toBe(selected);
+    expect(hook.result.current.sessions.ready).toBe(true);
+  });
+  act(() => hook.result.current.runtime.thread.composer.setText("Destination draft"));
+  await act(async () => { finishImage(); await converting; });
+  expect(agent.promptCalls).toBe(0);
+  expect(text(hook)).not.toContain("Original attachment");
+  expect(hook.result.current.runtime.thread.composer.getState().text).toBe("Destination draft");
+  expect(hook.result.current.runtime.thread.composer.getState().attachments).toHaveLength(0);
+  await send(hook, agent, "Fresh message");
+  expect(agent.prompts[0]).toMatchObject({ sessionId: selected });
 });
 
 test("Chat tab reload mid-turn resumes newest and follows the same turn", async () => {

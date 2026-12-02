@@ -1680,6 +1680,8 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   fill an empty selection by replacement. At bind time the ACP runtime prefers an
   explicit id, then the native endpoint's latest open session; external runtimes
   can discover their newest session through ACP. Reconnect preserves the binding.
+  If restore reports the session is unavailable, the runtime leaves a usable draft
+  and the routed chat clears the stale selection by replacement.
   Native Query pages own the list, with the history observer active only for the
   visible routed chat. The app's pending and active View As states pause ACP transport.
 - **ACP view context follows the protocol owner.** The
