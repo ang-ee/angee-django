@@ -1,7 +1,7 @@
 // Authorization schema for the agents addon.
 // @rebac_package: agents
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 20
+// @rebac_schema_revision: 21
 
 definition agents/agent {
     relation owner: auth/user // rebac:field=owner
@@ -18,9 +18,12 @@ definition agents/agent {
     // The owner manages their own agent; platform admins reach all.
     permission read = owner + reader + editor + instantiator + admin->member
     permission write = owner + editor + admin->member
+    permission configure_tools = admin->member
     permission write__runtime_class = admin->member
     permission write__is_template = admin->member
-    permission write__resource_reader = admin->member
+    permission write__resource_reader = configure_tools
+    permission write__mcp_tools = configure_tools
+    permission write__mcp_servers = configure_tools
     permission write__model = admin->member
     permission write__inference_credential = admin->member
     permission write__workspace_template = admin->member

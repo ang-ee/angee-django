@@ -26,8 +26,10 @@ from strawberry_django.utils.requests import get_request
 
 from angee.agents import provisioning
 from angee.agents.context import render_view_context
+from angee.agents.models import DEFAULT_SPECIALIST_LIMIT
 from angee.agents.models import Agent as AgentModel
 from angee.base.identity import public_subject_ref
+from angee.base.models.identity import public_id_for
 from angee.graphql.actions import (
     ActionResult,
     action_guard,
@@ -179,7 +181,7 @@ class AgentType(AngeeNode):
     owner: UserType | None
     user: UserType | None = actor_scoped_to_one("user")
     permissions = permissions_field((
-        "call", "connect", "delete", "instantiate", "provision", "transfer", "write",
+        "call", "configure_tools", "connect", "delete", "instantiate", "provision", "transfer", "write",
         *Agent.get_rebac_grantable().values(),
     ))
 
@@ -219,6 +221,13 @@ class AgentType(AngeeNode):
     conflict_name: auto
     expects_service: bool = strawberry_django.field(only=["runtime_class"])
     runs_in_process: bool = strawberry_django.field(only=["runtime_class"])
+
+    @strawberry_django.field(only=["runtime_class"])
+    def native_read_tools_only(self) -> bool:
+        """Whether this runtime allows only selected native read tools."""
+
+        return cast(AgentModel, self).runtime_backend.native_read_tools_only
+
     can_chat: bool = strawberry_django.field(
         only=["is_template", "runtime_status", "runtime_class", "service", "model_id"],
     )
@@ -273,6 +282,53 @@ class AgentTurnType(AngeeNode):
     error: str | None
     created_at: auto
     updated_at: auto
+
+
+@strawberry.type
+class AgentSpecialist:
+    """Public identity of a callable specialist."""
+
+    agent_id: PublicID
+    name: str
+
+
+@strawberry.type
+class AgentSpecialistPage:
+    """A page of specialists the current caller can message."""
+
+    agents: list[AgentSpecialist]
+    total_count: int
+    next_offset: int | None
+
+
+@strawberry.type
+class AgentMessageReceipt:
+    """Handle returned when a specialist prompt has been accepted."""
+
+    session_id: PublicID
+    turn_id: PublicID
+    status: str
+
+
+@strawberry.type
+class AgentResultSource:
+    """A record link whose identity supports a read check on display."""
+
+    model: str
+    id: str
+    label: str
+
+
+@strawberry.type
+class AgentMessageResult:
+    """Execution status, answer text page and readable record links for one turn."""
+
+    status: str
+    text: str | None
+    text_total_chars: int | None
+    next_offset: int | None
+    references: list[AgentResultSource]
+    next_reference_offset: int | None
 
 
 @strawberry.type
@@ -347,6 +403,7 @@ class AgentHomeTarget:
     agent_name: str
     can_chat: bool
     can_configure: bool
+    can_configure_tools: bool
 
 
 _AGENT_RESOURCE = hasura_model_resource(
@@ -586,6 +643,39 @@ class AgentSessionQuery:
     """Authenticated agent session queries for chat surfaces."""
 
     @strawberry.field
+    def list_agents(
+        self, info: strawberry.Info, offset: int = 0, limit: int = DEFAULT_SPECIALIST_LIMIT,
+    ) -> AgentSpecialistPage:
+        """List agents eligible for in-process collaboration with the caller."""
+
+        agents, count, next_offset = Agent.objects.specialist_page(session_user(info), offset=offset, limit=limit)
+        return AgentSpecialistPage(
+            agents=[AgentSpecialist(agent_id=PublicID(str(agent.sqid)), name=agent.name) for agent in agents],
+            total_count=count,
+            next_offset=next_offset,
+        )
+
+    @strawberry.field
+    def read_agent_result(
+        self, info: strawberry.Info, session_id: PublicID, turn_id: PublicID, offset: int = 0,
+        reference_offset: int = 0,
+    ) -> AgentMessageResult:
+        """Check the caller's exact turn and read a page of its finished answer."""
+
+        result = AgentSessionModel.objects.specialist_result(
+            user=session_user(info), session_id=str(session_id), turn_id=str(turn_id),
+            offset=offset, reference_offset=reference_offset,
+        )
+        return AgentMessageResult(
+            status=result.status,
+            text=result.text,
+            text_total_chars=result.text_total_chars,
+            next_offset=result.next_offset,
+            references=[AgentResultSource(**reference) for reference in result.references],
+            next_reference_offset=result.next_reference_offset,
+        )
+
+    @strawberry.field
     def home_agent(self, info: strawberry.Info) -> AgentHomeTarget | None:
         """Resolve Angee without exposing its instructions, tools or credentials."""
 
@@ -597,6 +687,7 @@ class AgentSessionQuery:
         return AgentHomeTarget(
             agent_id=PublicID(str(agent.sqid)), agent_name=agent.name,
             can_chat=can_chat, can_configure=agent.has_access("write"),
+            can_configure_tools=agent.has_access("configure_tools"),
         )
 
     @strawberry.field
@@ -686,6 +777,23 @@ def _provisioning_result(verb: Callable[[], str]) -> ActionResult:
 @strawberry.type
 class AgentActionMutation:
     """GraphQL action bridge for agent runtime operations."""
+
+    @strawberry.mutation
+    def message_agent(
+        self, info: strawberry.Info, agent_id: PublicID, text: str, idempotency_key: str,
+        session_id: PublicID | None = None,
+    ) -> AgentMessageReceipt:
+        """Submit an asynchronous specialist prompt or return the handle from an exact retry."""
+
+        turn = AgentSessionModel.objects.post_to_specialist(
+            user=session_user(info), agent_id=str(agent_id), text=text, idempotency_key=idempotency_key,
+            session_id=str(session_id) if session_id is not None else None,
+        )
+        return AgentMessageReceipt(
+            session_id=PublicID(public_id_for(AgentSessionModel, turn.session_id)),
+            turn_id=PublicID(str(turn.sqid)),
+            status=str(turn.status),
+        )
 
     @strawberry.mutation
     @action_guard("Could not create an agent from this template.", camel_case_keys=False)

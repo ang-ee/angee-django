@@ -21,6 +21,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import islice
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Protocol, Self, TypedDict, cast
 
@@ -411,6 +412,31 @@ ACTIVE_TURN_DELETE_MESSAGE = "An agent turn is still running or awaiting approva
 
 OPEN_TURN_STATUSES = (TurnStatus.PENDING, *ACTIVE_TURN_STATUSES)
 """Unfinished turns canceled when their session closes."""
+
+DEFAULT_SPECIALIST_LIMIT = 25
+MAX_SPECIALIST_LIMIT = 50
+AGENT_RESULT_TEXT_CHARS = 4_000
+AGENT_RESULT_REFERENCE_LIMIT = 10
+
+
+class AgentResultReference(TypedDict):
+    """A labeled record identity whose access can be rechecked on display."""
+
+    model: str
+    id: str
+    label: str
+
+
+@dataclass(frozen=True)
+class AgentResultPage:
+    """Current execution state and bounded public content of the exact turn."""
+
+    status: str
+    text: str | None
+    text_total_chars: int | None
+    next_offset: int | None
+    references: list[AgentResultReference]
+    next_reference_offset: int | None = None
 
 
 class InferenceProvider(ImplDefaultsMixin, Composable, metaclass=RebacModelBase, inherits="integrate.Integration"):
@@ -1464,19 +1490,61 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
     def callable_for_user(self, user: Any, *, owned_only: bool = False, permission: str = "call") -> Iterator[AgentT]:
         """Yield ready agents the authenticated caller may open, most recent first."""
 
-        if not is_authenticated(user) or not user.is_active:
-            return
-        candidates = (
-            self.with_actor(user).with_action(permission)
-            .filter(is_template=False, runtime_status=RuntimeStatus.RUNNING)
-            .select_related("model__provider__vendor")
-            .order_by("-updated_at", "-pk")
-        )
+        candidates = self._chat_candidates(user, permission=permission).order_by("-updated_at", "-pk")
         if owned_only:
+            if not is_authenticated(user):
+                return
             candidates = candidates.filter(owner_id=user.pk)
         for agent in candidates:
             if agent.supports_chat_for(user):
                 yield agent
+
+    def _chat_candidates(self, user: Any, *, permission: str) -> AngeeHistoryQuerySet[AgentT]:
+        """Scope the catalogue before applying the selected runtime's availability policy."""
+
+        if not is_authenticated(user) or not user.is_active:
+            return self.none()
+        return (
+            self.with_actor(user).with_action(permission)
+            .filter(is_template=False, runtime_status=RuntimeStatus.RUNNING)
+            .select_related("model__provider__vendor")
+        )
+
+    def _callable_specialists(self, user: Any, *, agent_id: str | None = None) -> Iterator[AgentT]:
+        if not is_authenticated(user):
+            return
+        scoped = self._chat_candidates(user, permission="call").exclude(user_id=user.pk).order_by("pk")
+        if agent_id is None:
+            candidates = scoped.iterator()
+        else:
+            candidate = scoped.from_public_id(agent_id)
+            candidates = () if candidate is None else (candidate,)
+        for agent in candidates:
+            if agent.runs_in_process and agent.supports_chat_for(user):
+                yield agent
+
+    def specialist_page(self, user: Any, *, offset: int, limit: int) -> tuple[list[AgentT], int, int | None]:
+        """Page the admitted specialists in stable order and count all matches."""
+
+        if offset < 0:
+            raise ValidationError({"offset": "Enter a non-negative offset."})
+        if not 1 <= limit <= MAX_SPECIALIST_LIMIT:
+            raise ValidationError({"limit": f"Enter a limit between 1 and {MAX_SPECIALIST_LIMIT}."})
+        page = []
+        count = 0
+        for count, agent in enumerate(self._callable_specialists(user), start=1):
+            if offset < count <= offset + limit:
+                page.append(agent)
+        end = offset + len(page)
+        return page, count, end if end < count else None
+
+    def specialist_for_user(self, user: Any, agent_id: str) -> AgentT:
+        """Resolve exactly one callable in-process specialist other than the caller."""
+
+        agent = next(self._callable_specialists(user, agent_id=agent_id), None)
+        if agent is None:
+            raise PermissionDenied("The specialist is unavailable.")
+        return agent
 
     def readable_model_handles(self, agents: Sequence[AgentT], *, actor: Any) -> dict[Any, str]:
         """Compute each agent's model handle in one actor-scoped catalogue read."""
@@ -2560,6 +2628,51 @@ _AgentSessionManagerBase = AngeeHistoryManager.from_queryset(AgentSessionQuerySe
 class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[SessionT]):
     """Create conversations under the caller's native REBAC create gate."""
 
+    def post_to_specialist(
+        self, *, user: Any, agent_id: str, text: str, idempotency_key: str, session_id: str | None = None,
+    ) -> AgentTurn:
+        """Queue a specialist turn once for this actor and message key, optionally continuing their session."""
+
+        agent = apps.get_model("agents", "Agent").objects.specialist_for_user(user, agent_id)
+        turn_model = self.model.turn_model()
+        with actor_context(user), changeset(fresh=True), transaction.atomic():
+            session = None
+            if session_id is not None:
+                session = self.with_actor(user).with_action("post").filter(
+                    agent_id=agent.pk, user_id=user.pk,
+                ).from_public_id(session_id)
+                if session is None:
+                    raise PermissionDenied("The conversation is unavailable.")
+            existing = changeset_model().objects.claim_created(
+                f"agents.message:{user.pk}",
+                idempotency_key,
+                values={"agent": agent_id, "session": session_id, "text": text},
+                model=turn_model,
+                unavailable=ValidationError({"idempotency_key": "The submitted turn is unavailable."}),
+            )
+            if existing is not None:
+                existing.require_author(user)
+                return existing
+
+            if session is None:
+                session = self.start(agent, user=user, context={}, actor=user)
+            turn = session.post(text, actor=user)
+            require_changeset().record_created(turn)
+            return turn
+
+    def specialist_result(
+        self, *, user: Any, session_id: str, turn_id: str, offset: int, reference_offset: int,
+    ) -> AgentResultPage:
+        """Read the exact addressed turn through the caller's transcript scope."""
+
+        session = self.with_actor(user).from_public_id(session_id)
+        if session is None:
+            raise PermissionDenied("The conversation or turn is unavailable.")
+        turn = session.turns.with_actor(user).from_public_id(turn_id)
+        if turn is None:
+            raise PermissionDenied("The conversation or turn is unavailable.")
+        return turn.public_result(user, offset=offset, reference_offset=reference_offset)
+
     def current_ids_for_agents(self, agents: Iterable[Agent], *, actor: Any = None) -> dict[Any, str]:
         """Return each admitted in-process agent's latest session the caller can resume."""
 
@@ -3118,21 +3231,67 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         }
         return {key: links for key, links in sources.items() if links}
 
-    def _require_author(self, actor: Any) -> None:
+    def require_author(self, actor: Any) -> None:
+        """Require both current transcript read access and original posting identity."""
+
         actor = self.require_access("read", actor)
         if actor is None or self.created_by_id is None or actor_user_id(to_subject_ref(actor)) != self.created_by_id:
             raise PermissionDenied("This operation requires the turn author.")
 
+    def public_result(self, actor: Any, *, offset: int, reference_offset: int) -> AgentResultPage:
+        """Give the author settled answer text and readable record references, with independent paging."""
+
+        self.require_author(actor)
+        if offset < 0:
+            raise ValidationError({"offset": "Enter a non-negative offset."})
+        if reference_offset < 0:
+            raise ValidationError({"reference_offset": "Enter a non-negative reference offset."})
+        session = RecordRef.from_model(type(self).session.field.related_model, self.session_id)
+        reference = AgentResultReference(
+            model=session.model_label, id=session.public_id, label="Specialist conversation",
+        )
+        if self.status != TurnStatus.COMPLETED:
+            return AgentResultPage(str(self.status), None, None, None, [reference])
+
+        end = offset + AGENT_RESULT_TEXT_CHARS
+        source_end = reference_offset + AGENT_RESULT_REFERENCE_LIMIT
+        sources = list(islice(
+            self._public_result_references(actor, reference),
+            reference_offset,
+            source_end + 1,
+        ))
+        return AgentResultPage(
+            status=str(self.status),
+            text=self.text[offset:end],
+            text_total_chars=len(self.text),
+            next_offset=end if end < len(self.text) else None,
+            references=[reference, *sources[:AGENT_RESULT_REFERENCE_LIMIT]],
+            next_reference_offset=source_end if len(sources) > AGENT_RESULT_REFERENCE_LIMIT else None,
+        )
+
+    def _public_result_references(
+        self, actor: Any, session: AgentResultReference,
+    ) -> Iterator[AgentResultReference]:
+        """Carry only record links, whose model and id preserve their read proof."""
+
+        seen = {(session["model"].lower(), session["id"])}
+        for _, update in self.public_updates(actor):
+            for source in update.get("_meta", {}).get(PUBLIC_SOURCES_META, {}).get("references", ()):
+                key = (source["model"].lower(), source["id"])
+                if key not in seen:
+                    seen.add(key)
+                    yield {**source, "label": source["label"][:200]}
+
     def matches_context(self, context: Mapping[str, Any], *, actor: Any) -> bool:
         """Let the current author verify the turn's subject without exposing its context."""
 
-        self._require_author(actor)
+        self.require_author(actor)
         return _matches_retained_context(self, context)
 
     def tool_progress(self, *, actor: Any) -> tuple[tuple[str, str | None], ...]:
         """Return only the tool names and states to the person or workflow that posted."""
 
-        self._require_author(actor)
+        self.require_author(actor)
         saved = type(self)._base_manager.using(self._state.db).only("updates").get(pk=self.pk)
         return tuple((call.title, call.status) for call in saved.tool_calls())
 
