@@ -101,6 +101,7 @@ export const enAgentsMessages: Record<string, string> = {
   "sessions.live": "Live session",
   "sessions.untitled": "Untitled session",
   "sessions.selectionUnavailable": "This session is unavailable.",
+  "sessions.opening": "Opening conversation…",
   "sessions.unavailable": "This agent does not support session history.",
   "sessions.listFailed": "Could not load this agent's sessions.",
   "sessions.retry": "Retry",

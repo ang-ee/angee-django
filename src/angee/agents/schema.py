@@ -266,6 +266,12 @@ class AgentSessionType(AngeeNode):
     created_at: auto
     updated_at: auto
 
+    @strawberry_django.field(only=["agent_id"])
+    def agent_id(self) -> PublicID:
+        """Identify the session host without loading the Agent record."""
+
+        return PublicID(public_id_for(Agent, cast(Any, self).agent_id))
+
 
 @strawberry_django.type(AgentTurn)
 class AgentTurnType(AngeeNode):

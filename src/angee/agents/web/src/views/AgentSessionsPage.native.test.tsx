@@ -88,6 +88,21 @@ test("a caller labels retained history with the authorized agent roster", async 
   expect(agent.restored.map(({ sessionId }) => sessionId)).toEqual([retained]);
 });
 
+test.each([false, true])("an unavailable host preserves the cited session with another agent available: %s", async (hasOtherAgent) => {
+  const mint = vi.fn(async () => undefined);
+  const { router } = mount(new FakeAcpAgent(2), "/agents/sessions/agt-cited?keep=scope&session=ase-cited", {
+    agents: hasOtherAgent
+      ? [{ agent_id: "agt-1", agent_name: "Other agent", owner_name: null, status: "running", model_handle: "" }]
+      : [],
+    mint,
+  });
+
+  await screen.findByText("This session is unavailable.");
+  expect(router.state.location.pathname).toBe("/agents/sessions/agt-cited");
+  expect(router.state.location.search).toEqual({ keep: "scope", session: "ase-cited" });
+  expect(mint).not.toHaveBeenCalled();
+});
+
 describe.each([1, 2] as const)("ACP v%s sessions page", (version) => {
   test("resumes newest without inserting an empty session, paginates, switches by URL and creates", async () => {
     const agent = new FakeAcpAgent(version);

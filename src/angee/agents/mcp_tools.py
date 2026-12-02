@@ -39,8 +39,9 @@ def register(server: FastMCP) -> None:
             result_metadata={PUBLIC_SOURCES_META: ("references",)},
             description="Check the exact session ID and turn ID returned by message_agent. This returns "
             "immediately. If pending or running, continue other work and check again later. Completed "
-            "answers carry text and readable source links. Use next_offset for the rest of the answer "
-            "and next_reference_offset for more links. Failed, canceled or awaiting_approval states "
+            "answers carry text and readable source references. Cite their labels. Angee renders the references. "
+            "Never construct URLs from IDs. Use next_offset for the rest of the answer "
+            "and next_reference_offset for more references. Failed, canceled or awaiting_approval states "
             "carry no answer.",
         ),
     ])
