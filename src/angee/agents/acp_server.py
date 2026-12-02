@@ -113,6 +113,7 @@ class SessionAgent(ABC):
         self.attachments: dict[str, _Attachment] = {}
         self.lock = asyncio.Lock()
         self.ready = asyncio.Event()
+        self.session_ready = asyncio.Event()
         self.follower: asyncio.Task[None] | None = None
 
     @staticmethod
@@ -280,7 +281,7 @@ class SessionAgent(ABC):
     async def _attach(self, session: Any, *, replay: bool, current_state: bool = False) -> None:
         if self.follower is None:
             self.follower = asyncio.create_task(self._follow(), name="angee-acp-changes")
-        ready = asyncio.create_task(self.ready.wait())
+        ready = asyncio.gather(self.ready.wait(), self.session_ready.wait())
         try:
             await asyncio.wait((ready, self.follower), return_when=asyncio.FIRST_COMPLETED)
             if self.follower.done():
@@ -316,10 +317,27 @@ class SessionAgent(ABC):
 
     async def _follow(self) -> None:
         try:
-            async for payload in subscribe(self.turn_model, ready=self.ready):
-                related = {
-                    record.id for record in payload.related_records if record.model == self.session_model._meta.label
-                }
+            async with asyncio.TaskGroup() as group:
+                group.create_task(self._follow_turns())
+                group.create_task(self._follow_session_access())
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.error(
+                "ACP change follower failed (%s).\n%s",
+                type(error).__name__,
+                "".join(traceback.format_tb(error.__traceback__)),
+            )
+            self._fail_waiters(RequestError(-32603, "The session change feed failed."))
+            await self.close_socket(code=1011)
+            raise
+
+    async def _follow_turns(self) -> None:
+        async for payload in subscribe(self.turn_model, ready=self.ready):
+            related = {
+                record.id for record in payload.related_records if record.model == self.session_model._meta.label
+            }
+            async with self.lock:
                 session_ids = related.intersection(self.attachments)
                 if not session_ids:
                     continue
@@ -335,33 +353,45 @@ class SessionAgent(ABC):
                     )
                     return turn, attached.keys() - visible if payload.action != "delete" else set()
 
-                async with self.lock:
-                    turn, revoked = await self._db(changed_turn, thread_sensitive=False)
-                    for pk in revoked:
-                        await self._revoke_attachment(attached[pk])
-                    if turn is None:
-                        if payload.action == "delete":
-                            self._turn_deleted(payload.id)
-                        continue
-                    session_id = attached[turn.session_id]
-                    self.attachments[session_id].observe(turn)
-                    await self._deliver(session_id, turn)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            logger.error(
-                "ACP change follower failed (%s).\n%s",
-                type(error).__name__,
-                "".join(traceback.format_tb(error.__traceback__)),
-            )
-            self._fail_waiters(RequestError(-32603, "The session change feed failed."))
-            await self.close_socket(code=1011)
-            raise
+                turn, revoked = await self._db(changed_turn, thread_sensitive=False)
+                for pk in revoked:
+                    await self._revoke_attachment(attached[pk])
+                if turn is None:
+                    if payload.action == "delete":
+                        self._turn_deleted(payload.id)
+                    continue
+                session_id = attached[turn.session_id]
+                self.attachments[session_id].observe(turn)
+                await self._deliver(session_id, turn)
+
+    async def _follow_session_access(self) -> None:
+        async for payload in subscribe(self.session_model, ready=self.session_ready):
+            if payload.action != "update" or payload.changed_fields != ():
+                continue
+            async with self.lock:
+                attachment = self.attachments.get(payload.id)
+                if attachment is None:
+                    continue
+                visible = await self._db(
+                    lambda: self._sessions().filter(pk=attachment.session.pk).exists(),
+                    thread_sensitive=False,
+                )
+                if visible:
+                    await self._notify_access(payload.id, "changed")
+                else:
+                    await self._revoke_attachment(payload.id)
+
+    async def _notify_access(self, session_id: str, access: str) -> None:
+        await self._update(session_id, {
+            "sessionUpdate": "session_info_update",
+            "_meta": {ANGEE_META_KEY: {"access": access}},
+        })
 
     async def _revoke_attachment(self, session_id: str) -> None:
         attachment = self.attachments.pop(session_id, None)
         if attachment is None:
             return
+        await self._notify_access(session_id, "revoked")
         refusal = classify_error(PermissionDenied())
         self._fail_waiters(RequestError(-32000, refusal.message, {"code": refusal.code}), attachment.session.pk)
         if not self.attachments:
