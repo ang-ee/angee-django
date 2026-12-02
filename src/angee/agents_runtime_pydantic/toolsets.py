@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from asgiref.sync import sync_to_async
@@ -26,18 +26,13 @@ from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import ToolReturn
 from pydantic_ai.tools import ToolDefinition
-from pydantic_ai.toolsets import (
-    AbstractToolset,
-    ApprovalRequiredToolset,
-    FilteredToolset,
-    ToolsetTool,
-)
+from pydantic_ai.toolsets import AbstractToolset, FilteredToolset, ToolsetTool
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 from pydantic_core import SchemaValidator, core_schema
 from rebac import PermissionDenied, SubjectRef, actor_context
 
 from angee.agents.constants import BUILTIN_MCP_ANGEE
-from angee.agents.grants import accessible_tool_grant_ids, allowed_tool_names
+from angee.agents.grants import accessible_tool_grant_ids, allowed_tools
 from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.base.serialization import canonical_json, json_safe
 from angee.mcp.graphql import require_actor_tool
@@ -72,11 +67,11 @@ class ToolGrantAccess:
             )
         return await self._granted_task
 
-    async def advertised_names(self, server_sqid: str, names: tuple[str, ...]) -> frozenset[str]:
-        """Select advertised names from one REBAC grant snapshot."""
+    async def advertised_tools(self, server_sqid: str, names: tuple[str, ...]) -> dict[str, bool]:
+        """Select advertised tools and their approval requirements from one grant snapshot."""
 
         granted = await self.granted_ids()
-        return await sync_to_async(allowed_tool_names, thread_sensitive=True)(
+        return await sync_to_async(allowed_tools, thread_sensitive=True)(
             self.agent, server_sqid, names, advertised_ids=granted,
             selected_only=self.selected_only,
             allows_approval=not self.selected_only,
@@ -85,7 +80,7 @@ class ToolGrantAccess:
     async def check(self, server_sqid: str, tool_name: str, *, approved: bool) -> None:
         """Re-gate one invocation so revocation beats stale advertisement."""
 
-        allowed = await sync_to_async(allowed_tool_names, thread_sensitive=True)(
+        allowed = await sync_to_async(allowed_tools, thread_sensitive=True)(
             self.agent, server_sqid, (tool_name,),
             selected_only=self.selected_only,
             allows_approval=approved and not self.selected_only,
@@ -113,7 +108,7 @@ class AngeeToolset(AbstractToolset[Any]):
         server = await sync_to_async(mcp_server, thread_sensitive=True)()
         tools: dict[str, ToolsetTool[Any]] = {}
         registered_tools = sorted(await server.list_tools(run_middleware=False), key=lambda item: item.name)
-        advertised = await self.access.advertised_names(self.server_sqid, tuple(tool.name for tool in registered_tools))
+        advertised = await self.access.advertised_tools(self.server_sqid, tuple(tool.name for tool in registered_tools))
         for registered in registered_tools:
             name = registered.name
             if name not in advertised:
@@ -130,6 +125,7 @@ class AngeeToolset(AbstractToolset[Any]):
                     description=registered.description,
                     parameters_json_schema=registered.parameters,
                     return_schema=registered.output_schema,
+                    kind="unapproved" if advertised[name] else "function",
                     defer_loading=(
                         not self.access.selected_only and ALWAYS_LOADED_TOOL_TAG not in registered.tags
                     ),
@@ -205,8 +201,15 @@ class ToolGrantToolset(WrapperToolset[Any]):
         """Filter remote advertisement through the shared ``use`` grant set."""
 
         tools = await self.wrapped.get_tools(ctx)
-        names = await self.access.advertised_names(self.server_sqid, tuple(tools))
-        return {name: tool for name, tool in tools.items() if name in names}
+        advertised = await self.access.advertised_tools(self.server_sqid, tuple(tools))
+        allowed: dict[str, ToolsetTool[Any]] = {}
+        for name, tool in tools.items():
+            if name not in advertised:
+                continue
+            if advertised[name]:
+                tool = replace(tool, tool_def=replace(tool.tool_def, kind="unapproved"))
+            allowed[name] = tool
+        return allowed
 
     async def call_tool(
         self,
@@ -231,42 +234,26 @@ def toolsets_for_session(session: Any) -> list[Any]:
     restricted = agent.runtime_backend.native_read_tools_only
     access = ToolGrantAccess(agent.principal_subject(), selected_only=restricted)
     builtin = apps.get_model("agents", "MCPServer").objects.builtin()
-    native: Any = AngeeToolset(access, str(builtin.sqid))
+    native = AngeeToolset(access, str(builtin.sqid))
     if restricted:
         return [native]
 
-    selected: dict[Any, dict[str, bool]] = defaultdict(dict)
-    for tool in agent.mcp_tools.select_related("server"):
-        if tool.enabled:
-            selected[tool.server_id][tool.name] = bool(tool.requires_approval)
-
-    native_approvals = frozenset(
-        name for name, required in selected.get(builtin.pk, {}).items() if required
-    )
-    if native_approvals:
-        native = ApprovalRequiredToolset(
-            native,
-            approval_required_func=_approval_filter(native_approvals),
-        )
+    selected: dict[Any, set[str]] = defaultdict(set)
+    external = agent.mcp_tools.filter(enabled=True).exclude(server_id=builtin.pk)
+    for server_id, name in external.values_list("server_id", "name"):
+        selected[server_id].add(name)
 
     toolsets: list[Any] = [native]
     for server in agent.mcp_servers.select_related("credential").order_by("name"):
         if server.builtin == BUILTIN_MCP_ANGEE:
             continue
-        tools = selected.get(server.pk, {})
-        if not tools:
+        names = selected.get(server.pk)
+        if not names:
             continue
         transport = _transport_for(server, agent)
-        toolset: Any = MCPToolset(transport, id=str(server.sqid)).defer_loading()
-        toolset = FilteredToolset(toolset, filter_func=_tool_filter(frozenset(tools)))
-        toolset = ToolGrantToolset(toolset, access, str(server.sqid))
-        approvals = frozenset(name for name, required in tools.items() if required)
-        if approvals:
-            toolset = ApprovalRequiredToolset(
-                toolset,
-                approval_required_func=_approval_filter(approvals),
-            )
-        toolsets.append(toolset)
+        toolset: AbstractToolset[Any] = MCPToolset(transport, id=str(server.sqid)).defer_loading()
+        filtered = FilteredToolset(toolset, filter_func=_tool_filter(frozenset(names)))
+        toolsets.append(ToolGrantToolset(filtered, access, str(server.sqid)))
     return toolsets
 
 
@@ -321,12 +308,3 @@ def _tool_filter(names: frozenset[str]) -> Callable[[Any, Any], bool]:
         return bool(definition.name in names)
 
     return includes
-
-
-def _approval_filter(names: frozenset[str]) -> Callable[[Any, Any, Any], bool]:
-    """Return a typed approval predicate for selected tool names."""
-
-    def requires_approval(_context: Any, definition: Any, _args: Any) -> bool:
-        return bool(definition.name in names)
-
-    return requires_approval

@@ -19,7 +19,8 @@ from fastmcp import Context, FastMCP
 from fastmcp.tools import Tool, ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import TypeAdapter
-from pydantic_ai import RunContext
+from pydantic_ai import Agent as PydanticAgent
+from pydantic_ai import DeferredToolRequests, DeferredToolResults, RunContext
 from pydantic_ai.capabilities import ToolSearch
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.messages import (
@@ -345,6 +346,95 @@ def test_general_turn_discovers_granted_tools_without_the_reader_bundle(
     assert (turn.status, turn.text) == (TurnStatus.COMPLETED, "Done."), turn.error
     assert visible_requests == [core, core | discovered, core | discovered, core | discovered]
     assert sorted(called) == ["native_lookup", "native_shortcut", "remote_lookup"]
+
+
+def test_discovered_tools_use_catalogue_approval_for_direct_and_selected_grants(
+    db: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Approval follows the granted catalogue row through discovery and native resumption."""
+
+    del db
+    owner = User.objects.create_user(username="tool-approval-owner")
+    calls: list[str] = []
+
+    def probe() -> str:
+        """Run after approval."""
+        calls.append("ran")
+        return "Approved."
+
+    registry = FastMCP(name="native-approval-test")
+    remote = FastMCP(name="remote-approval-test")
+    with system_context(reason="test tool search approvals"):
+        agent = Agent.objects.create(
+            name="Tool Approval Agent", owner=owner, runtime_class="pydantic", resource_reader=False,
+            lifecycle=AgentLifecycle.READY, runtime_status=RuntimeStatus.RUNNING,
+        )
+        builtin = MCPServer.objects.builtin(create=True)
+        external = MCPServer.objects.create(name="remote-approval", url="https://remote.example/mcp")
+        agent.mcp_servers.add(external)
+        for server, name, selected in (
+            (builtin, "direct_approval", False),
+            (builtin, "selected_approval", True),
+            (external, "remote_approval", True),
+            (external, "unselected_approval", False),
+        ):
+            row = MCPTool.objects.create(server=server, name=name, requires_approval=True)
+            if selected:
+                agent.mcp_tools.add(row)
+            else:
+                write_relationships([
+                    RelationshipTuple(
+                        resource=to_object_ref(row), relation="grantee", subject=agent.principal_subject(),
+                    ),
+                ])
+            if server == builtin:
+                registry.add_tool(Tool.from_function(
+                    probe, name=name, annotations=ToolAnnotations(readOnlyHint=True), meta=ACTOR_EXECUTION_META,
+                ))
+            else:
+                remote.tool(probe, name=name)
+
+    monkeypatch.setattr(toolsets_module, "mcp_server", lambda: registry)
+    monkeypatch.setattr(toolsets_module, "_transport_for", lambda _server, _agent: remote)
+    session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
+    expected = {"direct_approval", "selected_approval", "remote_approval"}
+
+    def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        latest = messages[-1]
+        assert isinstance(latest, ModelRequest)
+        if len(messages) == 1:
+            assert {tool.name for tool in info.function_tools} == {"search_tools"}
+            return ModelResponse(parts=[ToolCallPart("search_tools", {"queries": ["approval"]})])
+        discovered = next((part for part in latest.parts if isinstance(part, ToolSearchReturnPart)), None)
+        if discovered is not None:
+            assert {match["name"] for match in discovered.discovered_tools} == expected
+            assert {tool.name for tool in info.function_tools if tool.kind == "unapproved"} == expected
+            return ModelResponse(parts=[ToolCallPart(name, {}) for name in sorted(expected)])
+        assert {
+            part.tool_name for part in latest.parts if isinstance(part, ToolReturnPart) and part.outcome == "success"
+        } == expected
+        return ModelResponse(parts=[TextPart("Done.")])
+
+    def native_agent():
+        return PydanticAgent(
+            FunctionModel(respond, profile=ModelProfile(supported_native_tools=frozenset())),
+            toolsets=toolsets_module.toolsets_for_session(session),
+            output_type=(str, DeferredToolRequests),
+        )
+
+    with actor_context(agent.principal_subject()):
+        assert not agent_grants.http_tool_names(agent.principal_subject(), ("direct_approval", "selected_approval"))
+        pending = async_to_sync(native_agent().run)("Discover and run the approval tools.")
+        assert isinstance(pending.output, DeferredToolRequests)
+        assert {call.tool_name for call in pending.output.approvals} == expected
+        assert calls == []
+
+        approved = DeferredToolResults(approvals={call.tool_call_id: True for call in pending.output.approvals})
+        outcome = async_to_sync(native_agent().run)(
+            None, message_history=pending.all_messages(), deferred_tool_results=approved,
+        )
+    assert outcome.output == "Done."
+    assert calls == ["ran"] * len(expected)
 
 
 def test_toolrole_and_group_grantee_paths(
