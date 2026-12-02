@@ -15,12 +15,18 @@ declare module "@tanstack/react-router" {
   }
 }
 
-function locationKey(location: Pick<ParsedLocation, "href" | "state">): string {
+/** Identify the history entry that owns a routed conversation or its redirect. */
+export function agentSessionRouteEntry(location: Pick<ParsedLocation, "href" | "state">): string {
   return location.state.__TSR_key ?? location.href;
 }
 
+/** Read the explicit conversation selection from a Sessions URL. */
+export function agentSessionSearchId(search: Readonly<Record<string, unknown>>): string | undefined {
+  return routeSearchParam(search, SESSION_SEARCH_KEY) || undefined;
+}
+
 function sessionSelection(location: ParsedLocation): string | null | undefined {
-  return routeSearchParam(location.search, SESSION_SEARCH_KEY) || (location.state.agentSessionDraft === true ? null : undefined);
+  return agentSessionSearchId(location.search) ?? (location.state.agentSessionDraft === true ? null : undefined);
 }
 
 /** Change the session selection while retaining the route's unrelated search. */
@@ -41,7 +47,7 @@ export function RoutedAgentChat({ active = true, roster, ...chat }: RoutedAgentC
   if (!active) pathname.current = undefined;
   else pathname.current ??= router.state.location.pathname;
   const activePath = pathname.current;
-  const entry = useRouterState({ select: ({ location }) => location.pathname === activePath ? locationKey(location) : undefined });
+  const entry = useRouterState({ select: ({ location }) => location.pathname === activePath ? agentSessionRouteEntry(location) : undefined });
   const selectedId = useRouterState({
     select: ({ location }) => location.pathname === activePath ? sessionSelection(location) : undefined,
   });
@@ -51,7 +57,7 @@ export function RoutedAgentChat({ active = true, roster, ...chat }: RoutedAgentC
   });
   const writeSession = React.useCallback((id: string | null, replace: boolean, cwd?: string) => {
     const { location } = router.state;
-    if (location.pathname !== pathname.current || locationKey(router.history.location) !== entry || sessionSelection(location) === id) return false;
+    if (location.pathname !== pathname.current || agentSessionRouteEntry(router.history.location) !== entry || sessionSelection(location) === id) return false;
     void navigate({
       to: ".", search: agentSessionSearch(id ?? undefined, cwd), replace,
       state: (previous) => ({ ...previous, agentSessionDraft: id === null ? true : undefined }),
@@ -87,7 +93,7 @@ function RoutedSessionNavigation({
   const router = useRouter();
   const handled = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
-    if (locationKey(router.history.location) !== entry) return;
+    if (agentSessionRouteEntry(router.history.location) !== entry) return;
     if (selectedId && selectedId === sessions.unavailableId) {
       writeSession(null, true);
       return;

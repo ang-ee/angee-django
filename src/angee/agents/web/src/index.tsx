@@ -23,7 +23,7 @@ const agentsRoutes: readonly BaseAddonRoute[] = [
   ...resourcePageRoutes(
     "agents.session-records", "/agents/session-records",
     lazyRouteComponent(() => import("./views/AgentSessionRecordRedirect"), "AgentSessionRecordRedirect"),
-    AGENT_SESSION_MODEL, { detailName: "agents.session-record", menu: "agents.sessions" },
+    AGENT_SESSION_MODEL, { menu: "agents.sessions" },
   ),
   { name: "agents.skills", path: "/agents/skills", component: lazyRouteComponent(() => import("./views/SkillsPage"), "SkillsPage"), resource: "agents.Skill" },
   ...resourcePageRoutes("agents.sources", "/agents/sources", lazyRouteComponent(() => import("./views/SourcesPage"), "SourcesPage"), undefined, { detailName: "agents.source" }),
