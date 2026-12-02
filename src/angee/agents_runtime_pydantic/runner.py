@@ -7,7 +7,7 @@ import dataclasses
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from time import monotonic
-from typing import Any, TypedDict
+from typing import Any, TypedDict, cast
 
 from asgiref.sync import async_to_sync, sync_to_async
 from django.core.exceptions import PermissionDenied
@@ -315,7 +315,7 @@ def _compact_completed_turn(messages: list[ModelMessage], budget: int) -> list[M
 
     compact = [
         dataclasses.replace(message, parts=[
-            dataclasses.replace(part, content=_TOOL_RESULT_OMITTED, metadata=None)
+            dataclasses.replace(cast(ToolReturnPart[Any], part), content=_TOOL_RESULT_OMITTED, metadata=None)
             if type(part) is ToolReturnPart else part
             for part in message.parts
         ]) if isinstance(message, ModelRequest) else message
