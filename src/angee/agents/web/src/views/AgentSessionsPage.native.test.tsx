@@ -42,6 +42,23 @@ function mount(
   return { ...mounted, router, providers };
 }
 
+test("a caller labels retained history with the authorized agent roster", async () => {
+  const agent = new FakeAcpAgent(2);
+  const retained = await agent.history("Prior question", "Retained answer");
+  mount(agent, `/agents/sessions/agt-1?session=${retained}`, {
+    agents: [{ agent_id: "agt-1", agent_name: "Running Accountant", status: "running", model_handle: "" }],
+    sessionBootstrap: { session_id: null },
+    sessionAccess: () => ({ status: "CLOSED", permissions: [] }),
+  });
+
+  await screen.findByText("Retained answer");
+  expect(within(screen.getByRole("toolbar")).getByText("Running Accountant")).toBeTruthy();
+  expect(screen.getByRole("link", { name: /Running Accountant/ }).getAttribute("aria-current")).toBe("page");
+  expect((await screen.findByPlaceholderText<HTMLTextAreaElement>("Read-only conversation")).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Send" }).disabled).toBe(true);
+  expect(agent.restored.map(({ sessionId }) => sessionId)).toEqual([retained]);
+});
+
 describe.each([1, 2] as const)("ACP v%s sessions page", (version) => {
   test("resumes newest without inserting an empty session, paginates, switches by URL and creates", async () => {
     const agent = new FakeAcpAgent(version);
@@ -129,7 +146,7 @@ test.each(["New", "history"] as const)("first %s selection replaces the empty UR
   const agent = new FakeAcpAgent(2);
   const closed = selection === "history" ? await agent.history("Closed conversation", "Closed answer") : null;
   const mounted = mount(agent, undefined, { modelHandle: "alternate", sessionBootstrap: { session_id: null } });
-  await screen.findByPlaceholderText("Message the agent…");
+  await screen.findByPlaceholderText("Message Scout…");
   const newSession = () => screen.getByRole<HTMLButtonElement>("button", { name: "New session" });
   if (closed) fireEvent.click(await screen.findByRole("button", { name: /Closed conversation/ }));
   else {
@@ -192,7 +209,7 @@ test("Forward to a recovered empty entry takes priority over a deferred New", as
   await act(async () => { mounted.router.history.forward(); });
   await waitFor(() => expect(mounted.router.state.location.search).toEqual({ keep: "scope" }));
   await act(async () => { resolveModel(); await configuring; });
-  const draft = await screen.findByPlaceholderText<HTMLTextAreaElement>("Message the agent…");
+  const draft = await screen.findByPlaceholderText<HTMLTextAreaElement>("Message Scout…");
   await waitFor(() => expect(draft.disabled).toBe(false));
   expect(screen.queryByText("Earlier answer")).toBeNull();
   expect(mounted.router.history.location.state.__TSR_key).toBe(emptyEntry);
@@ -242,7 +259,7 @@ test("Back remounts a recovered draft without restoring the latest open session"
   await screen.findByText("Other page");
 
   await act(async () => { mounted.router.history.back(); });
-  await screen.findByPlaceholderText("Message the agent…");
+  await screen.findByPlaceholderText("Message Scout…");
   expect(agent.opened).toHaveLength(2);
   expect(agent.restored.map(({ sessionId }) => sessionId)).toEqual(["missing"]);
   expect(screen.queryByText("Previous answer")).toBeNull();
@@ -253,7 +270,7 @@ test("Back remounts a recovered draft without restoring the latest open session"
 test.each([true, false])("New session switches a thinking turn to an empty usable chat (foreground started: %s)", async (startWork) => {
   const agent = new FakeAcpAgent(2); agent.startWork = startWork;
   const mounted = mount(agent);
-  const input = await screen.findByPlaceholderText("Message the agent…");
+  const input = await screen.findByPlaceholderText("Message Scout…");
   fireEvent.change(input, { target: { value: "Start work" } });
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   await screen.findByRole("button", { name: "Stop" });
@@ -264,7 +281,7 @@ test.each([true, false])("New session switches a thinking turn to an empty usabl
   await waitFor(() => expect(mounted.router.state.location.search.session).toBe("s-2"));
   await waitFor(() => expect(screen.queryByText("Start work")).toBeNull());
   expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
-  const fresh = screen.getByPlaceholderText("Message the agent…");
+  const fresh = screen.getByPlaceholderText("Message Scout…");
   fireEvent.change(fresh, { target: { value: "New work" } });
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(agent.promptCalls).toBe(2));
@@ -276,7 +293,7 @@ test.each([true, false])("New session switches a thinking turn to an empty usabl
 test("reload mid-turn restores the URL session and follows its live output", async () => {
   const agent = new FakeAcpAgent(2);
   const first = mount(agent);
-  const input = await screen.findByPlaceholderText("Message the agent…");
+  const input = await screen.findByPlaceholderText("Message Scout…");
   fireEvent.change(input, { target: { value: "Continue" } });
   fireEvent.click(screen.getByRole("button", { name: "Send" }));
   await waitFor(() => expect(agent.promptCalls).toBe(1));
@@ -284,7 +301,7 @@ test("reload mid-turn restores the URL session and follows its live output", asy
   await screen.findByText("Before reload");
   await waitFor(() => expect(first.router.state.location.search.session).toBe("s-1"));
   expect(first.router.history.length).toBe(1);
-  expect(screen.getByPlaceholderText("Message the agent…")).toBe(input);
+  expect(screen.getByPlaceholderText("Message Scout…")).toBe(input);
   const location = first.router.state.location.href;
   first.unmount();
   const second = mount(agent, location);
@@ -311,7 +328,7 @@ test.each([{ list: false, load: true, resume: false }, { list: true, load: false
   const agent = new FakeAcpAgent(1, capabilities);
   await agent.history("Hidden history", "Hidden answer");
   mount(agent);
-  const input = await screen.findByPlaceholderText("Message the agent…");
+  const input = await screen.findByPlaceholderText("Message Scout…");
   expect(screen.getByRole("button", { name: "New session" })).toBeTruthy();
   expect(screen.queryByText("Hidden history")).toBeNull();
   expect(agent.listCalls).toBe(capabilities.resume ? 1 : 0);
