@@ -20,6 +20,7 @@ export function useChatAgents() {
   return {
     agents: data?.chat_agents ?? EMPTY_ROSTER,
     loading: isFetching && data === undefined,
+    revalidating: isFetching,
     error: data === undefined ? error : null,
   };
 }

@@ -142,7 +142,7 @@ describe("AgentSessionsPage", () => {
           agent("a1", "Scout", { model_handle: "claude-opus" }),
           agent("a2", "Ranger", { model_handle: "claude-haiku" }),
         ],
-      }),
+      }, true),
     );
     routerMocks.params = { id: "a2" };
 
@@ -215,6 +215,21 @@ describe("AgentSessionsPage", () => {
     // An absent id never mounts a chat that would error on mintEndpoint.
     expect(screen.queryByTestId("agent-chat")).toBeNull();
     expect(screen.getByRole("combobox", { name: "Choose an agent" })).toBeTruthy();
+  });
+
+  test.each([undefined, "a2"])("a cached singleton waits for refreshed access before choosing route %s", (id) => {
+    routerMocks.params = id ? { id } : {};
+    const first = agent("a1", "Scout");
+    sdkMocks.useAuthoredQuery.mockReturnValue(queryResult({ chat_agents: [first] }, true));
+    const view = renderPage();
+    expect(routerMocks.navigate).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("agent-chat")).toBeNull();
+
+    sdkMocks.useAuthoredQuery.mockReturnValue(queryResult({ chat_agents: [first, agent("a2", "Ranger")] }));
+    view.rerender(harness());
+    expect(routerMocks.navigate).not.toHaveBeenCalled();
+    if (id) expect(screen.getByTestId("agent-chat").getAttribute("data-agent-id")).toBe(id);
+    else expect(screen.getByRole("combobox", { name: "Choose an agent" })).toBeTruthy();
   });
 
   test("switching :id keeps both agents' chats mounted (keep-alive), hiding the inactive one", () => {

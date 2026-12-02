@@ -37,6 +37,7 @@ export interface AgentChatProps {
   agentId: string;
   agentName?: string;
   agentLabel?: string;
+  headingRef?: React.Ref<HTMLHeadingElement>;
   view?: AgentChatView;
   presentation?: "panel" | "page";
   welcome?: React.ReactNode;
@@ -77,6 +78,7 @@ function AgentChatContent({
   agentId,
   agentName,
   agentLabel,
+  headingRef,
   view,
   presentation = "panel",
   welcome,
@@ -148,19 +150,19 @@ function AgentChatContent({
                 modelHandle={effectiveModelHandle}
               />
             ) : (
-              <span className="flex min-w-0 items-center gap-2">
+              <div className="flex min-w-0 items-center gap-2">
                 <StatusDot
                   tone={statusTone(status, { closed: "danger" })}
                   label={statusLabel}
                   className={status === "connecting" ? "motion-safe:animate-pulse" : undefined}
                 />
-                <span className="truncate text-13 font-medium text-fg">
+                <h2 ref={headingRef} tabIndex={headingRef ? -1 : undefined} className="truncate text-13 font-medium text-fg">
                   {agentLabel || agentName || t("chat.title")}
                   {!page && effectiveModelHandle ? (
                     <span className="font-normal text-fg-muted"> · {effectiveModelHandle}</span>
                   ) : null}
-                </span>
-              </span>
+                </h2>
+              </div>
             )}
             {/* The single connection live region — re-homes what the dropped status Tag
                 announced. Hidden keep-alive instances are display:none, so only the visible
