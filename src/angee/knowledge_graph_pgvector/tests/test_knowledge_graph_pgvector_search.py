@@ -1,4 +1,4 @@
-"""Actor-scoped GraphRAG across independently readable source models."""
+"""Actor-scoped search and evidence across independently readable source models."""
 
 import pytest
 from django.apps import apps
@@ -60,23 +60,30 @@ def test_mixed_source_graph_joins_visible_exact_aliases_and_keeps_public_citatio
     with actor_context(reader):
         assert party.with_actor(reader).has_access("read")
         assert not party.with_actor(reader).has_access("read__notes")
-        result = search("Orion")
-        by_kind = {hit.kind: hit for hit in result.hits}
-        assert set(by_kind) == {"page", "message"}
-        assert by_kind["page"].citation.model == "knowledge.page"
-        assert by_kind["page"].citation.id == str(page.sqid)
-        assert by_kind["page"].field == "body"
-        assert by_kind["page"].heading_path == ("Deployment",)
-        assert by_kind["message"].citation.id == str(message.sqid)
-        assert by_kind["message"].citation.model == "messaging.message"
-        assert by_kind["message"].text == body.text
+        direct = search("Orion")
+        result = search("Orion", include_graph=True)
+        assert result.hits == direct.hits
+        assert direct.nodes == direct.edges == ()
+        (page_hit,) = direct.hits
+        assert page_hit.kind == "page"
+        assert page_hit.citation.model == "knowledge.page"
+        assert page_hit.citation.id == str(page.sqid)
+        assert page_hit.field == "body"
+        assert page_hit.heading_path == ("Deployment",)
+        (message_hit,) = search("Calibration").hits
+        assert message_hit.kind == "message"
+        assert message_hit.citation.id == str(message.sqid)
+        assert message_hit.citation.model == "messaging.message"
+        assert message_hit.text == body.text
         assert not search("Instrument owner memo").hits
         assert [node.label.casefold() for node in result.nodes].count("lyra") == 1
         assert "Internal" not in {node.label for node in result.nodes}
-        assert frozenset(
-            citation.model for edge in result.edges if edge.predicate == "relates_to" for citation in edge.citations
-        ) == {"knowledge.page", "messaging.message"}
-        assert search("Orion", first=1).truncated
+        assert {
+            (citation.model, citation.id)
+            for edge in result.edges
+            if edge.predicate == "relates_to"
+            for citation in edge.citations
+        } == {("knowledge.page", str(page.sqid)), ("messaging.message", str(message.sqid))}
 
     schema = GraphQLSchemas.from_discovery().build("console")
     result = result_data(
@@ -85,8 +92,8 @@ def test_mixed_source_graph_joins_visible_exact_aliases_and_keeps_public_citatio
             """query {
       graph_search(query: "Instrument owner memo", first: 1) {
         hits { kind citation { model id } field text start end }
-        nodes { id citation { id } }
-        edges { source target citations { model id } }
+        nodes { id label citation { id } }
+        edges { source target predicate citations { model id } }
         failures { message }
       }
     }""",
@@ -103,20 +110,26 @@ def test_mixed_source_graph_joins_visible_exact_aliases_and_keeps_public_citatio
         "start": 0,
         "end": len(party.notes),
     }
+    assert "Internal" in {node["label"] for node in result["nodes"]}
+    assert {"model": "parties.party", "id": str(party.sqid)} in [
+        citation for edge in result["edges"] if edge["predicate"] == "relates_to" for citation in edge["citations"]
+    ]
     assert result["failures"] == []
 
     with system_context(reason="tests.pgvector.edit_part_without_reindex"):
         part.delete()
     with actor_context(reader):
-        assert {hit.citation.id for hit in search("Orion").hits} == {str(page.sqid)}
+        result = search("Orion", include_graph=True)
+        assert result.hits == direct.hits
+        assert {citation.id for edge in result.edges for citation in edge.citations} == {str(page.sqid)}
         assert search("Calibration").hits == ()
 
 
 def test_passage_source_predicates_stay_actor_bound_under_lazy_system_read(graph_records):
     records = graph_records
     reader = create_user("graph-lazy-reader")
-    visible, visible_passage, _ = graph_page(records, "Granted source", names=["Alpha"])
-    _, private_passage, _ = graph_page(records, "Withheld source", names=["Alpha"])
+    visible, visible_passage, _ = graph_page(records, "Granted source", body="Alpha grant", names=["Alpha"])
+    _, private_passage, _ = graph_page(records, "Withheld source", body="Alpha withheld", names=["Alpha"])
     grant_test_relation(visible, "viewer", reader)
     with actor_context(reader):
         bound = Passage.objects.current_readable().graph_current()
@@ -129,7 +142,7 @@ def test_passage_source_predicates_stay_actor_bound_under_lazy_system_read(graph
     with actor_context(records.owner):
         visible.revoke_record_access("viewer", reader)
     with actor_context(reader):
-        result = search("Alpha")
+        result = search("Alpha", include_graph=True)
         assert result.hits == result.nodes == result.edges == ()
 
 
@@ -139,8 +152,10 @@ def test_backlinks_project_source_nodes_without_entity_extraction(passage_record
         backlink = Page.objects.create_in(records.vault, title="A Reference", body="See [[Guide]]")
     rebuild_page(backlink)
     with actor_context(records.owner):
-        result = search("Alpha", first=2)
-    assert [hit.citation.id for hit in result.hits] == [str(records.page.sqid), str(backlink.sqid)]
+        direct = search("Alpha", first=2)
+        result = search("Alpha", first=2, include_graph=True)
+    assert result.hits == direct.hits
+    assert [hit.citation.id for hit in result.hits] == [str(records.page.sqid)]
     (edge,) = result.edges
     nodes = {node.id: node for node in result.nodes}
     assert edge.predicate == "links_to"

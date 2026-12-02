@@ -45,7 +45,7 @@ def test_raw_graph_rows_are_system_only_and_evidence_reads_follow_the_page(graph
                 assert not type(row).objects.filter(pk=row.pk).exists()
                 assert not row.with_actor(actor).has_access("read")
                 assert not row.with_actor(actor).has_access("write")
-            assert bool(search("Orion").hits) is (actor != outsider)
+            assert bool(search("Orion", include_graph=True).edges) is (actor != outsider)
     with actor_context(reader), pytest.raises(PermissionDenied):
         mention.with_actor(reader).delete()
 
@@ -58,17 +58,17 @@ def test_trash_withholds_derived_names_and_revival_reuses_current_evidence(graph
     hidden_vault = vault_for(records.owner, name="Hidden graph")
     page, _, _ = graph_page(records, "Hidden graph evidence", edges=[("Secret", "Partner")], vault=hidden_vault)
     with actor_context(reader):
-        assert search("Secret").nodes == ()
+        assert search("Secret", include_graph=True).nodes == ()
     with actor_context(records.owner):
-        assert search("Secret").edges
+        assert search("Secret", include_graph=True).edges
         page.trash()
     for actor in (records.owner, reader, create_platform_admin("graph-trash-admin")):
         with actor_context(actor):
-            result = search("Secret")
+            result = search("Secret", include_graph=True)
             assert result.hits == result.nodes == result.edges == ()
     with actor_context(records.owner):
         page.restore()
-        assert search("Secret").edges
+        assert search("Secret", include_graph=True).edges
 
 
 def test_diff_cascades_graph_evidence_and_reconciler_collects_only_orphans(graph_records):

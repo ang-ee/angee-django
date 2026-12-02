@@ -98,11 +98,9 @@ class GraphSearchResultType:
 
 @strawberry.type
 class GraphSearchQuery:
-    @strawberry.field
+    @strawberry.field(description="Search text and vectors, then project stored graph evidence around the hits.")
     def graph_search(self, query: str, first: int = 20) -> GraphSearchResultType:
-        """Search current readable source evidence and its local graph."""
-
-        return cast(GraphSearchResultType, search(query, first=first))
+        return cast(GraphSearchResultType, search(query, first=first, include_graph=True))
 
 
 schemas = {

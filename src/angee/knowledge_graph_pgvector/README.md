@@ -8,19 +8,20 @@ authorizes document egress to that deployment. The writer needs model read
 access on a changed selection. Paid calls and publication require exact
 deployment approval and capability through Agents.
 
-Use `graph_search(query, first)` in the console GraphQL schema or the
-`graph_search` MCP tool. The shared Python API is [search](retrieval.py).
-Ranked hits carry an excerpt, its field and heading path, and exclusive Unicode
-character offsets in the canonical document. Citations carry the registered
-resource model, public record ID and title. Graph edges include their readable
-supporting citations. The result reports bounded traversal and ranking as
-`truncated`, and provider degradation as `failures`.
+The shared Python API is [`search`](retrieval.py). Hits carry an excerpt, its
+field and heading path, exclusive Unicode character offsets in the canonical
+document, and a citation with the registered resource model, public record ID
+and title. `include_graph` defaults to `False`. Pass `include_graph=True` to
+request graph nodes and edges around the hits. The console GraphQL field and
+MCP tool `graph_search` both request this projection. Graph edges include
+readable supporting citations. The result reports ranking and traversal limits
+as `truncated` and vector arm failures as `failures`.
 
-Knowledge's `search_passages` GraphQL field and MCP tool continue to return
-page hits with optional passage locators, rank and backend-local score, along
-with degraded vector arms. The `search_pages` and `related_pages` page
-projections use the same ranking owners. Related pages combine current-model
-centroids with readable wikilinks and require no provider call.
+Knowledge's `search_passages` GraphQL field and MCP tool return page hits
+with optional passage locators, rank, backend-local score and vector arm
+failures. `search_pages` returns pages from the same hybrid ranking.
+`related_pages` combines current-model centroids with readable wikilinks
+using stored evidence.
 
 ## Database and migration ownership
 
@@ -63,34 +64,39 @@ validated [graph budgets](options.py).
 
 ## Retrieval and graph evidence
 
-The [ranking pipeline](retrieval.py) combines exact cosine ranking within a
-deployed embedding space, PostgreSQL websearch, resolved one-hop page links and
-optional local entity evidence. Only a space with current actor-readable
-passages and vectors can receive the query. Query vectors are cached by
-deployment fingerprint and query after approval. Lexical, link and graph arms
-continue if a provider fails. When fused scores tie, direct lexical and vector
-support takes precedence over link and entity discovery.
+The [ranking pipeline](retrieval.py) uses reciprocal rank fusion to combine
+PostgreSQL full-text search with exact cosine rankings from eligible embedding
+spaces. Only a space with current actor-readable passages and vectors can
+receive the query. Query vectors are cached by deployment fingerprint and query
+after approval. The lexical arm and any successful vector arms continue if a
+provider fails.
 
 Raw passage, embedding, entity, mention and relationship rows are system
 evidence. Read through the search API so permission, field and source freshness
 apply before rank and candidate limits. A hit is deduplicated by typed source
 identity. Projection validates the live source again before exposing an excerpt.
 
-Entity extraction belongs to the selected namespace and vocabulary. A bounded
-[NetworkX traversal](graph.py) uses current visible passages and their
-mentions as seeds. Names and ordering derive from visible mention spellings.
-Across namespaces, only exact normalized visible names of the same kind
-coalesce for traversal. Source nodes cite their underlying records and graph
-links cite their readable supporting sources. The graph uses stored evidence
-and does not call inference during traversal.
+Entity extraction belongs to the selected namespace and vocabulary. The bounded
+[graph projection](graph.py) starts from the passages behind the final hits and
+adds readable evidence from stored mentions, edges and resolved wikilinks.
+Related sources discovered during projection appear as graph nodes and
+supporting citations. The hit list and ranking are finalized before projection.
+A search with no valid hits returns empty `nodes` and `edges`. Names and
+ordering derive from visible mention spellings. Across namespaces, only exact
+normalized visible names of the same kind coalesce for traversal. Projection
+uses only stored evidence.
 
 ## Evaluation
 
 Run the host's `knowledge_retrieval_eval golden.yaml --actor reader@example.com
---vault vlt_...` management command. It resolves an active actor by natural key,
-validates readable expected page titles, and evaluates the production vector,
-lexical, hybrid, hybrid+G0 and hybrid+G1 rankings. JSON output contains recall@10,
-MRR, category aggregates and visible failures. It does not mutate the index.
+--vault vlt_...` management command. It resolves an active actor by natural key
+and validates readable expected page titles. It compares the production hybrid
+ranking with four evaluation variants: vector, lexical, hybrid+G0 (adds
+one-hop wikilinks) and hybrid+G1 (adds wikilinks and entity-based personalized
+PageRank). The same variants are available through
+[`PgvectorRetrievalBackend.rankings`](retrieval.py). JSON output contains
+recall@10, MRR, category aggregates and visible failures. Evaluation is
+read-only.
 
 [fixtures/golden.json](fixtures/golden.json) is a synthetic starter. Its corpus
 uses Orion launch, Orion design, Lyra sensor, Atlas team and Atlas location pages.

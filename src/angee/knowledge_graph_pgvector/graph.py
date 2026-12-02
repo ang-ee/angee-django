@@ -94,8 +94,9 @@ class GraphTraversal:
         self.degrees: dict[int, int] = defaultdict(int)
         self.truncated = False
 
-    def seed(self, passages: Sequence[tuple[int, int]], query: str) -> dict[int, float]:
+    def seed(self, passages: Sequence[tuple[int, int]], query: str | None = None) -> dict[int, float]:
         limit = self.options.seed_limit
+        self.truncated |= len(passages) > limit
         contributions = dict(passages[:limit])
         scores: dict[int, float] = defaultdict(float)
         by_passage = (
@@ -116,22 +117,24 @@ class GraphTraversal:
             counts[row.passage] += 1
             evidence.append(row)
             scores[row.entity] += 1 / contributions[row.passage]
-        # Both phrase directions use only the caller's visible mention spelling.
-        names = (
-            self.mentions.annotate(
-                query_search=SearchVector(Value(query), config=SEARCH_CONFIG),
-                name_search=SearchVector("name", config=SEARCH_CONFIG),
+        # Query-name discovery belongs to explicit graph ranking evaluation.
+        # Projection seeds only the accepted passages supplied by the caller.
+        if query:
+            names = (
+                self.mentions.annotate(
+                    query_search=SearchVector(Value(query), config=SEARCH_CONFIG),
+                    name_search=SearchVector("name", config=SEARCH_CONFIG),
+                )
+                .filter(
+                    Q(query_search=SearchQuery(F("name"), search_type="phrase", config=SEARCH_CONFIG))
+                    | Q(name_search=SearchQuery(query, search_type="phrase", config=SEARCH_CONFIG))
+                )
+                .first_per_group("entity_id", order_by=("name_key", "entity__kind", "pk"), limit=1)
+                .order_by("name_key", "entity__kind", "pk")[: limit + 1]
             )
-            .filter(
-                Q(query_search=SearchQuery(F("name"), search_type="phrase", config=SEARCH_CONFIG))
-                | Q(name_search=SearchQuery(query, search_type="phrase", config=SEARCH_CONFIG))
-            )
-            .first_per_group("entity_id", order_by=("name_key", "entity__kind", "pk"), limit=1)
-            .order_by("name_key", "entity__kind", "pk")[: limit + 1]
-        )
-        for row in _mention_rows(names):
-            evidence.append(row)
-            scores[row.entity] += 1
+            for row in _mention_rows(names):
+                evidence.append(row)
+                scores[row.entity] += 1
         ordered = sorted(scores, key=lambda pk: (-scores[pk], pk))
         self.truncated |= len(ordered) > limit
         selected = ordered[:limit]
@@ -228,10 +231,12 @@ class EvidenceGraph:
         cls,
         passages: Any,
         seeds: Sequence[tuple[int, int]],
-        query: str,
+        query: str | None = None,
         *,
         options: GraphOptions,
     ) -> EvidenceGraph:
+        """Project passage evidence; a query additionally enables evaluation seeds."""
+
         state = GraphTraversal(passages, options)
         personalization = state.seed(seeds, query)
         frontier = set(personalization)

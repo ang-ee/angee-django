@@ -1,4 +1,4 @@
-"""Exact, permission-scoped vector/full-text retrieval and evidence graph fusion."""
+"""Permission-scoped vector/full-text search and optional stored graph evidence."""
 
 from __future__ import annotations
 
@@ -248,7 +248,6 @@ def _link_arm(
     seeds: Sequence[RankedEvidence],
     *,
     first: int,
-    page_fallback: bool,
 ) -> list[RankedEvidence]:
     """Rank a bounded one-hop structural arm, weighing outbound evidence twice."""
 
@@ -260,8 +259,6 @@ def _link_arm(
     if not contributions:
         return []
     passages = _page_passages(passages)
-    if not page_fallback:
-        pages = pages.filter(pk__in=passages.values("source_id"))
     outgoing = Q(source_page_id__in=contributions)
     incoming = Q(target_page_id__in=contributions)
     weights = [
@@ -292,34 +289,47 @@ def _link_arm(
     for row in neighbours:
         pk = row["neighbour"]
         hit = evidence.get(pk)
-        if hit is None and page_fallback:
+        if hit is None:
             hit = RankedEvidence(SourceKey(PAGE_SOURCE, pk), row["title"])
-        if hit is not None:
-            ranked.append(replace(hit, score=row["score"]))
+        ranked.append(replace(hit, score=row["score"]))
     return ranked
+
+
+def _direct_arms(
+    passages: Any,
+    query: str,
+    *,
+    first: int,
+    report_vaults: bool = False,
+) -> tuple[list[list[RankedEvidence]], list[RetrievalFailure], bool]:
+    """Read bounded lexical and deployed-space vector candidates once."""
+
+    # A sentinel detects a full candidate arm without returning unbounded rows.
+    lexical = _lexical_arm(passages, query, first=first + 1)
+    vector_arms, failures, truncated = _vector_arms(passages, query, first=first + 1, report_vaults=report_vaults)
+    arms = [lexical, *vector_arms]
+    truncated |= any(len(arm) > first for arm in arms)
+    return [arm[:first] for arm in arms], failures, truncated
+
+
+def _candidate_limit(limit: int) -> int:
+    return min(MAX_SEARCH_PAGE_SIZE, limit * CANDIDATE_MULTIPLIER)
 
 
 def _rankings(
     query: str,
     *,
     limit: int,
-    source_models: tuple[str, ...],
     vault_ids: tuple[int, ...],
-    page_fallback: bool = False,
-) -> tuple[dict[str, list[RankedEvidence]], EvidenceGraph, Any, list[RetrievalFailure], bool]:
-    passages = _readable_passages(source_models=source_models, vault_ids=vault_ids)
+) -> tuple[dict[str, list[RankedEvidence]], Any, list[RetrievalFailure]]:
+    """Evaluate direct retrieval alongside experimental link and graph discovery."""
+
+    passages = _readable_passages(source_models=(PAGE_SOURCE,), vault_ids=vault_ids)
     pages = _pages(vault_ids)
-    if source_models and not {PAGE_SOURCE, PAGE_CITATION}.intersection(source_models):
-        pages = pages.none()
-    # A sentinel detects a full candidate arm without returning unbounded rows.
-    candidates = min(MAX_SEARCH_PAGE_SIZE, limit * CANDIDATE_MULTIPLIER)
-    lexical = _lexical_arm(passages, query, first=candidates + 1)
-    vector_arms, failures, truncated = _vector_arms(passages, query, first=candidates + 1, report_vaults=page_fallback)
-    arms = [lexical, *vector_arms]
-    truncated |= any(len(arm) > candidates for arm in arms)
-    arms = [arm[:candidates] for arm in arms]
+    candidates = _candidate_limit(limit)
+    arms, failures, _ = _direct_arms(passages, query, first=candidates, report_vaults=True)
     seeds = reciprocal_rank_fusion(*arms, first=candidates)
-    links = _link_arm(passages, pages, seeds, first=candidates + 1, page_fallback=page_fallback)
+    links = _link_arm(passages, pages, seeds, first=candidates)
     graph = EvidenceGraph.expand(
         passages,
         [(hit.passage.pk, hit.rank) for hit in seeds if hit.passage is not None],
@@ -327,19 +337,18 @@ def _rankings(
         options=GraphOptions.from_settings(),
     )
     graph_ranks = [
-        replace(RankedEvidence.from_passage(row), score=score) for row, score in graph.rank(first=candidates + 1)
+        replace(RankedEvidence.from_passage(row), score=score) for row, score in graph.rank(first=candidates)
     ]
-    truncated |= len(links) > candidates or len(graph_ranks) > candidates
     rankings = {
-        "vector": reciprocal_rank_fusion(*[arm[:candidates] for arm in vector_arms], first=limit + 1),
-        "lexical": lexical[: limit + 1],
+        "vector": reciprocal_rank_fusion(*arms[1:], first=limit + 1),
+        "lexical": arms[0][: limit + 1],
         "hybrid": seeds[: limit + 1],
-        "hybrid+G0": reciprocal_rank_fusion(*arms, first=limit + 1, discovery_arms=(links[:candidates],)),
+        "hybrid+G0": reciprocal_rank_fusion(*arms, first=limit + 1, discovery_arms=(links,)),
         "hybrid+G1": reciprocal_rank_fusion(
-            *arms, first=limit + 1, discovery_arms=(links[:candidates], graph_ranks[:candidates]),
+            *arms, first=limit + 1, discovery_arms=(links, graph_ranks),
         ),
     }
-    return rankings, graph, pages, failures, truncated
+    return rankings, pages, failures
 
 
 def _link_evidence(
@@ -396,25 +405,27 @@ def search(
     first: int = 20,
     source_models: tuple[str, ...] = (),
     vault_ids: tuple[int, ...] = (),
+    include_graph: bool = False,
 ) -> GraphSearchResult:
-    """Search all current readable sources and return a bounded evidence graph."""
+    """Rank readable sources by text and vectors; optionally project their graph.
+
+    Stored graph evidence never discovers or reranks search hits. Python callers
+    consuming nodes and edges must explicitly request ``include_graph=True``.
+    """
 
     limit = max(0, min(first, MAX_SEARCH_PAGE_SIZE))
     if not limit or not query.strip():
         return GraphSearchResult()
     require_database()
-    rankings, graph, pages, failures, truncated = _rankings(
-        query,
-        limit=limit,
-        source_models=source_models,
-        vault_ids=vault_ids,
+    passages = _readable_passages(source_models=source_models, vault_ids=vault_ids)
+    arms, failures, truncated = _direct_arms(
+        passages, query, first=_candidate_limit(limit),
     )
-    ranked = rankings["hybrid+G1"]
-    graph = graph.current()
-    keys = {hit.key for hit in ranked} | graph.source_keys
-    snapshots = snapshots_for(keys)
+    ranked = reciprocal_rank_fusion(*arms, first=limit + 1)
+    snapshots = snapshots_for({hit.key for hit in ranked})
     hits = []
     hit_sources = {}
+    graph_seeds = []
     for hit in ranked[:limit]:
         snapshot = snapshots.get(hit.key)
         if snapshot is None or hit.passage is None or not hit.passage.matches_source(snapshot):
@@ -435,23 +446,31 @@ def search(
             )
         )
         hit_sources[hit.key] = snapshot
-    passages = _readable_passages(source_models=source_models, vault_ids=vault_ids)
+        graph_seeds.append((row.pk, len(hits)))
+    result = GraphSearchResult(
+        hits=tuple(hits),
+        truncated=truncated or len(ranked) > limit,
+        failures=tuple(GraphSearchFailure(failure.backend, failure.arm, failure.message) for failure in failures),
+    )
+    if not include_graph or not hits:
+        return result
+    graph = EvidenceGraph.expand(passages, graph_seeds, options=GraphOptions.from_settings())
+    pages = _pages(vault_ids)
     links, link_evidence, link_truncated = _link_evidence(pages, passages, hit_sources, options=graph.options)
-    graph_sources = graph.matching_sources(snapshots) | hit_sources
-    linked_sources = snapshots_for({row.source_key for row in link_evidence})
+    evidence_sources = snapshots_for(graph.source_keys | {row.source_key for row in link_evidence})
+    graph_sources = graph.matching_sources(evidence_sources) | hit_sources
     graph_sources.update(
-        (row.source_key, linked_sources[row.source_key])
+        (row.source_key, evidence_sources[row.source_key])
         for row in link_evidence
-        if row.source_key in linked_sources and row.matches_source(linked_sources[row.source_key])
+        if row.source_key in evidence_sources and row.matches_source(evidence_sources[row.source_key])
     )
     links = [(source, target) for source, target in links if source in graph_sources and target in graph_sources]
     nodes, edges, graph_truncated = graph.project(hit_sources, graph_sources, links)
-    return GraphSearchResult(
-        tuple(hits),
-        nodes,
-        edges,
-        truncated or graph_truncated or link_truncated or len(ranked) > limit,
-        tuple(GraphSearchFailure(failure.backend, failure.arm, failure.message) for failure in failures),
+    return replace(
+        result,
+        nodes=nodes,
+        edges=edges,
+        truncated=result.truncated or graph_truncated or link_truncated,
     )
 
 
@@ -504,19 +523,17 @@ class PgvectorRetrievalBackend(RetrievalBackend):
 
     @classmethod
     def rankings(cls, vaults: Iterable[Any], query: str, *, first: int = 20) -> dict[str, RetrievalResult]:
-        """Project the same production arms for Knowledge search and evaluation."""
+        """Evaluate direct retrieval and experimental graph discovery explicitly."""
 
         limit = max(0, min(first, MAX_SEARCH_PAGE_SIZE))
         ids = tuple(vault.pk for vault in vaults)
         if not limit or not query.strip() or not ids:
             return {arm: RetrievalResult() for arm in RETRIEVAL_ARMS}
         cls.require_database()
-        rankings, _, pages, failures, _ = _rankings(
+        rankings, pages, failures = _rankings(
             query,
             limit=limit,
-            source_models=(PAGE_SOURCE,),
             vault_ids=ids,
-            page_fallback=True,
         )
         keys = {hit.key for arm in rankings.values() for hit in arm}
         scoped_pages = pages.in_bulk({key.pk for key in keys})
@@ -531,7 +548,21 @@ class PgvectorRetrievalBackend(RetrievalBackend):
 
     @classmethod
     def search_many(cls, vaults: Iterable[Any], query: str, *, first: int = 20) -> RetrievalResult:
-        return cls.rankings(vaults, query, first=first)["hybrid+G1"]
+        """Rank Knowledge pages directly, without graph or backlink discovery."""
+
+        limit = max(0, min(first, MAX_SEARCH_PAGE_SIZE))
+        ids = tuple(vault.pk for vault in vaults)
+        if not limit or not query.strip() or not ids:
+            return RetrievalResult()
+        cls.require_database()
+        passages = _readable_passages(source_models=(PAGE_SOURCE,), vault_ids=ids)
+        arms, failures, _ = _direct_arms(passages, query, first=_candidate_limit(limit), report_vaults=True)
+        ranked = reciprocal_rank_fusion(*arms, first=limit + 1)
+        pages = _pages(ids).in_bulk({hit.key.pk for hit in ranked})
+        return RetrievalResult(
+            hits=_page_results(ranked, pages, snapshots_for({hit.key for hit in ranked}), first=limit),
+            failures=failures,
+        )
 
     @classmethod
     def related_to(cls, page: Any, *, first: int = 5) -> list[RetrievalHit]:
@@ -554,7 +585,7 @@ class PgvectorRetrievalBackend(RetrievalBackend):
         cls.require_database()
         pages = _pages((vault.pk,))
         passages = _readable_passages(source_models=(PAGE_SOURCE,), vault_ids=(vault.pk,))
-        candidates = min(MAX_SEARCH_PAGE_SIZE, limit * CANDIDATE_MULTIPLIER)
+        candidates = _candidate_limit(limit)
         vectors = []
         embeddings = _embeddings(passages.filter(source_id=source.pk))
         space = embeddings.order_by("model_id").values_list("model_id", "deployment").first()
@@ -574,7 +605,7 @@ class PgvectorRetrievalBackend(RetrievalBackend):
                         first=candidates,
                     )
         seed = RankedEvidence(SourceKey(PAGE_SOURCE, source.pk), source.title)
-        links = _link_arm(passages, pages, [seed], first=candidates, page_fallback=True)
+        links = _link_arm(passages, pages, [seed], first=candidates)
         ranked = reciprocal_rank_fusion(vectors, links, first=limit + 1)
         keys = {hit.key for hit in ranked}
         return _page_results(ranked, pages.in_bulk({key.pk for key in keys}), snapshots_for(keys), first=limit)

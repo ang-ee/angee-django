@@ -1,4 +1,4 @@
-"""PostgreSQL exact distance, full-text ranking, graph fusion and read boundaries."""
+"""PostgreSQL exact distance, full-text fusion, and read boundaries."""
 
 from unittest.mock import Mock
 
@@ -82,6 +82,25 @@ def test_full_text_uses_simple_websearch_and_returns_best_passage(passage_record
         assert hits[0].heading_path == ("Motion",)
         assert "Running daily" in hits[0].text
         assert PgvectorRetrievalBackend.rankings((records.vault,), "run", first=10)["lexical"].hits == []
+
+
+def test_direct_hybrid_fuses_vector_and_lexical_rankings(passage_records, monkeypatch):
+    records = passage_records
+    vector_only = _indexed_page(records, title="Near", body="Vector evidence", vector=[1, 0])
+    _add_vectors(records.passages, records.model, vector=[0, 1])
+    embed = Mock(return_value=[[1.0, 0.0]])
+    monkeypatch.setattr(InferenceModel, "embed", embed)
+
+    with actor_context(records.owner):
+        direct = search("Alpha")
+        projected = search("Alpha", include_graph=True)
+        knowledge = Vault.objects.search_passages("Alpha")
+
+    assert projected.hits == direct.hits
+    assert [hit.citation.id for hit in direct.hits] == [str(records.page.sqid), str(vector_only.sqid)]
+    assert [hit.page.pk for hit in knowledge.hits] == [records.page.pk, vector_only.pk]
+    assert [hit.score for hit in knowledge.hits] == pytest.approx([1 / 61 + 1 / 62, 1 / 61])
+    embed.assert_called_once()
 
 
 def test_query_embeds_once_per_model_for_reader_without_catalogue_grants(passage_records, monkeypatch):
@@ -208,8 +227,16 @@ def test_query_failure_is_reported_even_without_hits(passage_records, monkeypatc
     monkeypatch.setattr(InferenceModel, "embed", Mock(side_effect=RuntimeError("unavailable")))
     with actor_context(passage_records.owner):
         result = Vault.objects.search_passages("absent term")
+        direct = search("absent term")
+        projected = search("absent term", include_graph=True)
     assert result.hits == []
     assert len(result.failures) == 1
+    assert direct == projected
+    assert direct.hits == direct.nodes == direct.edges == ()
+    (failure,) = direct.failures
+    assert failure.arm == result.failures[0].arm == "vector"
+    assert failure.message == result.failures[0].message
+    assert "unavailable" not in failure.message
 
 
 def test_stale_vector_only_source_cannot_send_query_to_changed_deployment(passage_records, monkeypatch):

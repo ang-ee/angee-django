@@ -15,7 +15,6 @@ from rebac import actor_context
 from angee.iam.testing import create_user
 from angee.knowledge.retrieval import MAX_SEARCH_PAGE_SIZE, RetrievalHit, RetrievalResult
 from angee.knowledge.testing import vault_for
-from angee.knowledge_graph_pgvector import retrieval
 from angee.knowledge_graph_pgvector.evaluation import GoldenSet, RetrievalMetrics, evaluate
 from angee.knowledge_graph_pgvector.retrieval import RETRIEVAL_ARMS, PgvectorRetrievalBackend
 from angee.knowledge_graph_pgvector.tests.support import graph_page
@@ -84,21 +83,14 @@ def test_tiny_golden_fixture_reports_each_arm_and_multi_hop_category(graph_recor
 @pytest.mark.parametrize(
     "extension,contents",
     [
-        ("json", '{"cases": [{"query": "Orion", "expected_pages": ["Orion design"], "category": "multi_hop"}]}'),
-        ("yaml", "cases:\n  - query: Orion\n    expected_pages: [Orion design]\n    category: multi_hop\n"),
+        ("json", '{"cases": [{"query": "Orion", "expected_pages": ["Release design"], "category": "multi_hop"}]}'),
+        ("yaml", "cases:\n  - query: Orion\n    expected_pages: [Release design]\n    category: multi_hop\n"),
     ],
 )
-def test_command_reads_json_or_yaml_and_reports_production_graph_rankings(
-    graph_records, monkeypatch, tmp_path, extension, contents
-):
+def test_command_reports_experimental_graph_rankings_from_json_or_yaml(graph_records, tmp_path, extension, contents):
     records = graph_records
-    graph_page(records, "Orion design", edges=[("Orion", "Lyra")])
-    graph_page(records, "Lyra sensor", edges=[("Lyra", "Atlas")])
-    monkeypatch.setattr(
-        "angee.knowledge_graph_pgvector.retrieval.PgvectorRetrievalBackend.require_database",
-        lambda: None,
-    )
-    monkeypatch.setattr(retrieval, "_lexical_arm", lambda *args, **kwargs: [])
+    graph_page(records, "Release design", body="Instrument revision", edges=[("Orion", "Lyra")])
+    graph_page(records, "Lyra sensor", body="Measurement record", edges=[("Lyra", "Atlas")])
     path = tmp_path / f"golden.{extension}"
     path.write_text(contents)
     output = StringIO()

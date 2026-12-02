@@ -35,7 +35,9 @@ def register(server: FastMCP) -> None:
                     "truncated",
                     ("failures", ("backend", "arm", "message")),
                 ),
-                description="Search readable source evidence and a bounded graph of supporting citations.",
+                description=(
+                    "Rank readable passages with full-text and vector search and show a graph of supporting evidence."
+                ),
             ),
             GraphQLTool(
                 operation="related_pages",

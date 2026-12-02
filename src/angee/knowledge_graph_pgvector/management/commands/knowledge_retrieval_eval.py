@@ -1,4 +1,4 @@
-"""Evaluate the live retrieval arms as a named actor, with no index mutation."""
+"""Compare hybrid search and evaluation variants as a named actor."""
 
 import json
 from dataclasses import asdict
@@ -17,7 +17,7 @@ from angee.knowledge_graph_pgvector.retrieval import PgvectorRetrievalBackend
 
 
 class Command(BaseCommand):
-    help = "Report recall@10 and MRR for vector, lexical, hybrid, hybrid+G0 and hybrid+G1."
+    help = "Compare hybrid search with vector, lexical, hybrid+G0 and hybrid+G1 using recall@10 and MRR."
 
     def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument(

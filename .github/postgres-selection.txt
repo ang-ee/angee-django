@@ -109,8 +109,10 @@ src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_local.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_index.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_jobs.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_evaluation.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_entities.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_postgres.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_resolution.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_search.py
 src/angee/messaging/tests/test_messaging.py
 src/angee/messaging/tests/test_messaging_concurrency_campaign.py
 src/angee/messaging/tests/test_messaging_channel_concurrency.py

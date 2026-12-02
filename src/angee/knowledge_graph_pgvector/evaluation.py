@@ -1,4 +1,4 @@
-"""Small actor-scoped retrieval ablations over an authored YAML or JSON golden set."""
+"""Actor-scoped retrieval and graph-ranking ablations over a YAML or JSON golden set."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ class EvaluationResult:
 
 
 def evaluate(golden: GoldenSet, vaults: Iterable[Any]) -> EvaluationResult:
-    """Validate every expected page under the caller, then measure production arms."""
+    """Validate expected pages for the caller and measure the retrieval variants."""
 
     vaults = tuple(vaults)
     titles = {title for case in golden.cases for title in case.expected_pages}

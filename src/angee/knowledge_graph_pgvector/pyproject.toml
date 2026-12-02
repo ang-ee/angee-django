@@ -3,7 +3,7 @@ build-system = { requires = ["hatch-angee>=1.1,<2"], build-backend = "hatch_ange
 [project]
 name = "angee-knowledge-graph-pgvector"
 version = "3.0.0"
-description = "Permission-scoped passage retrieval with vectors, full-text search and evidence-anchored graph ranking"
+description = "Permission-scoped passage search with vectors, full-text search and stored graph evidence"
 keywords = ["pgvector", "embeddings", "knowledge"]
 dependencies = [
     "angee-knowledge>=3,<4",
