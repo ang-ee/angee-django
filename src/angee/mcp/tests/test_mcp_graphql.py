@@ -149,7 +149,7 @@ class OutlineEntryT:
 class MarkdownT:
     body: str
     body_hash: str
-    outline: list[OutlineEntryT]
+    outline: list[OutlineEntryT] = strawberry.field(description="Headings in document order.")
 
 
 @strawberry.type
@@ -161,10 +161,10 @@ class BacklinkT:
 
 @strawberry.type
 class PageT:
-    id: strawberry.ID
-    title: str
+    id: strawberry.ID = strawberry.field(description="Public identity of the page.")
+    title: str = strawberry.field(description="Title as stored in the source.")
     kind: str
-    markdown: MarkdownT | None
+    markdown: MarkdownT | None = strawberry.field(description="Markdown source and its revision.")
     backlinks: list[BacklinkT]
 
 
@@ -333,7 +333,9 @@ def test_flat_spec_still_compiles() -> None:
         "kind": "note",
     }
     assert compiled.output_schema is not None
-    assert compiled.output_schema["properties"]["sqid"] == {"type": "string"}
+    assert compiled.output_schema["properties"]["sqid"] == {
+        "type": "string", "description": "Public identity of the page.",
+    }
 
 
 @pytest.mark.usefixtures("tiny_schema")
@@ -354,20 +356,25 @@ def test_nested_spec_compiles_to_a_nested_document() -> None:
 
 
 @pytest.mark.usefixtures("tiny_schema")
-def test_nested_output_schema_describes_objects_and_arrays() -> None:
-    """The advertised output schema mirrors the nested object/array shape."""
+def test_nested_output_schema_describes_projected_graphql_fields() -> None:
+    """FastMCP advertises GraphQL field descriptions with the projected shape."""
 
-    schema = _compile(_read_page()).output_schema
+    schema = _compile(_read_page()).to_mcp_tool().outputSchema
     assert schema is not None
     properties = schema["properties"]
 
+    assert properties["sqid"] == {"type": "string", "description": "Public identity of the page."}
+    assert properties["title"] == {"type": "string", "description": "Title as stored in the source."}
+    assert properties["kind"] == {"type": "string"}
     assert properties["markdown"] == {
         "type": "object",
+        "description": "Markdown source and its revision.",
         "properties": {
             "body": {"type": "string"},
             "body_hash": {"type": "string"},
             "outline": {
                 "type": "array",
+                "description": "Headings in document order.",
                 "items": {
                     "type": "object",
                     "properties": {
