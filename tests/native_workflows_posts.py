@@ -110,36 +110,23 @@ class GroundingPolicyTests(SimpleTestCase):
     policy = GroundingPolicy(search=("web_search", "site_search"), fetch=("fetch_url",))
 
     def test_one_completed_call_per_requirement_meets_it_beside_failed_calls(self):
-        turn = AgentTurn(
-            updates=[
-                *tool_call_updates("web_search", "call-1", failed=True),
-                *tool_call_updates("site_search", "call-2", output="Two results."),
-                *tool_call_updates("fetch_url", "call-3", output="Page text."),
-            ]
-        )
-        self.assertIsNone(self.policy.unmet(turn))
+        calls = (("web_search", "failed"), ("site_search", "completed"), ("fetch_url", "completed"))
+        self.assertIsNone(self.policy.unmet(calls))
 
     def test_unmet_requirements_name_their_tools_and_the_calls_the_turn_made(self):
-        turn = AgentTurn(
-            updates=[
-                *tool_call_updates("web_search", "call-1", failed=True),
-                *tool_call_updates("site_search", "call-2")[:2],
-                *tool_call_updates("summarize", "call-3", output="Summary."),
-            ]
-        )
+        calls = (("web_search", "failed"), ("site_search", "in_progress"), ("summarize", "completed"))
         self.assertEqual(
-            self.policy.unmet(turn),
+            self.policy.unmet(calls),
             "The agent answer is ungrounded: search needs a completed web_search or site_search call; "
             "fetch needs a completed fetch_url call. "
             "The turn called web_search (failed), site_search (in_progress), summarize (completed).",
         )
 
     def test_a_requirement_naming_no_tool_asks_nothing(self):
-        fetched = AgentTurn(updates=tool_call_updates("fetch_url", "call-1", output="Page text."))
-        self.assertIsNone(GroundingPolicy().unmet(AgentTurn(updates=[])))
-        self.assertIsNone(GroundingPolicy(fetch=("fetch_url",)).unmet(fetched))
+        self.assertIsNone(GroundingPolicy().unmet(()))
+        self.assertIsNone(GroundingPolicy(fetch=("fetch_url",)).unmet((("fetch_url", "completed"),)))
         self.assertEqual(
-            GroundingPolicy(search=("web_search",)).unmet(AgentTurn(updates=[])),
+            GroundingPolicy(search=("web_search",)).unmet(()),
             "The agent answer is ungrounded: search needs a completed web_search call. The turn called no tools.",
         )
 
@@ -458,12 +445,19 @@ class CommentReplyTests(TransactionTestCase):
         self.assertFalse(StepWatch.system_queryset().filter(step_run__run=run).exists())
 
     def test_cancellation_of_a_continued_session_stops_only_the_runs_turn(self):
+        context = record_view_context(self.comment)
         session = AgentSession.objects.start(
             self.agent,
             user=self.workflow.user,
-            context=record_view_context(self.comment),
+            context=context,
             actor=self.workflow.user,
         )
+        self.assertTrue(session.matches_context(
+            agent=self.agent, context=dict(reversed(context.items())), actor=self.workflow.user,
+        ))
+        self.assertFalse(session.matches_context(
+            agent=self.agent, context=record_view_context(self.post), actor=self.workflow.user,
+        ))
         run = start_run(self.workflow, actor=self.workflow.user, subject=self.comment, input={"session": session.sqid})
         run_until(run)
         self.assertEqual(self.step(run).status, "waiting", self.step(run).failure_reason)
@@ -883,7 +877,7 @@ class CommentReplyTests(TransactionTestCase):
             toolset = AngeeToolset(current, ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
             tools = async_to_sync(toolset.get_tools)(SimpleNamespace(max_retries=0))
             self.assertEqual(set(tools), READ_TOOLS)
-            self.assertTrue(all(tool.registered_tool.annotations.readOnlyHint for tool in tools.values()))
+            self.assertTrue(all(tool.tool_def.metadata["annotations"]["readOnlyHint"] for tool in tools.values()))
 
         self.fake.during_turn = inspect_tools
         self.complete(run, session)
@@ -1082,6 +1076,7 @@ class CommentReplyTests(TransactionTestCase):
             self.assertEqual(provision_agent(self.agent), "Provisioned in process.")
             MCPTool.objects.sync_builtin()
         run, session = self.waiting_run()
+        session = AgentSession.system_queryset().select_related("agent").get(pk=session.pk)
         toolset = AngeeToolset(session, ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
         tools = async_to_sync(toolset.get_tools)(SimpleNamespace(max_retries=0))
         self.assertEqual(set(tools), READ_TOOLS)
