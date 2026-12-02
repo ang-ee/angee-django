@@ -1,8 +1,8 @@
 """PostgreSQL races of a record's checklist run, each worker on its own connection.
 
-The starter repeats by request key, a busy run is left to end by itself, and an
-answer is tested and applied under the record's lock. SQLite takes no row
-locks, so only PostgreSQL can show these.
+Refreshes of one record run one at a time, a busy run at an earlier token is
+left for a later attempt, and an answer is tested and applied under the
+record's lock. SQLite takes no row locks, so only PostgreSQL can show these.
 """
 
 from __future__ import annotations
@@ -17,13 +17,17 @@ from django.apps import apps
 from django.db import close_old_connections, connection, connections, transaction
 from rebac import system_context
 
-from angee.workflows.states import RunStatus
+from angee.workflows.runner import runner
+from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.testing.drivers import decide, deliver_decision_wakes, run_until
 from angee.workflows_checklists import refresh as refresh_module
+from angee.workflows_checklists.refresh import ChecklistRunBusy
 from angee.workflows_checklists.tasks import refresh
 from angee.workflows_checklists.testing.models import Survey
 
+ChecklistResult = apps.get_model("checklists", "ChecklistResult")
 Decision = apps.get_model("decisions", "Decision")
+StepRun = apps.get_model("workflows", "StepRun")
 WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 
 pytestmark = [
@@ -68,16 +72,54 @@ def test_two_refreshes_at_once_start_one_run(world: Any) -> None:
     assert len(_runs(survey)) == 1
 
 
-def test_a_refresh_leaves_a_waiting_run_whose_lock_is_held(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_second_refresh_of_a_record_waits_for_the_first(world: Any) -> None:
+    survey = world.survey()
+    reading, release = Event(), Event()
+
+    def slow() -> None:
+        reads = 0
+
+        def pause(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+            # Hold this refresh between its two reads of the record's runs.
+            nonlocal reads
+            if f'FROM "{WorkflowRun._meta.db_table}"' in sql:
+                reads += 1
+                if reads == 2:
+                    reading.set()
+                    assert release.wait(20)
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(pause):
+            refresh(Survey._meta.label, survey.pk)
+
+    def quick() -> None:
+        assert reading.wait(15)
+        refresh(Survey._meta.label, survey.pk)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(in_connection, slow)
+        second = pool.submit(in_connection, quick)
+        assert reading.wait(15)
+        with pytest.raises(TimeoutError):
+            second.result(timeout=1)
+        release.set()
+        first.result(timeout=30)
+        second.result(timeout=30)
+    assert len(_runs(survey)) == 1
+
+
+def test_a_refresh_leaves_a_run_whose_lock_is_held_and_a_later_one_ends_it(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(refresh_module, "CANCEL_TIMEOUT", timedelta(milliseconds=300))
     survey = world.survey()
-    waiting, _decision = _waiting_on_its_question(survey)
+    waiting, decision = _waiting_on_its_question(survey)
     with system_context(reason="tests.workflows_checklists.revise"):
         Survey.objects.filter(pk=survey.pk).update(title="Harbour survey, second edition")
     held, release = Event(), Event()
 
     def hold() -> None:
-        # What an answer being applied looks like to anyone else: the run's lock is taken.
+        # What a step at work looks like to anyone else: the run's lock is taken.
         with transaction.atomic(), WorkflowRun.objects.lock_run(waiting.pk):
             held.set()
             assert release.wait(20)
@@ -89,12 +131,45 @@ def test_a_refresh_leaves_a_waiting_run_whose_lock_is_held(world: Any, monkeypat
     with ThreadPoolExecutor(max_workers=2) as pool:
         holding = pool.submit(in_connection, hold)
         starting = pool.submit(in_connection, start)
-        starting.result(timeout=30)
+        # The task raises, which is what makes its worker try again.
+        with pytest.raises(ChecklistRunBusy):
+            starting.result(timeout=30)
         release.set()
         holding.result(timeout=20)
     first, second = _runs(survey)
     assert first.pk == waiting.pk and first.status == RunStatus.WAITING
     assert second.input["items"][0]["revision"] != first.input["items"][0]["revision"]
+
+    refresh(Survey._meta.label, survey.pk)
+    first.refresh_from_db()
+    decision.refresh_from_db()
+    assert first.status == RunStatus.CANCELED
+    assert not decision.is_open and decision.verdict == []
+    assert len(_runs(survey)) == 2
+
+
+def test_two_workers_on_two_items_of_one_run_record_both(world: Any) -> None:
+    survey = world.survey(owner_name="Harbour Board")
+    refresh(Survey._meta.label, survey.pk)
+    (run,) = _runs(survey)
+    rows = StepRun.system_queryset().filter(run=run)
+    runner.execute(rows.get(node_key="items").pk)
+    bodies = list(rows.filter(node_key="items.body", status=StepRunStatus.READY).values_list("pk", flat=True))
+    assert len(bodies) == 2
+    ready = Barrier(2)
+
+    def work(step_run_id: int) -> None:
+        ready.wait(15)
+        runner.execute(step_run_id)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        for future in [pool.submit(in_connection, work, pk) for pk in bodies]:
+            future.result(timeout=30)
+    # A worker that found the run taken left its item ready; the next delivery runs it.
+    run = run_until(run)
+    assert run.status == RunStatus.SUCCEEDED
+    recorded = ChecklistResult._base_manager.filter(object_id=survey.pk).values_list("key", "status")
+    assert sorted(recorded) == [("owner", "passed"), ("title", "passed")]
 
 
 def test_no_edit_lands_between_testing_an_answer_and_applying_it(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:

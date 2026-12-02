@@ -46,7 +46,7 @@ from angee.base.expressions import JSONArraySubquery
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_for
-from angee.base.models.persistence import lock_record
+from angee.base.models.persistence import lock_subject_of
 from angee.base.permissions import _arrows, candidate_relationships, effective_rebac_definition, require_rebac_queryset
 from angee.base.querysets import AngeeQuerySet
 from angee.checklists.contracts import (
@@ -798,7 +798,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         with transaction.atomic():
             self._require_policy(record, "create", (finding,))
             if revision is not None or checklist_completed.has_listeners(type(record)):
-                lock_record(record)
+                lock_subject_of(record)
             token = self._revision(record)
             if revision is not None and revision != token:
                 raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")
@@ -814,15 +814,19 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         record, not of a reader, so it reads results under no actor. Every
         recording makes it once it holds the record's row lock, so two recordings
         that commit together cannot each miss the other's result. A caller may
-        repeat it for a record whose announcement might have been lost; receivers
-        are idempotent by content. Returns whether the signal was scheduled; with
-        no receiver for the record's model it reads nothing.
+        repeat it for a record whose announcement might have been lost; it takes
+        the same lock, so it never announces a token an uncommitted edit is
+        leaving, and receivers are idempotent by content. Returns whether the
+        signal was scheduled; with no receiver for the record's model it reads
+        nothing.
         """
 
         checklist = self._checklist(record)
         if not checklist_completed.has_listeners(type(record)):
             return False
-        return self._announce_completion(record, checklist, self._revision(record))
+        with transaction.atomic():
+            lock_subject_of(record)
+            return self._announce_completion(record, checklist, self._revision(record))
 
     def latest_results(self, record: ChecklistMixin) -> dict[str, ResultT]:
         """Return each declared item's latest result, whoever could read it.
@@ -911,7 +915,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         if len(by_key) != len(findings) or by_key.keys() != set(checklist.keys):
             raise ValidationError({"results": "A batch requires exactly one finding for every declared item."})
         with transaction.atomic():
-            lock_record(record)
+            lock_subject_of(record)
             self._require_policy(record, "create", findings)
             if revision is None or revision != self._revision(record):
                 raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")

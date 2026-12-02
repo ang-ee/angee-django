@@ -20,8 +20,6 @@ from angee.decisions.contracts import DecisionRequest
 from angee.jobs.enqueue import enqueue_task
 
 REFRESH_TASK = "workflows_checklists.refresh"
-REFRESH_EXPIRES_SECONDS = 600
-"""A refresh no worker picked up in this time is dropped; any later one does the same work."""
 
 
 class ItemOutcome(StrEnum):
@@ -90,10 +88,7 @@ class ChecklistRunSubject:
         """
 
         record = cast(Any, self)
-        enqueue_task(
-            REFRESH_TASK, kwargs={"model_label": record._meta.label, "object_id": record.pk},
-            expires=REFRESH_EXPIRES_SECONDS, robust=True,
-        )
+        enqueue_task(REFRESH_TASK, kwargs={"model_label": record._meta.label, "object_id": record.pk}, robust=True)
 
 
 def check_checklist_run_subjects(**kwargs: Any) -> list[checks.CheckMessage]:

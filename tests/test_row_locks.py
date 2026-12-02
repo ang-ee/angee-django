@@ -8,7 +8,7 @@ from django.db import models
 from django.test.utils import isolate_apps
 
 from angee.base.models.base import AngeeModel
-from angee.base.models.persistence import PersistenceMixin, lock_record
+from angee.base.models.persistence import PersistenceMixin, lock_subject_of
 from angee.base.querysets import row_lock_paths
 
 
@@ -142,7 +142,7 @@ def test_subject_lock_excludes_nullable_relations_added_by_the_base_manager(monk
 
 
 @isolate_apps()
-def test_lock_record_goes_through_the_records_own_lock_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_lock_subject_of_goes_through_the_records_own_lock_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     class Parent(models.Model):
         class Meta:
             app_label = "tests"
@@ -164,7 +164,7 @@ def test_lock_record_goes_through_the_records_own_lock_owner(monkeypatch: pytest
 
     locked: list[tuple[str, int]] = []
     owned = Owned(pk=7, parent_id=3)
-    assert lock_record(owned) is owned
+    assert lock_subject_of(owned) is owned
     assert locked == [("parent", 3), ("self", 7)]
 
     selected: list[dict[str, object]] = []
@@ -179,5 +179,5 @@ def test_lock_record_goes_through_the_records_own_lock_owner(monkeypatch: pytest
         return Rows()
 
     monkeypatch.setattr("angee.base.models.persistence.row_lock_queryset", row_lock)
-    assert lock_record(Plain(pk=5)) == "locked row"
+    assert lock_subject_of(Plain(pk=5)) == "locked row"
     assert selected == [{"model": Plain, "no_key": True}, {"pk": 5}]

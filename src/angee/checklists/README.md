@@ -110,8 +110,9 @@ record's row lock and, when it holds, sends `checklist_completed`
 `revision`. It is a fact of the record, not of a reader. The signal is sent at
 least once and may repeat, so a receiver is idempotent by content and reads
 current state under its own authority. `ChecklistResult.objects.announce_completion(record)`
-makes the same test on request, for a caller recovering an announcement that may
-have been lost. Nothing is read when no receiver listens for the record's model.
+makes the same test under the same lock on request, for a caller recovering an
+announcement that may have been lost. Nothing is read when no receiver listens
+for the record's model.
 
 Deleting an evidence record deletes every result it supports, even one with
 other links: the result's read depended on all of them, so it must not become

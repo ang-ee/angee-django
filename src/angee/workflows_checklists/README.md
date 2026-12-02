@@ -83,29 +83,35 @@ definition inspections/inspection {
 ```
 
 An answer is applied as the person who gave it, so that person needs write on
-what the answer changes.
+what the answer changes. An answer that changes a record its giver may not
+write is refused when it is given.
 
-## Keep a record current
+## Refresh a record's checklist
 
 Call `record.refresh_checklist()` when a record is created and whenever
 something its content token covers changes, including a change the record's own
 checklist run made. It sends one task after the caller's commit and returns at
-once. The task:
+once. Refreshes of one record run one at a time. The task:
 
-1. does nothing while a run for the record's current token is open;
-2. cancels a run left waiting at an earlier token, which withdraws its
-   questions;
-3. starts one run carrying the items whose latest result is not at the current
-   token, as the workflow's principal;
+1. cancels every run of the record still open at another token, whatever it is
+   doing, which withdraws its questions;
+2. starts nothing while a run for the record's current token is open;
+3. otherwise starts one run carrying the items whose latest result is not at
+   the current token, as the workflow's principal;
 4. asks the checklist owner to announce completion.
 
-So a repeated call is harmless, an item recorded another way at the current
-token is left out, and a record that returns to earlier content is run again.
+So a repeated call is harmless and an item recorded another way at the current
+token is left out. A record that returns to earlier content is run again once
+no run for that content is open.
+
+A run at another token is left alone while one of its steps is at work, or
+while it holds an answer its step has not applied yet. The task then fails and
+its worker tries it again, three times with a growing delay.
 
 A resolution must converge: called again on unchanged facts it writes nothing.
 An item that ended `advanced` in `ANGEE_WORKFLOW_CHECKLIST_MAX_ADVANCES` runs
-(default 10) since its latest result is recorded as not checkable and left out
-until its record changes.
+(default 10) started since its latest result is recorded as not checkable and
+left out until its record changes. Runs that were cancelled count.
 
 ## What an item does in its run
 
@@ -119,7 +125,8 @@ An item records and asks only at the content token its run was started for.
   locks the record, checks that the question still stands (its kept basis, or
   the token when it has none), applies the answer and records again. It never
   asks twice.
-- The same test refuses an answer when it is given, so a person is told at once.
+- The same test refuses an answer when it is given, so a person is told at
+  once. So does a missing write on a record the answer changes.
 
 Every alternative of a question carries the outcome `done`. Only an item that
 ended `done` is finished; the run's output lists each item's outcome.
@@ -133,11 +140,21 @@ ended `done` is finished; the run's output lists each item's outcome.
 - **A failed item is recorded when the map collects,** which is once every
   other item of the run has finished. While another item waits on a person the
   failed item has no result, and the checklist is not complete.
-- **A question does not outlive a change of the token** unless its answer
-  arrives first and its basis still matches: the waiting run is cancelled and
-  the question asked again by the next run.
+- **A question does not outlive a change of the token** unless its answer was
+  given first and its basis still matches: its run is cancelled and the question
+  asked again by the next run. An answer given in the instant between the
+  refresh looking and its cancel is dropped.
+- **An item that ended unfinished in a run still open for the current token
+  waits for that run.** If one item waits on a person and another ended
+  `advanced` or `stale` while the token is again the run's own, the second is
+  checked again only after the run ends and the record is refreshed.
+- **A run that stays busy through every attempt is left** until the record's
+  next refresh. Its question, if it has no basis, refuses answers meanwhile.
 - **A lost task is not recovered here.** The record's owner calls
   `refresh_checklist()` again from its own recovery.
+- **Recording holds the record's own lock** until the recording's transaction
+  ends, a step's included. For an Angee model that also holds back inserts of
+  rows that refer to the record.
 
 ## Tests
 

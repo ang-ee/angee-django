@@ -84,11 +84,15 @@ class PersistenceMixin(models.Model):
         return queryset.select_for_update(of=row_lock_paths(model, lock))
 
 
-def lock_record[RecordT: models.Model](record: RecordT) -> RecordT:
+def lock_subject_of[RecordT: models.Model](record: RecordT) -> RecordT:
     """Lock and reload ``record`` through its own lock owner, or its row when it has none.
 
     A model whose ``lock_subject`` locks a parent first keeps that order for
     every caller, so writers that lock through here cannot deadlock with it.
+    The lock is the owner's: an Angee model's default takes its row
+    ``FOR UPDATE``, which also holds back inserts of rows that reference it
+    until the caller's transaction ends. A model with no lock owner is locked
+    ``FOR NO KEY UPDATE``.
     """
 
     if isinstance(record, PersistenceMixin):

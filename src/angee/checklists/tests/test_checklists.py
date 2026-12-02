@@ -33,7 +33,7 @@ from rebac import (
 )
 from rebac.models import SchemaOverride, SchemaPermission
 from strawberry import auto
-from tests.checklistdemo.models import CraneInspection, Inspection, Notice, Report
+from tests.checklistdemo.models import CraneInspection, Inspection, Notice, Report, Shipment
 from tests.mtidemo.models import MtiParent
 
 from angee.base.permissions import bind_rebac_schema
@@ -181,7 +181,7 @@ def _checklist_errors(errors: list[Any], *models_: Any) -> list[Any]:
 
 def test_the_check_accepts_the_declared_checklist_type(db: None) -> None:
     del db
-    assert set(ChecklistResult.declared_target_models().values()) == {Inspection, Notice}
+    assert set(ChecklistResult.declared_target_models().values()) == {Inspection, Notice, Shipment}
     assert [error for error in ChecklistResult.check() if error.id.startswith("checklists.")] == []
 
 
@@ -191,6 +191,7 @@ def test_the_check_reports_a_checklist_type_without_a_relation() -> None:
     assert sorted((error.id, error.obj.__name__) for error in errors) == [
         ("checklists.E002", "Inspection"),
         ("checklists.E002", "Notice"),
+        ("checklists.E002", "Shipment"),
     ]
 
 

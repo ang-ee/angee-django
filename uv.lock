@@ -2307,6 +2307,7 @@ dependencies = [
     { name = "angee-checklists" },
     { name = "angee-decisions" },
     { name = "angee-jobs" },
+    { name = "angee-provenance" },
     { name = "angee-workflows" },
 ]
 
@@ -2316,6 +2317,7 @@ requires-dist = [
     { name = "angee-checklists", editable = "src/angee/checklists" },
     { name = "angee-decisions", editable = "src/angee/decisions" },
     { name = "angee-jobs", editable = "src/angee/jobs" },
+    { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-workflows", editable = "src/angee/workflows" },
 ]
 

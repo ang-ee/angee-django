@@ -2766,7 +2766,8 @@ bridge advisory lock as polling and delivery settlement.
   Open questions cannot be replaced. Check the owning record's revision before
   applying an old answer; a fresh question must not certify changed facts.
   The resumed body applies the chosen alternatives through record write owners
-  as the run actor. A failure rolls the body back and retains the answer for
+  as the run actor, unless its step applies them as the person who answered. A
+  failure rolls the body back and retains the answer for
   retry. Non-workflow askers apply synchronously inside the
   verdict transaction; refused application rolls the answer back.
 

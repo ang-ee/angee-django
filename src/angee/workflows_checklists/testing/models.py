@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.conf import settings
 from django.db import models
 from django.db.models.functions import Cast, Concat
 
@@ -34,12 +35,16 @@ class Survey(ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeDataModel):
     churn = models.PositiveIntegerField(default=0)
     suggested_owner = models.CharField(max_length=100, blank=True, default="")
     """An owner the record can settle on by itself."""
-    restless = models.BooleanField(default=False)
-    """Make the owner resolution write on every call, so it never converges."""
+    restless = models.CharField(max_length=20, blank=True, default="")
+    """The item whose resolution writes on every call, so it never converges."""
     broken = models.BooleanField(default=False)
     """Make the title rule raise."""
     basis_note = models.CharField(max_length=100, blank=True, default="")
     """When set, the owner question is asked on this note and outlives other changes."""
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
+    )
+    """Who the owner question is put to; an administrator answers when there is none."""
 
     class Meta(AngeeDataModel.Meta):
         abstract = False
@@ -75,11 +80,11 @@ class Survey(ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeDataModel):
 
     def checklist_resolve(self, key: str, *, actor: Any) -> DecisionRequest | None:
         del actor
-        if key != "owner":
-            return None
-        if self.restless:
+        if self.restless == key:
             self.churn += 1
             self.save(update_fields=["churn"])
+            return None
+        if key != "owner":
             return None
         if self.owner_name:
             return None
@@ -91,6 +96,7 @@ class Survey(ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeDataModel):
         return DecisionRequest(
             kind="Confirm owner",
             records=(self,),
+            assignees=(self.reviewer,) if self.reviewer is not None else (),
             proposal=DecisionProposal(alternatives=(
                 Alternative(key="harbour", label="Harbour Board", outcome="done", actions={public_id_of(self): named}),
                 Alternative(key="unknown", label="Leave unknown", outcome="done"),

@@ -9,7 +9,7 @@ from django.core.exceptions import ValidationError
 from pydantic import BaseModel, ConfigDict, Field
 
 from angee.base.models.identity import public_id_of
-from angee.base.models.persistence import lock_record
+from angee.base.models.persistence import lock_subject_of
 from angee.checklists.contracts import ChecklistStatus
 from angee.checklists.managers import StaleChecklistRevision
 from angee.checklists.models import ChecklistMixin
@@ -88,7 +88,7 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         decision = ctx.step_run.decision.with_actor(ctx.actor)
         withdrawn = not decision.is_open and decision.verdict == []
         # Hold the record from the test to the write, so no edit lands between them.
-        record = lock_record(record)
+        record = lock_subject_of(record)
         if withdrawn or not record.checklist_question_stands(
             ctx.input.key, revision=ctx.input.revision, basis=ctx.state.get("basis"), actor=ctx.actor,
         ):
@@ -98,8 +98,8 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         return self._record_finding(ctx, self._record(ctx))
 
     def apply(self, ctx: Any, decision: Any) -> str:
-        """Apply the verdict as the person who answered; a system answer applies as the run's actor."""
-        return apply_proposals(decision, actor=decision.answered_by or ctx.actor, ctx=ctx)
+        """Apply the verdict as the person who gave it, under their own write access."""
+        return apply_proposals(decision, actor=decision.answered_by, ctx=ctx)
 
     @staticmethod
     def _record(ctx: Any) -> Any:

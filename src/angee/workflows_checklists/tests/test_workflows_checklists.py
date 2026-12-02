@@ -13,15 +13,19 @@ from typing import Any
 
 import pytest
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import models
-from rebac import system_context
+from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.checklists.models import ChecklistMixin
 from angee.checklists.signals import checklist_completed
 from angee.decisions.contracts import Alternative, DecisionProposal, DecisionRequest
+from angee.workflows.runner import runner
 from angee.workflows.states import RunOrigin, RunStatus, StepRunStatus
 from angee.workflows.testing.drivers import decide, deliver_decision_wakes, run_until
+from angee.workflows_checklists import refresh as refresh_module
+from angee.workflows_checklists.refresh import ChecklistRunBusy
 from angee.workflows_checklists.steps import UNCHECKED_DETAIL
 from angee.workflows_checklists.subjects import (
     REFRESH_TASK,
@@ -82,6 +86,20 @@ def _execute(world: Any, survey: Any) -> None:
                 run_until(run)
 
 
+def _execute_item(world: Any, survey: Any, key: str) -> bool:
+    """Run one item's ready step in the survey's newest run, leaving its other items as they are."""
+    run = _runs(survey)[-1]
+    keys = [item["key"] for item in run.input["items"]]
+    ready = StepRun.system_queryset().filter(run=run, status=StepRunStatus.READY)
+    with world.committing(execute=True):
+        for planning in list(ready.filter(node_key="items")):
+            runner.execute(planning.pk)
+        body = ready.filter(node_key="items.body", map_index=keys.index(key)).first() if key in keys else None
+        if body is not None:
+            runner.execute(body.pk)
+    return body is not None
+
+
 def _history(survey: Any) -> list[dict[str, str]]:
     """Per run, oldest first: how each of its items ended, or the item's status while it has not."""
     history = []
@@ -89,8 +107,8 @@ def _history(survey: Any) -> list[dict[str, str]]:
         rows = StepRun.system_queryset().filter(run=run, node_key="items.body").order_by("map_index")
         keys = [item["key"] for item in run.input["items"]]
         history.append({
-            key: row.outcome if StepRunStatus(row.status).has_outcome else str(row.status)
-            for key, row in zip(keys, rows, strict=True)
+            keys[row.map_index]: row.outcome if StepRunStatus(row.status).has_outcome else str(row.status)
+            for row in rows
         })
     return history
 
@@ -278,7 +296,7 @@ def test_a_failing_item_is_recorded_as_unchecked_and_does_not_stop_the_others(wo
 
 def test_a_resolution_that_never_converges_is_left_out_at_the_cap(world: Any, settings: Any) -> None:
     settings.ANGEE_WORKFLOW_CHECKLIST_MAX_ADVANCES = 3
-    survey = world.survey(restless=True)
+    survey = world.survey(restless="owner")
     for _ in range(8):
         _refresh(world, survey)
         _execute(world, survey)
@@ -288,7 +306,7 @@ def test_a_resolution_that_never_converges_is_left_out_at_the_cap(world: Any, se
     assert _results(survey, "owner") == [("unresolved", UNCHECKED_DETAIL)]
     assert _history(survey)[-1] == {"title": ItemOutcome.DONE}
 
-    _revise(survey, restless=False, owner_name="Harbour Board")
+    _revise(survey, restless="", owner_name="Harbour Board")
     _refresh(world, survey)
     _execute(world, survey)
     assert _history(survey)[-1] == {"title": ItemOutcome.DONE, "owner": ItemOutcome.DONE}
@@ -420,3 +438,125 @@ def test_an_answer_is_applied_as_the_person_who_gave_it(world: Any) -> None:
     survey.refresh_from_db()
     assert survey.owner_name == "Harbour Board"
     assert survey.updated_by == world.admin != world.workflow.user
+
+
+def test_a_changed_record_cancels_a_run_that_is_still_at_work(world: Any) -> None:
+    survey = world.survey()
+    _refresh(world, survey)
+    assert _execute_item(world, survey, "owner")
+    asked = _open_question(survey)
+    assert _runs(survey)[0].status == RunStatus.RUNNING
+
+    _revise(survey, title="Harbour survey, second edition")
+    _refresh(world, survey)
+    asked.refresh_from_db()
+    assert not asked.is_open and asked.verdict == []
+    first, second = _runs(survey)
+    assert (first.status, second.status) == (RunStatus.CANCELED, RunStatus.RUNNING)
+    bodies = StepRun.system_queryset().filter(run=first, node_key="items.body")
+    assert set(bodies.values_list("status", flat=True)) == {StepRunStatus.CANCELED}
+
+    _execute(world, survey)
+    assert _open_question(survey).pk != asked.pk
+    assert _results(survey, "title") == [("passed", "Title present.")]
+
+
+def test_the_cap_counts_an_item_that_advanced_in_a_run_cancelled_for_its_write(world: Any, settings: Any) -> None:
+    settings.ANGEE_WORKFLOW_CHECKLIST_MAX_ADVANCES = 3
+    survey = world.survey(restless="title")
+    for _ in range(8):
+        _refresh(world, survey)
+        # The owner asks first; then the title's resolution writes, which moves the record under both.
+        _execute_item(world, survey, "owner")
+        _execute_item(world, survey, "title")
+    survey.refresh_from_db()
+    assert survey.churn == 3
+    assert [run.status for run in _runs(survey)] == [RunStatus.CANCELED] * 3 + [RunStatus.WAITING]
+    assert [run.get("title") for run in _history(survey)] == [ItemOutcome.ADVANCED] * 3 + [None]
+    assert _results(survey, "title") == [("unresolved", UNCHECKED_DETAIL)]
+    with system_context(reason="tests.workflows_checklists.questions"):
+        questions = list(Decision.objects.order_by("pk"))
+    assert [question.is_open for question in questions] == [False, False, False, True]
+
+
+def _reviewer(survey_fields: dict[str, Any], world: Any, *relations: str) -> tuple[Any, Any]:
+    """A person the owner question is put to, who is no administrator, and their survey."""
+    with system_context(reason="tests.workflows_checklists.reviewer"):
+        reviewer = get_user_model().objects.create_user(username="reviewer")
+    survey = world.survey(reviewer=reviewer, **survey_fields)
+    write_relationships([
+        RelationshipTuple(to_object_ref(survey), relation, to_subject_ref(reviewer)) for relation in relations
+    ])
+    return reviewer, survey
+
+
+def test_an_answer_that_changes_what_its_giver_may_not_change_is_refused_when_given(world: Any) -> None:
+    reviewer, survey = _reviewer({}, world, "reader")
+    _refresh(world, survey)
+    _execute(world, survey)
+    decision = _open_question(survey)
+
+    with pytest.raises(ValidationError, match="changes a record you may not change"):
+        decide(decision, actor=reviewer, chosen=["harbour"])
+    decision.refresh_from_db()
+    assert decision.is_open
+    survey.refresh_from_db()
+    assert survey.owner_name == ""
+
+    write_relationships([RelationshipTuple(to_object_ref(survey), "writer", to_subject_ref(reviewer))])
+    with world.committing(execute=True):
+        decide(decision, actor=reviewer, chosen=["harbour"])
+    _wake(world, survey, decision)
+    survey.refresh_from_db()
+    assert (survey.owner_name, survey.updated_by) == ("Harbour Board", reviewer)
+
+
+def test_an_answer_that_changes_nothing_needs_no_write_from_its_giver(world: Any) -> None:
+    reviewer, survey = _reviewer({}, world, "reader")
+    _refresh(world, survey)
+    _execute(world, survey)
+    decision = _open_question(survey)
+    with world.committing(execute=True):
+        decide(decision, actor=reviewer, chosen=["unknown"])
+    _wake(world, survey, decision)
+    assert _history(survey) == [{"title": ItemOutcome.DONE, "owner": ItemOutcome.DONE}]
+
+
+def test_a_person_who_cannot_see_the_run_is_still_refused_once_the_record_has_moved(world: Any) -> None:
+    reviewer, survey = _reviewer({}, world, "writer")
+    _refresh(world, survey)
+    _execute(world, survey)
+    decision = _open_question(survey)
+    assert not WorkflowRun.objects.with_actor(reviewer).exists()
+    _revise(survey, title="Harbour survey, second edition")
+    with pytest.raises(ValidationError, match="changed after this question was asked"):
+        decide(decision, actor=reviewer, chosen=["harbour"])
+
+
+def test_a_refresh_leaves_a_run_whose_accepted_answer_is_not_applied_yet(world: Any) -> None:
+    survey = world.survey(basis_note="first reading")
+    _refresh(world, survey)
+    _execute(world, survey)
+    decision = _open_question(survey)
+    with world.committing(execute=True):
+        decide(decision, actor=world.admin, chosen=["harbour"])
+
+    _revise(survey, title="Harbour survey, second edition")
+    with pytest.raises(ChecklistRunBusy):
+        _refresh(world, survey)
+    first, second = _runs(survey)
+    assert (first.status, second.status) == (RunStatus.WAITING, RunStatus.RUNNING)
+
+    _wake(world, survey, decision)
+    survey.refresh_from_db()
+    assert survey.owner_name == "Harbour Board"
+    assert _history(survey)[0] == {"title": ItemOutcome.DONE, "owner": ItemOutcome.ADVANCED}
+
+
+def test_a_start_that_another_refresh_made_with_other_items_is_taken_as_made(world: Any) -> None:
+    survey = world.survey()
+    token = _token(survey)
+    refresh_module._start(world.workflow, survey, ["title"], token, after=0)
+    refresh_module._start(world.workflow, survey, ["title", "owner"], token, after=0)
+    (run,) = _runs(survey)
+    assert [item["key"] for item in run.input["items"]] == ["title"]

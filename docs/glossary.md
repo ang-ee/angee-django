@@ -483,8 +483,9 @@ Runner-only retry and diagnostic facts belong to the attempt record. The abstrac
 declared producer bindings by `Definition`.
 
 **Decision step** — one node that asks one question, holds for its verdict,
-and applies the chosen alternatives as the run actor. `StepRun.decision` owns
-the link. An application error holds the step for retry.
+and applies the chosen alternatives as the run actor, unless the step applies
+them as the person who answered. `StepRun.decision` owns the link. An
+application error holds the step for retry.
 
 **Step record** — one `StepRecord` link retaining the record and the operation
 read, created, changed, deleted or called. Admission inputs use the same relation
@@ -542,7 +543,7 @@ record's model label, id and token.
 workflow run per content token, through `ChecklistRunSubject`. It names its
 check workflow, may resolve an item or ask a person about it, and asks for a
 run with `refresh_checklist()`. The run is a map over the items that have no
-current result; a run left waiting at an earlier token is cancelled first.
+current result; a run still open at another token is cancelled first.
 
 **Item outcome** — how one item ended in its run: `done` (its last act recorded
 a result at its own token), `advanced` (the token moved while it resolved or
