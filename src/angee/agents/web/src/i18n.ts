@@ -10,6 +10,8 @@ export const enAgentsMessages: Record<string, string> = {
   "agent.eyebrow": "Agent",
   "agent.eyebrowTemplate": "Agent template",
   "agent.modelTemplates": "Model & operator templates",
+  "agent.model": "Model",
+  "agent.modelPrivate": "Configured (details restricted)",
   "agent.provisioningInputs": "Provisioning inputs",
   "agent.tabService": "Service",
   "agent.tabWorkspace": "Workspace",

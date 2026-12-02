@@ -1,76 +1,62 @@
 import * as React from "react";
-import type {
-  Row,
-} from "@angee/metadata";
-import { useOne, type BaseRecord, type HttpError, } from "@refinedev/core";
-import {
-  Column, ErrorBanner, InlineEmpty, LoadingPanel, ResourceList, Field, Form, Group, List, type RecordTabDescriptor } from "@angee/ui";
-import {
-  useModelMetadata,
-} from "@angee/metadata";
-import {
-  refineFieldsFromPaths,
-  useAuthoredQuery,
-} from "@angee/refine";
-import {
-  refineResourceName,
-} from "@angee/metadata";
 import { usePrincipalAccessRecordTab } from "@angee/iam";
+import { holdsPermission, rowPublicId, type Row } from "@angee/metadata";
+import { useAuthoredQuery } from "@angee/refine";
+import {
+  Column, ErrorBanner, InlineEmpty, LoadingPanel, ResourceList, Field, Form, Group, List,
+  type RecordPanelContext, type RecordTabDescriptor,
+} from "@angee/ui";
 
+import { AgentCataloguePermissions, type AgentChatView } from "../documents";
 import { useAgentsT } from "../i18n";
 import { AGENT_LIFECYCLE_FIELDS, AGENT_MODEL as MODEL, useAgentInstantiateAction, useAgentLifecycleActions } from "./agent-actions";
-import { booleanField } from "./agent-record";
+import { booleanField, stringField } from "./agent-record";
 import { AgentChat } from "./AgentChat";
 import { AgentProvisioning } from "./AgentProvisioning";
-import { AgentCataloguePermissions, type AgentChatView } from "../documents";
 
-// (`sqid` is not a GraphQL field — the agent's public id is carried by `id` for
-// the view envelope; see below.)
-const CHAT_FIELDS = ["id", "can_chat"] as const;
 const CREATE_PERMISSION = `${MODEL}#create`;
+const AGENT_RECORD_FIELDS = [
+  "permissions", "name", "lifecycle", "runtime_status", "last_error", "workspace", "service",
+  "expects_service", "runs_in_process", "workspace_template.path", "can_chat", "assignment_subject",
+  ...AGENT_LIFECYCLE_FIELDS,
+] as const;
 
 function canDeleteAgent(record: Row): boolean {
   return booleanField(record, "can_delete");
 }
 
-/**
- * The agent detail's Chat tab: the agent's ACP chat when the record allows chat.
- */
-function AgentChatPanel({ agentId }: { agentId: string }): React.ReactElement {
-  const t = useAgentsT();
-  const metadata = useModelMetadata(MODEL);
-  const resource = metadata?.resource ?? null;
-  const fields = React.useMemo(
-    () => refineFieldsFromPaths([...CHAT_FIELDS]),
-    [],
-  );
-  const run = useOne<RowRecord, HttpError>({
-    resource: refineResourceName(resource),
-    id: agentId,
-    dataProviderName: resource?.schemaName,
-    meta: { fields },
-    queryOptions: {
-      enabled: Boolean(agentId) && resource !== null,
-    },
-  });
-  if (run.query.isPending) return <LoadingPanel />;
-  if (run.query.error) return <ErrorBanner description={run.query.error.message} />;
-  const record = (run.result as Row | undefined) ?? null;
-  if (!booleanField(record, "can_chat")) {
-    return <InlineEmpty icon="agent" label={t("agent.chatUnavailable")} />;
-  }
-  const view: AgentChatView = { kind: "record", type: "agents/agent", sqid: agentId };
-  return <AgentChat agentId={agentId} view={view} />;
+function panelRecord({ form, recordId }: RecordPanelContext): Row | null {
+  return rowPublicId(form.displayRecord) === recordId ? form.displayRecord : null;
 }
 
-type RowRecord = BaseRecord & Row;
+function defaultAgentRecordTab(record: Row): string | undefined {
+  return booleanField(record, "can_chat") && holdsPermission(record, "call") ? "chat" : undefined;
+}
 
-// Translated copy resolved at a component's render top level (where hooks belong)
-// and threaded into the plain `agentResourceListPage` builder below.
+function hasPrivateModel(values: Row): boolean {
+  return values.model_configured === true && values.model == null;
+}
+
+/** Use the form's authorized record and let the ACP endpoint authorize the connection. */
+function AgentChatPanel({ agentId, record }: { agentId: string; record: Row | null }): React.ReactElement {
+  const t = useAgentsT();
+  if (!record) return <LoadingPanel />;
+  if (!booleanField(record, "can_chat")) {
+    return <>
+      {booleanField(record, "runs_in_process") ? <ErrorBanner description={stringField(record, "last_error") || null} /> : null}
+      <InlineEmpty icon="agent" label={t("agent.chatUnavailable")} />
+    </>;
+  }
+  const view: AgentChatView = { kind: "record", type: "agents/agent", sqid: agentId };
+  return <AgentChat agentId={agentId} agentName={stringField(record, "name")} view={view} />;
+}
+
 interface AgentLabels {
   eyebrowAgent: string;
   eyebrowTemplate: string;
   modelTemplates: string;
+  model: string;
+  modelPrivate: string;
   provisioningInputs: string;
   tabService: string;
   tabWorkspace: string;
@@ -83,6 +69,8 @@ function useAgentLabels(): AgentLabels {
     eyebrowAgent: t("agent.eyebrow"),
     eyebrowTemplate: t("agent.eyebrowTemplate"),
     modelTemplates: t("agent.modelTemplates"),
+    model: t("agent.model"),
+    modelPrivate: t("agent.modelPrivate"),
     provisioningInputs: t("agent.provisioningInputs"),
     tabService: t("agent.tabService"),
     tabWorkspace: t("agent.tabWorkspace"),
@@ -109,17 +97,19 @@ function AgentResourceListPage({
         {
           id: "service",
           label: labels.tabService,
-          render: ({ recordId }) => <AgentProvisioning agentId={recordId} pane="service" />,
+          visibleWhen: (record) => booleanField(record, "expects_service"),
+          render: (panel) => <AgentProvisioning agent={panelRecord(panel)} pane="service" />,
         },
         {
           id: "workspace",
           label: labels.tabWorkspace,
-          render: ({ recordId }) => <AgentProvisioning agentId={recordId} pane="workspace" />,
+          visibleWhen: (record) => record.runs_in_process === false,
+          render: (panel) => <AgentProvisioning agent={panelRecord(panel)} pane="workspace" />,
         },
         {
           id: "chat",
           label: labels.tabChat,
-          render: ({ recordId }) => <AgentChatPanel agentId={recordId} />,
+          render: (panel) => <AgentChatPanel agentId={panel.recordId} record={panelRecord(panel)} />,
         },
         accessTab,
       ];
@@ -132,11 +122,8 @@ function AgentResourceListPage({
       hideCreate={!canCreate}
       createDefaults={{ is_template: isTemplate }}
       recordTabs={recordTabs}
-      returning={
-        isTemplate
-          ? ["permissions"]
-          : ["permissions", "lifecycle", "runtime_status", "workspace", "service", ...AGENT_LIFECYCLE_FIELDS, "assignment_subject"]
-      }
+      defaultRecordTab={isTemplate ? undefined : defaultAgentRecordTab}
+      returning={isTemplate ? ["permissions"] : [...AGENT_RECORD_FIELDS]}
     >
       <List resource={MODEL} pageSize={50}>
         <Column field="name" />
@@ -158,7 +145,9 @@ function AgentResourceListPage({
           <Field name="instructions" widget="textarea" body={false} />
         </Group>
         <Group label={labels.modelTemplates} columns={2}>
-          <Field name="model" />
+          <Field name="model" showWhen={(values) => !hasPrivateModel(values)} />
+          <Field name="model_configured" label={labels.model} readOnly widget="booleanBadge"
+            options={[{ value: "true", label: labels.modelPrivate }]} showWhen={hasPrivateModel} />
           <Field name="inference_credential" />
           <Field name="runtime_class" />
           <Field name="workspace_template" />
