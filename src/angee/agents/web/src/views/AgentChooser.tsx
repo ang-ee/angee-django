@@ -10,6 +10,7 @@ export function AgentChooser({
   agents,
   value,
   onSelect,
+  triggerRef,
   status,
   statusLabel,
   modelHandle,
@@ -17,12 +18,15 @@ export function AgentChooser({
   agents: readonly AgentRosterItem[];
   value: string;
   onSelect: (id: string) => void;
+  /** The drawer focuses the selected trigger when it becomes visible. */
+  triggerRef?: React.Ref<HTMLButtonElement>;
   status: AcpStatus;
   statusLabel: string;
   modelHandle?: string;
 }): React.ReactElement {
   const statusTone = useStatusTone();
   const t = useAgentsT();
+  const switching = React.useRef(false);
   const selected = agents.find((agent) => agent.agent_id === value);
   const handle = modelHandle || selected?.model_handle;
   const items = React.useMemo(
@@ -35,10 +39,13 @@ export function AgentChooser({
       items={items}
       value={value}
       onValueChange={(next) => {
-        if (next) onSelect(next);
+        if (!next || next === value) return;
+        switching.current = triggerRef !== undefined;
+        onSelect(next);
       }}
     >
       <SelectPrimitive.Trigger
+        ref={triggerRef}
         size="sm"
         aria-label={t("chat.switchAgent")}
         className="w-auto max-w-[18rem] gap-1.5 border-transparent bg-transparent hover:border-transparent hover:bg-inset"
@@ -56,7 +63,16 @@ export function AgentChooser({
       </SelectPrimitive.Trigger>
       <SelectPrimitive.Portal>
         <SelectPrimitive.Positioner sideOffset={4} align="start">
-          <SelectPrimitive.Content size="sm" className="min-w-[18rem]">
+          <SelectPrimitive.Content
+            size="sm"
+            className="min-w-[18rem]"
+            finalFocus={() => {
+              // Base UI may close before a newly selected chat has mounted.
+              const returnToTrigger = !switching.current;
+              switching.current = false;
+              return returnToTrigger;
+            }}
+          >
             <SelectPrimitive.List>
               {agents.map((agent) => (
                 <SelectPrimitive.Item key={agent.agent_id} value={agent.agent_id} label={agent.agent_name} size="sm">

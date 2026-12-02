@@ -24,8 +24,8 @@ type RecordOverride = { viewKey: string; attached: boolean } | null;
 export interface AcpRuntimeOptions {
   agentId: string;
   view: AgentChatView;
-  /** Initial session for this agent binding; live roster changes do not reset it. */
-  knownSessionId?: string;
+  /** Initial binding. Null starts fresh; undefined lets ACP discover the newest session. */
+  knownSessionId?: string | null;
   protocolVersion?: 1 | 2;
   showSessions?: boolean;
   onSessionChange?: (id: string) => void;
@@ -106,7 +106,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const sessionIdRef = React.useRef<string | null>(null);
   const sessionCwdRef = React.useRef("/workspace");
   const sessionRef = React.useRef(emptySession);
-  const bindingRef = React.useRef<string | undefined>(undefined);
+  const bindingRef = React.useRef<{ agentId: string; discoverSession: boolean } | null>(null);
   // Native drafts have a local id before ACP creates their remote session.
   const threadIdRef = React.useRef(options.knownSessionId ?? `draft-${agentId}`);
   const optionsRef = useLatestRef(options);
@@ -152,15 +152,17 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     let replayLog: ChatMessage[] | null = null;
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-    if (bindingRef.current !== agentId) {
-      sessionIdRef.current = optionsRef.current.knownSessionId ?? null;
+    if (bindingRef.current?.agentId !== agentId) {
+      const knownSessionId = optionsRef.current.knownSessionId;
+      sessionIdRef.current = knownSessionId ?? null;
       threadIdRef.current = sessionIdRef.current ?? `draft-${agentId}`;
       sessionCwdRef.current = "/workspace";
       setMessages([]);
       setActiveSessionId(sessionIdRef.current);
       setRecordOverride(null);
-      bindingRef.current = agentId;
+      bindingRef.current = { agentId, discoverSession: knownSessionId === undefined };
     }
+    const { discoverSession } = bindingRef.current;
     const tearDown = (): void => {
       clearTimeout(refreshTimer);
       clearTimeout(reconnectTimer);
@@ -226,7 +228,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
         if (!current()) { connection.close(); opened.close(); return; }
         connectionRef.current = connection;
         setClient(connection);
-        if (!sessionIdRef.current && connection.canList && connection.canRestore) {
+        if (discoverSession && !sessionIdRef.current && connection.canList && connection.canRestore) {
           const listed = await queryClient.infiniteQuery({ ...listOptionsRef.current, staleTime: 0 });
           if (!current()) return;
           const newest = listed.pages[0]?.sessions[0];

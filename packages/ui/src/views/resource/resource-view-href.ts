@@ -1,4 +1,4 @@
-import { QueryParseError, ResourceQuery, useModelMetadata } from "@angee/metadata";
+import { Filter, QueryParseError, ResourceQuery, useModelMetadata } from "@angee/metadata";
 
 import { useResourceRoutes, useRouteHref } from "../../runtime/runtime";
 import { createResourceViewState, resourceViewStateToSearch, type ResourceViewInitialState } from "./resource-view-model";
@@ -24,11 +24,13 @@ export function useResourceViewHref(resource: string, target: ResourceViewHrefTa
   let state: Pick<ResourceViewInitialState, "filter" | "preset">;
   if (query) {
     if (metadata?.resource.modelLabel !== resource) return undefined;
-    if (route !== routes?.collection && !routes?.collectionAlternates?.includes(route)) return undefined;
+    if (!routes?.queryCollections?.includes(route)) return undefined;
     try {
       const filter = ResourceQuery.from(metadata.resource).filterFrom(target.queryFilter);
-      if (Object.keys(filter).length === 0) return undefined;
-      state = { filter };
+      if (!Filter.from(filter).isSubstantive()) return undefined;
+      // The search control owns the top-level iContains term. A tool's
+      // compares stay scoped to their fields through the native Boolean filter.
+      state = { filter: { AND: [filter] } };
     } catch (error) {
       if (error instanceof QueryParseError) return undefined;
       throw error;

@@ -97,19 +97,14 @@ export function agentChatViewInput(view: AgentChatView): JsonObject {
   };
 }
 
-/** The preferred agent and current session for the drawer. */
+/** The actor's preferred agent for the drawer. */
 export const ResolveSessionForView = graphql(`
   query ResolveSessionForView($view: JSON!) {
     resolve_session_for_view(view: $view) {
       agent_id
-      session_id
     }
   }
 `);
-
-export type AgentSession = NonNullable<
-  DocumentType<typeof ResolveSessionForView>["resolve_session_for_view"]
->;
 
 /** Callable agents for the current actor. ACP owns each agent's sessions. */
 export const AgentRoster = graphql(`
@@ -119,6 +114,8 @@ export const AgentRoster = graphql(`
       agent_name
       status
       model_handle
+      runs_in_process
+      session_id
     }
   }
 `);

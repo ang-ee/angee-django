@@ -6,7 +6,7 @@ import { useAgentsT } from "../i18n";
 const Text = v.pipe(v.string(), v.trim(), v.nonEmpty());
 const RecordResult = v.object({
   model: Text,
-  id: v.pipe(v.string(), v.regex(/^(?!\.{1,2}$)[^\s/\\?#]+$/)),
+  id: v.string(),
   label: Text,
 });
 const QueryResult = v.object({

@@ -7,7 +7,7 @@ const EMPTY_ROSTER = [] as const;
 /** The actor's callable agents, shared by the drawer and sessions page. */
 export function useChatAgents() {
   const { data, isFetching, error } = useAuthoredQuery(AgentRoster, undefined, {
-    models: ["agents.Agent"],
+    models: ["agents.Agent", "agents.AgentSession"],
     errorNotification: false,
   });
   return {

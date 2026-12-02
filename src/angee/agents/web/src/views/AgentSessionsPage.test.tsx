@@ -87,6 +87,8 @@ function agent(
     agent_name: name,
     status: "running",
     model_handle: "claude-opus",
+    runs_in_process: false,
+    session_id: null,
     ...overrides,
   };
 }

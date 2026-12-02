@@ -36,7 +36,7 @@ export function AgentChatterPane({
     ResolveSessionForView,
     { view: agentChatViewInput({ kind: "dashboard", type: liveView.type }) },
     {
-      models: ["agents.Agent", "agents.AgentSession"],
+      models: ["agents.Agent"],
       keepPreviousData: true,
       errorNotification: false,
     },
@@ -48,6 +48,21 @@ export function AgentChatterPane({
   const awaitingPreference = !picked && sessionQuery.isFetching && sessionQuery.data === undefined;
   const selectedId = awaitingPreference ? undefined : (picked ?? defaultAgent ?? agents[0])?.agent_id;
   const { openedIds } = useOpenedAgents({ selectedId });
+  const moveChooserFocus = React.useRef(false);
+  const selectAgent = React.useCallback((id: string) => {
+    moveChooserFocus.current = true;
+    setPickedId(id);
+  }, []);
+  const chooserTriggerRef = React.useCallback((trigger: HTMLButtonElement | null) => {
+    if (!trigger || !moveChooserFocus.current) return;
+    // Match Base UI's post-commit focus timing with the visible chat.
+    queueMicrotask(() => {
+      if (trigger.isConnected && !trigger.closest("[hidden]") && moveChooserFocus.current) {
+        moveChooserFocus.current = false;
+        trigger.focus({ preventScroll: true });
+      }
+    });
+  }, []);
 
   if (loading || (agents.length > 0 && awaitingPreference)) {
     return <LoadingPanel loadingLabel={t("chat.resolving")} />;
@@ -82,9 +97,10 @@ export function AgentChatterPane({
               agentId={id}
               view={liveView}
               modelHandle={agent.model_handle}
-              sessionId={id === preferred?.agent_id ? preferred.session_id ?? undefined : undefined}
+              sessionId={agent.runs_in_process ? agent.session_id : undefined}
               agents={agents}
-              onSelectAgent={setPickedId}
+              chooserTriggerRef={id === selectedId ? chooserTriggerRef : undefined}
+              onSelectAgent={selectAgent}
             />
           </LazyBoundary>
         );
