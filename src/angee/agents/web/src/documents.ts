@@ -66,6 +66,13 @@ export const CreateAgentFromTemplate = graphql(`
   }
 `);
 
+/** Type-level permissions for raw catalogue creation through the standard resource form. */
+export const AgentCataloguePermissions = graphql(`
+  query AgentCataloguePermissions($refs: [String!]!) {
+    current_user { permitted(refs: $refs) }
+  }
+`);
+
 // V1 renders view context fresh per prompt as a separate content block; v2 sends
 // the view envelope on session/new and on prompts with Current view attached.
 // The server renders v2 context; prompt content blocks never contain its rendering.
