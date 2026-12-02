@@ -60,6 +60,7 @@ export const CreateAgentFromTemplate = graphql(`
       ok
       message
       id
+      code
       validation_errors
     }
   }
@@ -116,6 +117,7 @@ export function agentChatViewInput(view: AgentChatView): JsonObject {
 
 /** Changes to these records can alter whether a caller can open a chat. */
 export const CHAT_AVAILABILITY_MODELS = ["agents.Agent", "agents.InferenceModel", "agents.InferenceProvider"] as const;
+export const AGENT_SESSION_MODEL = "agents.AgentSession";
 
 export const HomeAgent = graphql(`
   query HomeAgent {
@@ -137,7 +139,7 @@ export const ResolveSessionForView = graphql(`
   }
 `);
 
-/** Callable agents for the current actor. ACP owns each agent's sessions. */
+/** Agents the current actor can call or reach through a shared session. */
 export const AgentRoster = graphql(`
   query AgentRoster {
     chat_agents {

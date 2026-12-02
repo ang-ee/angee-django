@@ -4,9 +4,8 @@ import { testDataResource } from "@angee/metadata/testing";
 
 import type { DocumentType } from "@angee/gql/console";
 
-import { AgentChatEndpointMutation, AgentRoster, HomeAgent, RenderAgentPrompt, ResolveSessionForView, type AgentChatEndpoint, type AgentRosterItem } from "./documents";
+import { AGENT_SESSION_MODEL, AgentChatEndpointMutation, AgentRoster, HomeAgent, RenderAgentPrompt, ResolveSessionForView, type AgentChatEndpoint, type AgentRosterItem } from "./documents";
 import type { FakeAcpAgent } from "./acp-test-agent";
-import { AGENT_SESSION_MODEL } from "./useAcpRuntime";
 
 const sessionResource = testDataResource(AGENT_SESSION_MODEL, {
   modelName: "agent_session", resourceType: "agents/session",

@@ -77,7 +77,7 @@ function renderToolbar(record: Row): void {
   );
 }
 
-test("two principals open their own template instances and a lost response retries the same creation", async () => {
+test("template creation reuses a lost response's key, rotates on a confirmed conflict, and opens each principal's instance", async () => {
   const navigate = vi.fn();
   const keys: unknown[] = [];
   const route = { name: "agents.agent", path: "/agents/$id" };
@@ -90,6 +90,9 @@ test("two principals open their own template instances and a lost response retri
           expect(payload).toMatchObject({ id: "agt_template" });
           keys.push(payload?.idempotency_key);
           if (keys.length === 1) throw new Error("Response lost");
+          if (keys.length === 2) return { data: { create_agent_from_template: {
+            ok: false, message: "Creation key already spent", code: "CREATION_KEY_CONFLICT",
+          } } };
           return { data: { create_agent_from_template: { ok: true, message: "Agent created", id: `agt_${person}` } } };
         },
       },
@@ -111,14 +114,18 @@ test("two principals open their own template instances and a lost response retri
   expect(await screen.findByText("Response lost")).toBeTruthy();
   await waitFor(() => expect(create.disabled).toBe(false));
   fireEvent.click(create);
+  expect(await screen.findByText("Creation key already spent")).toBeTruthy();
+  await waitFor(() => expect(create.disabled).toBe(false));
+  fireEvent.click(create);
   await waitFor(() => expect(navigate).toHaveBeenCalledWith("/agents/agt_ada"));
   dismissAda();
 
   const dismissGrace = mount("grace", ["instantiate"]);
   fireEvent.click(screen.getByRole("button", { name: label }));
   await waitFor(() => expect(navigate).toHaveBeenCalledWith("/agents/agt_grace"));
-  expect(keys).toEqual([expect.any(String), keys[0], expect.any(String)]);
+  expect(keys).toEqual([expect.any(String), keys[0], expect.any(String), expect.any(String)]);
   expect(keys[2]).not.toBe(keys[0]);
+  expect(keys[3]).not.toBe(keys[2]);
   dismissGrace();
 });
 
