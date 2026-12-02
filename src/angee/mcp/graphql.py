@@ -219,7 +219,9 @@ class GraphQLTool:
     ``_or`` over the named string fields. List-returning queries must declare
     ``limit_arg``; the compiler applies :data:`DEFAULT_QUERY_LIMIT` and
     :data:`MAX_QUERY_LIMIT`. ``tags`` carries registration-owned classification such as the
-    generated-resource-reader bundle marker.
+    generated-resource-reader bundle marker. ``result_metadata`` explicitly
+    names projected fields to include under each FastMCP result metadata key
+    for a single-object query. Tool authors choose what to publish to transports.
     """
 
     operation: str

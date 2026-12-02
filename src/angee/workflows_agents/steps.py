@@ -191,7 +191,8 @@ class StartConversation(Step[ConversationInput, ConversationOutput, StartConvers
                 session=retained.session, turn=retained.turn, text=turn.text,
             ), outcome=outcome)
         if turn.status in (TurnStatus.FAILED, TurnStatus.CANCELED):
-            return ctx.fail(TURN_FAILURE_MESSAGE if turn.status == TurnStatus.FAILED else "The agent turn was canceled.")
+            message = TURN_FAILURE_MESSAGE if turn.status == TurnStatus.FAILED else "The agent turn was canceled."
+            return ctx.fail(message)
         if turn.status in ACTIVE_TURN_STATUSES and retained.running_since is None:
             retained.running_since = ctx.now
             retained.deadline = ctx.now + ctx.config.timeout

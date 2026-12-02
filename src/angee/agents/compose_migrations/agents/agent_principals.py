@@ -20,6 +20,8 @@ from django_compose.operations import IntendedRemoveField
 from rebac import ObjectRef, SubjectRef, app_settings, backend, user_subject_type
 from rebac.models import active_relationship_model
 
+from angee.base.models.audit import retained_set_null
+
 _SESSION = "agents/session"
 _OPEN_TURNS = ("pending", "running", "awaiting_approval")
 
@@ -28,6 +30,9 @@ def migrate_principals(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor)
     """Close caller-mode histories and retain only each old session's admitted readers."""
 
     alias = schema_editor.connection.alias
+    if schema_editor.connection.vendor == "postgresql":
+        # State updates and column retirement share one migration transaction.
+        schema_editor.execute("SET CONSTRAINTS ALL IMMEDIATE")
     active_storage = active_relationship_model()
     if active_storage.objects.db != alias:
         raise RuntimeError("The agents and active REBAC relationship tables must use the same database.")
@@ -124,7 +129,7 @@ class Migration(migrations.Migration):
             "agentsession", "user",
             models.ForeignKey(
                 settings.AUTH_USER_MODEL, blank=True, editable=False, null=True,
-                on_delete=models.SET_NULL, related_name="+",
+                on_delete=retained_set_null, related_name="+",
             ),
         ),
     ]

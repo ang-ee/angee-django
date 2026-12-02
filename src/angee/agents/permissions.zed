@@ -134,7 +134,8 @@ definition agents/session {
     relation admin: angee/role // rebac:const=admin
 
     permission create = (user & agent->call) + admin->member
-    permission read = (reader + contributor + inspector) & active->active_actor
+    permission participate = (reader + contributor) & active->active_actor
+    permission read = participate + inspect
     permission inspect = inspector & active->active_actor
     permission post = (contributor + operate) & active->active_actor
     permission operate = open_agent->operate & inspector
