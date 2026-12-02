@@ -297,4 +297,22 @@ disables it, with its reason.
 **Named gap: a draft staff hold across a release.** A changed workflow row installs
 its declared `draft` over any draft staff saved, whatever `publish` says: `publish:
 false` only leaves the served version as it was. No owner keeps staff's draft across a
-release.
+release.## Scoped publication holds
+
+A trusted operator can use `Workflow.objects.acquire_publication_hold` with a map
+of workflow primary keys to their exact published version primary keys, a UUID
+token and an explicit workflow writer. The owner locks the selected rows in
+primary-key order and rejects stale publications and competing tokens before it
+writes anything. Reacquiring the same selection and token is safe after an
+operator interruption. Use `verify_publication_hold` before admitting held
+work, and `release_publication_hold` with the same selection and token once all
+work is reconciled. Holds have no expiry and do not themselves halt workflows.
+
+Draft edits, an unchanged publish and publication of unrelated workflows can
+continue. A changed publication, held workflow identity edit or history restore
+to another version is refused atomically. Keep the token in the operator's
+private checkpoint. It is absent from authored resources and history snapshots.
+A hold preserves the live publication. Reconcile previously retained runs and
+model/deployment inputs separately.
+
+
