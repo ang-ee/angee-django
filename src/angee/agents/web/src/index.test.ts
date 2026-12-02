@@ -16,7 +16,10 @@ describe("agents addon manifest", () => {
     expect(home).toMatchObject({ title: "Angee", presentation: "page", editable: false });
     expect(home.widgets).toHaveLength(1);
     const kind = dashboards.widgetKinds["agents.angee"]!;
-    expect(kind).toMatchObject({ label: "Angee", shape: "none", pickerSection: expect.any(String) });
+    expect(kind).toMatchObject({
+      label: "Angee", shape: "none", pickerSection: expect.any(String),
+      defaultSize: { w: 6, h: 8 }, minSize: { w: 4, h: 6 },
+    });
     expect(home.widgets[0]).toMatchObject({
       id: "angee", kind: kind.id, kindVersion: kind.version, data: { shape: kind.shape },
     });

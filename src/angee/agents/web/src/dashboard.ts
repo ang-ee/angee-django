@@ -8,7 +8,8 @@ export const angeeWidget = {
   version: 1,
   shape: "none",
   defaultSize: { w: 6, h: 8 },
-  minSize: { w: 2, h: 4 },
+  // Leave room for the chat controls and a readable transcript in the grid.
+  minSize: { w: 4, h: 6 },
   pickerSection: "Assistants",
   Component: lazy(() => import("./widgets/AngeeWidget")),
 } satisfies DashboardWidgetKind;
