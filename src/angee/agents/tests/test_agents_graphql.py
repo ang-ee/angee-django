@@ -3407,7 +3407,17 @@ def test_native_chat_bootstrap_reads_only_the_callers_latest_open_session(db: No
         result = _data(execute_schema(console, query, variables, user=user))
         return result["agent_chat_endpoint"]["session_bootstrap"]
 
-    assert bootstrap(caller) == {"session_id": str(current.sqid)}
+    with CaptureQueriesContext(connection) as captured:
+        assert bootstrap(caller) == {"session_id": str(current.sqid)}
+    table = connection.ops.quote_name(AgentSession._meta.db_table)
+    pk = connection.ops.quote_name(AgentSession._meta.pk.column)
+    session_reads = [
+        query["sql"] for query in captured.captured_queries
+        if statement_startswith(query["sql"], "SELECT ") and f"FROM {table} " in query["sql"]
+    ]
+    assert len(session_reads) == 1, session_reads
+    assert statement_startswith(session_reads[0], f"SELECT {table}.{pk} FROM {table} ")
+
     assert bootstrap(other) == {"session_id": str(foreign.sqid)}
     assert execute_schema(console, query, variables).errors
     with actor_context(caller):

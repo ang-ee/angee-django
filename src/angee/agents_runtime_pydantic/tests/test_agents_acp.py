@@ -44,11 +44,14 @@ from angee.agents.testing.drivers import FakeRunner
 from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.agents.testing.drivers import update_chunk as _chunk
 from angee.agents.testing.providers import make_provider as _provider
+from angee.agents.testing.schemas import console_schema
 from angee.agents_runtime_pydantic import runner as pydantic_runner
+from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
 from angee.base.exceptions import RecordAccessSubjectRefused
 from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH
 from angee.graphql import asgi
 from angee.graphql.publishing import connect_publishers, disconnect_publishers
+from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam.testing import create_platform_admin
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -654,6 +657,43 @@ def test_handshake_requires_call_and_available_in_process_chat(chat: Any, unavai
         peer = Peer(application, agent, cookie, 2)
         assert await peer.socket.connect() == (False, 4403)
         await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+class _AdminPydanticRuntime(PydanticAIRuntime):
+    """A native runtime that adds platform-admin admission."""
+
+    @property
+    def chat_requires_admin(self) -> bool:
+        return True
+
+
+def test_runtime_admission_applies_to_endpoint_and_socket(chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    agent, owner, application, _ = chat
+    monkeypatch.setattr(settings, "ANGEE_AGENT_RUNTIME_CLASSES", {
+        **settings.ANGEE_AGENT_RUNTIME_CLASSES,
+        PydanticAIRuntime.key: f"{__name__}._AdminPydanticRuntime",
+    })
+    admin = create_platform_admin("acp-runtime-admin")
+    console = console_schema()
+    query = "mutation Chat($id: ID!) { agent_chat_endpoint(id: $id) { url } }"
+    variables = {"id": str(agent.sqid)}
+    denied = execute_schema(console, query, variables, user=owner)
+    assert denied.errors and denied.errors[0].extensions["code"] == "PERMISSION_DENIED"
+    endpoint = result_data(execute_schema(console, query, variables, user=admin))["agent_chat_endpoint"]
+    assert endpoint["url"].endswith(f"{ACP_PATH}{agent.sqid}/")
+
+    owner_cookie, admin_cookie = _cookie(owner), _cookie(admin)
+
+    async def scenario() -> None:
+        ordinary_peer = Peer(application, agent, owner_cookie, 2)
+        assert await ordinary_peer.socket.connect() == (False, 4403)
+        await ordinary_peer.socket.disconnect()
+
+        admin_peer = Peer(application, agent, admin_cookie, 2)
+        await admin_peer.connect()
+        await admin_peer.socket.disconnect()
 
     asyncio.run(scenario())
 

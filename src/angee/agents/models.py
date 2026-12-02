@@ -2381,7 +2381,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
     """Create conversations under the caller's native REBAC create gate."""
 
     def current_for_agent(self, agent: Any) -> SessionT | None:
-        """Return this actor's latest open session for an in-process agent."""
+        """Select the identity of this actor's latest open in-process session."""
 
         user_id = actor_user_id(current_actor())
         if user_id is None or not agent.runs_in_process:
@@ -2391,6 +2391,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
                 self.filter(agent=agent, user_id=user_id)
                 .exclude(status=SessionStatus.CLOSED)
                 .order_by("-updated_at", "-pk")
+                .only("pk")
                 .first()
             )
 
