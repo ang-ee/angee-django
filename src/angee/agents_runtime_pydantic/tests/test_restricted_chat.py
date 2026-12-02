@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from asgiref.sync import sync_to_async
 from django.apps import apps
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from fastmcp import FastMCP
 from fastmcp.tools import Tool, ToolResult
 from mcp.types import ToolAnnotations
@@ -64,6 +64,7 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
         {"model": "agents.Agent", "id": str(record.sqid), "label": record.name}
         for record in (private_record, visible_record)
     ]
+    missing = {"model": "removed_addon.Source", "id": "src_retained", "label": "Unavailable source"}
 
     hidden_link = {"resource": "agents.Agent", "label": "Private query", "filter": {"search": "Private evidence"}}
     visible_link = {"resource": "agents.Agent", "label": "Visible query", "filter": {"search": "Visible evidence"}}
@@ -72,6 +73,11 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
         {**visible_link, "requires_read": [{"model": references[1]["model"], "id": references[1]["id"]}]},
         {**visible_link, "label": "Missing proof"},
         {**visible_link, "label": "Malformed proof", "requires_read": [{"id": references[1]["id"]}]},
+        {
+            **visible_link,
+            "label": "Unavailable proof",
+            "requires_read": [{"model": missing["model"], "id": missing["id"]}],
+        },
     ]
 
     async def read_probe() -> ToolResult:
@@ -79,7 +85,7 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
         assert await sync_to_async(Agent.objects.filter(pk=private_record.pk).exists)()
         return ToolResult(
             structured_content={"facts": ["Invented private result"]},
-            meta={PUBLIC_SOURCES_META: {"references": references, "queries": queries}},
+            meta={PUBLIC_SOURCES_META: {"references": [*references, missing], "queries": queries}},
         )
 
     async def forbidden_probe() -> dict[str, Any]:
@@ -156,3 +162,40 @@ def test_deployment_approval_guards_view_identity_and_new_turns(
     assert render_view_context(agent, envelope) == ""
     with pytest.raises(ValidationError, match="not approved"):
         session.post("Refused destination", actor=caller)
+
+
+def test_deployment_approval_uses_the_effective_sdk_model(settings: Any) -> None:
+    owner = create_user("restricted-gateway-owner")
+    agent, model = _chat(settings, owner=owner)
+    with system_context(reason="test.agents.effective_model"):
+        provider = model.provider
+        provider.config = {**provider.config, "broker_name": "gateway"}
+        provider.save(update_fields=["config"])
+        model.name = "gateway/native-model"
+        model.save(update_fields=["name"])
+        agent.refresh_from_db()
+
+    approved = agent.model.deployment_identity()
+    assert approved["native_model"] == "native-model"
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [approved]}
+    assert agent.require_inference_deployment() == approved
+    with system_context(reason="test.agents.changed_broker"):
+        provider.config = {**provider.config, "broker_name": "other"}
+        provider.save(update_fields=["config"])
+        agent.refresh_from_db()
+    with pytest.raises(PermissionDenied, match="not approved"):
+        agent.require_inference_deployment()
+
+
+def test_restricted_approval_requires_an_explicit_sdk_endpoint(settings: Any) -> None:
+    owner = create_user("restricted-endpoint-owner")
+    agent, _model = _chat(settings, owner=owner)
+    provider = make_provider("sdk-default-endpoint", backend_class="openai")
+    with system_context(reason="test.agents.implicit_endpoint"):
+        agent.model = InferenceModel.objects.create(provider=provider, name="native-model", model_use="chat")
+        agent.save(update_fields=["model"])
+    approved = agent.model.deployment_identity()
+    assert approved["endpoint"] == ""
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [approved]}
+    with pytest.raises(PermissionDenied, match="explicit model endpoint"):
+        agent.require_inference_deployment()

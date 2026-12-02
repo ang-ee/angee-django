@@ -62,7 +62,7 @@ class SDKInferenceBackend(InferenceBackend):
 
         client_class = self._async_client_class()
         kwargs = self._async_client_kwargs(credential=credential)
-        handle = self._provider_model(handle)
+        handle = self.native_model_handle(handle)
 
         @asynccontextmanager
         async def binding() -> AsyncIterator[ModelT]:
@@ -133,13 +133,15 @@ class SDKInferenceBackend(InferenceBackend):
         value = self._config_value("broker_name", default=self.default_broker_name)
         return str(value or "").strip().strip("/")
 
-    def _provider_model(self, model: str) -> str:
+    def native_model_handle(self, handle: str) -> str:
         """Strip this provider's broker prefix before calling the vendor SDK."""
 
-        handle = model.strip()
+        handle = handle.strip()
         broker_name = self._broker_name()
         prefix = f"{broker_name}/" if broker_name else ""
         return handle.removeprefix(prefix) if prefix else handle
+
+    _provider_model = native_model_handle  # Historical vendor callers use this spelling.
 
     def _model_specs(
         self,
