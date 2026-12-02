@@ -1715,11 +1715,12 @@ def test_idle_permission_changes_only_invalidate_the_affected_attachment(
         denied = await peer.response(await peer.prompt(str(first.sqid), "Requires contribution"))
         assert denied["error"]["data"] == {"code": "PERMISSION_DENIED"}
         await database_sync_to_async(revoke_reading)()
-        await peer.receive()
-        assert peer.notifications[-1] == {
+        revoked = {
             "sessionId": str(first.sqid),
             "update": {"sessionUpdate": "session_info_update", "_meta": {"angee": {"access": "revoked"}}},
         }
+        while revoked not in peer.notifications:
+            await peer.receive()
         listing = await peer.request("session/list", {})
         assert [session["sessionId"] for session in listing["sessions"]] == [str(second.sqid)]
         await database_sync_to_async(second.post)("Keep working")
