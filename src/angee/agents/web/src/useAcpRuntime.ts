@@ -211,8 +211,15 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   React.useEffect(() => {
     if (nativeSession && !canInspect) dismissPermissions();
   }, [nativeSession, canInspect, dismissPermissions]);
-  const refreshSessions = React.useCallback(() => {
-    if (!readOnlyRef.current) void queryClient.invalidateQueries({ queryKey });
+  const refreshSessions = React.useCallback(async () => {
+    if (readOnlyRef.current) return;
+    const filter = { queryKey, exact: true };
+    const query = queryClient.getQueryCache().find(filter);
+    // Let an active page commit before refetching the loaded pages.
+    if (query?.state.fetchStatus === "fetching") await query.promise?.catch(() => undefined);
+    const connection = connectionRef.current;
+    if (readOnlyRef.current || !connection?.canList || !connection.canRestore) return;
+    await queryClient.invalidateQueries(filter, { cancelRefetch: false });
   }, [queryClient, queryKey, readOnlyRef]);
   const refreshRef = useLatestRef(refreshSessions);
   const listOptionsRef = useLatestRef(listOptions);

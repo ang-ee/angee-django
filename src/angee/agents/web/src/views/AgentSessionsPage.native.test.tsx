@@ -430,6 +430,35 @@ test("load more waits for an invalidated session list and uses its refreshed cur
   expect(agent.listCalls).toBe(3);
 });
 
+test("an ACP session update refreshes labels after the requested older page commits", async () => {
+  const agent = new FakeAcpAgent(2);
+  await agent.history("First conversation", "First answer");
+  await agent.history("Second conversation", "Second answer");
+  const third = await agent.history("Third conversation", "Third answer");
+  mount(agent);
+  await screen.findByText("Third answer");
+  const more = await screen.findByRole("button", { name: "Load more sessions" });
+  let release = () => {};
+  const deferred = new Promise<void>((resolve) => { release = resolve; });
+  agent.beforeList = () => agent.listCalls === 2 ? deferred : Promise.resolve();
+  try {
+    fireEvent.click(more);
+    await waitFor(() => expect(agent.listCalls).toBe(2));
+    const session = agent.sessions.get(third);
+    if (!session) throw new Error("Missing third session fixture");
+    session.title = "Renamed conversation";
+    await act(async () => {
+      await agent.update(third, { sessionUpdate: "session_info_update", title: session.title });
+    });
+    expect(agent.listCalls).toBe(2);
+  } finally {
+    release();
+  }
+  await screen.findByRole("button", { name: /First conversation/ });
+  await screen.findByRole("button", { name: /Renamed conversation/ });
+  expect(agent.listCalls).toBe(4);
+});
+
 test("an inactive kept-alive chat keeps its socket but has no route selection or history observer", async () => {
   const agent = new FakeAcpAgent(2);
   const first = await agent.history("First conversation", "Earlier answer");
