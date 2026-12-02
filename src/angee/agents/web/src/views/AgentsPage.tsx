@@ -47,7 +47,7 @@ function ModelConfigurationHint(): React.ReactNode {
 }
 
 /** Use the form's authorized record and let the ACP endpoint authorize the connection. */
-function AgentChatPanel({ agentId, record }: { agentId: string; record: Row | null }): React.ReactElement {
+function AgentChatPanel({ agentId, record }: { agentId: string; record: Row | null }): React.ReactElement | null {
   const t = useAgentsT();
   if (!record) return <LoadingPanel />;
   if (!canConnect(record)) return null;
