@@ -11,6 +11,7 @@ from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context, to_subject_ref
 
 from angee.base.permissions import actor_user_id
+from angee.integrate_vcs.testing import REPOS, make_vcs_bridge
 
 Agent = apps.get_model("agents", "Agent")
 User = get_user_model()
@@ -202,6 +203,8 @@ def test_template_instantiation_is_idempotent_and_keeps_each_principal_independe
     second = User.objects.create_user(username="template-second-owner")
     outsider = User.objects.create_user(username="template-stranger")
     credential = apps.get_model("integrate", "Credential")
+    bridge = make_vcs_bridge("template-private-selection", config={"stub_repos": REPOS})
+    bridge.discover_repositories()
     with system_context(reason="tests.agents.template_setup"):
         template = Agent.objects.create(
             name="Template", instructions="Curated instructions", is_template=True, runtime_class="pydantic",
@@ -210,9 +213,25 @@ def test_template_instantiation_is_idempotent_and_keeps_each_principal_independe
             ),
             workspace_inputs={"secret": "not a template default"},
         )
+        repository = bridge.repositories.get(name="acme/widgets")
+        source = apps.get_model("integrate_vcs", "Source").objects.create(
+            repository=repository, kind="skill", path="skills",
+        )
+        skill = apps.get_model("agents", "Skill").objects.create(source=source, name="Curated")
+        server = apps.get_model("agents", "MCPServer").objects.create(
+            name="Private template MCP", url="https://tools.example.test/mcp",
+        )
+        tool = apps.get_model("agents", "MCPTool").objects.create(server=server, name="curated_lookup")
+        template.skills.add(skill)
+        template.mcp_servers.add(server)
+        template.mcp_tools.add(tool)
         for user in (first, second):
             template.system_grant_record_access("instantiator", user)
         template.system_grant_record_access("caller", outsider)
+
+    for selected in (skill, server, tool):
+        assert not selected.with_actor(first).has_access("read")
+    assert not tool.has_access("use")
 
     with pytest.raises(PermissionDenied):
         Agent.objects.create_from_template(template, idempotency_key="first", actor=outsider)
@@ -227,6 +246,14 @@ def test_template_instantiation_is_idempotent_and_keeps_each_principal_independe
     assert one.inference_credential_id is None
     assert one.workspace_inputs == {}
     assert not one.is_template
+    with system_context(reason="tests.agents.template_selections"):
+        instances = list(Agent.objects.filter(pk__in=[one.pk, two.pk]))
+        for instance in instances:
+            assert list(instance.skills.values_list("pk", flat=True)) == [skill.pk]
+            assert list(instance.mcp_servers.values_list("pk", flat=True)) == [server.pk]
+            assert list(instance.mcp_tools.values_list("pk", flat=True)) == [tool.pk]
+    for instance in instances:
+        assert tool.with_actor(instance.principal_subject()).has_access("use")
     with actor_context(outsider):
         assert not Agent.objects.with_action("call").filter(pk=one.pk).exists()
     with actor_context(first), pytest.raises(PermissionDenied):
