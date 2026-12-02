@@ -79,6 +79,8 @@ export function recordMatchValues(match: RecordMatch): readonly string[] {
 /** Collection/record route names selected by the app's resource projection. */
 export interface RuntimeResourceRoutes {
   collection: string;
+  /** Other admitted collection routes, including borrowed views declared with recordModel. */
+  collectionAlternates?: readonly string[];
   record?: { name: string; param: string };
   recordDestinations?: readonly { record: { name: string; param: string }; match: RecordMatch }[];
   recordFallback?: { name: string; param: string };

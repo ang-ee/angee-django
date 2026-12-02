@@ -143,6 +143,7 @@ describe("app resource projection", () => {
     const destinations = [{ record: { name: "desk.review.record", param: "recordId" }, match: { field: "queue.id", equals: "queue-a" } }];
     expect(projection.resourceRoutes()["records.Record"]).toEqual({
       collection: "records.all", record: { name: "records.all.record", param: "id" },
+      collectionAlternates: ["desk.incoming", "desk.review"],
       recordDestinations: destinations, recordFallback: { name: "records.all.record", param: "id" },
     });
     expect(projection.resourceRoutes("teams")["records.Record"]).toMatchObject({ recordDestinations: destinations, recordFallback: { name: "records.all.record" } });
@@ -325,11 +326,12 @@ describe("menu alterations in the route projection", () => {
     expect(unavailable.get("desk.review")).toBe('menu item "desk.review" was removed');
   });
 
-  test("claims and record destinations skip removed pages; hidden pages keep their claims", () => {
+  test("collection and record claims skip removed pages; hidden pages keep their claims", () => {
     const projection = new AppRouteProjection(deskRoutes, logical, { rail: ["suite"] }, { navigation, removed: compiled.removed, owners: ownership.owners, ancestors: layerAncestry(layers) });
     expect(projection.rootFor(route("desk.incoming"))).toBe("suite");
     const selected = projection.resourceRoutes("suite");
     expect(selected["records.Record"]?.collection).toBe("desk.incoming");
+    expect(selected["records.Record"]?.collectionAlternates).toEqual(["records.all"]);
     expect(selected["records.Record"]?.recordDestinations).toBeUndefined();
     expect(selected["records.Record"]?.record?.name).toBe("desk.incoming.record");
   });

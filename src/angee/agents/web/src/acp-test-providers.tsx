@@ -1,4 +1,4 @@
-import { createUiTestProviders } from "@angee/ui/testing";
+import { createUiTestProviders, type UiTestProviderOptions } from "@angee/ui/testing";
 import type { DataProvider } from "@angee/refine";
 
 import { AgentChatEndpointMutation, AgentRoster, RenderAgentPrompt } from "./documents";
@@ -9,9 +9,11 @@ export interface AcpProviderOptions {
   expiresAt?: () => string;
   mint?: () => Promise<void>;
   renderPrompt?: () => Promise<string>;
+  resources?: UiTestProviderOptions["resources"];
 }
 export function createAcpTestProviders(agent: FakeAcpAgent, protocolVersion: number = agent.version, options: AcpProviderOptions = {}) {
   return createUiTestProviders({
+    resources: options.resources,
     queryClientConfig: { defaultOptions: { queries: { retry: false, staleTime: Infinity } } },
     dataProvider: {
       custom: async ({ meta }: Parameters<NonNullable<DataProvider["custom"]>>[0]) => {
@@ -22,9 +24,9 @@ export function createAcpTestProviders(agent: FakeAcpAgent, protocolVersion: num
           } } };
         }
         if (meta?.gqlMutation === RenderAgentPrompt) return { data: { render_agent_prompt: await options.renderPrompt?.() ?? "" } };
-        if (meta?.gqlQuery === AgentRoster) return { data: { agents: [{
-          id: "agt-1", name: "Scout", runtime_status: "RUNNING",
-          is_template: false, updated_at: "2026-10-02", model: null,
+        if (meta?.gqlQuery === AgentRoster) return { data: { chat_agents: [{
+          agent_id: "agt-1", agent_name: "Scout", status: "running",
+          model_handle: "",
         }] } };
         throw new Error("Unexpected authored test operation");
       },
