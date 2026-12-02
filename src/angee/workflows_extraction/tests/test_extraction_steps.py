@@ -7,6 +7,7 @@ import io
 import json
 from copy import deepcopy
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
 import pypdfium2 as pdfium
@@ -16,8 +17,10 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from PIL import Image
+from pydantic_ai.exceptions import ModelHTTPError
 from rebac import actor_context
 
+from angee.agents.backends import InferenceDiagnostic, TransientInferenceError
 from angee.base.schemas.forms import relation_positions
 from angee.extraction.acquisition import (
     ExtractionConfig,
@@ -36,15 +39,18 @@ from angee.extraction.contracts import (
     RecognitionResult,
     Result,
 )
-from angee.extraction.inference import derive_text_claims
+from angee.extraction.inference import derive_text_claims, map_parts
 from angee.extraction.testing.fixtures import evidence as evidence
 from angee.extraction.testing.profiles import NotesProfile
 from angee.integrate.testing.records import make_integration
 from angee.storage.testing import drive as drive
 from angee.workflows.definition import Definition
 from angee.workflows.maps import MapItem
+from angee.workflows.runner import runner
+from angee.workflows.steps import RetryPolicy
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows_extraction.steps import (
+    InferEvidenceOutput,
     InferEvidenceStep,
     PreparePagesStep,
     ProcessEvidenceInput,
@@ -125,10 +131,14 @@ class DeterministicExtraction:
         self.calls.append("recognize")
         return RecognitionResult("Retained note", provider_metadata={"provider": self.key})
 
-    def infer(self, parts, schema, model, *, config):
+    def infer(self, parts, schema, model, *, config, instructions):
         self.calls.append("infer")
+        assert instructions == "Interpret the retained notes."
         if type(self).fail:
-            raise PipelineError("Deterministic inference failure.", stage="mapping_request", code="provider_failure")
+            raise PipelineError(
+                "Private provider detail.", stage="mapping_request", code="provider_failure",
+                diagnostic=InferenceDiagnostic.CONTEXT_LIMIT,
+            )
         value = {"text": "Retained note"}
         return MappingResult(value, derive_text_claims(value, parts), {"provider": self.key})
 
@@ -147,12 +157,13 @@ def step_evidence(execution, drive, monkeypatch):
     def recognize(page, file, model, *, config):
         return DeterministicExtraction().recognize(page, file, model, config=config)
 
-    def infer(parts, schema, model, *, config):
-        return DeterministicExtraction().infer(parts, schema, model, config=config)
+    def infer(parts, schema, model, *, config, instructions):
+        return DeterministicExtraction().infer(parts, schema, model, config=config, instructions=instructions)
 
     monkeypatch.setattr(ExtractionManager, "prepare_pages", prepare)
     monkeypatch.setattr(step_module, "recognize_page", recognize)
     monkeypatch.setattr(step_module, "map_parts", infer)
+    monkeypatch.setattr(TextProfile, "mapping_instructions", lambda self, *, config: "Interpret the retained notes.")
     provider = make_integration("extraction-test", model=InferenceProvider, backend_class="manual", name="Test")
     with actor_context(actor):
         InferenceModel.objects.create(provider=provider, name="deterministic", model_use="multimodal")
@@ -288,6 +299,26 @@ def test_recognition_runs_with_registered_pure_provider(step_evidence):
     assert StepAttempt.system_queryset().get(step_run__run=run).effect_started_at is not None
 
 
+def test_mapping_instruction_refusal_does_not_start_an_effect(step_evidence, monkeypatch):
+    actor, file = step_evidence
+    processed = prepare_and_process(actor, file, profile_config={"unresolved_reasons": ["needs_mapping"]})
+
+    def refuse(self, *, config):
+        raise ValueError("Unsupported mapping configuration")
+
+    monkeypatch.setattr(TextProfile, "mapping_instructions", refuse)
+    run = execute(InferEvidenceStep, {
+        "base_extraction_id": processed.output["extraction_id"],
+        "base_revision": 1,
+        "target_model": "storage.File",
+        "target_id": str(file.sqid),
+    }, actor)
+
+    assert run.status == "failed"
+    assert StepAttempt.system_queryset().get(step_run__run=run).effect_started_at is None
+    assert DeterministicExtraction.calls == ["prepare"]
+
+
 @pytest.mark.parametrize("fail", [False, True])
 def test_inference_retains_a_successor_including_provider_failure(step_evidence, fail):
     actor, file = step_evidence
@@ -309,6 +340,16 @@ def test_inference_retains_a_successor_including_provider_failure(step_evidence,
     assert run.outcome == ("inference_failed" if fail else "inferred")
     assert run.output["revision"] == 2 and Extraction.system_queryset().count() == 2
     assert DeterministicExtraction.calls == ["prepare", "infer"]
+    retained = Extraction.system_queryset().get(sqid=run.output["extraction_id"])
+    if fail:
+        assert retained.outcome["code"] == "provider_failure"
+        assert retained.diagnostics[0].code is InferenceDiagnostic.CONTEXT_LIMIT
+        assert run.output["inference_failure"]["reason"] == InferenceDiagnostic.CONTEXT_LIMIT.message
+        assert "Private provider detail" not in json.dumps(retained.outcome)
+    else:
+        assert retained.diagnostics == ()
+        assert run.output["inference_failure"] is None
+    assert run.output["inference_failure"] == InferEvidenceOutput.from_extraction(retained).inference_failure
     stale = execute(
         InferEvidenceStep,
         {
@@ -321,6 +362,64 @@ def test_inference_retains_a_successor_including_provider_failure(step_evidence,
     )
     assert stale.outcome == "superseded" and stale.output["superseded_by"] == run.output["extraction_id"]
     assert DeterministicExtraction.calls == ["prepare", "infer"]
+
+
+@pytest.mark.parametrize("idempotent", [False, True])
+def test_native_model_retry_keeps_a_safe_diagnostic_and_preserves_effect_policy(step_evidence, monkeypatch, idempotent):
+    actor, file = step_evidence
+    processed = prepare_and_process(actor, file, profile_config={"unresolved_reasons": ["needs_mapping"]})
+
+    def repeat_limit(*args, **kwargs):
+        raise ModelHTTPError(500, "private model", {"error": "token repeat limit: private provider detail"})
+
+    monkeypatch.setattr(InferenceModel, "chat", repeat_limit)
+    monkeypatch.setattr("angee.workflows_extraction.steps.map_parts", map_parts)
+    monkeypatch.setattr(InferEvidenceStep, "retry", RetryPolicy(max_attempts=2, backoff=timedelta()))
+    monkeypatch.setattr(InferEvidenceStep, "effect_idempotent", idempotent)
+    run = execute(InferEvidenceStep, {
+        "base_extraction_id": processed.output["extraction_id"], "base_revision": 1,
+        "target_model": "storage.File", "target_id": str(file.sqid),
+    }, actor)
+    assert not run.is_terminal and Extraction.system_queryset().count() == 1
+    attempt = StepAttempt.system_queryset().get(step_run__run=run)
+    assert InferenceDiagnostic.REPETITION_LIMIT.message in attempt.error
+    assert "private" not in attempt.error
+    if idempotent:
+        assert runner.wake() == 1
+        run_until(run)
+        run.refresh_from_db()
+        assert run.status == "failed" and run.outcome == "error"
+        assert run.failure_reason == InferenceDiagnostic.REPETITION_LIMIT.message
+    else:
+        reader = get_user_model().objects.create_user(username="inference-retry-reader")
+        run.with_actor(actor).grant_record_access("reader", reader)
+        step = StepRun.objects.with_actor(reader).get(run=run)
+        assert step.waiting_kind == "error" and step.requires_duplicate_acknowledgement
+        assert step.wait_reason == f"possible duplicate effect: {InferenceDiagnostic.REPETITION_LIMIT.message}"
+        assert not attempt.with_actor(reader).has_access("read__error")
+        assert attempt.with_actor(actor).has_access("read__error")
+    assert Extraction.system_queryset().count() == 1
+
+
+def test_unclassified_recognition_retry_uses_a_generic_diagnostic(step_evidence, monkeypatch):
+    actor, file = step_evidence
+
+    def temporary(*args, **kwargs):
+        raise TransientInferenceError("Private integration detail")
+
+    monkeypatch.setattr("angee.workflows_extraction.steps.recognize_page", temporary)
+    page = PageCarrier(
+        source_position=0, page_position=0, image_file_id=str(file.sqid),
+        image_digest=file.content_hash, width=20, height=20,
+    )
+    run = execute(RecognizePageStep, {
+        "page": page.model_dump(), "model_id": str(InferenceModel.system_queryset().get().sqid),
+    }, actor)
+    attempt = StepAttempt.system_queryset().get(step_run__run=run)
+    assert InferenceDiagnostic.TEMPORARY_FAILURE.message in attempt.error
+    assert "Private integration detail" not in attempt.error
+    step = StepRun.system_queryset().get(run=run)
+    assert step.wait_reason == f"possible duplicate effect: {InferenceDiagnostic.TEMPORARY_FAILURE.message}"
 
 
 def test_unconfigured_inference_routes_to_review_with_reason(step_evidence):
@@ -477,7 +576,7 @@ def test_held_text_pass_is_inferred_before_identity_correspondence(evidence, ste
     ))
     assert held.awaiting_correspondence
 
-    def infer(parts, schema, model, *, config):
+    def infer(parts, schema, model, *, config, instructions):
         DeterministicExtraction.calls.append("infer")
         return MappingResult(first.result, {}, {})
 

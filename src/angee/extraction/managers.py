@@ -25,6 +25,7 @@ from angee.extraction.acquisition import ExtractionConfig, PageCarrier, PartCarr
 from angee.extraction.contracts import (
     CurrentExtraction,
     DocumentPart,
+    ExtractionDiagnostic,
     ExtractionPartKind,
     PipelineError,
     Result,
@@ -110,6 +111,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         anchor: ExtractionT | None = None,
         error_code: str | None = None,
         failure: PipelineError | None = None,
+        diagnostics: Sequence[PipelineError] = (),
         identity_mapping: Mapping[str, str] | None = None,
         retired_identities: Mapping[str, str] | None = None,
     ) -> Any:
@@ -274,6 +276,16 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         if error_code is not None:
             outcome["code"] = error_code
             outcome["stage"] = failure.stage if failure is not None else None
+        reported = (*diagnostics, failure) if failure is not None else diagnostics
+        retained_diagnostics = {
+            ExtractionDiagnostic(stage=error.stage, code=error.diagnostic)
+            for error in reported if error.diagnostic is not None
+        }
+        if retained_diagnostics:
+            outcome["diagnostics"] = [
+                item.model_dump(mode="json")
+                for item in sorted(retained_diagnostics, key=lambda item: (item.stage, item.code))
+            ]
         page_values = []
         file_model = self.model._meta.apps.get_model("storage.File")
         readable_files = file_model.objects.with_actor(actor).with_action("read")

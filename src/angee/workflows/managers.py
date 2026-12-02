@@ -1296,7 +1296,10 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         """Retry or fail this selected claim under its persisted effect and retry policy."""
         retries = step_run.retries + 1
         if attempt.retryable and step_run.requires_duplicate_acknowledgement:
-            return self.to_waiting(kind=WaitingKind.ERROR, reason="possible duplicate effect", retries=retries)
+            reason = "possible duplicate effect"
+            if attempt.retry_reason:
+                reason = f"{reason}: {attempt.retry_reason}"
+            return self.to_waiting(kind=WaitingKind.ERROR, reason=reason, retries=retries)
         if attempt.retryable and retries < step_run.step.retry.max_attempts:
             return self.to_waiting(
                 until=Now() + step_run.step.retry.delay_for(retries), state=step_run.state, retries=retries,
