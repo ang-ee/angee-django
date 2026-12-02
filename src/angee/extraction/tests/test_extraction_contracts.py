@@ -9,13 +9,14 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from pydantic import ValidationError as PydanticValidationError
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import SystemPromptPart, UserPromptPart
+from pydantic_ai.messages import ModelResponse, SystemPromptPart, TextPart, UserPromptPart
 
 from angee.agents.backends import InferenceDiagnostic
+from angee.agents.models import InferenceOutputError, InferenceResult
 from angee.base.implementations import resolve_impl_class
-from angee.extraction.acquisition import ExtractionConfig, ExtractionRequestConfig
+from angee.extraction.acquisition import ExtractionConfig, ExtractionRequestConfig, PageCarrier
 from angee.extraction.contracts import DocumentPart, ExtractionPartKind, PipelineError
-from angee.extraction.inference import TransientInferenceError, derive_text_claims, map_parts
+from angee.extraction.inference import TransientInferenceError, derive_text_claims, map_parts, recognize_page
 from angee.extraction.pointers import (
     JSON_POINTER_MISSING,
     json_pointer_value,
@@ -256,6 +257,33 @@ def test_provider_diagnostic_uses_fixed_public_reasons(text_part, status, body, 
     assert "private" not in str(failed.value)
 
 
+@pytest.mark.parametrize(("case", "stage"), [
+    ("mapping", "inference"), ("mapping_invalid_json", "inference"), ("recognition", "recognition"),
+])
+def test_output_limit_refuses_partial_evidence_and_retains_usage(text_part, case, stage):
+    class Model:
+        def infer(self, messages, **kwargs):
+            response = ModelResponse(parts=[TextPart("private provider text")], finish_reason="length")
+            usage = {"output_tokens": 8}
+            if case == "mapping_invalid_json":
+                raise InferenceOutputError("private provider text", response=response, usage=usage)
+            return InferenceResult(response, usage, {"text": "Alpha"} if case == "mapping" else None)
+
+    config = ExtractionRequestConfig(max_tokens=8)
+    with pytest.raises(PipelineError) as failed:
+        if case == "recognition":
+            page = PageCarrier(source_position=0, page_position=0)
+            file = SimpleNamespace(read_verified=lambda **kwargs: b"invented raster")
+            recognize_page(page, file, Model(), config=config)
+        else:
+            map_parts([text_part], {"type": "object"}, Model(), config=config)
+
+    error = failed.value
+    assert (error.stage, error.code, error.diagnostic) == (stage, "output_limit", InferenceDiagnostic.OUTPUT_LIMIT)
+    assert error.usage_delta == {"output_tokens": 8}
+    assert "private" not in str(error)
+
+
 @pytest.mark.parametrize("instructions", ["", "Interpret each retained part separately."])
 def test_mapping_instructions_keep_untrusted_evidence_in_the_user_message(text_part, instructions):
     class Model:
@@ -268,7 +296,8 @@ def test_mapping_instructions_keep_untrusted_evidence_in_the_user_message(text_p
             )
             assert isinstance(user, UserPromptPart)
             assert text_part.value in user.content
-            return SimpleNamespace(output={"text": "Alpha"}, usage={})
+            response = ModelResponse(parts=[TextPart("Alpha")], finish_reason="stop")
+            return InferenceResult(response, {}, {"text": "Alpha"})
 
     mapped = map_parts(
         [text_part], {"type": "object"}, Model(), config=ExtractionRequestConfig(), instructions=instructions,
