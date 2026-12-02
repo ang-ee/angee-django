@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
 
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { AppRuntimeProvider, createRouteHref, type RuntimeViewAs } from "@angee/ui";
 import { testDataResource, testQueryField, testResourceQuery } from "@angee/metadata/testing";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { ACP_SOURCES_META_KEY } from "../acp-log";
 import { FakeAcpAgent } from "../acp-test-agent";
 import { createAcpTestProviders, type AcpProviderOptions } from "../acp-test-providers";
 
@@ -161,6 +162,40 @@ describe("agent chat composition", () => {
   });
 });
 
+test("a shared conversation replays for both participants and shows each participant's own controls", async () => {
+  const agent = new FakeAcpAgent(2);
+  const sessionId = await agent.history("Shared question", "Shared answer");
+  const sessionBootstrap = { session_id: sessionId };
+  const reader = native(agent, {
+    canStart: false, sessionBootstrap, sessionAccess: () => ({ status: "IDLE", permissions: [] }),
+  });
+  const contributor = native(agent, {
+    canStart: false, sessionBootstrap, sessionAccess: () => ({ status: "IDLE", permissions: ["post", "share"] }),
+  });
+  const readers = render(<reader.Provider><AgentChat agentId="agt-1" view={props.view} /></reader.Provider>);
+  const contributors = render(<contributor.Provider><AgentChat agentId="agt-1" view={props.view} /></contributor.Provider>);
+  const readerChat = within(readers.container);
+  const contributorChat = within(contributors.container);
+  await readerChat.findByText("Shared answer");
+  await contributorChat.findByText("Shared answer");
+  expect((await readerChat.findByPlaceholderText<HTMLTextAreaElement>("Read-only conversation")).disabled).toBe(true);
+  expect(readerChat.queryByRole("button", { name: "Share" })).toBeNull();
+  const input = await contributorChat.findByPlaceholderText("Message the agent…");
+  expect(contributorChat.getByRole("button", { name: "Share" })).toBeTruthy();
+  fireEvent.change(input, { target: { value: "Continue the shared discussion" } });
+  fireEvent.click(contributorChat.getByRole("button", { name: "Send" }));
+  await readerChat.findByText("Continue the shared discussion");
+  expect(agent.prompts.map((prompt) => prompt.sessionId)).toEqual([sessionId]);
+  expect(agent.created).toHaveLength(0);
+  const stop = await contributorChat.findByRole<HTMLButtonElement>("button", { name: "Stop" });
+  expect(stop.disabled).toBe(true);
+  fireEvent.click(readerChat.getByRole("button", { name: "Conversation options" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Session settings" }));
+  const settings = await screen.findByRole("dialog", { name: "Session settings" });
+  expect(within(settings).queryByText("System context")).toBeNull();
+  expect(within(settings).queryByText("MCP servers")).toBeNull();
+});
+
 test("New conversation starts an independent ACP session and keeps the earlier history", async () => {
   const { Provider, agent } = native(new FakeAcpAgent(2));
   const earlierId = await agent.history("Earlier question", "Earlier answer");
@@ -260,7 +295,8 @@ test("renders tool sources and safe Markdown navigation in live and restored cha
       toolCallId: "note-search",
       title: "Find notes",
       status: "completed",
-      rawOutput: {
+      rawOutput: { references: [{ model: "notes.Note", id: "private-note", label: "Private result" }] },
+      _meta: { [ACP_SOURCES_META_KEY]: {
         references: [
           { model: "notes.Note", id: "nte_1", label: "Summer review note", pointer: "summary", href: "/wrong" },
           { model: "notes.Note", id: "..", label: "Malformed identity" },
@@ -280,15 +316,16 @@ test("renders tool sources and safe Markdown navigation in live and restored cha
           { resource: "notes.Note", label: "Empty alternative", filter: { OR: [filter, {}] } },
           { resource: "notes.Note", label: "Partly invalid filter", filter: { ...filter, forbidden: { exact: "x" } } },
         ],
-      },
+      } },
     });
     await agent.update("s-1", {
       sessionUpdate: "tool_call_update",
       toolCallId: "failed-search",
       title: "Unavailable notes",
       status: "failed",
-      rawOutput: { references: [{ model: "notes.Note", id: "nte_2", label: "Failed result" }] },
+      _meta: { [ACP_SOURCES_META_KEY]: { references: [{ model: "notes.Note", id: "nte_2", label: "Failed result" }] } },
     });
+    await agent.update("s-1", { sessionUpdate: "agent_thought_chunk", messageId: "private-1", content: { type: "text", text: "Private thought" } });
     await agent.chunk("s-1",
       "[**Placeholder source**](#) [Empty destination]() " +
       "[Unsafe destination](javascript:void%280%29) [External document](https://example.test/notes)");
@@ -322,6 +359,8 @@ test("renders tool sources and safe Markdown navigation in live and restored cha
       expect(link.closest("details")).toBeNull();
     }
     expect(screen.getAllByRole("link")).toHaveLength(3);
+    expect(screen.queryByText("Private thought")).toBeNull();
+    expect(screen.queryByText("Private result")).toBeNull();
   }
 
   await expectSources();
