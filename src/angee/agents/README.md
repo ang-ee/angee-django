@@ -32,5 +32,15 @@ inspector grant controls its raw execution data. Container chat requires
 platform-admin membership.
 [Agent permissions](permissions.zed)
 
+Session settings apply to one native conversation. The creator or an agent
+operator can turn eligible tools off and back on between turns. Turning a tool
+on restores its existing eligibility, including approval requirements. An
+administrator with session edit access can select a text inference model or
+resume inheriting the agent default. The runtime checks the selected deployment
+and uses that model's provider and settings. When the provider differs from
+the agent default's provider, it uses the selected provider's own credential.
+A provider backend declares in-process chat support through
+`InferenceBackend.supports_native_chat`. The SDK-backed providers enable it.
+
 See the [agent composition guide](skills/agent-composition/SKILL.md) for runtimes,
 models, tool selection, permissions and resource declarations.

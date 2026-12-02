@@ -640,7 +640,7 @@ def test_view_context_persists_in_native_history_at_its_turn(
             yield response
 
     monkeypatch.setattr(TestModel, "request_stream", inspect_request)
-    monkeypatch.setattr(Agent, "inference_model", lambda selected: TestModel(custom_output_text="Reply"))
+    monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: TestModel(custom_output_text="Reply"))
     monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected: [])
     contexts = [
         {"kind": "record", "type": "agents/agent", "sqid": str(agent.sqid)},
@@ -747,7 +747,7 @@ def test_view_identity_and_agent_tool_access_are_independent(
         """Read the attached record with the tool caller's permissions."""
         return await sync_to_async(read_record, thread_sensitive=True)()
 
-    def inference_model(selected: Any) -> TestModel:
+    def inference_model(_agent: Any, _model: Any) -> TestModel:
         assert current_actor() == principal
         return TestModel(call_tools=["read_attached_record"], custom_output_text="Reply")
 
@@ -830,7 +830,7 @@ def test_unsupported_approval_does_not_poison_native_model_history(
         "toolsets_for_session",
         lambda selected: [ApprovalRequiredToolset(FunctionToolset([read_document]))],
     )
-    monkeypatch.setattr(Agent, "inference_model", lambda selected: TestModel(call_tools=["read_document"]))
+    monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: TestModel(call_tools=["read_document"]))
     with actor_context(owner):
         session = AgentSession.objects.start(agent, user=owner, context={})
         prior_replay = session.replay_state
@@ -845,7 +845,7 @@ def test_unsupported_approval_does_not_poison_native_model_history(
         monkeypatch.setattr(
             Agent,
             "inference_model",
-            lambda selected: TestModel(call_tools=[], custom_output_text="After"),
+            lambda _agent, _model: TestModel(call_tools=[], custom_output_text="After"),
         )
         continued = session.post("Continue without the tool")
         run_session.run(session.pk)

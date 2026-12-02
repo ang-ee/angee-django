@@ -12,7 +12,7 @@ import pytest
 from asgiref.sync import async_to_sync, sync_to_async
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import connection, models, transaction
 from django.test.utils import CaptureQueriesContext
 from fastmcp import Context, FastMCP
@@ -140,6 +140,71 @@ def test_grant_advertisement_shares_one_accessible_lookup(db: None) -> None:
     assert len(shared) == len(single) > 0
 
 
+def test_session_tool_mask_blocks_stale_execution_and_scopes_discovery(
+    db: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    owner = User.objects.create_user(username="session-tool-mask-owner")
+    with system_context(reason="test session tool selection"):
+        agent = Agent.objects.create(
+            name="Session tools", owner=owner, runtime_class="pydantic", runtime_status="running",
+        )
+        server = MCPServer.objects.builtin(create=True)
+        tool = MCPTool.objects.create(server=server, name="lookup")
+        unselected = MCPTool.objects.create(server=server, name="unselected")
+        write_tool = MCPTool.objects.create(server=server, name="write_probe")
+        agent.mcp_tools.add(tool, write_tool)
+        other_agent = Agent.objects.create(name="Also selects lookup", owner=owner)
+        other_agent.mcp_tools.add(tool)
+    first = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
+    second = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
+
+    def lookup() -> str:
+        return "Tool result"
+
+    def unselected_tool() -> str:
+        pytest.fail("Unselected tool ran")
+
+    def write_probe() -> str:
+        pytest.fail("A write tool ran in the read-only runtime")
+
+    registry = _registered_server((lookup, True), (write_probe, False))
+    registry.add_tool(Tool.from_function(
+        unselected_tool, name="unselected", annotations=ToolAnnotations(readOnlyHint=True), meta=ACTOR_EXECUTION_META,
+    ))
+    monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
+    assert [(row.pk, enabled) for row, enabled in first.tool_choices(owner)] == [
+        (tool.pk, True), (write_tool.pk, True),
+    ]
+    principal = agent.principal_subject()
+    with actor_context(principal):
+        native = toolsets_module.toolsets_for_session(first)[0]
+    context = _native_context()
+    advertised = async_to_sync(native.get_tools)(context)
+    assert set(advertised) == {"lookup", "write_probe"}
+
+    first.set_tool_enabled(str(tool.sqid), False, actor=owner)
+    assert [(row.pk, enabled) for row, enabled in first.tool_choices(owner)] == [
+        (tool.pk, False), (write_tool.pk, True),
+    ]
+    with actor_context(principal):
+        assert set(async_to_sync(native.get_tools)(context)) == {"write_probe"}
+        with pytest.raises(ModelRetry, match="no longer have permission"):
+            async_to_sync(native.call_tool)("lookup", {}, context, advertised["lookup"])
+        other_native = toolsets_module.toolsets_for_session(second)[0]
+        assert set(async_to_sync(other_native.get_tools)(context)) == {"lookup", "write_probe"}
+
+    with pytest.raises(ValidationError, match="eligible tool"):
+        first.set_tool_enabled(str(unselected.sqid), True, actor=owner)
+    first.set_tool_enabled(str(tool.sqid), True, actor=owner)
+    with actor_context(principal):
+        assert set(async_to_sync(native.get_tools)(context)) == {"lookup", "write_probe"}
+        assert async_to_sync(native.call_tool)("lookup", {}, context, advertised["lookup"]) == "Tool result"
+    with system_context(reason="test runtime posture changes after tool advertisement"):
+        Agent.objects.filter(pk=agent.pk).update(runtime_class="pydantic_restricted")
+    with actor_context(principal), pytest.raises(ModelRetry, match="no longer have permission"):
+        async_to_sync(native.call_tool)("write_probe", {}, context, advertised["write_probe"])
+
+
 def test_native_tool_grants_run_as_agent_service_user_and_regate(
     db: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -174,7 +239,7 @@ def test_native_tool_grants_run_as_agent_service_user_and_regate(
         return {"created_by_id": probe.created_by_id}
 
     registry = _registered_server((read_sessions, True), (write_probe, False))
-    monkeypatch.setattr(toolsets_module, "mcp_server", lambda: registry)
+    monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
 
     with system_context(reason="test native tool catalogue"):
         read_row = MCPTool.objects.create(server=server_row, name="read_sessions")
@@ -293,7 +358,7 @@ def test_general_turn_discovers_granted_tools_without_the_reader_bundle(
         return "Remote"
 
     remote.tool(forbidden, name="remote_forbidden")
-    monkeypatch.setattr(toolsets_module, "mcp_server", lambda: registry)
+    monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
     monkeypatch.setattr(toolsets_module, "_transport_for", lambda _server, _agent: remote)
 
     visible_requests: list[set[str]] = []
@@ -337,7 +402,7 @@ def test_general_turn_discovers_granted_tools_without_the_reader_bundle(
             yield "Done."
 
     model = FunctionModel(stream_function=respond, profile=ModelProfile(supported_native_tools=frozenset()))
-    monkeypatch.setattr(Agent, "inference_model", lambda selected: model)
+    monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: model)
     session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
     turn = session.post("Use the available probe tools.", actor=owner)
     run_session.run(session.pk)
@@ -394,7 +459,7 @@ def test_discovered_tools_use_catalogue_approval_for_direct_and_selected_grants(
             else:
                 remote.tool(probe, name=name)
 
-    monkeypatch.setattr(toolsets_module, "mcp_server", lambda: registry)
+    monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
     monkeypatch.setattr(toolsets_module, "_transport_for", lambda _server, _agent: remote)
     session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
     expected = {"direct_approval", "selected_approval", "remote_approval"}
@@ -728,7 +793,6 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     registry = FastMCP(name="production-reader-path")
     register_resource_tools(registry)
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
-    monkeypatch.setattr(toolsets_module, "mcp_server", lambda: registry)
 
     async def execute_probe(
         schema: str,
@@ -817,7 +881,7 @@ def test_native_tool_error_mapping_and_ceiling(
         (huge_result, True), (explode_secret, True), (typed_echo, True), (body_validation_error, True),
         (write_with_sources, False),
     )
-    monkeypatch.setattr(toolsets_module, "mcp_server", lambda: registry)
+    monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
     with system_context(reason="test native errors grant"):
         rows = [
             MCPTool.objects.create(server=server_row, name=name)
@@ -928,7 +992,7 @@ def test_graphql_read_hint_cannot_override_structural_mutation_posture(
     )
     registry = FastMCP(name="structural-posture")
     registry.add_tool(registered)
-    monkeypatch.setattr(toolsets_module, "mcp_server", lambda: registry)
+    monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
 
     native = AngeeToolset(
         ToolGrantAccess(agent.principal_subject()),

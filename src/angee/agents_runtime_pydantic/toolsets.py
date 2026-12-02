@@ -33,10 +33,9 @@ from rebac import PermissionDenied, SubjectRef, actor_context
 
 from angee.agents.constants import BUILTIN_MCP_ANGEE
 from angee.agents.grants import accessible_tool_grant_ids, allowed_tools
+from angee.agents.models import SessionStatus
 from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.base.serialization import canonical_json, json_safe
-from angee.mcp.graphql import require_actor_tool
-from angee.mcp.server import mcp_server
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 
 MAX_TOOL_RESULT_CHARS = 32_000
@@ -56,6 +55,7 @@ class ToolGrantAccess:
 
     agent: SubjectRef
     selected_only: bool = False
+    session: Any = None
     _granted_task: asyncio.Task[frozenset[str]] | None = field(default=None, init=False, repr=False)
 
     async def granted_ids(self) -> frozenset[str]:
@@ -73,20 +73,30 @@ class ToolGrantAccess:
         granted = await self.granted_ids()
         return await sync_to_async(allowed_tools, thread_sensitive=True)(
             self.agent, server_sqid, names, advertised_ids=granted,
-            selected_only=self.selected_only,
+            selected_only=self.selected_only, session=self.session,
             allows_approval=not self.selected_only,
         )
 
-    async def check(self, server_sqid: str, tool_name: str, *, approved: bool) -> None:
-        """Re-gate one invocation so revocation beats stale advertisement."""
+    async def check(self, server_sqid: str, tool_name: str, *, approved: bool) -> bool:
+        """Re-gate one invocation and return its current native read-only posture."""
 
-        allowed = await sync_to_async(allowed_tools, thread_sensitive=True)(
-            self.agent, server_sqid, (tool_name,),
-            selected_only=self.selected_only,
-            allows_approval=approved and not self.selected_only,
-        )
-        if not allowed:
-            raise PermissionDenied(f"Agent may not use tool {tool_name!r}.")
+        def permitted() -> bool:
+            session = self.session
+            restricted = self.selected_only
+            if session is not None:
+                session = type(session).system_queryset().select_related("agent").filter(pk=session.pk).first()
+                if session is None or session.status == SessionStatus.CLOSED or session.agent.chat_runtime_blocker():
+                    raise PermissionDenied("The conversation is unavailable.")
+                restricted = restricted or session.agent.runtime_backend.native_read_tools_only
+            allowed = allowed_tools(
+                self.agent, server_sqid, (tool_name,), selected_only=restricted,
+                allows_approval=approved and not restricted, session=session,
+            )
+            if not allowed:
+                raise PermissionDenied(f"Agent may not use tool {tool_name!r}.")
+            return restricted
+
+        return await sync_to_async(permitted, thread_sensitive=True)()
 
 
 @dataclass
@@ -105,16 +115,13 @@ class AngeeToolset(AbstractToolset[Any]):
     async def get_tools(self, ctx: Any) -> dict[str, ToolsetTool[Any]]:
         """Advertise the one accessible grant set intersected with the live registry."""
 
-        server = await sync_to_async(mcp_server, thread_sensitive=True)()
+        catalogue = apps.get_model("agents", "MCPTool").objects
         tools: dict[str, ToolsetTool[Any]] = {}
-        registered_tools = sorted(await server.list_tools(run_middleware=False), key=lambda item: item.name)
+        registered_tools = await catalogue.registered_native_tools(read_only=self.access.selected_only)
         advertised = await self.access.advertised_tools(self.server_sqid, tuple(tool.name for tool in registered_tools))
         for registered in registered_tools:
             name = registered.name
             if name not in advertised:
-                continue
-            read_only = require_actor_tool(registered)
-            if self.access.selected_only and not read_only:
                 continue
             annotations = registered.annotations
             assert annotations is not None
@@ -150,13 +157,11 @@ class AngeeToolset(AbstractToolset[Any]):
         if tool.toolset is not self or tool.tool_def.name != name:
             raise TypeError("AngeeToolset received a tool it did not advertise.")
         try:
-            await self.access.check(self.server_sqid, name, approved=ctx.tool_call_approved)
-            server = await sync_to_async(mcp_server, thread_sensitive=True)()
-            registered = await server.get_tool(name)
+            restricted = await self.access.check(self.server_sqid, name, approved=ctx.tool_call_approved)
+            catalogue = apps.get_model("agents", "MCPTool").objects
+            registered = await catalogue.registered_native_tool(name, read_only=restricted)
             if registered is None:
-                raise PermissionDenied("The registered tool is unavailable.")
-            if self.access.selected_only and not require_actor_tool(registered):
-                raise PermissionDenied("This chat may only call read tools.")
+                raise PermissionDenied("The native tool is unavailable.")
         except (DjangoPermissionDenied, PermissionDenied) as error:
             raise ModelRetry("You no longer have permission to use this tool.") from error
 
@@ -178,12 +183,12 @@ class AngeeToolset(AbstractToolset[Any]):
             raise call_error
         assert result is not None
         value = _bounded_tool_result(_tool_result_value(result))
-        if self.access.selected_only and isinstance(value, str) and value.endswith(TOOL_RESULT_TRUNCATED):
+        if restricted and isinstance(value, str) and value.endswith(TOOL_RESULT_TRUNCATED):
             raise ModelRetry("The tool result was too large. Narrow the query and try again.")
         sources = (result.meta or {}).get(PUBLIC_SOURCES_META)
         if isinstance(sources, dict):
             if len(canonical_json(json_safe(sources))) > MAX_TOOL_RESULT_CHARS:
-                if self.access.selected_only:
+                if restricted:
                     raise ModelRetry("The tool source metadata was too large. Narrow the query and try again.")
                 return ToolReturn(value, content="Source metadata was omitted because it exceeded the size limit.")
             return ToolReturn(value, metadata={PUBLIC_SOURCES_META: sources})
@@ -232,14 +237,16 @@ def toolsets_for_session(session: Any) -> list[Any]:
 
     agent = session.agent
     restricted = agent.runtime_backend.native_read_tools_only
-    access = ToolGrantAccess(agent.principal_subject(), selected_only=restricted)
+    access = ToolGrantAccess(agent.principal_subject(), selected_only=restricted, session=session)
     builtin = apps.get_model("agents", "MCPServer").objects.builtin()
     native = AngeeToolset(access, str(builtin.sqid))
     if restricted:
         return [native]
 
     selected: dict[Any, set[str]] = defaultdict(set)
-    external = agent.mcp_tools.filter(enabled=True).exclude(server_id=builtin.pk)
+    external = agent.mcp_tools.filter(enabled=True).exclude(
+        server_id=builtin.pk,
+    ).exclude(pk__in=session.disabled_tool_ids())
     for server_id, name in external.values_list("server_id", "name"):
         selected[server_id].add(name)
 

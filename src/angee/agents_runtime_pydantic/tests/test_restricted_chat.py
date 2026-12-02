@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
@@ -24,12 +26,14 @@ from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.models.test import TestModel
 from rebac import RelationshipTuple, current_actor, system_context, to_object_ref, write_relationships
 
+from angee.agents import models as agent_models
 from angee.agents.context import admitted_view_context, render_view_context
 from angee.agents.models import AgentLifecycle, RuntimeStatus, TurnStatus
 from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.agents.tasks import run_session
 from angee.agents.testing.providers import make_provider
 from angee.agents.testing.schemas import console_schema
+from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
 from angee.agents_runtime_pydantic import runner as runner_module
 from angee.agents_runtime_pydantic import toolsets as toolsets_module
 from angee.graphql.testing.documents import execute_schema, result_data
@@ -121,7 +125,7 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
                 write_relationships([
                     RelationshipTuple(resource=to_object_ref(row), relation="grantee", subject=principal),
                 ])
-    monkeypatch.setattr(toolsets_module, "mcp_server", lambda: registry)
+    monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
     native_request = TestModel.request
 
     async def check_request(model: TestModel, messages: list[ModelMessage], *args: Any, **kwargs: Any) -> Any:
@@ -130,7 +134,9 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
         return await native_request(model, messages, *args, **kwargs)
 
     monkeypatch.setattr(TestModel, "request", check_request)
-    monkeypatch.setattr(Agent, "inference_model", lambda selected: TestModel(custom_output_text="Invented answer"))
+    monkeypatch.setattr(
+        Agent, "inference_model", lambda _agent, _model: TestModel(custom_output_text="Invented answer"),
+    )
     with pytest.raises(ValidationError, match="only supports native read tools"):
         server.bearer_for(agent)
 
@@ -184,6 +190,99 @@ def test_deployment_approval_guards_view_identity_and_new_turns(
     assert render_view_context(agent, envelope) == ""
     with pytest.raises(ValidationError, match="not approved"):
         session.post("Refused destination", actor=caller)
+
+
+def test_session_model_binds_approved_provider_and_stays_reachable_after_default_revocation(
+    settings: Any, monkeypatch: pytest.MonkeyPatch, capture_tasks: list[Any],
+) -> None:
+    admin = create_platform_admin("session-model-admin")
+    agent, default = _chat(settings, owner=admin)
+    local = make_provider("alternate-local", backend_class="ollama", credential=None)
+    hosted = make_provider(
+        "alternate-hosted", backend_class="openai", credential=None, base_url="https://api.openai.com/v1",
+    )
+    with system_context(reason="test session model catalogue"):
+        MCPServer.objects.builtin(create=True)
+        alternate = InferenceModel.objects.create(provider=local, name="alternate", max_output_tokens=27)
+        incompatible = InferenceModel.objects.create(provider=hosted, name="hosted-without-credential")
+        credential = make_provider("override-credential-source").credential
+        agent.inference_credential = credential
+        agent.save(update_fields=["inference_credential"])
+    session = AgentSession.objects.start(agent, actor=admin, user=admin, context={})
+    with pytest.raises(ValidationError, match="not approved"):
+        session.select_model(str(alternate.sqid), actor=admin)
+
+    default_deployment, alternate_deployment = default.deployment_identity(), alternate.deployment_identity()
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {
+        "protected_chat": [default_deployment, alternate_deployment, incompatible.deployment_identity()],
+    }
+    with pytest.raises(ValidationError, match="requires a credential"):
+        session.select_model(str(incompatible.sqid), actor=admin)
+    session.select_model(str(alternate.sqid), actor=admin)
+
+    bindings: list[tuple[str, Any]] = []
+    requests: list[tuple[int, list[ModelMessage]]] = []
+
+    @asynccontextmanager
+    async def native_model(
+        _backend: OllamaInferenceBackend, handle: str, *, credential: Any = None,
+    ) -> AsyncIterator[FunctionModel]:
+        bindings.append((handle, credential.pk if credential is not None else None))
+
+        def respond(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+            requests.append((info.model_settings["max_tokens"], messages))
+            return ModelResponse(parts=[TextPart("Selected model answered.")])
+
+        yield FunctionModel(respond)
+
+    monkeypatch.setattr(OllamaInferenceBackend, "model", native_model)
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [alternate_deployment]}
+    settings.ANGEE_AGENT_PROTECTED_VIEW_RESOURCES = ["agents/agent"]
+    catalogue = console_schema()
+    result = result_data(execute_schema(
+        catalogue, "{ chat_agents { agent_id can_start session_id } }", user=admin,
+    ))
+    assert result["chat_agents"] == [{
+        "agent_id": str(agent.sqid), "can_start": False, "session_id": str(session.sqid),
+    }]
+    endpoint = result_data(execute_schema(
+        catalogue,
+        "mutation($id: ID!) { agent_chat_endpoint(id: $id) { can_start session_bootstrap { session_id } } }",
+        {"id": str(agent.sqid)},
+        user=admin,
+    ))
+    assert endpoint == {"agent_chat_endpoint": {
+        "can_start": False, "session_bootstrap": {"session_id": str(session.sqid)},
+    }}
+    with pytest.raises(ValidationError, match="not approved"):
+        session.select_model(None, actor=admin)
+    envelope = {"kind": "record", "type": "agents/agent", "sqid": str(agent.sqid)}
+    turn = session.post("Which model answered?", context=envelope, actor=admin)
+    run_session.run(session.pk)
+    with system_context(reason="test effective model outcome"):
+        turn.refresh_from_db()
+        assert turn.status == TurnStatus.COMPLETED, turn.error
+        assert turn.text == "Selected model answered."
+    assert bindings == [(alternate.provider_model_name, None)]
+    assert requests[0][0] == 27
+    assert any(
+        isinstance(part, UserPromptPart) and str(agent.sqid) in str(part.content)
+        for message in requests[0][1] for part in message.parts
+    )
+
+    continuing = AgentSession.objects.post_to_specialist(
+        user=admin, agent_id=str(agent.sqid), session_id=str(session.sqid),
+        text="Continue with the session model", idempotency_key="session-model-continues",
+    )
+    run_session.run(continuing.session_id)
+    assert bindings[-1] == (alternate.provider_model_name, None)
+
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [default_deployment]}
+    with pytest.raises(ValidationError, match="not approved"):
+        session.post("Refuse the revoked override", actor=admin)
+    session.select_model(None, actor=admin)
+    run_session.run(session.post("Use the default", actor=admin).session_id)
+    assert bindings[-1] == (default.provider_model_name, credential.pk)
 
 
 def test_deployment_approval_uses_the_effective_sdk_model(settings: Any) -> None:
@@ -248,7 +347,7 @@ def test_restricted_history_retains_native_dialogue_and_paired_tool_ids(
     with system_context(reason="test bounded restricted tools"):
         server = MCPServer.objects.builtin(create=True)
         agent.mcp_tools.add(MCPTool.objects.create(server=server, name="probe"))
-    monkeypatch.setattr(toolsets_module, "mcp_server", lambda: registry)
+    monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
 
     requests: list[list[ModelMessage]] = []
 
@@ -269,7 +368,7 @@ def test_restricted_history_retains_native_dialogue_and_paired_tool_ids(
             return ModelResponse(parts=[TextPart("Please narrow the search.")])
         return ModelResponse(parts=[TextPart("The answer.")])
 
-    monkeypatch.setattr(Agent, "inference_model", lambda selected: FunctionModel(respond))
+    monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(respond))
     session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
     for prompt, expected in (("Find details", "The answer."), ("Follow-up", "The answer."),
                              ("List sources", "Please narrow the search.")):
@@ -307,7 +406,7 @@ def test_restricted_history_marks_oversized_dialogue_and_refuses_an_overbudget_c
         return ModelResponse(parts=[TextPart("A short answer.")])
 
     monkeypatch.setattr(runner_module, "toolsets_for_session", lambda selected: [])
-    monkeypatch.setattr(Agent, "inference_model", lambda selected: FunctionModel(respond))
+    monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(respond))
     accepted = session.post("é" * 24_000, actor=owner)
     run_session.run(session.pk)
     with system_context(reason="test restricted dialogue replay"):

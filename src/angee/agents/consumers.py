@@ -89,9 +89,9 @@ class _AgentACPConsumer(AsyncWebsocketConsumer):
                 self.scope["url_route"]["kwargs"]["agent"],
                 queryset=model.objects.with_actor(user).with_action("connect"),
             )
-            if agent is None or agent.chat_blocker() is not None:
+            if agent is None or not agent.runs_in_process:
                 return None
-            return agent if agent.runtime_backend.allows_chat_for(user) else None
+            return agent if agent.supports_chat_for(user, reconnecting=True) else None
 
     async def validate_session(self) -> bool:
         # Refresh the store itself: Channels' connection-scoped session has cached

@@ -44,6 +44,8 @@ logger = logging.getLogger(__name__)
 SESSION_PAGE_SIZE = 50
 _TRANSCRIPT_BATCH_SIZE = 100
 _CURSOR_SALT = "agents.acp.sessions"
+_AGENT_DEFAULT = "_agent_default"
+_TOOL_PREFIX = "tool:"
 STOP_REASONS = {
     str(TurnStatus.COMPLETED): "end_turn",
     str(TurnStatus.CANCELED): "cancelled",
@@ -91,6 +93,7 @@ class _Attachment:
     turns: dict[str, _Delivery] = field(default_factory=dict)
     pending: dict[str, Any] = field(default_factory=dict)
     state: tuple[str, str | None] | None = None
+    config_options: list[dict[str, Any]] | None = None
 
     def observe(self, turn: Any) -> None:
         turn_id = str(turn.sqid)
@@ -105,6 +108,7 @@ class SessionAgent(ABC):
     schema: Any
     notification_schema: Any
     config_id_key: str
+    boolean_config = True
 
     def __init__(self, connection: Any, user: Any, agent: Any, close_socket: Callable[..., Any]) -> None:
         self.connection = connection
@@ -145,7 +149,7 @@ class SessionAgent(ABC):
         return self.schema.NewSessionResponse.model_validate(
             {
                 "sessionId": str(session.sqid),
-                "configOptions": await self._db(self._config_options, session),
+                "configOptions": await self._configuration_snapshot(session),
             }
         )
 
@@ -201,7 +205,7 @@ class SessionAgent(ABC):
     async def _resume(self, session_id: str, *, replay: bool, response: Any) -> Any:
         session = await self._db(self._session, session_id)
         await self._attach(session, replay=replay, current_state=True)
-        return response.model_validate({"configOptions": await self._db(self._config_options, session)})
+        return response.model_validate({"configOptions": await self._configuration_snapshot(session)})
 
     @rpc_operation
     async def prompt(self, session_id: str, prompt: list[Any], **kwargs: Any) -> Any:
@@ -246,28 +250,62 @@ class SessionAgent(ABC):
         return self.schema.CloseSessionResponse.model_validate({})
 
     def _config_options(self, session: Any) -> list[dict[str, Any]]:
-        model = session.agent.readable_model_handle(self.user)
-        return (
-            [
-                {
-                    "type": "select",
-                    self.config_id_key: "model",
-                    "name": "Model",
-                    "category": "model",
-                    "currentValue": model,
-                    "options": [{"value": model, "name": model}],
-                }
-            ]
-            if model
-            else []
-        )
+        actor = self.user
+        model = session.readable_model(actor)
+        model_options: list[dict[str, str]] = []
+        current_model: str | None = None
+        if session.may_select_model(actor):
+            available = {str(choice.sqid): choice for choice in session.selectable_models(actor)}
+            default = session.readable_model(actor, inherited=True)
+            if default is not None and str(default.sqid) in available:
+                model_options.append({
+                    "value": _AGENT_DEFAULT,
+                    "name": f"Agent default ({default})",
+                })
+            model_options.extend(
+                {"value": public_id, "name": str(choice)} for public_id, choice in available.items()
+            )
+            if model_options:
+                current_model = str(model.sqid) if model is not None and session.model_override_id else _AGENT_DEFAULT
+        if current_model is None and model is not None:
+            current_model = session.agent.runtime_backend.model_handle(model)
+            model_options = [{"value": current_model, "name": current_model}]
+        options: list[dict[str, Any]] = []
+        if current_model is not None:
+            options.append({
+                "type": "select",
+                self.config_id_key: "model",
+                "name": "Model",
+                "category": "model",
+                "currentValue": current_model,
+                "options": model_options,
+            })
+        if self.boolean_config:
+            options.extend({
+                "type": "boolean",
+                self.config_id_key: f"{_TOOL_PREFIX}{tool.sqid}",
+                "name": tool.name,
+                "category": "_angee_tools",
+                "currentValue": enabled,
+            } for tool, enabled in session.tool_choices(actor))
+        return options
 
     @rpc_operation
     async def set_config_option(self, session_id: str, config_id: str, value: Any, **kwargs: Any) -> Any:
-        session = await self._db(self._session, session_id)
-        options = await self._db(self._config_options, session)
-        if config_id != "model" or not options or value != options[0]["currentValue"]:
-            raise RequestError(-32602, "The model is chosen on the agent, not per session.")
+        def apply() -> list[dict[str, Any]]:
+            session = self._session(session_id)
+            if config_id == "model" and isinstance(value, str):
+                session.select_model(None if value == _AGENT_DEFAULT else value, actor=self.user)
+            elif self.boolean_config and config_id.startswith(_TOOL_PREFIX) and isinstance(value, bool):
+                session.set_tool_enabled(config_id.removeprefix(_TOOL_PREFIX), value, actor=self.user)
+            else:
+                raise RequestError.invalid_params({"details": "Unknown configuration option or invalid value."})
+            return self._config_options(self._session(session_id))
+
+        async with self.lock:
+            options = await self._db(apply)
+            if attachment := self.attachments.get(session_id):
+                attachment.config_options = options
         return self.schema.SetSessionConfigOptionResponse.model_validate({"configOptions": options})
 
     async def _db(
@@ -342,7 +380,7 @@ class SessionAgent(ABC):
         try:
             async with asyncio.TaskGroup() as group:
                 group.create_task(self._follow_turns())
-                group.create_task(self._follow_session_access())
+                group.create_task(self._follow_sessions())
                 group.create_task(self._follow_group_membership())
         except asyncio.CancelledError:
             raise
@@ -395,10 +433,37 @@ class SessionAgent(ABC):
                 self.attachments[session_id].observe(turn)
                 await self._deliver(session_id, turn)
 
-    async def _follow_session_access(self) -> None:
+    async def _follow_sessions(self) -> None:
         async for payload in subscribe(self.session_model, ready=self.session_ready):
-            if payload.action == "update" and payload.changed_fields == ():
+            if payload.action != "update":
+                continue
+            if payload.changed_fields == ():
                 await self._reevaluate_access(payload.id)
+            elif {"model_override", "disabled_tools", "status"}.intersection(payload.changed_fields or ()):
+                async with self.lock:
+                    await self._report_configuration(payload.id)
+
+    async def _configuration_snapshot(self, session: Any) -> list[dict[str, Any]]:
+        session_id = str(session.sqid)
+        async with self.lock:
+            options = await self._db(lambda: self._config_options(self._session(session_id)))
+            if attachment := self.attachments.get(session_id):
+                attachment.config_options = options
+            return options
+
+    async def _report_configuration(self, session_id: str) -> None:
+        attachment = self.attachments.get(session_id)
+        if attachment is None:
+            return
+
+        def read_options() -> list[dict[str, Any]] | None:
+            session = instance_from_public_id(self.session_model, session_id, queryset=self._sessions())
+            return self._config_options(session) if session is not None else None
+
+        options = await self._db(read_options, thread_sensitive=False)
+        if options is not None and options != attachment.config_options:
+            attachment.config_options = options
+            await self._update(session_id, {"sessionUpdate": "config_option_update", "configOptions": options})
 
     async def _follow_group_membership(self) -> None:
         async for payload in subscribe(self.group_model, ready=self.group_ready):
@@ -423,6 +488,7 @@ class SessionAgent(ABC):
             for sid, pk in candidates.items():
                 if pk in visible:
                     await self._notify_access(sid, "changed")
+                    await self._report_configuration(sid)
                 else:
                     await self._revoke_attachment(sid)
 
@@ -509,13 +575,22 @@ class V1SessionAgent(SessionAgent):
     schema = v1
     notification_schema = v1.SessionNotification
     config_id_key = "id"
+    boolean_config = False
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         self.waiters: dict[str, tuple[Any, asyncio.Future[Any]]] = {}
 
     @rpc_operation
-    async def initialize(self, protocol_version: int, **kwargs: Any) -> Any:
+    async def initialize(
+        self, protocol_version: int, client_capabilities: v1.ClientCapabilities | None = None, **kwargs: Any,
+    ) -> Any:
+        self.boolean_config = bool(
+            client_capabilities is not None
+            and client_capabilities.session is not None
+            and client_capabilities.session.config_options is not None
+            and client_capabilities.session.config_options.boolean is not None
+        )
         return v1.InitializeResponse.model_validate(
             {
                 "protocolVersion": 1,

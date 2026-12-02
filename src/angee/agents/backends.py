@@ -136,6 +136,8 @@ class InferenceBackend(OAuthConnectIntent, ImplBase):
     # runtime composes into the container env (see ``angee.agents.runtimes``). An
     # empty tuple means the backend declares no static-key runtime env.
     api_key_env: ClassVar[tuple[str, ...]] = ()
+    supports_native_chat: ClassVar[bool] = False
+    """Whether this backend provides the in-process model binding."""
     default_base_url: ClassVar[str] = ""
     transient_error_paths: ClassVar[tuple[str, ...]] = ()
     """Dotted vendor SDK transport failures in addition to the shared network types.

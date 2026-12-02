@@ -67,6 +67,8 @@ AgentSession = apps.get_model("agents", "AgentSession")
 AgentTurn = apps.get_model("agents", "AgentTurn")
 Group = apps.get_model("iam", "Group")
 InferenceModel = apps.get_model("agents", "InferenceModel")
+MCPServer = apps.get_model("agents", "MCPServer")
+MCPTool = apps.get_model("agents", "MCPTool")
 
 
 @pytest.fixture
@@ -116,7 +118,7 @@ class Peer:
         self.responses: dict[int, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
 
-    async def connect(self) -> dict[str, Any]:
+    async def connect(self, *, boolean_config: bool = False) -> dict[str, Any]:
         assert await self.socket.connect(timeout=5) == (True, None)
         params = {"protocolVersion": self.version}
         params.update(
@@ -124,7 +126,7 @@ class Peer:
             if self.version == 2
             else {
                 "clientInfo": {"name": "test", "version": "1"},
-                "clientCapabilities": {},
+                "clientCapabilities": {"session": {"configOptions": {"boolean": {}}}} if boolean_config else {},
             }
         )
         return await self.request("initialize", params)
@@ -163,11 +165,11 @@ class Peer:
     async def prompt(self, session_id: str, text: str) -> int:
         return await self.send("session/prompt", {"sessionId": session_id, "prompt": [{"type": "text", "text": text}]})
 
-    async def resume(self, session_id: str, *, replay: bool = True) -> None:
+    async def resume(self, session_id: str, *, replay: bool = True) -> dict[str, Any]:
         params: dict[str, Any] = {"sessionId": session_id, "cwd": "/ignored", "mcpServers": []}
         if self.version == 2 and replay:
             params["replayFrom"] = {"type": "start"}
-        await self.request("session/resume" if self.version == 2 else "session/load", params)
+        return await self.request("session/resume" if self.version == 2 else "session/load", params)
 
     async def state(self, state: str, stop: str | None = None) -> dict[str, Any]:
         def found() -> dict[str, Any] | None:
@@ -840,7 +842,7 @@ def test_model_config_and_list_are_agent_scoped(chat: Any, version: int) -> None
     """The agent's model is the one session option, offered to a reader of that model."""
     agent, owner, application, _ = chat
     # Agent ownership does not read the model; the provider's integration owner does.
-    provider = _provider("acp-model", owner=owner)
+    provider = _provider("acp-model", owner=owner, backend_class="ollama")
     with system_context(reason="test ACP selected model"):
         model = InferenceModel.objects.create(provider=provider, name="selected-model")
         Agent.objects.filter(pk=agent.pk).update(model=model)
@@ -858,9 +860,13 @@ def test_model_config_and_list_are_agent_scoped(chat: Any, version: int) -> None
         listed = await peer.request("session/list", {})
         assert [s["sessionId"] for s in listed["sessions"]] == [new, old]
         params = {"sessionId": new, "configId": "model", "value": "selected-model"}
-        selected = await peer.request("session/set_config_option", params)
-        assert selected["configOptions"][0]["currentValue"] == "selected-model"
-        for config_id, value in (("model", "other-model"), ("mode", "selected-model")):
+        config = (await peer.resume(new, replay=False))["configOptions"][0]
+        assert config["currentValue"] == "selected-model"
+        assert config["options"] == [{"value": "selected-model", "name": "selected-model"}]
+        for config_id, value, code in (
+            ("model", str(model.sqid), -32000),
+            ("mode", "selected-model", -32602),
+        ):
             error = await peer.response(
                 await peer.send(
                     "session/set_config_option",
@@ -871,7 +877,7 @@ def test_model_config_and_list_are_agent_scoped(chat: Any, version: int) -> None
                     },
                 )
             )
-            assert error["error"]["code"] == -32602
+            assert error["error"]["code"] == code
         error = await peer.response(await peer.prompt(str(other_session.sqid), "Wrong agent"))
         assert error["error"]["code"] == -32002
         if version == 1:
@@ -879,6 +885,131 @@ def test_model_config_and_list_are_agent_scoped(chat: Any, version: int) -> None
                 error = await peer.response(await peer.send(method, {"sessionId": new, "cwd": "/", "mcpServers": []}))
                 assert error["error"]["code"] == -32601
         await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_session_configuration_roundtrips_and_updates_other_connections(
+    chat: Any, runner: FakeRunner, version: int,
+) -> None:
+    agent, owner, application, _ = chat
+    admin = create_platform_admin("acp-session-config-admin")
+    provider = _provider("acp-session-models", owner=owner, backend_class="ollama")
+    manual = _provider("acp-curated-models", owner=owner)
+    with system_context(reason="test conversation settings"):
+        default = InferenceModel.objects.create(provider=provider, name="Default model")
+        alternate = InferenceModel.objects.create(provider=provider, name="Alternate model")
+        retired = InferenceModel.objects.create(provider=provider, name="Retired model", status="retired")
+        unsupported = InferenceModel.objects.create(provider=manual, name="Manual model")
+        Agent.objects.filter(pk=agent.pk).update(model=default)
+        remote = MCPServer.objects.create(name="Configuration test server", url="https://remote.invalid/mcp")
+        tool = MCPTool.objects.create(server=remote, name="selected_tool")
+        removed = MCPTool.objects.create(server=remote, name="unselected_tool")
+        agent.mcp_servers.add(remote)
+        agent.mcp_tools.add(tool)
+    admin_cookie = _cookie(admin)
+    reader_cookie = _cookie(owner)
+    tool_id = f"tool:{tool.sqid}"
+    id_key = "id" if version == 1 else "configId"
+
+    def options(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        return {option[id_key]: option for option in result["configOptions"]}
+
+    def config(session_id: str, option: str, value: str | bool) -> dict[str, Any]:
+        params = {"sessionId": session_id, "configId": option, "value": value}
+        if isinstance(value, bool):
+            return {**params, "type": "boolean"}
+        return {**params, "type": "id"} if version == 2 else params
+
+    async def changed(peer: Peer, config_id: str, value: str | bool) -> None:
+        while not any(
+            update["sessionUpdate"] == "config_option_update"
+            and options(update).get(config_id, {}).get("currentValue") == value
+            for update in peer.updates
+        ):
+            await peer.receive()
+
+    @database_sync_to_async
+    def share(session_id: str) -> None:
+        with system_context(reason="test reader joins conversation"):
+            session = AgentSession.objects.from_public_id(session_id)
+            session.system_grant_record_access("reader", owner)
+
+    async def scenario() -> None:
+        first, other_tab = (Peer(application, agent, admin_cookie, version) for _ in range(2))
+        reader = Peer(application, agent, reader_cookie, version)
+        await first.connect(boolean_config=True)
+        await other_tab.connect(boolean_config=True)
+        await reader.connect(boolean_config=True)
+        try:
+            created = await first.request("session/new", {"cwd": "/", "mcpServers": []})
+            session_id = created["sessionId"]
+            initial = options(created)
+            assert set(initial) == {"model", tool_id}
+            assert initial["model"]["currentValue"] == "_agent_default"
+            assert {choice["value"] for choice in initial["model"]["options"]} == {
+                "_agent_default", str(default.sqid), str(alternate.sqid),
+            }
+            assert initial[tool_id]["currentValue"] is True
+            assert options(await other_tab.resume(session_id, replay=False)) == initial
+            await share(session_id)
+            assert set(options(await reader.resume(session_id, replay=False))) == {"model"}
+            unrelated = await first.new()
+
+            selected = str(alternate.sqid)
+            result = await first.request("session/set_config_option", config(session_id, "model", selected))
+            assert options(result)["model"]["currentValue"] == selected
+            await changed(other_tab, "model", selected)
+            await changed(reader, "model", "Alternate model")
+            assert all(
+                set(options(update)) == {"model"} for update in reader.updates
+                if update["sessionUpdate"] == "config_option_update"
+            )
+            assert options(await first.resume(unrelated, replay=False)) == initial
+
+            response = await first.request("session/set_config_option", config(session_id, tool_id, False))
+            assert options(response)[tool_id]["currentValue"] is False
+            await changed(other_tab, tool_id, False)
+            await other_tab.socket.disconnect()
+            other_tab = Peer(application, agent, admin_cookie, version)
+            await other_tab.connect(boolean_config=True)
+            assert options(await other_tab.resume(session_id, replay=False)) == options(response)
+
+            for peer, option, value, code in (
+                (reader, "model", "_agent_default", -32000),
+                (reader, tool_id, True, -32000),
+                (first, "model", str(retired.sqid), -32602),
+                (first, "model", str(unsupported.sqid), -32602),
+                (first, "model", "stale", -32602),
+                (first, f"tool:{removed.sqid}", True, -32602),
+            ):
+                error = await peer.response(await peer.send(
+                    "session/set_config_option", config(session_id, option, value),
+                ))
+                assert error["error"]["code"] == code
+
+            await first.prompt(session_id, "A queued prompt")
+            session = await _row(session_id, admin)
+            await _wait_turn(session)
+            error = await other_tab.response(await other_tab.send(
+                "session/set_config_option", config(session_id, tool_id, True),
+            ))
+            assert error["error"]["code"] == -32602
+            await _worker(session)
+            response = await first.request("session/set_config_option", config(session_id, "model", "_agent_default"))
+            assert options(response)["model"]["currentValue"] == "_agent_default"
+            response = await first.request("session/set_config_option", config(session_id, tool_id, True))
+            assert options(response) == initial
+            await database_sync_to_async(session.close)(actor=admin)
+            error = await first.response(await first.send(
+                "session/set_config_option", config(session_id, tool_id, False),
+            ))
+            assert error["error"]["code"] == -32602
+        finally:
+            await first.socket.disconnect()
+            await other_tab.socket.disconnect()
+            await reader.socket.disconnect()
 
     asyncio.run(scenario())
 
@@ -913,7 +1044,7 @@ def test_prompt_context_reaches_each_turn_and_its_native_model_request(
         requests.append((info.instructions, request))
         yield "Reply"
 
-    monkeypatch.setattr(Agent, "inference_model", lambda selected: FunctionModel(stream_function=respond))
+    monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(stream_function=respond))
     monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected: [])
 
     async def scenario() -> None:
