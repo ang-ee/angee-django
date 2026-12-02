@@ -43,7 +43,7 @@ export function RoutedAgentChat({ active = true, roster, ...chat }: RoutedAgentC
     if (location.pathname !== pathnameRef.current) return;
     const selected = routeSearchParam(location.search, SESSION_SEARCH_KEY);
     // A Back/Forward intent entered while creation was pending has priority.
-    if (!selected || selected === previousId) writeSession(id, origin === "first-send");
+    if (!selected || selected === previousId) writeSession(id, origin === "first-send" || previousId === null);
   }, [router, writeSession]);
   return <AgentChat
     {...chat}
@@ -79,7 +79,7 @@ function RoutedSessionNavigation({
   }, [selectedId, sessions, writeSession]);
   const node = React.useMemo(() => <div className="flex h-full min-h-0 flex-col">
     {roster}
-    <AgentSessionsRail sessions={{ ...sessions, select: (id) => writeSession(id, false) }} />
+    <AgentSessionsRail sessions={{ ...sessions, select: (id) => writeSession(id, sessions.currentId === null) }} />
   </div>, [roster, sessions, writeSession]);
   return <PrimaryPanePublisher node={node} />;
 }
