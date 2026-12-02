@@ -12,6 +12,11 @@ export const enAgentsMessages: Record<string, string> = {
   "agent.columnRuntime": "Runtime",
   "agent.modelTemplates": "Model & operator templates",
   "agent.modelPrivate": "Model configured (details restricted)",
+  "agent.tools": "Tools",
+  "agent.mcpToolsDescription":
+    "Select individual tools. The restricted runtime uses eligible native read tools. Angee data access follows the agent’s permissions.",
+  "agent.mcpServersDescription": "Connect MCP servers for runtimes that support them.",
+  "agent.resourceReaderDescription": "Enable the generated resource readers on compatible in-process runtimes.",
   "agent.provisioningInputs": "Provisioning inputs",
   "agent.tabService": "Service",
   "agent.tabWorkspace": "Workspace",
@@ -27,10 +32,11 @@ export const enAgentsMessages: Record<string, string> = {
   "home.intro": "I'm {name}, your chief of staff. Let's make progress on what matters to you.",
   "home.setup": "Choose a model and provision Angee to start a conversation.",
   "home.unavailable": "Choose from the templates available to you to create your assistant.",
-  "home.configure": "Set up Angee",
+  "home.setupAction": "Set up Angee",
+  "home.configure": "Configure Angee",
   "home.loadFailed": "Could not load your assistant.",
 
-  // AgentChat — the live ACP chat surface (header, composer, settings cog).
+  // AgentChat — the live ACP chat surface (header, composer, conversation menu).
   "chat.title": "Agent",
   "chat.resolving": "Connecting to your agent…",
   "chat.empty": "Ask the agent about your work.",

@@ -121,6 +121,31 @@ describe("agent record page", () => {
     }
   });
 
+  test("the routed Tools pane shows the native tool, server and reader controls", async () => {
+    const writable = { readable: true, aggregatable: false, creatable: true, updatable: true, requiredOnCreate: false };
+    const resources = [
+      testDataResource(AGENT_MODEL, { fields: [
+        { ...writable, name: "mcp_tools", kind: "list", relationModelLabel: "agents.MCPTool" },
+        { ...writable, name: "mcp_servers", kind: "list", relationModelLabel: "agents.MCPServer" },
+        { ...writable, name: "resource_reader", kind: "scalar", scalar: "Boolean" },
+      ] }),
+      testDataResource("agents.MCPTool"),
+      testDataResource("agents.MCPServer"),
+    ];
+    mocks.formRecord = {
+      id: "agt_test", name: "Test agent", can_chat: true, runs_in_process: true,
+      expects_service: false, permissions: ["connect", "write"], mcp_tools: [], mcp_servers: [], resource_reader: false,
+    };
+    mocks.requestedTab = "tools";
+    render(<Provider resources={resources}><ToastProvider><AgentsPage /></ToastProvider></Provider>);
+
+    expect((await screen.findByRole("tab", { name: "Tools" })).getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByRole("combobox", { name: /mcp tools/i })).toBeTruthy();
+    expect(screen.getByRole("combobox", { name: /mcp servers/i })).toBeTruthy();
+    expect(screen.getByRole("switch", { name: /resource reader/i })).toBeTruthy();
+    expect(screen.queryByText("Test agent conversation")).toBeNull();
+  });
+
   test("explains a saved private model without making the picker depend on draft values", async () => {
     mocks.formRecord = { id: "agt_test", name: "Test agent", model: null, model_configured: true };
     render(<Provider><ToastProvider><AgentsPage /></ToastProvider></Provider>);

@@ -110,8 +110,21 @@ test("the embedded widget chats without publishing a route or shell pane", async
 test("an unconfigured assistant offers its own setup record only to an editor", async () => {
   mount({ homeAgent: { ...ready, can_chat: false, can_configure: true } });
   const setup = await screen.findByRole("link", { name: "Set up Angee" });
-  expect(setup.getAttribute("href")).toBe("/agents/agt-1");
+  expect(setup.getAttribute("href")).toBe("/agents/agt-1?recordTab=tools");
   expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+test.each([true, false])("a running assistant offers tools configuration according to write access (%s)", async (canConfigure) => {
+  mount({ homeAgent: { ...ready, can_configure: canConfigure } });
+  fireEvent.click(await screen.findByRole("button", { name: "Conversation options" }));
+  await screen.findByRole("menuitem", { name: "Session settings" });
+
+  if (canConfigure) {
+    const configure = screen.getByRole("menuitem", { name: "Configure Angee" });
+    expect(configure.getAttribute("href")).toBe("/agents/agt-1?recordTab=tools");
+  } else {
+    expect(screen.queryByRole("menuitem", { name: "Configure Angee" })).toBeNull();
+  }
 });
 
 test("an unavailable assistant shows the greeting and links to templates", async () => {

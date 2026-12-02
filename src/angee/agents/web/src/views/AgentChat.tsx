@@ -41,6 +41,8 @@ export interface AgentChatProps {
   view?: AgentChatView;
   presentation?: "panel" | "page";
   welcome?: React.ReactNode;
+  /** Additional items in the conversation overflow menu. */
+  conversationMenuItems?: React.ReactNode;
   modelHandle?: string;
   agents?: readonly AgentRosterItem[];
   onSelectAgent?: (id: string) => void;
@@ -83,6 +85,7 @@ function AgentChatContent({
   view,
   presentation = "panel",
   welcome,
+  conversationMenuItems,
   modelHandle,
   agents,
   onSelectAgent,
@@ -192,6 +195,7 @@ function AgentChatContent({
             <ActionTrigger glyph="link" onClick={reconnect} disabled={operationPending}>
               {t("chat.reconnect")}
             </ActionTrigger>
+            {conversationMenuItems}
             <SettingsDialog
               open={settingsOpen}
               onOpenChange={setSettingsOpen}
