@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable
+from collections.abc import Iterable
 from typing import Any, ClassVar, Self, TypeVar
 
 from django.core import checks
@@ -34,8 +34,8 @@ class _AppendOnlyWritesMixin(ClosedUpdateQuerySet[_ModelT], OwnerDeleteQuerySet[
         batch_size: int | None = None,
         ignore_conflicts: bool = False,
         update_conflicts: bool = False,
-        update_fields: Collection[str] | None = None,
-        unique_fields: Collection[str] | None = None,
+        update_fields: Iterable[str] | None = None,
+        unique_fields: Iterable[str] | None = None,
     ) -> list[_ModelT]:
         """Reject conflict handling before asking the owner to admit inserts."""
 

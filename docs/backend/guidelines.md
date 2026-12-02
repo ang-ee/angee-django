@@ -751,8 +751,8 @@ data through REBAC, never a queryset bypass.
   Storage's [`check_derived_permissions`](../../src/angee/storage/checks.py)
   (`storage.E001`) also seals `inherit_visibility`, so only the drive's sharers
   can restore file inheritance.
-- **One user identity for authorization and attribution.** Every person and
-  agent acts as its own `AUTH_USER_MODEL` row. Workflows also act as their linked
+- **One user identity for authorization and attribution.** An
+  `AUTH_USER_MODEL` row identifies each execution actor. Workflows use their linked
   `kind=service` user for trigger admission and triggered runs; source-declared
   grants give that user its reach. The enabling user must have workflow write
   access and each target's delegation permission, but is not the runtime actor.
@@ -770,13 +770,17 @@ data through REBAC, never a queryset bypass.
   an implicit permission on the enabling user. Workflow monitoring grants
   readers access to triggered runs; per-reader record references remain redacted
   when their target is no longer readable.
-  An agent's `kind=service` account is selected by
-  `Agent.principal_subject()`; permissions and audit stamps use
-  that same user. The agent's reach is its grants, independent of its owner's
-  reach. Service users satisfy `authenticated` and `auth/user:*` like other
-  users. `actor_user_id` converts the canonical PK subject ID to its FK type
-  without a database lookup. See the glossary's Principal/Actor/Service
-  account entries.
+  [`Agent.principal_subject()`](../../src/angee/agents/models.py) names the
+  agent's linked service user. Service-user runtimes use that account for
+  permission checks and audit stamps. In protected chat,
+  [`AgentSession.execution_actor()`](../../src/angee/agents/models.py)
+  requires the original active human caller. The linked service user
+  identifies selected tool grants through
+  [`allowed_tool_names()`](../../src/angee/agents/grants.py), and the tool
+  body reads as the caller. Service users satisfy `authenticated` and
+  `auth/user:*` like other users. `actor_user_id` converts the canonical PK
+  subject ID to its FK type without a database lookup. See the glossary's
+  Principal, Actor and Service account entries.
 - **Model-backed authorization IDs are primary keys.** Use the native
   `to_object_ref(instance)` and `to_subject_ref(instance)` APIs; Angee models
   retain the library's `pk` identity default. Sqids are public representations
@@ -1646,10 +1650,13 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   instance deletion overrides do not protect against every collector path; choose
   FK policies deliberately, including generic relations that can cascade into
   retained rows. This is a modelling rule, not a mechanical system check. Generic collection-update guards share
-  [`ClosedUpdateQuerySet`](../../src/angee/base/querysets.py). Its closed
-  `update`/`bulk_update` rule and protected `owner_update` live together; compose
-  that guard before downstream policy and native capture. Bank identity-style
-  models can reuse this edit policy while retaining their own insert/delete rules.
+  [`ClosedUpdateQuerySet`](../../src/angee/base/querysets.py).
+  `validate_collection_update` guards `update`, `bulk_update` and conflict
+  updates through `bulk_create`. The default closes collection edits, and
+  a model can admit specific fields through that single hook. Compose the
+  guard before downstream policy and native capture. The protected
+  `owner_update` retains the validated owner and collector paths. Models
+  keep their own insert and delete rules.
   Retained models compose [`AppendOnlyModel`](../../src/angee/base/models/append_only.py) and
   their default managers compose `AppendOnlyQuerySet`. The model closes ordinary instance
   writes and declares a guarded base manager through `Meta.base_manager_name`;

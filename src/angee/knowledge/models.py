@@ -623,6 +623,7 @@ class MarkdownImportEntry(Composable, models.Model, concrete=True):
 
     class Meta:
         abstract = True
+        verbose_name_plural = "markdown import entries"
         constraints = (
             models.UniqueConstraint(fields=("source", "path"), name="uniq_knowledge_markdown_import_path"),
         )

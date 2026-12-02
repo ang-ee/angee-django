@@ -218,32 +218,11 @@ class RosterEntry:
 class _RoundRequesterWrites(ClosedUpdateQuerySet):
     """Reserve requester identity changes for the round's locked instance owner."""
 
-    def update(self, **kwargs: Any) -> int:
-        if {"requester_party", "requester_party_id"}.intersection(kwargs):
+    def validate_collection_update(self, fields: Iterable[str], *, operation: str) -> None:
+        """Permit collection edits of fields that do not change requester identity."""
+
+        if {"requester_party", "requester_party_id"}.intersection(fields):
             raise ValidationError({"requester_party": "Change requester identity through the round instance."})
-        return self.owner_update(**kwargs)
-
-    def bulk_update(self, objs: Any, fields: Any, *args: Any, **kwargs: Any) -> int:
-        """Keep native batch edits subject to the requester update guard."""
-
-        return super(ClosedUpdateQuerySet, self).bulk_update(objs, fields, *args, **kwargs)
-
-    def bulk_create(
-        self,
-        objs: Iterable[Any],
-        batch_size: int | None = None,
-        ignore_conflicts: bool = False,
-        update_conflicts: bool = False,
-        update_fields: Iterable[str] | None = None,
-        unique_fields: Iterable[str] | None = None,
-    ) -> list[Any]:
-        fields = tuple(update_fields) if update_fields is not None else None
-        unique = tuple(unique_fields) if unique_fields is not None else None
-        if update_conflicts and {"requester_party", "requester_party_id"}.intersection(fields or ()):
-            raise ValidationError({"requester_party": "Change requester identity through the round instance."})
-        return super(ClosedUpdateQuerySet, self).bulk_create(
-            objs, batch_size, ignore_conflicts, update_conflicts, fields, unique,
-        )
 
 
 class _RoundBaseQuerySet(_RoundRequesterWrites, AngeeHistoryUnscopedQuerySet):

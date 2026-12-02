@@ -1257,7 +1257,7 @@ class MCPTool(AuditMixin, AngeeDataModel, concrete=True):
 class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
     """Own the current actor's chat-agent selection."""
 
-    def callable_for_user(self, user: Any) -> Iterator[AgentT]:
+    def callable_for_user(self, user: Any, *, owned_only: bool = False) -> Iterator[AgentT]:
         """Yield ready agents the authenticated caller may open, most recent first."""
 
         if not is_authenticated(user) or not user.is_active:
@@ -1269,6 +1269,8 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
             .select_related("model__provider__vendor")
             .order_by("-updated_at", "-pk")
         )
+        if owned_only:
+            candidates = candidates.filter(owner_id=user.pk)
         for agent in candidates:
             if (is_admin or not agent.runtime_backend.chat_requires_admin) and agent.can_chat:
                 if not agent.runtime_backend.reads_as_user or user.is_person:
@@ -1293,13 +1295,8 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
         user_id = actor_user_id(current_actor())
         if user_id is None:
             return None
-        with system_context(reason="agents.chat_for_actor"):
-            candidates = (
-                self.filter(owner_id=user_id, is_template=False, runtime_status=RuntimeStatus.RUNNING)
-                .select_related("model")
-                .order_by("-updated_at", "-pk")
-            )
-            return next((agent for agent in candidates if agent.can_chat), None)
+        user = get_user_model()._base_manager.filter(pk=user_id).first()
+        return next(self.callable_for_user(user, owned_only=True), None)
 
 
 class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, AngeeDataModel, concrete=True):

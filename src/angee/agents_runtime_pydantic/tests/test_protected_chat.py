@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from asgiref.sync import sync_to_async
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
@@ -254,3 +255,22 @@ def test_roster_selects_current_binding_and_leaves_other_history_readable(settin
     results = roster()
     assert results["chat_agents"] == [{"session_id": str(current.sqid)}]
     assert {row["id"] for row in results["agent_sessions"]} == {str(row.sqid) for row in (previous, current, closed)}
+
+
+def test_default_chat_inherits_the_callable_roster_admission(settings: Any) -> None:
+    caller = create_user("default-chat-person")
+    service = get_user_model().objects.ensure_service_user(
+        username="default-chat-service", name="Default chat service",
+    )
+    _chat(settings, owner=service)
+    with system_context(reason="tests.default_chat.operator"):
+        Agent.objects.create(
+            owner=caller, name="Operator test agent", runtime_class="claude_code", service="test-agent",
+            lifecycle=AgentLifecycle.READY, runtime_status=RuntimeStatus.RUNNING,
+        )
+    schema = console_schema()
+    query = "{ chat_agents { agent_id } resolve_session_for_view(view: {}) { agent_id } }"
+    for actor in (caller, service):
+        assert result_data(execute_schema(schema, query, user=actor)) == {
+            "chat_agents": [], "resolve_session_for_view": None,
+        }

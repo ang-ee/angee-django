@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextvars import ContextVar
 from itertools import batched
 from typing import Any, Self, TypeVar, cast
@@ -43,15 +43,25 @@ class ClosedUpdateQuerySet(models.QuerySet[_ModelT]):
 
         return super().update(**kwargs)
 
+    def validate_collection_update(self, fields: Iterable[str], *, operation: str) -> None:
+        """Reject a collection edit unless the model allows the named fields."""
+
+        raise self.immutable_error(operation)
+
     def update(self, **kwargs: Any) -> int:
-        """Reject every collection edit."""
+        """Check field admission before the native update."""
 
-        raise self.immutable_error("update")
+        self.validate_collection_update(kwargs, operation="update")
+        return self.owner_update(**kwargs)
 
-    def bulk_update(self, *args: Any, **kwargs: Any) -> int:
-        """Reject every batched edit."""
+    def bulk_update(
+        self, objs: Iterable[_ModelT], fields: Iterable[str], batch_size: int | None = None,
+    ) -> int:
+        """Check field admission before native batched edits."""
 
-        raise self.immutable_error("bulk_update")
+        field_names = tuple(fields)
+        self.validate_collection_update(field_names, operation="bulk_update")
+        return super().bulk_update(objs, field_names, batch_size)
 
     def bulk_create(
         self,
@@ -59,16 +69,16 @@ class ClosedUpdateQuerySet(models.QuerySet[_ModelT]):
         batch_size: int | None = None,
         ignore_conflicts: bool = False,
         update_conflicts: bool = False,
-        update_fields: Collection[str] | None = None,
-        unique_fields: Collection[str] | None = None,
+        update_fields: Iterable[str] | None = None,
+        unique_fields: Iterable[str] | None = None,
     ) -> list[_ModelT]:
-        """Allow inserts through downstream admission, but close the conflict-update path."""
+        """Check field admission on the conflict-update path before native inserts."""
 
+        fields = tuple(update_fields) if update_fields is not None else None
+        unique = tuple(unique_fields) if unique_fields is not None else None
         if update_conflicts:
-            raise self.immutable_error("bulk_create")
-        return super().bulk_create(
-            objs, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields,
-        )
+            self.validate_collection_update(fields or (), operation="bulk_create")
+        return super().bulk_create(objs, batch_size, ignore_conflicts, update_conflicts, fields, unique)
 
 
 _owner_deletes: ContextVar[frozenset[type[models.Model]]] = ContextVar("angee_owner_deletes", default=frozenset())
