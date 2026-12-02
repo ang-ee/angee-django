@@ -22,7 +22,7 @@ from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Protocol, Self, TypedDict, cast
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Protocol, Self, TypedDict, cast, overload
 
 import yaml
 from acp.schema import ToolCall
@@ -1005,11 +1005,18 @@ class Skill(VcsOutput, AuditMixin, AngeeDataModel, concrete=True):
 class MCPServerManager[ServerT: MCPServer](AngeeHistoryManager[ServerT]):
     """Own adoption of the one built-in server row and its first provisioning."""
 
-    def builtin(self, *, create: bool = False) -> ServerT:
+    @overload
+    def builtin(self, *, create: bool = False, required: Literal[True] = True) -> ServerT: ...
+
+    @overload
+    def builtin(self, *, create: Literal[False] = False, required: Literal[False]) -> ServerT | None: ...
+
+    def builtin(self, *, create: bool = False, required: bool = True) -> ServerT | None:
         """Adopt the built-in row, or provision it during catalogue synchronization.
 
         A predeclared row retains its name and credential. A canonical unique name
         makes concurrent first syncs converge without replacing an external server.
+        A noncreating lookup with ``required=False`` allows an unprovisioned catalogue.
         """
 
         rows = self.model._base_manager
@@ -1022,6 +1029,8 @@ class MCPServerManager[ServerT: MCPServer](AngeeHistoryManager[ServerT]):
             if server.builtin != BUILTIN_MCP_ANGEE:
                 raise ImproperlyConfigured("MCP server 'angee' is already assigned to an external server.")
             servers = [server]
+        if not servers and not required:
+            return None
         if len(servers) != 1:
             raise ImproperlyConfigured(
                 f"Exactly one agents.MCPServer row must declare config.builtin='angee' (found {len(servers)})."
@@ -1338,11 +1347,13 @@ class MCPToolManager[ToolT: MCPTool](AngeeHistoryManager[ToolT]):
         # Schema composition inspects the expression type on an empty queryset.
         if queryset.query.is_empty():
             return ineligible
+        server = apps.get_model("agents", "MCPServer").objects.builtin(required=False)
+        if server is None:
+            return ineligible
 
         # The GraphQL tool compiler imports Django's auth backend, which needs the user model loaded.
         from angee.mcp.graphql import require_actor_tool
 
-        server = apps.get_model("agents", "MCPServer").objects.builtin()
         registered = async_to_sync(mcp_server().list_tools)(run_middleware=False)
         names = sorted(tool.name for tool in registered if require_actor_tool(tool))
         eligible = self.model.invocation_rule(allows_approval=False) & models.Q(server_id=server.pk, name__in=names)

@@ -16,6 +16,8 @@ from mcp.types import ToolAnnotations
 MCPServer = apps.get_model("agents", "MCPServer")
 MCPTool = apps.get_model("agents", "MCPTool")
 
+NATIVE_READ_TOOLS = """{ mcp_tools(where: {native_read_eligible: {_eq: true}}) { name } }"""
+
 
 def test_native_read_eligible_filter_keeps_only_selectable_catalogue_rows(
     db: None, monkeypatch: pytest.MonkeyPatch,
@@ -45,6 +47,16 @@ def test_native_read_eligible_filter_keeps_only_selectable_catalogue_rows(
 
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
     schema = console_schema()
-    query = """{ mcp_tools(where: {native_read_eligible: {_eq: true}}) { name } }"""
-    assert result_data(execute_schema(schema, query, user=admin)) == {"mcp_tools": [{"name": "read_probe"}]}
-    assert result_data(execute_schema(schema, query, user=reader)) == {"mcp_tools": []}
+    assert result_data(execute_schema(schema, NATIVE_READ_TOOLS, user=admin)) == {"mcp_tools": [{"name": "read_probe"}]}
+    assert result_data(execute_schema(schema, NATIVE_READ_TOOLS, user=reader)) == {"mcp_tools": []}
+
+
+def test_native_read_eligible_filter_is_empty_before_builtin_provisioning(db: None) -> None:
+    admin = create_platform_admin("mcp-catalogue-empty-admin")
+    with system_context(reason="test.mcp.catalogue.unprovisioned"):
+        external = MCPServer.objects.create(name="external catalogue")
+        MCPTool.objects.create(server=external, name="read_probe")
+
+    result = execute_schema(console_schema(), NATIVE_READ_TOOLS, user=admin)
+    assert result_data(result) == {"mcp_tools": []}
+    assert list(MCPServer.objects.with_actor(admin).values_list("name", flat=True)) == ["external catalogue"]
