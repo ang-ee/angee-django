@@ -20,7 +20,7 @@ from PIL import Image
 from pydantic_ai.exceptions import ModelHTTPError
 from rebac import actor_context
 
-from angee.agents.backends import InferenceDiagnostic
+from angee.agents.backends import InferenceDiagnostic, TransientInferenceError
 from angee.base.schemas.forms import relation_positions
 from angee.extraction.acquisition import (
     ExtractionConfig,
@@ -399,6 +399,27 @@ def test_native_model_retry_keeps_a_safe_diagnostic_and_preserves_effect_policy(
         assert not attempt.with_actor(reader).has_access("read__error")
         assert attempt.with_actor(actor).has_access("read__error")
     assert Extraction.system_queryset().count() == 1
+
+
+def test_unclassified_recognition_retry_uses_a_generic_diagnostic(step_evidence, monkeypatch):
+    actor, file = step_evidence
+
+    def temporary(*args, **kwargs):
+        raise TransientInferenceError("Private integration detail")
+
+    monkeypatch.setattr("angee.workflows_extraction.steps.recognize_page", temporary)
+    page = PageCarrier(
+        source_position=0, page_position=0, image_file_id=str(file.sqid),
+        image_digest=file.content_hash, width=20, height=20,
+    )
+    run = execute(RecognizePageStep, {
+        "page": page.model_dump(), "model_id": str(InferenceModel.system_queryset().get().sqid),
+    }, actor)
+    attempt = StepAttempt.system_queryset().get(step_run__run=run)
+    assert InferenceDiagnostic.TEMPORARY_FAILURE.message in attempt.error
+    assert "Private integration detail" not in attempt.error
+    step = StepRun.system_queryset().get(run=run)
+    assert step.wait_reason == f"possible duplicate effect: {InferenceDiagnostic.TEMPORARY_FAILURE.message}"
 
 
 def test_unconfigured_inference_routes_to_review_with_reason(step_evidence):
