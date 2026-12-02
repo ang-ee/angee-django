@@ -141,6 +141,44 @@ test.each(["New", "history"] as const)("first %s selection replaces the empty UR
   expect(mounted.router.history.length).toBe(2);
 });
 
+test("Forward to a recovered empty entry takes priority over a deferred New", async () => {
+  const agent = new FakeAcpAgent(2);
+  const first = await agent.history("First conversation", "Earlier answer");
+  const removed = await agent.history("Removed conversation", "Removed answer");
+  const mounted = mount(agent, `/agents/sessions/agt-1?keep=scope&session=${first}`, { modelHandle: "alternate" });
+  await screen.findByText("Earlier answer");
+  const staleRow = await screen.findByRole("button", { name: /Removed conversation/ });
+  agent.sessions.delete(removed);
+  fireEvent.click(staleRow);
+  await screen.findByText("This session is unavailable.");
+  await waitFor(() => expect(mounted.router.state.location.search).toEqual({ keep: "scope" }));
+  expect(mounted.router.history.length).toBe(2);
+  const emptyEntry = mounted.router.history.location.state.__TSR_key;
+
+  await act(async () => { mounted.router.history.back(); });
+  await screen.findByText("Earlier answer");
+  let resolveModel!: () => void;
+  const configuring = new Promise<void>((resolve) => { resolveModel = resolve; });
+  agent.beforeModelChange = vi.fn(() => configuring);
+  fireEvent.click(screen.getByRole("button", { name: "New session" }));
+  await waitFor(() => expect(agent.beforeModelChange).toHaveBeenCalledOnce());
+  await act(async () => { mounted.router.history.forward(); });
+  await waitFor(() => expect(mounted.router.state.location.search).toEqual({ keep: "scope" }));
+  await act(async () => { resolveModel(); await configuring; });
+  const draft = await screen.findByPlaceholderText<HTMLTextAreaElement>("Message the agent…");
+  await waitFor(() => expect(draft.disabled).toBe(false));
+  expect(screen.queryByText("Earlier answer")).toBeNull();
+  expect(mounted.router.history.location.state.__TSR_key).toBe(emptyEntry);
+  expect(mounted.router.state.location.search).toEqual({ keep: "scope" });
+  expect(mounted.router.history.length).toBe(2);
+
+  fireEvent.change(draft, { target: { value: "Start here" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(agent.prompts[0]?.sessionId).toBe("s-4"));
+  await waitFor(() => expect(mounted.router.state.location.search).toEqual({ keep: "scope", session: "s-4" }));
+  expect(mounted.router.history.length).toBe(2);
+});
+
 test.each([true, false])("New session switches a thinking turn to an empty usable chat (foreground started: %s)", async (startWork) => {
   const agent = new FakeAcpAgent(2); agent.startWork = startWork;
   const mounted = mount(agent);

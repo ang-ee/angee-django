@@ -47,12 +47,13 @@ export class FakeAcpAgent {
   repeatCursor = false;
   imageSupported = false;
   beforeModelChange?: () => Promise<void>;
+  private session = 0;
   private turn = 0;
 
   constructor(readonly version: 1 | 2, readonly capabilities = { list: true, load: true, resume: false }) {}
 
   create(title = "New conversation", cwd = "/workspace"): string {
-    const id = `s-${this.sessions.size + 1}`;
+    const id = `s-${++this.session}`;
     this.sessions.set(id, { id, title, cwd, v1History: [], v2History: [], state: "idle", messageIds: [], updatedAt: "2026-10-02T12:00:00Z" });
     return id;
   }

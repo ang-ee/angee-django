@@ -23,7 +23,8 @@ export interface AcpSessionNavigation {
   hasMore: boolean;
   loadingMore: boolean;
   loadMore: () => void;
-  select: (id: string, cwd?: string) => boolean;
+  /** Select a saved session or clear the selection to a local draft. */
+  select: (id: string | null, cwd?: string) => boolean;
   create: () => void;
   refresh: () => void;
 }

@@ -34,6 +34,7 @@ type SessionOperationKind = "send" | "new" | "select";
 interface SessionOperation {
   connection: AcpClient;
   binding: SessionBinding;
+  onSessionCreated?: AcpRuntimeOptions["onSessionCreated"];
   interrupt?: () => void;
   newSessionUpdates?: AcpNotification[];
 }
@@ -193,11 +194,11 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     const connection = connectionRef.current;
     const binding = bindingRef.current;
     if (!connection || binding?.agentId !== agentId || readOnlyRef.current || statusRef.current !== "ready" || operationRef.current) return;
-    const operation = { connection, binding };
+    const operation = { connection, binding, onSessionCreated: optionsRef.current.onSessionCreated };
     operationRef.current = operation;
     setOperationKind(kind);
     return operation;
-  }, [agentId, readOnlyRef]);
+  }, [agentId, optionsRef, readOnlyRef]);
   const finishOperation = React.useCallback((operation: SessionOperation) => {
     if (operationRef.current !== operation) return;
     operationRef.current = null;
@@ -399,8 +400,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     }
     operation.newSessionUpdates = undefined;
     refreshRef.current();
-    optionsRef.current.onSessionCreated?.(id, origin, previousId);
-  }, [applyUpdate, optionsRef, refreshRef, setMessages, t]);
+    operation.onSessionCreated?.(id, origin, previousId);
+  }, [applyUpdate, refreshRef, setMessages, t]);
   const imageSupported = client?.promptCapabilities.image === true;
   const attachmentAdapter = React.useMemo(() => imageSupported ? new SimpleImageAttachmentAdapter() : undefined, [imageSupported]);
   const onNew = React.useCallback(async (message: AppendMessage, expected: SessionBinding | null): Promise<void> => {
@@ -527,14 +528,19 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     const view = viewRef.current;
     return view && !readOnlyRef.current ? fetchSystemContext(renderPrompt, agentId, view) : Promise.resolve("");
   }, [agentId, readOnlyRef, renderPrompt, viewRef]);
-  const selectSession = React.useCallback((id: string, cwd = DEFAULT_CWD) => {
+  const selectSession = React.useCallback((id: string | null, cwd = DEFAULT_CWD) => {
     if (id === bindingRef.current?.sessionId) return true;
     const operation = beginOperation("select");
     if (!operation) return false;
-    bindSession({ agentId, sessionId: id, cwd, threadId: id, discover: false });
-    setReconnectNonce((nonce) => nonce + 1);
+    bindSession({ agentId, sessionId: id, cwd, threadId: id ?? `draft-${agentId}-${operation.binding.sessionId}`, discover: false });
+    if (id === null) {
+      setError(null);
+      finishOperation(operation);
+    } else {
+      setReconnectNonce((nonce) => nonce + 1);
+    }
     return true;
-  }, [agentId, beginOperation, bindSession]);
+  }, [agentId, beginOperation, bindSession, finishOperation]);
   const newSession = React.useCallback(() => {
     const operation = beginOperation("new");
     if (!operation) return;
