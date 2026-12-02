@@ -287,7 +287,7 @@ class OllamaInferenceBackend(OpenAIInferenceBackend):
                 follow_redirects=False,
             ),
         ) as client:
-            return client.system_one(state=state, questions=questions, model=self._provider_model(handle))
+            return client.system_one(state=state, questions=questions, model=self.native_model_handle(handle))
 
     @staticmethod
     def _native_embedding_task_prefixes(handle: str) -> dict[EmbedInputType, str]:

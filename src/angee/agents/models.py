@@ -2566,14 +2566,14 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
     """Create conversations under the caller's native REBAC create gate."""
 
     def current_ids_for_agents(self, agents: Iterable[Agent], *, actor: Any = None) -> dict[Any, str]:
-        """Return the latest open session's public ID for each agent the caller can resume."""
+        """Return each admitted in-process agent's latest session the caller can resume."""
 
         actor = to_subject_ref(actor) if actor is not None else current_actor()
         if actor_user_id(actor) is None:
             return {}
         rows = (
             self.with_actor(actor).with_action("participate")
-            .filter(agent_id__in=[agent.pk for agent in agents if agent.chat_blocker() is None])
+            .filter(agent_id__in=[agent.pk for agent in agents if agent.runs_in_process])
             .exclude(status=SessionStatus.CLOSED)
             .first_per_group("agent_id", order_by=("-updated_at", "-pk"), limit=1)
             .values_list("agent_id", "pk")
