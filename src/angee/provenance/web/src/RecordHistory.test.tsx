@@ -24,7 +24,8 @@ vi.mock("@angee/refine", async (importOriginal) => ({
         recorded_at: "2026-01-01T00:00:00Z", can_revert: false, statements: attribution.source ? [{
           id: "stmt_7", aspect: "reference", asserted_by: "Synthetic source", source_kind: "SYSTEM_OF_RECORD",
           snak: "VALUE", rank: "NORMAL", status: "ACTIVE", applied: true, confidence: 1,
-          history_type: "CREATED", values: { reference: "Statement value" }, source: null, evidence: [],
+          history_type: "CREATED", values: { reference: "Statement value" }, origin: "From Synthetic source",
+          source: null, evidence: [],
         }] : [], merge: null,
         changes: [{ model: "example.Document", id: "doc_7", field: "reference", old: "Before", new: "Applied source" }],
       }],
@@ -49,7 +50,7 @@ test("history and statement source kinds render without Changeset resource metad
   const warn = vi.spyOn(console, "warn");
   render(<Provider><RecordHistoryTimeline model="example.Document" id="doc_7" selected="chg_old" /></Provider>);
   expect(await screen.findByText(/Person/)).toBeTruthy();
-  expect(screen.getByText("System of record")).toBeTruthy();
+  expect(screen.getByText(/From Synthetic source/)).toBeTruthy();
   expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('Unknown model spelling "provenance.Changeset"'));
 });
 

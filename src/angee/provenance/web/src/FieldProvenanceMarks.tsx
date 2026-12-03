@@ -11,14 +11,12 @@ import {
 import { FieldProvenanceDocument, type FieldProvenance } from "./documents.console";
 import { useProvenanceT, type ProvenanceT } from "./i18n";
 
-const AUTHORITY_PRESENTATION = {
-  SOURCE: { key: "fieldProvenance.source", tone: "info" },
-  CORRECTION: { key: "fieldProvenance.correction", tone: "success" },
-  UNVERIFIED: { key: "fieldProvenance.unverified", tone: "warning" },
-} as const satisfies Record<FieldProvenance["authority"], {
-  key: "fieldProvenance.source" | "fieldProvenance.correction" | "fieldProvenance.unverified";
-  tone: RecordFieldMark["tone"];
-}>;
+/** The mark's tone from how far its value can be relied on; its words come from the server (`origin`). */
+const AUTHORITY_TONE = {
+  SOURCE: "info",
+  CORRECTION: "success",
+  UNVERIFIED: "warning",
+} as const satisfies Record<FieldProvenance["authority"], RecordFieldMark["tone"]>;
 
 /** Publish statement-owned provenance into the one shared form-field decoration surface. */
 export function FieldProvenanceMarks() {
@@ -49,13 +47,14 @@ export function FieldProvenanceMarks() {
 }
 
 function provenanceMark(provenance: FieldProvenance, t: ProvenanceT, revealChangeset?: (id: string) => void): RecordFieldMark {
-  const presentation = AUTHORITY_PRESENTATION[provenance.authority];
   const changeset = provenance.changeset_id;
   return {
     field: provenance.field,
-    label: t(presentation.key),
-    tone: presentation.tone,
-    origin: provenance.origin,
+    // Who or what set the value, in words: "Set by Anna", "By rule: …", "From the document".
+    label: provenance.origin,
+    tone: AUTHORITY_TONE[provenance.authority],
+    // What the value rests on, when its statement cites a record the reader may read: the question it was answered in, say.
+    ...(provenance.cited ? { origin: t("fieldProvenance.basedOn", { label: provenance.cited.label }) } : {}),
     ...(changeset && revealChangeset ? { onReveal: () => revealChangeset(changeset) } : {}),
   };
 }
