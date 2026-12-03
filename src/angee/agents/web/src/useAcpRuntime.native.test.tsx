@@ -369,9 +369,9 @@ test.each([1, 2] as const)("v%s reload treats replayed views as unsent and New s
   expect(second.result.current.recordAttached).toBe(true);
 });
 
-test.each([true, false])("v2 reconnect retains locally sent context through replay (echo before response: %s)", async (echoBeforeResponse) => {
+test.each([true, false])("native v2 reconnect retains locally sent context through replay (echo before response: %s)", async (echoBeforeResponse) => {
   const agent = new FakeAcpAgent(2); agent.echoBeforeResponse = echoBeforeResponse;
-  const hook = await mount(agent);
+  const hook = await mount(agent, undefined, 2, {}, { sessionBootstrap: { session_id: null } });
   await send(hook, agent);
   await waitFor(() => expect(hook.result.current.recordAttached).toBe(false));
   await act(async () => { await agent.finish("s-1"); });
@@ -379,6 +379,7 @@ test.each([true, false])("v2 reconnect retains locally sent context through repl
   await waitFor(() => expect(agent.restored).toHaveLength(1));
   await waitFor(() => expect(hook.result.current.status).toBe("ready"));
   expect(hook.result.current.recordAttached).toBe(false);
+  await waitFor(() => expect(hook.result.current.canPost).toBe(true));
   await send(hook, agent, "After reconnect");
   expect(agent.prompts[1]?._meta).toBeUndefined();
 });
@@ -447,6 +448,17 @@ test("an access change refreshes the saved record and releases private permissio
   const request = agent.ask(sessionId);
   await waitFor(() => expect(hook.result.current.permissions).toHaveLength(1));
 
+  const restores = agent.restored.length;
+  permissions = ["inspect"];
+  await act(async () => {
+    await [...agent.peers][0]?.sendV2?.({ sessionId, update: { sessionUpdate: "session_info_update" } });
+  });
+  await waitFor(() => expect(hook.result.current.canPost).toBe(false));
+  expect(hook.result.current.canInspect).toBe(true);
+  expect(hook.result.current.permissions).toHaveLength(1);
+  expect(text(hook)).toContain("Shared answer");
+  expect(agent.restored).toHaveLength(restores);
+
   permissions = ["post"];
   await act(async () => { await agent.notifyAccess(sessionId, "changed"); await request; });
   await waitFor(() => expect(hook.result.current.canPost).toBe(true));
@@ -457,7 +469,9 @@ test("an access change refreshes the saved record and releases private permissio
   expect(text(hook)).toContain("Shared answer");
 });
 
-test.each([1, 2] as const)("ACP v%s removes inspection history before replaying a readable session", async (version) => {
+test.each([
+  [1, "notice"], [2, "notice"], [1, "disconnect"], [2, "disconnect"],
+] as const)("ACP v%s unloads inspection history before replay after %s", async (version, reason) => {
   const agent = new FakeAcpAgent(version);
   const sessionId = await agent.history("Shared question", "Shared answer");
   const history = agent.sessions.get(sessionId)!;
@@ -478,38 +492,64 @@ test.each([1, 2] as const)("ACP v%s removes inspection history before replaying 
   const replay = new Promise<void>((resolve) => { releaseReplay = resolve; });
   const hook = await mount(agent, sessionId, version, {}, {
     sessionBootstrap: { session_id: sessionId },
-    sessionAccess: () => ({ status: "IDLE", permissions: inspecting ? ["inspect"] : [] }),
+    sessionAccess: () => ({ status: "IDLE", permissions: inspecting ? ["inspect", "post"] : ["post"] }),
     mint: async () => { if (!inspecting) await replay; },
   });
+  await waitFor(() => expect(hook.result.current.canInspect).toBe(true));
   const thread = hook.result.current.runtime.thread;
   expect(JSON.stringify(thread.export())).toContain("Private reasoning");
   expect(JSON.stringify(thread.export())).toContain("private-input");
   expect(JSON.stringify(thread.export())).toContain("Private result");
 
+  const inspected = thread.export();
+  const hiddenBranch = {
+    parentId: inspected.messages[0]!.message.id,
+    message: {
+      ...inspected.messages.at(-1)!.message,
+      id: "hidden-inspection",
+      content: [{ type: "text" as const, text: "Private hidden branch" }],
+    },
+  };
+  act(() => thread.import({ ...inspected, messages: [...inspected.messages, hiddenBranch] }));
+  expect(JSON.stringify(thread.export())).toContain("Private hidden branch");
+
+  const oldPeer = [...agent.peers][0]!;
+  if (reason === "disconnect") {
+    await act(async () => oldPeer.disconnect(1006));
+    expect(hook.result.current.status).toBe("closed");
+    expect(thread.getState().messages).toEqual([]);
+    expect(thread.export().messages).toEqual([]);
+  }
+
   inspecting = false;
   history.v1History.splice(1, 2, { sessionId, update: { sessionUpdate: "tool_call", ...tool, title: "Tool" } });
   history.v2History.splice(2, 2, { sessionId, update: { sessionUpdate: "tool_call_update", ...tool, title: "Tool" } });
-  const oldPeer = [...agent.peers][0]!;
   await act(async () => {
     const content = { type: "text" as const, text: "Stale inspected frame" };
     await Promise.allSettled([
-      agent.notifyAccess(sessionId, "changed"),
+      reason === "notice" ? agent.notifyAccess(sessionId, "changed") : undefined,
       oldPeer.sendV1?.({ sessionId, update: { sessionUpdate: "agent_thought_chunk", content } }),
       oldPeer.sendV2?.({ sessionId, update: { sessionUpdate: "agent_thought_chunk", messageId: "late", content } }),
     ]);
   });
-  expect(hook.result.current.status).toBe("connecting");
+  expect(hook.result.current.status).toBe(reason === "notice" ? "connecting" : "closed");
   expect(thread.getState().messages).toEqual([]);
   expect(thread.export().messages).toEqual([]);
 
+  if (reason === "disconnect") act(() => hook.result.current.reconnect());
+  await waitFor(() => expect(hook.result.current.status).toBe("connecting"));
+  expect(thread.getState().messages).toEqual([]);
+  expect(thread.export().messages).toEqual([]);
   releaseReplay();
-  await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+  await waitFor(() => expect(hook.result.current.canPost).toBe(true));
   expect(hook.result.current.sessions.currentId).toBe(sessionId);
   expect(hook.result.current.canInspect).toBe(false);
   expect(text(hook)).toContain("Shared answer");
+  const privateActivity = /Inspect ledger|Private|private-input|Stale inspected frame|reasoning/;
+  expect(JSON.stringify(thread.getState().messages)).not.toMatch(privateActivity);
   const replayed = JSON.stringify(thread.export());
   expect(replayed).toContain('"toolName":"Tool"');
-  expect(replayed).not.toMatch(/Inspect ledger|Private|private-input|Stale inspected frame|reasoning/);
+  expect(replayed).not.toMatch(privateActivity);
   expect(agent.promptCalls).toBe(0);
 });
 
@@ -755,8 +795,8 @@ test.each(["first-running", "second-running", "completed"] as const)("v2 bracket
     await agent.update("s-1", { sessionUpdate: "agent_message_chunk", messageId: "opaque-after", content: { type: "text", text: "First after queue" } });
   });
   const firstContent = first.result.current.runtime.thread.getState().messages.find((message) => message.id === "assistant-m-1")?.content;
-  expect(firstContent?.map((part) => part.type)).toEqual(["text", "tool-call", "text"]);
-  expect(JSON.stringify(firstContent)).not.toContain("First thought after queue");
+  expect(firstContent?.map((part) => part.type)).toEqual(["text", "reasoning", "tool-call", "text"]);
+  expect(firstContent).toContainEqual({ type: "reasoning", text: "First thought after queue" });
   await act(async () => { await agent.finish("s-1", "_angee/failed"); });
   const state = first.result.current.runtime.thread.getState();
   expect(state.isRunning).toBe(true);
@@ -818,6 +858,40 @@ test("a v1 context render racing reconnect is retained and visibly reported inst
   await waitFor(() => expect(hook.result.current.error).toBe("Your message was not sent. Try again when the agent is connected."));
   expect(agent.promptCalls).toBe(0);
   expect(hook.result.current.runtime.thread.composer.getState().text).toBe("Retain this");
+});
+
+test("an Inspect change keeps the unsent native v1 composer draft while context is rendering", async () => {
+  const agent = new FakeAcpAgent(1);
+  const sessionId = await agent.history("Original question", "Original answer");
+  let inspecting = true;
+  let release!: (value: string) => void;
+  const context = new Promise<string>((resolve) => { release = resolve; });
+  const renderPrompt = vi.fn(() => context);
+  const hook = await mount(agent, sessionId, 1, {}, {
+    sessionBootstrap: { session_id: sessionId },
+    sessionAccess: () => ({ status: "IDLE", permissions: inspecting ? ["inspect", "post"] : ["post"] }),
+    renderPrompt,
+  });
+  await waitFor(() => expect(hook.result.current.canPost).toBe(true));
+  const composer = hook.result.current.runtime.thread.composer;
+  act(() => {
+    composer.setText("Retain this draft");
+    composer.send();
+  });
+  await waitFor(() => expect(renderPrompt).toHaveBeenCalledOnce());
+  expect(composer.getState().text).toBe("");
+
+  inspecting = false;
+  await act(async () => { await agent.notifyAccess(sessionId, "changed"); });
+  await waitFor(() => expect(hook.result.current.canPost).toBe(true));
+  expect(hook.result.current.canInspect).toBe(false);
+  await act(async () => { release(""); });
+  expect(agent.promptCalls).toBe(0);
+  expect(composer.getState().text).toBe("Retain this draft");
+  expect(hook.result.current.error).toBe("Your message was not sent. Try again when the agent is connected.");
+  expect(hook.result.current.runtime.thread.getState().messages.find((message) =>
+    message.role === "user" && message.metadata.custom.acpDeliveryFailed === true,
+  )?.content).toEqual([{ type: "text", text: "Retain this draft" }]);
 });
 
 test.each(["load", "resume", "none"] as const)("v1 refresh stays ready and keeps its transcript with %s restoration", async (restoration) => {
