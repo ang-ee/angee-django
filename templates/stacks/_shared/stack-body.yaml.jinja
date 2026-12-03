@@ -485,15 +485,15 @@ services:
     # Let Celery finish a warm shutdown, then bound native supervisor updates;
     # a local worker that hangs on shutdown costs the whole restart its grace.
     stop_grace_period: 10s
-{% if runtime_mode == "process" %}    command: ["uv", "run", "--no-sync", "python", "manage.py", "celery", "worker", {% if role == "worker" %}"--beat", "--concurrency", "{{ celery_concurrency }}"{% if workflow_queue %}, "-X", "{{ workflow_queue }}"{% endif %}{% elif role == workflow_queue %}"-Q", "{{ workflow_queue }}", "--pool", "processes", "--concurrency", "{{ celery_workflow_concurrency }}"{% else %}"-Q", "{{ celery_queues }}", "--pool", "threads", "--concurrency", "{{ celery_queues|split:","|length * 8 }}"{% endif %}, "--hostname", "celery-{{ role }}@%h", "--loglevel=INFO"]
-    after: [provision]
-{% else %}    command:
-      - sh
-      - "-c"
-      - >-
-        exec uv run --no-sync python manage.py celery worker {% if role == "worker" %}--beat --concurrency {{ celery_concurrency }}{% if workflow_queue %} -X {{ workflow_queue }}{% endif %}{% elif role == workflow_queue %}-Q {{ workflow_queue }} --pool processes --concurrency {{ celery_workflow_concurrency }}{% else %}-Q {{ celery_queues }} --pool threads --concurrency {{ celery_queues|split:","|length * 8 }}{% endif %} --hostname celery-{{ role }}@%h --loglevel=INFO
-    after: [provision{% if redis_mode == "external" %}{% else %}, redis{% endif %}]
-{% endif %}
+    command: [
+      "uv", "run", "--no-sync", "python", "manage.py", "celery", "worker",
+{% if role == "worker" %}      "--beat", "--concurrency", "{{ celery_concurrency }}",
+{% if workflow_queue %}      "-X", "{{ workflow_queue }}",
+{% endif %}{% elif role == workflow_queue %}      "-Q", "{{ workflow_queue }}", "--pool", "processes", "--concurrency", "{{ celery_workflow_concurrency }}",
+{% else %}      "-Q", {{ celery_queues|to_json }}, "--pool", "threads", "--concurrency", "{{ celery_queues|split:","|length * 8 }}",
+{% endif %}      "--hostname", "celery-{{ role }}@%h", "--loglevel=INFO"
+    ]
+    after: [provision{% if runtime_mode == "docker" and redis_mode != "external" %}, redis{% endif %}]
 {% endif %}{% endfor %}
 
 {% if runtime_mode == "process" and stack_flavor == "framework" %}
