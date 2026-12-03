@@ -49,19 +49,22 @@ describe("foldIntoLog", () => {
     log = foldIntoLog(log, note({ sessionUpdate: "tool_call", toolCallId: "t1", title: "read_note", status: "pending", rawInput: { id: "n1" }, content: [] }));
     const tools = toolParts(log[0]);
     expect(tools).toHaveLength(1);
-    expect(tools[0]).toMatchObject({ id: "t1", toolName: "read_note" });
+    expect(tools[0]).toMatchObject({ id: "t1", title: "read_note", input: { id: "n1" } });
   });
 
-  it("updates a tool with published links and excludes private tool fields and thoughts", () => {
+  it("preserves authorized thoughts and tool details in native transcript parts", () => {
     let log: ChatMessage[] = [];
     const sources = { references: [{ model: "notes.Note", id: "n1", label: "Published note" }], queries: [] };
+    log = foldIntoLog(log, note({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Read " } }));
+    log = foldIntoLog(log, note({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "the note first" } }));
     log = foldIntoLog(log, note({ sessionUpdate: "tool_call", toolCallId: "t1", title: "read_note", status: "pending", rawInput: { id: "n1" } }));
-    log = foldIntoLog(log, note({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "Private thought" } }));
-    log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", rawOutput: "Private result", _meta: { [ACP_SOURCES_META_KEY]: sources } }));
-    expect(log[0]?.parts).toEqual([{ kind: "tool", id: "t1", toolName: "read_note", status: "completed", sources }]);
-    expect(convertMessage(log[0]!).content).toMatchObject([{
-      type: "tool-call", args: { status: "completed", sources },
-    }]);
+    log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", rawOutput: "Tool result", _meta: { [ACP_SOURCES_META_KEY]: sources } }));
+    log = foldIntoLog(log, note({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Answer" } }));
+    expect(convertMessage(log[0]!).content).toMatchObject([
+      { type: "reasoning", text: "Read the note first" },
+      { type: "tool-call", toolName: "read_note", args: { status: "completed", input: { id: "n1" }, sources }, result: "Tool result" },
+      { type: "text", text: "Answer" },
+    ]);
   });
 
   it("ignores a tool_call_update for an unknown id and returns the log unchanged", () => {

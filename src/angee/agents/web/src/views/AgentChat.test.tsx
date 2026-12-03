@@ -412,7 +412,33 @@ test("the drawer retains its preferred agent lookup and sends the new resource c
   expect(onPreferredAgentRead).toHaveBeenCalledOnce();
 });
 
-test("renders tool sources and safe Markdown navigation in live and restored chat", async () => {
+test("keeps one progress indicator with the foreground tool during a queued turn", async () => {
+  const { Provider, agent } = native(new FakeAcpAgent(2));
+  render(<Provider><AgentChat agentId="agt-1" /></Provider>);
+  const input = await screen.findByPlaceholderText("Message the agent…");
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+  fireEvent.change(input, { target: { value: "Find the review notes" } });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  await waitFor(() => expect(agent.sessions.get("s-1")?.state).toBe("running"));
+  await act(async () => {
+    await agent.update("s-1", {
+      sessionUpdate: "tool_call_update", toolCallId: "find", title: "Find notes", status: "in_progress",
+    });
+  });
+  await screen.findByText("Find notes");
+  expect(screen.getAllByText("Agent is thinking…")).toHaveLength(1);
+
+  fireEvent.change(input, { target: { value: "Queued follow-up" } });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  await waitFor(() => expect(agent.promptCalls).toBe(2));
+  expect(screen.getAllByText("Agent is thinking…")).toHaveLength(1);
+  await act(async () => { await agent.finish("s-1"); await agent.finish("s-1"); });
+  await waitFor(() => expect(screen.queryByText("Agent is thinking…")).toBeNull());
+});
+
+test("renders expandable activity, published sources and safe Markdown in live and restored chat", async () => {
   const resource = testDataResource("notes.Note", {
     query: testResourceQuery({ fields: { topic: testQueryField("topic") } }),
   });
@@ -451,6 +477,7 @@ test("renders tool sources and safe Markdown navigation in live and restored cha
       toolCallId: "note-search",
       title: "Find notes",
       status: "completed",
+      rawInput: { query: "Review notes input" },
       rawOutput: { references: [{ model: "notes.Note", id: "private-note", label: "Private result" }] },
       _meta: { [ACP_SOURCES_META_KEY]: {
         references: [
@@ -514,9 +541,19 @@ test("renders tool sources and safe Markdown navigation in live and restored cha
       expect(JSON.parse(url.searchParams.get("filter")!)).toEqual({ AND: [filter] });
       expect(link.closest("details")).toBeNull();
     }
+    const tool = screen.getByText("Find notes", { selector: "summary" });
+    expect(tool.closest("details")?.open).toBe(false);
+    fireEvent.click(tool);
+    expect(tool.closest("details")?.open).toBe(true);
+    expect(within(tool.closest("details")!).getByText(/Review notes input/)).toBeTruthy();
+    expect(within(tool.closest("details")!).getByText(/Private result/)).toBeTruthy();
+
+    const thinking = screen.getByText("Thinking", { selector: "summary" });
+    expect(thinking.closest("details")?.open).toBe(false);
+    fireEvent.click(thinking);
+    expect(thinking.closest("details")?.open).toBe(true);
+    expect(within(thinking.closest("details")!).getByText("Private thought")).toBeTruthy();
     expect(screen.getAllByRole("link")).toHaveLength(3);
-    expect(screen.queryByText("Private thought")).toBeNull();
-    expect(screen.queryByText("Private result")).toBeNull();
   }
 
   await expectSources();
