@@ -19,11 +19,11 @@ export interface AcpClient {
   canLoad: boolean;
   canRestore: boolean;
   newSession: (request: v1.NewSessionRequest) => Promise<v1.NewSessionResponse>;
-  restoreSession: (request: v1.LoadSessionRequest) => Promise<v1.LoadSessionResponse | v2.ResumeSessionResponse>;
+  restoreSession: (request: v1.LoadSessionRequest) => Promise<Pick<v1.LoadSessionResponse, "configOptions">>;
   listSessions: (cursor?: string, signal?: AbortSignal) => Promise<v1.ListSessionsResponse>;
   prompt: (request: v1.PromptRequest) => Promise<AcpPromptResult>;
   cancel: (sessionId: string) => Promise<void>;
-  setSessionConfigOption: (request: v1.SetSessionConfigOptionRequest) => Promise<unknown>;
+  setSessionConfigOption: (request: v1.SetSessionConfigOptionRequest) => Promise<v1.SetSessionConfigOptionResponse>;
   close: () => void;
 }
 
@@ -57,17 +57,23 @@ export async function connectAcp(
         const result = await connection.agent.request(v2.methods.agent.session.new, {
           ...request, mcpServers: toV2Servers(request.mcpServers),
         });
-        return { sessionId: result.sessionId, configOptions: modelOptions(result.configOptions) };
+        return { sessionId: result.sessionId, configOptions: result.configOptions && v2ConfigOptions(result.configOptions) };
       },
-      restoreSession: (request) => connection.agent.request(v2.methods.agent.session.resume, {
-        ...request, mcpServers: toV2Servers(request.mcpServers), replayFrom: { type: "start" },
-      }),
+      restoreSession: async (request) => {
+        const result = await connection.agent.request(v2.methods.agent.session.resume, {
+          ...request, mcpServers: toV2Servers(request.mcpServers), replayFrom: { type: "start" },
+        });
+        return { configOptions: result.configOptions && v2ConfigOptions(result.configOptions) };
+      },
       listSessions: (cursor, signal) => connection.agent.request(v2.methods.agent.session.list, { cursor }, { cancellationSignal: signal }),
       prompt: async (request) => ({ messageId: (await connection.agent.request(v2.methods.agent.session.prompt, request)).messageId }),
       cancel: (sessionId) => connection.agent.notify(v2.methods.agent.session.cancel, { sessionId }),
-      setSessionConfigOption: (request) => connection.agent.request(v2.methods.agent.session.setConfigOption, {
-        ...request, type: typeof request.value === "boolean" ? "boolean" : "id",
-      }),
+      setSessionConfigOption: async (request) => {
+        const result = await connection.agent.request(v2.methods.agent.session.setConfigOption, {
+          ...request, type: typeof request.value === "boolean" ? "boolean" : "id",
+        });
+        return { configOptions: v2ConfigOptions(result.configOptions) };
+      },
       close: () => connection.close(),
     };
   }
@@ -77,7 +83,7 @@ export async function connectAcp(
     .connect(transport.stream);
   await transport.ready;
   const init = await connection.agent.request(v1.methods.agent.initialize, {
-    protocolVersion: v1.PROTOCOL_VERSION, clientCapabilities: {},
+    protocolVersion: v1.PROTOCOL_VERSION, clientCapabilities: { session: { configOptions: { boolean: {} } } },
   });
   return {
     protocolVersion: 1,
@@ -103,30 +109,59 @@ export function isAcpResourceNotFound(error: unknown): boolean {
   return error instanceof v1.RequestError && error.code === v1.RequestError.resourceNotFound().code;
 }
 
-/** Apply the agent row's model through the SDK's native session config option. */
+export type AcpSelectOption = Extract<v1.SessionConfigOption, { type: "select" }>;
+export type AcpBooleanOption = Extract<v1.SessionConfigOption, { type: "boolean" }>;
+
+export function isSessionToolOption(option: v1.SessionConfigOption): option is AcpBooleanOption {
+  return option.type === "boolean" && option.category === "_angee_tools";
+}
+
+export function sessionModelOption(options: readonly v1.SessionConfigOption[]): AcpSelectOption | undefined {
+  return options.find((option): option is AcpSelectOption => option.type === "select" && option.category === "model");
+}
+
+export function configSelectChoices(
+  option: Pick<AcpSelectOption, "options"> | Pick<v2.SessionConfigSelect, "options">,
+): v1.SessionConfigSelectOption[] {
+  return option.options.flatMap((entry) => "options" in entry ? entry.options : [entry]);
+}
+
+/** Apply the configured model when starting a session with an external ACP agent. */
 export async function selectSessionModel(
-  connection: { setSessionConfigOption?: (request: v1.SetSessionConfigOptionRequest) => Promise<unknown> },
+  connection: Pick<AcpClient, "setSessionConfigOption">,
   session: v1.NewSessionResponse,
   modelHandle: string,
   unavailable: string,
-): Promise<void> {
-  if (modelHandle === "") return;
-  const option = session.configOptions?.find((entry) => entry.category === "model");
-  if (!option || option.type !== "select") return;
-  const values = option.options.flatMap((entry) => "options" in entry ? entry.options : [entry]);
-  const match = values.find((value) => value.value === modelHandle || value.name === modelHandle);
-  if (!match || !connection.setSessionConfigOption) throw new Error(unavailable);
-  if (option.currentValue === match.value) return;
-  await connection.setSessionConfigOption({ sessionId: session.sessionId, configId: option.id, value: match.value });
+): Promise<readonly v1.SessionConfigOption[]> {
+  const options = session.configOptions ?? [];
+  const option = sessionModelOption(options);
+  if (!modelHandle || !option) return options;
+  const match = configSelectChoices(option).find((value) => value.value === modelHandle || value.name === modelHandle);
+  if (!match) throw new Error(unavailable);
+  if (option.currentValue === match.value) return options;
+  const { configOptions } = await connection.setSessionConfigOption({
+    sessionId: session.sessionId, configId: option.id, value: match.value,
+  });
+  return configOptions;
 }
 
 function toV2Servers(servers: v1.McpServer[]): v2.McpServer[] {
   return servers.map((server) => "type" in server ? server : { ...server, type: "stdio" });
 }
 
-function modelOptions(options: v2.SessionConfigOption[] | undefined): v1.SessionConfigOption[] {
-  return (options ?? []).filter(v2.SessionConfigOption.isSelect).map((option) => ({
-    ...option, id: option.configId,
-    options: option.options.flatMap((entry) => "options" in entry ? entry.options : [entry]),
-  }));
+/** Normalize the SDK's two known option variants onto the existing v1 types. */
+export function v2ConfigOptions(options: v2.SessionConfigOption[] | undefined): v1.SessionConfigOption[] {
+  const normalized: v1.SessionConfigOption[] = [];
+  for (const option of options ?? []) {
+    if (v2.SessionConfigOption.isSelect(option)) {
+      const { configId, ...select } = option;
+      normalized.push({
+        ...select, id: configId, options: configSelectChoices(option),
+      });
+    } else if (v2.SessionConfigOption.isBoolean(option)) {
+      const { configId, ...toggle } = option;
+      normalized.push({ ...toggle, id: configId });
+    }
+  }
+  return normalized;
 }

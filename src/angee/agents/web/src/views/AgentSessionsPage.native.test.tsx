@@ -70,6 +70,32 @@ test("choosing a same-named agent with the keyboard focuses its chat heading", a
   expect(router.state.location.search).toEqual({ keep: "scope" });
 });
 
+test("Back closes the settings of the agent that becomes hidden", async () => {
+  const agent = new FakeAcpAgent(2);
+  const first = await agent.history("First conversation", "First answer");
+  const second = await agent.history("Second conversation", "Second answer");
+  const { router } = mount(agent, `/agents/sessions/agt-1?session=${first}`, {
+    agents: [
+      { agent_id: "agt-1", agent_name: "First agent", owner_name: null, status: "running", model_handle: "" },
+      { agent_id: "agt-2", agent_name: "Second agent", owner_name: null, status: "running", model_handle: "" },
+    ],
+    sessionBootstrap: { session_id: null },
+  });
+  await screen.findByText("First answer");
+  await act(async () => { await router.navigate({ to: "/agents/sessions/agt-2", search: { session: second } }); });
+  await screen.findByText("Second answer");
+  fireEvent.click(screen.getByRole("button", { name: "Conversation options" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Session settings" }));
+  await screen.findByRole("dialog", { name: "Session settings" });
+
+  await act(async () => { router.history.back(); });
+  await screen.findByRole("heading", { name: "First agent" });
+  expect(screen.queryByRole("dialog", { name: "Session settings" })).toBeNull();
+  await act(async () => { router.history.forward(); });
+  await screen.findByRole("heading", { name: "Second agent" });
+  expect(screen.queryByRole("dialog", { name: "Session settings" })).toBeNull();
+});
+
 test("a caller labels retained history with the authorized agent roster", async () => {
   const agent = new FakeAcpAgent(2);
   const retained = await agent.history("Prior question", "Retained answer");
@@ -208,11 +234,11 @@ test.each(["New", "history"] as const)("first %s selection replaces the empty UR
 
   let resolveModel!: () => void;
   const configuring = new Promise<void>((resolve) => { resolveModel = resolve; });
-  agent.beforeModelChange = vi.fn(() => configuring);
+  agent.beforeNewSession = vi.fn(() => configuring);
   const input = screen.getByRole<HTMLTextAreaElement>("textbox");
   await waitFor(() => expect(newSession().disabled).toBe(false));
   fireEvent.click(newSession());
-  await waitFor(() => expect(agent.beforeModelChange).toHaveBeenCalledOnce());
+  await waitFor(() => expect(agent.beforeNewSession).toHaveBeenCalledOnce());
   expect(input.disabled).toBe(true);
   fireEvent.keyDown(input, { key: "Enter" });
   expect(agent.promptCalls).toBe(0);

@@ -65,6 +65,92 @@ describe("agent chat composition", () => {
     expect(renderPrompt).not.toHaveBeenCalled();
   });
 
+  test.each([1, 2] as const)("ACP v%s saves model and tool choices for the current conversation", async (version) => {
+    const agent = new FakeAcpAgent(version);
+    agent.initialConfigOptions = [
+      { id: "model", type: "select", category: "model", name: "Model", currentValue: "_agent_default", options: [
+        { value: "_agent_default", name: "Agent default (Model A)" }, { value: "imodel-2", name: "Model B" },
+      ] },
+      { id: "tool:mtl_read", type: "boolean", category: "_angee_tools", name: "Read journal", currentValue: true },
+      { id: "tool:mtl_search", type: "boolean", category: "_angee_tools", name: "Search knowledge", currentValue: true },
+    ];
+    const { Provider } = native(agent, { sessionBootstrap: { session_id: null } });
+    const onSessionCreated = vi.fn();
+    const chat = (sessionId?: string | null) => <Provider>
+      <AgentChat agentId="agt-1" sessionId={sessionId} onSessionCreated={onSessionCreated} />
+    </Provider>;
+    const openOptions = () => fireEvent.click(screen.getByRole("button", { name: "Conversation options" }));
+    const choose = (option: HTMLElement) => {
+      fireEvent.pointerDown(option, { pointerType: "mouse", button: 0 });
+      fireEvent.click(option);
+    };
+    async function openSettings() {
+      openOptions();
+      fireEvent.click(await screen.findByRole("menuitem", { name: "Session settings" }));
+      return within(await screen.findByRole("dialog", { name: "Session settings" }));
+    }
+    const mounted = render(chat());
+    await screen.findByPlaceholderText("Message the agent…");
+    if (version === 1) {
+      expect(agent.initializedV1[0]?.clientCapabilities?.session?.configOptions?.boolean).toEqual({});
+    }
+    openOptions();
+    fireEvent.click(await screen.findByRole("menuitem", { name: "New conversation" }));
+    await waitFor(() => expect(onSessionCreated).toHaveBeenCalledExactlyOnceWith("s-1", "new", null));
+    expect(agent.configChanges).toHaveLength(0);
+
+    const settings = await openSettings();
+    const model = await settings.findByRole("combobox", { name: "Model" });
+    expect(model.textContent).toContain("Agent default (Model A)");
+    fireEvent.click(model);
+    choose(await screen.findByRole("option", { name: "Model B" }));
+    await waitFor(() => expect(agent.configChanges[0]).toMatchObject({ sessionId: "s-1", configId: "model", value: "imodel-2" }));
+    await waitFor(() => expect(model.textContent).toContain("Model B"));
+
+    fireEvent.click(settings.getByRole("combobox", { name: "Choose tools" }));
+    fireEvent.change(await screen.findByLabelText("Search tools"), { target: { value: "journal" } });
+    const selectedTool = await screen.findByRole("option", { name: "Read journal" });
+    expect(screen.queryByRole("option", { name: "Search knowledge" })).toBeNull();
+    expect(selectedTool.getAttribute("aria-selected")).toBe("true");
+    let acknowledge!: () => void;
+    const pending = new Promise<void>((resolve) => { acknowledge = resolve; });
+    agent.beforeConfigChange = () => pending;
+    choose(selectedTool);
+    await waitFor(() => expect(agent.configChanges[1]).toMatchObject({
+      sessionId: "s-1", configId: "tool:mtl_read", type: "boolean", value: false,
+    }));
+    expect(selectedTool.getAttribute("aria-selected")).toBe("true");
+    await act(async () => { acknowledge(); await pending; });
+
+    mounted.unmount();
+    const reopened = render(chat("s-1"));
+    await screen.findByPlaceholderText("Message the agent…");
+    const restored = await openSettings();
+    expect((await restored.findByRole("combobox", { name: "Model" })).textContent).toContain("Model B");
+    fireEvent.click(restored.getByRole("combobox", { name: "Choose tools" }));
+    expect((await screen.findByRole("option", { name: "Read journal" })).getAttribute("aria-selected")).toBe("false");
+    expect(screen.getByRole("option", { name: "Search knowledge" }).getAttribute("aria-selected")).toBe("true");
+
+    let finishLate!: () => void;
+    const late = new Promise<void>((resolve) => { finishLate = resolve; });
+    agent.beforeConfigChange = () => late;
+    choose(screen.getByRole("option", { name: "Read journal" }));
+    await waitFor(() => expect(agent.configChanges[2]).toMatchObject({ sessionId: "s-1", value: true }));
+    reopened.rerender(chat(null));
+    expect(restored.queryByRole("combobox", { name: "Model" })).toBeNull();
+    expect(restored.queryByRole("combobox", { name: "Choose tools" })).toBeNull();
+    await act(async () => { finishLate(); await late; });
+    expect(restored.queryByText("Model B")).toBeNull();
+    const otherId = agent.create("Other conversation");
+    reopened.unmount();
+    render(chat(otherId));
+    await screen.findByPlaceholderText("Message the agent…");
+    const other = await openSettings();
+    expect((await other.findByRole("combobox", { name: "Model" })).textContent).toContain("Agent default (Model A)");
+    fireEvent.click(other.getByRole("combobox", { name: "Choose tools" }));
+    expect((await screen.findByRole("option", { name: "Read journal" })).getAttribute("aria-selected")).toBe("true");
+  });
+
   test("the context inspector removes the old view on navigation and drops late responses", async () => {
     let resolveLate!: (text: string) => void;
     const delayed = new Promise<string>((resolve) => { resolveLate = resolve; });

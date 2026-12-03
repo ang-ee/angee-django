@@ -1,7 +1,7 @@
 // One assistant-ui runtime over the SDK native v1 and v2 ACP clients.
 import * as React from "react";
 import { createMessageQueue, SimpleImageAttachmentAdapter, useExternalStoreRuntime, type AppendMessage, type CompleteAttachment } from "@assistant-ui/react";
-import type { AvailableCommand, ContentBlock, McpServer, PromptCapabilities, RequestPermissionResponse } from "@agentclientprotocol/sdk";
+import type { AvailableCommand, ContentBlock, McpServer, PromptCapabilities, RequestPermissionResponse, SessionConfigOption } from "@agentclientprotocol/sdk";
 import { holdsPermission, refineResourceName, useModelMetadata, type Row } from "@angee/metadata";
 import { useOne, type BaseRecord } from "@refinedev/core";
 import * as v from "valibot";
@@ -9,7 +9,7 @@ import { failedWriteOutcome, invalidateAuthoredQueries, refineFieldsFromPaths, s
 import { useLatestRef, useRuntimeViewAs } from "@angee/ui";
 import type { DocumentType } from "@angee/gql/console";
 
-import { ACP_META_NAMESPACE, connectAcp, isAcpResourceNotFound, selectSessionModel, type AcpClient, type AcpNotification, type AcpPermissionRequest } from "./acp-client";
+import { ACP_META_NAMESPACE, configSelectChoices, connectAcp, isAcpResourceNotFound, isSessionToolOption, selectSessionModel, sessionModelOption, type AcpClient, type AcpNotification, type AcpPermissionRequest } from "./acp-client";
 import { convertMessage, foldIntoLog, reconcileUserMessage, settleLog, type ChatMessage, type ChatPart } from "./acp-log";
 import { DEFAULT_CWD, emptySession, foldIntoSession, sessionAccessChange, type AcpSession, type AcpSessionCreation, type AcpSessionNavigation } from "./acp-session";
 import { openAcpTransport, type AcpTransport } from "./acp-transport";
@@ -33,7 +33,7 @@ interface SessionBinding {
   discover: boolean;
   unavailableId?: string;
 }
-type SessionOperationKind = "send" | "new" | "select";
+type SessionOperationKind = "send" | "new" | "select" | "configure";
 interface SessionOperation {
   kind: SessionOperationKind;
   connection: AcpClient;
@@ -69,6 +69,10 @@ export interface AcpRuntime {
   reconnect: () => void;
   mcpServers: Record<string, McpServerConfig>;
   modelHandle: string;
+  configOptions: readonly SessionConfigOption[];
+  configDisabled: boolean;
+  configError: string | null;
+  setConfigOption: (sessionId: string, configId: string, value: string | boolean) => void;
   availableCommands: readonly AvailableCommand[];
   imageSupported: boolean;
   recordAttached: boolean;
@@ -122,6 +126,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     publishStatus(value);
   }, []);
   const [error, setError] = React.useState<string | null>(null);
+  const [configError, setConfigError] = React.useState<string | null>(null);
   const [v1Running, setV1Running] = React.useState(false);
   const [operationKind, setOperationKind] = React.useState<SessionOperationKind | null>(null);
   const operationPending = operationKind !== null;
@@ -155,7 +160,12 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const canCancel = ready && activeSessionId !== null && (!nativeSession || (openSession && holdsPermission(sessionRecord, "cancel")));
   const canClose = ready && openSession && holdsPermission(sessionRecord, "close");
   const canInspect = ready && (!nativeSession || holdsPermission(sessionRecord, "inspect"));
-  const actionsRef = useLatestRef({ canStart, canPost, canCancel, canInspect });
+  const running = !readOnly && (client?.protocolVersion === 2
+    ? session.state !== "idle" || pendingTurn || operationKind === "send" : v1Running);
+  const matchesSelection = options.knownSessionId === undefined || options.knownSessionId === activeSessionId;
+  const canConfigure = ready && nativeSession && openSession && matchesSelection;
+  const configBusy = running || sessionStatus === "RUNNING" || sessionStatus === "AWAITING_APPROVAL";
+  const actionsRef = useLatestRef({ canStart, canPost, canCancel, canInspect, canConfigure: canConfigure && !configBusy });
   const [reconnectNonce, setReconnectNonce] = React.useState(0);
   const [recordOverride, publishRecordOverride] = React.useState<RecordOverride>(null);
   const recordOverrideRef = React.useRef<RecordOverride>(null);
@@ -227,6 +237,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const resetSession = React.useCallback(() => {
     setPendingTurn(false);
     setV1Running(false);
+    setConfigError(null);
     sessionRef.current = emptySession;
     setSession(emptySession);
   }, []);
@@ -285,9 +296,14 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       && bindingRef.current === operation.binding && optionsRef.current.agentId === operation.binding.agentId
       && !readOnlyRef.current,
   [optionsRef, readOnlyRef]);
+  const applyConfigOptions = React.useCallback((configOptions: readonly SessionConfigOption[]) => {
+    const next = { ...sessionRef.current, configOptions };
+    sessionRef.current = next;
+    setSession(next);
+  }, []);
   const applyUpdate = React.useCallback((note: AcpNotification, replay: boolean) => {
     const previousState = sessionRef.current.state;
-    const next = foldIntoSession(sessionRef.current, note.params);
+    const next = foldIntoSession(sessionRef.current, note);
     sessionRef.current = next;
     setSession(next);
     if (note.params.update.sessionUpdate === "state_update") setPendingTurn(false);
@@ -442,7 +458,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
           const sessionId = binding.sessionId;
           if (connection.canLoad) replayLog = [];
           try {
-            await connection.restoreSession({ sessionId, cwd: binding.cwd, mcpServers: toMcpServers(validated.mcp_servers) });
+            const restored = await connection.restoreSession({ sessionId, cwd: binding.cwd, mcpServers: toMcpServers(validated.mcp_servers) });
+            if (current() && bindingRef.current === binding && restored.configOptions) applyConfigOptions(restored.configOptions);
           } catch (error) {
             if (!current()) return;
             if (!isAcpResourceNotFound(error)) throw error;
@@ -493,9 +510,9 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       ++generation;
       tearDown(readOnlyRef.current);
     };
-  }, [agentId, protocolVersion, readOnly, reconnectNonce, mintEndpoint, t, bindSession, resetSession, finishOperation, forgetSession, refreshSessionAccess, applyUpdate, dismissPermissions, queryClient, setMessages, setStatus, listOptionsRef, optionsRef, readOnlyRef, refreshRef, actionsRef]);
+  }, [agentId, protocolVersion, readOnly, reconnectNonce, mintEndpoint, t, bindSession, resetSession, finishOperation, forgetSession, refreshSessionAccess, applyConfigOptions, applyUpdate, dismissPermissions, queryClient, setMessages, setStatus, listOptionsRef, optionsRef, readOnlyRef, refreshRef, actionsRef]);
 
-  const createSession = React.useCallback(async (operation: SessionOperation): Promise<string> => {
+  const createSession = React.useCallback(async (operation: SessionOperation) => {
     const { connection } = operation;
     const config = endpointRef.current!;
     const context = viewRef.current;
@@ -505,11 +522,15 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       ...(connection.protocolVersion === 2 && context ? { _meta: { [ACP_META_NAMESPACE]: { context } } } : {}),
     });
     if (!operationIsCurrent(operation)) throw new Error(t("chat.responseFailed"));
-    await selectSessionModel(connection, created, config.model_handle, t("chat.modelUnavailable", { model: config.model_handle }));
+    const configOptions = config.session_bootstrap !== null
+      ? created.configOptions ?? []
+      : await selectSessionModel(connection, created, config.model_handle, t("chat.modelUnavailable", { model: config.model_handle }));
     if (!operationIsCurrent(operation)) throw new Error(t("chat.responseFailed"));
-    return created.sessionId;
+    return { id: created.sessionId, configOptions };
   }, [operationIsCurrent, t, viewRef]);
-  const publishCreated = React.useCallback((operation: SessionOperation, id: string, origin: AcpSessionCreation, previousId: string | null) => {
+  const publishCreated = React.useCallback((operation: SessionOperation, created: Awaited<ReturnType<typeof createSession>>, origin: AcpSessionCreation, previousId: string | null) => {
+    const { id, configOptions } = created;
+    applyConfigOptions(configOptions);
     for (const note of operation.newSessionUpdates ?? []) {
       if (note.params.sessionId !== id) continue;
       applyUpdate(note, false);
@@ -518,7 +539,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     operation.newSessionUpdates = undefined;
     refreshRef.current();
     operation.onSessionCreated?.(id, origin, previousId);
-  }, [applyUpdate, refreshRef, setMessages, t]);
+  }, [applyConfigOptions, applyUpdate, refreshRef, setMessages, t]);
   const imageSupported = client?.promptCapabilities.image === true;
   const attachmentAdapter = React.useMemo(() => imageSupported ? new SimpleImageAttachmentAdapter() : undefined, [imageSupported]);
   const onNew = React.useCallback(async (message: AppendMessage, expected: SessionBinding | null): Promise<void> => {
@@ -583,13 +604,14 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     operation.interrupt = failDelivery;
     try {
       if (!binding.sessionId) {
-        const id = await createSession(operation);
+        const created = await createSession(operation);
         if (!operationIsCurrent(operation)) return;
+        const { id } = created;
         binding.sessionId = id;
         binding.cwd = DEFAULT_CWD;
         binding.unavailableId = undefined;
         setActiveSessionId(id);
-        publishCreated(operation, id, "first-send", null);
+        publishCreated(operation, created, "first-send", null);
       }
       const sessionId = binding.sessionId;
       const context = connection.protocolVersion === 1 && promptContext ? await fetchSystemContext(renderPrompt, agentId, promptContext) : "";
@@ -664,15 +686,36 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     if (!actionsRef.current.canStart) return;
     const operation = beginOperation("new");
     if (!operation) return;
-    void createSession(operation).then((id) => {
+    void createSession(operation).then((created) => {
       if (!operationIsCurrent(operation)) return;
+      const { id } = created;
       bindSession({ agentId, sessionId: id, cwd: DEFAULT_CWD, threadId: id, discover: false });
       setError(null);
-      publishCreated(operation, id, "new", operation.binding.sessionId);
+      publishCreated(operation, created, "new", operation.binding.sessionId);
     }).catch(() => {
       if (operationIsCurrent(operation)) setError(t("chat.responseFailed"));
     }).finally(() => finishOperation(operation));
   }, [actionsRef, agentId, beginOperation, bindSession, createSession, finishOperation, operationIsCurrent, publishCreated, t]);
+  const setConfigOption = React.useCallback((sessionId: string, configId: string, value: string | boolean) => {
+    if (!actionsRef.current.canConfigure || bindingRef.current?.sessionId !== sessionId) return;
+    const option = sessionRef.current.configOptions.find((item) => item.id === configId);
+    if (!option || option.currentValue === value) return;
+    if (typeof value === "boolean") {
+      if (!isSessionToolOption(option)) return;
+    } else if (option.type !== "select" || option.category !== "model"
+      || !configSelectChoices(option).some((choice) => choice.value === value)) return;
+    const operation = beginOperation("configure");
+    if (!operation) return;
+    const selectedId = optionsRef.current.knownSessionId;
+    const current = () => operationIsCurrent(operation) && optionsRef.current.knownSessionId === selectedId;
+    setConfigError(null);
+    const request = typeof value === "boolean" ? { sessionId, configId, type: "boolean" as const, value } : { sessionId, configId, value };
+    void operation.connection.setSessionConfigOption(request).then(({ configOptions }) => {
+      if (current()) applyConfigOptions(configOptions);
+    }).catch(() => {
+      if (current()) setConfigError(t("chat.settingsUpdateFailed"));
+    }).finally(() => finishOperation(operation));
+  }, [actionsRef, applyConfigOptions, beginOperation, finishOperation, operationIsCurrent, optionsRef, t]);
   const answerPermission = React.useCallback((id: number, optionId: string, reason?: string) => {
     if (readOnlyRef.current || (endpointRef.current?.session_bootstrap != null && !actionsRef.current.canInspect)) return;
     const pending = pendingPermissions.current.get(id);
@@ -698,7 +741,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   // prompt acceptance; the ACP session owns queued turns after that point.
   const threadId = binding?.threadId ?? options.knownSessionId ?? `draft-${agentId}`;
   const runtime = useExternalStoreRuntime({
-    isRunning: !readOnly && (client?.protocolVersion === 2 ? session.state !== "idle" || pendingTurn || operationKind === "send" : v1Running),
+    isRunning: running,
     isDisabled: !ready || sessionChanging, isSendDisabled: !canPost || operationPending,
     isLoading: status === "connecting" && activeSessionId !== null,
     messages, onNew: append, onCancel, convertMessage, adapters: { attachments: attachmentAdapter,
@@ -725,11 +768,15 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     error: !readOnly && sessionQuery.error ? t("sessions.listFailed") : null,
     select: selectSession, create: newSession, refresh: refreshSessions,
   }), [activeSessionId, currentCwd, nativeSession, unavailableId, navigationAvailable, ready, canStart, operationPending, readOnly, sessionQuery.data, sessionQuery.isFetching, sessionQuery.hasNextPage, sessionQuery.error, t, loadMore, selectSession, newSession, refreshSessions]);
+  const model = matchesSelection ? sessionModelOption(session.configOptions) : undefined;
+  const modelLabel = model && configSelectChoices(model).find((choice) => choice.value === model.currentValue)?.name;
   return {
     runtime, protocolVersion: client?.protocolVersion, status: readOnly ? "idle" : status, readOnly, operationPending, sessionChanging,
     sessionRecord, sessionClosed, canPost, canCancel, canClose, canInspect,
     error: readOnly ? null : error, reconnect,
-    mcpServers: endpoint?.mcp_servers ?? {}, modelHandle: endpoint?.model_handle ?? "",
+    mcpServers: endpoint?.mcp_servers ?? {}, modelHandle: modelLabel ?? endpoint?.model_handle ?? "",
+    configOptions: canConfigure ? session.configOptions : [],
+    configDisabled: operationPending || configBusy, configError: canConfigure ? configError : null, setConfigOption,
     availableCommands: session.availableCommands, imageSupported, recordAttached,
     attachRecord, clearRecord, contextScope, renderContext, permissions, answerPermission, sessions,
   };
