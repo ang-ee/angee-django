@@ -282,8 +282,10 @@ export type CollapsiblePane = {
   toggle: () => void;
   collapse: () => void;
   expand: () => void;
-  /** Grow the expanded pane to at least `percent` of the group; a wider or a collapsed pane stays as it is. */
-  widen: (percent: number) => void;
+  /** The expanded pane's share of the group, in percent; null while it is collapsed or not mounted. */
+  size: () => number | null;
+  /** Give the expanded pane this share of the group, in percent; a collapsed pane stays collapsed. */
+  resize: (percent: number) => void;
 };
 
 /**
@@ -340,10 +342,13 @@ export function useCollapsiblePane(
     if (current.isCollapsed()) expand();
     else current.collapse();
   }, [expand]);
-  const widen = React.useCallback((percent: number) => {
+  const size = React.useCallback(() => {
     const current = handleRef.current;
-    if (!current || current.isCollapsed() || current.getSize().asPercentage >= percent) return;
-    current.resize(`${percent}`);
+    return !current || current.isCollapsed() ? null : current.getSize().asPercentage;
+  }, []);
+  const resize = React.useCallback((percent: number) => {
+    const current = handleRef.current;
+    if (current && !current.isCollapsed()) current.resize(`${percent}`);
   }, []);
 
   // Stable object identity (changes only when `collapsed` flips) so a consumer
@@ -357,8 +362,9 @@ export function useCollapsiblePane(
       toggle,
       collapse,
       expand,
-      widen,
+      size,
+      resize,
     }),
-    [stablePanelRef, onResize, collapsed, handle, toggle, collapse, expand, widen],
+    [stablePanelRef, onResize, collapsed, handle, toggle, collapse, expand, size, resize],
   );
 }

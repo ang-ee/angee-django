@@ -24,7 +24,9 @@ live in code docstrings.
   record's page. `FileBesideControl`, declared under a model's `#chrome`, is a
   header control that opens the record's file and does so by itself on a first
   visit. `ChatterTabContent` gains `fill` and `width`; `setActiveTab` gains
-  `search` and `replace`; `CollapsiblePane` gains `widen`. The aside re-adopts
+  `search` and `replace`; `CollapsiblePane` gains `size` and `resize`. A
+  drill-in that declares `width` keeps a width of its own beside the strip's,
+  each remembered in the browser as the person leaves it. The aside re-adopts
   the address only when the path or its own keys change, so a form's tab
   change no longer reopens a pane the person closed. `previewPage` is a
   record search key.

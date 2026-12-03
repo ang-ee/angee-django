@@ -2288,8 +2288,11 @@ model's pages and may narrow itself further with its content's `when`. A
 `ChatterTabContent` carries `label`, `icon`, `render` and `strip`, and
 optionally `when`, `count`/`useCount`, `target`, `panelClassName`, `fill` (the
 pane takes the aside's height and scrolls inside itself) and `width` (the share
-of the window a drill-in needs to be read; the aside grows to it when the
-drill-in opens, and a pane already wider stays). Every
+of the window a drill-in needs to be read). A drill-in that declares `width`
+has a width of its own beside the strip's: the aside takes it when the drill-in
+opens and returns to the strip's when it closes, and remembers in the browser
+the width a person sets for either, so a wider document never widens the
+Timeline. Every
 pane renders into the shell's `PaneToolbar` band (scope · selector · search ·
 actions · overflow; back and title first on a drill-in) instead of its own
 header row; the same band heads explorer panes on the left.

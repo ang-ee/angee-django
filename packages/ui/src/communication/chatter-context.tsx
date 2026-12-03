@@ -12,7 +12,7 @@ import {
 } from "react";
 import { useRouter } from "@tanstack/react-router";
 
-import type { CollapsiblePane } from "../page";
+import { layoutStorage, type CollapsiblePane } from "../page";
 import { developmentMode } from "../lib/development-mode";
 import type { ChatterSelection } from "../runtime/contracts";
 import {
@@ -23,7 +23,7 @@ import {
   CHATTER_TARGET_SEARCH_KEY,
 } from "../runtime/route-href";
 
-export type ChatterPaneController = Pick<CollapsiblePane, "collapsed" | "collapse" | "expand" | "toggle"> & Partial<Pick<CollapsiblePane, "widen">> & {
+export type ChatterPaneController = Pick<CollapsiblePane, "collapsed" | "collapse" | "expand" | "toggle"> & Partial<Pick<CollapsiblePane, "size" | "resize">> & {
   /** Native split panes publish their handle after the panel mounts. */
   ready?: boolean;
 };
@@ -41,7 +41,7 @@ export interface ChatterTab {
   fill?: boolean;
   /** In the tab strip (the default); a drill-in is reached from a line, with a target. */
   strip?: boolean;
-  /** The share of the window, in percent, a drill-in needs to be read. */
+  /** The share of the window, in percent, a drill-in needs to be read; it then keeps a width of its own. */
   width?: number;
   children: ReactNode;
 }
@@ -68,8 +68,16 @@ export interface ChatterContextValue {
   collapsed: boolean;
   setCollapsed: (collapsed: boolean) => void;
   toggleCollapsed: () => void;
-  /** Ask an open pane for at least this share of the window, in percent. A pane without a width (a drawer) ignores it. */
-  widen: (percent: number) => void;
+  /**
+   * Fit the pane to what it shows. `showing` names what has a width of its own: the tab strip
+   * (`CHATTER_STRIP_WIDTH`) or a drill-in that declares one; undefined while the pane is collapsed.
+   * When it changes, the pane's width is remembered for what it showed, and the pane takes the width
+   * remembered for `showing`, else `preferred`. A pane reopened through this context returns to the
+   * remembered width; one the person drags open keeps the width they dragged to. Widths are
+   * remembered in the browser, so one a person set is theirs. A pane without a width of its own
+   * (a drawer) ignores the request.
+   */
+  fitPane: (showing: string | undefined, preferred?: number) => void;
   activeTab: ChatterTabId;
   /**
    * Record a user or route-selected tab as the persistent shell intent. With
@@ -101,11 +109,29 @@ export interface ChatterProviderProps {
 
 const NO_REFERENCE_TABS: ChatterReferenceTabs = {};
 
+/** What the pane shows when no drill-in with a width of its own is open: every strip tab shares one width. */
+export const CHATTER_STRIP_WIDTH = "strip";
+const WIDTH_STORAGE_PREFIX = "angee.aside.width.";
+const SHOWING_STORAGE_KEY = "angee.aside.showing";
+
+function readLayout(key: string): string | null {
+  try { return layoutStorage()?.getItem(key) ?? null; } catch { return null; }
+}
+
+function writeLayout(key: string, value: string): void {
+  try { layoutStorage()?.setItem(key, value); } catch { /* layout memory is disposable */ }
+}
+
+function rememberedWidth(showing: string): number | undefined {
+  const width = Number(readLayout(`${WIDTH_STORAGE_PREFIX}${showing}`));
+  return Number.isFinite(width) && width > 0 && width < 100 ? width : undefined;
+}
+
 const ChatterContext = createContext<ChatterContextValue>({
   collapsed: false,
   setCollapsed: () => undefined,
   toggleCollapsed: () => undefined,
-  widen: () => undefined,
+  fitPane: () => undefined,
   activeTab: "",
   setActiveTab: () => undefined,
   setInitialActiveTab: () => undefined,
@@ -133,8 +159,46 @@ export function ChatterProvider({
   const controllerRef = useRef<ChatterPaneController | null>(null);
   const desiredCollapsedRef = useRef(defaultCollapsed);
   const pendingCollapsedRef = useRef<boolean | null>(null);
-  const pendingWidthRef = useRef<number | null>(null);
   const registeredControllerRef = useRef(false);
+  // What the pane's width belongs to. The shell restores its last layout on load, so the name is
+  // remembered beside it: the restored width is that view's, whatever the page then shows.
+  const showingRef = useRef<string | null>(null);
+  // Closed since it was last fitted, and whether this provider reopened it (a button, a link)
+  // or the person dragged it open, in which case the width they dragged to stands.
+  const closedRef = useRef(false);
+  const openedHereRef = useRef(false);
+  const pendingFitRef = useRef<{ showing: string; preferred?: number } | null>(null);
+  const expandPane = useCallback((controller: ChatterPaneController) => {
+    if (controller.collapsed) openedHereRef.current = true;
+    controller.expand();
+  }, []);
+  const rememberWidth = useCallback(() => {
+    const width = controllerRef.current?.size?.();
+    if (width == null) return;
+    const showing = showingRef.current ?? readLayout(SHOWING_STORAGE_KEY) ?? CHATTER_STRIP_WIDTH;
+    writeLayout(`${WIDTH_STORAGE_PREFIX}${showing}`, String(Math.round(width * 10) / 10));
+  }, []);
+  const fitPane = useCallback((showing: string | undefined, preferred?: number) => {
+    // A collapsed pane has no width of its own.
+    if (showing === undefined) { pendingFitRef.current = null; closedRef.current = true; return; }
+    const controller = controllerRef.current;
+    // A pane whose handle is not mounted yet is fitted when it registers.
+    if (!controller || controller.ready === false) { pendingFitRef.current = { showing, preferred }; return; }
+    pendingFitRef.current = null;
+    if (!controller.size || !controller.resize) return;
+    const reopened = closedRef.current;
+    const openedHere = openedHereRef.current;
+    closedRef.current = false;
+    openedHereRef.current = false;
+    const previous = showingRef.current ?? readLayout(SHOWING_STORAGE_KEY) ?? CHATTER_STRIP_WIDTH;
+    // The width before a change belongs to what the pane showed; a reopened pane's is the shell's default.
+    if (!reopened && previous !== showing) rememberWidth();
+    showingRef.current = showing;
+    if (previous !== showing) writeLayout(SHOWING_STORAGE_KEY, showing);
+    if (reopened ? !openedHere : previous === showing) return;
+    const width = rememberedWidth(showing) ?? preferred;
+    if (width !== undefined && controller.size() !== width) controller.resize(width);
+  }, [rememberWidth]);
   const [controllerCollapsed, setControllerCollapsed] = useState<
     boolean | null
   >(null);
@@ -188,21 +252,20 @@ export function ChatterProvider({
         pendingCollapsedRef.current = null;
         if (pending !== null && pending !== controller.collapsed) {
           if (pending) controller.collapse();
-          else controller.expand();
+          else expandPane(controller);
         } else if (pending === null && !registeredControllerRef.current && !desiredCollapsedRef.current && controller.collapsed) {
-          controller.expand();
+          expandPane(controller);
         }
         registeredControllerRef.current = true;
-        const width = pendingWidthRef.current;
-        pendingWidthRef.current = null;
-        if (width !== null) controller.widen?.(width);
+        const fit = pendingFitRef.current;
+        if (fit) fitPane(fit.showing, fit.preferred);
       }
       // Same-value state updates bail out, so the Workbench may republish its
       // controller every render (its identity changes each tick) without looping.
       if (!controller) setControllerCollapsed(null);
       else if (controller.ready !== false) setControllerCollapsed(controller.collapsed);
     },
-    [],
+    [expandPane, fitPane],
   );
 
   const setCollapsed = useCallback((next: boolean) => {
@@ -210,31 +273,28 @@ export function ChatterProvider({
     const controller = controllerRef.current;
     if (controller && controller.ready !== false) {
       pendingCollapsedRef.current = null;
-      if (next) controller.collapse();
-      else controller.expand();
+      // The width a person leaves is the one the view returns with.
+      if (next) { rememberWidth(); controller.collapse(); }
+      else expandPane(controller);
     } else {
       pendingCollapsedRef.current = next;
       setLocalCollapsed(next);
     }
-  }, []);
-  const widen = useCallback((percent: number) => {
-    const controller = controllerRef.current;
-    // A pane whose handle is not mounted yet takes the width when it registers.
-    if (controller && controller.ready !== false) controller.widen?.(percent);
-    else pendingWidthRef.current = percent;
-  }, []);
+  }, [expandPane, rememberWidth]);
   const toggleCollapsed = useCallback(() => {
     const controller = controllerRef.current;
     if (controller && controller.ready !== false) {
       pendingCollapsedRef.current = null;
       desiredCollapsedRef.current = !controller.collapsed;
+      if (controller.collapsed) openedHereRef.current = true;
+      else rememberWidth();
       controller.toggle();
     } else setLocalCollapsed((current) => {
       desiredCollapsedRef.current = !current;
       pendingCollapsedRef.current = !current;
       return !current;
     });
-  }, []);
+  }, [rememberWidth]);
   const setContent = useCallback(
     (owner: symbol, content: ChatterContent | null) => {
       const next = normalizeChatterContent(content);
@@ -279,9 +339,9 @@ export function ChatterProvider({
       setInitialActiveTab,
       setCollapsed,
       setContent,
+      fitPane,
       setReferenceTabs,
       toggleCollapsed,
-      widen,
     }),
     [
       activeTab,
@@ -293,9 +353,9 @@ export function ChatterProvider({
       setCollapsed,
       setContent,
       setInitialActiveTab,
+      fitPane,
       setReferenceTabs,
       toggleCollapsed,
-      widen,
     ],
   );
   return (
