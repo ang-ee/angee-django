@@ -1260,7 +1260,7 @@ def test_resource_links_are_prompt_text(chat: Any, runner: FakeRunner, version: 
     asyncio.run(scenario())
 
 
-def test_v2_hides_thoughts_and_raw_tool_data_in_live_and_replayed_updates(chat: Any, runner: FakeRunner) -> None:
+def test_v2_ordinary_participant_sees_public_tool_activity_and_settled_text(chat: Any, runner: FakeRunner) -> None:
     agent, owner, application, _ = chat
     cookie = _cookie(owner)
     source_owner = get_user_model().objects.create_user(username="acp-source-owner")
@@ -1302,6 +1302,7 @@ def test_v2_hides_thoughts_and_raw_tool_data_in_live_and_replayed_updates(chat: 
         sid = await peer.new()
         response = (await peer.response(await peer.prompt(sid, "Tools")))["result"]
         session = await _row(sid, owner)
+        assert not await database_sync_to_async(session.has_access)("inspect")
         turn = await database_sync_to_async(lambda: session.turns.first())()
         assert response["messageId"] == f"{turn.sqid}:user"
         await _worker(session)
@@ -1333,6 +1334,197 @@ def test_v2_hides_thoughts_and_raw_tool_data_in_live_and_replayed_updates(chat: 
         assert source.name not in str(replay.updates)
         assert replay.updates[-2]["content"]["text"] == "Reply"
         await replay.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_inspector_receives_native_activity_live_and_on_replay(
+    chat: Any, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch, version: int,
+) -> None:
+    agent, owner, application, _ = chat
+    inspector = get_user_model().objects.create_user(username="acp-inspector")
+    unrelated = get_user_model().objects.create_user(username="acp-private-source-owner")
+    with system_context(reason="tests.acp.inspect_activity"):
+        source = Agent.objects.create(name="Private link label", owner=unrelated)
+        readable = Agent.objects.create(name="Readable link label", owner=inspector)
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    with system_context(reason="tests.acp.inspect_activity"):
+        session.system_grant_record_access("inspector", inspector)
+    owner_cookie, inspector_cookie = _cookie(owner), _cookie(inspector)
+    source_links = [
+        {"model": "agents.Agent", "id": str(record.sqid), "label": record.name}
+        for record in (source, readable)
+    ]
+    sid = str(session.sqid)
+    continue_turn = threading.Event()
+    monkeypatch.setattr("angee.agents.sessions.SESSION_UPDATE_FLUSH_SECONDS", 0)
+
+    def emit_activity(session: Any, turn: Any, emit: Any) -> None:
+        emit(_chunk("I am thinking", thought=True))
+        assert continue_turn.wait(timeout=10)
+        emit(_chunk(" more", thought=True))
+        emit({
+            "sessionUpdate": "tool_call", "toolCallId": "lookup", "title": "Lookup",
+            "status": "pending", "rawInput": {"key": "private input"},
+        })
+        emit({
+            "sessionUpdate": "tool_call_update", "toolCallId": "lookup", "status": "completed",
+            "rawOutput": {"answer": "private output"},
+            "_meta": {PUBLIC_SOURCES_META: {"references": source_links}, "unpublished": "private metadata"},
+        })
+        emit({
+            "sessionUpdate": "tool_call", "toolCallId": "legacy-lookup", "title": None,
+            "status": "failed",
+        })
+        emit(_chunk("New insight", thought=True))
+        emit(_chunk("Re"))
+        emit(_chunk("ply"))
+
+    runner.during_turn = emit_activity
+
+    async def scenario() -> None:
+        poster = Peer(application, agent, owner_cookie, version)
+        live = Peer(application, agent, inspector_cookie, version)
+        snapshot = Peer(application, agent, inspector_cookie, version)
+        await poster.connect()
+        await live.connect()
+        await live.resume(sid)
+        request_id = await poster.prompt(sid, "Show activity")
+        if version == 2:
+            await poster.response(request_id)
+        await _wait_turn(session)
+        worker = _worker(session)
+        try:
+            while not any(update["sessionUpdate"] == "agent_thought_chunk" for update in live.updates):
+                await live.receive()
+            thought = next(update for update in live.updates if update["sessionUpdate"] == "agent_thought_chunk")
+            assert thought["content"]["text"] == "I am thinking"
+            await snapshot.connect()
+            try:
+                await snapshot.resume(sid, replay=False)
+                snapshot_thought = next(u for u in snapshot.updates if u["sessionUpdate"].startswith("agent_thought"))
+                if version == 2:
+                    assert snapshot_thought["sessionUpdate"] == "agent_thought"
+                    assert snapshot_thought["messageId"] == thought["messageId"]
+                    assert snapshot_thought["content"] == [{"type": "text", "text": "I am thinking"}]
+                else:
+                    assert snapshot_thought == thought
+            finally:
+                await snapshot.socket.disconnect()
+        finally:
+            continue_turn.set()
+            await worker
+        if version == 2:
+            await live.state("idle", "end_turn")
+        else:
+            await poster.response(request_id)
+            while not any(u.get("content") == {"type": "text", "text": "Reply"} for u in live.updates):
+                await live.receive()
+
+        def activity(peer: Peer) -> list[dict[str, Any]]:
+            return [
+                update for update in peer.updates if update["sessionUpdate"].startswith(("agent_", "tool_"))
+            ]
+
+        delivered = activity(live)
+        tools = [update for update in delivered if update["sessionUpdate"].startswith("tool_")]
+        assert [update["status"] for update in tools] == ["pending", "completed", "failed"]
+        assert tools[2]["title"] == "Tool"
+        assert tools[0]["title"] == "Lookup"
+        assert tools[0]["rawInput"] == {"key": "private input"}
+        assert tools[1]["rawOutput"] == {"answer": "private output"}
+        assert tools[1]["_meta"] == {PUBLIC_SOURCES_META: {"references": source_links[1:]}}
+        assert source.name not in str(delivered) and "private metadata" not in str(delivered)
+        assert [u["content"]["text"] for u in delivered if u["sessionUpdate"] == "agent_message_chunk"] == ["Reply"]
+        replay = Peer(application, agent, inspector_cookie, version)
+        await replay.connect()
+        await replay.resume(sid)
+        replayed = activity(replay)
+        live_thoughts = [u for u in delivered if u["sessionUpdate"] == "agent_thought_chunk"]
+        replayed_thoughts = [u for u in replayed if u["sessionUpdate"] == "agent_thought_chunk"]
+        assert [u["content"]["text"] for u in live_thoughts] == ["I am thinking", " more", "New insight"]
+        assert [u["content"]["text"] for u in replayed_thoughts] == ["I am thinking more", "New insight"]
+        if version == 2:
+            first_id, second_id, next_run_id = (u["messageId"] for u in live_thoughts)
+            assert first_id == second_id
+            assert next_run_id != first_id
+            assert [u["messageId"] for u in replayed_thoughts] == [first_id, next_run_id]
+        assert [u for u in replayed if u["sessionUpdate"] != "agent_thought_chunk"] == [
+            u for u in delivered if u["sessionUpdate"] != "agent_thought_chunk"
+        ]
+        await replay.socket.disconnect()
+        await live.socket.disconnect()
+        await poster.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_inspect_loss_notifies_before_later_delivery_and_preserves_read(
+    chat: Any, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch, version: int,
+) -> None:
+    agent, owner, application, _ = chat
+    inspector = get_user_model().objects.create_user(username="acp-revoked-inspector")
+    admin = create_platform_admin("acp-inspect-revoker")
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    session.grant_record_access("reader", inspector)
+    session.with_actor(admin).grant_record_access("inspector", inspector)
+    sid = str(session.sqid)
+    owner_cookie, inspector_cookie = _cookie(owner), _cookie(inspector)
+    continue_turn = threading.Event()
+    monkeypatch.setattr("angee.agents.sessions.SESSION_UPDATE_FLUSH_SECONDS", 0)
+
+    def emit_activity(session: Any, turn: Any, emit: Any) -> None:
+        emit(_chunk("Before revocation", thought=True))
+        assert continue_turn.wait(timeout=10)
+        emit(_chunk("After revocation", thought=True))
+        emit(_chunk("Private stream text"))
+        emit({
+            "sessionUpdate": "tool_call", "toolCallId": "secret", "title": "Private tool",
+            "rawInput": {"secret": "hidden"}, "status": "completed",
+        })
+
+    runner.during_turn = emit_activity
+
+    async def scenario() -> None:
+        poster = Peer(application, agent, owner_cookie, version)
+        observer = Peer(application, agent, inspector_cookie, version)
+        await poster.connect()
+        await observer.connect()
+        await observer.resume(sid)
+        request_id = await poster.prompt(sid, "Keep viewing")
+        if version == 2:
+            await poster.response(request_id)
+        await _wait_turn(session)
+        worker = _worker(session)
+        try:
+            while not any(update["sessionUpdate"] == "agent_thought_chunk" for update in observer.updates):
+                await observer.receive()
+            await database_sync_to_async(session.revoke_record_access)("inspector", inspector)
+        finally:
+            continue_turn.set()
+            await worker
+        if version == 2:
+            await observer.state("idle", "end_turn")
+        else:
+            await poster.response(request_id)
+            while not any(u.get("content") == {"type": "text", "text": "Reply"} for u in observer.updates):
+                await observer.receive()
+        first_public = next(i for i, u in enumerate(observer.updates) if u.get("title") == "Tool")
+        assert {"sessionUpdate": "session_info_update", "_meta": {"angee": {"access": "changed"}}} in (
+            observer.updates[:first_public]
+        )
+        assert all(private not in str(observer.updates) for private in (
+            "After revocation", "Private stream text", "Private tool", '"secret"',
+        ))
+        observer.updates.clear()
+        await observer.resume(sid)
+        assert "Before revocation" not in str(observer.updates)
+        assert any(u.get("title") == "Tool" for u in observer.updates)
+        assert any(u.get("content") == {"type": "text", "text": "Reply"} for u in observer.updates)
+        await observer.socket.disconnect()
+        await poster.socket.disconnect()
 
     asyncio.run(scenario())
 
@@ -1840,22 +2032,25 @@ def test_requests_revalidate_cookie_and_active_user(chat: Any, version: int, inv
 
 @pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize("via_group", [False, True], ids=["direct", "group"])
-def test_idle_permission_changes_only_invalidate_the_affected_attachment(
+def test_idle_permission_changes_refresh_access_without_replaying_unchanged_inspection(
     chat: Any, runner: FakeRunner, version: int, via_group: bool,
 ) -> None:
     agent, owner, application, _ = chat
     participant = get_user_model().objects.create_user(username="idle-session-participant")
     first = AgentSession.objects.start(agent, user=owner, context={})
     second = AgentSession.objects.start(agent, user=owner, context={})
-    group = None
+    group = unrelated_group = None
     member = str(to_subject_ref(participant))
     if via_group:
         with actor_context(create_platform_admin("idle-session-group-admin")):
             group = Group.objects.create(name="Idle session readers")
             group.add_member(member)
+            unrelated_group = Group.objects.create(name="Unrelated session group")
     first.grant_record_access("reader", group if group is not None else participant)
     first.grant_record_access("contributor", participant)
     second.grant_record_access("reader", participant)
+    with system_context(reason="tests.acp.unchanged_inspection"):
+        second.system_grant_record_access("inspector", participant)
     cookie = _cookie(participant)
 
     def revoke_contribution(*, rollback: bool = False) -> None:
@@ -1875,13 +2070,21 @@ def test_idle_permission_changes_only_invalidate_the_affected_attachment(
         await peer.connect()
         await peer.resume(str(first.sqid), replay=False)
         await peer.resume(str(second.sqid), replay=False)
+        if unrelated_group is not None:
+            previous = len(peer.notifications)
+            await database_sync_to_async(unrelated_group.add_member)(member)
+            for _ in range(2):
+                await peer.receive()
+            refreshed = peer.notifications[previous:]
+            assert {note["sessionId"] for note in refreshed} == {str(first.sqid), str(second.sqid)}
+            assert all(note["update"] == {"sessionUpdate": "session_info_update"} for note in refreshed)
         await database_sync_to_async(revoke_contribution)(rollback=True)
         assert await peer.socket.receive_nothing(timeout=0.15)
         await database_sync_to_async(revoke_contribution)()
         await peer.receive()
         assert peer.notifications[-1] == {
             "sessionId": str(first.sqid),
-            "update": {"sessionUpdate": "session_info_update", "_meta": {"angee": {"access": "changed"}}},
+            "update": {"sessionUpdate": "session_info_update"},
         }
         denied = await peer.response(await peer.prompt(str(first.sqid), "Requires contribution"))
         assert denied["error"]["data"] == {"code": "PERMISSION_DENIED"}

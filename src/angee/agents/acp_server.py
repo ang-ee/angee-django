@@ -25,7 +25,7 @@ from channels.db import database_sync_to_async
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from rebac import evaluator_scope
+from rebac import evaluator_scope, permission_expression
 
 from angee.agents.models import TurnStatus
 from angee.agents.protocol import (
@@ -90,10 +90,16 @@ class _Delivery:
 @dataclass
 class _Attachment:
     session: Any
+    inspection: bool
     turns: dict[str, _Delivery] = field(default_factory=dict)
     pending: dict[str, Any] = field(default_factory=dict)
     state: tuple[str, str | None] | None = None
     config_options: list[dict[str, Any]] | None = None
+
+    def update_inspection(self, inspection: bool) -> bool:
+        changed = self.inspection != inspection
+        self.inspection = inspection
+        return changed
 
     def observe(self, turn: Any) -> None:
         turn_id = str(turn.sqid)
@@ -336,7 +342,11 @@ class SessionAgent(ABC):
             session_id = str(session.sqid)
             if session_id in self.attachments and not replay and not current_state:
                 return
-            self.attachments.setdefault(session_id, _Attachment(session))
+            if session_id not in self.attachments:
+                inspection = await self._db(
+                    lambda: session.with_actor(self.user).has_access("inspect"), thread_sensitive=False,
+                )
+                self.attachments[session_id] = _Attachment(session, inspection)
             await self._restore(session_id, self._turn_batches(session_id), replay=replay)
             if current_state and session_id in self.attachments:
                 await self._report_state(session_id)
@@ -482,21 +492,28 @@ class SessionAgent(ABC):
             if not candidates:
                 return
             visible = await self._db(
-                lambda: set(self._sessions().filter(pk__in=candidates.values()).values_list("pk", flat=True)),
+                lambda: dict(
+                    self._sessions().filter(pk__in=candidates.values()).annotate(
+                        inspection=permission_expression(self.session_model, "inspect", actor=self.user),
+                    ).values_list("pk", "inspection")
+                ),
                 thread_sensitive=False,
             )
             for sid, pk in candidates.items():
                 if pk in visible:
-                    await self._notify_access(sid, "changed")
+                    changed = self.attachments[sid].update_inspection(visible[pk])
+                    await self._notify_access(sid, "changed" if changed else None)
                     await self._report_configuration(sid)
                 else:
                     await self._revoke_attachment(sid)
 
-    async def _notify_access(self, session_id: str, access: str) -> None:
-        await self._update(session_id, {
-            "sessionUpdate": "session_info_update",
-            "_meta": {ANGEE_META_KEY: {"access": access}},
-        })
+    async def _notify_access(self, session_id: str, access: str | None) -> None:
+        """Refresh session access, marking changes that invalidate the transcript."""
+
+        update: dict[str, Any] = {"sessionUpdate": "session_info_update"}
+        if access is not None:
+            update["_meta"] = {ANGEE_META_KEY: {"access": access}}
+        await self._update(session_id, update)
 
     async def _revoke_attachment(self, session_id: str) -> None:
         attachment = self.attachments.pop(session_id, None)
@@ -510,14 +527,17 @@ class SessionAgent(ABC):
 
     async def _read_updates(
         self, session_id: str, turn: Any, *, after: int,
-    ) -> list[tuple[int, dict[str, Any]]] | None:
-        """Check fresh participation before projecting even a prompt or state event."""
+    ) -> list[tuple[int, int, dict[str, Any]]] | None:
+        """Check fresh participation before projecting a turn's activity or settlement."""
 
         try:
-            return await self._db(lambda: list(turn.public_updates(self.user, after=after)), thread_sensitive=False)
+            inspection, updates = await self._db(turn.acp_updates, self.user, after=after, thread_sensitive=False)
         except PermissionDenied:
             await self._revoke_attachment(session_id)
             return None
+        if self.attachments[session_id].update_inspection(inspection):
+            await self._notify_access(session_id, "changed")
+        return updates
 
     async def _deliver(self, session_id: str, turn: Any, *, replay: bool = False) -> None:
         turn_id = str(turn.sqid)
@@ -528,9 +548,9 @@ class SessionAgent(ABC):
         if not delivery.prompt_sent:
             await self._user_message(session_id, turn)
             delivery.prompt_sent = True
-        for position, update in projected:
+        for _, end, update in projected:
             await self._update(session_id, update)
-            delivery.updates = position + 1
+            delivery.updates = end + 1
         if delivery.status != turn.status:
             await self._status_changed(session_id, turn, replay=replay)
         delivery.status = turn.status
@@ -739,7 +759,10 @@ class V2SessionAgent(SessionAgent):
     async def _echo_pending(self, session_id: str, turn: Any) -> bool:
         delivery = self.attachments[session_id].turns[str(turn.sqid)]
         if not delivery.prompt_sent:
-            if await self._read_updates(session_id, turn, after=delivery.updates) is None:
+            try:
+                await self._db(turn.require_access, "read", self.user, thread_sensitive=False)
+            except PermissionDenied:
+                await self._revoke_attachment(session_id)
                 return False
             await self._user_message(session_id, turn)
             delivery.prompt_sent = True
@@ -769,11 +792,11 @@ class V2SessionAgent(SessionAgent):
             if opening:
                 await self._state(session_id, "running", None)
                 delivery.started = True
-            updates = [self._v2_update(turn, position, update) for position, update in projected]
+            updates = [self._v2_update(turn, start, update) for start, _, update in projected]
             for update in self._snapshot_updates(updates) if snapshot and opening else updates:
                 await self._update(session_id, update)
             if projected:
-                delivery.updates = projected[-1][0] + 1
+                delivery.updates = projected[-1][1] + 1
             delivery.status = turn.status
             if turn.status not in STOP_REASONS:
                 break
@@ -800,12 +823,12 @@ class V2SessionAgent(SessionAgent):
         )
 
     @staticmethod
-    def _v2_update(turn: Any, position: int, update: dict[str, Any]) -> dict[str, Any]:
-        """Adapt the public journal's original offsets to stable v2 message IDs."""
+    def _v2_update(turn: Any, start: int, update: dict[str, Any]) -> dict[str, Any]:
+        """Adapt the journal's original offsets to stable v2 message IDs."""
 
         match update["sessionUpdate"]:
-            case "agent_message_chunk":
-                return {**update, "messageId": message_id(turn.sqid, f"agent:{position}")}
+            case "agent_message_chunk" | "agent_thought_chunk":
+                return {**update, "messageId": message_id(turn.sqid, f"agent:{start}")}
             case "tool_call" | "tool_call_update":
                 return {**update, "sessionUpdate": "tool_call_update"}
             case _:
