@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { SimpleImageAttachmentAdapter } from "@assistant-ui/react";
+import { ExportedMessageRepository, SimpleImageAttachmentAdapter } from "@assistant-ui/react";
 import { AuthoredEnvelopeError } from "@angee/refine";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -502,15 +502,11 @@ test.each([
   expect(JSON.stringify(thread.export())).toContain("Private result");
 
   const inspected = thread.export();
-  const hiddenBranch = {
-    parentId: inspected.messages[0]!.message.id,
-    message: {
-      ...inspected.messages.at(-1)!.message,
-      id: "hidden-inspection",
-      content: [{ type: "text" as const, text: "Private hidden branch" }],
-    },
-  };
-  act(() => thread.import({ ...inspected, messages: [...inspected.messages, hiddenBranch] }));
+  const hiddenBranch = ExportedMessageRepository.fromBranchableArray([{
+    parentId: inspected.messages[0]?.message.id ?? null,
+    message: { id: "hidden-inspection", role: "assistant", content: "Private hidden branch" },
+  }]);
+  act(() => thread.import({ ...inspected, messages: [...inspected.messages, ...hiddenBranch.messages] }));
   expect(JSON.stringify(thread.export())).toContain("Private hidden branch");
 
   const oldPeer = [...agent.peers][0]!;
