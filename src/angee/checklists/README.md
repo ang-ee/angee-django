@@ -101,6 +101,11 @@ With `revision`, the recorder takes the record lock, compares the canonical
 token and appends, so the rule itself needs no lock; a changed token raises
 `StaleChecklistRevision` and records nothing.
 
+`ChecklistResult.objects.can_record(record)` says whether the ambient actor
+may read the record's token and record on it, without doing either. A caller
+that evaluates many items asks it first instead of being refused once per
+item.
+
 ## Completion
 
 A checklist is complete when every declared item's latest result is stamped

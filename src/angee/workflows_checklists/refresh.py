@@ -90,8 +90,10 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
     after another: sent as one task each, a record still waiting for its
     worker would be sent again by every sweep that follows. One record's
     failure is logged and the others go on, and a record whose earlier run is
-    still at work is taken again by the next sweep. At ``until``, a
-    :func:`time.monotonic` instant, the sweep stops and asks for another.
+    still at work is taken again by the next sweep. The records outside the
+    reach of the check workflow's user are counted and said in one line. At
+    ``until``, a :func:`time.monotonic` instant, the sweep stops and asks for
+    another.
     """
 
     with task_lock(LockKey("workflows_checklists", ("sweep", model._meta.label_lower))) as acquired:
@@ -99,6 +101,7 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
             return False
         if not apps.get_model("workflows_checklists", "ChecklistSweep").objects.take(model):
             return True
+        outside = 0
         for pk in records_to_refresh(model.checklist_sweep_records()):
             if monotonic() >= until:
                 model.refresh_checklists()
@@ -107,15 +110,20 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
             if record is None:
                 continue
             try:
-                refresh_record(record)
+                outside += not refresh_record(record)
             except ChecklistRunBusy:
                 continue
             except Exception:
                 logger.exception("Could not refresh the checklist of %s %s.", model._meta.label, pk)
+        if outside:
+            logger.warning(
+                "%d %s record(s) are outside the reach of workflow %s's user and were not checked.",
+                outside, model._meta.label, model.checklist_workflow_key,
+            )
     return True
 
 
-def refresh_record(record: ChecklistRunSubject) -> None:
+def refresh_record(record: ChecklistRunSubject) -> bool:
     """Leave one run open at the record's current token, for the items without a current result.
 
     A record with no run to end or start is found so in one statement, before
@@ -126,6 +134,12 @@ def refresh_record(record: ChecklistRunSubject) -> None:
     the rest is done, so the task tries again. Everything acts as the check
     workflow's principal.
 
+    Returns false for a record that has a run to end or start and is outside
+    the principal's reach: the checklist owner says it may not read the
+    record's token or record on it. Nothing is started and nothing recorded
+    for it, since every item would be refused the same way, and its open runs
+    are ended, because no token is that user's to check.
+
     Call it outside a transaction, as the task does. The lock that orders
     refreshes is the database session's, which a caller's failed transaction
     could not release, and on SQLite it is seen by one process only; there the
@@ -133,20 +147,26 @@ def refresh_record(record: ChecklistRunSubject) -> None:
     """
 
     checked: Any = record
+    within: bool = True
     left: list[int] = []
     # A survivor also ends the runs of the records merged into it, which the selection does not read.
     merges = issubclass(generic_pointer_model(type(checked)), MergeableMixin)
     if merges or records_to_refresh(type(checked)._base_manager.filter(pk=checked.pk)):
         with task_lock(record_lock_key(checked._meta.label_lower, checked.pk, "checklist"), blocking=True):
-            left = _refresh(checked)
+            within, left = _refresh(checked)
     # After the lock is released: the product's receivers run when this commits.
     apps.get_model("checklists", "ChecklistResult").objects.announce_completion(checked)
     if left:
         raise ChecklistRunBusy(f"Checklist runs {left} of {checked._meta.label} {checked.pk} are still at work.")
+    return within
 
 
-def _refresh(record: Any) -> list[int]:
-    """Do one refresh under the record's refresh lock; return the runs at another token it had to leave."""
+def _refresh(record: Any) -> tuple[bool, list[int]]:
+    """Do one refresh under the record's refresh lock.
+
+    Return whether the record is within the principal's reach, and the runs
+    the refresh had to leave open although it would have ended them.
+    """
     runs = apps.get_model("workflows", "WorkflowRun")
     results = apps.get_model("checklists", "ChecklistResult")
     workflow = apps.get_model("workflows", "Workflow").system_queryset().select_related("user").get(
@@ -154,12 +174,16 @@ def _refresh(record: Any) -> list[int]:
     )
     principal = workflow.user
     with actor_context(principal):
-        token = record.checklist_revision()
-    if token is None:
-        return []
+        within = results.objects.can_record(record)
+        token = record.checklist_revision() if within else None
     history = runs.system_queryset().for_subject(record).filter(
         version__workflow=workflow, parent_step__isnull=True,
     )
+    if not within:
+        opened = history.exclude(status__in=RunStatus.terminal_values()).order_by("pk")
+        return False, [run.pk for run in opened if not _end(run, principal)]
+    if token is None:
+        return True, []
     cap = settings.ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS
     # Read before the open runs: a run this refresh then misses was started with the key it would use.
     recent = list(history.order_by("-pk")[: cap * 2 + 1])
@@ -184,7 +208,7 @@ def _refresh(record: Any) -> list[int]:
                 keys.append(key)
         if keys:
             _start(workflow, record, keys, token, after=recent[0].pk if recent else 0)
-    return left
+    return True, left
 
 
 def _run_token(run: Any) -> str | None:

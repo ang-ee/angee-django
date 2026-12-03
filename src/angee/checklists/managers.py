@@ -888,14 +888,30 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             raise TypeError(f"{type(record)._meta.label} does not compose ChecklistMixin.")
         return type(record).checklist()
 
+    def can_record(self, record: ChecklistMixin) -> bool:
+        """Whether the ambient actor may read ``record``'s content token and record results on it.
+
+        The gates of :meth:`revision` and :meth:`record`, asked without doing
+        either: for a caller that would otherwise learn it by being refused, once
+        for every item. A named system context may; no actor may not.
+        """
+
+        self._checklist(record)
+        return self._allows(record, "target_read") and self._allows(record, "create")
+
     def _require_policy(
         self, record: ChecklistMixin, action: str, findings: tuple[ChecklistFinding, ...] = (),
     ) -> None:
+        if not self._allows(record, action, findings):
+            raise PermissionDenied("The actor cannot access this checklist operation.")
+
+    def _allows(self, record: ChecklistMixin, action: str, findings: tuple[ChecklistFinding, ...] = ()) -> bool:
+        """Whether the ambient actor holds ``action`` on each result the findings would make of ``record``."""
         if is_sudo():
-            return
+            return True
         actor = current_actor()
         if actor is None:
-            raise PermissionDenied("The actor cannot access this checklist operation.")
+            return False
         target = generic_target(record).lookups(self.model, "record")
         for finding in findings or (None,):
             fields = {} if finding is None else {
@@ -904,7 +920,8 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             candidate = self.model(**target, **fields)
             policy = candidate_relationships(candidate, action)
             if policy is None or not policy.allows(actor, action):
-                raise PermissionDenied("The actor cannot access this checklist operation.")
+                return False
+        return True
 
     def revision(self, record: ChecklistMixin) -> str | None:
         """Capture the exact canonical read token in the authorized evaluation snapshot."""

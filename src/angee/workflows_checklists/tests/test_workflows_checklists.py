@@ -9,6 +9,7 @@ is ready.
 
 from __future__ import annotations
 
+import logging
 from time import monotonic
 from typing import Any
 
@@ -27,6 +28,8 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
+from rebac.relationships import delete_relationships
+from rebac.types import RelationshipFilter
 
 from angee.base.locks import LockKey, record_lock_key, task_lock
 from angee.checklists.models import ChecklistMixin
@@ -755,11 +758,11 @@ def _refreshed(monkeypatch: pytest.MonkeyPatch, fail: dict[int, Exception] | Non
     seen: list[int] = []
     refresh_record = refresh_module.refresh_record
 
-    def noting(record: Any) -> None:
+    def noting(record: Any) -> bool:
         seen.append(record.pk)
         if fail and record.pk in fail:
             raise fail[record.pk]
-        refresh_record(record)
+        return refresh_record(record)
 
     monkeypatch.setattr(refresh_module, "refresh_record", noting)
     return seen
@@ -914,3 +917,78 @@ def test_a_refresh_with_no_run_to_end_or_start_takes_no_lock_and_reads_no_histor
     with task_lock(record_lock_key(Survey._meta.label_lower, survey.pk, "checklist")):
         _refresh(world, survey)
     assert len(_runs(survey)) == 1
+
+
+# A record outside the reach of its check workflow's user.
+
+
+def _outside(world: Any, *, reads: bool, **fields: Any) -> Any:
+    """Create a survey its check workflow's user may read at most, and never record on."""
+    with system_context(reason="tests.workflows_checklists.outside"):
+        survey = Survey.objects.create(**{"title": "Harbour survey", **fields})
+    if reads:
+        write_relationships([RelationshipTuple(to_object_ref(survey), "reader", to_subject_ref(world.workflow.user))])
+    return survey
+
+
+def _said(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """What the addon logged, which is never a traceback here."""
+    assert all(record.exc_info is None for record in caplog.records)
+    return [record.getMessage() for record in caplog.records]
+
+
+@pytest.mark.parametrize("reads", [True, False], ids=["may-read", "may-not-read"])
+def test_a_record_its_workflows_user_may_not_record_on_gets_no_run_and_no_result(
+    world: Any, reads: bool, caplog: pytest.LogCaptureFixture,
+) -> None:
+    survey = _outside(world, reads=reads, owner_name="Harbour Board")
+    with caplog.at_level(logging.WARNING, logger="angee.workflows_checklists"):
+        for _ in range(3):
+            _refresh(world, survey)
+    # Every item of a run would be refused the same way, and so would the result that says so.
+    assert _runs(survey) == [] and not ChecklistResult._base_manager.exists()
+    assert _said(caplog) == [
+        f"{Survey._meta.label} {survey.pk} is outside the reach of workflow {Survey.checklist_workflow_key}'s user"
+        " and was not checked.",
+    ] * 3
+
+    write_relationships([RelationshipTuple(to_object_ref(survey), "checker", to_subject_ref(world.workflow))])
+    _refresh(world, survey)
+    _execute(world, survey)
+    assert _history(survey) == [{"title": ItemOutcome.DONE, "owner": ItemOutcome.DONE}]
+
+
+def test_a_sweep_says_in_one_line_how_many_records_are_outside_reach(
+    world: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    checked = world.survey(owner_name="Harbour Board")
+    outside = [_outside(world, reads=True), _outside(world, reads=False)]
+    with caplog.at_level(logging.WARNING, logger="angee.workflows_checklists"):
+        for _ in range(2):
+            _ask_for_sweep(world)
+            _sweep(world)
+    assert len(_runs(checked)) == 1 and all(_runs(survey) == [] for survey in outside)
+    # They stay selected, so every sweep says it again: a forgotten grant does not show as nothing.
+    assert _said(caplog) == [
+        f"2 {Survey._meta.label} record(s) are outside the reach of workflow {Survey.checklist_workflow_key}'s user"
+        " and were not checked.",
+    ] * 2
+
+
+def test_a_changed_record_that_left_its_users_reach_has_its_open_run_ended(world: Any) -> None:
+    survey = world.survey()
+    _refresh(world, survey)
+    _execute(world, survey)
+    asked = _open_question(survey)
+
+    record, workflow = to_object_ref(survey), to_subject_ref(world.workflow).object
+    delete_relationships(RelationshipFilter(
+        resource_type=record.resource_type, resource_id=record.resource_id, relation="checker",
+        subject_type=workflow.resource_type, subject_id=workflow.resource_id,
+    ))
+    _revise(survey, title="Harbour survey, second edition")
+    _refresh(world, survey)
+    asked.refresh_from_db()
+    # No token is that user's to check any more: the question goes with the run, and nothing follows it.
+    assert not asked.is_open and asked.verdict == []
+    assert [run.status for run in _runs(survey)] == [RunStatus.CANCELED]

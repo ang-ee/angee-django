@@ -280,6 +280,18 @@ def test_recording_requires_the_records_write_and_readable_declared_evidence(wor
     assert not ChecklistResult._base_manager.exists()
 
 
+def test_an_actor_can_record_with_the_records_read_and_write_and_is_told_without_being_refused(world: Any) -> None:
+    def asked(actor: Any) -> bool:
+        with actor_context(actor):
+            return bool(ChecklistResult.objects.can_record(world.inspection))
+
+    assert [asked(actor) for actor in (world.writer, world.reader, world.outsider)] == [True, False, False]
+    assert not ChecklistResult.objects.can_record(world.inspection)
+    with system_context(reason="tests.checklists.can_record"):
+        assert ChecklistResult.objects.can_record(world.inspection)
+    assert not ChecklistResult._base_manager.exists()
+
+
 # The read rule.
 
 

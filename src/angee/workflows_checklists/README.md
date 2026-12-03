@@ -87,6 +87,16 @@ definition inspections/inspection {
 }
 ```
 
+A record that user may not read, or may not record on, is outside its reach
+and is not checked. A refresh asks the checklist owner
+(`ChecklistResult.objects.can_record(record)`) before it starts anything:
+every item of a run would be refused the same way, and so would the result
+that says an item could not be checked. Nothing is started and nothing
+recorded for such a record, its items stay not checked, and a run still open
+on it is ended. The refresh task says so in one warning line for its record; a
+sweep says in one line how many records it left out, each time it runs, so a
+forgotten grant does not show as nothing.
+
 An answer is applied as the person who gave it, so that person needs write on
 what the answer changes. An answer that changes a record or a gated field its
 giver may not write, or names a related record they cannot read, is refused
@@ -112,7 +122,8 @@ take the lock: everything a refresh acts on is read again under it. Otherwise
 the task:
 
 1. cancels every run of the record still open at another token, whatever it is
-   doing, which withdraws its questions;
+   doing, which withdraws its questions; outside the principal's reach it
+   cancels every open run and starts none;
 2. starts nothing while a run for the record's current token is open;
 3. otherwise starts one run carrying the items whose latest result is not at
    the current token, as the workflow's principal;
@@ -223,8 +234,13 @@ ended `done` is finished; the run's output lists each item's outcome.
 - **A sweep costs one statement over the records its model offers,** each with
   its token. A model with many closed records narrows
   `checklist_sweep_records()`.
-- **A record whose check workflow cannot start is taken by every sweep.** The
-  failure is logged each time and the other records go on.
+- **A record outside the principal's reach is taken by every sweep,** which
+  asks one permission question for it and counts it in its warning line. A
+  model with many such records keeps them out of
+  `checklist_sweep_records()`. A run open at the record's own token when its
+  user loses reach stays until the record changes.
+- **A record whose check workflow cannot start for another reason is taken by
+  every sweep.** The failure is logged each time and the other records go on.
 - **A sweep reads a record's own runs.** A run left open on a record merged
   into another is ended when the survivor is next refreshed by
   `refresh_checklist()`, which the merge's writer calls; a sweep does not find
