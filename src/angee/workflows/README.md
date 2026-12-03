@@ -186,6 +186,11 @@ commit together. After commit, every ready row of an active run is sent to the j
 queue, including parallel branches whose earlier message encountered a busy run.
 Run admission stores its origin and exactly one protected cause in the same
 insert: a parent step, a prior run, or a trigger event. Manual runs have no cause.
+A run's generic `subject` reference names the canonical row, which for a model
+that extends another model's table is the parent. `run.declared_subject()`
+returns the record as the workflow's declared `subject_model`, read as the
+system, for a caller that acts on it from outside a step; a step reads it as
+its own actor through `ctx.subject`.
 A subject model may implement [`RunSubject`](subjects.py) to own admission and
 settlement of root runs about its records. The engine locks the run, then the
 declared subject through its existing `PersistenceMixin.lock_subject()` owner.

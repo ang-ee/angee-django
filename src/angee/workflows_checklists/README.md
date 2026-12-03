@@ -34,6 +34,13 @@ so a model may import it; an import contract in the root manifest keeps it so.
 `workflows_checklists.E001` to `E003` reject a model that opts in without a
 checklist, an item rule or a workflow key.
 
+A model that extends another model's table may opt in. Its runs, results and
+questions name the typed parent row, as every generic reference to it does,
+and the checklist owner asks that parent to compose `ChecklistMixin`. The
+rules stay on the child: declare the child as the workflow's `subject_model`,
+and name it as the `model` of a question's actions. The steps and the test of
+a given answer then read the record as the child.
+
 ## Declare the check workflow
 
 A map over the items the run was started with, and a step for the ones that
@@ -101,6 +108,15 @@ An answer is applied as the person who gave it, so that person needs write on
 what the answer changes. An answer that changes a record or a gated field its
 giver may not write, or names a related record they cannot read, is refused
 when it is given.
+
+An action that calls one of the record's declared methods is tested by the
+method's declaration and signature, and by write on the record. What the
+method itself requires of its caller is not known when the answer is given.
+If the method refuses that person when the answer is applied, nothing is
+written, the item fails and is recorded as not checkable, and the answer is
+spent: the question is not asked again until the record changes. A right that
+must be refused when the answer is given belongs in the record's write or in
+a gated field.
 
 On a record that keeps statements, an applied answer is that person's statement
 of every field it set, changed or not, and cites the decision; see

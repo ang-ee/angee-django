@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows_checklists`, `angee.workflows`: **A check question about a
+  record that extends another model's table can be answered.** The test made
+  when an answer is given read the run's generic subject, which for such a
+  record is the parent row and has no item rules, so every answer raised
+  `AttributeError`. It now reads the record as the workflow's declared model,
+  through the new `WorkflowRun.declared_subject()`, which reprocessing uses
+  too. The bridge's tests gain a subject that extends a typed parent. The
+  README states what an action that calls a declared method does when the
+  method refuses the person who answered: the item fails and is recorded as
+  not checkable.
 - `angee.workflows_checklists`, `angee.checklists`: **A record outside its
   check workflow's reach is not checked, and the log says so.** Where the
   workflow's user could read a record but not record on it, every item of a

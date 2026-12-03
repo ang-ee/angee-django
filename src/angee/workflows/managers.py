@@ -1099,8 +1099,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 if self.filter(reprocess_of=retained).exclude(status__in=RunStatus.terminal_values()).exists():
                     raise ValidationError("A replacement of this run is still open; let it finish or stop it first.")
                 workflow = retained.version.workflow
-                model = retained.subject_model_class
-                subject = model.system_queryset().get(pk=retained.subject_object_id) if model is not None else None
+                subject = retained.declared_subject()
                 version = None
                 if from_node is not None:
                     step = retained.step_runs.filter(node_key=from_node, map_index=0).first()

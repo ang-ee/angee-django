@@ -14,6 +14,7 @@ from angee.base.fields import ModelLabelField
 from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeModel
 from angee.workflows_checklists.steps import RunChecklistItem
+from angee.workflows_checklists.subjects import ChecklistRunSubject
 
 
 class ChecklistSweepManager[SweepT: ChecklistSweep](AngeeManager[SweepT]):
@@ -90,14 +91,14 @@ class StandingChecklistQuestion(Composable, extends="decisions.Decision"):
         steps = apps.get_model("workflows", "StepRun").system_queryset().filter(decision_id=self.pk)
         with system_context(reason="workflows_checklists.validate_verdict"):
             asked = [
-                (step, step.run.subject) for step in steps.select_related("run__run_as")
+                (step, self._asked_about(step.run)) for step in steps.select_related("run__run_as")
                 if issubclass(step.step, RunChecklistItem)
             ]
         if not asked:
             return
         for step, record in asked:
             item = RunChecklistItem.parse_input(step.input)
-            if record is None or not record.checklist_question_stands(
+            if not isinstance(record, ChecklistRunSubject) or not record.checklist_question_stands(
                 item.key, revision=item.revision, basis=(step.state or {}).get("basis"), actor=step.run.run_as,
             ):
                 raise ValidationError("The record changed after this question was asked. Answer its current question.")
@@ -110,3 +111,15 @@ class StandingChecklistQuestion(Composable, extends="decisions.Decision"):
                         actions.resolve(record, context={"actor": actor}, values=None)
         except (ValueError, ObjectDoesNotExist, PermissionDenied) as error:
             raise ValidationError("This answer changes a record you may not change.") from error
+
+    @staticmethod
+    def _asked_about(run: Any) -> Any:
+        """The record a run's items act on, as its workflow declares it; ``None`` once it is gone.
+
+        The run's generic reference names the canonical row, which for a model
+        that extends another model's table is the parent and has no item rules.
+        """
+        try:
+            return run.declared_subject()
+        except ObjectDoesNotExist:
+            return None

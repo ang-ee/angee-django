@@ -425,6 +425,21 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
             label = self.policy_version.workflow.subject_model or self.record_model_label
         return apps.get_model(label)
 
+    def declared_subject(self) -> models.Model | None:
+        """Return this run's subject as a row of its workflow's declared model, read as the system.
+
+        The generic ``subject`` reference names the canonical row. For a model
+        that extends another model's table that is the parent, which carries
+        none of the declared model's behaviour, so a caller that acts on the
+        record from outside a step reads it here. A step reads it as its own
+        actor through its context. ``None`` when the run has no subject; the
+        model's ``DoesNotExist`` when the record is gone.
+        """
+        model = self.subject_model_class
+        if model is None:
+            return None
+        return cast(Any, model).system_queryset().get(pk=self.subject_object_id)
+
     @property
     def is_terminal(self) -> bool:
         """Whether this run has finished its lifecycle."""

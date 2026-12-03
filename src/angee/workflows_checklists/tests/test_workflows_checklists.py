@@ -52,7 +52,7 @@ from angee.workflows_checklists.subjects import (
     check_checklist_run_subjects,
 )
 from angee.workflows_checklists.tasks import SWEEP_ALL_SECONDS, SWEEP_ALL_TASK, refresh, sweep, sweep_all
-from angee.workflows_checklists.testing.models import Survey
+from angee.workflows_checklists.testing.models import Filing, Permit, Survey
 
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
 ChecklistSweep = apps.get_model("workflows_checklists", "ChecklistSweep")
@@ -85,7 +85,7 @@ def _revise(survey: Any, **fields: Any) -> None:
 def _refresh(world: Any, survey: Any) -> None:
     """The task a refresh sends, with its after-commit work done."""
     with world.committing(execute=True):
-        refresh(Survey._meta.label, survey.pk)
+        refresh(type(survey)._meta.label, survey.pk)
 
 
 def _refreshes_asked(world: Any, survey: Any) -> int:
@@ -882,9 +882,9 @@ def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was
         with world.committing(execute=True):
             sweep_all()
     # The task that set the mark stands behind it and never lapses; the one sent in case it was lost does.
-    assert [(envelope["kwargs"], envelope["expires"]) for envelope in _sweeps_asked(world)] == [
-        ({"model_label": Survey._meta.label}, None),
-        ({"model_label": Survey._meta.label}, SWEEP_ALL_SECONDS),
+    subjects = [Permit._meta.label, Survey._meta.label]
+    assert [(envelope["kwargs"]["model_label"], envelope["expires"]) for envelope in _sweeps_asked(world)] == [
+        *((label, None) for label in subjects), *((label, SWEEP_ALL_SECONDS) for label in subjects),
     ]
     assert autoconfig.SETTINGS["CELERY_BEAT_SCHEDULE:append"] == {
         SWEEP_ALL_TASK: {
@@ -892,7 +892,7 @@ def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was
         },
     }
     _ask_for_sweep(world)
-    assert len(_sweeps_asked(world)) == 2
+    assert len(_sweeps_asked(world)) == 4
 
     # The first task sweeps. The second finds the mark cleared by a sweep that began after it was asked
     # for, and reads nothing: the changed record keeps its run.
@@ -992,3 +992,68 @@ def test_a_changed_record_that_left_its_users_reach_has_its_open_run_ended(world
     # No token is that user's to check any more: the question goes with the run, and nothing follows it.
     assert not asked.is_open and asked.verdict == []
     assert [run.status for run in _runs(survey)] == [RunStatus.CANCELED]
+
+
+# A subject that extends another model's table: its runs name the parent row, its rules live on the child.
+
+
+def test_a_question_about_a_record_that_extends_another_table_is_answered_and_applied(world: Any) -> None:
+    permit = world.permit()
+    _refresh(world, permit)
+    _execute(world, permit)
+    (run,) = _runs(permit)
+    assert type(run.subject) is Filing and type(run.declared_subject()) is Permit
+    assert _history(permit) == [{"holder": str(StepRunStatus.WAITING)}]
+
+    # The answer is tested against the permit's own rule and applied through its own method.
+    _answer(world, permit, "assign")
+    permit.refresh_from_db()
+    assert permit.holder == "Harbour Board"
+    assert _history(permit) == [{"holder": ItemOutcome.ADVANCED}]
+
+    _refresh(world, permit)
+    _execute(world, permit)
+    assert _results(permit, "holder")[-1] == ("passed", "Holder on file.")
+
+
+def test_a_late_answer_about_a_record_that_extends_another_table_is_refused_when_given(world: Any) -> None:
+    permit = world.permit()
+    _refresh(world, permit)
+    _execute(world, permit)
+    decision = _open_question(permit)
+    with system_context(reason="tests.workflows_checklists.permit_revise"):
+        Permit.objects.filter(pk=permit.pk).update(holder="Port Authority")
+    with pytest.raises(ValidationError, match="changed after this question was asked"):
+        decide(decision, actor=world.admin, chosen=["assign"])
+    decision.refresh_from_db()
+    assert decision.is_open
+
+    with system_context(reason="tests.workflows_checklists.permit_delete"):
+        Permit.objects.filter(pk=permit.pk).delete()
+    with pytest.raises(ValidationError, match="changed after this question was asked"):
+        decide(decision, actor=world.admin, chosen=["assign"])
+
+
+def test_a_method_that_refuses_the_person_who_answered_leaves_its_item_unchecked(world: Any) -> None:
+    with system_context(reason="tests.workflows_checklists.permit_reviewer"):
+        reviewer = get_user_model().objects.create_user(username="permit-reviewer")
+    permit = world.permit(reviewer=reviewer)
+    write_relationships([RelationshipTuple(to_object_ref(permit.filing_ptr), "writer", to_subject_ref(reviewer))])
+    _refresh(world, permit)
+    _execute(world, permit)
+    decision = _open_question(permit)
+
+    # Asked with the method's declaration and signature only: what the method itself requires of its
+    # caller is not known when the answer is given, so the answer is taken.
+    _answer_as(world, permit, reviewer, "assign")
+    decision.refresh_from_db()
+    assert not decision.is_open and decision.verdict == ["assign"]
+    # Applying it as that person is refused by the method. Nothing was written, the item failed and
+    # the collecting step recorded it; the answer is spent and the question is not asked again.
+    permit.refresh_from_db()
+    (run,) = _runs(permit)
+    assert permit.holder == "" and (run.status, run.outcome) == (RunStatus.SUCCEEDED, "failed")
+    assert _results(permit, "holder")[-1] == ("unresolved", UNCHECKED_DETAIL)
+    for _ in range(2):
+        _refresh(world, permit)
+    assert len(_runs(permit)) == 1
