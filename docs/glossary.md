@@ -479,11 +479,11 @@ settlement. A retry creates another attempt for the same step run.
 
 **Settlement** — what a step returns: `Done`, `Wait`, `NextPage`, `Ask` or `Fail`. It describes the
 attempt's completion or continuation, and the transition owner persists it.
-Runner-only retry and diagnostic facts belong to the attempt record. The abstract
+The executor records retry and diagnostic facts on the attempt. The abstract
 `Settlement` base is framework-internal to extend; addons return these public variants.
 
 **Result** — what a workflow run reports, selected and projected from its
-declared producer bindings by `Definition`.
+declared producer bindings by `WorkflowGraph`.
 
 **Decision step** — one node that asks one question, holds for its verdict,
 and applies the chosen alternatives as the run actor. `StepRun.decision` owns

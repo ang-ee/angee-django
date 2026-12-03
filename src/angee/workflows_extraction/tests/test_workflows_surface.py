@@ -47,7 +47,7 @@ EXPECTED_VERBS = {
     "extraction.ExtractionPage.queryset": "validate_insert",
     "extraction.ExtractionPart.queryset": "validate_insert",
     "extraction.ExtractionSource.queryset": "validate_insert",
-    "workflows.StepAttempt.queryset": "close",
+    "workflows.StepAttempt.queryset": "close mark_effect_started",
     "workflows.StepRecord.queryset": "change_related_records",
     "workflows.StepRun.manager": "record_await retry_step",
     "workflows.StepRun.queryset": (

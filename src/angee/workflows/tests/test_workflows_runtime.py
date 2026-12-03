@@ -682,6 +682,26 @@ def test_nested_holds_and_rollback_deliver_only_committed_ready_rows(execution):
     assert (retained_step.dispatched_at, retained_step.dispatches) == (row.dispatched_at, 1)
 
 
+@pytest.mark.django_db(transaction=True)
+def test_on_commit_admission_uses_a_fresh_run_lock_scope(execution):
+    """A committed scope can start another run through an independent lock."""
+    actor, sent = execution
+    workflow = load_workflow(document("entry"), key="callback_admission", actor=actor)
+    first = WorkflowRun.objects.start(workflow, actor=actor)
+    started = []
+    sent.clear()
+
+    with WorkflowRun.objects.lock_run(first.pk):
+        transaction.on_commit(lambda: started.append(WorkflowRun.objects.start(workflow, actor=actor)))
+        assert not started
+
+    second, = started
+    child_step = StepRun.system_queryset().get(run=second)
+    assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
+        child_step.pk,
+    ]
+
+
 def test_t19_result_binding_error_preserves_successful_body(execution, register_step, monkeypatch, caplog):
     """A result projection defect fails the run durably after the final body commits."""
     actor, _ = execution

@@ -168,8 +168,9 @@ through those verbs. A database step holds its run lock for its
 whole transaction. The domain writes, fenced result and successor planning
 commit together. The outermost run lock publishes only new or changed READY stamps
 after commit. A worker delivery that encounters a busy run hands its copy back
-under a bounded step-row lock and rechecks once. The holder's commit can then
-send a replacement.
+under a bounded step-row lock and rechecks once. A workflow lock scope can send
+the returned stamp at commit. When the holder is a transport-only sweep, a
+later age sweep can recover that stamp.
 Run admission stores its origin and exactly one protected cause in the same
 insert: a parent step, a prior run, or a trigger event. Manual runs have no cause.
 A subject model may implement [`RunSubject`](subjects.py) to own admission and
@@ -235,7 +236,8 @@ settlement reserve and contributes the 15-second beat tick. The tick wakes
 due waits, reaps expired claims, admits and drains trigger occurrences, and
 prunes retained runs and occurrences. The Celery adapter also sweeps overdue
 READY deliveries, oldest first in bounded batches. Only the sweep sends a
-replacement because of age, after 60 seconds, and it skips busy runs.
+replacement because of age, after 60 seconds. It skips locked runs before
+applying its batch limit.
 `ANGEE_WORKFLOW_QUEUE` optionally routes execution messages to the dedicated
 workflow worker. Tick, wake and cancellation messages use the general queue.
 
