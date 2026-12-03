@@ -106,14 +106,14 @@ class WorkflowExecutor:
             with self.run_model.objects.select_related("version", "run_as").lock_run(run_id, skip_locked=True) as run:
                 if run is None:
                     return None
-                with system_context(reason="workflows.execute.claim"):
-                    step_run = self.step_model.objects.filter(pk=step_run_id).lock_if_supported(no_key=True).get()
-                    step_run.run = run
-                    if run.is_terminal:
-                        return False
+                if run.is_terminal:
+                    return False
+                step_run = None
                 ctx = None
                 try:
                     with system_context(reason="workflows.claim"):
+                        step_run = self.step_model.objects.filter(pk=step_run_id).lock_if_supported(no_key=True).get()
+                        step_run.run = run
                         attempt = self.step_model.objects.claim(step_run, limits=limits)
                         if attempt is None:
                             return False
@@ -134,6 +134,8 @@ class WorkflowExecutor:
                 except Superseded:
                     raise
                 except Exception as failure:
+                    if step_run is None:
+                        raise
                     settlement = self._failure(failure, limits)
                 if settlement is None:
                     with isolate_failure("run change publication"):
@@ -270,7 +272,8 @@ class WorkflowExecutor:
 
     def tick(self) -> dict[str, int]:
         """Retain the historical tick result and delegate delivery to the scheduler."""
-        return self.recover() | {"redispatched": self.redispatch()}
+        redispatched = self.redispatch()
+        return self.recover() | {"redispatched": redispatched}
 
     def recover(self) -> dict[str, int]:
         """Recover durable workflow lifecycle work independently of task registration.

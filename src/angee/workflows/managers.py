@@ -1319,9 +1319,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             rows = rows.filter(dispatched_at__lte=Now() - age)
             values["dispatched_at"] = Now()
         locked = rows.lock_if_supported(of=("self",), no_key=True, skip_locked=True)
-        if locked.values_list("pk", flat=True).first() is None:
-            return False
-        return rows.update(**values) == 1
+        return rows.filter(pk__in=locked.order_by().values("pk")).update(**values) == 1
 
     @staticmethod
     def _new_ready_stamp() -> Greatest:

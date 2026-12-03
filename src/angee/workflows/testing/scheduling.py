@@ -40,4 +40,4 @@ class FakeScheduler:
         self._deliver("cancel", run_id, actor)
 
     def _deliver(self, name: str, *identifiers: int | str) -> None:
-        transaction.on_commit(lambda: self.deliveries.append((name, identifiers)))
+        transaction.on_commit(lambda: self.deliveries.append((name, identifiers)), robust=True)

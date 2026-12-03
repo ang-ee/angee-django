@@ -26,7 +26,7 @@ from angee.jobs.testing import capture_task_sends
 from angee.workflows import models as models_module
 from angee.workflows.definition import Definition, DefinitionInvalid
 from angee.workflows.delivery import execute
-from angee.workflows.managers import StepAttemptQuerySet, StepRunQuerySet
+from angee.workflows.managers import StepAttemptQuerySet, StepRunQuerySet, WorkflowRunManager
 from angee.workflows.runner import runner
 from angee.workflows.scheduling import ExecutionLimits
 from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind
@@ -1118,6 +1118,30 @@ def test_sustained_backlog_retains_the_oldest_delivery_without_an_attempt(execut
     queued.cancel_on_commit(actor)
     cancellation = next(payload for name, payload in sent if name == "workflows.cancel")
     assert cancellation["queue"] is None and cancellation["kwargs"]["run_id"] == queued.pk
+
+
+@pytest.mark.django_db(transaction=True)
+def test_tick_commits_delivery_recovery_before_a_late_lifecycle_failure(execution, monkeypatch):
+    """A failing prune does not prevent sending an older READY step."""
+    actor, sent = execution
+    workflow = load_workflow(document("entry"), key="tick_lifecycle_failure", actor=actor)
+    run = WorkflowRun.objects.start(workflow, actor=actor)
+    step_run = StepRun.system_queryset().get(run=run)
+    with system_context(reason="test overdue before tick"):
+        StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - timedelta(minutes=2))
+    sent.clear()
+
+    def fail_prune(self):
+        raise RuntimeError("Prune unavailable.")
+
+    monkeypatch.setattr(WorkflowRunManager, "prune", fail_prune)
+    with pytest.raises(RuntimeError, match="Prune unavailable"):
+        runner.tick()
+
+    assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
+        step_run.pk,
+    ]
+    assert runner.redispatch() == 0
 
 
 def test_nullable_whole_successor_input_fails_its_attempt_durably(execution, register_step):
