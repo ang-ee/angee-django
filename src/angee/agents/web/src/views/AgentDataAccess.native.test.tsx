@@ -39,8 +39,10 @@ test("native Share refreshes the current-view and inventory reads after a fixed-
   const provider: RefineTestDataProvider = {
     getOne: async () => ({ data: { id: "nte_1", title: "Meeting notes" } }),
     custom: async ({ meta }) => {
+      const variables = meta?.gqlVariables;
+      if (!variables) throw new Error("Expected GraphQL variables in the access request.");
       if (meta?.gqlQuery === AgentSessionAccessDocument) {
-        const inventory = meta.gqlVariables.includeGrants;
+        const inventory = variables.includeGrants;
         return { data: { agent_session_access: {
           subject, subject_type: "auth/user", subject_relation: "",
           current_view: inventory ? null : granted ? "READABLE" : "DENIED",
@@ -48,7 +50,7 @@ test("native Share refreshes the current-view and inventory reads after a fixed-
         } } };
       }
       if (meta?.gqlMutation) {
-        writes.push(meta.gqlVariables);
+        writes.push(variables);
         granted = meta.gqlMutation === operationDocuments.actions?.grant_record_access;
         const root = granted ? "grant_record_access" : "revoke_record_access";
         return { data: { [root]: { ok: true, message: "Access updated." } } };

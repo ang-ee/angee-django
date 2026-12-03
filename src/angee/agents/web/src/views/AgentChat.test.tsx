@@ -620,7 +620,7 @@ test("a late current-view check cannot supply a verdict for a different selected
   const subject = { subject: "auth/user:usr_scout", subject_type: "auth/user", subject_relation: "" };
   let resolveFirst!: (read: { current_view: "READABLE" } & typeof subject) => void;
   const late = new Promise<{ current_view: "READABLE" } & typeof subject>((resolve) => { resolveFirst = resolve; });
-  const dataAccess = vi.fn(async ({ sessionId }: { sessionId: string }) =>
+  const dataAccess = vi.fn<NonNullable<AcpProviderOptions["dataAccess"]>>(async ({ sessionId }) =>
     sessionId === firstId ? late : { ...subject, current_view: "DENIED" as const });
   const { Provider } = native(agent, { sessionBootstrap: { session_id: firstId }, dataAccess });
   render(<Provider><AgentChat agentId="agt-1" view={props.view} renderSessionNavigation={(sessions) =>
