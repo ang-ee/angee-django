@@ -41,23 +41,6 @@ test("answers inline with the observed revision and refreshes the stepper", asyn
   expect(screen.getByText("Chose: Use proposed name")).toBeTruthy();
 });
 
-test("only records with runs select the timeline initially", async () => {
-  const view = render(<TimelineStory state="empty" />);
-  await waitFor(() => expect(screen.getByTestId("timeline-aside").getAttribute("data-state")).toBe("false:"));
-  view.unmount();
-  render(<TimelineStory />);
-  await screen.findByText("Started manually by River");
-  expect((await screen.findByTestId("timeline-aside")).getAttribute("data-state")).toBe("false:timeline.rail");
-});
-
-test("a first visit opens a collapsed pane only when a decision is waiting", async () => {
-  const view = render(<TimelineStory collapsed />);
-  await waitFor(() => expect(screen.getByTestId("timeline-aside").getAttribute("data-state")).toBe("false:timeline.rail"));
-  view.unmount();
-  render(<TimelineStory collapsed state="clean" />);
-  await waitFor(() => expect(screen.getByTestId("timeline-aside").getAttribute("data-state")).toBe("true:timeline.rail"));
-});
-
 test("answered cards do not nest list items outside a list", async () => {
   const { container } = render(<TimelineStory state="clean" />);
   await screen.findByText("Chose: Use proposed name");
@@ -115,7 +98,6 @@ test("routine history folds while waiting and record references link to the main
   expect(screen.getByText("Receive record")).toBeTruthy();
   expect(screen.getByRole("link", { name: /Review notes/ }).getAttribute("href")).toBe("/notes/nte_7");
   expect(screen.queryByRole("navigation", { name: "Related records" })).toBeNull();
-  expect(screen.getByTestId("timeline-aside").getAttribute("data-state")).toBe("false:timeline.rail");
 });
 
 test("form marks reveal the Timeline and highlight the inline decision card", async () => {
@@ -125,10 +107,11 @@ test("form marks reveal the Timeline and highlight the inline decision card", as
   const current = screen.getByText("Review the record").closest("li")!;
   expect(current.getAttribute("aria-current")).toBe("step");
   expect(current.textContent).toContain("Current step");
-  expect(screen.getByTestId("timeline-aside").getAttribute("data-state")).toBe("false:timeline.rail");
   expect(screen.getByRole("region", { name: "Confirm the name" }).className).toBeTruthy();
+  // The side panel is the person's: it turns to the Timeline when they press the mark, not before.
   fireEvent.click(await screen.findByRole("button", { name: "Question open: Name" }));
   await waitFor(() => expect(document.querySelector('[data-decision="dcn_review"]')?.className).toContain("ring-2"));
+  expect(screen.getByTestId("timeline-aside").getAttribute("data-state")).toBe("false:timeline.rail");
 });
 
 test.each(["error", "unknown"] as const)("the %s run has its own explicit status and a neutral fallback", async (state) => {
