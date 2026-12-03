@@ -1,5 +1,6 @@
 import * as v1 from "@agentclientprotocol/sdk";
 import * as v2 from "@agentclientprotocol/sdk/experimental/v2";
+import { jsonObjectFromUnknown } from "@angee/ui";
 
 import type { AcpTransport } from "./acp-transport";
 
@@ -8,8 +9,12 @@ export type AcpNotification =
   | { protocolVersion: 2; params: v2.UpdateSessionNotification };
 export type AcpPermissionRequest = v1.RequestPermissionRequest | v2.RequestPermissionRequest;
 export const ACP_META_NAMESPACE = "angee";
+export const ACP_TURN_FAILED = "_angee/failed";
 
-export type AcpPromptResult = { messageId: string; stopReason?: never } | { stopReason: v1.StopReason; messageId?: never };
+export type AcpPromptResult =
+  | { messageId: string; stopReason?: never; failureMessage?: never }
+  | { stopReason: v1.StopReason; messageId?: never; failureMessage?: never }
+  | { stopReason: typeof ACP_TURN_FAILED; messageId?: never; failureMessage: string };
 
 /** The two SDK APIs adapted to the operations consumed by the one chat runtime. */
 export interface AcpClient {
@@ -97,7 +102,19 @@ export async function connectAcp(
       request,
     ),
     listSessions: (cursor, signal) => connection.agent.request(v1.methods.agent.session.list, { cursor }, { cancellationSignal: signal }),
-    prompt: async (request) => ({ stopReason: (await connection.agent.request(v1.methods.agent.session.prompt, request)).stopReason }),
+    prompt: async (request) => {
+      try {
+        const result = await connection.agent.request(v1.methods.agent.session.prompt, request);
+        return { stopReason: result.stopReason };
+      } catch (error) {
+        // V1's prompt RPC also reports settlement. This specific error means
+        // the server accepted the prompt and the turn later failed.
+        if (error instanceof v1.RequestError && jsonObjectFromUnknown(error.data)?.code === "AGENT_TURN_FAILED") {
+          return { stopReason: ACP_TURN_FAILED, failureMessage: error.message.trim() };
+        }
+        throw error;
+      }
+    },
     cancel: (sessionId) => connection.agent.notify(v1.methods.agent.session.cancel, { sessionId }),
     setSessionConfigOption: (request) => connection.agent.request(v1.methods.agent.session.setConfigOption, request),
     close: () => connection.close(),

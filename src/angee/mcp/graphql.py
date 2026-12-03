@@ -32,34 +32,43 @@ from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
 from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.models import AnonymousUser
-from django.core.exceptions import ImproperlyConfigured
-from django.db import close_old_connections, transaction
+from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
+from django.db import close_old_connections, models, transaction
 from django.http import HttpRequest
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import Tool, ToolResult
 from graphql import (
     GraphQLEnumType,
+    GraphQLID,
     GraphQLInputObjectType,
     GraphQLList,
     GraphQLNonNull,
     GraphQLScalarType,
+    GraphQLString,
     OperationType,
     Undefined,
     assert_input_object_type,
     ast_from_value,
     get_named_type,
+    get_nullable_type,
     get_operation_ast,
     parse,
     print_ast,
 )
 from pydantic import BaseModel
 from rebac import current_actor, system_context
+from strawberry.schema.schema_converter import GraphQLCoreConverter
 from strawberry.types import get_object_definition
+from strawberry.types.base import StrawberryObjectDefinition
 from strawberry.utils.str_converters import to_camel_case, to_snake_case
+from strawberry_django.fields.field import StrawberryDjangoField
 
-from angee.base.permissions import actor_user_id
+from angee.base.permissions import actor_user_id, declared_rebac_definition
+from angee.graphql.access import assert_no_gated_read_fields
 from angee.graphql.actions import ActionResult
+from angee.graphql.introspection import django_model
 from angee.graphql.schema import GraphQLSchemas
+from angee.mcp.protocol import PUBLIC_SOURCES_META
 from mcp.types import ToolAnnotations
 
 _SCALAR_JSON = {
@@ -222,6 +231,11 @@ class GraphQLTool:
     generated-resource-reader bundle marker. ``result_metadata`` explicitly
     names projected fields to include under each FastMCP result metadata key
     for a single-object query. Tool authors choose what to publish to transports.
+    ``source_label`` publishes record references for a model-backed query's
+    returned rows. It names a projected, directly backed Django text field
+    readable by every record reader and requires projected ``sqid``. The model
+    comes from the schema's Django type. References travel in result metadata
+    alongside the regular structured content.
     """
 
     operation: str
@@ -237,6 +251,7 @@ class GraphQLTool:
     search_fields: tuple[str, ...] = ()
     tags: frozenset[str] = frozenset()
     result_metadata: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    source_label: str | None = None
 
 
 def register_graphql_tools(server: Any, specs: list[GraphQLTool]) -> None:
@@ -334,23 +349,37 @@ class _CompiledTool(Tool):
     fixed: dict[str, Any] = {}
     search_fields: tuple[str, ...] = ()
     result_metadata: dict[str, tuple[str, ...]] = {}
+    record_source: tuple[str, str] | None = None
 
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
-        """Execute the operation and return the projected payload as structured content."""
+        """Return the actor-scoped projection with any declared result metadata."""
 
         data = await execute_under_actor(self.schema_name, self.document, self._variables(arguments))
         payload = data.get(self.payload_field)
         if self.is_list:
             rows = ((payload or {}).get(self.list_result_field) if self.list_result_field else payload) or []
-            return ToolResult(structured_content={"result": [self._project(row) for row in rows]})
-        if payload is None:
-            raise ToolError("No matching record.")
-        projected = self._project(payload)
+            projected = [self._project(row) for row in rows]
+            structured_content: dict[str, Any] = {"result": projected}
+        else:
+            if payload is None:
+                raise ToolError("No matching record.")
+            structured_content = self._project(payload)
+            projected = [structured_content]
         metadata = {
-            key: {name: projected[name] for name in fields}
+            key: {name: structured_content[name] for name in fields}
             for key, fields in self.result_metadata.items()
         }
-        return ToolResult(structured_content=projected, meta=metadata or None)
+        if self.record_source is not None:
+            model, label_field = self.record_source
+            references = [
+                {"model": model, "id": sqid, "label": label}
+                for row in projected
+                if isinstance(sqid := row["sqid"], str) and sqid
+                and isinstance(label := row[label_field], str) and label.strip()
+            ]
+            if references:
+                metadata[PUBLIC_SOURCES_META] = {"references": references}
+        return ToolResult(structured_content=structured_content, meta=metadata or None)
 
     def _variables(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """Map tool inputs to native limits, identity, named arguments and input objects."""
@@ -396,7 +425,8 @@ class _CompiledTool(Tool):
 def _compile(spec: GraphQLTool) -> _CompiledTool:
     """Introspect the schema bucket and build the runnable tool for ``spec``."""
 
-    gc = GraphQLSchemas.from_discovery().graphql_schema(spec.schema)
+    schemas = GraphQLSchemas.from_discovery()
+    gc = schemas.graphql_schema(spec.schema)
     op_type, field = _root_field(gc, spec.operation)
     node, is_list, list_result_field = _return_node(field.type)
     _validate(spec, field, node, op_type=op_type, is_list=is_list)
@@ -447,7 +477,55 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
         fixed=spec.fixed,
         search_fields=spec.search_fields,
         result_metadata=spec.result_metadata,
+        record_source=_record_source(spec, schemas, node, leaves, op_type),
     )
+
+
+def _record_source(
+    spec: GraphQLTool, schemas: GraphQLSchemas, node: Any, leaves: tuple[_Projection, ...], op_type: str,
+) -> tuple[str, str] | None:
+    """Resolve a declared source to its Django model label and projected label field."""
+
+    label = spec.source_label
+    if label is None:
+        return None
+    if op_type != "query" or PUBLIC_SOURCES_META in spec.result_metadata:
+        raise ImproperlyConfigured(
+            f"MCP tool {spec.name!r}: source_label requires a query without explicit source metadata."
+        )
+    fields = {leaf.key: node.fields[leaf.wire] for leaf in leaves if not leaf.children and leaf.wire in node.fields}
+    sqid_field = fields.get("sqid")
+    label_field = fields.get(label)
+    if (
+        sqid_field is None or get_nullable_type(sqid_field.type) is not GraphQLID
+        or label_field is None or get_nullable_type(label_field.type) is not GraphQLString
+    ):
+        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: source_label requires projected sqid and a string label.")
+    definition = schemas.build(spec.schema).get_type_by_name(node.name)
+    try:
+        if not isinstance(definition, StrawberryObjectDefinition):
+            raise ImproperlyConfigured(f"{node.name} is not a Strawberry object type.")
+        model = django_model(definition.origin)
+    except ImproperlyConfigured as exc:
+        raise ImproperlyConfigured(
+            f"MCP tool {spec.name!r}: source_label requires a Django-backed query result."
+        ) from exc
+    source = label_field.extensions.get(GraphQLCoreConverter.DEFINITION_BACKREF)
+    error = f"MCP tool {spec.name!r}: source_label {label!r} must directly read a Django text field."
+    if not isinstance(source, StrawberryDjangoField) or source.base_resolver is not None or source.extensions:
+        raise ImproperlyConfigured(error)
+    try:
+        model_field = model._meta.get_field(source.django_name or source.python_name)
+    except FieldDoesNotExist as exc:
+        raise ImproperlyConfigured(error) from exc
+    if not isinstance(model_field, models.CharField | models.TextField) or not model_field.concrete:
+        raise ImproperlyConfigured(error)
+    assert_no_gated_read_fields(
+        model, (model_field.name,), f"MCP tool {spec.name!r} source_label",
+        "source labels must be readable by every record reader",
+        definition_for=declared_rebac_definition,
+    )
+    return model._meta.label, label
 
 
 def _root_field(gc: Any, operation: str) -> tuple[str, Any]:
