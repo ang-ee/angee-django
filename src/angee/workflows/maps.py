@@ -7,6 +7,7 @@ from pydantic import MISSING, BaseModel, ConfigDict, Field, model_validator
 
 from angee.workflows.states import ERROR_OUTCOME, Outcome, WaitingKind
 from angee.workflows.steps import EmptyOutput, Settlement, Step
+from angee.workflows.values import DONE_OUTCOME, MAP_FAILED_OUTCOME
 
 
 class MapInput(BaseModel):
@@ -58,7 +59,7 @@ class Map(Step[MapInput, list[MapItem[Any]], None]):
 
     key = "map"
     label = "Map"
-    outcomes = {"done": "Done", "failed": "Failed"}
+    outcomes = {DONE_OUTCOME: "Done", MAP_FAILED_OUTCOME: "Failed"}
 
     @classmethod
     def output_schema_for(cls, body_step: type[Step]) -> dict[str, Any]:
@@ -75,5 +76,5 @@ class Map(Step[MapInput, list[MapItem[Any]], None]):
         """Wait for bodies or return ordered typed evidence."""
         items = ctx.step_run.map_rows().collect_map(len(ctx.input.items))
         return _MapWait() if items is None else self.done(
-            items, outcome="failed" if any("error" in item for item in items) else "done",
+            items, outcome=MAP_FAILED_OUTCOME if any("error" in item for item in items) else DONE_OUTCOME,
         )

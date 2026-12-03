@@ -91,7 +91,7 @@ def test_io_timeout_preserves_settlement_time_below_both_worker_limits(
     if margin_ms > 0:
         assert resolve_step(BoundedIO.key) is BoundedIO
     else:
-        with pytest.raises(ImproperlyConfigured, match="soft and hard time limits"):
+        with pytest.raises(ImproperlyConfigured, match="scheduler's IO budget"):
             resolve_step(BoundedIO.key)
 
 

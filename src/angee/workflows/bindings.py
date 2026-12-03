@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictInt, StrictStr
 
-from angee.workflows.schemas import schema_at
-from angee.workflows.states import INPUT_SOURCE
+from angee.workflows.values import INPUT_SOURCE
 
 ABSENT = object()
 """An unavailable binding source, distinct from an explicit JSON null."""
@@ -33,7 +32,7 @@ class SourceBinding(BaseModel):
         run_input: Any,
         outputs: Mapping[str, Any],
         *,
-        target_schema: Mapping[str, Any] | None = None,
+        projected_fields: Callable[[], Collection[str] | None] | None = None,
     ) -> Any:
         """Return a source value, or ABSENT for a unsuccessful source/missing path."""
         value = next(
@@ -51,9 +50,10 @@ class SourceBinding(BaseModel):
                 value = value[part]
             else:
                 return ABSENT
-        if self.project and isinstance(value, dict) and target_schema is not None:
-            shape = schema_at(dict(target_schema), []) or {}
-            value = {name: item for name, item in value.items() if name in shape.get("properties", {})}
+        if self.project and isinstance(value, dict) and projected_fields is not None:
+            fields = projected_fields()
+            if fields is not None:
+                value = {name: item for name, item in value.items() if name in fields}
         return copy.deepcopy(value) if value is not ABSENT else ABSENT
 
 
@@ -77,10 +77,10 @@ def resolve_bindings(
     run_input: Any,
     outputs: Mapping[str, Any],
     *,
-    target_schema: Mapping[str, Any] | None = None,
+    projected_fields: Callable[[], Collection[str] | None] | None = None,
 ) -> Any:
     """Resolve a whole input or a field mapping, omitting absent fields."""
     if isinstance(binding, SourceBinding):
-        return binding.resolve(run_input, outputs, target_schema=target_schema)
+        return binding.resolve(run_input, outputs, projected_fields=projected_fields)
     resolved = {key: value.resolve(run_input, outputs) for key, value in binding.items()}
     return {key: value for key, value in resolved.items() if value is not ABSENT}

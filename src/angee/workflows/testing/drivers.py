@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Iterator, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any
 from unittest.mock import patch
@@ -14,19 +14,26 @@ from django.conf import settings
 from rebac import system_context
 
 from angee.base.testing.signals import observe as observe
-from angee.jobs.testing import capture_task_sends as capture_tasks  # noqa: F401 -- historical context manager
-from angee.workflows import tasks
-from angee.workflows.runner import runner
+from angee.workflows.execution import executor
 from angee.workflows.states import StepRunStatus
 from angee.workflows.steps import Step
 
 
+def capture_tasks(*, error: Exception | None = None) -> AbstractContextManager[list[tuple[str, dict[str, Any]]]]:
+    """Capture Celery sends through the historical test driver import."""
+    from angee.jobs.testing import capture_task_sends
+
+    return capture_task_sends(error=error)
+
+
 def deliver_decision_wakes(sent: Sequence[tuple[str, dict[str, Any]]], decision_id: int) -> list[int]:
     """Replay captured decision-wake sends through the real Celery task body."""
+    from angee.workflows.delivery import wake_decisions
+
     delivered = []
     for name, envelope in sent:
         if name == "workflows.wake_decisions" and envelope["kwargs"].get("decision_id") == decision_id:
-            delivered.append(tasks.wake_decisions.apply(kwargs=envelope["kwargs"], throw=True).get())
+            delivered.append(wake_decisions.apply(kwargs=envelope["kwargs"], throw=True).get())
     return delivered
 
 
@@ -119,7 +126,7 @@ def run_until(run: Any, *, node: str | None = None, max_steps: int = 100) -> Any
         if not ready or any(step_run.node_key == node for step_run in ready):
             return run
         for step_run in ready:
-            runner.execute(step_run.pk)
+            executor.execute(step_run.pk)
     raise AssertionError(f"Workflow did not settle after {max_steps} iterations.")
 
 
@@ -143,7 +150,7 @@ class RunFactory:
         run_until(run, node=node)
         step_run = run.step_runs.system_context(reason="workflows.testing inspect target").get(node_key=node)
         if step_run.status != status and step_run.status == StepRunStatus.READY:
-            runner.execute(step_run.pk)
+            executor.execute(step_run.pk)
             with system_context(reason="workflows.testing inspect settlement"):
                 step_run.refresh_from_db()
                 run.refresh_from_db()
