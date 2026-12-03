@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 import tablib
 from django.contrib.contenttypes.models import ContentType
+from django.core import checks
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
 from django.db import models
 from django.db.models.fields import NOT_PROVIDED
@@ -27,7 +28,7 @@ from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.models.transitions import StateTransitions
 from angee.base.querysets import ClosedUpdateQuerySet
 from angee.base.serialization import ASCII_JSON, canonical_json_sha256, json_safe
-from angee.resources.entries import ResourceEntry, resolve_model
+from angee.resources.entries import ResourceEntry, ResourceGroup, resolve_model
 from angee.resources.exceptions import ResourceLoadError
 from angee.resources.kinds import ResourceKindDeclarations
 from angee.resources.mixins import ResourceLoadMixin
@@ -39,6 +40,7 @@ from angee.resources.widgets import (
     XrefForeignKeyWidget,
     XrefManyToManyWidget,
     XrefWidgetMixin,
+    split_xref,
 )
 
 if TYPE_CHECKING:
@@ -73,6 +75,36 @@ class ResourceResolution:
 
     instance: models.Model | None
     retained_instance: models.Model | None
+
+
+@dataclass(frozen=True)
+class DeclarationReading:
+    """Every installed addon's declared rows, read from their files without the database."""
+
+    groups: tuple[ResourceGroup, ...]
+    """Row groups of every model, in load order."""
+    kind_declarations: ResourceKindDeclarations
+    """Owner-defined declarations by kind, as a load hands them to resources."""
+    addon_aliases: Mapping[str, str]
+    """App names and labels mapped to canonical app names, as a load reads xrefs."""
+
+    def declares(self, handle: str, model: type[models.Model]) -> bool:
+        """Whether a row of ``model`` is declared under the dotted xref ``handle``."""
+
+        try:
+            addon, xref = split_xref(handle, self.addon_aliases)
+        except ValueError:
+            return False
+        label = model._meta.label_lower
+        for group in self.groups:
+            if group.entry.addon.name != addon or xref not in group.dataset["_xref"]:
+                continue
+            try:
+                if group.model._meta.label_lower == label:
+                    return True
+            except (LookupError, ImproperlyConfigured):
+                continue
+        return False
 
 
 class AngeeResource(resources.ModelResource):
@@ -117,6 +149,23 @@ class AngeeResource(resources.ModelResource):
             if isinstance(field.widget, XrefWidgetMixin):
                 field.widget.ledger_model = ledger_model
                 field.widget.addon_aliases = addon_aliases
+
+    @classmethod
+    def check_declarations(
+        cls, groups: Sequence[ResourceGroup], reading: DeclarationReading,
+    ) -> list[checks.CheckMessage]:
+        """Refuse declared rows the load would refuse, without the database; nothing by default.
+
+        The ``resources`` system check calls it once per declared resource class
+        with every group of its model across the installed addons and tiers;
+        ``reading`` holds the rest of the reading. A database call raises
+        :class:`~angee.resources.exceptions.DatabaseRequired`; the check turns one
+        that escapes into a warning for the class, and an implementation catches it
+        per row to keep checking the others.
+        """
+
+        del groups, reading
+        return []
 
     @classmethod
     def lock_imports(cls, loaded_groups: Sequence[tuple[Any, AngeeResource]]) -> None:

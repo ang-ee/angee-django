@@ -42,7 +42,10 @@ angee --root "$ANGEE_ROOT" restart <service>...                       # single s
 The whole-application restart is the same as Settings > Operator > Restart
 application: it re-runs the `{{ restart_job }}` job and its downstream jobs, then
 restarts every service that waits on them. Apply dependency changes with it, and
-never run `uv sync` on the stack's venv while the stack runs. `py-sync` holds
+never run `uv sync` on the stack's venv while the stack runs.{% if restart_job == "deps" %}
+`declaration-check` first refuses declared rows (workflows among them) the load
+would refuse, without the database and before anything stops; it skips itself when
+a dependency or composition change is pending.{% endif %} `py-sync` holds
 Django and Celery stopped while dependencies change; `compose` emits artifacts,
 and `provision` prepares the database. Frontend dev/build waits for composition
 and operator SDL, then Vite awaits shared generation before serving or bundling.

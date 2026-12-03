@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 from collections import Counter
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from graphlib import CycleError, TopologicalSorter
@@ -206,6 +206,45 @@ def keep_operator_config(declared: Any, *, stored: Any, base: Any) -> KeptConfig
             carried = (name for name in (*set_here, *removed_here) if config.get(name) != new_config.get(name))
             kept.extend((label, name) for name in carried)
     return KeptConfig(merged, tuple(kept), tuple(replaced))
+
+
+def resolve_await_contracts(
+    declarations: Iterable[tuple[str, Body, list[str | int]]],
+    contract: Callable[[str], dict[str, dict[str, Any]] | None],
+) -> list[Issue]:
+    """Replace each await's authored outcomes with the contract of the workflow it expects.
+
+    ``contract`` returns the expected workflow's outcome schemas, or ``None``
+    when it has none to offer: publication reads the readable published version,
+    the declaration check the definition declared beside it. An expected workflow
+    without a contract, or with one that does not validate, is the await's issue.
+    """
+
+    issues: list[Issue] = []
+    for key, node, path in declarations:
+        if node.step != "await_run":
+            continue
+        config = node.config
+        expects = config.get("expects")
+        config.pop("outcomes", None)
+        if not isinstance(expects, str) or not expects:
+            continue
+        try:
+            outcomes = contract(expects)
+        except (ImproperlyConfigured, ValidationError, PydanticValidationError):
+            issues.append(Issue(
+                node=key, path=[*path, "config", "expects"], code="expected_workflow",
+                message=f"Expected workflow {expects!r} has an invalid published contract.",
+            ))
+            continue
+        if outcomes is None:
+            issues.append(Issue(
+                node=key, path=[*path, "config", "expects"], code="expected_workflow",
+                message=f"Expected workflow {expects!r} must be readable and published.",
+            ))
+            continue
+        config["outcomes"] = outcomes
+    return issues
 
 
 class DefinitionInvalid(ValidationError):

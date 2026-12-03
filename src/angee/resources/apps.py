@@ -30,9 +30,12 @@ class ResourcesConfig(AppConfig):
     def ready(self) -> None:
         super().ready()
         from angee.resources.kinds import check_entry_kind_registry
+        from angee.resources.managers import check_resource_declarations
         from angee.resources.mixins import check_resource_load_mixins
         from angee.resources.sources import check_source_registry
 
         checks.register(check_entry_kind_registry, checks.Tags.models)
         checks.register(check_resource_load_mixins, checks.Tags.models)
         checks.register(check_source_registry, checks.Tags.models)
+        # Before a load: every declared row as its resource class would load it, without the database.
+        checks.register(check_resource_declarations, "resources")
