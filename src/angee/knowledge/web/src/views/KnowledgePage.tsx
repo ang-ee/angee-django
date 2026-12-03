@@ -18,6 +18,7 @@ import { pageCollectionFilter, pageSource } from "../data/page-source";
 import { usePageActions } from "../data/use-page-actions";
 import { KnowledgePageView } from "../KnowledgePageView";
 import { useKnowledgeT } from "../i18n";
+import { KnowledgeSearch, useKnowledgeSearch } from "./KnowledgeSearch";
 
 type VaultRow = { id: string; name: string; permissions: readonly string[] };
 type Controller = ScopedExplorerController<VaultRow, KnowledgeTreeRow>;
@@ -77,6 +78,8 @@ export function KnowledgePage() {
   const roots = useMemo(() => [...new Map([
     ...(vaults.data?.vaults ?? []), ...(vault.data?.vaults_by_pk?.id === activeVaultId && !vault.data.vaults_by_pk.is_trashed ? [vault.data.vaults_by_pk] : []),
   ].map((row) => [row.id, row])).values()], [vaults.data, vault.data, activeVaultId]);
+  const canSearch = !openId && !defaultResourceFilter && (Boolean(activeVaultId) || roots.length > 0);
+  const knowledgeSearch = useKnowledgeSearch(activeVaultId, canSearch);
   useBreadcrumbLeafLabel(detail?.title ?? null);
   useBreadcrumbCollectionLink(home, openId ? home : null);
   const openPage = useCallback((id: string, context?: ListViewNavigationScope) => {
@@ -127,11 +130,15 @@ export function KnowledgePage() {
     renderContentWithoutRoots={Boolean(openId)} navigatorLabel={t("nav.label")}
     rootPicker={rootPicker}
     renderTree={renderTree} renderNavigatorFooter={removed}
-    loading={vaults.isPending} emptyContent={vaults.error
+    loading={vaults.isPending} emptyContent={canSearch ? <KnowledgeSearch search={knowledgeSearch} /> : vaults.error
       ? <ErrorBanner description={errorMessage(vaults.error, t("vaults.unavailableTitle"))} />
       : <EmptyState fill icon="vault" title={t("vaults.emptyTitle")} description={t("vaults.emptyDescription")} />}>
-    {() => openId ? <KnowledgePageView pageId={openId} navigation={pager.navigation} />
-      : <EmptyState fill icon="note" title={t("page.selectTitle")} description={t("page.selectDescription")} />}
+    {({ root }) => {
+      if (openId) return <KnowledgePageView pageId={openId} navigation={pager.navigation} />;
+      if (defaultResourceFilter) return <EmptyState fill icon="note" title={t("page.selectTitle")}
+        description={t("page.selectDescription")} />;
+      return <KnowledgeSearch search={knowledgeSearch} vaultName={root?.name} />;
+    }}
   </ScopedExplorerPane>;
 }
 

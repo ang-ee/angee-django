@@ -1,10 +1,10 @@
 // @vitest-environment happy-dom
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter, type RouteComponent } from "@tanstack/react-router";
 import { AppRuntimeProvider, createRouteHref, useRouteParam } from "@angee/ui";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
-const query = vi.hoisted(() => ({ kind: "PERSON", survivor: "party-1", none: false }));
+const query = vi.hoisted(() => ({ kind: "PERSON" as string | null, survivor: "party-1", none: false }));
 vi.mock("@angee/refine", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@angee/refine")>()),
   useAuthoredQuery: () => ({ data: {
@@ -13,9 +13,18 @@ vi.mock("@angee/refine", async (importOriginal) => ({
   }, isFetching: false, error: null }),
 }));
 
+vi.mock("./PartyDetailsForm", () => ({
+  PartyDetailsForm: ({ id }: { id: string }) => <div>{`Bare party ${id}`}</div>,
+}));
+
 import parties from "./index";
 import { PartyRecordRedirect, renderPartyUnavailable } from "./PartyRecordRedirect";
 import { PartyStatementRedirect } from "./PartyStatementRedirect";
+
+afterEach(() => {
+  cleanup();
+  Object.assign(query, { kind: "PERSON", survivor: "party-1", none: false });
+});
 
 const routeHref = createRouteHref(parties.routes ?? []);
 // The id a concrete page reads no record for: its form's miss renders the parties fallback.
@@ -140,4 +149,30 @@ test("a missed id that resolves to itself is not followed back to the page that 
   } finally {
     query.survivor = "party-1";
   }
+});
+
+test("a bare Party opens its own record; an unreadable id stays unavailable", async () => {
+  query.kind = null;
+  const router = renderRedirects();
+  const href = routeHref("parties.records.record", { id: "party-1" });
+  await router.navigate({ href });
+  expect(await screen.findByText("Bare party party-1")).toBeTruthy();
+  expect(router.state.location.pathname).toBe(href);
+
+  query.none = true;
+  await router.navigate({ href: routeHref("parties.records.record", { id: "unknown" }) });
+  expect(await screen.findByText("Party record unavailable")).toBeTruthy();
+});
+
+test("a merged-away bare Party resolves to its survivor's canonical URL", async () => {
+  Object.assign(query, { kind: null, survivor: "party-2" });
+  const router = renderRedirects();
+  await router.navigate({
+    href: routeHref("parties.records.record", { id: "party-1" }, { app: "contacts" }),
+    state: { breadcrumbTrail: trail },
+  });
+  await waitFor(() => expect(router.state.location.pathname).toBe(routeHref("parties.records.record", { id: "party-2" })));
+  expect(await screen.findByText("Bare party party-2")).toBeTruthy();
+  expect(router.state.location.search).toEqual({ app: "contacts" });
+  expect(router.state.location.state.breadcrumbTrail).toEqual(trail);
 });

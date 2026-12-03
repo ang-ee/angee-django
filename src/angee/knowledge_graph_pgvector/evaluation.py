@@ -1,4 +1,4 @@
-"""Small actor-scoped retrieval ablations over an authored YAML or JSON golden set."""
+"""Evaluate actor-scoped lexical, vector and hybrid retrieval on a golden set."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ class EvaluationResult:
 
 
 def evaluate(golden: GoldenSet, vaults: Iterable[Any]) -> EvaluationResult:
-    """Validate every expected page under the caller, then measure production arms."""
+    """Validate expected pages for the caller and measure the retrieval variants."""
 
     vaults = tuple(vaults)
     titles = {title for case in golden.cases for title in case.expected_pages}
@@ -84,7 +84,7 @@ def evaluate(golden: GoldenSet, vaults: Iterable[Any]) -> EvaluationResult:
         rankings = PgvectorRetrievalBackend.rankings(vaults, case.query, first=MAX_SEARCH_PAGE_SIZE)
         failures.extend(
             {"query": case.query, "backend": failure.backend, "arm": failure.arm, "message": failure.message}
-            for failure in rankings["hybrid+G1"].failures
+            for failure in rankings["hybrid"].failures
         )
         measured.append(
             (case.category, {arm: RetrievalMetrics.measure(rankings[arm].hits, expected) for arm in RETRIEVAL_ARMS})

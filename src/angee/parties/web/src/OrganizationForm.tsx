@@ -2,6 +2,7 @@ import * as React from "react";
 import { Field, Form, Group, registerForm, containerContents, useContainer, type RecordTabDescriptor, type RegisteredFormProps } from "@angee/ui";
 
 import { usePartiesT } from "./i18n";
+import { partyNotesGroup } from "./PartyDetailsForm";
 import { PartyAddresses } from "./PartyAddresses";
 import { IdentityTab } from "./IdentityTab";
 import { usePartyContactActions } from "./party-contact-actions";
@@ -40,9 +41,7 @@ export function useOrganizationFields(): React.ReactElement {
         <Field name="domain" label={t("organization.field.domain")} />
       </Group>
       {containerContents(extraFields)}
-      <Group label={t("common.notes")} pane="notes" columns={1}>
-        <Field name="notes" widget="textarea" />
-      </Group>
+      {partyNotesGroup(t)}
     </>
   );
 }
