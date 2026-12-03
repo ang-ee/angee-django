@@ -1,16 +1,15 @@
 """Recording checklist results and the one SQL rule that assesses them.
 
-:class:`ChecklistStatuses` is the status rule. A derived input computes, once
-per record row, the record's content token and whether the reader holds the
-record's ``target_read``. For each declared item it then reads the latest
-structural result row; the row counts only when the reader may read the record
-and no evidence link hides the row (``checklists/result#evidence_hidden``), so an
-unreadable latest result reads ``not_checked`` and never falls back to an older
-one. A passed or not-applicable result recorded against another content token,
-or against a record whose token is NULL, reads ``unresolved``. Categories and the
-record combine their items, and a result whose key left the checklist still
-counts while it needs attention. PostgreSQL keeps each derived input unflattened
-(``OFFSET 0``), so the token, the record's read and each item are evaluated once.
+:class:`ChecklistStatuses` is the status rule. A derived input computes the
+record's content token once per record row. For each declared item it then
+reads the latest structural result row; the row counts only when the reader may
+read it (``checklists/result#read``), so an unreadable latest result reads
+``not_checked`` and never falls back to an older one. A passed or not-applicable
+result recorded against another content token, or against a record whose token
+is NULL, reads ``unresolved``. Categories and the record combine their items,
+and a result whose key left the checklist still counts while it needs attention.
+PostgreSQL keeps each derived input unflattened (``OFFSET 0``), so the token and
+each item are evaluated once.
 
 Cells, filters, counts and :meth:`ChecklistResultManager.assess` all read that
 expression; the Python projection only adds each item's recorded detail,
@@ -41,13 +40,12 @@ from rebac.actors import is_sudo
 from rebac.conf import app_settings
 from rebac.field_backing import canonical_model
 from rebac.relation_loading import relation_actor
-from rebac.schema import FieldBinding, PermArrow, PermBinOp, PermExpr, PermNil, PermRef
 
 from angee.base.expressions import JSONArraySubquery
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_for
-from angee.base.permissions import _arrows, candidate_relationships, effective_rebac_definition, require_rebac_queryset
+from angee.base.permissions import candidate_relationships, require_rebac_queryset
 from angee.base.querysets import AngeeQuerySet, row_lock_queryset
 from angee.checklists.contracts import (
     ATTENTION_STATUSES,
@@ -90,144 +88,76 @@ def _target_content_type(model: type[models.Model]) -> ContentType:
     return ContentType.objects.get_for_model(canonical_model(model) or model)
 
 
-def _holding(actor: Any, permission: str) -> models.QuerySet[Any] | None:
-    """The results on which ``actor`` holds ``permission``, as a subquery-ready aggregate scope.
+class _ReadScope:
+    """The results a reader may read, built once as an assessment's statement compiles.
 
-    ``None`` under a named system context, or with ``REBAC_ENABLED`` off, which reads every result. Without an
-    actor or system context the scope fails closed, as REBAC's ambient read does.
-    """
-
-    if actor is None and is_sudo():
-        return None
-    if not app_settings.REBAC_ENABLED:
-        return None  # Nothing is enforced, so no result is hidden; a computed scope would also hide every result.
-    rows = (
-        require_rebac_queryset(_result_model())
-        if actor is None
-        else require_rebac_queryset(
-            _result_model(),
-            actor=actor,
-        )
-    )
-    return cast(Any, rows.with_action(permission)).scoped_for_aggregate()
-
-
-def read_decomposes() -> bool:
-    """Whether the effective policy states a result's read as its record's ``target_read`` less ``evidence_hidden``.
-
-    The status rule checks ``target_read`` once per record and ``evidence_hidden``
-    per result. That stands in for ``read`` only while ``read`` is exactly
-    ``target_read - evidence_hidden`` and every leaf of ``target_read`` is an arrow
-    through an unfiltered ``record``-backed relation, so it answers the same for
-    every result of one record; a relation or permission named directly would
-    answer per result. An override that changes either leaves it unproved, and the
-    rule checks ``read`` per result instead.
-    """
-
-    definition = effective_rebac_definition(_result_model())
-    if definition is None:
-        return False
-    expressions = {permission.name: permission.expression for permission in definition.permissions}
-    target_read = expressions.get("target_read")
-    if target_read is None or expressions.get("read") != PermBinOp(
-        "-", PermRef("target_read"), PermRef("evidence_hidden")
-    ):
-        return False
-    record = {
-        relation.name
-        for relation in definition.relations
-        if isinstance(relation.backing, FieldBinding)
-        and relation.backing.path == "record"
-        and not relation.backing.filters
-    }
-
-    def arrows_only(expression: PermExpr) -> bool:
-        if isinstance(expression, PermBinOp):
-            return arrows_only(expression.left) and arrows_only(expression.right)
-        return isinstance(expression, PermArrow | PermNil)
-
-    return arrows_only(target_read) and all(arrow.via in record for arrow in _arrows(target_read))
-
-
-class _Scopes:
-    """The result scopes one assessment reads, built as its statement compiles.
-
-    Built inside the statement's fetch, they share the policy snapshot REBAC pins
-    for it, so the proof and the scopes read no revision of their own; each is
-    built only when a gate needs it.
+    Built inside the statement's fetch, it shares the policy snapshot REBAC pins
+    for it and reads no revision of its own. The whole of ``read`` is the
+    library's to compile: the rule never states part of it itself, so whatever
+    the library may assume about a permission it excludes still holds.
     """
 
     def __init__(self, actor: Any) -> None:
         self.actor = actor
 
     @cached_property
-    def decomposed(self) -> bool:
-        return read_decomposes()
+    def results(self) -> models.QuerySet[Any] | None:
+        """The scope, ready for a subquery; ``None`` under a named system context, or with ``REBAC_ENABLED`` off.
 
-    @cached_property
-    def target_read(self) -> models.QuerySet[Any] | None:
-        return _holding(self.actor, "target_read")
+        Either reads every result. Without an actor or system context it fails
+        closed, as REBAC's ambient read does.
+        """
 
-    @cached_property
-    def evidence_hidden(self) -> models.QuerySet[Any] | None:
-        return _holding(self.actor, "evidence_hidden")
+        if self.actor is None and is_sudo():
+            return None
+        if not app_settings.REBAC_ENABLED:
+            return None  # Nothing is enforced, so no result is hidden.
+        rows = (
+            require_rebac_queryset(_result_model())
+            if self.actor is None
+            else require_rebac_queryset(_result_model(), actor=self.actor)
+        )
+        return cast(Any, rows.with_action("read")).scoped_for_aggregate()
 
-    @cached_property
-    def read(self) -> models.QuerySet[Any] | None:
-        return _holding(self.actor, "read")
+    @classmethod
+    def compiling(cls, actor: Any) -> _ReadScope:
+        """The scope of the assessment compiling now for ``actor``, or one of its own outside an assessment."""
+
+        scope = _compiling.get()
+        return scope if scope is not None and scope.actor == actor else cls(actor)
 
 
-_compiling: ContextVar[_Scopes | None] = ContextVar("checklists_compiling", default=None)
-"""The scopes of the assessment compiling now, shared by the read gates it nests."""
+_compiling: ContextVar[_ReadScope | None] = ContextVar("checklists_compiling", default=None)
+"""The read scope of the assessment compiling now, shared by the read gates it nests."""
 
 
 class _ReadGate(models.Expression):
-    """Whether the reader may read a record's results (``"record"``) or one result row (``"result"``).
+    """Whether the reader may read one result row: the row is in their ``read`` scope.
 
-    While :func:`read_decomposes` holds, a record checks ``target_read`` once and
-    a result checks only ``evidence_hidden``; otherwise a record admits every row
-    and each result checks ``read``. Under a named system context both admit.
-    Building it reads nothing: the gate resolves its scope as it compiles.
+    Under a named system context it admits every row. Building it reads nothing:
+    the gate resolves its scope as it compiles.
     """
 
     conditional = True
 
-    def __init__(self, actor: Any, gate: Literal["record", "result"], record_type: tuple[str, str | None]) -> None:
+    def __init__(self, actor: Any) -> None:
         super().__init__(output_field=models.BooleanField())
         self.actor = actor
-        self.gate = gate
-        self.record_type = record_type
-
-    def _condition(self, scopes: _Scopes) -> Any:
-        admitted = models.Value(True, output_field=models.BooleanField())
-        if self.gate == "record":
-            if not scopes.decomposed or scopes.target_read is None:
-                return admitted
-            app_label, model_name = self.record_type
-            return models.Exists(
-                scopes.target_read.filter(
-                    content_type__app_label=app_label,
-                    content_type__model=model_name,
-                    object_id=models.OuterRef("pk"),
-                )
-            )
-        if scopes.decomposed:
-            hidden = scopes.evidence_hidden
-            return admitted if hidden is None else ~models.Exists(hidden.filter(pk=models.OuterRef("pk")))
-        read = scopes.read
-        return admitted if read is None else models.Exists(read.filter(pk=models.OuterRef("pk")))
 
     def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
-        scopes = _compiling.get()
-        if scopes is None or scopes.actor != self.actor:
-            scopes = _Scopes(self.actor)
-        return compiler.compile(self._condition(scopes).resolve_expression(compiler.query))
+        readable = _ReadScope.compiling(self.actor).results
+        condition: Any = (
+            models.Value(True, output_field=models.BooleanField())
+            if readable is None
+            else models.Exists(readable.filter(pk=models.OuterRef("pk")))
+        )
+        return compiler.compile(condition.resolve_expression(compiler.query))
 
 
 class _LatestReadable(models.Expression):
     """A record row's latest readable result per item, with its evidence links, as one JSON array.
 
-    Like the read gates, it resolves the reader's ``read`` scope as it compiles,
+    Like the read gate, it resolves the reader's ``read`` scope as it compiles,
     inside the policy snapshot of the statement's fetch, so it reads no revision of
     its own. Each element carries the result's columns and its ``evidence`` links;
     :func:`_latest_from_json` turns it back into a :class:`LatestResult`.
@@ -248,10 +178,8 @@ class _LatestReadable(models.Expression):
         latest = model._base_manager.filter(**record, object_id=models.OuterRef("object_id")).first_per_group(
             "key", order_by=LATEST_ORDER, limit=1
         )
-        scopes = _compiling.get()
-        if scopes is None or scopes.actor != self.actor:
-            scopes = _Scopes(self.actor)
-        readable = model._base_manager.all() if scopes.read is None else scopes.read
+        scope = _ReadScope.compiling(self.actor).results
+        readable = model._base_manager.all() if scope is None else scope
         links = (
             _evidence_model()
             ._base_manager.filter(result_id=models.OuterRef("pk"))
@@ -308,7 +236,6 @@ class _InputColumn(models.Expression):
 _INPUT = "checklist_input"
 _ITEMS = "checklist_items"
 _REVISION = "_checklist_revision"
-_READABLE = "_checklist_readable"
 
 type Selection = Literal["status", "vector", "projection", "next_blocking"] | tuple[Literal["category"], str]
 
@@ -340,7 +267,7 @@ class ChecklistStatuses(models.Func):
         revision = model.checklist_revision_expression()
         if revision is None:
             revision = models.Value("", output_field=models.CharField())
-        sources: list[Any] = [revision, self._record_readable(), *(self._item(item.key) for item in self.items)]
+        sources: list[Any] = [revision, *(self._item(item.key) for item in self.items)]
         if self.retired:
             sources.append(self._retired_status())
         output: models.Field = (
@@ -366,17 +293,10 @@ class ChecklistStatuses(models.Func):
             object_id=models.OuterRef(record),
         )
 
-    def _record_readable(self) -> models.Expression:
-        """Whether the reader may read the record's results: every result of a record shares it."""
-
-        return _ReadGate(self.actor, "record", self.record_type)
-
     def _shown(self) -> models.Q:
-        """A result row the reader may read: the record's results are readable and the row itself is."""
+        """A result row the reader may read."""
 
-        return models.Q(_InputColumn(_INPUT, _READABLE, models.BooleanField())) & models.Q(
-            _ReadGate(self.actor, "result", self.record_type)
-        )
+        return models.Q(_ReadGate(self.actor))
 
     def _fresh(self) -> models.Q:
         """Recorded against the record's current token; a NULL token is never current."""
@@ -551,7 +471,7 @@ class ChecklistStatuses(models.Func):
         arg_joiner: str | None = None,
         **extra_context: Any,
     ) -> _AsSqlType:
-        token = _compiling.set(_Scopes(self.actor))
+        token = _compiling.set(_ReadScope(self.actor))
         try:
             return self._compiled(compiler, connection)
         finally:
@@ -559,29 +479,23 @@ class ChecklistStatuses(models.Func):
 
     def _compiled(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
         quote = connection.ops.quote_name
-        revision, readable, *sources = self.get_source_expressions()
+        revision, *sources = self.get_source_expressions()
         revision_sql, revision_params = compiler.compile(revision)
-        readable_sql, readable_params = compiler.compile(readable)
         names = [f"i{index}" for index in range(len(self.items))]
         if self.retired:
             names.append("r")
         compiled = [compiler.compile(source) for source in sources]
         output_sql, output_params = compiler.compile(self._output().resolve_expression(compiler.query))
         # PostgreSQL otherwise flattens each derived input into its readers and
-        # repeats the record's token, its read and every item read per reference.
+        # repeats the record's token and every item read per reference.
         keep = " OFFSET 0" if connection.vendor == "postgresql" else ""
         columns = ", ".join(f"{sql} AS {quote(name)}" for (sql, _params), name in zip(compiled, names, strict=True))
         sql = (
             f"(SELECT {output_sql} FROM (SELECT {columns or 'NULL AS ' + quote('_')} FROM "
-            f"(SELECT {revision_sql} AS {quote(_REVISION)}, {readable_sql} AS {quote(_READABLE)}{keep}) "
+            f"(SELECT {revision_sql} AS {quote(_REVISION)}{keep}) "
             f"AS {quote(_INPUT)}{keep}) AS {quote(_ITEMS)})"
         )
-        params = (
-            *output_params,
-            *(param for _sql, params in compiled for param in params),
-            *revision_params,
-            *readable_params,
-        )
+        params = (*output_params, *(param for _sql, params in compiled for param in params), *revision_params)
         return sql, params
 
 
