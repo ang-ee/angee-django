@@ -14,6 +14,7 @@ import { WORKFLOW_STATUS_TONES } from "./status-tones";
 import { RunWorkflowRecordActions } from "./run-workflow-actions";
 import { runStatusWidget } from "./run-status";
 import { RecordTimeline } from "./RecordTimeline";
+import { recordQuestionAttention } from "./timeline-pane";
 
 export { RecordTimeline, type RecordTimelineProps, type TimelineRecord } from "./RecordTimeline";
 export { useRecordTimelineAttention } from "./timeline-pane";
@@ -70,6 +71,7 @@ export default defineBaseAddon({
       } },
     },
     "decisions#origin": { "workflows.run": decisionRunOrigin },
+    "form#chrome": { "workflows.question-attention": recordQuestionAttention },
     // Related: a run lists the records it worked on and the decisions it asked; every other
     // record lists the runs that worked on it; a decision lists the run that asked it.
     "related#groups": { "workflows.runs": recordRunsGroup },

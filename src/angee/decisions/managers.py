@@ -8,7 +8,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import BooleanField, Exists, ExpressionWrapper, OuterRef, Q
+from django.db.models import BooleanField, Exists, ExpressionWrapper, OuterRef, Q, Value
 from django.db.models.functions import Now
 from rebac import (
     check_permission,
@@ -183,6 +183,27 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
                 records__object_id=OuterRef("pk"),
             )
         )
+
+
+    def waiting_expression(self, queryset: Any, actor: Any) -> Any:
+        """Whether an open question about the row is one ``actor`` may answer.
+
+        A reader's own queue across any record list: :meth:`waiting_on`, an open
+        question put to them or to nobody in particular that they may act on.
+        Unlike :meth:`attention_expression` it is the reader's, not the record's;
+        without a reader no row waits on anyone.
+        """
+
+        if actor is None:
+            return Value(False)
+        model = generic_pointer_model(queryset.model)
+        mine = self.waiting_on(actor).filter(
+            records__content_type__app_label=model._meta.app_label,
+            records__content_type__model=model._meta.model_name,
+            records__object_id=OuterRef("pk"),
+        )
+        # Scoped now: a lazily scoped queryset embedded as a subquery would compile without the reader's scope.
+        return Exists(mine.scoped())
 
 
 def _holders(decision: Any, action: str) -> set[Any]:
