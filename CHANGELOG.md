@@ -10,6 +10,23 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`: **An operator's step configuration survives a re-applied
+  declaration.** A changed workflow row used to install its draft over the stored
+  one, so a value an operator had set on a step in the editor (which model
+  reads, which agent answers) was gone at the next release, silently, and the
+  step fell back to its default. `install_definition` now remembers the draft a
+  declaration installed last (`Workflow.declared_draft`) and merges three ways
+  (`keep_operator_config`): a configuration key the operator set or removed is
+  kept on a step the declaration still has under the same key with the same
+  step; the declaration wins a key only where it now gives it another value
+  than before, and a key it stops setting goes. What was replaced, with a step
+  that is gone or is now another, is logged and kept as
+  `Workflow.declaration_notice` until a draft is next saved. Only configuration
+  is kept: the graph stays the declaration's. **Upgrade:** a host authors the
+  migration that adds the two columns to the workflow table. A workflow
+  installed before has no remembered declaration; at its first changed row the
+  stored keys the declaration does not set are kept, so choices made in the
+  editor survive the upgrade.
 - `angee.workflows_checklists`, `angee.checklists`: **A model's out-of-date
   checklists are found by one sweep.** A caller that changed a row a content
   token reads, and cannot say for which records, calls the class-level

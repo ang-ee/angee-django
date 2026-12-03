@@ -123,7 +123,9 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
 
    A `map` node takes `body: {step: …}`; `await_run` takes `config: {expects: <child key>}` and routes the child's outcomes.
    Another addon extends a graph additively through a `workflows.workflowextension` entry (`WORKFLOW_EXTENSION_KIND` in `resources.py`), never by editing
-   the base row. **Owner rule:** `WorkflowDefinitionResource.save_instance` delegates to `install_definition`, the same
+   the base row. Leave a deployment's own choice out of a declared `config` (which model, which agent): its operator sets
+   it in the editor, and a re-applied row keeps what the declaration does not itself change (`keep_operator_config` in `definition.py`).
+   **Owner rule:** `WorkflowDefinitionResource.save_instance` delegates to `install_definition`, the same
    `save_draft`/`publish` verbs as the console (`managers.py`); `Definition` validates the graph ([README](../../README.md)).
 
 7. **Trigger it on record changes (optional).** The subject opts in with `RecordChangedOptIn` and declares its grant scope:

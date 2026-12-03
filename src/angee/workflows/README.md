@@ -309,10 +309,33 @@ the trigger's rule (`Trigger.rule_fields`) keeps its state: enabled or disabled,
 reason, its grant, its schedule cursor and its pending occurrences. A rule change
 disables it, with its reason.
 
-**Named gap: a draft staff hold across a release.** A changed workflow row installs
-its declared `draft` over any draft staff saved, whatever `publish` says: `publish:
-false` only leaves the served version as it was. No owner keeps staff's draft across a
-release.
+**An operator's step configuration survives a re-applied declaration.** A declaration
+leaves a deployment's own choices out of a step's `config`: which model reads, which
+agent answers. An operator sets them in the editor, and they are that deployment's
+state, as a trigger's activation is. `install_definition` remembers the draft a
+declaration installed last (`Workflow.declared_draft`) and merges three ways when a
+changed row is installed
+([`keep_operator_config`](definition.py)):
+
+- A configuration key whose stored value differs from what the declaration last set,
+  or that the operator removed, is the operator's. It is kept on a step the new
+  declaration still has under the same key with the same step, map bodies included.
+- The declaration wins a key only where it now gives it another value than it gave
+  before. A key the declaration stops setting goes.
+- A step that is gone, or is now another, loses what the operator set on it. So does
+  a kept value the document no longer validates with: the declaration is then
+  installed as written.
+- Whatever was replaced is logged and kept as `Workflow.declaration_notice`, by step
+  label, key and reason, until a draft is next saved.
+- A workflow installed before the declaration was remembered has none to compare
+  with. Its stored keys the declaration does not set are kept once, and from then on
+  the declaration is remembered.
+
+**Named gap: staff's changes to the graph across a release.** Only configuration is
+kept. A changed workflow row installs its declared nodes, routes, labels and bindings
+over any staff saved, whatever `publish` says: `publish: false` only leaves the served
+version as it was. A node staff added to a declared workflow goes with the next
+changed row, and nothing reports it.
 
 ## Scoped publication holds
 

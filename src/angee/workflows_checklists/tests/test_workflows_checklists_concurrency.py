@@ -77,11 +77,12 @@ def test_a_second_refresh_of_a_record_waits_for_the_first(world: Any) -> None:
         reads = 0
 
         def pause(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
-            # Hold this refresh between its two reads of the record's runs.
+            # Hold this refresh under its lock, between its two reads of the record's runs there.
+            # Its first read of them is the question whether anything is to do, before the lock.
             nonlocal reads
             if runs_table in sql:
                 reads += 1
-                if reads == 2:
+                if reads == 3:
                     reading.set()
                     assert release.wait(20)
             return execute(sql, params, many, context)
@@ -91,7 +92,7 @@ def test_a_second_refresh_of_a_record_waits_for_the_first(world: Any) -> None:
 
     def second() -> None:
         def note(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
-            if runs_table in sql and "second reads the runs" not in order:
+            if runs_table in sql:
                 order.append("second reads the runs")
             return execute(sql, params, many, context)
 
@@ -106,13 +107,16 @@ def test_a_second_refresh_of_a_record_waits_for_the_first(world: Any) -> None:
         deadline = monotonic() + 15
         while not _waits_for_an_advisory_lock() and monotonic() < deadline:
             sleep(0.05)
-        # The second refresh is queued on the record's refresh lock, and has read nothing.
-        assert _waits_for_an_advisory_lock() and order == []
+        # The second refresh has asked, in one statement, whether anything is to do, and is queued on the
+        # record's refresh lock. What it decides from, it has not read yet.
+        assert _waits_for_an_advisory_lock() and order == ["second reads the runs"]
         order.append("first let go")
         release.set()
         ahead.result(timeout=30)
         behind.result(timeout=30)
-    assert order == ["first let go", "second reads the runs"]
+    # Under the lock it reads the runs again, and finds the run the first one started.
+    assert order[:3] == ["second reads the runs", "first let go", "second reads the runs"]
+    assert set(order[3:]) <= {"second reads the runs"}
     assert len(_runs(survey)) == 1
 
 
