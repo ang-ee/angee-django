@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from enum import Enum
 from itertools import islice
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeGuard
 
 from django.conf import settings
 from django.db import models
@@ -119,6 +119,7 @@ def _view_access_status(
         return status.UNAVAILABLE
 
     sqid, sqids = view.get("sqid"), view.get("sqids")
+    ids: tuple[str, ...]
     if kind == "record":
         if sqids is not None or not _is_view_id(sqid):
             return status.UNAVAILABLE
@@ -151,7 +152,7 @@ def _view_access_status(
     )
 
 
-def _is_view_id(value: Any) -> bool:
+def _is_view_id(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and len(value) <= _MAX_VIEW_ID_LENGTH
 
 
