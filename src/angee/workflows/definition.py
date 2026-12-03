@@ -104,7 +104,7 @@ class Body(BodyDeclaration):
     @cached_property
     def implementation(self) -> type[Step[Any, Any, Any]]:
         """Resolve this declaration's implementation once for all its contracts."""
-        return resolve_step(self.step)
+        return resolve_step(self.step, validate_deployment=False)
 
     @cached_property
     def parsed_config(self) -> Any:
@@ -718,6 +718,8 @@ class Definition(WorkflowGraph[Node]):
         """Offer one declaration's outcomes and locate its config or outcome refusal."""
         try:
             step = implementation or node.implementation
+            if implementation is None:
+                step.validate_execution_timeout()
         except ImproperlyConfigured as error:
             return {}, [Issue(node=key, path=[*path, "step"], code="unknown_step", message=str(error))]
         fallback = step._with_error_outcome(step.outcomes)
