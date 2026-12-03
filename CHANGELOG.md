@@ -10,6 +10,11 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`: **A map item no worker has claimed yet is named by its
+  item.** A row gets its input when it is claimed, so a planned item row
+  had none and read as its body's label and position ("Checklist item 2").
+  It is now named from its map's admitted item, which is its input when its
+  body takes the item as it is; execution is unchanged.
 - `angee.workflows`: **A step can say how long its DATABASE body waits for a
   row lock.** `Step.lock_timeout` sets PostgreSQL's `lock_timeout` for the
   body beside its statement limit; unset, a body waits as long as a

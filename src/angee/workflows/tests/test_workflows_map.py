@@ -258,6 +258,26 @@ def test_a_failed_item_says_when_it_only_ran_out_of_attempts(execution, map_step
         MapItem[dict[str, int]].model_validate({"index": 0, "outcome": "done", "output": {}, "transient": True})
 
 
+def test_an_item_no_worker_has_claimed_yet_is_named_from_its_maps_item(execution, map_steps, register_step):
+    """A row gets its input when claimed; before that a reader still meets it by the item it will run."""
+    actor, _sent = execution
+
+    class Named(MapEcho):
+        key = "map_named"
+
+        @classmethod
+        def row_label(cls, input, *, subject_model):
+            return f"Value {input['value']}" if isinstance(input, dict) and "value" in input else ""
+
+    register_step(Named)
+    run, _mapped = start_map(actor, [{"value": index} for index in range(3)], body=Named.key)
+    rows = list(body_rows(run))
+    assert [row.input for row in rows] == [{}, {}, {}]
+    assert [row.label for row in rows] == ["Value 0", "Value 1", "Value 2"]
+    run_until(run)
+    assert [row.label for row in body_rows(run)] == ["Value 0", "Value 1", "Value 2"]
+
+
 def test_map_collection_keeps_attempt_diagnostics_out_of_reader_output(execution, map_steps, register_step):
     actor, _sent = execution
 

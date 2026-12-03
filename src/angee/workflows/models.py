@@ -1119,10 +1119,13 @@ class StepRun(AngeeDataModel, concrete=True):
         A map's item rows share one node. The step names each from its input
         (``Step.row_label``); an item it does not name is its body's label, or
         its map's label when the body has none of its own, with its position
-        counted from one. A row whose step class is gone keeps the published label.
+        counted from one. An item row no worker has claimed yet has no input of
+        its own; it is named from its map's admitted item, which is its input
+        when its body takes the item as it is. A row whose step class is gone
+        keeps the published label.
         """
         try:
-            named = self.step.row_label(self.input, subject_model=self.run.subject_model_class)
+            named = self.step.row_label(self._label_input(), subject_model=self.run.subject_model_class)
         except ImproperlyConfigured:
             named = ""
         if named:
@@ -1193,6 +1196,19 @@ class StepRun(AngeeDataModel, concrete=True):
         """
         return (self.status == StepRunStatus.FAILED and isinstance(self.output, dict)
                 and self.output.get("transient") is True)
+
+    def _label_input(self) -> Any:
+        """The input a reader's name for this row is read from: its own, or its map's item while it is unclaimed."""
+        if self.input or not self.is_mapped:
+            return self.input
+        definition = self.run.policy_version.definition
+        if definition.node(self.node_key).input is not None:
+            return self.input
+        planned = self.run.step_runs.system_context(reason="workflows.row_label").filter(
+            node_key=self.node_key[:-len(MAP_BODY_SUFFIX)],
+        ).values_list("input", flat=True).first()
+        items = planned.get("items") if isinstance(planned, dict) else None
+        return items[self.map_index] if isinstance(items, list) and self.map_index < len(items) else self.input
 
     @classmethod
     def failure_reason_expression(cls) -> models.Case:
