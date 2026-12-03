@@ -72,6 +72,7 @@ from angee.workflows.definition import (
     Issue,
     SourcedWorkflowExtension,
     keep_operator_config,
+    resolve_await_contracts,
 )
 from angee.workflows.runner import runner
 from angee.workflows.signals import notify_run_state_after_commit
@@ -348,39 +349,20 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         return published.definition.step_config(step) if published is not None else None
 
     def _resolve_awaits(self, declarations: list[tuple[str, Body, list[str | int]]], actor: Any) -> list[Issue]:
-        """Resolve all awaited contracts in one read-scoped query, with per-node failures."""
-        issues: list[Issue] = []
+        """Resolve all awaited contracts from the readable published versions, in one read-scoped query."""
         readable = self.model.objects.with_actor(actor) if actor is not None else self.model.system_queryset()
-        awaited = [(key, node, path) for key, node, path in declarations if node.step == "await_run"]
         expects_keys = {
-            expects for _, node, _ in awaited
-            if isinstance(expects := node.config.get("expects"), str) and expects
+            expects for _, node, _ in declarations
+            if node.step == "await_run" and isinstance(expects := node.config.get("expects"), str) and expects
         }
-        expected_by_key = {
-            expected.key: expected for expected in
+        published = {
+            expected.key: expected.published for expected in
             readable.select_related("published").filter(key__in=expects_keys, published__isnull=False)
+            if expected.published is not None
         } if expects_keys else {}
-        for key, node, path in awaited:
-            config = node.config
-            expects = config.get("expects")
-            config.pop("outcomes", None)
-            if not isinstance(expects, str) or not expects:
-                continue
-            expected = expected_by_key.get(expects)
-            if expected is None or expected.published is None:
-                issues.append(Issue(
-                    node=key, path=[*path, "config", "expects"], code="expected_workflow",
-                    message=f"Expected workflow {expects!r} must be readable and published.",
-                ))
-                continue
-            try:
-                config["outcomes"] = expected.published.definition.output_schemas
-            except (ImproperlyConfigured, ValidationError, PydanticValidationError):
-                issues.append(Issue(
-                    node=key, path=[*path, "config", "expects"], code="expected_workflow",
-                    message=f"Expected workflow {expects!r} has an invalid published contract.",
-                ))
-        return issues
+        return resolve_await_contracts(
+            declarations, lambda key: published[key].definition.output_schemas if key in published else None,
+        )
 
     def authoring_outcomes(
         self, configurations: list[dict[str, Any]], *, actor: Any

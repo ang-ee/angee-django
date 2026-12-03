@@ -10,6 +10,22 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.resources`, `angee.workflows`, `angee.base.testing`, stack templates:
+  **Declarations are refused before a load, without the database.** A workflow
+  that its install refused (a map fed an untyped list; a step key no addon
+  registers) was found only by provision, after the chain had stopped the
+  services. The `resources` system check reads every installed addon's declared
+  rows and hands each resource class its groups
+  (`AngeeResource.check_declarations`, `DeclarationReading`); a query raises
+  `DatabaseRequired` and becomes `resources.W001`. Workflow definitions run their
+  publication path, with an awaited workflow's outcomes read from its declaration
+  (`resolve_await_contracts`, now shared with publication): `workflows.E003` in
+  the install's words, `workflows.W001`/`W002` for an await or a configuration row
+  the addons do not declare. `python -m angee.base.testing.host <addon>
+  --checks-only` runs it in a lane; framework stacks run it as the
+  `declaration-check` job between `deps` and `py-sync`, skipped while a dependency
+  or composition change is pending. **Consumer action:** an existing framework
+  stack adds the job to its `angee.yaml` and points `py-sync` at it.
 - `angee.integrate`, `angee.knowledge_integrate_notion`: **A child record link
   opens its root's page.** A mapping that keeps an aggregate's parts as child
   links (`RecordLink.objects.observe(stream, key, parent=root)`) gave them keys

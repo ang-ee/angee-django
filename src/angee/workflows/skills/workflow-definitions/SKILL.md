@@ -174,6 +174,10 @@ Done means: system checks are clean (`check_step_registry`, `workflows.E001`, `w
 leaves `Workflow.published` set, `run_until` reaches a terminal `WorkflowRun` with the expected outcome and output,
 and a decision test answers through `decide` and resumes the step.
 
+- In a lane, before anything loads: `uv run --locked python -m angee.base.testing.host <addon> --checks-only`. Its
+  `resources` check refuses each declared workflow as its install would (`workflows.E003`: binding, routing and
+  unregistered step keys, with the addon whose autoconfig registers the key), reading an awaited workflow's outcomes
+  from its declaration beside it; an await of an undeclared workflow is `workflows.W001`, left to the load.
 - In a lane (jj workspace: no host, database or JS install): the focused pytest module, ruff and mypy on touched files,
   `tests/test_layering.py` — [Python and composition contracts](../../../../../docs/checks.md#python-and-composition-contracts).
 - Only on integrated `src`: the composed-host run of consumer tests (`tests/test_composed_examples.py`), the stack

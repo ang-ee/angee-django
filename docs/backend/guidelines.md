@@ -1869,6 +1869,16 @@ retains its native routing contract.
   to commit while the import locks re-applied rows in file order, such locks let the
   load hold a later row and wait for an earlier one a writer taking both in order
   already holds, a deadlock. A row's lock is taken where the row is saved, by its owner.
+- **A resource class that refuses rows at load refuses them before it, without the
+  database.** `AngeeResource.check_declarations` receives every group of its model
+  across the installed addons and tiers, with the whole
+  [`DeclarationReading`](../../src/angee/resources/loader.py), and returns system-check
+  messages in the words its load uses; the `resources` system check
+  (`check_resource_declarations`) runs it under `without_database`, where a query
+  raises `DatabaseRequired` and becomes a warning that the load checks that row. It
+  reuses the load's own validation (the [workflow definitions](../../src/angee/workflows/resources.py)
+  run their publication path with contracts read from the declarations), never a
+  copy of it.
   `AngeeResource.resolve_existing` resolves declared targets and retained ledgers
   through the same native instance loader; preflights compose this public owner.
   A row removed from an addon's files keeps its ledger row and its record; its xref
