@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`: **A retryable database failure is told to a reader in
+  the engine's words.** A step that failed on a canceled statement, a
+  deadlock or an unavailable lock kept the driver's text as its
+  reader-facing error, so a record's list of runs read "Failed: canceling
+  statement due to statement timeout". The reader is now told "The database
+  took too long to answer." or "Records this step needs were in use."
+  (`RETRYABLE_REASONS`); the driver's text stays on the attempt, for whoever
+  operates the run.
 - `angee.jobs`: **Every task body runs inside one evaluator scope.** A task
   had no REBAC evaluator scope unless its code opened one, so the permission
   reads of any task that forgot compiled the whole policy each time. The

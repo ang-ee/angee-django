@@ -12,7 +12,17 @@ from django.db import connection, transaction
 from angee.workflows.steps import Superseded
 
 logger = logging.getLogger(__name__)
-RETRYABLE_SQLSTATES = frozenset({"57014", "40P01", "55P03"})
+RETRYABLE_REASONS = {
+    "57014": "The database took too long to answer.",
+    "40P01": "Records this step needs were in use.",
+    "55P03": "Records this step needs were in use.",
+}
+"""What a reader is told of a canceled statement, a deadlock and an unavailable lock.
+
+The driver's own text names statements and settings; it stays on the attempt,
+for whoever operates the run.
+"""
+RETRYABLE_SQLSTATES = frozenset(RETRYABLE_REASONS)
 """A canceled statement, a deadlock or an unavailable lock: the transaction may succeed when retried."""
 
 
