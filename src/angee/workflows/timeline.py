@@ -7,7 +7,9 @@ from functools import cached_property
 from typing import Any
 
 from django.apps import apps
+from django.contrib.contenttypes.models import ContentType
 from django.db import models
+from django.utils.translation import gettext as _
 from rebac import GenericTarget, generic_target, system_context
 
 from angee.base.pagination import clamp_page_size
@@ -17,6 +19,75 @@ from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind
 
 KIND = "workflows.run"
 RUN_MODEL = "workflows.WorkflowRun"
+WAITS = "timeline_waits"
+"""Where a run read for a reader carries its waiting step rows (:func:`waits_prefetch`)."""
+
+_WAIT_URGENCY = (WaitingKind.ERROR, WaitingKind.RUN, WaitingKind.DECISION, WaitingKind.RECORD, WaitingKind.TIME)
+"""Which wait a line names when a run has several: an error, another run, a person, then the rest."""
+
+
+def waits_prefetch(actor: Any) -> models.Prefetch:
+    """A run's waiting step rows in graph order, each with its question as ``actor`` may read it.
+
+    The rows are a fact of the run, so they are read unscoped. A question the
+    actor may not read comes back as ``None``, and its line then names nobody.
+    """
+
+    questions = apps.get_model("decisions", "Decision").objects.with_actor(actor).prefetch_related("assignees")
+    waiting = apps.get_model("workflows", "StepRun").system_queryset().filter(
+        status=StepRunStatus.WAITING,
+    ).defer("output", "state", "notes").order_by("rank", "map_index").prefetch_related(
+        models.Prefetch("decision", queryset=questions),
+    )
+    return models.Prefetch("step_runs", queryset=waiting, to_attr=WAITS)
+
+
+def run_summary(run: Any) -> str:
+    """Say in one line where a run stands, for a reader of the record it is about.
+
+    A finished run says its outcome, or why it failed. An open one says how far
+    a mapped step is and what it waits on, naming the people asked when the
+    reader may see the question, and the step by its reader's name
+    (``StepRun.label``). ``run`` carries its waiting rows (:func:`waits_prefetch`).
+    """
+
+    if run.status == RunStatus.SUCCEEDED:
+        return str(run.outcome_label or _("Done"))
+    if run.status == RunStatus.FAILED:
+        reason = run.failure_reason
+        return _("Failed: %(reason)s") % {"reason": reason} if reason else _("Failed")
+    if run.status == RunStatus.CANCELED:
+        return _("Stopped")
+    if run.status == RunStatus.INTERRUPTED:
+        return _("Interrupted")
+    waits = [row for row in getattr(run, WAITS, ()) if row.waiting_kind in _WAIT_URGENCY]
+    progress = next((
+        _("%(settled)s of %(total)s done") % {"settled": row.map_settled, "total": row.map_total}
+        for row in getattr(run, WAITS, ()) if row.waiting_kind == WaitingKind.MAP
+    ), "")
+    if not waits:
+        return progress or _("In progress")
+    kind = min((row.waiting_kind for row in waits), key=_WAIT_URGENCY.index)
+    held = [row for row in waits if row.waiting_kind == kind]
+    first = held[0]
+    names = ""
+    if kind == WaitingKind.DECISION:
+        people = dict.fromkeys(
+            actor_label(user) for row in held if row.decision is not None for user in row.decision.assignees.all()
+        )
+        names = ", ".join(name for name in people if name)
+    waiting = {
+        WaitingKind.ERROR: _("Stopped on an error"),
+        WaitingKind.RUN: _("Waiting for another run"),
+        WaitingKind.DECISION: _("Waiting for %(names)s") % {"names": names} if names else _("Waiting for an answer"),
+        WaitingKind.RECORD: _("Waiting for a change"),
+        WaitingKind.TIME: _("Waiting"),
+    }[kind]
+    what = first.label if len(held) == 1 else _("%(label)s and %(count)s more") % {
+        "label": first.label, "count": len(held) - 1,
+    }
+    line = f"{waiting}: {what}"
+    return f"{progress} · {line}" if progress else line
 
 
 def run_records(run: Any) -> list[RecordIdentity]:
@@ -61,7 +132,12 @@ def run_records(run: Any) -> list[RecordIdentity]:
 
 
 class RunKind(TimelineKind):
-    """Every run that worked on a record, as one line each; the run drill-in holds its steps."""
+    """The runs that worked on a record: one line per workflow's newest run, earlier finished ones folded under it.
+
+    A workflow that runs again for the same record, once per revision say, would
+    otherwise bury its current run under its history. A run still open keeps its
+    own line, so a question it waits on is never hidden.
+    """
 
     id = KIND
     sequence = 10
@@ -84,11 +160,22 @@ class RunKind(TimelineKind):
     def queryset(self, record: Any, actor: Any) -> models.QuerySet:
         runs = apps.get_model("workflows", "WorkflowRun").objects.with_actor(actor)
         rows = runs.filter(self._record_filter(record)).distinct().scoped()
-        waiting = apps.get_model("workflows", "StepRun").system_queryset().filter(
-            status=StepRunStatus.WAITING,
-        ).defer("input", "output", "state", "notes").order_by("rank", "map_index")
-        return rows.select_related("version__workflow", "run_as").prefetch_related(
-            models.Prefetch("step_runs", queryset=waiting, to_attr="timeline_waits"),
+        return rows.select_related("version__workflow", "run_as").prefetch_related(waits_prefetch(actor))
+
+    def fold(self, record: Any) -> tuple[Any, Any]:
+        """Fold a finished run under the newest run of its workflow about this record."""
+        run = apps.get_model("workflows", "WorkflowRun")
+        newest = run._base_manager.filter(
+            self._record_filter(record),
+            version__workflow=models.OuterRef("version__workflow"), pk__gt=models.OuterRef("pk"),
+        ).order_by("-pk").values("pk")[:1]
+        finished = models.Q(status__in=RunStatus.terminal_values())
+        return (
+            models.Case(
+                models.When(finished, then=models.Value(ContentType.objects.get_for_model(run).pk)),
+                output_field=models.IntegerField(),
+            ),
+            models.Case(models.When(finished, then=models.Subquery(newest)), output_field=models.BigIntegerField()),
         )
 
     def waiting_on(self, record: Any, actor: Any) -> models.QuerySet | None:
@@ -112,13 +199,10 @@ class RunKind(TimelineKind):
         return run_records(run)
 
     def present(self, rows: Iterable[Any]) -> dict[int, Presentation]:
-        result = {}
-        for run in rows:
-            detail = run.get_status_display()
-            if run.timeline_waits and run.status == RunStatus.WAITING:
-                detail = f"{detail} · {run.timeline_waits[0].node_label}"
-            result[run.pk] = Presentation(run.version.workflow.name, detail, actor_label(run.run_as))
-        return result
+        return {
+            run.pk: Presentation(run.version.workflow.name, run_summary(run), actor_label(run.run_as))
+            for run in rows
+        }
 
 
 RECORD_RUN_LIMIT = 20

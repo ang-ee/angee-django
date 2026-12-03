@@ -128,6 +128,18 @@ optional `fields` select saves through the same
 locks and tests its actor-readable predicate, calls `ctx.watch(record)`, then
 returns `ctx.wait(until=deadline, state=...)`.
 
+A reader meets a run in words, and the engine owns them. A step row's name is
+`StepRun.label`: what its step calls it from its input (`Step.row_label`, which a
+step run once per map item implements, so each item reads as what it is), else its
+node's label, and never its key. A run's one line is `run_summary` in
+[`timeline.py`](timeline.py), served as `summary`: its outcome, why it failed, or
+how far a mapped step is and what it waits on, naming the people asked when the
+reader may see the question. On a record's timeline a finished run folds under
+the newest run of its workflow about that record, so a workflow that runs again
+per revision shows its current run and a count of earlier ones; a run still open
+keeps its own line. The run type's `permissions` carries `write`, the gate for
+raw input, output, attempts and traces on a client.
+
 `record_timeline(records: [{model, id}])` is the single authorized GraphQL read.
 It returns per-record graphs, open readable decisions and all-open attention
 counts, plus a deduplicated selection count. Run graph plans classify done,

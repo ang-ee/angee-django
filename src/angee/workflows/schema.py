@@ -58,7 +58,7 @@ from angee.workflows.managers import StepRunQuerySet
 from angee.workflows.models import RunGraphNode
 from angee.workflows.states import RunOrigin, StepRunStatus, WaitingKind
 from angee.workflows.steps import Step
-from angee.workflows.timeline import RECORD_RUN_LIMIT, TimelineSelection
+from angee.workflows.timeline import RECORD_RUN_LIMIT, TimelineSelection, run_summary, waits_prefetch
 from angee.workflows.triggers import TriggerGrantTarget
 
 strawberry.enum(cast(Any, RunOrigin))
@@ -97,6 +97,11 @@ def _graph_step_runs(info: strawberry.Info) -> Prefetch:
 def _run_graphs(info: strawberry.Info) -> Prefetch:
     """Read the listed runs' topologies once for the reader."""
     return WorkflowRun.graphs_prefetch(get_current_user(info))
+
+
+def _run_waits(info: strawberry.Info) -> Prefetch:
+    """Read the listed runs' waiting rows once, with the questions the reader may read."""
+    return waits_prefetch(get_current_user(info))
 
 
 def _run_cancel(info: strawberry.Info) -> Prefetch:
@@ -180,6 +185,16 @@ class WorkflowRunType(RecordReferenceNode):
     )
     error: str | None
     failure_reason: str | None = strawberry_django.field(only=["outcome", "error", "output"])
+
+    @strawberry_django.field(
+        only=["status", "outcome", "error", "output", "version_id"],
+        prefetch_related=[_RUN_POLICY_VERSION, _run_waits],
+    )
+    def summary(self) -> str:
+        """Where the run stands in one line of words: its outcome, or what it waits on and how far it is."""
+        return run_summary(self)
+
+    permissions = permissions_field(("write",))
     hold: str | None = strawberry_django.field(annotate={"_hold": WorkflowRun.hold_expression()})
     request_key: auto
     created_at: auto
@@ -243,7 +258,13 @@ class StepNoteType:
 class StepRunType(AngeeNode):
     """A node's retained execution and wait state; transitions use actions."""
 
-    display_name: str = strawberry_django.field(resolver=AngeeNode.display_name, only=["node_key", "map_index"])
+    display_name: str = strawberry_django.field(
+        resolver=AngeeNode.display_name,
+        only=["node_key", "map_index", "input", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
+    )
+    label: str = strawberry_django.field(
+        only=["node_key", "map_index", "input", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
+    )
     run: WorkflowRunType | None = actor_scoped_to_one("run")
     child_runs: list[WorkflowRunType] = actor_scoped_to_many("child_runs")
     awaited_run: WorkflowRunType | None = actor_scoped_to_one("awaited_run")

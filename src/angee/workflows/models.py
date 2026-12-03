@@ -1085,8 +1085,31 @@ class StepRun(AngeeDataModel, concrete=True):
     }
 
     def __str__(self) -> str:
-        """Distinguish mapped items while preserving the authored node name."""
-        return f"{self.node_key} [{self.map_index}]" if self.is_mapped else self.node_key
+        """Name the row as a reader meets it (:attr:`label`), never by its key."""
+        return self.label
+
+    @property
+    def label(self) -> str:
+        """This row's name for a reader: what its step calls it from its input, else its node's label.
+
+        A map's item rows share one node. The step names each from its input
+        (``Step.row_label``); an item it does not name is its body's label, or
+        its map's label when the body has none of its own, with its position
+        counted from one. A row whose step class is gone keeps the published label.
+        """
+        try:
+            named = self.step.row_label(self.input, subject_model=self.run.subject_model_class)
+        except ImproperlyConfigured:
+            named = ""
+        if named:
+            return named
+        shared = self.node_label
+        if not self.is_mapped:
+            return shared
+        if shared == self.node_key.replace("_", " ").capitalize():
+            # A body published without a label carries its key's; the map's own says more.
+            shared = self.run.policy_version.definition.node_label(self.node_key[:-len(MAP_BODY_SUFFIX)])
+        return f"{shared} {self.map_index + 1}"
 
     @property
     def hold(self) -> str | None:
