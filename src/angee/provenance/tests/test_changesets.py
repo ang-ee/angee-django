@@ -360,7 +360,7 @@ def test_direct_mcp_graphql_keeps_partial_writes_and_failed_attribution():
 
     schema = AngeeSchema(query=Query, mutation=Mutation)
     with pytest.raises(ToolError):
-        _execute_sync(schema, "mutation {create fail}", None)
+        _execute_sync(lambda: schema, "mutation {create fail}", None)
     record = OwnedRow.system_queryset().get(title="partial MCP success")
     context = changeset_of(record)
     assert (context.state, context.outcome) == ("closed", "failure")

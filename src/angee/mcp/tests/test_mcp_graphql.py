@@ -651,3 +651,19 @@ def test_mcp_cold_schema_can_use_orm_and_only_mutations_hold_an_outer_transactio
     result = async_to_sync(execute_under_actor)("public", document)
     assert result == {"operation": True}
     assert seen == [("build", False), ("execute", mutation)]
+
+
+def test_mcp_cold_schema_error_recycles_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    def build(bucket: str) -> None:
+        seen.append("build")
+        raise ValueError("Broken schema.")
+
+    schemas = SimpleNamespace(build=build)
+    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
+    monkeypatch.setattr(mcp_graphql, "close_old_connections", lambda: seen.append("recycle"))
+
+    with pytest.raises(ValueError, match="Broken schema"):
+        async_to_sync(execute_under_actor)("public", "query { operation }")
+    assert seen == ["recycle", "build", "recycle"]
