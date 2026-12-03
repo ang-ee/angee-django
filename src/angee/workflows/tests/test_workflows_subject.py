@@ -95,6 +95,8 @@ def test_context_preserves_concrete_mti_subject(execution, register_step, monkey
     retained = WorkflowRun.system_queryset().get(pk=run.pk)
     assert retained.status == RunStatus.SUCCEEDED
     assert retained.subject_content_type.model_class() is MtiParent
+    # The generic reference names the parent row; the declared read returns the child the steps act on.
+    assert (type(retained.subject), type(retained.declared_subject())) == (MtiParent, MtiChild)
     assert MtiChild.system_queryset().get(pk=subject.pk).detail == "Updated child state"
     replacement = WorkflowRun.objects.reprocess(retained, actor=actor)
     assert replacement.reprocess_of_id == retained.pk
@@ -146,7 +148,7 @@ def test_undeclared_subject_uses_the_canonical_record_type(execution):
     )
     run = WorkflowRun.objects.start(workflow, actor=actor, subject=child)
     assert WorkflowRun.objects.with_actor(actor).for_subject(child).get().pk == run.pk
-    assert run.subject_model_class is MtiParent
+    assert run.subject_model_class is MtiParent and type(run.declared_subject()) is MtiParent
     WorkflowRun.objects.cancel(run, actor=actor)
     with system_context(reason="test.workflow_subject_deleted"):
         MtiChild.objects.filter(pk=child.pk).delete()

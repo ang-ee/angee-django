@@ -4,7 +4,8 @@
 
 definition checklists/result {
     relation survey: workflows_checklists_testing/survey // rebac:field=record
+    relation filing: workflows_checklists_testing/filing // rebac:field=record
 
-    permission target_read  = survey->read
-    permission target_write = survey->write
+    permission target_read  = survey->read + filing->read
+    permission target_write = survey->write + filing->write
 }

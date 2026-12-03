@@ -34,6 +34,13 @@ so a model may import it; an import contract in the root manifest keeps it so.
 `workflows_checklists.E001` to `E003` reject a model that opts in without a
 checklist, an item rule or a workflow key.
 
+A model that extends another model's table may opt in. Its runs, results and
+questions name the typed parent row, as every generic reference to it does,
+and the checklist owner asks that parent to compose `ChecklistMixin`. The
+rules stay on the child: declare the child as the workflow's `subject_model`,
+and name it as the `model` of a question's actions. The steps and the test of
+a given answer then read the record as the child.
+
 ## Declare the check workflow
 
 A map over the items the run was started with, and a step for the ones that
@@ -87,10 +94,35 @@ definition inspections/inspection {
 }
 ```
 
+A record that user may not read, or may not record on, is outside its reach
+and is not checked. A refresh asks the checklist owner
+(`ChecklistResult.objects.can_record(record)`) before it starts anything:
+every item of a run would be refused the same way, and so would the result
+that says an item could not be checked. Nothing is started and nothing
+recorded for such a record, its items stay not checked, and a run still open
+on it is ended. The refresh task says so in one warning line for its record; a
+sweep says in one line how many records it left out, each time it runs, so a
+forgotten grant does not show as nothing.
+
 An answer is applied as the person who gave it, so that person needs write on
 what the answer changes. An answer that changes a record or a gated field its
 giver may not write, or names a related record they cannot read, is refused
 when it is given.
+
+An action that calls one of the record's declared methods is tested by write
+on the record and by the method's guard, where it declares one in
+`DecisionTargetMixin.decision_guards`. The guard is asked as the person
+answering, with the call's own arguments, and its refusal is the answer's: the
+person reads the guard's sentence, the question stays open and nothing is
+spent. So a right that is not on the record itself, on the record an argument
+names say, is refused when the answer is given. Asking tests nobody, so the
+check workflow's user needs no such right to offer the alternative.
+
+What only the method itself tests is not known when the answer is given, and a
+right can be lost between a given answer and its application. Then the answer
+is taken and applying it is refused: nothing is written, the item fails and is
+recorded as not checkable, and the answer is spent, so the question is not
+asked again until the record changes.
 
 On a record that keeps statements, an applied answer is that person's statement
 of every field it set, changed or not, and cites the decision; see
@@ -112,7 +144,8 @@ take the lock: everything a refresh acts on is read again under it. Otherwise
 the task:
 
 1. cancels every run of the record still open at another token, whatever it is
-   doing, which withdraws its questions;
+   doing, which withdraws its questions; outside the principal's reach it
+   cancels every open run and starts none;
 2. starts nothing while a run for the record's current token is open;
 3. otherwise starts one run carrying the items whose latest result is not at
    the current token, as the workflow's principal;
@@ -223,8 +256,17 @@ ended `done` is finished; the run's output lists each item's outcome.
 - **A sweep costs one statement over the records its model offers,** each with
   its token. A model with many closed records narrows
   `checklist_sweep_records()`.
-- **A record whose check workflow cannot start is taken by every sweep.** The
-  failure is logged each time and the other records go on.
+- **A sweep waits for a free worker process, like any task.** While long
+  tasks hold every process, the records it would refresh wait as long. The
+  scheduled sweep's extra task lapses with its tick, so no backlog gathers;
+  the task behind a set mark stays and runs when a process is free.
+- **A record outside the principal's reach is taken by every sweep,** which
+  asks one permission question for it and counts it in its warning line. A
+  model with many such records keeps them out of
+  `checklist_sweep_records()`. A run open at the record's own token when its
+  user loses reach stays until the record changes.
+- **A record whose check workflow cannot start for another reason is taken by
+  every sweep.** The failure is logged each time and the other records go on.
 - **A sweep reads a record's own runs.** A run left open on a record merged
   into another is ended when the survivor is next refreshed by
   `refresh_checklist()`, which the merge's writer calls; a sweep does not find

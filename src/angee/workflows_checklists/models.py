@@ -14,6 +14,9 @@ from angee.base.fields import ModelLabelField
 from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeModel
 from angee.workflows_checklists.steps import RunChecklistItem
+from angee.workflows_checklists.subjects import ChecklistRunSubject
+
+MAY_NOT_CHANGE = "This answer changes a record you may not change."
 
 
 class ChecklistSweepManager[SweepT: ChecklistSweep](AngeeManager[SweepT]):
@@ -74,9 +77,10 @@ class StandingChecklistQuestion(Composable, extends="decisions.Decision"):
     Two things can stand in its way: the record moved on from the question, or
     the answer changes something the person may not change, and a checklist
     item's answer is applied as the person who gave it. The second test is the
-    one applying makes: write on each record a chosen action changes, and the
+    one applying makes: write on each record a chosen action changes, the
     action's own resolution as that person, which covers a gated field and a
-    related record they cannot read. The step tests the question again, under
+    related record they cannot read, and the guard of a method the action
+    calls, whose own sentence the person is given. The step tests the question again, under
     the record's lock, before it applies an answer; that test decides. This one
     spares the person an answer that would be discarded.
     """
@@ -90,23 +94,40 @@ class StandingChecklistQuestion(Composable, extends="decisions.Decision"):
         steps = apps.get_model("workflows", "StepRun").system_queryset().filter(decision_id=self.pk)
         with system_context(reason="workflows_checklists.validate_verdict"):
             asked = [
-                (step, step.run.subject) for step in steps.select_related("run__run_as")
+                (step, self._asked_about(step.run)) for step in steps.select_related("run__run_as")
                 if issubclass(step.step, RunChecklistItem)
             ]
         if not asked:
             return
         for step, record in asked:
             item = RunChecklistItem.parse_input(step.input)
-            if record is None or not record.checklist_question_stands(
+            if not isinstance(record, ChecklistRunSubject) or not record.checklist_question_stands(
                 item.key, revision=item.revision, basis=(step.state or {}).get("basis"), actor=step.run.run_as,
             ):
                 raise ValidationError("The record changed after this question was asked. Answer its current question.")
         links = {link.record_public_id: link for link in self.records.with_actor(actor).all()}
-        try:
-            for alternative in chosen:
-                for identity, actions in alternative.actions.items():
+        for alternative in chosen:
+            for identity, actions in alternative.actions.items():
+                try:
                     record = self.action_record(links.get(identity), actions, actor=actor)
                     with actor_context(actor):
                         actions.resolve(record, context={"actor": actor}, values=None)
-        except (ValueError, ObjectDoesNotExist, PermissionDenied) as error:
-            raise ValidationError("This answer changes a record you may not change.") from error
+                except (ValueError, ObjectDoesNotExist, PermissionDenied) as error:
+                    raise ValidationError(MAY_NOT_CHANGE) from error
+                try:
+                    actions.guard(record, actor=actor)
+                except PermissionDenied as refused:
+                    # The method's own guard wrote this sentence for the person answering.
+                    raise ValidationError(str(refused) or MAY_NOT_CHANGE) from refused
+
+    @staticmethod
+    def _asked_about(run: Any) -> Any:
+        """The record a run's items act on, as its workflow declares it; ``None`` once it is gone.
+
+        The run's generic reference names the canonical row, which for a model
+        that extends another model's table is the parent and has no item rules.
+        """
+        try:
+            return run.declared_subject()
+        except ObjectDoesNotExist:
+            return None

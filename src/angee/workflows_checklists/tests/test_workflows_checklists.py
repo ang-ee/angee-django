@@ -9,6 +9,7 @@ is ready.
 
 from __future__ import annotations
 
+import logging
 from time import monotonic
 from typing import Any
 
@@ -27,6 +28,8 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
+from rebac.relationships import delete_relationships
+from rebac.types import RelationshipFilter
 
 from angee.base.locks import LockKey, record_lock_key, task_lock
 from angee.checklists.models import ChecklistMixin
@@ -49,7 +52,7 @@ from angee.workflows_checklists.subjects import (
     check_checklist_run_subjects,
 )
 from angee.workflows_checklists.tasks import SWEEP_ALL_SECONDS, SWEEP_ALL_TASK, refresh, sweep, sweep_all
-from angee.workflows_checklists.testing.models import Survey
+from angee.workflows_checklists.testing.models import Filing, Permit, Survey
 
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
 ChecklistSweep = apps.get_model("workflows_checklists", "ChecklistSweep")
@@ -82,7 +85,7 @@ def _revise(survey: Any, **fields: Any) -> None:
 def _refresh(world: Any, survey: Any) -> None:
     """The task a refresh sends, with its after-commit work done."""
     with world.committing(execute=True):
-        refresh(Survey._meta.label, survey.pk)
+        refresh(type(survey)._meta.label, survey.pk)
 
 
 def _refreshes_asked(world: Any, survey: Any) -> int:
@@ -755,11 +758,11 @@ def _refreshed(monkeypatch: pytest.MonkeyPatch, fail: dict[int, Exception] | Non
     seen: list[int] = []
     refresh_record = refresh_module.refresh_record
 
-    def noting(record: Any) -> None:
+    def noting(record: Any) -> bool:
         seen.append(record.pk)
         if fail and record.pk in fail:
             raise fail[record.pk]
-        refresh_record(record)
+        return refresh_record(record)
 
     monkeypatch.setattr(refresh_module, "refresh_record", noting)
     return seen
@@ -879,9 +882,9 @@ def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was
         with world.committing(execute=True):
             sweep_all()
     # The task that set the mark stands behind it and never lapses; the one sent in case it was lost does.
-    assert [(envelope["kwargs"], envelope["expires"]) for envelope in _sweeps_asked(world)] == [
-        ({"model_label": Survey._meta.label}, None),
-        ({"model_label": Survey._meta.label}, SWEEP_ALL_SECONDS),
+    subjects = [Permit._meta.label, Survey._meta.label]
+    assert [(envelope["kwargs"]["model_label"], envelope["expires"]) for envelope in _sweeps_asked(world)] == [
+        *((label, None) for label in subjects), *((label, SWEEP_ALL_SECONDS) for label in subjects),
     ]
     assert autoconfig.SETTINGS["CELERY_BEAT_SCHEDULE:append"] == {
         SWEEP_ALL_TASK: {
@@ -889,7 +892,7 @@ def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was
         },
     }
     _ask_for_sweep(world)
-    assert len(_sweeps_asked(world)) == 2
+    assert len(_sweeps_asked(world)) == 4
 
     # The first task sweeps. The second finds the mark cleared by a sweep that began after it was asked
     # for, and reads nothing: the changed record keeps its run.
@@ -914,3 +917,179 @@ def test_a_refresh_with_no_run_to_end_or_start_takes_no_lock_and_reads_no_histor
     with task_lock(record_lock_key(Survey._meta.label_lower, survey.pk, "checklist")):
         _refresh(world, survey)
     assert len(_runs(survey)) == 1
+
+
+# A record outside the reach of its check workflow's user.
+
+
+def _outside(world: Any, *, reads: bool, **fields: Any) -> Any:
+    """Create a survey its check workflow's user may read at most, and never record on."""
+    with system_context(reason="tests.workflows_checklists.outside"):
+        survey = Survey.objects.create(**{"title": "Harbour survey", **fields})
+    if reads:
+        write_relationships([RelationshipTuple(to_object_ref(survey), "reader", to_subject_ref(world.workflow.user))])
+    return survey
+
+
+def _revoke(record: Any, relation: str, holder: Any) -> None:
+    """Take a relation on ``record`` away from the user or workflow that held it."""
+    target, subject = to_object_ref(record), to_subject_ref(holder).object
+    delete_relationships(RelationshipFilter(
+        resource_type=target.resource_type, resource_id=target.resource_id, relation=relation,
+        subject_type=subject.resource_type, subject_id=subject.resource_id,
+    ))
+
+
+def _said(caplog: pytest.LogCaptureFixture) -> list[str]:
+    """What the addon logged, which is never a traceback here."""
+    assert all(record.exc_info is None for record in caplog.records)
+    return [record.getMessage() for record in caplog.records]
+
+
+@pytest.mark.parametrize("reads", [True, False], ids=["may-read", "may-not-read"])
+def test_a_record_its_workflows_user_may_not_record_on_gets_no_run_and_no_result(
+    world: Any, reads: bool, caplog: pytest.LogCaptureFixture,
+) -> None:
+    survey = _outside(world, reads=reads, owner_name="Harbour Board")
+    with caplog.at_level(logging.WARNING, logger="angee.workflows_checklists"):
+        for _ in range(3):
+            _refresh(world, survey)
+    # Every item of a run would be refused the same way, and so would the result that says so.
+    assert _runs(survey) == [] and not ChecklistResult._base_manager.exists()
+    assert _said(caplog) == [
+        f"{Survey._meta.label} {survey.pk} is outside the reach of workflow {Survey.checklist_workflow_key}'s user"
+        " and was not checked.",
+    ] * 3
+
+    write_relationships([RelationshipTuple(to_object_ref(survey), "checker", to_subject_ref(world.workflow))])
+    _refresh(world, survey)
+    _execute(world, survey)
+    assert _history(survey) == [{"title": ItemOutcome.DONE, "owner": ItemOutcome.DONE}]
+
+
+def test_a_sweep_says_in_one_line_how_many_records_are_outside_reach(
+    world: Any, caplog: pytest.LogCaptureFixture,
+) -> None:
+    checked = world.survey(owner_name="Harbour Board")
+    outside = [_outside(world, reads=True), _outside(world, reads=False)]
+    with caplog.at_level(logging.WARNING, logger="angee.workflows_checklists"):
+        for _ in range(2):
+            _ask_for_sweep(world)
+            _sweep(world)
+    assert len(_runs(checked)) == 1 and all(_runs(survey) == [] for survey in outside)
+    # They stay selected, so every sweep says it again: a forgotten grant does not show as nothing.
+    assert _said(caplog) == [
+        f"2 {Survey._meta.label} record(s) are outside the reach of workflow {Survey.checklist_workflow_key}'s user"
+        " and were not checked.",
+    ] * 2
+
+
+def test_a_changed_record_that_left_its_users_reach_has_its_open_run_ended(world: Any) -> None:
+    survey = world.survey()
+    _refresh(world, survey)
+    _execute(world, survey)
+    asked = _open_question(survey)
+
+    _revoke(survey, "checker", world.workflow)
+    _revise(survey, title="Harbour survey, second edition")
+    _refresh(world, survey)
+    asked.refresh_from_db()
+    # No token is that user's to check any more: the question goes with the run, and nothing follows it.
+    assert not asked.is_open and asked.verdict == []
+    assert [run.status for run in _runs(survey)] == [RunStatus.CANCELED]
+
+
+# A subject that extends another model's table: its runs name the parent row, its rules live on the child.
+
+
+def test_a_question_about_a_record_that_extends_another_table_is_answered_and_applied(world: Any) -> None:
+    permit = world.permit()
+    _refresh(world, permit)
+    _execute(world, permit)
+    (run,) = _runs(permit)
+    assert type(run.subject) is Filing and type(run.declared_subject()) is Permit
+    assert _history(permit) == [{"holder": str(StepRunStatus.WAITING)}]
+
+    # The answer is tested against the permit's own rule and applied through its own method.
+    _answer(world, permit, "assign")
+    permit.refresh_from_db()
+    assert permit.holder == "Harbour Board"
+    assert _history(permit) == [{"holder": ItemOutcome.ADVANCED}]
+
+    _refresh(world, permit)
+    _execute(world, permit)
+    assert _results(permit, "holder")[-1] == ("passed", "Holder on file.")
+
+
+def test_a_late_answer_about_a_record_that_extends_another_table_is_refused_when_given(world: Any) -> None:
+    permit = world.permit()
+    _refresh(world, permit)
+    _execute(world, permit)
+    decision = _open_question(permit)
+    with system_context(reason="tests.workflows_checklists.permit_revise"):
+        Permit.objects.filter(pk=permit.pk).update(holder="Port Authority")
+    with pytest.raises(ValidationError, match="changed after this question was asked"):
+        decide(decision, actor=world.admin, chosen=["assign"])
+    decision.refresh_from_db()
+    assert decision.is_open
+
+    with system_context(reason="tests.workflows_checklists.permit_delete"):
+        Permit.objects.filter(pk=permit.pk).delete()
+    with pytest.raises(ValidationError, match="changed after this question was asked"):
+        decide(decision, actor=world.admin, chosen=["assign"])
+
+
+def _permit_reviewer(world: Any, *relations: str) -> tuple[Any, Any]:
+    """A person the holder question is put to, who may write the permit, and their permit."""
+    with system_context(reason="tests.workflows_checklists.permit_reviewer"):
+        reviewer = get_user_model().objects.create_user(username="permit-reviewer")
+    permit = world.permit(reviewer=reviewer)
+    write_relationships([
+        RelationshipTuple(to_object_ref(permit.filing_ptr), relation, to_subject_ref(reviewer))
+        for relation in ("writer", *relations)
+    ])
+    return reviewer, permit
+
+
+def test_an_answer_whose_method_refuses_its_giver_is_refused_when_given_and_stays_open(world: Any) -> None:
+    reviewer, permit = _permit_reviewer(world)
+    _refresh(world, permit)
+    _execute(world, permit)
+    decision = _open_question(permit)
+
+    # The method's own guard is asked as the person answering, and its sentence is theirs to read.
+    with pytest.raises(ValidationError, match="You may not name this permit's holder"):
+        decide(decision, actor=reviewer, chosen=["assign"])
+    decision.refresh_from_db()
+    permit.refresh_from_db()
+    assert decision.is_open and decision.answered_by_id is None and permit.holder == ""
+
+    # Nothing was spent: the same question takes the answer of someone who holds the right.
+    write_relationships([RelationshipTuple(to_object_ref(permit.filing_ptr), "assigner", to_subject_ref(reviewer))])
+    _answer_as(world, permit, reviewer, "assign")
+    permit.refresh_from_db()
+    assert permit.holder == "Harbour Board"
+
+
+def test_a_right_lost_between_an_answer_and_its_application_leaves_the_item_unchecked(world: Any) -> None:
+    reviewer, permit = _permit_reviewer(world, "assigner")
+    _refresh(world, permit)
+    _execute(world, permit)
+    decision = _open_question(permit)
+    with world.committing(execute=True):
+        decide(decision, actor=reviewer, chosen=["assign"])
+    _revoke(permit.filing_ptr, "assigner", reviewer)
+    _wake(world, permit, decision)
+
+    # The answer was taken. Applying it as that person is refused by the guard before the method
+    # runs: nothing was written, the item failed and the collecting step recorded it. The answer is
+    # spent and the question is not asked again.
+    decision.refresh_from_db()
+    permit.refresh_from_db()
+    (run,) = _runs(permit)
+    assert not decision.is_open and decision.verdict == ["assign"]
+    assert permit.holder == "" and (run.status, run.outcome) == (RunStatus.SUCCEEDED, "failed")
+    assert _results(permit, "holder")[-1] == ("unresolved", UNCHECKED_DETAIL)
+    for _ in range(2):
+        _refresh(world, permit)
+    assert len(_runs(permit)) == 1

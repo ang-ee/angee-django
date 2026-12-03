@@ -1,12 +1,14 @@
-"""A survey whose two checklist items are driven by its own fields."""
+"""A survey whose two checklist items are driven by its own fields, and a permit that extends a filing's table."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from django.db import models
 from django.db.models.functions import Cast, Concat
+from rebac import current_actor
 
 from angee.base.expressions import TextSHA256
 from angee.base.models.audit import AuditMixin
@@ -14,7 +16,15 @@ from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import public_id_of
 from angee.checklists.contracts import Checklist, ChecklistFinding, ChecklistItem, ChecklistStatus
 from angee.checklists.models import ChecklistMixin
-from angee.decisions.contracts import Alternative, DecisionProposal, DecisionRequest, RecordActions, SetValue
+from angee.decisions.contracts import (
+    Alternative,
+    CallMethod,
+    DecisionProposal,
+    DecisionRequest,
+    RecordActions,
+    SetValue,
+)
+from angee.decisions.mixins import DecisionTargetMixin
 from angee.workflows_checklists.subjects import ChecklistRunSubject
 
 SEPARATOR = models.Value("\x1f")
@@ -111,3 +121,79 @@ class Survey(ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeDataModel):
     def checklist_question_basis(self, key: str, *, actor: Any) -> str | None:
         del actor
         return f"owner:{self.basis_note}" if key == "owner" and self.basis_note else None
+
+
+
+class Filing(ChecklistMixin, AuditMixin, AngeeDataModel):
+    """A typed record that keeps the results of the models extending its table, and has no item rules itself."""
+
+    sqid_prefix = "xfl_"
+
+    reference = models.CharField(max_length=100, blank=True, default="")
+
+    class Meta(AngeeDataModel.Meta):
+        abstract = False
+        db_table = "test_workflows_checklists_filing"
+        rebac_resource_type = "workflows_checklists_testing/filing"
+
+
+class Permit(ChecklistRunSubject, DecisionTargetMixin, Filing):
+    """A record that extends the filing's table: its runs and results name the filing, its rules live here."""
+
+    checklist_workflow_key = "permit-checklist"
+    decision_methods = ("assign",)
+    decision_guards = {"assign": "check_assign"}
+
+    holder = models.CharField(max_length=100, blank=True, default="")
+    reviewer = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
+    )
+    """Who the holder question is put to; an administrator answers when there is none."""
+
+    class Meta:
+        db_table = "test_workflows_checklists_permit"
+        rebac_resource_type = "workflows_checklists_testing/permit"
+
+    @classmethod
+    def checklist(cls) -> Checklist:
+        return super().checklist().extend(items=(ChecklistItem("holder", "Holder known"),))
+
+    @classmethod
+    def checklist_revision_expression(cls) -> models.Expression:
+        return TextSHA256(Concat(models.F("reference"), SEPARATOR, models.F("holder"), output_field=models.TextField()))
+
+    def checklist_finding(self, key: str, *, actor: Any) -> ChecklistFinding:
+        del actor
+        return (
+            ChecklistFinding(key, ChecklistStatus.PASSED, "Holder on file.") if self.holder
+            else ChecklistFinding(key, ChecklistStatus.UNRESOLVED, "Holder unknown.")
+        )
+
+    def checklist_resolve(self, key: str, *, actor: Any) -> DecisionRequest | None:
+        del key, actor
+        if self.holder:
+            return None
+        named = RecordActions(
+            model=self._meta.label, record=CallMethod(call="assign", arguments={"holder": "Harbour Board"}),
+        )
+        return DecisionRequest(
+            kind="Name holder",
+            records=(self,),
+            assignees=(self.reviewer,) if self.reviewer is not None else (),
+            proposal=DecisionProposal(alternatives=(
+                Alternative(key="assign", label="Harbour Board", outcome="done", actions={public_id_of(self): named}),
+                Alternative(key="leave", label="Leave open", outcome="done"),
+            )),
+        )
+
+    def check_assign(self, holder: str) -> None:
+        """Refuse a caller without the right to name the holder, which writing the permit does not give."""
+        del holder
+        if not self.with_actor(current_actor()).has_access("assign"):
+            raise PermissionDenied("You may not name this permit's holder.")
+
+    def assign(self, holder: str) -> None:
+        """Name the holder; the guard decides here as it does when an answer is tested."""
+        self.check_assign(holder)
+        self.holder = holder
+        self.save(update_fields=["holder"])

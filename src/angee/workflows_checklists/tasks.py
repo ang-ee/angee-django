@@ -1,5 +1,6 @@
 """Identifier-only task entrypoints for refreshing one record's checklist run, or a model's."""
 
+import logging
 from time import monotonic
 
 from celery import Task, shared_task
@@ -9,6 +10,8 @@ from angee.jobs.timeouts import task_time_budget
 from angee.workflows_checklists.refresh import ChecklistRunBusy, refresh_record, sweep_records
 from angee.workflows_checklists.steps import RunChecklistItem
 from angee.workflows_checklists.subjects import REFRESH_TASK, SWEEP_TASK, checklist_run_subjects, request_sweep
+
+logger = logging.getLogger(__name__)
 
 ITEM_TIME_LIMIT = int(RunChecklistItem.timeout.total_seconds())
 BUSY_RETRY_COUNTDOWNS = (ITEM_TIME_LIMIT // 6, ITEM_TIME_LIMIT // 2, ITEM_TIME_LIMIT * 3 // 2)
@@ -29,15 +32,22 @@ def refresh(self: Task, model_label: str, object_id: int) -> None:
 
     A refresh that left a run at an earlier token at work is tried again after
     :data:`BUSY_RETRY_COUNTDOWNS`; any other error on Celery's own short backoff.
+    A record outside the reach of its check workflow's user is said in one
+    line and not tried again.
     """
     record = apps.get_model(model_label)._base_manager.filter(pk=object_id).first()
     if record is None:
         return
     try:
-        refresh_record(record)
+        within = refresh_record(record)
     except ChecklistRunBusy as busy:
         countdown = BUSY_RETRY_COUNTDOWNS[min(self.request.retries, len(BUSY_RETRY_COUNTDOWNS) - 1)]
         raise self.retry(exc=busy, countdown=countdown) from busy
+    if not within:
+        logger.warning(
+            "%s %s is outside the reach of workflow %s's user and was not checked.",
+            model_label, object_id, record.checklist_workflow_key,
+        )
 
 
 @shared_task(name=SWEEP_TASK, bind=True, max_retries=None)

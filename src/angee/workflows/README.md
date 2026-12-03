@@ -55,6 +55,7 @@ tick recovers a failed or skipped wake.
 [`apply_proposals`](decision_steps.py) is the shared application path: as the run actor
 it sets fields through normal validated model saves, resolves relation sets through
 public identities, and invokes methods the model declares through `DecisionTargetMixin.decision_methods`.
+Before it writes anything it asks a called method's declared guard (`decision_guards`) as that actor.
 On a record that keeps [statements](../provenance/README.md), the fields a chosen
 action sets are the applying person's statement, whether or not a value changed,
 and cite the decision; an applying actor who is no person states nothing.
@@ -186,6 +187,11 @@ commit together. After commit, every ready row of an active run is sent to the j
 queue, including parallel branches whose earlier message encountered a busy run.
 Run admission stores its origin and exactly one protected cause in the same
 insert: a parent step, a prior run, or a trigger event. Manual runs have no cause.
+A run's generic `subject` reference names the canonical row, which for a model
+that extends another model's table is the parent. `run.declared_subject()`
+returns the record as the workflow's declared `subject_model`, read as the
+system, for a caller that acts on it from outside a step; a step reads it as
+its own actor through `ctx.subject`.
 A subject model may implement [`RunSubject`](subjects.py) to own admission and
 settlement of root runs about its records. The engine locks the run, then the
 declared subject through its existing `PersistenceMixin.lock_subject()` owner.

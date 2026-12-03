@@ -54,6 +54,25 @@ def test_foreign_key_public_id_and_null_and_declared_method_without_updated_at(t
     assert target.name == "After" and target.confirmed
 
 
+def test_a_declared_guard_is_asked_of_whoever_applies_and_of_nobody_when_asking(targets):
+    issuer, reviewer, target, _, hidden = targets
+    adopt = {"fields": {"name": {"set": "After"}}, "record": {"call": "adopt", "arguments": {"parent": hidden.sqid}}}
+    offered = {"key": "apply", "label": "Apply", "outcome": "applied", "actions": {target.sqid: adopt}}
+    # What asking validates, as someone the guard refuses: the declaration and the arguments only.
+    DecisionProposal.model_validate(
+        {"alternatives": [offered]}, context={"records": (target,), "actor": reviewer, "related_records": []},
+    )
+    # The asker's actor applies here, so the person answering is not tested either.
+    decision = ask(targets, adopt).decide(actor=reviewer, chosen=["apply"])
+    with pytest.raises(PermissionDenied, match="may not put a target under that one"):
+        apply_proposals(decision, actor=reviewer)
+    target.refresh_from_db()
+    assert (target.name, target.parent_id) == ("Before", None)
+    assert apply_proposals(decision, actor=issuer) == "applied"
+    target.refresh_from_db()
+    assert (target.name, target.parent_id) == ("After", hidden.pk)
+
+
 def test_unreadable_related_record_is_rejected_at_ask(targets):
     with pytest.raises(PermissionDenied, match="participant"):
         ask(targets, {"fields": {"parent": {"set": targets[4].sqid}}})

@@ -8,7 +8,7 @@ import pytest
 from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.workflows.testing.drivers import load_workflow
-from angee.workflows_checklists.testing.models import Survey
+from angee.workflows_checklists.testing.models import Permit, Survey
 
 pytest_plugins = [
     "angee.provenance.testing.fixtures",
@@ -38,6 +38,9 @@ class World:
         self.workflow = load_workflow(
             DEFINITION, key=Survey.checklist_workflow_key, actor=admin, subject_model=Survey._meta.label,
         )
+        self.permit_workflow = load_workflow(
+            DEFINITION, key=Permit.checklist_workflow_key, actor=admin, subject_model=Permit._meta.label,
+        )
 
     def survey(self, **fields: Any) -> Any:
         """Create a survey its check workflow's principal can read and write."""
@@ -45,6 +48,15 @@ class World:
             survey = Survey.objects.create(**{"title": "Harbour survey", **fields})
         write_relationships([RelationshipTuple(to_object_ref(survey), "checker", to_subject_ref(self.workflow))])
         return survey
+
+    def permit(self, **fields: Any) -> Any:
+        """Create a permit, which extends a filing's table; its check workflow's reach is declared on the filing."""
+        with system_context(reason="tests.workflows_checklists.permit"):
+            permit = Permit.objects.create(**{"reference": "Quay 4", **fields})
+        write_relationships([
+            RelationshipTuple(to_object_ref(permit.filing_ptr), "checker", to_subject_ref(self.permit_workflow)),
+        ])
+        return permit
 
 
 @pytest.fixture
