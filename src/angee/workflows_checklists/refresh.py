@@ -21,7 +21,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, transaction
 from django.db.models.fields.json import KT
 from django.db.models.functions import JSONObject
-from rebac import actor_context, system_context
+from rebac import actor_context, evaluator_scope, system_context
 
 from angee.base.expressions import JSONArraySubquery
 from angee.base.locks import LockKey, record_lock_key, task_lock
@@ -161,11 +161,15 @@ def refresh_record(record: ChecklistRunSubject) -> bool:
     return within
 
 
+@evaluator_scope()
 def _refresh(record: Any) -> tuple[bool, list[int]]:
     """Do one refresh under the record's refresh lock.
 
     Return whether the record is within the principal's reach, and the runs
-    the refresh had to leave open although it would have ended them.
+    the refresh had to leave open although it would have ended them. It is one
+    unit of the principal's work: its permission reads share an evaluator
+    scope of their own, fresh for every record a sweep refreshes, so nothing
+    decided for one record is kept for the next.
     """
     runs = apps.get_model("workflows", "WorkflowRun")
     results = apps.get_model("checklists", "ChecklistResult")

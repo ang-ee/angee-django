@@ -23,6 +23,7 @@ from django.test.utils import CaptureQueriesContext
 from rebac import (
     RelationshipTuple,
     actor_context,
+    current_evaluator,
     system_context,
     to_object_ref,
     to_subject_ref,
@@ -185,6 +186,26 @@ def test_a_refresh_starts_one_run_for_the_record_as_the_workflow_principal(world
 
     _refresh(world, survey)
     assert len(_runs(survey)) == 1
+
+
+def test_a_refresh_reads_as_the_principal_inside_one_evaluator_scope(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The task that refreshes has no scope, so the refresh opens the one its permission reads share."""
+
+    survey = world.survey()
+    seen: list[Any] = []
+    manager = type(ChecklistResult.objects)
+    can_record = manager.can_record
+
+    def asked(self: Any, record: Any) -> bool:
+        seen.append(current_evaluator())
+        return bool(can_record(self, record))
+
+    monkeypatch.setattr(manager, "can_record", asked)
+    assert current_evaluator() is None
+    _refresh(world, survey)
+    assert seen and seen[0] is not None and len(_runs(survey)) == 1
 
 
 def test_asking_for_a_refresh_sends_one_task_after_commit(world: Any) -> None:
@@ -776,6 +797,29 @@ def test_a_record_says_which_checks_wait_on_a_question_as_each_reader_may_know(w
 
     _answer_as(world, survey, reviewer, "unknown")
     assert survey.checklist_waiting(actor=reviewer) == {}
+
+
+def test_a_page_of_records_reads_its_waiting_questions_in_a_flat_statement_budget(world: Any) -> None:
+    """A list asks once for the rows it shows: runs, waiting rows, readable questions, answerable ones."""
+
+    def waiting(count: int) -> tuple[int, dict[Any, dict[str, Any]]]:
+        surveys = [world.survey(title=f"Survey {index}") for index in range(count)]
+        for survey in surveys:
+            _refresh(world, survey)
+            _execute(world, survey)
+        with CaptureQueriesContext(connection) as queries:
+            waits = Survey.checklist_waiting_page(surveys, actor=world.admin)
+        assert {pk: set(keys) for pk, keys in waits.items()} == {survey.pk: {"owner"} for survey in surveys}
+        assert all(wait.mine and wait.record == _open_question(survey)
+                   for survey in surveys for wait in waits[survey.pk].values())
+        return len(queries), waits
+
+    one, _ = waiting(1)
+    many, _ = waiting(6)
+    assert one == many
+    with CaptureQueriesContext(connection) as none:
+        assert Survey.checklist_waiting_page([], actor=world.admin) == {}
+    assert len(none) == 0
 
 
 # Sweeps: every record of a model whose checklist is out of date, and no other.

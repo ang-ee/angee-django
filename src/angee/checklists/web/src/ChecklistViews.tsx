@@ -41,6 +41,14 @@ export const CHECKLIST_FIELDS: readonly string[] = [
     .map((field) => `checklist.items.${field}`),
 ];
 
+/** What each list column selects: the fields its cell renders, so a list asks for no item's evidence or waits. */
+const CHECKLIST_STATUS_FIELDS: readonly string[] = ["checklist.status", "checklist.detail"];
+const CHECKLIST_GROUP_FIELDS: readonly string[] = ["key", "label", "status", "detail"]
+  .map((field) => `checklist.groups.${field}`);
+const CHECKLIST_COUNT_FIELDS: readonly string[] = [
+  "checklist.status", "checklist.complete", "checklist.stale", "checklist.items.status",
+];
+
 /** Each status's label key: the type requires one for every status, and each key is a literal. */
 const CHECKLIST_STATUS_LABELS = {
   passed: "status.passed",
@@ -105,6 +113,27 @@ export function checklistFromRow(row: Row | null | undefined): ChecklistFields |
     || !("groups" in value) || !Array.isArray(value.groups) || !value.groups.every(isGroup)
     || !("items" in value) || !Array.isArray(value.items) || !value.items.every(isItem)) return null;
   return value as ChecklistFields;
+}
+
+/** A list cell's own part of a row's `checklist`: a column selects only what it renders, and reads only that. */
+function checklistPart(row: Row | null | undefined): Record<string, unknown> | null {
+  const value = row?.checklist;
+  return value && typeof value === "object" ? value as Record<string, unknown> : null;
+}
+
+type ChecklistGroupSummary = Pick<ChecklistGroup, "key" | "label" | "status" | "detail">;
+
+function isGroupSummary(value: unknown): value is ChecklistGroupSummary {
+  return !!value && typeof value === "object"
+    && "key" in value && typeof value.key === "string"
+    && "label" in value && typeof value.label === "string"
+    && "status" in value && typeof value.status === "string"
+    && "detail" in value && typeof value.detail === "string";
+}
+
+function itemStatus(value: unknown): string | null {
+  return !!value && typeof value === "object" && "status" in value && typeof value.status === "string"
+    ? value.status : null;
 }
 
 export function ChecklistStatusBadge({ status }: { status: string }): React.ReactElement {
@@ -238,7 +267,7 @@ function ChecksHeading(): React.ReactElement { return <>{useChecklistsT()("check
 export function checklistItemsColumn(options: ChecklistColumnOptions): ListColumn {
   return {
     field: "checklist.items", header: <ChecksHeading />, sortable: false, interactive: true,
-    selectionPaths: CHECKLIST_FIELDS,
+    selectionPaths: CHECKLIST_COUNT_FIELDS,
     render: (row) => <ChecklistItemsCell row={row} options={options} />,
   };
 }
@@ -247,11 +276,15 @@ function ChecklistItemsCell({ row, options }: { row: Row; options: ChecklistColu
   const t = useChecklistsT();
   const label = useChecklistStatusLabel();
   const statusTone = useStatusTone();
-  const checklist = checklistFromRow(row);
-  const incomplete = Boolean(checklist && !checklist.complete && checklist.status !== "not_checked");
+  // Fail closed: a row whose items are not all read counts none of them.
+  const part = checklistPart(row);
+  const items: unknown = part?.items;
+  const read = Array.isArray(items) ? items.map(itemStatus) : null;
+  const checklist = part && read && read.every((status) => status !== null) ? part : null;
+  const incomplete = Boolean(checklist && checklist.complete !== true && checklist.status !== "not_checked");
   const counts = new Map<string, number>();
-  for (const item of checklist?.items ?? []) {
-    const status = isKnownStatus(item.status) ? item.status : "unknown";
+  for (const item of checklist && read ? read : []) {
+    const status = item !== null && isKnownStatus(item) ? item : "unknown";
     counts.set(status, (counts.get(status) ?? 0) + 1);
   }
   const entries = [...CHECKLIST_STATUSES, "unknown"].flatMap((status) => {
@@ -260,14 +293,14 @@ function ChecklistItemsCell({ row, options }: { row: Row; options: ChecklistColu
   });
   const summaryLabel = [t("checks"), entries.length
     ? entries.map((entry) => `${entry.label}: ${entry.count}`).join(", ") : t("noResultsShort"),
-  ...(checklist?.stale ? [t("stale")] : []), ...(incomplete ? [t("incomplete")] : [])].join(" · ");
+  ...(checklist?.stale === true ? [t("stale")] : []), ...(incomplete ? [t("incomplete")] : [])].join(" · ");
   const summary = <span role="group" aria-label={summaryLabel} className="inline-flex flex-nowrap items-center gap-2 whitespace-nowrap">
     {entries.length ? entries.map((entry) => <span key={entry.status} className="inline-flex items-center gap-1">
       <CountBadge value={entry.count} tone={statusTone(checklistToneKey(entry.status), undefined, { unknownTone: "muted" })}
         aria-label={`${entry.label}: ${entry.count}`} />
       <span className="text-2xs text-fg-muted">{entry.label}</span>
     </span>) : <Chip>{t("noResultsShort")}</Chip>}
-    {checklist?.stale ? <Chip tone="warning">{t("stale")}</Chip> : null}
+    {checklist?.stale === true ? <Chip tone="warning">{t("stale")}</Chip> : null}
     {incomplete ? <Chip>{t("incomplete")}</Chip> : null}
   </span>;
   return <RecordLink row={row} options={options} label={summary} />;
@@ -279,7 +312,7 @@ function CategoriesHeading(): React.ReactElement { return <>{useChecklistsT()("c
 export function checklistCategoriesColumn(): ListColumn {
   return {
     id: "checklist-categories", field: "checklist.groups", header: <CategoriesHeading />,
-    sortable: false, minWidth: 128, selectionPaths: CHECKLIST_FIELDS,
+    sortable: false, minWidth: 128, selectionPaths: CHECKLIST_GROUP_FIELDS,
     render: (row) => <ChecklistCategoriesCell row={row} />,
   };
 }
@@ -288,7 +321,8 @@ function ChecklistCategoriesCell({ row }: { row: Row }): React.ReactElement {
   const t = useChecklistsT();
   const label = useChecklistStatusLabel();
   const statusTone = useStatusTone();
-  const groups = checklistFromRow(row)?.groups ?? [];
+  const read = checklistPart(row)?.groups;
+  const groups: readonly ChecklistGroupSummary[] = Array.isArray(read) && read.every(isGroupSummary) ? read : [];
   if (!groups.length) return <Chip>{t("noResultsShort")}</Chip>;
   return <StatusIconGroup label={t("categories")} items={groups.map((group) => {
     const tone = statusTone(checklistToneKey(group.status), undefined, { unknownTone: "muted" });
@@ -303,7 +337,7 @@ function ChecklistCategoriesCell({ row }: { row: Row }): React.ReactElement {
 /** The record's summary status with its detail. */
 export function checklistStatusColumn(options: ChecklistColumnOptions & { header: React.ReactNode }): ListColumn {
   return {
-    field: "checklist.status", header: options.header, sortable: false, selectionPaths: CHECKLIST_FIELDS,
+    field: "checklist.status", header: options.header, sortable: false, selectionPaths: CHECKLIST_STATUS_FIELDS,
     interactive: true, minWidth: 180,
     render: (row) => <ChecklistStatusCell row={row} options={options} />,
   };
@@ -311,9 +345,11 @@ export function checklistStatusColumn(options: ChecklistColumnOptions & { header
 
 function ChecklistStatusCell({ row, options }: { row: Row; options: ChecklistColumnOptions }): React.ReactElement {
   const t = useChecklistsT();
-  const checklist = checklistFromRow(row);
-  const detail = checklist?.detail ?? t("noResults");
+  const part = checklistPart(row);
+  const read = part && typeof part.status === "string" && typeof part.detail === "string"
+    ? { status: part.status, detail: part.detail } : null;
+  const detail = read?.detail ?? t("noResults");
   return <DefinitionPair as="div" orientation="stacked" density="cell"
-    value={<RecordLink row={row} options={options} label={<ChecklistStatusBadge status={checklist?.status ?? "unresolved"} />} />}
+    value={<RecordLink row={row} options={options} label={<ChecklistStatusBadge status={read?.status ?? "unresolved"} />} />}
     detail={<span title={detail}>{detail}</span>} />;
 }

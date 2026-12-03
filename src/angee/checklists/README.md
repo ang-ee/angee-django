@@ -180,6 +180,13 @@ These readers share the rule:
 - `ChecklistNode`, a donor for the type's node. It reads status and latest
   evidence in one statement for the materialized page. An empty page issues
   no assessment statement and its root query carries no assessment expression.
+  What a row shows beside its statuses is read once for the page too, and only
+  when the query selects it: the labels of the records its results cite
+  (`items.evidence`), and what its items wait on (`items.waiting`), which the
+  page asks of `ChecklistMixin.checklist_waiting_page(records, actor=...)`. A
+  model that can read the waits of many records together overrides that
+  classmethod; the default asks each record's `checklist_waiting`. A list that
+  selects statuses alone costs the one assessment statement.
 
 A consumer's gate reads `ChecklistAssessment.blocking_unmet`, for example a
 decision's `validate_verdict`.
@@ -218,7 +225,9 @@ checklist itself.
 
 `@angee/checklists` registers the `checklist-<status>` tones and exports the
 `ChecklistFields` fragment, the record section, the status, categories and
-items columns and the legend. Each column reads the row's `checklist`
-selection; the categories column shows the server's groups in order, with their
+items columns and the legend. Each column selects and reads only the part of
+the row's `checklist` it renders, so a list asks for no item's evidence or
+waits; the record section selects the whole of it (`CHECKLIST_FIELDS`). The
+categories column shows the server's groups in order, with their
 labels. A list refreshes when its results change by naming
 `checklists.ChecklistResult` among its `relatedModels`.

@@ -28,6 +28,7 @@ while it is a risk, a conflict or unresolved.
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
+from functools import cached_property
 from operator import attrgetter
 from typing import Any, Self
 
@@ -57,8 +58,45 @@ from angee.checklists.managers import (
     ChecklistEvidenceManager,
     ChecklistResultManager,
 )
+from angee.provenance.evidence import EvidenceReference, readable_evidence_records
 
 _READER = ReaderMemo("_checklist_reader_answers")
+
+
+def _cited_records(assessments: Iterable[ChecklistAssessment], reader: Any) -> dict[tuple[str, str], models.Model]:
+    """The readable records the assessments' results cite, by lowercase model label and public id, in one read."""
+
+    cited: dict[EvidenceReference, None] = dict.fromkeys(
+        ref for assessment in assessments for item in assessment.items for ref in item.evidence
+    )
+    if not cited:
+        return {}
+    return {(ref.model.lower(), ref.id): record for ref, record in readable_evidence_records(list(cited), reader)}
+
+
+class _ListedPage:
+    """One reader's listed rows, so what a row shows beside its statuses is read once for all of them.
+
+    Nothing is read until a row asks: a list that shows statuses alone reads
+    neither the cited records nor what its items wait on.
+    """
+
+    def __init__(
+        self, model: type[ChecklistMixin], records: Sequence[ChecklistMixin], reader: Any,
+        assessments: Mapping[Any, ChecklistAssessment],
+    ) -> None:
+        self.model = model
+        self.records = records
+        self.reader = reader
+        self.assessments = assessments
+
+    @cached_property
+    def cited(self) -> dict[tuple[str, str], models.Model]:
+        return _cited_records(self.assessments.values(), self.reader)
+
+    @cached_property
+    def waiting(self) -> Mapping[Any, Mapping[str, ChecklistWait]]:
+        return self.model.checklist_waiting_page(self.records, actor=self.reader)
 
 
 class ChecklistMixin(models.Model):
@@ -79,7 +117,7 @@ class ChecklistMixin(models.Model):
     )
     """The row's results, for queries; deleting the row deletes them through their owner's teardown."""
     _checklist_page = ReaderBatch("_remember_checklist_page")
-    """Each listed row's assessed status and latest readable evidence."""
+    """Each listed row's assessed status, and the page they share for what else a row shows."""
 
     class Meta:
         """Abstract checklist composition."""
@@ -127,6 +165,19 @@ class ChecklistMixin(models.Model):
         del actor
         return {}
 
+    @classmethod
+    def checklist_waiting_page(
+        cls, records: Sequence[Self], *, actor: Any,
+    ) -> Mapping[Any, Mapping[str, ChecklistWait]]:
+        """Answer :meth:`checklist_waiting` for each of ``records``, by primary key.
+
+        A list asks this once for the rows it shows. A model that can read the
+        waits of many records together overrides it; the default asks each
+        record in turn.
+        """
+
+        return {record.pk: record.checklist_waiting(actor=actor) for record in records}
+
     def checklist_record(
         self,
         key: str,
@@ -163,12 +214,28 @@ class ChecklistMixin(models.Model):
         remembered = _READER.get(self, "assessment", current_actor())
         return remembered if isinstance(remembered, ChecklistAssessment) else self.checklist_assessment()
 
+    def _checklist_cited(self, assessed: ChecklistAssessment) -> Mapping[tuple[str, str], models.Model]:
+        """The readable records ``assessed``'s results cite: from the page's one read, or read for this row."""
+        reader = current_actor()
+        page = _READER.get(self, "page", reader)
+        return page.cited if isinstance(page, _ListedPage) else _cited_records([assessed], reader)
+
+    def _checklist_waits(self) -> Mapping[str, ChecklistWait]:
+        """What this row's items wait on for the reader: from the page's one read, or read for this row."""
+        reader = current_actor()
+        page = _READER.get(self, "page", reader)
+        if isinstance(page, _ListedPage):
+            return page.waiting.get(self.pk, {})
+        return self.checklist_waiting(actor=reader)
+
     @classmethod
     def _remember_checklist_page(cls, records: Sequence[Self], reader: Any) -> None:
         """Read this page coherently and remember each answer only for its reader."""
         assessments = _result_model().objects.assess_page(cls, [record.pk for record in records], actor=reader)
+        page = _ListedPage(cls, records, reader, assessments)
         for record in records:
             _READER.remember(record, "assessment", reader, assessments[record.pk])
+            _READER.remember(record, "page", reader, page)
 
 
 def _result_model() -> type[ChecklistResult]:
