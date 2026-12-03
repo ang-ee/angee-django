@@ -50,4 +50,4 @@ export default defineBaseAddon({
   statusTones: { "needs-decision": "warning" },
 });
 
-export { attentionColumn, openDecisionFilter, useDecisionFieldMarks } from "./attention";
+export { attentionColumn, openDecisionFilter, useDecisionFieldMarks, waitingOnMeFilter } from "./attention";

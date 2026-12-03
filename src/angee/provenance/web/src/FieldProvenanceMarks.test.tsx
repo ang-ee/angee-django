@@ -11,7 +11,7 @@ const response = vi.hoisted(() => ({ changesetId: "chg_9" as string | null }));
 vi.mock("@angee/refine", async (importOriginal) => ({
   ...await importOriginal<typeof import("@angee/refine")>(),
   useAuthoredQuery: () => ({ data: { field_provenance: [{
-    field: "reference", authority: "SOURCE", origin: "From the document",
+    field: "reference", authority: "SOURCE", source_kind: "DOCUMENT", origin: "From the document",
     cited: { model: "example.Evidence", id: "evd_1", label: "Signed contract" },
     changeset_id: response.changesetId,
     statement_model: "example.DocumentStatement", statement_id: "stmt_9",

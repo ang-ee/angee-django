@@ -52,6 +52,7 @@ export const FieldProvenanceDocument = graphql(`
     field_provenance(model: $model, id: $id) {
       field
       authority
+      source_kind
       origin
       cited { model id label }
       changeset_id

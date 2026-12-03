@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useDecisionFieldMarks } from "@angee/decisions";
 import { useAuthoredQuery } from "@angee/refine";
 import { TIMELINE_TAB_ID } from "@angee/timeline";
-import { useChatter } from "@angee/ui";
+import { useChatter, useRecordChromeContext, type ContainerChild } from "@angee/ui";
 import type { RecordTimelineProps, TimelineRecord } from "./RecordTimeline";
 import { RecordTimelineAttentionDocument, RUN_MODELS } from "./documents.console";
 
@@ -43,3 +43,13 @@ export function useRecordTimelineAttention(record: RecordTimelineProps["record"]
   }, [hasRuns, key, ids, chatter.setInitialActiveTab, chatter.setCollapsed]);
   return count;
 }
+
+/** Mount the record's question attention for the record a form shows. It draws nothing of its own. */
+function RecordQuestionAttention(): null {
+  const { canonicalResource, recordId } = useRecordChromeContext();
+  useRecordTimelineAttention({ model: canonicalResource, id: recordId });
+  return null;
+}
+
+/** A `form#chrome` child: fields an open question would change are marked, and a new question brings the timeline forward. */
+export const recordQuestionAttention: ContainerChild<ReactNode> = { sequence: 20, content: <RecordQuestionAttention /> };
