@@ -1,9 +1,9 @@
 import { useAuthoredQuery } from "@angee/refine";
 import {
-  AbsoluteTime, ErrorBanner, PaneRow, PaneRows, PaneRowsSkeleton, RecordReferenceRow, StatusBadge, useEnumOptions, useRouteHref,
+  AbsoluteTime, Button, Collapsible, ErrorBanner, PaneRow, PaneRows, PaneRowsSkeleton, RecordReferenceRow, StatusBadge, useEnumOptions, useRouteHref,
   useResourceRecordHrefLookup, type ChatterViewContext, type ContainerChild, type RelatedGroupContent, type RelatedGroupLabel,
 } from "@angee/ui";
-import { useMemo, type ReactElement } from "react";
+import { useMemo, useState, type ReactElement } from "react";
 
 import { DecisionStepsDocument, RecordRelatedRunsDocument, RUN_MODEL, RUN_MODELS, RunRelatedDocument, STEP_RUN_MODEL } from "./documents.console";
 import { enWorkflowsMessages, useWorkflowsT } from "./i18n";
@@ -142,23 +142,58 @@ export const recordRunsGroup: ContainerChild<RelatedGroupContent> = {
   },
 };
 
+/** What a run is listed as: its workflow's name, else its own. */
+function runTitle(run: { display_name: string; version?: { workflow?: { display_name: string } | null } | null }): string {
+  return run.version?.workflow?.display_name ?? run.display_name;
+}
+
+/**
+ * The runs a reader looks for, and the ones behind them. `runs` come newest first. The newest run
+ * of each workflow is current, and so is any run still going; a finished run that a newer one of
+ * its workflow replaced is earlier, as the record's timeline folds it.
+ */
+export function currentAndEarlierRuns<TRun extends Parameters<typeof runTitle>[0] & { finished_at?: string | null }>(
+  runs: readonly TRun[],
+): { current: readonly TRun[]; earlier: readonly TRun[] } {
+  const listed = new Set<string>();
+  const current: TRun[] = [];
+  const earlier: TRun[] = [];
+  for (const run of runs) {
+    const title = runTitle(run);
+    (listed.has(title) && run.finished_at ? earlier : current).push(run);
+    listed.add(title);
+  }
+  return { current, earlier };
+}
+
 function RecordRunsGroup({ context, label }: { context: ChatterViewContext; label: RelatedGroupLabel }): ReactElement {
   const t = useWorkflowsT();
   const recordHref = useResourceRecordHrefLookup();
   const statuses = useEnumOptions(RUN_MODEL, "status", { casing: "upper" });
   const query = useRecordRuns(context);
+  const [showEarlier, setShowEarlier] = useState(false);
   // Newest first: the run that last worked on the record is the one a reader looks for.
-  const runs = [...(query.data?.record_timeline.records.flatMap((entry) => entry.runs) ?? [])].reverse();
+  const { current, earlier } = currentAndEarlierRuns([...(query.data?.record_timeline.records.flatMap((entry) => entry.runs) ?? [])].reverse());
+  const rows = (runs: typeof current) => <PaneRows>{runs.map((run) => <li key={run.id}>
+    <PaneRow icon="workflow" title={runTitle(run)}
+      detail={run.summary || undefined}
+      meta={<StatusBadge value={run.status} options={statuses} display="dot" />}
+      sub={<AbsoluteTime value={run.created_at} display="datetime" />}
+      href={recordHref(RUN_MODEL, run.id)} />
+  </li>)}</PaneRows>;
   return <>{label()}<li>
     {query.error ? <ErrorBanner description={query.error.message} />
       : !query.data ? <PaneRowsSkeleton loadingLabel={t("related.loading")} rowCount={1} />
-        : <PaneRows>{runs.map((run) => <li key={run.id}>
-          <PaneRow icon="workflow" title={run.version?.workflow?.display_name ?? run.display_name}
-            detail={run.summary || undefined}
-            meta={<StatusBadge value={run.status} options={statuses} display="dot" />}
-            sub={<AbsoluteTime value={run.created_at} display="datetime" />}
-            href={recordHref(RUN_MODEL, run.id)} />
-        </li>)}</PaneRows>}
+        : <>
+          {rows(current)}
+          {/* A record that was checked again after each edit keeps one line for each workflow in sight. */}
+          {earlier.length ? <Collapsible.Root open={showEarlier} onOpenChange={setShowEarlier}>
+            <Collapsible.Trigger render={<Button size="sm" variant="ghost" />}>
+              <Collapsible.Icon />{t("related.earlierRuns", { count: earlier.length })}
+            </Collapsible.Trigger>
+            <Collapsible.Panel>{showEarlier ? rows(earlier) : null}</Collapsible.Panel>
+          </Collapsible.Root> : null}
+        </>}
   </li></>;
 }
 

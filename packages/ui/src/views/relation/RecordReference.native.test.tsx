@@ -78,13 +78,14 @@ test("uses a supplied label without a record read and follows the exact tab and 
   expect(screen.queryByRole("button")).toBeNull();
 });
 
+/** What the aside publishes for a view that has a drill-in for notes. */
+function AsideTakesNotes(): null {
+  const { setReferenceTabs } = useChatter();
+  useEffect(() => { setReferenceTabs({ "notes.note": "notes.peek" }); }, [setReferenceTabs]);
+  return null;
+}
+
 test("opens beside the view where its aside takes references to the model, and keeps the record's page as the link", async () => {
-  /** What the aside publishes for a view that has a drill-in for notes. */
-  function AsideTakesNotes(): null {
-    const { setReferenceTabs } = useChatter();
-    useEffect(() => { setReferenceTabs({ "notes.note": "notes.peek" }); }, [setReferenceTabs]);
-    return null;
-  }
   const router = renderInRouter(<Provider dataProvider={{ getOne: vi.fn() }}><AppRuntimeProvider runtime={runtime}><ChatterProvider>
     <AsideTakesNotes />
     <RecordReference model="notes.Note" id="note-1" label="Retained note" tab="source" search={{ query: "passage" }} />
@@ -94,6 +95,20 @@ test("opens beside the view where its aside takes references to the model, and k
   expect(link.getAttribute("href")).toBe("/notes/note-1?recordTab=source&query=passage");
   expect(fireEvent.click(link)).toBe(false);
   await waitFor(() => expect(router.state.location.search).toMatchObject({ chatterTab: "notes.peek", chatterTarget: "note-1", query: "passage" }));
+  expect(router.state.location.pathname).toBe("/home");
+});
+
+test("a reference row opens beside the view as a reference link does", async () => {
+  const getList = vi.fn(async () => ({ data: [{ id: "note-1", title: "First note" }], total: 1 }));
+  const references = [{ model: "notes.Note", id: "note-1" }];
+  const router = renderInRouter(<Provider dataProvider={{ getList, getOne: vi.fn() }}><AppRuntimeProvider runtime={runtime}><ChatterProvider>
+    <AsideTakesNotes />
+    <RecordReferenceRow model="notes.Note" id="note-1" references={references} />
+  </ChatterProvider></AppRuntimeProvider></Provider>);
+  const link = await screen.findByRole("link", { name: "First note" });
+  expect(link.getAttribute("href")).toBe("/notes/note-1");
+  expect(fireEvent.click(link)).toBe(false);
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ chatterTab: "notes.peek", chatterTarget: "note-1" }));
   expect(router.state.location.pathname).toBe("/home");
 });
 

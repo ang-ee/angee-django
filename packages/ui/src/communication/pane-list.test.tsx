@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 // @vitest-environment-options {"settings":{"navigation":{"disableMainFrameNavigation":true,"disableChildPageNavigation":true}}}
 import { fireEvent, render, screen } from "@testing-library/react";
+import type { MouseEvent } from "react";
 import { expect, test, vi } from "vitest";
 
 import { InAppLinkProvider } from "../lib/in-app-link";
@@ -25,6 +26,18 @@ test.each([false, true])("href rows compose native navigation and preload, with 
     expect(fireEvent.click(link)).toBe(false);
     expect(navigate).toHaveBeenCalledExactlyOnceWith("/records/7");
   } finally { vi.useRealTimers(); }
+});
+
+test("a row's own click runs before its link is followed, and may keep the page", () => {
+  const navigate = vi.fn();
+  const beside = vi.fn((event: MouseEvent<HTMLElement>) => event.preventDefault());
+  render(<InAppLinkProvider navigate={navigate}><PaneRow title="File" href="/files/7" onClick={beside} /></InAppLinkProvider>);
+  const link = screen.getByRole("link", { name: "File" });
+  // The link still names the record's page for a copied link or a new tab.
+  expect(link.getAttribute("href")).toBe("/files/7");
+  expect(fireEvent.click(link)).toBe(false);
+  expect(beside).toHaveBeenCalledOnce();
+  expect(navigate).not.toHaveBeenCalled();
 });
 
 test("rows without a destination or action remain readable and non-interactive", () => {

@@ -10,6 +10,10 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`: **A record's Runs keep the current ones in sight.** The
+  Links tab's Runs group lists the newest run of each workflow and any run
+  still going; finished runs a newer one replaced fold under "N earlier runs",
+  as the record's timeline folds them.
 - `@angee/ui`, `angee.decisions`, `angee.provenance`: **A quoted field value
   reads as on its form.** `FieldValue` shows a model field's value as a person
   reads it: the related record by name as a link, a choice by its label, a date
@@ -31,7 +35,9 @@ live in code docstrings.
   the record beside the view (`useOpenBeside`) and the link still names the
   record's page. `FileBesideControl`, declared under a model's `#chrome`, is a
   header control that opens the record's file and does so by itself on a first
-  visit. `ChatterTabContent` gains `fill` and `width`; `setActiveTab` gains
+  visit. Reference rows in a pane and the Files group's rows open beside the
+  same way; `PaneRow` gains `onClick`, which runs before its link is followed.
+  `ChatterTabContent` gains `fill` and `width`; `setActiveTab` gains
   `search` and `replace`; `CollapsiblePane` gains `size` and `resize`. A
   drill-in that declares `width` keeps a width of its own beside the strip's,
   each remembered in the browser as the person leaves it. The aside re-adopts

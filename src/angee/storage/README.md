@@ -53,7 +53,9 @@ Upload lives on the group label through `render(context, label)` and
 shared with the row drop target. The picker shows a drive select only when there
 is a choice, plus the labelled Choose files input. Progress and retries stay below
 the rows when the popover closes. `useVerb` includes the actor's upload permission
-and view-as restrictions. File rows use `PaneRow` links to the file's record page.
+and view-as restrictions. A file row opens the file beside the record, in the File
+drill-in, with the way back to Links; its link names the file's record page, which a
+modified click follows.
 
 The file page contributes `storage.File#groups/storage.attached-to`. Forward and
 reverse reads share `FileAttachmentType`; the reverse read checks file access and
