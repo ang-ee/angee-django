@@ -865,7 +865,7 @@ def test_native_thinking_only_output_limit_uses_safe_diagnostic(
     """A length finish with only reasoning settles once with the shared diagnostic."""
 
     provider = make_provider("output-limit", backend_class="openai", material={"api_key": "private key"})
-    catalogue_model = apps.get_model("agents", "InferenceModel")(provider=provider, handle="gpt-4.1")
+    catalogue_model = apps.get_model("agents", "InferenceModel")(provider=provider, name="gpt-4.1")
     requests: list[httpx.Request] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
