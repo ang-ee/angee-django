@@ -10,6 +10,10 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`: **A run's name gives its start in the reader's time
+  zone.** `WorkflowRun.__str__` printed the stored UTC instant ("Checks ·
+  2026-12-03 14:12") beside local times on the same page; it now uses the
+  active time zone.
 - `angee.jobs`: **Every task body runs inside one evaluator scope.** A task
   had no REBAC evaluator scope unless its code opened one, so the permission
   reads of any task that forgot compiled the whole policy each time. The
