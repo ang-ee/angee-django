@@ -9,6 +9,7 @@ Native scoped documents also exercise the synthetic-request MCP execution bounda
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
@@ -59,6 +60,7 @@ from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam.testing import create_user
 from angee.mcp import graphql as mcp_graphql
 from angee.mcp.graphql import ACTION_RESULT, GraphQLTool, _compile, execute_under_actor, register_graphql_tools
+from angee.mcp.protocol import PUBLIC_SOURCES_META
 
 
 @pytest.mark.parametrize("custom_default", [False, True])
@@ -222,13 +224,16 @@ def test_list_queries_require_a_bound(operation: str, limit_arg: str | None) -> 
 
 @pytest.mark.usefixtures("collection_schema")
 def test_bulk_mutation_does_not_require_a_query_bound() -> None:
-    tool = _compile(GraphQLTool(
+    spec = GraphQLTool(
         operation="bulk_action", name="bulk_action", fields=ACTION_RESULT, description="Act on selected rows.",
-    ))
+    )
+    tool = _compile(spec)
     assert tool.op_type == "mutation"
     assert tool.is_list
     assert tool._variables({}) == {}
     assert set(tool.output_schema["properties"]["result"]["items"]["properties"]) == set(ACTION_RESULT)
+    with pytest.raises(ImproperlyConfigured, match="source_label requires a query"):
+        _compile(replace(spec, source_label="message"))
 
 
 @pytest.fixture
@@ -318,6 +323,21 @@ def _read_page(fields: tuple[Any, ...] = _NESTED_FIELDS) -> GraphQLTool:
         id_arg="id",
         description="Read one page by sqid.",
     )
+
+
+@pytest.mark.usefixtures("tiny_schema")
+@pytest.mark.parametrize(
+    ("fields", "label", "metadata", "message"),
+    [
+        (("title",), "title", {}, "projected sqid"),
+        (_NESTED_FIELDS, "backlinks", {}, "a string label"),
+        (_NESTED_FIELDS, "title", {PUBLIC_SOURCES_META: ("title",)}, "without explicit source metadata"),
+        (_NESTED_FIELDS, "title", {}, "Django-backed query result"),
+    ],
+)
+def test_record_source_declaration_validation(fields, label, metadata, message) -> None:
+    with pytest.raises(ImproperlyConfigured, match=message):
+        _compile(replace(_read_page(fields), source_label=label, result_metadata=metadata))
 
 
 @pytest.mark.usefixtures("tiny_schema")
@@ -552,8 +572,13 @@ def test_mcp_reads_conceal_gated_fields_rows_totals_and_group_keys(
               }
             }
         """
+        source_tool = _compile(GraphQLTool(
+            operation="mcp_docs", name="mcp_docs", fields=("sqid", "title"), limit_arg="limit",
+            description="Read scoped documents.", source_label="title",
+        ))
         with actor_context(viewer):
             data = async_to_sync(execute_under_actor)("public", document, {"id": hidden.sqid})
+            redacted_sources = async_to_sync(source_tool.run)({})
         assert data["detail"] is None
         assert {row["id"]: row for row in data["rows"]} == {
             visible.sqid: {
@@ -566,12 +591,23 @@ def test_mcp_reads_conceal_gated_fields_rows_totals_and_group_keys(
         assert {row["key"]["scope_id"]: row["aggregate"]["count"] for row in data["groups"]} == {
             visible_scope.sqid: 1, None: 1,
         }
+        assert redacted_sources.meta is None
+        assert redacted_sources.structured_content is not None
+        assert {row["sqid"]: row["title"] for row in redacted_sources.structured_content["result"]} == {
+            visible.sqid: None, redacted_parent.sqid: None,
+        }
         # Positive control: the same entry point exposes the data when its actor holds the grants.
         with actor_context(owner):
             readable = async_to_sync(execute_under_actor)("public", document, {"id": hidden.sqid})
+            published_sources = async_to_sync(source_tool.run)({"limit": 1})
         assert readable["detail"] == {"id": hidden.sqid, "title": "Hidden row title"}
         assert all(row["title"] is not None and row["scope"] is not None for row in readable["rows"])
         assert readable["totals"] == {"aggregate": {"count": 3}}
+        assert published_sources.structured_content is not None
+        [published] = published_sources.structured_content["result"]
+        assert published_sources.meta == {PUBLIC_SOURCES_META: {"references": [
+            {"model": ScopedDoc._meta.label, "id": published["sqid"], "label": published["title"]},
+        ]}}
         assert {row["key"]["scope_id"] for row in readable["groups"]} == {
             visible_scope.sqid, hidden_scope.sqid, hidden_row_scope.sqid,
         }
