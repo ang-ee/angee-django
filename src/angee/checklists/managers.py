@@ -67,6 +67,8 @@ if TYPE_CHECKING:
 
 
 NO_RESULT_DETAIL = "No check result is available."
+RETIRED_LABEL = "Earlier check"
+"""What a reader calls a result whose item is no longer declared; its key is not a name."""
 LATEST_ORDER = ("-created_at", "-id")
 """The order whose first row per item is its result: append order, which the primary key breaks ties in."""
 
@@ -674,7 +676,7 @@ def _item_detail(status: str, result: ChecklistResult | None) -> str:
     if result is None:
         return NO_RESULT_DETAIL
     if status != result.status and result.status in PASSING_STATUSES:
-        return f"The record changed after this check. Earlier result: {result.detail}"
+        return f"The record changed since this check. Before the change: {result.detail}"
     return str(result.detail)
 
 
@@ -706,7 +708,7 @@ def assessment(
     items.extend(
         ChecklistItemAssessment(
             key=key,
-            label=key,
+            label=RETIRED_LABEL,
             category=None,
             blocking=False,
             status=str(entry.result.status),

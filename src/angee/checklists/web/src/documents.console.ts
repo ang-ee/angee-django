@@ -5,7 +5,11 @@ export const ChecklistFragment = graphql(`
   fragment ChecklistFields on ChecklistAssessment {
     status detail complete stale recorded_at
     groups { key label status detail item_keys }
-    items { key label category blocking status detail stale recorded_at evidence { model id } }
+    items {
+      key label category blocking status detail stale recorded_at
+      evidence { model id label }
+      waiting { model id label people mine }
+    }
   }
 `);
 

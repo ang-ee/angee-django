@@ -667,3 +667,24 @@ def test_a_run_a_reader_opened_is_listed_whatever_its_age(world: Any) -> None:
 
     assert listed() == [newest.pk]
     assert listed(run=oldest) == [oldest.pk, newest.pk]
+
+
+def test_a_record_says_which_checks_wait_on_a_question_as_each_reader_may_know(world: Any) -> None:
+    reviewer, survey = _reviewer({}, world, "writer")
+    with system_context(reason="tests.workflows_checklists.outsider"):
+        outsider = get_user_model().objects.create_user(username="outsider")
+    write_relationships([RelationshipTuple(to_object_ref(survey), "reader", to_subject_ref(outsider))])
+    assert survey.checklist_waiting(actor=world.admin) == {}
+
+    _refresh(world, survey)
+    _execute(world, survey)
+    question = _open_question(survey)
+
+    mine = survey.checklist_waiting(actor=reviewer)
+    assert set(mine) == {"owner"}
+    assert (mine["owner"].record, mine["owner"].people, mine["owner"].mine) == (question, (str(reviewer),), True)
+    hidden = survey.checklist_waiting(actor=outsider)
+    assert (hidden["owner"].record, hidden["owner"].people, hidden["owner"].mine) == (None, (), False)
+
+    _answer_as(world, survey, reviewer, "unknown")
+    assert survey.checklist_waiting(actor=reviewer) == {}

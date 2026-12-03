@@ -1,8 +1,8 @@
 import * as React from "react";
 import { rowPublicId, type Row } from "@angee/metadata";
 import {
-  Alert, Chip, CountBadge, DefinitionPair, ErrorBanner, InlineEmpty, LoadingPanel, RecordReference, RowsListView,
-  StatusBadge, StatusIconGroup, defaultWidgets, useStatusTone,
+  Alert, Button, Chip, Collapsible, CountBadge, DefinitionPair, ErrorBanner, InlineEmpty, LoadingPanel, RecordReference,
+  RowsListView, StatusBadge, StatusIconGroup, defaultWidgets, useStatusTone,
   type ListColumn, type StatusToneMap,
 } from "@angee/ui";
 
@@ -26,6 +26,7 @@ export const checklistTones = {
   "checklist-unresolved": "muted",
   "checklist-not_applicable": "muted",
   "checklist-not_checked": "muted",
+  "checklist-waiting": "warning",
 } satisfies StatusToneMap;
 
 export function checklistToneKey(status: string): string { return `checklist-${status}`; }
@@ -34,7 +35,9 @@ export function checklistToneKey(status: string): string { return `checklist-${s
 export const CHECKLIST_FIELDS: readonly string[] = [
   ...["status", "detail", "complete", "stale", "recorded_at"].map((field) => `checklist.${field}`),
   ...["key", "label", "status", "detail", "item_keys"].map((field) => `checklist.groups.${field}`),
-  ...["key", "label", "category", "blocking", "status", "detail", "stale", "recorded_at", "evidence.model", "evidence.id"]
+  ...["key", "label", "category", "blocking", "status", "detail", "stale", "recorded_at",
+    "evidence.model", "evidence.id", "evidence.label",
+    "waiting.model", "waiting.id", "waiting.label", "waiting.people", "waiting.mine"]
     .map((field) => `checklist.items.${field}`),
 ];
 
@@ -62,7 +65,7 @@ export function useChecklistStatusLabel(): (status: string) => string {
 
 type ChecklistItem = ChecklistFields["items"][number];
 type ChecklistGroup = ChecklistFields["groups"][number];
-type ItemRow = ChecklistItem & { id: string };
+type ItemRow = ChecklistItem & { id: string; group: string };
 
 function isEvidence(value: unknown): boolean {
   return !!value && typeof value === "object"
@@ -127,22 +130,70 @@ export interface ChecklistSectionProps {
   error?: string | null;
   /** The owner's own guidance in the information notice, replacing the generic help. */
   help?: React.ReactNode;
+  /**
+   * Act in place on what an item waits on, such as bringing a question already on the page into view.
+   * Without it the item links to that record's own page.
+   */
+  onOpenWaiting?: (waiting: { key: string; model: string; id: string }) => void;
 }
 
-/** One record's checklist: its summary, then each item with its result and readable evidence. */
-export function ChecklistSection({ checklist, isFetching = false, error = null, help }: ChecklistSectionProps): React.ReactElement {
+/** A settled item needs nothing from its reader: it passed, or it does not apply. */
+function isSettled(item: ChecklistItem): boolean {
+  return item.status === "passed" || item.status === "not_applicable";
+}
+
+/** An item's state in a reader's words: what it waits on when it waits on a person, else its status. */
+function ItemState({ item }: { item: ChecklistItem }): React.ReactElement {
   const t = useChecklistsT();
+  const waiting = item.waiting;
+  if (!waiting || isSettled(item)) return <ChecklistStatusBadge status={item.status} />;
+  return <StatusBadge value={checklistToneKey("waiting")}>{waiting.mine ? t("waiting.mine")
+    : waiting.people.length ? t("waiting.people", { names: waiting.people.join(", ") }) : t("waiting.someone")}</StatusBadge>;
+}
+
+/**
+ * One record's checklist as its reader needs it: what still needs someone first, in the declared
+ * groups' order, then the settled checks folded into a count.
+ */
+export function ChecklistSection({ checklist, isFetching = false, error = null, help, onOpenWaiting }: ChecklistSectionProps): React.ReactElement {
+  const t = useChecklistsT();
+  const [showSettled, setShowSettled] = React.useState(false);
   const columns = React.useMemo<readonly ListColumn<ItemRow>[]>(() => [
-    { field: "label", header: t("checks"), sortable: false },
-    { field: "status", header: t("status"), sortable: false, render: (item) => <ChecklistStatusBadge status={item.status} /> },
-    { field: "detail", header: t("result"), sortable: false },
+    { field: "label", header: t("checks"), sortable: false, render: (item) => <span className="inline-flex flex-wrap items-baseline gap-x-2">
+      <span>{item.label}</span>
+      {item.group ? <span className="text-fg-muted">{item.group}</span> : null}
+      {item.blocking ? <Chip>{t("required")}</Chip> : null}
+    </span> },
+    { field: "status", header: t("status"), sortable: false, render: (item) => <ItemState item={item} /> },
+    { field: "detail", header: t("result"), sortable: false, interactive: true, render: (item) => {
+      const waiting = isSettled(item) ? null : item.waiting;
+      const target = waiting?.model && waiting.id ? { key: item.key, model: waiting.model, id: waiting.id } : null;
+      return <span className="inline-flex flex-wrap items-baseline gap-x-3">
+        <span>{item.detail}</span>
+        {target ? onOpenWaiting
+          ? <Button size="sm" variant="link" className="h-auto px-0" onClick={() => onOpenWaiting(target)}>
+            {t(waiting?.mine ? "waiting.answer" : "waiting.open")}</Button>
+          : <RecordReference model={target.model} id={target.id} label={t(waiting?.mine ? "waiting.answer" : "waiting.open")} />
+          : null}
+      </span>;
+    } },
     { field: "evidence", header: t("evidence"), sortable: false, interactive: true,
       render: (item) => <div className="flex flex-wrap gap-3">
         {item.evidence.map((ref) => <RecordReference key={`${ref.model}:${ref.id}`} model={ref.model} id={ref.id}
-          label={t("recordedBy")} />)}
+          label={ref.label || t("recordedBy")} />)}
       </div> },
-  ], [t]);
-  const rows = React.useMemo(() => checklist?.items.map((item) => ({ ...item, id: item.key })) ?? [], [checklist]);
+  ], [t, onOpenWaiting]);
+  // Declared groups order the rows; an item outside every group follows them, in declaration order.
+  const rows = React.useMemo(() => {
+    const groups = new Map((checklist?.groups ?? []).flatMap((group, order) =>
+      group.item_keys.map((key) => [key, { label: group.label, order }] as const)));
+    return (checklist?.items ?? [])
+      .map((item, index) => ({ ...item, id: item.key, group: groups.get(item.key)?.label ?? "",
+        order: (groups.get(item.key)?.order ?? Number.MAX_SAFE_INTEGER / 2) * 1000 + index }))
+      .sort((a, b) => a.order - b.order);
+  }, [checklist]);
+  const open = rows.filter((item) => !isSettled(item));
+  const settled = rows.filter(isSettled);
   return <div className="space-y-4">
     {error ? <ErrorBanner description={error} /> : null}
     {isFetching && !checklist ? <LoadingPanel loadingLabel={t("loading")} /> : null}
@@ -155,7 +206,17 @@ export function ChecklistSection({ checklist, isFetching = false, error = null, 
         {checklist.recorded_at ? <DateTimeRead value={checklist.recorded_at} /> : null}
         {!checklist.complete ? <Chip>{t("incomplete")}</Chip> : null}
       </div>
-      <RowsListView rows={rows} columns={columns} scope="local" presentation="embedded" emptyContent={t("noResults")} />
+      {open.length
+        ? <RowsListView rows={open} columns={columns} scope="local" presentation="embedded" emptyContent={t("noResults")} />
+        : rows.length ? <InlineEmpty label={t("nothingOpen")} /> : <InlineEmpty label={t("noResults")} />}
+      {settled.length ? <Collapsible.Root open={showSettled} onOpenChange={setShowSettled}>
+        <Collapsible.Trigger render={<Button size="sm" variant="ghost" />}>
+          <Collapsible.Icon />{t("settled", { count: settled.length })}
+        </Collapsible.Trigger>
+        <Collapsible.Panel>
+          {showSettled ? <RowsListView rows={settled} columns={columns} scope="local" presentation="embedded" /> : null}
+        </Collapsible.Panel>
+      </Collapsible.Root> : null}
     </> : <InlineEmpty label={t("noResults")} />}
   </div>;
 }
