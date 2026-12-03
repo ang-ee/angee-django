@@ -131,7 +131,11 @@ returns `ctx.wait(until=deadline, state=...)`.
 A reader meets a run in words, and the engine owns them. A step row's name is
 `StepRun.label`: what its step calls it from its input (`Step.row_label`, which a
 step run once per map item implements, so each item reads as what it is), else its
-node's label, and never its key. A run's one line is `run_summary` in
+node's label, and never its key. A step whose row should say what it did, a count
+of what it was handed say, implements `row_label` too. On the run's Progress a
+mapping step whose items are listed is no row of its own: its items stand in its
+place, and it keeps a row only while it has none yet or holds something itself
+(an error, a note, a record). A run's one line is `run_summary` in
 [`timeline.py`](timeline.py), served as `summary`: its outcome, why it failed, or
 how far a mapped step is and what it waits on, naming the people asked when the
 reader may see the question. On a record's timeline a finished run folds under

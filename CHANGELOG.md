@@ -10,6 +10,12 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`, `angee.workflows_checklists`: **A run's Progress lists
+  what was done, not its plumbing.** A mapping step whose items are listed is no
+  row of its own; it keeps one while it has no items yet or holds an error, a
+  note or a record itself. Every step row is named by `StepRun.label`, so a step
+  can say what it did: the checklist bridge's collecting step reads "3 checks
+  could not be completed" in place of its name.
 - `angee.workflows`: **An operator's step configuration survives a re-applied
   declaration.** A changed workflow row used to install its draft over the stored
   one, so a value an operator had set on a step in the editor (which model

@@ -64,7 +64,9 @@ binding, and each item is its body's input:
 
 Routing the map's `failed` outcome is what lets one failing item leave the
 others running: the map collects it, and `checklist_unchecked` records "could
-not be checked" for it. Unrouted, a failing item fails the whole run.
+not be checked" for it. Unrouted, a failing item fails the whole run. To a
+reader of the run the checks are its rows: the map is no row of its own, and
+the collecting step's row reads what it did, "3 checks could not be completed".
 
 ## One principal
 

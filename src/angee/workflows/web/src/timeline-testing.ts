@@ -20,7 +20,7 @@ export function timelineFixture(state: TimelineState = "decision"): TimelineSele
     key, label, rank, plan, body_key: null, step_label: label, outcomes: [], item_counts: [], item_attempts: 0,
     step_run_id: plan === "certain" || plan === "optional" ? null : `wsr_${key}`,
     step_run: plan === "certain" || plan === "optional" ? null : {
-      id: `wsr_${key}`, status: plan === "done" ? "SUCCEEDED" : "WAITING", hold: plan === "done" ? null : "decision",
+      id: `wsr_${key}`, label, status: plan === "done" ? "SUCCEEDED" : "WAITING", hold: plan === "done" ? null : "decision",
       outcome: plan === "done" ? "done" : "", outcome_label: plan === "done" ? "Done" : "", failure_reason: null,
       wait_reason: "", notes: [], attempt: 1, page_index: 0, map_total: 0, map_settled: 0,
       created_at: at, updated_at: at, can_retry: false, requires_duplicate_acknowledgement: false,
