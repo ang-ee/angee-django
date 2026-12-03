@@ -600,6 +600,39 @@ def test_t19_database_result_error_preserves_final_body(execution, register_step
     assert Workflow.system_queryset().get(pk=workflow.pk).name == "Retained final write"
 
 
+def test_a_returned_delivery_leaves_a_row_someone_is_claiming(execution):
+    """Handing a delivery back waits a moment for the row, then leaves it and keeps the connection usable."""
+    actor, sent = execution
+    workflow = load_workflow(document("entry"), key="return_locked_row", actor=actor)
+    run = WorkflowRun.objects.start(workflow, actor=actor)
+    step_run = row(run)
+    locked, release = Event(), Event()
+
+    def claim_lock():
+        with transaction.atomic(), system_context(reason="test.concurrent_claim"):
+            StepRun.objects.filter(pk=step_run.pk).lock_if_supported().get()
+            locked.set()
+            assert release.wait(10)
+
+    def hand_back():
+        with system_context(reason="test.return_delivery"):
+            returned = StepRun.objects.filter(pk=step_run.pk).return_delivery()
+            # The connection is not left in a failed transaction or with the short lock timeout.
+            return returned, StepRun.objects.filter(pk=step_run.pk).count()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claimant = pool.submit(in_connection, claim_lock)
+        assert locked.wait(5)
+        try:
+            assert pool.submit(in_connection, hand_back).result(timeout=5) == (0, 1)
+            assert row(run).dispatched_at == step_run.dispatched_at
+        finally:
+            release.set()
+        claimant.result(timeout=5)
+    assert hand_back() == (1, 1)
+    assert row(run).dispatched_at < step_run.dispatched_at
+
+
 def test_commit_dispatch_skips_a_ready_row_locked_by_another_claim(execution):
     """A commit-time send never waits for another holder's step-row transaction."""
     actor, sent = execution
