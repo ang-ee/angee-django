@@ -94,6 +94,7 @@ class _Attachment:
     pending: dict[str, Any] = field(default_factory=dict)
     state: tuple[str, str | None] | None = None
     config_options: list[dict[str, Any]] | None = None
+    inspection: bool | None = None
 
     def observe(self, turn: Any) -> None:
         turn_id = str(turn.sqid)
@@ -487,6 +488,8 @@ class SessionAgent(ABC):
             )
             for sid, pk in candidates.items():
                 if pk in visible:
+                    # This notification already invalidates the previous projection.
+                    self.attachments[sid].inspection = None
                     await self._notify_access(sid, "changed")
                     await self._report_configuration(sid)
                 else:
@@ -514,10 +517,15 @@ class SessionAgent(ABC):
         """Check fresh participation before projecting even a prompt or state event."""
 
         try:
-            return await self._db(lambda: list(turn.public_updates(self.user, after=after)), thread_sensitive=False)
+            inspection, updates = await self._db(turn.acp_updates, self.user, after=after, thread_sensitive=False)
         except PermissionDenied:
             await self._revoke_attachment(session_id)
             return None
+        attachment = self.attachments[session_id]
+        previous, attachment.inspection = attachment.inspection, inspection
+        if previous is not None and previous != inspection:
+            await self._notify_access(session_id, "changed")
+        return updates
 
     async def _deliver(self, session_id: str, turn: Any, *, replay: bool = False) -> None:
         turn_id = str(turn.sqid)
@@ -739,7 +747,10 @@ class V2SessionAgent(SessionAgent):
     async def _echo_pending(self, session_id: str, turn: Any) -> bool:
         delivery = self.attachments[session_id].turns[str(turn.sqid)]
         if not delivery.prompt_sent:
-            if await self._read_updates(session_id, turn, after=delivery.updates) is None:
+            try:
+                await self._db(turn.require_access, "read", self.user, thread_sensitive=False)
+            except PermissionDenied:
+                await self._revoke_attachment(session_id)
                 return False
             await self._user_message(session_id, turn)
             delivery.prompt_sent = True
@@ -801,10 +812,10 @@ class V2SessionAgent(SessionAgent):
 
     @staticmethod
     def _v2_update(turn: Any, position: int, update: dict[str, Any]) -> dict[str, Any]:
-        """Adapt the public journal's original offsets to stable v2 message IDs."""
+        """Adapt the journal's original offsets to stable v2 message IDs."""
 
         match update["sessionUpdate"]:
-            case "agent_message_chunk":
+            case "agent_message_chunk" | "agent_thought_chunk":
                 return {**update, "messageId": message_id(turn.sqid, f"agent:{position}")}
             case "tool_call" | "tool_call_update":
                 return {**update, "sessionUpdate": "tool_call_update"}

@@ -3359,23 +3359,48 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         """
 
         self.require_access("read", actor)
+        yield from self._project_updates(actor, after=after, inspection=False)
+
+    def acp_updates(self, actor: Any, *, after: int = 0) -> tuple[bool, list[tuple[int, dict[str, Any]]]]:
+        """Return the current ACP audience and the journal projection it may receive."""
+
+        actor = self.require_access("read", actor)
+        inspection = self.has_access("read__updates")
+        return inspection, list(self._project_updates(actor, after=after, inspection=inspection))
+
+    def _project_updates(
+        self, actor: Any, *, after: int, inspection: bool,
+    ) -> Iterator[tuple[int, dict[str, Any]]]:
         updates = self._retained_updates()
         calls: dict[str, str] = {}
-        for position, call, status, published in self._tool_updates(updates):
-            opening = call not in calls
-            safe_id = calls.setdefault(call, message_id(self.sqid, f"tool:{position}"))
-            if position < after:
-                continue
-            public: dict[str, Any] = {
-                "sessionUpdate": "tool_call" if opening else "tool_call_update",
-                "toolCallId": safe_id,
-                "status": status,
-            }
-            if opening:
-                public["title"] = "Tool"
-            if sources := self._public_sources(published, actor):
-                public["_meta"] = {PUBLIC_SOURCES_META: sources}
-            yield position, public
+        for position, raw in enumerate(updates):
+            if tool := self._tool_update(raw):
+                call, status, published = tool
+                opening = call not in calls
+                safe_id = calls.setdefault(call, message_id(self.sqid, f"tool:{position}"))
+                if position < after:
+                    continue
+                update: dict[str, Any] = {
+                    "sessionUpdate": "tool_call" if opening else "tool_call_update",
+                    "toolCallId": safe_id,
+                    "status": status,
+                }
+                if opening:
+                    update["title"] = "Tool"
+                if inspection:
+                    tool_fields = ("title", "name", "kind", "rawInput", "rawOutput", "content", "locations")
+                    update.update({key: raw[key] for key in tool_fields if key in raw})
+                if sources := self._public_sources(published, actor):
+                    update["_meta"] = {PUBLIC_SOURCES_META: sources}
+                yield position, update
+            elif inspection and position >= after and raw.get("sessionUpdate") == "agent_thought_chunk":
+                content = raw.get("content")
+                if (
+                    isinstance(content, dict) and content.get("type") == "text"
+                    and isinstance(text := content.get("text"), str)
+                ):
+                    yield position, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}}
+
         if self.status == TurnStatus.COMPLETED and self.text and after <= len(updates):
             yield len(updates), {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": self.text},
@@ -3387,22 +3412,19 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         return type(self)._base_manager.using(self._state.db).values_list("updates", flat=True).get(pk=self.pk)
 
     @staticmethod
-    def _tool_updates(updates: Iterable[dict[str, Any]]) -> Iterator[tuple[int, str, str, Any]]:
-        """Read tool progress and source metadata explicitly published by completed calls."""
+    def _tool_update(update: dict[str, Any]) -> tuple[str, str, Any] | None:
+        """Parse tool progress and source metadata explicitly published by a completed call."""
 
-        for position, update in enumerate(updates):
-            kind = update.get("sessionUpdate")
-            call = update.get("toolCallId")
-            status = update.get("status")
-            if kind not in ("tool_call", "tool_call_update") or not isinstance(call, str):
-                continue
-            if status not in ("pending", "in_progress", "completed", "failed"):
-                continue
-            metadata = update.get("_meta")
-            sources = (
-                metadata.get(PUBLIC_SOURCES_META) if status == "completed" and isinstance(metadata, dict) else None
-            )
-            yield position, call, status, sources
+        kind = update.get("sessionUpdate")
+        call = update.get("toolCallId")
+        status = update.get("status")
+        if kind not in ("tool_call", "tool_call_update") or not isinstance(call, str):
+            return None
+        if status not in ("pending", "in_progress", "completed", "failed"):
+            return None
+        metadata = update.get("_meta")
+        sources = metadata.get(PUBLIC_SOURCES_META) if status == "completed" and isinstance(metadata, dict) else None
+        return call, status, sources
 
     @staticmethod
     def _source_references(references: Any) -> list[tuple[EvidenceReference, str]]:
@@ -3500,8 +3522,9 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
 
         session_key = EvidenceReference(model=session["model"], id=session["id"]).named_record
         candidates: dict[tuple[str, str], tuple[EvidenceReference, str]] = {}
-        for _, _, _, sources in self._tool_updates(self._retained_updates()):
-            if isinstance(sources, dict):
+        for update in self._retained_updates():
+            tool = self._tool_update(update)
+            if tool is not None and isinstance(sources := tool[2], dict):
                 for ref, label in self._source_references(sources.get("references")):
                     if ref.named_record != session_key:
                         candidates.setdefault(ref.named_record, (ref, label))
