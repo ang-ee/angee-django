@@ -23,6 +23,7 @@ from django.test.utils import CaptureQueriesContext
 from rebac import (
     RelationshipTuple,
     actor_context,
+    current_evaluator,
     system_context,
     to_object_ref,
     to_subject_ref,
@@ -185,6 +186,26 @@ def test_a_refresh_starts_one_run_for_the_record_as_the_workflow_principal(world
 
     _refresh(world, survey)
     assert len(_runs(survey)) == 1
+
+
+def test_a_refresh_reads_as_the_principal_inside_one_evaluator_scope(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The task that refreshes has no scope, so the refresh opens the one its permission reads share."""
+
+    survey = world.survey()
+    seen: list[Any] = []
+    manager = type(ChecklistResult.objects)
+    can_record = manager.can_record
+
+    def asked(self: Any, record: Any) -> bool:
+        seen.append(current_evaluator())
+        return bool(can_record(self, record))
+
+    monkeypatch.setattr(manager, "can_record", asked)
+    assert current_evaluator() is None
+    _refresh(world, survey)
+    assert seen and seen[0] is not None and len(_runs(survey)) == 1
 
 
 def test_asking_for_a_refresh_sends_one_task_after_commit(world: Any) -> None:

@@ -10,6 +10,23 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.base`, `angee.workflows`, `angee.workflows_checklists`,
+  `angee.decisions_messaging`, `angee.messaging`,
+  `angee.knowledge_integrate_notion`: **A reader's work outside a request
+  opens its evaluator scope.** A task has no REBAC
+  evaluator scope, and an empty `contextvars.Context` drops the caller's, so
+  each read there compiled the whole policy. A unit that reads as another
+  actor than its caller now opens a fresh scope each time: a trigger's
+  admission, a record's checklist refresh, each person's decision mail, a
+  message's declared delivery admission and the Notion binding pass. Work
+  that continues its caller's keeps the caller's scope through the new
+  `angee.base.permissions.ensure_evaluator_scope`: enabling a trigger,
+  revoking its grant, and a step body, where the runner uses it in place of
+  its own copy of the rule. On the test policies a
+  decision mail to two people takes a tenth fewer statements of a sixth less
+  text, a checklist refresh's largest statement is less than half its size
+  and a trigger admission's statements are a third smaller in total, for a
+  few more small reads.
 - `angee.checklists`: **The status rule checks each result's `read` and no
   longer states part of it itself.** It used to check the record's
   `target_read` once per record and, per result, `NOT EXISTS` over the

@@ -25,6 +25,7 @@ from rebac import (
     ObjectRef,
     RelationshipTuple,
     actor_context,
+    evaluator_scope,
     generic_target,
     resolve_subjects,
     system_context,
@@ -46,7 +47,7 @@ from angee.base.implementations import ImplBase, resolve_all_impl_classes
 from angee.base.managers import AngeeManager
 from angee.base.models.base import record_display_label
 from angee.base.models.identity import public_id_of
-from angee.base.permissions import effective_rebac_definition
+from angee.base.permissions import effective_rebac_definition, ensure_evaluator_scope
 from angee.base.querysets import AngeeQuerySet, by_key, row_lock_paths
 from angee.base.signals import connect_for_models
 from angee.iam.identity import group_subject_type, user_label
@@ -696,6 +697,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
             run_readers=tuple(sorted(set(readers))),
         )
 
+    @ensure_evaluator_scope()
     def enable(self, trigger: Any, *, actor: Any) -> Any:
         """Require workflow write and source-declared delegation authority."""
         if is_sudo():
@@ -727,6 +729,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
             current.refresh_from_db()
             return current
 
+    @ensure_evaluator_scope()
     def revoke_grant(
         self, trigger: Any, *, actor: Any, resource_type: str, resource_id: str, relation: str,
     ) -> Any:
@@ -767,6 +770,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
         apps.get_model("workflows", "TriggerEvent").objects.skip_pending_occurrences(trigger)
         self.reconcile_grants(trigger, ())
 
+    @evaluator_scope()
     def admit(self, event: Any) -> bool:
         """Lock the source record, trigger, then event and recheck current policy.
 
@@ -776,6 +780,9 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
         A schedule's occurrence has no record: its run has no subject and its
         request key is the occurrence instant.
         An isolated context drops a caller's ambient bypass before actor hooks.
+        One admission is one unit of the workflow principal's work: its permission
+        reads share an evaluator scope of their own, fresh for every event a drain
+        admits, so nothing decided for one event is kept for the next.
         """
         if is_sudo():
             return Context().run(self.admit, event)

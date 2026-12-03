@@ -18,10 +18,11 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import OperationalError, connection, transaction
 from django.db.models.functions import Now
 from django.utils import timezone
-from rebac import actor_context, current_evaluator, evaluator_scope, generic_target, system_context
+from rebac import actor_context, generic_target, system_context
 from rebac.actors import is_sudo
 
 from angee.base.exceptions import exception_text
+from angee.base.permissions import ensure_evaluator_scope
 from angee.base.signals import publish_change
 from angee.jobs.timeouts import task_time_budget
 from angee.provenance.context import changeset
@@ -168,9 +169,9 @@ class Runner:
         try:
             with (
                 database_timeout(ctx.step.timeout) if database else nullcontext()
-            ), (transaction.atomic() if database else nullcontext()), actor_context(ctx.actor), (
-                evaluator_scope() if current_evaluator() is None else nullcontext()
-            ), changeset(
+            ), (
+                transaction.atomic() if database else nullcontext()
+            ), actor_context(ctx.actor), ensure_evaluator_scope(), changeset(
                 fresh=True, activity="run", origin=ctx.run,
             ) as failed:
                 if is_sudo():
