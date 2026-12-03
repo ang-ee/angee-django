@@ -135,5 +135,5 @@ test("paging grant evidence preserves the pending grant target and paging focus"
   await waitFor(() => expect(panel.getByRole("button", { name: "Previous grants" }).getAttribute("aria-disabled")).not.toBe("true"));
   expect(document.activeElement).toBe(next);
   expect(panel.getByRole("button", { name: "Manage record access" })).toBe(manage);
-  expect(panel.getByRole("combobox", { name: "Record" }).textContent).toContain(selected.title);
+  expect(panel.getByRole("combobox", { name: `Record: ${selected.title}` }).textContent).toContain(selected.title);
 });
