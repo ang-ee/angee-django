@@ -1,18 +1,15 @@
 import * as React from "react";
 import { AuthStateProvider } from "@angee/app";
 import { RoutedRuntimeFixture, storyAppearance, type GraphQLWireRequest, type RuntimeFixtureProps } from "@angee/storybook/testing";
-import { FORM_CONTAINERS, PaneToolbarHost, RegisteredFormView, containersFromChildren, pathnameChanges } from "@angee/ui";
+import { PaneToolbarHost, RegisteredFormView, pathnameChanges } from "@angee/ui";
 
 import {
   COMPOSER_ROUTE_HREF, MESSAGE, THREAD, composerFixture, composerRuntime,
   type ComposerFixture, type ComposerFixtureCall, type ComposerSeat,
 } from "./compose.fixtures.test-support";
-import { messageForm, messageSections } from "./MessageForm";
+import { messageForm } from "./MessageForm";
 import { NewMessageAction } from "./NewMessageAction";
 import { ThreadTranscript, type ThreadTranscriptProps, type ThreadTranscriptReply } from "./ThreadTranscript";
-
-/** The messaging fragment's own Message sections, composed as the app composes them. */
-const MESSAGE_CONTAINERS = containersFromChildren(FORM_CONTAINERS, { "messaging.Message#sections": messageSections });
 
 export default {
   title: "Messaging/Compose",
@@ -119,7 +116,7 @@ export function ComposerStory({
         </PaneToolbarHost>
       </div>;
   return <RoutedRuntimeFixture appearance={appearance} activeSchema="console" schemas={fixture.schemas}
-    collectionPath={collectionPath} runtime={{ ...composerRuntime(seat, preview), forms: { "messaging.Message": messageForm }, containers: MESSAGE_CONTAINERS }}
+    collectionPath={collectionPath} runtime={{ ...composerRuntime(seat, preview), forms: { "messaging.Message": messageForm } }}
     resourceName={surface === "message-page" ? "messaging.Message" : undefined} queryClient={queryClient}
     notificationProvider={notificationProvider}>
     {/* The transcript reads its feed as the signed-in person. */}
