@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from os import PathLike
 from pathlib import Path
@@ -13,7 +14,16 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import models
 from django.db.models.query import EmptyQuerySet
-from rebac import PermissionDenied, SubjectRef, check_new, current_actor, proposed_forward_relationships, to_subject_ref
+from rebac import (
+    PermissionDenied,
+    SubjectRef,
+    check_new,
+    current_actor,
+    current_evaluator,
+    evaluator_scope,
+    proposed_forward_relationships,
+    to_subject_ref,
+)
 from rebac import user_subject_type as _user_subject_type
 from rebac.backends import backend
 from rebac.managers import RebacQuerySet
@@ -40,6 +50,26 @@ class RecordGrant(NamedTuple):
 
     permission: str
     label: str | None = None
+
+
+@contextmanager
+def ensure_evaluator_scope() -> Iterator[None]:
+    """Give work that continues its caller's the evaluator scope its permission reads share.
+
+    A scope the caller holds is kept; without one a fresh scope lasts for the
+    block. A request opens one. A task, a receiver that runs after commit and
+    code re-entered through an empty ``contextvars.Context`` have none, and
+    REBAC then compiles each read from the whole policy. A scope keeps what it
+    decided until it ends, so it serves one unit of work: a unit that reads as
+    another actor than its caller, one item of a loop over records or readers
+    above all, opens REBAC's own fresh ``evaluator_scope()`` instead.
+    """
+
+    if current_evaluator() is not None:
+        yield
+        return
+    with evaluator_scope():
+        yield
 
 
 def declared_grants(model: type[models.Model]) -> dict[str, RecordGrant]:

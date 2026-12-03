@@ -31,7 +31,7 @@ from django.db.models import F, prefetch_related_objects
 from django.utils import timezone, translation
 from django.utils.html import escape
 from django.views.decorators.debug import sensitive_variables
-from rebac import system_context
+from rebac import evaluator_scope, system_context
 
 from angee.base.fields.state import StateField
 from angee.base.managers import AngeeManager
@@ -782,6 +782,7 @@ def _refused(user: Any, key: str, codes: frozenset[str]) -> Mailed:
 
 
 @sensitive_variables()
+@evaluator_scope()
 def _mail_one(
     ledger: MailNoticeManager[Any], user: Any, *, key: str, run: _Run,
     values: Callable[[], dict[str, Any] | None], replacing: Any = None, **identity: Any,
@@ -805,7 +806,9 @@ def _mail_one(
     next run mails the person; a notice another run wrote or replaced first is
     ``already``, and this run's message rolls back with this notice. The transaction
     is durable, never a savepoint: inside an outer transaction the send's delivery
-    would wait for it, and one person's failure would roll the others back.
+    would wait for it, and one person's failure would roll the others back. One
+    person's mail is one unit of that reader's work: its permission reads share an
+    evaluator scope of their own, fresh for every person a run mails.
     """
 
     messages = apps.get_model("messaging", "Message").objects

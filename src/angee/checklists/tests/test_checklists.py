@@ -45,7 +45,6 @@ from angee.checklists.managers import (
     checklist_category_status,
     checklist_next_blocking,
     checklist_status,
-    read_decomposes,
 )
 from angee.checklists.models import ChecklistMixin
 from angee.checklists.schema import ChecklistNode, ChecklistResultChangeGate, resource_filters
@@ -939,37 +938,46 @@ def _override(permission: str, kind: str, expression: str) -> SchemaOverride:
 
 
 @pytest.mark.parametrize(
-    ("permission", "kind", "expression"),
+    ("kind", "expression", "shown"),
     [
-        pytest.param("read", SchemaOverride.KIND_TIGHTEN, "nil", id="tightened-read"),
+        pytest.param(SchemaOverride.KIND_TIGHTEN, "nil", {"writer": set(), "reader": set()}, id="tightened"),
         pytest.param(
-            "target_read", SchemaOverride.KIND_EXTEND, "evidence->record_read", id="target-read-off-the-record"
+            SchemaOverride.KIND_EXTEND,
+            "target_read",
+            {"writer": {"owner", "signature"}, "reader": {"owner", "signature"}},
+            id="extended-past-hidden-evidence",
         ),
-        pytest.param("target_read", SchemaOverride.KIND_EXTEND, "evidence_hidden", id="target-read-named-per-result"),
     ],
 )
-def test_statuses_fall_back_to_read_when_the_policy_no_longer_decomposes_it(
+def test_statuses_show_what_the_effective_read_admits_under_an_override(
     world: Any,
-    permission: str,
     kind: str,
     expression: str,
+    shown: dict[str, set[str]],
 ) -> None:
+    """The rule checks each result's ``read`` and states no part of it itself, so an override is simply followed."""
+
     _record(world, "owner", "passed", evidence=(world.report,))
     _record(world, "signature", "risk", "Recorded without evidence.")
-    assert read_decomposes()
-    override = _override(permission, kind, expression)
+    readers = {"writer": world.writer, "reader": world.reader}
+
+    def statuses() -> dict[str, set[str]]:
+        return {
+            name: {key for key, status in _statuses(_assess(world, actor)).items() if status != "not_checked"}
+            for name, actor in readers.items()
+        }
+
+    assert statuses() == {"writer": {"owner", "signature"}, "reader": {"signature"}}
+    override = _override("read", kind, expression)
     try:
-        assert not read_decomposes()
-        for actor in (world.writer, world.reader):
-            readable = set(
-                ChecklistResult.objects.with_actor(actor).with_action("read").values_list("key", flat=True),
-            )
-            statuses = _statuses(_assess(world, actor))
-            assert {key for key, status in statuses.items() if status != "not_checked"} == readable, actor
+        assert statuses() == shown
+        for name, actor in readers.items():
+            readable = ChecklistResult.objects.with_actor(actor).with_action("read").values_list("key", flat=True)
+            assert set(readable) == shown[name], name
             _assert_parity(world, actor)
     finally:
         override.delete()
-    assert read_decomposes()
+    assert statuses() == {"writer": {"owner", "signature"}, "reader": {"signature"}}
 
 
 def test_edges_with_a_teardown_never_block_their_targets_deletion(db: None) -> None:

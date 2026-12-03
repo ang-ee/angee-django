@@ -29,6 +29,7 @@ from angee.jobs.enqueue import celery_app
 from angee.jobs.testing import capture_task_sends
 from angee.workflows import managers as managers_module
 from angee.workflows import models as models_module
+from angee.workflows import transactions as transactions_module
 from angee.workflows.definition import Definition, DefinitionInvalid
 from angee.workflows.managers import StepAttemptQuerySet, StepRunQuerySet
 from angee.workflows.runner import runner
@@ -803,17 +804,56 @@ def test_holder_resend_refreshes_backlogged_ready_row_before_tick(execution, set
 
 @pytest.mark.django_db(transaction=True)
 def test_nested_holds_dispatch_each_ready_row_once(execution):
-    """The outer hold owns one delivery callback for a nested run lock."""
+    """The outer hold owns one delivery callback for a nested run lock, and sends what has no live copy."""
     actor, sent = execution
     workflow = load_workflow(document("entry"), key="nested_dispatch", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
+    assert [name for name, _ in sent] == ["workflows.execute"]
     sent.clear()
 
-    with WorkflowRun.objects.lock_run(run.pk):
+    def hold():
         with WorkflowRun.objects.lock_run(run.pk):
-            assert StepRun.system_queryset().filter(run=run, status=StepRunStatus.READY).count() == 1
+            with WorkflowRun.objects.lock_run(run.pk):
+                assert StepRun.system_queryset().filter(run=run, status=StepRunStatus.READY).count() == 1
 
+    # The row's copy was sent when the run started: a scope that only passes by sends no second one.
+    hold()
+    assert sent == []
+    with system_context(reason="test.nested_dispatch"):
+        StepRun.objects.filter(run=run).update(dispatched_at=Now() - timedelta(seconds=61))
+    hold()
     assert [name for name, _ in sent] == ["workflows.execute"]
+    hold()
+    assert [name for name, _ in sent] == ["workflows.execute"]
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_copy_that_finds_its_run_at_work_hands_its_delivery_back(execution, monkeypatch):
+    """The copy is used up without running; the row then counts as having none, so the holder's commit sends it."""
+    actor, sent = execution
+    workflow = load_workflow(document("entry"), key="busy_run", actor=actor)
+    run = WorkflowRun.objects.start(workflow, actor=actor)
+    step_run = StepRun.system_queryset().get(run=run)
+    sent.clear()
+    runs = type(WorkflowRun.objects.all())
+    lock_run = runs.lock_run
+
+    @contextmanager
+    def at_work_elsewhere(self, run_id, **options):
+        yield None
+
+    monkeypatch.setattr(runs, "lock_run", at_work_elsewhere)
+    assert runner.execute(step_run.pk) is False
+    monkeypatch.setattr(runs, "lock_run", lock_run)
+    retained = StepRun.system_queryset().get(pk=step_run.pk)
+    assert retained.status == StepRunStatus.READY and retained.dispatches == 0
+    assert retained.dispatched_at < step_run.dispatched_at and sent == []
+
+    with WorkflowRun.objects.lock_run(run.pk):
+        pass
+    assert [envelope["kwargs"]["step_run_id"] for _, envelope in sent] == [step_run.pk]
+    assert StepRun.system_queryset().get(pk=step_run.pk).dispatched_at > step_run.dispatched_at
+    assert runner.redispatch() == 0 and runner.execute(step_run.pk)
 
 
 def test_t19_result_binding_error_preserves_successful_body(execution, register_step, monkeypatch, caplog):
@@ -1018,6 +1058,32 @@ def test_retryable_database_failure_records_attempt_and_schedules_retry(executio
     attempt = StepAttempt.system_queryset().get(step_run=step_run)
     assert attempt.result == "failed" and "Transient database failure" in attempt.error
     assert Workflow.system_queryset().get(pk=workflow.pk).name != "Rolled back"
+
+
+@pytest.mark.parametrize("sqlstate", ["57014", "40P01", "55P03"])
+def test_a_retryable_database_failure_is_told_to_a_reader_in_the_engines_words(execution, register_step, sqlstate):
+    """The driver's text names statements and settings: it stays on the attempt, for whoever operates the run."""
+    actor, _ = execution
+    workflow = load_workflow(document("entry"), key=f"reader_words_{sqlstate}", actor=actor)
+    run = WorkflowRun.objects.start(workflow, actor=actor)
+
+    class Failing(Echo):
+        retry = RetryPolicy(max_attempts=1)
+
+        def run(self, ctx):
+            raise OperationalError("canceling statement due to statement timeout") from psycopg.errors.lookup(
+                sqlstate,
+            )("Injected failure.")
+
+    register_step(Failing)
+    step_run = StepRun.system_queryset().get(run=run)
+    assert runner.execute(step_run.pk)
+    retained = StepRun.system_queryset().get(pk=step_run.pk)
+    assert retained.status == StepRunStatus.FAILED
+    assert retained.output["error"] == transactions_module.RETRYABLE_REASONS[sqlstate]
+    assert retained.failure_reason == WorkflowRun.system_queryset().get(pk=run.pk).failure_reason
+    assert "canceling statement" not in retained.failure_reason
+    assert "canceling statement" in StepAttempt.system_queryset().get(step_run=step_run).error
 
 
 def test_soft_time_limit_records_timed_out_and_keeps_input(execution, register_step):
