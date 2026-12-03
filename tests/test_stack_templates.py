@@ -16,7 +16,6 @@ import fnmatch
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import textwrap
@@ -57,6 +56,7 @@ STAGING_STACK_GITIGNORE = STAGING_TEMPLATE.with_name(".gitignore.jinja")
 STAGING_PACKAGE_TEMPLATE = STAGING_TEMPLATE.with_name("package.json.jinja")
 STAGING_TEMPLATES_SYMLINK = STAGING_TEMPLATE.with_name("templates")
 SHARED_BODY = ROOT / "templates" / "stacks" / "_shared" / "stack-body.yaml.jinja"
+WORKFLOW_CAPACITY_VALIDATOR = SHARED_BODY.with_name("celery-workflow-concurrency-validator.jinja")
 SHARED_PNPM_WORKSPACE = SHARED_BODY.with_name("pnpm-workspace.yaml.jinja")
 SRC_WORKSPACE_COPIER = ROOT / "templates" / "workspaces" / "src" / "copier.yml"
 SHARED_AGENTS = ROOT / "templates" / "stacks" / "_shared" / "AGENTS.md.jinja"
@@ -147,6 +147,7 @@ def _render_stack_manifest(
     text = _render_length_products(text, variables)
     for key, value in variables.items():
         text = text.replace(f"{{{{ {key} }}}}", value)
+        text = text.replace(f"{{{{ {key}|to_json }}}}", json.dumps(value))
     assert "{{" not in text, text
     assert "{%" not in text, text
     blank_env_lines = _frontend_env_blank_lines(text)
@@ -892,8 +893,9 @@ def test_local_stack_renders_single_caddy_frontend_ingress() -> None:
     assert "redis" in stack["services"]
     assert stack["services"]["django"]["env"]["REDIS_URL"] == "redis://redis:6379/0"
     assert stack["services"]["django"]["env"]["CELERY_BROKER_URL"] == "redis://redis:6379/1"
-    assert "python manage.py celery worker" in stack["services"]["celery-worker"]["command"][-1]
-    assert "python manage.py celery worker --beat" in stack["services"]["celery-worker"]["command"][-1]
+    assert stack["services"]["celery-worker"]["command"][:8] == [
+        "uv", "run", "--no-sync", "python", "manage.py", "celery", "worker", "--beat",
+    ]
 
     caddy = stack["services"]["caddy"]
     assert caddy["ports"] == ["5173:80"]
@@ -1923,10 +1925,9 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
     assert django["env"]["ANGEE_OPERATOR_URL"] == "http://operator:9000"
     assert django["ready"] == DJANGO_READY
     assert django["after"] == ["provision"]
-    for name in ("celery-worker",):
-        celery_command = stack["services"][name]["command"][-1]
-        assert "exec uv run --no-sync python manage.py celery" in celery_command
-        assert stack["services"][name]["after"] == ["provision", "redis"]
+    celery_worker = stack["services"]["celery-worker"]
+    assert celery_worker["command"][:7] == ["uv", "run", "--no-sync", "python", "manage.py", "celery", "worker"]
+    assert celery_worker["after"] == ["provision", "redis"]
 
     frontend = stack["services"]["frontend"]
     assert frontend["image"] == "node:22-bookworm-slim"
@@ -2587,15 +2588,13 @@ def test_celery_queues_share_one_queue_worker_in_both_modes() -> None:
     dev_docker = _render_dev_docker_stack(celery_queues="whatsapp")
     dev_docker_service = dev_docker["services"]["celery-queues"]
     assert dev_docker_service["runtime"] == "container"
-    assert "exec uv run --no-sync python manage.py celery" in dev_docker_service["command"][-1]
-    assert "worker -Q whatsapp --pool threads --concurrency 8" in dev_docker_service["command"][-1]
+    assert dev_docker_service["command"] == command
     assert dev_docker_service["env"] == dev_docker["services"]["celery-worker"]["env"]
 
     local = _render_local_stack(celery_queues="whatsapp")
     local_service = local["services"]["celery-queues"]
     assert local_service["runtime"] == "container"
-    exec_line = local_service["command"][-1]
-    assert "worker -Q whatsapp --pool threads --concurrency 8" in exec_line
+    assert local_service["command"] == command
     assert local_service["image"] == local["services"]["celery-worker"]["image"]
 
     # More queues join the same worker with 8 threads each; the shared worker stays untouched.
@@ -3353,7 +3352,7 @@ def test_the_shared_celery_worker_runs_a_bounded_prefork_pool(render) -> None:
 @pytest.mark.parametrize(
     "render", [_render_dev_stack, _render_dev_docker_stack, _render_local_stack, _render_staging_stack],
 )
-@pytest.mark.parametrize("queues", ["", "reports"])
+@pytest.mark.parametrize("queues", ["", 'reports,priority "jobs";queue'])
 def test_workflow_worker_has_isolated_capacity_and_shares_the_python_lifecycle(render, queues: str) -> None:
     stack = render(celery_queues=queues, celery_workflow_concurrency=3)
     services, jobs = stack["services"], stack["jobs"]
@@ -3377,9 +3376,8 @@ def test_workflow_worker_has_isolated_capacity_and_shares_the_python_lifecycle(r
         assert node["env"]["ANGEE_WORKFLOW_QUEUE"] == "workflows"
 
     commands = {name: services[name]["command"] for name in roles}
-    if workflow["runtime"] == "container":
-        commands = {name: shlex.split(command[-1]) for name, command in commands.items()}
     for name, command in commands.items():
+        assert command[:7] == ["uv", "run", "--no-sync", "python", "manage.py", "celery", "worker"]
         assert command[command.index("--hostname") + 1] == f"{name}@%h"
     assert [name for name, command in commands.items() if "--beat" in command] == ["celery-worker"]
     general_command = commands["celery-worker"]
@@ -3390,6 +3388,9 @@ def test_workflow_worker_has_isolated_capacity_and_shares_the_python_lifecycle(r
     pool = workflow_command[workflow_command.index("--pool") + 1]
     assert get_implementation(pool) is get_implementation("prefork")
     assert workflow_command[workflow_command.index("--concurrency") + 1] == "3"
+    if queues:
+        queue_command = commands["celery-queues"]
+        assert queue_command[queue_command.index("-Q") + 1] == queues
 
 
 @pytest.mark.parametrize(
@@ -3411,6 +3412,10 @@ def test_default_workflow_capacity_preserves_extra_queues(render) -> None:
 def test_workflow_capacity_question_rejects_negative_capacity_and_the_reserved_queue(path: Path) -> None:
     question = yaml.safe_load(path.read_text(encoding="utf-8"))["celery_workflow_concurrency"]
     assert (question["type"], question["default"]) == ("int", 0)
+    include = _INCLUDE.fullmatch(question["validator"])
+    assert include is not None
+    assert (path.parent / include[1]).resolve() == WORKFLOW_CAPACITY_VALIDATOR
+    validator = WORKFLOW_CAPACITY_VALIDATOR.read_text(encoding="utf-8")
     for enabled, concurrency, queues, error in (
         (True, -1, "", "nonnegative"),
         (True, 2, "workflows,reports", "Remove workflows"),
@@ -3424,8 +3429,7 @@ def test_workflow_capacity_question_rejects_negative_capacity_and_the_reserved_q
             "celery_workflow_concurrency": str(concurrency),
             "celery_queues": queues,
         }
-        validator = _render_item_loops(question["validator"], variables)
-        message = _render_conditionals(validator, variables).strip()
+        message = _render_conditionals(_render_item_loops(validator, variables), variables).strip()
         assert error in message if error else not message
 
 
