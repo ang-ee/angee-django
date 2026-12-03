@@ -10,6 +10,18 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.decisions_messaging`, `angee.decisions`: **A decision mail prints a value
+  as a value and says where it came from on its own line.** The suffixes
+  "(correction)" and "(unverified)" are gone from values and table captions. Under
+  the facts the question part prints one line per origin, naming its facts: "Set by
+  a person: …" and "Not confirmed: …" (`fact_origins`, as `question.origins`;
+  `FactPacket.origins` for a product's own packet). "Set by a person" also covers a
+  value a person kept, which "correction" did not. `DecisionFact.authority_word` is
+  now `authority_note` and returns these phrases; the stored and served authority
+  values are unchanged. The card says the same words. The shipped samples describe
+  a venue booking and name no product's records. **Upgrade:** an override of the
+  question part or of a decision template shows the new lines once it prints
+  `question.origins`; reload resources to take the shipped rows.
 - `angee.workflows_checklists` (new), `angee.checklists`, `angee.decisions`, `angee.base`: **A record's
   checklist items can run in one workflow run per content token.** A model
   composes `ChecklistRunSubject`, names its check workflow and implements

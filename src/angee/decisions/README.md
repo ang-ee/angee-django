@@ -70,10 +70,12 @@ fact's value: a plain value as the card writes it without a widget (object keys 
 card's placeholder), a widget fact's bare value, and a table, which the card draws as
 a table, as its own line: its rows joined by `;`, their cells by ` · `.
 `fact.text_rows()` is a table's rows with each cell in that form; only a table has
-rows. `fact.authority_word` is the word that marks a value that is not the source's
-("correction", "unverified"), one per `FactAuthority` member; the card says the same
-words. It is a gettext string and no catalog ships, so it reads in English until a
-deployment provides one.
+rows. `fact.authority_note` is what to say of a value that is not the source's: "Set
+by a person" for one a person stated, whether they changed it or kept it, and "Not
+confirmed" for one read or derived that nobody confirmed. There is one phrase per
+`FactAuthority` member, and the card says the same words. A value stays a value: the
+phrase goes beside it, never inside it. It is a gettext string and no catalog ships,
+so it reads in English until a deployment provides one.
 `decision.get_absolute_url()` is the question's console path,
 `/decisions/<public id>`: the [web fragment's](web/README.md) record route, which a
 link sent outside the app joins to the public origin.
