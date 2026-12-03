@@ -224,6 +224,12 @@ export function ChecklistSection({ checklist, isFetching = false, error = null, 
   }, [checklist]);
   const open = rows.filter((item) => !isSettled(item));
   const settled = rows.filter(isSettled);
+  // A check that does not apply did not pass: the folded count says each apart.
+  const inapplicable = settled.filter((item) => item.status === "not_applicable").length;
+  const settledLabel = [
+    settled.length - inapplicable ? t("settled", { count: settled.length - inapplicable }) : null,
+    inapplicable ? t("settledNotApplicable", { count: inapplicable }) : null,
+  ].filter(Boolean).join(" · ");
   // `undefined` is unread and `null` read and absent: only a read checklist may say nothing was checked.
   const loading = !checklist && !error && (isFetching || checklist === undefined);
   return <div className="space-y-4">
@@ -243,7 +249,7 @@ export function ChecklistSection({ checklist, isFetching = false, error = null, 
         : rows.length ? <InlineEmpty label={t("nothingOpen")} /> : <InlineEmpty label={t("noResults")} />}
       {settled.length ? <Collapsible.Root open={showSettled} onOpenChange={setShowSettled}>
         <Collapsible.Trigger render={<Button size="sm" variant="ghost" />}>
-          <Collapsible.Icon />{t("settled", { count: settled.length })}
+          <Collapsible.Icon />{settledLabel}
         </Collapsible.Trigger>
         <Collapsible.Panel>
           {showSettled ? <RowsListView rows={settled} columns={columns} scope="local" presentation="embedded" /> : null}

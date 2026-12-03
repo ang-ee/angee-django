@@ -10,6 +10,10 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `@angee/checklists`: **The record's settled checks say passed and not
+  applicable apart.** The folded count read "18 checks passed" for twelve
+  passed and six that do not apply; it now reads "12 checks passed · 6 not
+  applicable", as the decision mails count them.
 - `@angee/checklists`: **The record's checks say "Loading checks…" or
   "Nothing has been checked yet.", never both.** The section showed the
   empty text whenever it had no checklist, also while the first read was in

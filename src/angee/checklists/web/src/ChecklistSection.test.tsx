@@ -33,3 +33,17 @@ test("a failed read shows its error, without loading or saying nothing was check
   expect(screen.queryByText(LOADING)).toBeNull();
   expect(screen.queryByText("Nothing has been checked yet.")).toBeNull();
 });
+
+test("the folded count says passed and not applicable checks apart", () => {
+  const item = { category: null, blocking: false, detail: "", stale: false, recorded_at: null, evidence: [], waiting: null };
+  const checklist = {
+    status: "passed", detail: "", complete: true, stale: false, recorded_at: null, groups: [],
+    items: [
+      { ...item, key: "a", label: "A", status: "passed" }, { ...item, key: "b", label: "B", status: "passed" },
+      { ...item, key: "c", label: "C", status: "not_applicable" },
+    ],
+  };
+  render(<Provider><ChecklistSection checklist={checklist} /></Provider>);
+  expect(screen.getByText("2 checks passed · 1 not applicable")).toBeTruthy();
+  expect(screen.queryByText("3 checks passed")).toBeNull();
+});
