@@ -1,9 +1,10 @@
 import * as React from "react";
-import { PrincipalGrants, ShareAccessTarget } from "@angee/iam";
+import { PrincipalGrants, ShareAccessTarget, ShareRecordButton } from "@angee/iam";
 import { useSchemaFieldMetadata } from "@angee/metadata";
 import { useAuthoredQuery } from "@angee/refine";
 import {
-  ActionTrigger, Button, Dialog, ErrorBanner, InlineEmpty, LoadingPanel, SectionHeading, useUiT,
+  ActionTrigger, Alert, Button, Dialog, ErrorBanner, Glyph, InlineEmpty, LoadingPanel, SectionHeading, Tooltip, useUiT,
+  isFeedbackIntent, textRoleVariants, useStatusTone, type FeedbackIntent,
 } from "@angee/ui";
 
 import { AGENT_SESSION_MODEL, AgentSessionAccessDocument, type AgentChatView, type AgentSessionAccess } from "../documents";
@@ -65,7 +66,18 @@ function useViewStatusLabel(status: AccessStatus | undefined, view: AgentChatVie
   }
 }
 
-/** Keep the access verdict visible beside the current view attachment. */
+/** Resolve a verdict's alert tone through the composed status vocabulary. */
+function useAccessTone(): (status: AccessStatus | undefined) => FeedbackIntent {
+  const tone = useStatusTone();
+  return (status) => {
+    const resolved = tone(status ? `agent_access_${status}` : undefined);
+    return isFeedbackIntent(resolved) ? resolved : "info";
+  };
+}
+
+const BLOCKED: ReadonlySet<AccessStatus | undefined> = new Set(["DENIED", "RESTRICTED", "FAILED"]);
+
+/** Beside the current view attachment: a blocked verdict is an alert; any other verdict is a quiet caption. */
 export function CurrentViewAccessHint({ view, status, buttonRef, onOpen }: {
   view: AgentChatView;
   status: AccessStatus | undefined;
@@ -74,10 +86,17 @@ export function CurrentViewAccessHint({ view, status, buttonRef, onOpen }: {
 }): React.ReactNode {
   const t = useAgentsT();
   const label = useViewStatusLabel(status, view);
-  return label ? <div className="flex flex-wrap items-center gap-x-2">
-    <span role="status" className="text-12 text-fg-muted">{label}</span>
-    <Button ref={buttonRef} type="button" variant="ghost" size="sm" onClick={onOpen}>{t("access.title")}</Button>
-  </div> : null;
+  const tone = useAccessTone();
+  const blocked = BLOCKED.has(status);
+  if (!label) return null;
+  // One stable tree for every verdict: the button keeps its element (and focus return) while
+  // the verdict moves through checking. Only a blocked verdict is loud; the rest stay a caption.
+  return <div className="flex flex-wrap items-center gap-2">
+    {blocked ? <Alert role="status" tone={tone(status)} className="min-w-0 flex-1">{label}</Alert>
+      : <span role="status" className={textRoleVariants({ role: "caption" })}>{label}</span>}
+    <Button ref={buttonRef} type="button" variant={blocked ? "secondary" : "ghost"} size="sm"
+      onClick={onOpen}>{t("access.title")}</Button>
+  </div>;
 }
 
 export function AgentDataAccessAction({ onOpen }: { onOpen: () => void }): React.ReactElement {
@@ -99,6 +118,11 @@ export function AgentDataAccessDialog({ open, onOpenChange, sessionId, agentLabe
   const t = useAgentsT();
   const uiT = useUiT();
   const label = useViewStatusLabel(current.status, view);
+  const tone = useAccessTone();
+  const recipient = useSessionRecipient(open ? sessionId : null, agentLabel);
+  const currentShare = recipient && current.recordAvailable && view?.kind === "record" && view.sqid ? <CurrentRecordShare
+    key={JSON.stringify([view.type, view.sqid, recipient.subject])} type={view.type} id={view.sqid}
+    recipient={recipient} granted={current.status === "READABLE"} /> : undefined;
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog.Portal>
       <Dialog.Backdrop />
@@ -111,15 +135,11 @@ export function AgentDataAccessDialog({ open, onOpenChange, sessionId, agentLabe
           <Dialog.Description>{t("access.scope", { name: agentLabel })}</Dialog.Description>
         </Dialog.Header>
         <Dialog.Body className="grid gap-4">
-          {view && label ? <section className="grid gap-2">
-            <SectionHeading label={t("access.currentView")} />
-            {current.status === "FAILED" ? <ErrorBanner description={label}
-              actions={<Button type="button" size="sm" onClick={current.retry}>{uiT("collection.retry")}</Button>} />
-              : <p role="status" className="text-sm text-fg-muted">{label}</p>}
-          </section> : null}
+          {view && label ? current.status === "FAILED" ? <ErrorBanner description={label}
+            actions={<Button type="button" size="sm" onClick={current.retry}>{uiT("collection.retry")}</Button>} />
+            : <Alert role="status" tone={tone(current.status)} actions={currentShare}>{label}</Alert> : null}
           {open && sessionId ? <SessionGrantInventory key={sessionId} sessionId={sessionId}
-            agentLabel={agentLabel} view={view} refreshCurrent={current.status ? current.retry : undefined}
-            currentViewAvailable={current.recordAvailable} />
+            agentLabel={agentLabel} refreshCurrent={current.status ? current.retry : undefined} />
             : open && !label ? <InlineEmpty label={t("access.noSession")} /> : null}
           {startFailed ? <ErrorBanner description={t("access.startFailed")} /> : null}
           {open && !sessionId && onStart ? <div>
@@ -131,11 +151,29 @@ export function AgentDataAccessDialog({ open, onOpenChange, sessionId, agentLabe
   </Dialog.Root>;
 }
 
-function SessionGrantInventory({ sessionId, agentLabel, view, currentViewAvailable, refreshCurrent }: {
+type SessionRecipient = { subject: string; label: string; type: string; relation: string };
+
+/** The agent's access subject; shares the inventory read's cache entry. */
+function useSessionRecipient(sessionId: string | null, agentLabel: string): SessionRecipient | undefined {
+  const { query } = useSessionDataAccess(sessionId, undefined, sessionId ? 0 : undefined);
+  const access = query.data?.agent_session_access;
+  return access ? { subject: access.subject, label: agentLabel, type: access.subject_type, relation: access.subject_relation } : undefined;
+}
+
+/** The current record's share action sits on its status: primary while the agent cannot read it. */
+function CurrentRecordShare({ type, id, recipient, granted }: {
+  type: string; id: string; recipient: SessionRecipient; granted: boolean;
+}): React.ReactElement | null {
+  const t = useAgentsT();
+  const { resources } = useSchemaFieldMetadata();
+  const model = resources.find((resource) => resource.resourceType === type)?.modelLabel;
+  return model ? <ShareRecordButton model={model} id={id} recipient={recipient}
+    variant={granted ? "secondary" : "primary"}>{t(granted ? "access.manageCurrent" : "access.grantCurrent")}</ShareRecordButton> : null;
+}
+
+function SessionGrantInventory({ sessionId, agentLabel, refreshCurrent }: {
   sessionId: string;
   agentLabel: string;
-  view?: AgentChatView;
-  currentViewAvailable: boolean;
   refreshCurrent?: () => void;
 }): React.ReactElement {
   const t = useAgentsT();
@@ -153,20 +191,18 @@ function SessionGrantInventory({ sessionId, agentLabel, view, currentViewAvailab
   const next = access?.next_grant_offset;
   const loading = query.isFetching || query.isPlaceholderData;
   return <>
-    {recipient ? <ShareAccessTarget key={JSON.stringify([view?.type, view?.sqid, recipient.subject])}
-      recipient={recipient} current={currentViewAvailable && view?.kind === "record" && view.sqid
-        ? { type: view.type, id: view.sqid } : undefined} /> : null}
+    {recipient ? <ShareAccessTarget key={recipient.subject} recipient={recipient} /> : null}
     <section className="grid gap-2">
       <div className="flex items-center justify-between gap-2">
-        <SectionHeading label={t("access.inventory")} />
-        <Button type="button" variant="ghost" size="sm" disabled={loading} onClick={refresh}>{t("access.refresh")}</Button>
+        <SectionHeading presentation="title" label={t("access.inventory")} hint={t("access.inventoryDescription")} />
+        <Tooltip label={t("access.refresh")}>
+          <Button type="button" variant="ghost" size="iconSm" aria-label={t("access.refresh")} disabled={loading}
+            onClick={refresh}><Glyph decorative name="refresh" /></Button>
+        </Tooltip>
       </div>
       {loading || !access ? <LoadingPanel loadingLabel={t("access.checking")} />
         : access.grants == null ? <InlineEmpty label={t("access.inventoryUnavailable")} />
-        : <>
-          <p className="text-sm text-fg-muted">{t("access.inventoryDescription")}</p>
-          <PrincipalGrants grants={access.grants} fetching={false} recordLabels emptyContent={t("access.noVisibleGrants")} />
-        </>}
+        : <PrincipalGrants grants={access.grants} fetching={false} recordLabels emptyContent={t("access.noVisibleGrants")} />}
       {offsets.length > 1 || next != null || query.isPlaceholderData ? (
         <div className="flex justify-end gap-2" aria-busy={loading}>
           <Button type="button" variant="secondary" size="sm" focusableWhenDisabled
