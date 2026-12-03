@@ -11,7 +11,7 @@ export function AgentSessionsRail({ sessions }: { sessions: AcpSessionNavigation
     <SessionRail
       label={t("sessions.sessionsLabel")}
       busy={sessions.loading}
-      action={sessions.canCreate ? <Button size="sm" variant="ghost" onClick={sessions.create} disabled={!sessions.ready}>
+      action={sessions.canCreate ? <Button size="sm" variant="ghost" onClick={() => { void sessions.create(); }} disabled={!sessions.ready}>
         <Glyph name="plus" />{t("sessions.create")}
       </Button> : undefined}
     >

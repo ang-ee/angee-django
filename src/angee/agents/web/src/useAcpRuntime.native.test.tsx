@@ -364,7 +364,7 @@ test.each([1, 2] as const)("v%s reload treats replayed views as unsent and New s
   expect(text(second)).toContain("Answer");
   expect(second.result.current.recordAttached).toBe(true);
   act(() => second.result.current.clearRecord());
-  act(() => second.result.current.sessions.create());
+  await act(async () => { await second.result.current.sessions.create(); });
   await waitFor(() => expect(second.result.current.sessions.currentId).toBe("s-2"));
   expect(second.result.current.recordAttached).toBe(true);
 });
@@ -391,7 +391,7 @@ test("ACP session identity owns the native assistant-ui thread on creation and s
   await waitFor(() => expect(hook.result.current.runtime.threads.getState().mainThreadId).toBe("draft-agt-1"));
   expect(hook.result.current.runtime.threads.mainItem.getState().remoteId).toBe("s-1");
   await waitFor(() => expect(hook.result.current.sessions.ready).toBe(true));
-  act(() => hook.result.current.sessions.create());
+  await act(async () => { await hook.result.current.sessions.create(); });
   await waitFor(() => expect(hook.result.current.runtime.threads.getState().mainThreadId).toBe("s-2"));
   expect(hook.result.current.runtime.thread.getState().messages).toHaveLength(0);
   expect(hook.result.current.runtime.thread.getState().isRunning).toBe(false);
@@ -638,8 +638,8 @@ test("New serializes repeated creation, Send and Select through model setup", as
   const created = vi.fn();
   const hook = await mount(agent, old, 2, { onSessionCreated: created }, { modelHandle: "alternate" });
   act(() => {
-    hook.result.current.sessions.create();
-    hook.result.current.sessions.create();
+    void hook.result.current.sessions.create();
+    void hook.result.current.sessions.create();
     expect(hook.result.current.sessions.select("different", "/workspace")).toBe(false);
     hook.result.current.runtime.thread.append("Overlapping send");
   });
@@ -664,7 +664,7 @@ test("model setup from a disconnected New cannot bind over the replacement conne
   agent.beforeModelChange = vi.fn(() => configuring);
   const created = vi.fn();
   const hook = await mount(agent, old, 2, { onSessionCreated: created }, { modelHandle: "alternate" });
-  act(() => hook.result.current.sessions.create());
+  act(() => { void hook.result.current.sessions.create(); });
   await waitFor(() => expect(agent.beforeModelChange).toHaveBeenCalledOnce());
   act(() => agent.opened[0]?.close());
   await waitFor(() => expect(hook.result.current.status).toBe("closed"));
@@ -701,7 +701,7 @@ test.each([
   act(() => originalComposer.send());
   await waitFor(() => expect(convert).toHaveBeenCalledOnce());
   act(() => {
-    if (switcher === "new") hook.result.current.sessions.create();
+    if (switcher === "new") void hook.result.current.sessions.create();
     else hook.result.current.sessions.select(other);
   });
   const selected = switcher === "new" ? "s-3" : other;
