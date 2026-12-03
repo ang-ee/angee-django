@@ -505,6 +505,7 @@ class McpScopeType(AngeeNode):
 @strawberry_django.type(ScopedDoc)
 class McpDocType(AngeeNode):
     title: str | None
+    label: str | None = strawberry_django.field(field_name="title")
     scope: McpScopeType | None = actor_scoped_to_one("scope")
 
 
@@ -523,7 +524,7 @@ def test_mcp_reads_conceal_gated_fields_rows_totals_and_group_keys(
     reset_backend()
     active = backend()
     assert isinstance(active, LocalBackend)
-    install_schema(parse_zed("""
+    policy = parse_zed("""
         definition auth/user {}
         definition scopedemo/scope {
             relation reader: auth/user
@@ -535,7 +536,8 @@ def test_mcp_reads_conceal_gated_fields_rows_totals_and_group_keys(
             permission read = reader + secret_reader
             permission read__title = secret_reader
         }
-    """))
+    """)
+    install_schema(policy)
     try:
         resource = hasura_model_resource(
             McpDocType, model=ScopedDoc, name="mcp_docs",
@@ -572,13 +574,22 @@ def test_mcp_reads_conceal_gated_fields_rows_totals_and_group_keys(
               }
             }
         """
-        source_tool = _compile(GraphQLTool(
-            operation="mcp_docs", name="mcp_docs", fields=("sqid", "title"), limit_arg="limit",
-            description="Read scoped documents.", source_label="title",
-        ))
+        declaration = policy.get_definition("scopedemo/doc")
+        monkeypatch.setattr(mcp_graphql, "declared_rebac_definition", lambda model: declaration)
+        spec = GraphQLTool(
+            operation="mcp_docs", name="mcp_docs", fields=("sqid", "title", "label", "display_name"),
+            limit_arg="limit", description="Read scoped documents.",
+        )
+        for label in ("title", "label"):
+            with pytest.raises(ImproperlyConfigured, match=r"source_label \['title'\] are field-gated reads"):
+                _compile(replace(spec, source_label=label))
+        with pytest.raises(ImproperlyConfigured, match="must directly read a Django text field"):
+            _compile(replace(spec, source_label="display_name"))
+
+        tool = _compile(replace(spec, fields=("sqid", "title")))
         with actor_context(viewer):
             data = async_to_sync(execute_under_actor)("public", document, {"id": hidden.sqid})
-            redacted_sources = async_to_sync(source_tool.run)({})
+            redacted = async_to_sync(tool.run)({})
         assert data["detail"] is None
         assert {row["id"]: row for row in data["rows"]} == {
             visible.sqid: {
@@ -591,23 +602,22 @@ def test_mcp_reads_conceal_gated_fields_rows_totals_and_group_keys(
         assert {row["key"]["scope_id"]: row["aggregate"]["count"] for row in data["groups"]} == {
             visible_scope.sqid: 1, None: 1,
         }
-        assert redacted_sources.meta is None
-        assert redacted_sources.structured_content is not None
-        assert {row["sqid"]: row["title"] for row in redacted_sources.structured_content["result"]} == {
+        assert redacted.meta is None
+        assert redacted.structured_content is not None
+        assert {row["sqid"]: row["title"] for row in redacted.structured_content["result"]} == {
             visible.sqid: None, redacted_parent.sqid: None,
         }
         # Positive control: the same entry point exposes the data when its actor holds the grants.
         with actor_context(owner):
             readable = async_to_sync(execute_under_actor)("public", document, {"id": hidden.sqid})
-            published_sources = async_to_sync(source_tool.run)({"limit": 1})
+            private = async_to_sync(tool.run)({"limit": 1})
         assert readable["detail"] == {"id": hidden.sqid, "title": "Hidden row title"}
         assert all(row["title"] is not None and row["scope"] is not None for row in readable["rows"])
         assert readable["totals"] == {"aggregate": {"count": 3}}
-        assert published_sources.structured_content is not None
-        [published] = published_sources.structured_content["result"]
-        assert published_sources.meta == {PUBLIC_SOURCES_META: {"references": [
-            {"model": ScopedDoc._meta.label, "id": published["sqid"], "label": published["title"]},
-        ]}}
+        assert private.structured_content is not None
+        [private_row] = private.structured_content["result"]
+        assert private_row["title"] in {visible.title, redacted_parent.title, hidden.title}
+        assert private.meta is None
         assert {row["key"]["scope_id"] for row in readable["groups"]} == {
             visible_scope.sqid, hidden_scope.sqid, hidden_row_scope.sqid,
         }
