@@ -94,6 +94,9 @@ through the same ambient actor.
    (`GraphQLTool` in `src/angee/mcp/graphql.py`; nested shape: `_BACKLINKS` in `src/angee/knowledge/mcp_tools.py`). Project
    only fields every permitted caller may read: a field gated `read__<field> = owner` is redacted to null for a
    non-owner and a non-nullable projection then fails (`examples/src/example/notes/mcp_tools.py`).
+   For a model-backed query, set `source_label="title"` to publish record links from the returned `sqid`
+   and title. The compiler derives the model identity from the GraphQL type and adds references under
+   `PUBLIC_SOURCES_META` in FastMCP result metadata. This works for one record or a bounded list.
    **Owner rule:** `mcp_tools.py` owns registration and nothing else
    ([Django-native rule](../../../../../docs/backend/guidelines.md#django-native-rule)); a bad spec fails at
    server build with the operation and name (`_validate` in `src/angee/mcp/graphql.py`).
