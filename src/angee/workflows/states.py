@@ -1,37 +1,19 @@
-"""Shared workflow declaration names and persisted lifecycle states."""
-
-from typing import Annotated
+"""Workflow lifecycle choices for Django fields and GraphQL projections."""
 
 from django.db import models
-from pydantic import StringConstraints
 
-NAME_MAX_LENGTH = 63
-"""Maximum length of a workflow declaration name."""
-
-NAME_PATTERN = rf"^[a-z][a-z0-9_]{{0,{NAME_MAX_LENGTH - 1}}}$"
-"""Shared declaration syntax for node keys, outcomes and result aliases."""
-
-type Name = Annotated[str, StringConstraints(pattern=NAME_PATTERN)]
-type NodeKey = Name
-type Outcome = Name
-
-DONE_OUTCOME = "done"
-"""The default outcome of a successful step or run."""
-
-ERROR_OUTCOME = "error"
-"""The built-in outcome reserved for unsuccessful step settlements."""
-
-CANCELED_OUTCOME = "canceled"
-"""The outcome of a run canceled before terminal settlement."""
-
-INTERRUPTED_OUTCOME = "interrupted"
-"""The outcome of a run whose executing process stopped before settlement."""
-
-INPUT_SOURCE = "input"
-"""The reserved binding source for admitted workflow input."""
-
-ITEM_SOURCE = "item"
-"""The reserved binding source for a map body's current item."""
+from angee.workflows.values import CANCELED_OUTCOME as CANCELED_OUTCOME
+from angee.workflows.values import DONE_OUTCOME as DONE_OUTCOME
+from angee.workflows.values import ERROR_OUTCOME as ERROR_OUTCOME
+from angee.workflows.values import INPUT_SOURCE as INPUT_SOURCE
+from angee.workflows.values import INTERRUPTED_OUTCOME as INTERRUPTED_OUTCOME
+from angee.workflows.values import ITEM_SOURCE as ITEM_SOURCE
+from angee.workflows.values import MAP_WAIT_KIND, StepStatus
+from angee.workflows.values import NAME_MAX_LENGTH as NAME_MAX_LENGTH
+from angee.workflows.values import NAME_PATTERN as NAME_PATTERN
+from angee.workflows.values import Name as Name
+from angee.workflows.values import NodeKey as NodeKey
+from angee.workflows.values import Outcome as Outcome
 
 
 class RunOrigin(models.TextChoices):
@@ -68,22 +50,22 @@ class RunRelation(models.TextChoices):
 class StepRunStatus(models.TextChoices):
     """Lifecycle of one graph node's execution."""
 
-    READY = "ready", "Ready"
-    RUNNING = "running", "Running"
-    WAITING = "waiting", "Waiting"
-    SUCCEEDED = "succeeded", "Succeeded"
-    FAILED = "failed", "Failed"
-    SKIPPED = "skipped", "Skipped"
-    CANCELED = "canceled", "Canceled"
+    READY = StepStatus.READY.value, "Ready"
+    RUNNING = StepStatus.RUNNING.value, "Running"
+    WAITING = StepStatus.WAITING.value, "Waiting"
+    SUCCEEDED = StepStatus.SUCCEEDED.value, "Succeeded"
+    FAILED = StepStatus.FAILED.value, "Failed"
+    SKIPPED = StepStatus.SKIPPED.value, "Skipped"
+    CANCELED = StepStatus.CANCELED.value, "Canceled"
 
     @classmethod
     def terminal_values(cls) -> tuple[str, ...]:
-        return tuple(str(member) for member in (cls.SUCCEEDED, cls.FAILED, cls.SKIPPED, cls.CANCELED))
+        return StepStatus.terminal_values()
 
     @property
     def has_outcome(self) -> bool:
         """Whether this state records a completed success or failure outcome."""
-        return self in {self.SUCCEEDED, self.FAILED}
+        return StepStatus(self).has_outcome
 
 
 class WaitingKind(models.TextChoices):
@@ -92,7 +74,7 @@ class WaitingKind(models.TextChoices):
     TIME = "time", "Time"
     RECORD = "record", "Record"
     DECISION = "decision", "Decision"
-    MAP = "map", "Map"
+    MAP = MAP_WAIT_KIND, "Map"
     RUN = "run", "Run"
     ERROR = "error", "Error"
 
