@@ -7,7 +7,7 @@ import {
   type StringIdRow,
 } from "@angee/ui";
 
-import { messageForm, messageRecordTabs } from "./MessageForm";
+import { messageForm } from "./MessageForm";
 import { MESSAGE_SUMMARY_FIELDS, MessageSummary, type MessageSummaryData } from "./MessageSummary";
 import { SendHeldDraftsDocument, DiscardHeldDraftsDocument } from "./documents";
 import { useMessagingT } from "./i18n";
@@ -25,12 +25,11 @@ export type MessageListRow = StringIdRow & MessageSummaryData & {
 /** Messages retain ordinary selection/delete; held verbs compose their own view. */
 export function MessagesPage(): React.ReactElement {
   const t = useMessagingT();
-  const tabs = React.useMemo(() => messageRecordTabs(t), [t]);
   const filters = React.useMemo(
     () => [{ id: "held", label: t("messages.held"), filter: HELD_FILTER, fields: HELD_FIELDS }],
     [t],
   );
-  return <ResourceList<MessageListRow> resource={MODEL} form={messageForm} placement="inline" routed hideCreate recordTabs={tabs}>
+  return <ResourceList<MessageListRow> resource={MODEL} form={messageForm} placement="inline" routed hideCreate>
     <List<MessageListRow> resource={MODEL} defaultGroups={DEFAULT_GROUPS}
       fields={MESSAGE_SUMMARY_FIELDS} tableLayout="fixed" headerVisibility="visually-hidden"
       filterOptions={filters} selectable

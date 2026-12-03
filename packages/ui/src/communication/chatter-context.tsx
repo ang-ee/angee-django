@@ -389,15 +389,35 @@ export function useOpenBeside(
   id: string,
   search?: Readonly<Record<string, string | null>>,
 ): ((event: MouseEvent<HTMLElement>) => void) | undefined {
-  const { activeTab, referenceTabs, setActiveTab, setCollapsed } = useChatter();
-  const tab = referenceTabs[model.toLowerCase()];
-  return useMemo(() => tab ? (event: MouseEvent<HTMLElement>) => {
+  const { referenceTabs } = useChatter();
+  const openBeside = useBesideOpener();
+  const taken = Boolean(referenceTabs[model.toLowerCase()]);
+  return useMemo(() => taken ? (event: MouseEvent<HTMLElement>) => {
     if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.currentTarget.closest('[role="dialog"]')) return;
     event.preventDefault();
+    openBeside(model, id, search);
+  } : undefined, [id, model, openBeside, search, taken]);
+}
+
+/**
+ * Open a record beside the view where the active view's aside offers a drill-in that
+ * takes references to its model, as a reference's click does; `false` when none takes
+ * it, so the caller shows the record its own way. A host that opens a record on a
+ * gesture other than a link's click (an attachment chip, say) calls it.
+ * @owner Chatter
+ */
+export function useBesideOpener(): (
+  model: string, id: string, search?: Readonly<Record<string, string | null>>,
+) => boolean {
+  const { activeTab, referenceTabs, setActiveTab, setCollapsed } = useChatter();
+  return useCallback((model, id, search) => {
+    const tab = referenceTabs[model.toLowerCase()];
+    if (!tab) return false;
     setActiveTab(tab, { target: id, from: activeTab || undefined, search });
     setCollapsed(false);
-  } : undefined, [activeTab, id, search, setActiveTab, setCollapsed, tab]);
+    return true;
+  }, [activeTab, referenceTabs, setActiveTab, setCollapsed]);
 }
 
 /**
