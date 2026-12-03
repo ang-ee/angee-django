@@ -13,6 +13,7 @@ import {
   useNavigate,
   useRouterState,
 } from "@tanstack/react-router";
+import { Storage as TestStorage } from "happy-dom";
 import { describe, expect, test, vi } from "vitest";
 
 import { baseIcons } from "../chrome/icon-registry";
@@ -375,7 +376,8 @@ describe("a drill-in that takes references", () => {
   });
 
   test("the drill-in fills the pane and has a width of its own beside the strip's", async () => {
-    window.localStorage.clear();
+    // Pin the DOM storage instead of falling through to Node's global accessor.
+    Object.defineProperty(window, "localStorage", { configurable: true, value: new TestStorage() });
     const state = { width: 26 };
     const resize = vi.fn((percent: number) => { state.width = percent; });
     function Pane(): null {
@@ -395,7 +397,6 @@ describe("a drill-in that takes references", () => {
     fireEvent.click(screen.getByRole("tab", { name: "Comments" }));
     expect(await screen.findByText("Comments content")).toBeTruthy();
     await waitFor(() => expect(resize).toHaveBeenLastCalledWith(26));
-    window.localStorage.clear();
   });
 
   test("a page's own default replaces the history entry", async () => {
