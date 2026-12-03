@@ -1,7 +1,7 @@
 import * as React from "react";
 import { ShareAccessDialog } from "@angee/iam";
 import { holdsPermission, rowPublicId, type Row } from "@angee/metadata";
-import { ActionMenu, ActionTrigger, Alert, Button, ChatBar, ChatBubble, ChatTypingIndicator, Combobox, ContextBlock, Dialog, DropdownMenu, ErrorBanner, Glyph, InlineEmpty, MessageActions, MessageAttachmentChip, MessageComposer, MessageComposerHint, MetaGrid, Select, StatusBadge, StatusDot, Textarea, titleCase, useActionOutcomeMutation, useActionResultRun, useConfirm, useStatusTone, useUiT } from "@angee/ui";
+import { ActionMenu, ActionTrigger, Alert, Button, ChatBar, ChatBubble, ChatTypingIndicator, Combobox, ContextBlock, Dialog, DropdownMenu, ErrorBanner, Glyph, InlineEmpty, MessageActions, MessageAttachmentChip, MessageComposer, MessageComposerHint, MessageReasoningFrame, MetaGrid, Select, StatusBadge, StatusDot, Textarea, ToolFallback, titleCase, useActionOutcomeMutation, useActionResultRun, useConfirm, useStatusTone, useUiT } from "@angee/ui";
 import type { ActionFieldName } from "@angee/gql/console/actions";
 import {
   ActionBarPrimitive,
@@ -15,6 +15,7 @@ import {
   useMessage,
   unstable_useThreadMessageIds,
   type ImageMessagePartComponent,
+  type ReasoningMessagePartComponent,
   type TextMessagePartComponent,
   type ToolCallMessagePartComponent,
 } from "@assistant-ui/react";
@@ -62,8 +63,8 @@ export interface AgentChatProps {
 /**
  * Chat with an agent over ACP. The
  * surface is the `@angee/ui` chat primitives: a dense top bar (an agent chooser + a single
- * ⋯ overflow holding conversation actions), streamed markdown replies, and published tool
- * status and sources. `modelHandle` (when known) labels the agent's model in the bar + the
+ * ⋯ overflow holding conversation actions), streamed markdown replies, and viewer-authorized
+ * tool activity, reasoning and sources. `modelHandle` (when known) labels the agent's model in the bar + the
  * Settings dialog.
  *
  * With a roster and selection callback, the bar switches between per-agent chats.
@@ -214,7 +215,7 @@ function AgentChatContent({
             <ThreadPrimitive.Empty>
               {welcome ?? <InlineEmpty label={t("chat.empty")} />}
             </ThreadPrimitive.Empty>
-            <Transcript />
+            {readOnly && sessions.native ? null : <Transcript />}
             {canInspect && runtimeState.permissions.map((permission) => (
               <AgentPermission key={permission.id} permission={permission} answer={runtimeState.answerPermission} />
             ))}
@@ -455,26 +456,22 @@ function RecordAttachmentChip({
   );
 }
 
-/** One assistant message: streamed markdown text and published tool status and sources,
- *  with a hover/focus action row to copy the reply text. */
+/** The assistant reply, its execution activity and its copy action. */
 function AssistantMessage(): React.ReactElement {
   const t = useAgentsT();
   const failed = useMessage((message) => message.metadata.custom.acpTurnFailed === true);
+  const running = useAuiState(({ message, thread }) => message.status?.type === "running"
+    // A queued prompt can add a native placeholder after the actual foreground reply.
+    && (!message.metadata.isOptimistic || !thread.messages.some((entry) =>
+      entry.role === "assistant" && !entry.metadata.isOptimistic && entry.status.type === "running")));
   return (
     <MessagePrimitive.Root className="group mb-3">
       <ChatBubble role="assistant">
         <MessagePrimitive.Parts
-          components={{ Text: AssistantText, tools: { Fallback: ToolPart } }}
+          components={{ Text: AssistantText, Reasoning: AssistantReasoning, tools: { Fallback: ToolPart } }}
         />
         {failed ? <StatusBadge value="failed" className="self-start" >{t("chat.failed")}</StatusBadge> : null}
-        {/* Pre-token "thinking" dots: only on the last assistant turn that has started but has no
-            content yet, and only while the thread is running. `hasContent` flips true the moment
-            the first public part streams in, which removes the indicator. */}
-        <MessagePrimitive.If last hasContent={false}>
-          <ThreadPrimitive.If running>
-            <ChatTypingIndicator />
-          </ThreadPrimitive.If>
-        </MessagePrimitive.If>
+        {running ? <ChatTypingIndicator /> : null}
       </ChatBubble>
       <MessageActions align="start">
         <ActionBarPrimitive.Root>
@@ -521,11 +518,15 @@ const AssistantText: TextMessagePartComponent = ({ text }) => (
   </Streamdown>
 );
 
-const ToolPart: ToolCallMessagePartComponent = ({ toolName, args }) => {
-  const { status, sources } = args;
+const AssistantReasoning: ReasoningMessagePartComponent = ({ text }) =>
+  text.trim() ? <MessageReasoningFrame>{text}</MessageReasoningFrame> : null;
+
+const ToolPart: ToolCallMessagePartComponent<{ status: string; input: unknown; sources: unknown }, unknown> = ({ toolName, args, result, isError }) => {
+  const t = useAgentsT();
+  const { status, input, sources } = args;
   return (
     <>
-      {typeof status === "string" ? <StatusBadge value={status} title={toolName} /> : null}
+      <ToolFallback toolName={toolName || t("chat.tool")} status={titleCase(status)} input={input} result={result} isError={isError} />
       {status === "completed" ? <ToolResultLinks sources={sources} /> : null}
     </>
   );

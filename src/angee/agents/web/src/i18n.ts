@@ -46,6 +46,7 @@ export const enAgentsMessages: Record<string, string> = {
   "chat.send": "Send",
   "chat.stop": "Stop",
   "chat.copy": "Copy",
+  "chat.tool": "Tool",
   "chat.toolSources": "Tool sources",
   "chat.scrollToBottom": "Scroll to latest",
   "chat.commands": "Slash commands",
