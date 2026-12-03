@@ -99,7 +99,9 @@ inspection.checklist_record(finding.key, finding.status, finding.detail, evidenc
 
 With `revision`, the recorder takes the record lock, compares the canonical
 token and appends, so the rule itself needs no lock; a changed token raises
-`StaleChecklistRevision` and records nothing.
+`StaleChecklistRevision` and records nothing. What only reads comes before the
+lock, which may be wider than the record: that the finding is declared and
+that the recording actor may read each evidence record.
 
 `ChecklistResult.objects.can_record(record)` says whether the ambient actor
 may read the record's token and record on it, without doing either. A caller

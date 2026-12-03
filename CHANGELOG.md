@@ -11,53 +11,74 @@ live in code docstrings.
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
 - `angee.jobs`: **Every task body runs inside one evaluator scope.** A task
-  had no REBAC evaluator scope unless its code opened one, so the permission
-  reads of any task that forgot compiled the whole policy each time. The
-  jobs addon now opens a scope around every task through Celery's
-  `task_prerun` and `task_postrun`, eager application included, and keeps a
-  scope that is already current. No task class changes, and jobs and
-  provenance stay independent. A scope keeps what it decided until it ends:
-  a task that walks many records or readers still opens a fresh one for
-  each, as the trigger drain, the checklist sweep and the decision mail do.
+ had no REBAC evaluator scope unless its code opened one, so the permission
+ reads of any task that forgot compiled the whole policy each time. The
+ jobs addon now opens a scope around every task through Celery's
+ `task_prerun` and `task_postrun`, eager application included, and keeps a
+ scope that is already current. No task class changes, and jobs and
+ provenance stay independent. A scope keeps what it decided until it ends:
+ a task that walks many records or readers still opens a fresh one for
+ each, as the trigger drain, the checklist sweep and the decision mail do.
 - `angee.base`, `angee.workflows`, `angee.workflows_checklists`,
-  `angee.decisions_messaging`, `angee.messaging`,
-  `angee.knowledge_integrate_notion`: **A reader's work outside a request
-  opens its evaluator scope.** A task has no REBAC
-  evaluator scope, and an empty `contextvars.Context` drops the caller's, so
-  each read there compiled the whole policy. A unit that reads as another
-  actor than its caller now opens a fresh scope each time: a trigger's
-  admission, a record's checklist refresh, each person's decision mail, a
-  message's declared delivery admission and the Notion binding pass. Work
-  that continues its caller's keeps the caller's scope through the new
-  `angee.base.permissions.ensure_evaluator_scope`: enabling a trigger,
-  revoking its grant, and a step body, where the runner uses it in place of
-  its own copy of the rule. On the test policies a
-  decision mail to two people takes a tenth fewer statements of a sixth less
-  text, a checklist refresh's largest statement is less than half its size
-  and a trigger admission's statements are a third smaller in total, for a
-  few more small reads.
+ `angee.decisions_messaging`, `angee.messaging`,
+ `angee.knowledge_integrate_notion`: **A reader's work outside a request
+ opens its evaluator scope.** A task has no REBAC
+ evaluator scope, and an empty `contextvars.Context` drops the caller's, so
+ each read there compiled the whole policy. A unit that reads as another
+ actor than its caller now opens a fresh scope each time: a trigger's
+ admission, a record's checklist refresh, each person's decision mail, a
+ message's declared delivery admission and the Notion binding pass. Work
+ that continues its caller's keeps the caller's scope through the new
+ `angee.base.permissions.ensure_evaluator_scope`: enabling a trigger,
+ revoking its grant, and a step body, where the runner uses it in place of
+ its own copy of the rule. On the test policies a
+ decision mail to two people takes a tenth fewer statements of a sixth less
+ text, a checklist refresh's largest statement is less than half its size
+ and a trigger admission's statements are a third smaller in total, for a
+ few more small reads.
 - `angee.workflows`: **A ready step is sent once, not again at every commit
-  of its run.** Every release of a run's lock sent every ready row of that
-  run, whether or not a copy was already queued, because a copy that finds
-  its run at work elsewhere is dropped and relied on that re-send. A map of
-  many items was therefore sent whole each time one item settled, and a
-  slow queue filled with copies that found nothing to do: thousands of
-  tasks for a few hundred steps, with every other task waiting behind them.
-  A lock scope now notes its runs' ready rows as it takes the lock and
-  sends, at commit, only the rows it made ready and the ones whose copy is
-  older than the recovery interval. A copy that finds its run at work hands
-  its delivery back on the row (`StepRunQuerySet.return_delivery`) and looks
-  once more, so the holder's commit sends that row again. The tick's
-  recovery and its allowance are unchanged.
+ of its run.** Every release of a run's lock sent every ready row of that
+ run, whether or not a copy was already queued, because a copy that finds
+ its run at work elsewhere is dropped and relied on that re-send. A map of
+ many items was therefore sent whole each time one item settled, and a
+ slow queue filled with copies that found nothing to do: thousands of
+ tasks for a few hundred steps, with every other task waiting behind them.
+ A lock scope now notes its runs' ready rows as it takes the lock and
+ sends, at commit, only the rows it made ready and the ones whose copy is
+ older than the recovery interval. A copy that finds its run at work hands
+ its delivery back on the row (`StepRunQuerySet.return_delivery`) and looks
+ once more, so the holder's commit sends that row again. The tick's
+ recovery and its allowance are unchanged.
 - `angee.checklists`, `angee.workflows_checklists`: **A list of records
-  reads its checklist details once per page.** The node projection read the
-  page's statuses in one statement, but then resolved each row's cited
-  records and asked each row what its items wait on, a handful of statements
-  per row. Both are now read once for the page, and only when the query
-  selects `items.evidence` or `items.waiting`; a list that shows statuses
-  alone costs the one assessment statement. `ChecklistMixin` gains
-  `checklist_waiting_page(records, actor=...)`, which the bridge answers for
-  a whole page in a flat number of statements.
+ reads its checklist details once per page.** The node projection read the
+ page's statuses in one statement, but then resolved each row's cited
+ records and asked each row what its items wait on, a handful of statements
+ per row. Both are now read once for the page, and only when the query
+ selects `items.evidence` or `items.waiting`; a list that shows statuses
+ alone costs the one assessment statement. `ChecklistMixin` gains
+ `checklist_waiting_page(records, actor=...)`, which the bridge answers for
+ a whole page in a flat number of statements.
+- `angee.workflows_checklists`, `angee.checklists`: **A check reads before
+  it takes its record's lock.** The record's lock is its owner's and may be
+  wider than the record. An asking item computed its question's basis after
+  recording had taken that lock, an answering item took it before testing
+  that the question still stands, and the recorder checked a finding's
+  evidence under it. All three now read first. An answering item compares
+  the record's content token under the lock with the one its test read and
+  tests again there only if it moved, so an edit that lands while an answer
+  is being tested wins and the answer ends `stale`, where it used to wait
+  for the answer to be applied.
+- `angee.workflows`, `angee.workflows_checklists`: **A check that only ran
+  out of attempts is run again, not recorded.** A checklist item whose step
+  timed out or could not take a lock three times was collected as a failed
+  item like any other, recorded as "This item could not be checked." at the
+  record's token, and never tried again. A step that fails for good on a
+  failure it may retry now says so on its row (`StepRun.failed_transiently`)
+  and a map passes it on (`MapItem.transient`). `checklist_unchecked`
+  records nothing for such an item, so the next refresh of the record runs
+  it again, and the starter's limit of runs still ends one that never gets
+  through. A failed step's stored output gains `"transient": true` in that
+  case only.
 - `angee.checklists`: **The status rule checks each result's `read` and no
   longer states part of it itself.** It used to check the record's
   `target_read` once per record and, per result, `NOT EXISTS` over the

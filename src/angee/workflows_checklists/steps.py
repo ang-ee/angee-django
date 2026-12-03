@@ -20,6 +20,15 @@ from angee.workflows.steps import EmptyOutput, RetryPolicy, Settlement, Step
 from angee.workflows_checklists.subjects import ChecklistRunSubject, ItemOutcome
 
 UNCHECKED_DETAIL = "This item could not be checked."
+RECORD_LOCK_TIMEOUT = timedelta(seconds=5)
+"""How long a step that records on a record waits for the record's lock, which its owner may share widely.
+
+The engine applies it to a DATABASE body as ``Step.lock_timeout``: the wait
+then ends as a failure the step may retry, not as a statement that ran into
+its thirty seconds.
+"""
+RECORD_RETRY = RetryPolicy(max_attempts=3, backoff=timedelta(seconds=2))
+"""A step that could not take the lock in time tries twice more, then leaves its work to the next refresh."""
 
 
 class ItemInput(BaseModel):
@@ -54,6 +63,11 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
     item records and asks only at the content token its run was started for;
     the owner's comparison when recording is what refuses a moved record. An
     answer is applied as the person who gave it, under their own write access.
+
+    The record's lock is its owner's and may be wider than the record, so the
+    step reads before it takes it: the finding, the question's basis and the
+    test of a given answer are all read first, and the lock covers the
+    comparison of the token and the writes.
     """
 
     key = "checklist_item"
@@ -64,7 +78,8 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         ItemOutcome.STALE: "Record changed; replaced by a newer check",
     }
     empty_outcomes = Step.empty_outcomes | {ItemOutcome.ADVANCED, ItemOutcome.STALE}
-    retry = RetryPolicy(max_attempts=3, backoff=timedelta(seconds=2))
+    retry = RECORD_RETRY
+    lock_timeout = RECORD_LOCK_TIMEOUT
 
     @classmethod
     def row_label(cls, input: Any, *, subject_model: Any) -> str:
@@ -84,22 +99,34 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         request = record.checklist_resolve(ctx.input.key, actor=ctx.actor)
         # The resolution wrote through the record's own verbs; evaluate what it left.
         record = self._record(ctx)
+        if request is not None and any(
+            alternative.outcome != ItemOutcome.DONE for alternative in request.proposal.alternatives
+        ):
+            raise ValidationError("Every alternative of a checklist item's question carries the outcome done.")
+        # Read what the question is asked on before recording takes the record's lock.
+        basis = None if request is None else record.checklist_question_basis(ctx.input.key, actor=ctx.actor)
         recorded = self._record_finding(ctx, record)
         if request is None or recorded.outcome != ItemOutcome.DONE:
             return recorded
-        if any(alternative.outcome != ItemOutcome.DONE for alternative in request.proposal.alternatives):
-            raise ValidationError("Every alternative of a checklist item's question carries the outcome done.")
-        basis = record.checklist_question_basis(ctx.input.key, actor=ctx.actor)
         return ctx.ask(request, state={"basis": basis})
 
     def _answered(self, ctx: Any, record: Any) -> Settlement:
-        """Apply the one answer this item asked for, if its question still stands."""
+        """Apply the one answer this item asked for, if its question still stands.
+
+        The test reads, so it is made before the record's lock is taken. Under
+        the lock the record's content token is compared with the one the test
+        read: unchanged, no edit landed between the test and the write; changed,
+        the question is tested again there.
+        """
         decision = ctx.step_run.decision.with_actor(ctx.actor)
         withdrawn = not decision.is_open and decision.verdict == []
-        # Hold the record from the test to the write, so no edit lands between them.
+        question = {"revision": ctx.input.revision, "basis": ctx.state.get("basis"), "actor": ctx.actor}
+        tested_at = record.checklist_revision()
+        if withdrawn or not record.checklist_question_stands(ctx.input.key, **question):
+            return ctx.done(outcome=ItemOutcome.STALE)
         record = lock_subject_of(record)
-        if withdrawn or not record.checklist_question_stands(
-            ctx.input.key, revision=ctx.input.revision, basis=ctx.state.get("basis"), actor=ctx.actor,
+        if record.checklist_revision() != tested_at and not record.checklist_question_stands(
+            ctx.input.key, **question,
         ):
             return ctx.done(outcome=ItemOutcome.STALE)
         self.apply(ctx, decision)
@@ -147,25 +174,39 @@ class RecordUncheckedItems(Step[UncheckedInput, None, None]):
     Route the map's ``failed`` outcome here. A map whose failure is routed
     collects it and lets its other items go on; this step turns each collected
     failure into a recorded result, so the checklist can still complete.
+
+    An item that only ran out of attempts on a failure its step may retry
+    (``MapItem.transient``: a timeout, a lock it could not take) is left
+    without a result. That says nothing about the item, so the next refresh of
+    the record runs it again, until the starter's limit of runs records it as
+    not checkable.
     """
 
     key = "checklist_unchecked"
     label = "Record unchecked items"
+    retry = RECORD_RETRY
+    lock_timeout = RECORD_LOCK_TIMEOUT
 
     @classmethod
     def row_label(cls, input: Any, *, subject_model: Any) -> str:
         """Name the row by what it did: how many checks it was handed that could not be completed."""
         del subject_model
         results = input.get("results") if isinstance(input, dict) else None
-        failed = sum(isinstance(result, dict) and result.get("outcome") == ERROR_OUTCOME for result in results or ())
-        if not failed:
-            return ""
-        return "1 check could not be completed" if failed == 1 else f"{failed} checks could not be completed"
+        errors = [result for result in results or () if isinstance(result, dict)
+                  and result.get("outcome") == ERROR_OUTCOME]
+        again = sum(result.get("transient") is True for result in errors)
+        failed = len(errors) - again
+        said = []
+        if failed:
+            said.append("1 check could not be completed" if failed == 1 else f"{failed} checks could not be completed")
+        if again:
+            said.append("1 check will be tried again" if again == 1 else f"{again} checks will be tried again")
+        return "; ".join(said)
 
     def run(self, ctx: Any) -> Settlement:
         record = checked_record(ctx)
         for item, result in zip(ctx.input.items, ctx.input.results, strict=True):
-            if result.outcome != ERROR_OUTCOME:
+            if result.outcome != ERROR_OUTCOME or result.transient is True:
                 continue
             try:
                 recorded = record.checklist_record(

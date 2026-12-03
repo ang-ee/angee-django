@@ -75,6 +75,13 @@ not be checked" for it. Unrouted, a failing item fails the whole run. To a
 reader of the run the checks are its rows: the map is no row of its own, and
 the collecting step's row reads what it did, "3 checks could not be completed".
 
+An item that only ran out of attempts on a failure its step may retry, a
+timeout or a lock it could not take, is no finding. The map marks it
+(`MapItem.transient`) and `checklist_unchecked` records nothing for it, so
+the item has no result and the next refresh of the record runs it again; the
+scheduled sweep does within a minute. Its row reads "1 check will be tried
+again". The limit of runs below still ends an item that never gets through.
+
 ## One principal
 
 Every run of a record's checklist acts as its check workflow's own service
@@ -219,9 +226,20 @@ An item records and asks only at the content token its run was started for.
   finding against its token. The checklist owner compares under the record's
   lock; a refused recording ends the item `advanced`.
 - If the item has a question, it asks once and waits. When the answer comes it
-  locks the record, checks that the question still stands (its kept basis, or
-  the token when it has none), applies the answer and records again. It never
-  asks twice.
+  tests that the question still stands (its kept basis, or the token when it
+  has none), then locks the record, applies the answer and records again. It
+  never asks twice.
+- It waits five seconds for the record's lock, not the thirty a statement may
+  run, and tries three times (`Step.lock_timeout`, the step's retry policy).
+  A check that never got the lock is then no finding: it is run again by the
+  next refresh. The step that records failed items waits and retries the same.
+- It reads before it locks. The record's lock is its owner's and may be wider
+  than the record (a ledger's, say), so the finding, the question's basis and
+  the test of an answer are read first. Under the lock an answering item
+  compares the record's content token with the one its test read: unchanged,
+  no edit landed between the test and the write; changed, it tests again
+  there. An edit that lands while an answer is being tested therefore wins,
+  and the answer ends `stale`.
 - The same test refuses an answer when it is given, so a person is told at
   once. So does a missing write on a record the answer changes.
 

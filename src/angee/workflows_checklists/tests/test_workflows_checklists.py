@@ -10,6 +10,7 @@ is ready.
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from time import monotonic
 from typing import Any
 
@@ -33,19 +34,22 @@ from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 
 from angee.base.locks import LockKey, record_lock_key, task_lock
+from angee.checklists import managers as checklist_managers
 from angee.checklists.models import ChecklistMixin
 from angee.checklists.signals import checklist_completed
 from angee.decisions.contracts import Alternative, DecisionProposal, DecisionRequest
 from angee.timeline.reading import Timeline
 from angee.workflows.runner import runner
 from angee.workflows.states import RunOrigin, RunStatus, StepRunStatus
+from angee.workflows.steps import Retryable, RetryPolicy
 from angee.workflows.testing.drivers import decide, deliver_decision_wakes, run_until
 from angee.workflows.timeline import TimelineSelection
 from angee.workflows_checklists import autoconfig
 from angee.workflows_checklists import refresh as refresh_module
+from angee.workflows_checklists import steps as checklist_steps
 from angee.workflows_checklists.refresh import ChecklistRunBusy, records_to_refresh, sweep_records
 from angee.workflows_checklists.signals import announce_after_check_run
-from angee.workflows_checklists.steps import UNCHECKED_DETAIL
+from angee.workflows_checklists.steps import UNCHECKED_DETAIL, RecordUncheckedItems, RunChecklistItem
 from angee.workflows_checklists.subjects import (
     REFRESH_TASK,
     SWEEP_TASK,
@@ -382,6 +386,127 @@ def test_a_failing_item_is_recorded_as_unchecked_and_does_not_stop_the_others(wo
     _refresh(world, survey)
     _execute(world, survey)
     assert _results(survey, "title")[-1] == ("passed", "Title present.")
+
+
+def _in_order(monkeypatch: pytest.MonkeyPatch, **watched: tuple[Any, str]) -> list[str]:
+    """Note each watched call by its name, in the order made, and make it as before."""
+    made: list[str] = []
+    for name, (owner, attribute) in watched.items():
+        original = getattr(owner, attribute)
+
+        def noted(*args: Any, _name: str = name, _original: Any = original, **kwargs: Any) -> Any:
+            made.append(_name)
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(owner, attribute, noted)
+    return made
+
+
+def test_the_steps_that_record_wait_briefly_for_the_records_lock_and_try_again() -> None:
+    """Contention on a widely shared lock ends as a retry, and after three as work for the next refresh."""
+
+    for step in (RunChecklistItem, RecordUncheckedItems):
+        assert step.lock_timeout == timedelta(seconds=5) < step.timeout
+        assert (step.retry.max_attempts, step.retry.backoff) == (3, timedelta(seconds=2))
+
+
+def test_an_item_reads_before_it_takes_the_records_lock(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lock may be wider than the record: the question's basis and the test of an answer are read first."""
+
+    survey = world.survey()
+    _refresh(world, survey)
+    made = _in_order(
+        monkeypatch, basis=(Survey, "checklist_question_basis"), lock=(checklist_managers, "lock_subject_of"),
+    )
+    _execute(world, survey)
+    # The title item records; the owner item reads what its question is asked on, then records.
+    assert made == ["lock", "basis", "lock"]
+
+    made = _in_order(
+        monkeypatch, stands=(Survey, "checklist_question_stands"), held=(checklist_steps, "lock_subject_of"),
+    )
+    _answer(world, survey, "harbour")
+    # Tested when the answer is given and again by the step, which only then takes the lock and tests no more.
+    assert made[:3] == ["stands", "stands", "held"] and made.count("stands") == 2
+    survey.refresh_from_db()
+    assert survey.owner_name == "Harbour Board"
+
+
+def test_an_answer_tested_while_the_record_moved_is_tested_again_under_the_lock(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    survey = world.survey()
+    _refresh(world, survey)
+    _execute(world, survey)
+    stands = Survey.checklist_question_stands
+    tests: list[bool] = []
+
+    def stands_then_the_record_moves(self: Any, key: str, **facts: Any) -> bool:
+        answer = bool(stands(self, key, **facts))
+        tests.append(answer)
+        if len(tests) == 2:
+            _revise(survey, title="Harbour survey, edited meanwhile")
+        return answer
+
+    monkeypatch.setattr(Survey, "checklist_question_stands", stands_then_the_record_moves)
+    _answer(world, survey, "harbour")
+    # It stood when the answer was given and when the step tested it; the edit landed before the
+    # step's lock, so under the lock the step tests again, and it no longer stands.
+    assert tests == [True, True, False]
+    survey.refresh_from_db()
+    assert survey.owner_name == ""
+    assert _history(survey)[0]["owner"] == ItemOutcome.STALE
+
+
+def _at_work(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Make the title rule fail as a lock or a timeout does, on a step that has no attempts left."""
+    monkeypatch.setattr(RunChecklistItem, "retry", RetryPolicy(max_attempts=1))
+    finding = Survey.checklist_finding
+    busy = [True]
+
+    def at_work(self: Any, key: str, *, actor: Any) -> Any:
+        if key == "title" and busy[0]:
+            raise Retryable("The record is locked.")
+        return finding(self, key, actor=actor)
+
+    monkeypatch.setattr(Survey, "checklist_finding", at_work)
+    return busy
+
+
+def test_an_item_that_only_ran_out_of_attempts_has_no_result_and_is_run_again(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lock it could not take says nothing about the item: nothing is recorded, and the next refresh runs it."""
+
+    busy = _at_work(monkeypatch)
+    survey = world.survey(owner_name="Harbour Board")
+    _refresh(world, survey)
+    _execute(world, survey)
+    (run,) = _runs(survey)
+    assert (run.status, run.outcome) == (RunStatus.SUCCEEDED, "failed")
+    assert [item.get("transient") for item in run.output] == [True, None]
+    assert _results(survey, "title") == [] and _results(survey, "owner") == [("passed", "Owner on file.")]
+    assert StepRun.system_queryset().get(run=run, node_key="unchecked").label == "1 check will be tried again"
+
+    busy[0] = False
+    _refresh(world, survey)
+    _execute(world, survey)
+    _first, second = _runs(survey)
+    assert [item["key"] for item in second.input["items"]] == ["title"]
+    assert _results(survey, "title") == [("passed", "Title present.")]
+
+
+def test_an_item_that_keeps_running_out_of_attempts_is_recorded_at_the_cap(
+    world: Any, monkeypatch: pytest.MonkeyPatch, settings: Any,
+) -> None:
+    settings.ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS = 3
+    _at_work(monkeypatch)
+    survey = world.survey(owner_name="Harbour Board")
+    for _ in range(6):
+        _refresh(world, survey)
+        _execute(world, survey)
+    assert len(_runs(survey)) == 3
+    assert _results(survey, "title") == [("unresolved", UNCHECKED_DETAIL)]
 
 
 def test_a_resolution_that_never_converges_is_left_out_at_the_cap(world: Any, settings: Any) -> None:
