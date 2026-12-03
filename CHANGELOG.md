@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows_checklists`, `angee.checklists`: **A check reads before
+  it takes its record's lock.** The record's lock is its owner's and may be
+  wider than the record. An asking item computed its question's basis after
+  recording had taken that lock, an answering item took it before testing
+  that the question still stands, and the recorder checked a finding's
+  evidence under it. All three now read first. An answering item compares
+  the record's content token under the lock with the one its test read and
+  tests again there only if it moved, so an edit that lands while an answer
+  is being tested wins and the answer ends `stale`, where it used to wait
+  for the answer to be applied.
 - `angee.workflows`, `angee.workflows_checklists`: **A check that only ran
   out of attempts is run again, not recorded.** A checklist item whose step
   timed out or could not take a lock three times was collected as a failed

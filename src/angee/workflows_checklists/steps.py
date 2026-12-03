@@ -54,6 +54,11 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
     item records and asks only at the content token its run was started for;
     the owner's comparison when recording is what refuses a moved record. An
     answer is applied as the person who gave it, under their own write access.
+
+    The record's lock is its owner's and may be wider than the record, so the
+    step reads before it takes it: the finding, the question's basis and the
+    test of a given answer are all read first, and the lock covers the
+    comparison of the token and the writes.
     """
 
     key = "checklist_item"
@@ -84,22 +89,34 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         request = record.checklist_resolve(ctx.input.key, actor=ctx.actor)
         # The resolution wrote through the record's own verbs; evaluate what it left.
         record = self._record(ctx)
+        if request is not None and any(
+            alternative.outcome != ItemOutcome.DONE for alternative in request.proposal.alternatives
+        ):
+            raise ValidationError("Every alternative of a checklist item's question carries the outcome done.")
+        # Read what the question is asked on before recording takes the record's lock.
+        basis = None if request is None else record.checklist_question_basis(ctx.input.key, actor=ctx.actor)
         recorded = self._record_finding(ctx, record)
         if request is None or recorded.outcome != ItemOutcome.DONE:
             return recorded
-        if any(alternative.outcome != ItemOutcome.DONE for alternative in request.proposal.alternatives):
-            raise ValidationError("Every alternative of a checklist item's question carries the outcome done.")
-        basis = record.checklist_question_basis(ctx.input.key, actor=ctx.actor)
         return ctx.ask(request, state={"basis": basis})
 
     def _answered(self, ctx: Any, record: Any) -> Settlement:
-        """Apply the one answer this item asked for, if its question still stands."""
+        """Apply the one answer this item asked for, if its question still stands.
+
+        The test reads, so it is made before the record's lock is taken. Under
+        the lock the record's content token is compared with the one the test
+        read: unchanged, no edit landed between the test and the write; changed,
+        the question is tested again there.
+        """
         decision = ctx.step_run.decision.with_actor(ctx.actor)
         withdrawn = not decision.is_open and decision.verdict == []
-        # Hold the record from the test to the write, so no edit lands between them.
+        question = {"revision": ctx.input.revision, "basis": ctx.state.get("basis"), "actor": ctx.actor}
+        tested_at = record.checklist_revision()
+        if withdrawn or not record.checklist_question_stands(ctx.input.key, **question):
+            return ctx.done(outcome=ItemOutcome.STALE)
         record = lock_subject_of(record)
-        if withdrawn or not record.checklist_question_stands(
-            ctx.input.key, revision=ctx.input.revision, basis=ctx.state.get("basis"), actor=ctx.actor,
+        if record.checklist_revision() != tested_at and not record.checklist_question_stands(
+            ctx.input.key, **question,
         ):
             return ctx.done(outcome=ItemOutcome.STALE)
         self.apply(ctx, decision)

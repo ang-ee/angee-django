@@ -733,13 +733,15 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         finding = ChecklistFinding(key, status, detail, evidence)
         checklist = self._checklist(record)
         with transaction.atomic():
+            # Everything that only reads comes before the record's lock, which may be wider than the record.
             self._require_policy(record, "create", (finding,))
+            links = self._admitted_evidence(record, checklist, finding)
             if revision is not None or checklist_completed.has_listeners(type(record)):
                 lock_subject_of(record)
             token = self._revision(record)
             if revision is not None and revision != token:
                 raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")
-            result = self._append(record, checklist, finding, token or "")
+            result = self._append(record, finding, token or "", links)
             self._announce_completion(record, checklist, token)
             return result
 
@@ -868,18 +870,26 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         by_key = {finding.key: finding for finding in findings}
         if len(by_key) != len(findings) or by_key.keys() != set(checklist.keys):
             raise ValidationError({"results": "A batch requires exactly one finding for every declared item."})
+        admitted = {key: self._admitted_evidence(record, checklist, by_key[key]) for key in checklist.keys}
         with transaction.atomic():
             lock_subject_of(record)
             self._require_policy(record, "create", findings)
             if revision is None or revision != self._revision(record):
                 raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")
-            appended = tuple(self._append(record, checklist, by_key[key], revision) for key in checklist.keys)
+            appended = tuple(self._append(record, by_key[key], revision, admitted[key]) for key in checklist.keys)
             self._announce_completion(record, checklist, revision)
             return appended
 
-    def _append(
-        self, record: ChecklistMixin, checklist: Checklist, finding: ChecklistFinding, token: str,
-    ) -> ResultT:
+    def _admitted_evidence(
+        self, record: ChecklistMixin, checklist: Checklist, finding: ChecklistFinding,
+    ) -> list[models.Model]:
+        """Check that ``finding`` may be recorded and return its evidence records, each once.
+
+        The item is declared, the status is an outcome, every evidence record is
+        of a declared type and readable by the recording actor. It only reads,
+        so a recorder calls it before it takes the record's lock.
+        """
+
         if checklist.item(finding.key) is None:
             raise ValidationError({"key": f"{type(record)._meta.label} declares no checklist item {finding.key!r}."})
         if finding.status not in ChecklistStatus.values:
@@ -896,6 +906,14 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
                 readable_records([EvidenceReference.of(link) for link in links], [actor])
         elif not is_sudo():
             raise PermissionDenied("Recording a checklist result without an actor requires a named system context.")
+        return links
+
+    def _append(
+        self, record: ChecklistMixin, finding: ChecklistFinding, token: str, links: Sequence[models.Model],
+    ) -> ResultT:
+        """Write one admitted result at ``token`` with its evidence links."""
+
+        evidence_model = _evidence_model()
         result = self.create(
             key=finding.key,
             status=finding.status,

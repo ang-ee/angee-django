@@ -226,9 +226,16 @@ An item records and asks only at the content token its run was started for.
   finding against its token. The checklist owner compares under the record's
   lock; a refused recording ends the item `advanced`.
 - If the item has a question, it asks once and waits. When the answer comes it
-  locks the record, checks that the question still stands (its kept basis, or
-  the token when it has none), applies the answer and records again. It never
-  asks twice.
+  tests that the question still stands (its kept basis, or the token when it
+  has none), then locks the record, applies the answer and records again. It
+  never asks twice.
+- It reads before it locks. The record's lock is its owner's and may be wider
+  than the record (a ledger's, say), so the finding, the question's basis and
+  the test of an answer are read first. Under the lock an answering item
+  compares the record's content token with the one its test read: unchanged,
+  no edit landed between the test and the write; changed, it tests again
+  there. An edit that lands while an answer is being tested therefore wins,
+  and the answer ends `stale`.
 - The same test refuses an answer when it is given, so a person is told at
   once. So does a missing write on a record the answer changes.
 
