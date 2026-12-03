@@ -33,20 +33,20 @@ class CeleryScheduler:
 
     def dispatch(self, ready: tuple[tuple[int, datetime], ...]) -> None:
         """Reserve each READY stamp once, without renewing it on initial delivery."""
-        with transaction.atomic(), system_context(reason="workflows.celery.dispatch"):
+        with transaction.atomic(), system_context(reason="workflows.delivery.dispatch"):
             for step_run_id, stamp in ready:
                 if executor.step_model.objects.reserve_delivery(step_run_id, stamp):
                     self._enqueue_execute(step_run_id)
 
     def return_delivery(self, step_run_id: int) -> None:
         """Give the lock owner a replacement opportunity for a consumed copy."""
-        with system_context(reason="workflows.celery.return_delivery"):
+        with system_context(reason="workflows.delivery.return_delivery"):
             executor.step_model.objects.return_delivery(step_run_id, wait=DELIVERY_RETURN_WAIT)
 
     def redispatch(self) -> int:
         """Reserve one oldest-first batch while taking the run lock before each step."""
         count = 0
-        with system_context(reason="workflows.celery.redispatch"):
+        with system_context(reason="workflows.delivery.redispatch"):
             steps = executor.step_model.objects
             candidates = list(
                 steps.overdue_deliveries(DELIVERY_AGE)

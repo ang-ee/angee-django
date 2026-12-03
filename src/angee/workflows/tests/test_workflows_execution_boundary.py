@@ -19,7 +19,7 @@ from datetime import timedelta
 
 class NoWorkflowAdapter(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname in ('angee.workflows.celery', 'angee.workflows.tasks'):
+        if fullname in ('angee.workflows.delivery', 'angee.workflows.tasks'):
             raise AssertionError('workflow execution imported ' + fullname)
 
 # Other installed addons still use Celery. Reject workflow imports even when

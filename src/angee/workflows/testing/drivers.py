@@ -28,7 +28,7 @@ def capture_tasks(*, error: Exception | None = None) -> AbstractContextManager[l
 
 def deliver_decision_wakes(sent: Sequence[tuple[str, dict[str, Any]]], decision_id: int) -> list[int]:
     """Replay captured decision-wake sends through the real Celery task body."""
-    from angee.workflows.celery import wake_decisions
+    from angee.workflows.delivery import wake_decisions
 
     delivered = []
     for name, envelope in sent:

@@ -7,7 +7,7 @@ from typing import Protocol
 from django.conf import settings
 from django.utils.module_loading import import_string
 
-DEFAULT_WORKFLOW_SCHEDULER = "angee.workflows.celery.CeleryScheduler"
+DEFAULT_WORKFLOW_SCHEDULER = "angee.workflows.delivery.CeleryScheduler"
 
 
 @dataclass(frozen=True)

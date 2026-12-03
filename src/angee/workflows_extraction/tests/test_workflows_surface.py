@@ -18,7 +18,7 @@ from angee.base.models.derived import DerivedFrom
 from angee.base.models.refs import RecordRefMixin
 from angee.decisions.contracts import DecisionFact, DecisionRecordReference, DecisionRequest
 from angee.provenance.evidence import EvidenceFact, EvidenceReference, FactAuthority, readable_records
-from angee.workflows import celery, tasks
+from angee.workflows import delivery, tasks
 from angee.workflows import runner as historical_runner
 from angee.workflows.execution import WorkflowExecutor, executor
 from angee.workflows.managers import PublishResult
@@ -95,7 +95,7 @@ EXPECTED_TYPES = {
     "context": "StepContext",
     "maps": "Map MapInput MapItem",
     "decision_steps": "AskDecision DecisionConfig DecisionStep",
-    "celery": "CeleryScheduler",
+    "delivery": "CeleryScheduler",
     "scheduling": "ExecutionLimits WorkflowScheduler",
     "steps": (
         "Ask AttemptRecord Done EmptyOutput Fail NextPage RetryPolicy Retryable Settlement Step StepMode Superseded "
@@ -288,5 +288,5 @@ def test_historical_execution_and_task_imports_alias_their_owners() -> None:
     assert historical_runner.runner is executor
     for name in ("cancel", "execute", "tick", "wake_decisions", "wake_records", "wake_run"):
         task = getattr(tasks, name)
-        assert task is getattr(celery, name)
+        assert task is getattr(delivery, name)
         assert task.name == f"workflows.{name}"

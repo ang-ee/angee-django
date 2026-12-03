@@ -24,8 +24,8 @@ from angee.base.models.locks import StaleRevisionError
 from angee.iam.testing import create_user
 from angee.jobs.testing import capture_task_sends
 from angee.workflows import models as models_module
-from angee.workflows.celery import execute
 from angee.workflows.definition import Definition, DefinitionInvalid
+from angee.workflows.delivery import execute
 from angee.workflows.managers import StepAttemptQuerySet, StepRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.scheduling import ExecutionLimits
