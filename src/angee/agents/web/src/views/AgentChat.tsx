@@ -523,11 +523,13 @@ const AssistantReasoning: ReasoningMessagePartComponent = ({ text }) =>
 
 const ToolPart: ToolCallMessagePartComponent<{ status: string; input: unknown; sources: unknown }, unknown> = ({ toolName, args, result, isError }) => {
   const t = useAgentsT();
-  const { status, input, sources } = args;
+  const { status: toolStatus, input, sources } = args;
+  const settled = useMessage(({ status }) => status?.type === "incomplete" || (status?.type === "complete" && status.reason === "stop"));
+  const displayStatus = settled && (toolStatus === "pending" || toolStatus === "in_progress") ? "interrupted" : toolStatus;
   return (
     <>
-      <ToolFallback toolName={toolName || t("chat.tool")} status={titleCase(status)} input={input} result={result} isError={isError} />
-      {status === "completed" ? <ToolResultLinks sources={sources} /> : null}
+      <ToolFallback toolName={toolName || t("chat.tool")} status={titleCase(displayStatus)} input={input} result={result} isError={isError} />
+      {toolStatus === "completed" ? <ToolResultLinks sources={sources} /> : null}
     </>
   );
 };

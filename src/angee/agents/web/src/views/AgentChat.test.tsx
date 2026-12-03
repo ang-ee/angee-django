@@ -435,12 +435,15 @@ test("keeps one progress indicator with the foreground tool during a queued turn
   fireEvent.click(send);
   await waitFor(() => expect(agent.promptCalls).toBe(2));
   expect(screen.getAllByText("Agent is thinking…")).toHaveLength(1);
-  await act(async () => { await agent.finish("s-1"); await agent.finish("s-1", "cancelled"); });
+  await act(async () => { await agent.finish("s-1", "cancelled"); });
+  expect(screen.getByText("Find notes").textContent).toContain("Interrupted");
+  expect(screen.getAllByText("Agent is thinking…")).toHaveLength(1);
+  await act(async () => { await agent.finish("s-1", "cancelled"); });
   await waitFor(() => expect(screen.queryByText("Agent is thinking…")).toBeNull());
   expect(screen.queryByText("Thinking", { selector: "summary" })).toBeNull();
 });
 
-test("renders expandable activity, published sources and safe Markdown in live and restored chat", async () => {
+test("keeps settled tool activity, sources and safe Markdown after a live or replayed turn failure", async () => {
   const resource = testDataResource("notes.Note", {
     query: testResourceQuery({ fields: { topic: testQueryField("topic") } }),
   });
@@ -510,14 +513,32 @@ test("renders expandable activity, published sources and safe Markdown in live a
       status: "failed",
       _meta: { [ACP_SOURCES_META_KEY]: { references: [{ model: "notes.Note", id: "nte_2", label: "Failed result" }] } },
     });
+    await agent.update("s-1", {
+      sessionUpdate: "tool_call_update", toolCallId: "unfinished", title: "Scan related notes",
+      status: "in_progress", rawOutput: "First page scanned",
+    });
+    await agent.update("s-1", {
+      sessionUpdate: "tool_call_update", toolCallId: "unstarted", title: "Verify related notes", status: "pending",
+    });
     await agent.update("s-1", { sessionUpdate: "agent_thought_chunk", messageId: "private-1", content: { type: "text", text: "Private thought" } });
     await agent.chunk("s-1",
       "[**Placeholder source**](#) [Empty destination]() " +
       "[Unsafe destination](javascript:void%280%29) [External document](https://example.test/notes)");
-    await agent.finish("s-1");
   });
+  const runningTool = await screen.findByText("Scan related notes", { selector: "summary" });
+  expect(runningTool.textContent).toContain("In Progress");
+  expect(screen.getByText("Verify related notes").textContent).toContain("Pending");
 
-  async function expectSources(): Promise<void> {
+  const failure = "The model did not return a usable response.";
+  await act(async () => { await agent.finish("s-1", "_angee/failed", failure); });
+
+  async function expectSettledActivity(): Promise<void> {
+    await screen.findByText(failure);
+    const interrupted = screen.getByText("Scan related notes", { selector: "summary" });
+    expect(interrupted.textContent).toContain("Interrupted");
+    fireEvent.click(interrupted);
+    expect(within(interrupted.closest("details")!).getByText(/First page scanned/)).toBeTruthy();
+    expect(screen.getByText("Verify related notes").textContent).toContain("Interrupted");
     const placeholder = await screen.findByText("Placeholder source");
     expect(placeholder.parentElement?.textContent).toBe("Placeholder source");
     expect(placeholder.closest("a, button")).toBeNull();
@@ -548,6 +569,7 @@ test("renders expandable activity, published sources and safe Markdown in live a
     expect(statusOnly.textContent).toContain("Failed");
 
     const tool = screen.getByText("Find notes", { selector: "summary" });
+    expect(tool.textContent).toContain("Completed");
     expect(tool.closest("details")?.open).toBe(false);
     fireEvent.click(tool);
     expect(tool.closest("details")?.open).toBe(true);
@@ -562,9 +584,9 @@ test("renders expandable activity, published sources and safe Markdown in live a
     expect(screen.getAllByRole("link")).toHaveLength(3);
   }
 
-  await expectSources();
+  await expectSettledActivity();
   first.unmount();
   render(chat());
-  await expectSources();
+  await expectSettledActivity();
   expect(agent.created).toHaveLength(1);
 });
