@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { act, render, screen } from "@testing-library/react";
+import { Storage as TestStorage } from "happy-dom";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 import { useEffect, useRef } from "react";
 
@@ -121,7 +122,9 @@ describe("ChatterProvider", () => {
       const view = render(<ChatterProvider><CaptureBridge onRender={(value) => { bridge = value; }} /></ChatterProvider>);
       return { bridge: () => bridge!, unmount: view.unmount };
     }
-    beforeEach(() => window.localStorage.clear());
+    /** Pin the DOM storage (or its absence) instead of falling through to Node's global accessor. */
+    const browserStorage = (value: TestStorage | undefined) => Object.defineProperty(window, "localStorage", { configurable: true, value });
+    beforeEach(() => browserStorage(new TestStorage()));
 
     test("a drill-in with a width of its own takes it, and each view returns with the width it was left at", () => {
       const { bridge } = mount();
@@ -195,6 +198,22 @@ describe("ChatterProvider", () => {
       // Showing the document again changes nothing it was not asked to.
       act(() => bridge().fitPane("files.file", 45));
       expect(resize).toHaveBeenLastCalledWith(45);
+    });
+
+    test("without browser storage the widths hold for the visit and nothing throws", () => {
+      browserStorage(undefined);
+      const { bridge } = mount();
+      const { state, resize, controller } = pane(26);
+      act(() => bridge().registerSecondaryController(controller()));
+      act(() => bridge().fitPane(CHATTER_STRIP_WIDTH));
+      act(() => bridge().fitPane("files.file", 45));
+      expect(resize).toHaveBeenLastCalledWith(45);
+      state.width = 55;
+      act(() => bridge().fitPane(CHATTER_STRIP_WIDTH));
+      expect(resize).toHaveBeenLastCalledWith(26);
+      act(() => bridge().fitPane("files.file", 45));
+      expect(resize).toHaveBeenLastCalledWith(55);
+      expect(() => act(() => bridge().setCollapsed(true))).not.toThrow();
     });
 
     test("a pane that is not ready is fitted when it registers, and a drawer ignores the request", () => {

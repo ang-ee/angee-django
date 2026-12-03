@@ -74,8 +74,8 @@ export interface ChatterContextValue {
    * When it changes, the pane's width is remembered for what it showed, and the pane takes the width
    * remembered for `showing`, else `preferred`. A pane reopened through this context returns to the
    * remembered width; one the person drags open keeps the width they dragged to. Widths are
-   * remembered in the browser, so one a person set is theirs. A pane without a width of its own
-   * (a drawer) ignores the request.
+   * remembered in the browser, so one a person set is theirs; where its storage is unavailable or
+   * refused they hold for the visit. A pane without a width of its own (a drawer) ignores the request.
    */
   fitPane: (showing: string | undefined, preferred?: number) => void;
   activeTab: ChatterTabId;
@@ -122,7 +122,7 @@ function writeLayout(key: string, value: string): void {
   try { layoutStorage()?.setItem(key, value); } catch { /* layout memory is disposable */ }
 }
 
-function rememberedWidth(showing: string): number | undefined {
+function storedWidth(showing: string): number | undefined {
   const width = Number(readLayout(`${WIDTH_STORAGE_PREFIX}${showing}`));
   return Number.isFinite(width) && width > 0 && width < 100 ? width : undefined;
 }
@@ -168,6 +168,8 @@ export function ChatterProvider({
   const closedRef = useRef(false);
   const openedHereRef = useRef(false);
   const pendingFitRef = useRef<{ showing: string; preferred?: number } | null>(null);
+  // The widths of this visit; the browser's storage carries them to the next where it is available.
+  const [widths] = useState(() => new Map<string, number>());
   const expandPane = useCallback((controller: ChatterPaneController) => {
     if (controller.collapsed) openedHereRef.current = true;
     controller.expand();
@@ -176,8 +178,10 @@ export function ChatterProvider({
     const width = controllerRef.current?.size?.();
     if (width == null) return;
     const showing = showingRef.current ?? readLayout(SHOWING_STORAGE_KEY) ?? CHATTER_STRIP_WIDTH;
-    writeLayout(`${WIDTH_STORAGE_PREFIX}${showing}`, String(Math.round(width * 10) / 10));
-  }, []);
+    const rounded = Math.round(width * 10) / 10;
+    widths.set(showing, rounded);
+    writeLayout(`${WIDTH_STORAGE_PREFIX}${showing}`, String(rounded));
+  }, [widths]);
   const fitPane = useCallback((showing: string | undefined, preferred?: number) => {
     // A collapsed pane has no width of its own.
     if (showing === undefined) { pendingFitRef.current = null; closedRef.current = true; return; }
@@ -196,9 +200,9 @@ export function ChatterProvider({
     showingRef.current = showing;
     if (previous !== showing) writeLayout(SHOWING_STORAGE_KEY, showing);
     if (reopened ? !openedHere : previous === showing) return;
-    const width = rememberedWidth(showing) ?? preferred;
+    const width = widths.get(showing) ?? storedWidth(showing) ?? preferred;
     if (width !== undefined && controller.size() !== width) controller.resize(width);
-  }, [rememberWidth]);
+  }, [rememberWidth, widths]);
   const [controllerCollapsed, setControllerCollapsed] = useState<
     boolean | null
   >(null);
