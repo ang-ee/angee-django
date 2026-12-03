@@ -108,7 +108,9 @@ test("paging grant evidence preserves the pending grant target and paging focus"
       } } };
     },
   };
-  render(<Provider dataProvider={provider}><OpenDataAccess view={record} /></Provider>);
+  render(<Provider dataProvider={provider}>
+    <ToastProvider><OpenDataAccess view={record} /></ToastProvider>
+  </Provider>);
   const panel = within(await screen.findByRole("dialog", { name: "Data access" }));
 
   const choose = (option: HTMLElement) => {
