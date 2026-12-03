@@ -10,6 +10,13 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `@angee/ui`, `angee.decisions`, `angee.provenance`: **A quoted field value
+  reads as on its form.** `FieldValue` shows a model field's value as a person
+  reads it: the related record by name as a link, a choice by its label, a date
+  in the reader's locale, an amount through the field's own widget with the
+  values beside it, a flag as yes or no. The decision card and History both use
+  it; the decisions fragment's `FactValue` and History's own formatting are
+  gone, so History no longer prints public ids, stored tokens or ISO dates.
 - `@angee/ui`: **A form places its lines tab.** A `lines` group may also be a
   pane: `<Group lines pane="lines" label=…>` makes the editable lines that pane,
   in the group's declared place among the form's pane groups, after the

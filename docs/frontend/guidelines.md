@@ -1317,6 +1317,15 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   trail, while the routed record surface replaces the generic action leaf with
   the model's `recordRepresentation`. A resource with no routed page simply shows
   the retained label without a link.
+- **A field's value quoted outside its form reads as on its form.** A question's
+  facts, a statement in History and any other surface that quotes a record's
+  field render it through
+  [`FieldValue`](../../packages/ui/src/views/relation/FieldValue.tsx) with the
+  field's `model` and `field`: the related record by name as a link, a choice by
+  its label, a date in the reader's locale, an amount through the field's own
+  widget with the values beside it as its `row`, a flag as yes or no. Never
+  print a stored token, a public id or an ISO date, and never format a value
+  again in an addon.
 - Register a resource's complete form once with
   [`registerForm`](../../packages/ui/src/views/form/registered-form.ts), and
   contribute that registration through `defineAddon`'s `forms` dictionary.
