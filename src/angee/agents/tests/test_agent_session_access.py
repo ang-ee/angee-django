@@ -125,6 +125,12 @@ def test_view_selection_with_an_unavailable_record_discloses_no_principal_verdic
     schema = console_schema()
     view = {"kind": "list", "type": "agents/agent"}
     assert _access(schema, session, owner, view)["current_view"] == "COLLECTION"
+    dashboard = {**view, "kind": "dashboard"}
+    assert _access(schema, session, owner, dashboard)["current_view"] == "COLLECTION"
+    assert _access(schema, session, owner, {
+        **dashboard, "sqids": [str(granted.sqid)],
+    })["current_view"] == "UNAVAILABLE"
+    assert _access(schema, session, owner, {**dashboard, "type": "overview"})["current_view"] == "UNAVAILABLE"
     assert _access(schema, session, owner, {**view, "sqids": [str(granted.sqid)]})["current_view"] == "READABLE"
     assert _access(schema, session, owner, {
         **view, "sqids": [str(granted.sqid), str(withheld.sqid)],
