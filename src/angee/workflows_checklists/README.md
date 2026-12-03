@@ -105,7 +105,9 @@ checklist run made. It sends one task after the caller's commit and returns at
 once. Refreshes of one record run one at a time; on SQLite that holds within
 one process only, and the run's request key alone makes a repeated start a
 replay. A record with no run to end and none to start is found so in one
-statement, before any lock is taken. Otherwise the task:
+statement, before any lock is taken. That statement only decides whether to
+take the lock: everything a refresh acts on is read again under it. Otherwise
+the task:
 
 1. cancels every run of the record still open at another token, whatever it is
    doing, which withdraws its questions;
