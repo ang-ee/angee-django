@@ -10,6 +10,13 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`: **A step can say how long its DATABASE body waits for a
+  row lock.** `Step.lock_timeout` sets PostgreSQL's `lock_timeout` for the
+  body beside its statement limit; unset, a body waits as long as a
+  statement may run, as before. A wait that runs out is a failure the step
+  may retry (SQLSTATE 55P03), so a body that contends for a widely shared
+  lock retries after a few seconds instead of spending its whole statement
+  limit on every attempt.
 - `angee.jobs`: **Every task body runs inside one evaluator scope.** A task
   had no REBAC evaluator scope unless its code opened one, so the permission
   reads of any task that forgot compiled the whole policy each time. The

@@ -184,6 +184,9 @@ class Runner:
             with (
                 database_timeout(ctx.step.timeout) if database else nullcontext()
             ), (
+                database_timeout(ctx.step.lock_timeout, setting="lock_timeout")
+                if database and ctx.step.lock_timeout is not None else nullcontext()
+            ), (
                 transaction.atomic() if database else nullcontext()
             ), actor_context(ctx.actor), ensure_evaluator_scope(), changeset(
                 fresh=True, activity="run", origin=ctx.run,
