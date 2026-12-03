@@ -32,7 +32,12 @@ from rebac.clock import application_now
 from rebac.memberships import grant as grant_membership
 from rebac.memberships import revoke as revoke_membership
 from rebac.models import active_relationship_model
-from rebac.models.relationship import RelationshipQuerySet, RelationshipRegistryQuerySet
+from rebac.models.relationship import (
+    Relationship,
+    RelationshipQuerySet,
+    RelationshipRegistry,
+    RelationshipRegistryQuerySet,
+)
 from rebac.resources import model_for_resource_type, model_resource_type, resource_id_attr, stores_rows
 from rebac.roles import ROLE_EFFECTIVE_MEMBER, ROLE_INCLUDES_RELATION, ROLE_RELATION, ROLE_TYPE_SUFFIX, is_role_type
 from rebac.schema import (
@@ -711,8 +716,10 @@ def principal_record_grants(subject: SubjectRef, *, viewer: models.Model, offset
     live = Q(expires_at__isnull=True) | Q(expires_at__gt=application_now())
     direct = _principal_direct_bindings(subject).filter(live)
     inherited = _principal_group_bindings(subject, direct, viewer=viewer).filter(live)
-    rows = (direct | inherited).order_by()
-    resource_types = rows.order_by("resource_type").values_list("resource_type", flat=True).distinct()
+    # Both branches use the same configured relationship store.
+    combined = cast(QuerySet[Any], direct) | inherited
+    rows = cast(RelationshipQuerySet | RelationshipRegistryQuerySet, combined)
+    resource_types = rows.wire_projection().order_by("resource_type").values_list("resource_type", flat=True).distinct()
     policy = rebac_backend().schema()
     visible = Q(pk__in=[])
     for resource_type in resource_types:
@@ -726,7 +733,9 @@ def principal_record_grants(subject: SubjectRef, *, viewer: models.Model, offset
             visible |= Q(resource_type=resource_type, resource_id__in=_visible_binding_ids(model, viewer))
 
     page_size = PRINCIPAL_GRANT_PAGE_SIZE
-    page = list(rows.filter(visible).order_by_resource()[offset : offset + page_size + 1])
+    page: list[Relationship | RelationshipRegistry] = list(
+        rows.filter(visible).order_by_resource()[offset : offset + page_size + 1],
+    )
     evidence = [
         _BindingEvidence(row=row, direct=row.subject_type == subject.subject_type)
         for row in page[:page_size]
@@ -901,11 +910,11 @@ def _principal_grants(
         )
         for item in selected
     ]
-    public_sources = {ref: str(public_subject_ref(ref)) for ref in source_refs}
+    public_sources = {ref: public_subject_ref(ref) for ref in source_refs}
     labels = (
-        assignment_subject_labels(public_sources.values(), actor=viewer)
+        assignment_subject_labels(map(str, public_sources.values()), actor=viewer)
         if viewer is not None
-        else {public_sources[ref]: str(instance) for ref, instance in resolve_subjects(source_refs).items()}
+        else {str(public_sources[ref]): str(instance) for ref, instance in resolve_subjects(source_refs).items()}
     )
     result: list[IAMPrincipalGrantRow] = []
     for item, source_ref in zip(selected, source_refs, strict=True):
@@ -915,14 +924,16 @@ def _principal_grants(
         target_model, target_id = targets[(resource_type, resource_id)]
         public_resource = public_subject_ref(SubjectRef.of(resource_type, resource_id))
         public_source = public_sources[source_ref]
+        grant_resource_id = public_resource.subject_id if viewer is not None else resource_id
+        grant_subject_id = public_source.subject_id if viewer is not None else source_ref.subject_id
         result.append(
             IAMPrincipalGrantRow(
                 id=grant_public_id(
                     resource_type=resource_type,
-                    resource_id=resource_id,
+                    resource_id=grant_resource_id,
                     relation=str(row.relation),
                     subject_type=source_ref.subject_type,
-                    subject_id=source_ref.subject_id,
+                    subject_id=grant_subject_id,
                     optional_subject_relation=source_ref.optional_relation,
                     caveat_name=str(row.caveat_name),
                 ),
@@ -930,8 +941,8 @@ def _principal_grants(
                 resource_type=resource_type,
                 resource_id=public_resource.subject_id,
                 relation=str(row.relation),
-                source=public_source,
-                source_label=labels.get(public_source) or public_source,
+                source=str(public_source),
+                source_label=labels.get(str(public_source)) or str(public_source),
                 direct=item.direct,
                 caveat_name=str(row.caveat_name),
                 target_model=target_model,

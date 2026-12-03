@@ -1,5 +1,7 @@
 """Fresh session-scoped evidence over native Agent and IAM grants."""
 
+import base64
+import json
 from typing import Any
 
 import pytest
@@ -14,6 +16,7 @@ from angee.base.identity import public_subject_ref
 from angee.base.testing.fixtures import relationship_storage
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam import roles
+from angee.iam.testing import create_platform_admin
 
 Agent = apps.get_model("agents", "Agent")
 AgentSession = apps.get_model("agents", "AgentSession")
@@ -111,6 +114,36 @@ def test_view_read_changes_with_native_parent_grant_and_revocation(db: None, set
     assert _access(schema, session, owner, view)["current_view"] == "DENIED"
 
 
+def test_protected_view_uses_the_sessions_effective_model(db: None, settings: Any) -> None:
+    admin = create_platform_admin("access-deployment-admin")
+    provider = make_provider("access-deployment", backend_class="ollama", credential=None)
+    with system_context(reason="test approved deployment fixtures"):
+        default = InferenceModel.objects.create(provider=provider, name="Default deployment")
+        selected = InferenceModel.objects.create(provider=provider, name="Selected deployment")
+        agent = Agent.objects.create(
+            name="Deployment assistant",
+            owner=admin,
+            runtime_class="pydantic_restricted",
+            runtime_status="running",
+            model=default,
+        )
+        target = Agent.objects.create(name="Protected access target", owner=admin)
+        target.system_grant_record_access("reader", agent.principal_subject())
+        default_deployment = default.deployment_identity()
+        selected_deployment = selected.deployment_identity()
+    settings.ANGEE_AGENT_PROTECTED_VIEW_RESOURCES = ["agents/agent"]
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [default_deployment, selected_deployment]}
+
+    session = AgentSession.objects.start(agent, actor=admin, user=admin, context={})
+    session.select_model(str(selected.sqid), actor=admin)
+    schema = console_schema()
+    view = {"kind": "record", "type": "agents/agent", "sqid": str(target.sqid)}
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [selected_deployment]}
+    assert _access(schema, session, admin, view)["current_view"] == "READABLE"
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [default_deployment]}
+    assert _access(schema, session, admin, view)["current_view"] == "RESTRICTED"
+
+
 def test_view_selection_with_an_unavailable_record_discloses_no_principal_verdict(db: None) -> None:
     owner = User.objects.create_user(username="access-view-owner")
     other = User.objects.create_user(username="private-view-owner")
@@ -186,3 +219,16 @@ def test_agent_grant_pages_exclude_hidden_targets_and_source_groups(
         assert str(hidden.sqid) not in str(all_rows)
         assert str(hidden_group.sqid) not in str(all_rows)
         assert hidden_group.name not in str(all_rows)
+        encoded = inherited["id"].removeprefix("grant_v1_")
+        public_key = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+        assert public_key[1] == str(group_visible.sqid)
+        assert public_key[4] == str(visible_group.sqid)
+
+        with system_context(reason="test administrative report compatibility"):
+            admin_grants = roles.principal_access(subject).grants
+        same_binding = next(row for row in admin_grants if row.target_id == str(group_visible.sqid))
+        encoded = same_binding.id.removeprefix("grant_v1_")
+        legacy_key = json.loads(base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4)))
+        assert legacy_key[1] == str(group_visible.pk)
+        assert legacy_key[4] == str(visible_group.pk)
+        assert {str(hidden.sqid), str(hidden_source.sqid)} <= {row.target_id for row in admin_grants}
