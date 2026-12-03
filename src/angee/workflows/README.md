@@ -140,9 +140,10 @@ place, and it keeps a row only while it has none yet or holds something itself
 [`timeline.py`](timeline.py), served as `summary`: its outcome, why it failed, or
 how far a mapped step is and what it waits on, naming the people asked when the
 reader may see the question. On a record's timeline a finished run folds under
-the newest run of its workflow about that record, so a workflow that runs again
-per revision shows its current run and a count of earlier ones; a run still open
-keeps its own line. The run type's `permissions` carries `write`, the gate for
+the newest run of its workflow on the same subject about that record, so a
+workflow that runs again per revision shows its current run and a count of
+earlier ones, and one that reads two sources of the record (a mail's text and its
+attachment) shows a line for each; a run still open keeps its own line. The run type's `permissions` carries `write`, the gate for
 raw input, output, attempts and traces on a client.
 
 `record_timeline(records: [{model, id}])` is the single authorized GraphQL read.

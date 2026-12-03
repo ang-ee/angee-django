@@ -9,6 +9,8 @@ from typing import Any
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.db import models
+from django.db.models.functions import Coalesce
+from django.db.models.lookups import Exact
 from django.utils.translation import gettext as _
 from rebac import GenericTarget, generic_target, system_context
 
@@ -132,11 +134,13 @@ def run_records(run: Any) -> list[RecordIdentity]:
 
 
 class RunKind(TimelineKind):
-    """The runs that worked on a record: one line per workflow's newest run, earlier finished ones folded under it.
+    """The runs that worked on a record: one line per workflow and subject, earlier finished runs folded under it.
 
-    A workflow that runs again for the same record, once per revision say, would
-    otherwise bury its current run under its history. A run still open keeps its
-    own line, so a question it waits on is never hidden.
+    A workflow that runs again for the same subject, once per revision say, would
+    otherwise bury its current run under its history. Runs of one workflow on
+    different subjects (a mail's text and its attachment, each read as a source)
+    keep a line each, so one subject's outcome never hides another's. A run still
+    open keeps its own line, so a question it waits on is never hidden.
     """
 
     id = KIND
@@ -163,10 +167,13 @@ class RunKind(TimelineKind):
         return rows.select_related("version__workflow", "run_as").prefetch_related(waits_prefetch(actor))
 
     def fold(self, record: Any) -> tuple[Any, Any]:
-        """Fold a finished run under the newest run of its workflow about this record."""
+        """Fold a finished run under the newest run of its workflow on the same subject about this record."""
         run = apps.get_model("workflows", "WorkflowRun")
         newest = run._base_manager.filter(
             self._record_filter(record),
+            # A subjectless run reads as subject 0, which no row has, so subjectless runs share one line.
+            Exact(Coalesce("subject_content_type_id", 0), Coalesce(models.OuterRef("subject_content_type_id"), 0)),
+            Exact(Coalesce("subject_object_id", 0), Coalesce(models.OuterRef("subject_object_id"), 0)),
             version__workflow=models.OuterRef("version__workflow"), pk__gt=models.OuterRef("pk"),
         ).order_by("-pk").values("pk")[:1]
         finished = models.Q(status__in=RunStatus.terminal_values())

@@ -10,7 +10,15 @@ from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
+from rebac import (
+    RelationshipTuple,
+    actor_context,
+    generic_target,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+    write_relationships,
+)
 from tests.mtidemo.models import MtiChild, MtiParent
 
 from angee.base.models.identity import public_id_of
@@ -30,6 +38,7 @@ from angee.workflows.testing.steps import document
 from angee.workflows.timeline import RunKind, TimelineSelection
 
 Decision = apps.get_model('decisions', 'Decision')
+StepRecord = apps.get_model('workflows', 'StepRecord')
 StepRun = apps.get_model('workflows', 'StepRun')
 WorkflowRun = apps.get_model('workflows', 'WorkflowRun')
 
@@ -162,6 +171,32 @@ def test_run_follows_execution_without_an_explicit_projection(execution) -> None
     data = read_timeline(subject, subject, kinds=["workflows.run"])
     assert data["timeline"]["entries"] == []
     assert next(kind["count"] for kind in data["timeline"]["kinds"] if kind["id"] == "workflows.run") == 0
+
+
+def test_a_workflows_finished_runs_keep_a_line_per_subject(execution) -> None:
+    """Two sources read by one workflow keep a line each; a source read again folds its earlier run."""
+    actor, _sent = execution
+    record = create_user("timeline-fold-record")
+    text, attachment = create_user("timeline-fold-text"), create_user("timeline-fold-attachment")
+    workflow = load_workflow(
+        document("entry"), key="timeline-fold", actor=actor, subject_model=actor._meta.label, name="Read a source",
+    )
+    runs = []
+    for subject in (text, attachment, text):
+        run = WorkflowRun.objects.start(workflow, actor=actor, subject=subject)
+        run_until(run)
+        with system_context(reason="test.timeline.fold_evidence"):
+            StepRecord.objects.create(
+                run=run, step_run=StepRun.system_queryset().filter(run=run).first(), operation="read",
+                **generic_target(record).lookups(StepRecord, "record"),
+            )
+        runs.append(run)
+
+    lines = read_timeline(record, actor, kinds=["workflows.run"])["timeline"]["entries"]
+
+    assert [line["target_id"] for line in lines] == [public_id_of(runs[2]), public_id_of(runs[1])]
+    assert {"kind": "workflows.run", "count": 1} in lines[0]["children"]
+    assert all(child["kind"] != "workflows.run" for child in lines[1]["children"])
 
 
 @pytest.mark.django_db(transaction=True)
