@@ -14,7 +14,7 @@ from django.db.models.functions import Now
 from django.utils import timezone
 from django.utils.text import capfirst
 from pydantic import JsonValue, TypeAdapter
-from rebac import actor_context, current_actor, system_context, to_subject_ref
+from rebac import actor_context, current_actor, generic_target, system_context, to_subject_ref
 from rebac.actors import is_sudo
 
 from angee.base.models.append_only import AppendOnlyModel
@@ -142,6 +142,36 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
     def is_open(self) -> bool:
         """No verdict means the question is still open."""
         return self.verdict is None
+
+    def asks_the_same(self, request: DecisionRequest) -> bool:
+        """Whether this question asks exactly what ``request`` would, of the same people.
+
+        The same kind, records, context and proposal.
+
+        An asker that starts again reads it to keep a question it would ask
+        unchanged, instead of withdrawing it and asking anew. When it is due and
+        when it reminds are left out: an asker computes them from the time it
+        asks. It reads structurally: who may read the question changes nothing
+        it asks.
+        """
+        request = DecisionRequest.model_validate(request)
+        if (self.kind, self.proposal, self.context) != (
+            request.kind, request.proposal.model_dump(mode="json"), request.context.model_dump(mode="json"),
+        ):
+            return False
+        link = apps.get_model("decisions", "DecisionRecord")
+        asked = {
+            (lookups["content_type"].pk, str(lookups["object_id"]))
+            for lookups in (generic_target(record).lookups(link, "record") for record in request.records)
+        }
+        held = {(content_type, str(object_id)) for content_type, object_id in link._base_manager.filter(
+            decision_id=self.pk,
+        ).values_list("content_type_id", "object_id")}
+        people = {actor_user_id(to_subject_ref(person)) for person in request.assignees}
+        through = cast(Any, self.assignees.through)
+        return asked == held and people == set(
+            through._base_manager.filter(decision_id=self.pk).values_list("user_id", flat=True),
+        )
 
     @property
     def is_overdue(self) -> bool:

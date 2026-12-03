@@ -291,10 +291,15 @@ record is the same read for that record.
 - **A failed item is recorded when the map collects,** which is once every
   other item of the run has finished. While another item waits on a person the
   failed item has no result, and the checklist is not complete.
-- **A question does not outlive a change of the token** unless its answer was
-  given first and its basis still matches: its run is cancelled and the question
-  asked again by the next run. An answer given while its run is being cancelled
-  is refused.
+- **A question its person has open outlives a change of the token when it is
+  unchanged.** A run at an earlier token that waits on an open question is not
+  cancelled while a run at the current token is open or being started. That
+  run's item takes the question over when it would ask exactly the same one
+  (`Decision.asks_the_same`: kind, records, context and proposal, to the same
+  people): nothing is asked or mailed again, and the earlier run is then
+  cancelled without withdrawing it. A question asked differently, or no longer
+  asked, is withdrawn once and the new one asked. An answer is applied by the
+  newest run waiting on the question.
 - **An item that ended unfinished in a run still open for the current token
   waits for that run.** If one item waits on a person and another ended
   `advanced` or `stale` while the token is again the run's own, the second is

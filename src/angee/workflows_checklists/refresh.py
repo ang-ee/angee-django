@@ -31,7 +31,7 @@ from angee.checklists.contracts import ChecklistStatus
 from angee.checklists.managers import StaleChecklistRevision, checklist_completion
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.workflows.states import RunStatus, StepRunStatus
-from angee.workflows_checklists.steps import UNCHECKED_DETAIL, RunChecklistItem
+from angee.workflows_checklists.steps import UNCHECKED_DETAIL, RunChecklistItem, holds_own_question
 from angee.workflows_checklists.subjects import ChecklistRunSubject, ItemOutcome
 
 logger = logging.getLogger(__name__)
@@ -199,7 +199,12 @@ def _refresh(record: Any) -> tuple[bool, list[int]]:
     recent = list(history.order_by("-pk")[: cap * 2 + 1])
     opened = list(history.exclude(status__in=RunStatus.terminal_values()).order_by("pk"))
     current = any(_run_token(run) == token for run in opened)
-    left = [run.pk for run in opened if _run_token(run) != token and not _end(run, principal)]
+    earlier = [run for run in opened if _run_token(run) != token]
+    # An earlier run waiting on a question of its own keeps it for the run at this token, which takes over a
+    # question it would ask unchanged and withdraws one it asks differently or not at all.
+    asking = {run.pk for run in earlier if offered and holds_own_question(run.pk)}
+    left = [run.pk for run in earlier if run.pk not in asking and not _end(run, principal)]
+    started = False
     if offered and not current:
         latest = results.objects.latest_results(record)
         waiting = [key for key in type(record).checklist().keys if key not in latest or latest[key].revision != token]
@@ -218,6 +223,10 @@ def _refresh(record: Any) -> tuple[bool, list[int]]:
                 keys.append(key)
         if keys:
             _start(workflow, record, keys, token, after=recent[0].pk if recent else 0)
+            started = True
+    if asking and not (current or started):
+        # No run at this token takes the questions over: they end with their runs.
+        left += [run.pk for run in earlier if run.pk in asking and not _end(run, principal)]
     return True, left
 
 

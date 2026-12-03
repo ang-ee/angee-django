@@ -286,9 +286,12 @@ def test_a_check_run_that_ends_with_the_checklist_incomplete_announces_nothing(
     _execute(world, survey)
     _revise(survey, title="Harbour survey, second edition")
     _refresh(world, survey)
+    _execute(world, survey)
     ended, opened = _runs(survey)
-    assert (ended.status, opened.status) == (RunStatus.CANCELED, RunStatus.RUNNING)
-    assert completions == [first]
+    # The earlier run handed its open question on and was cancelled; the new token's completion is announced
+    # when its last result is recorded and again once that earlier run has ended.
+    assert (ended.status, opened.status) == (RunStatus.CANCELED, RunStatus.WAITING)
+    assert completions[0] == first and set(completions[1:]) == {_token(survey)}
 
 
 def test_a_run_that_ends_reads_nothing_while_no_completion_has_a_receiver(world: Any) -> None:
@@ -332,7 +335,8 @@ def test_a_resolution_that_writes_ends_advanced_without_asking(world: Any) -> No
     assert _results(survey, "owner") == [("passed", "Owner on file.")]
 
 
-def test_a_changed_record_cancels_the_waiting_run_and_asks_once_more(world: Any) -> None:
+def test_a_changed_record_keeps_an_open_question_it_would_ask_unchanged(world: Any) -> None:
+    """The person keeps the question they have open: the next run takes it over and asks nothing again."""
     survey = world.survey()
     _refresh(world, survey)
     _execute(world, survey)
@@ -341,12 +345,41 @@ def test_a_changed_record_cancels_the_waiting_run_and_asks_once_more(world: Any)
     _revise(survey, title="Harbour survey, second edition")
     _refresh(world, survey)
     asked.refresh_from_db()
-    assert not asked.is_open and asked.verdict == []
-    assert [run.status for run in _runs(survey)] == [RunStatus.CANCELED, RunStatus.RUNNING]
+    # The earlier run keeps its question for the run at the new token.
+    assert asked.is_open
+    assert [run.status for run in _runs(survey)] == [RunStatus.WAITING, RunStatus.RUNNING]
 
     _execute(world, survey)
-    assert _open_question(survey).pk != asked.pk
+    assert _open_question(survey).pk == asked.pk
+    assert [run.status for run in _runs(survey)] == [RunStatus.CANCELED, RunStatus.WAITING]
     assert _history(survey)[-1] == {"title": ItemOutcome.DONE, "owner": str(StepRunStatus.WAITING)}
+    with system_context(reason="tests.workflows_checklists.questions"):
+        assert Decision.objects.count() == 1
+
+    _answer(world, survey, "harbour")
+    survey.refresh_from_db()
+    assert survey.owner_name == "Harbour Board"
+
+
+def test_a_changed_record_replaces_an_open_question_it_asks_differently(world: Any) -> None:
+    """Put to other people now: the earlier question is withdrawn once and the new one asked."""
+    survey = world.survey()
+    _refresh(world, survey)
+    _execute(world, survey)
+    asked = _open_question(survey)
+    with system_context(reason="tests.workflows_checklists.reviewer"):
+        reviewer = get_user_model().objects.create_user(username="later-reviewer")
+    write_relationships([RelationshipTuple(to_object_ref(survey), "writer", to_subject_ref(reviewer))])
+
+    _revise(survey, title="Harbour survey, second edition", reviewer=reviewer)
+    _refresh(world, survey)
+    _execute(world, survey)
+    asked.refresh_from_db()
+    assert not asked.is_open and asked.verdict == []
+    replaced = _open_question(survey)
+    with system_context(reason="tests.workflows_checklists.assignees"):
+        assert replaced.pk != asked.pk and list(replaced.assignees.all()) == [reviewer]
+    assert [run.status for run in _runs(survey)][-1] == RunStatus.WAITING
 
 
 def test_a_run_started_before_the_record_changed_ends_every_item_stale(world: Any) -> None:
@@ -676,7 +709,7 @@ def test_an_answer_is_applied_as_the_person_who_gave_it(world: Any) -> None:
     assert survey.updated_by == world.admin != world.workflow.user
 
 
-def test_a_changed_record_cancels_a_run_that_is_still_at_work(world: Any) -> None:
+def test_a_changed_record_hands_a_question_on_from_a_run_that_is_still_at_work(world: Any) -> None:
     survey = world.survey()
     _refresh(world, survey)
     assert _execute_item(world, survey, "owner")
@@ -686,14 +719,15 @@ def test_a_changed_record_cancels_a_run_that_is_still_at_work(world: Any) -> Non
     _revise(survey, title="Harbour survey, second edition")
     _refresh(world, survey)
     asked.refresh_from_db()
-    assert not asked.is_open and asked.verdict == []
+    assert asked.is_open
     first, second = _runs(survey)
-    assert (first.status, second.status) == (RunStatus.CANCELED, RunStatus.RUNNING)
-    bodies = StepRun.system_queryset().filter(run=first, node_key="items.body")
-    assert set(bodies.values_list("status", flat=True)) == {StepRunStatus.CANCELED}
+    assert (first.status, second.status) == (RunStatus.RUNNING, RunStatus.RUNNING)
 
     _execute(world, survey)
-    assert _open_question(survey).pk != asked.pk
+    first.refresh_from_db()
+    # Its own title item ended stale at the new token; its question went to the newer run, and it was cancelled.
+    assert first.status == RunStatus.CANCELED
+    assert _open_question(survey).pk == asked.pk
     assert _results(survey, "title") == [("passed", "Title present.")]
 
 
@@ -712,7 +746,8 @@ def test_the_cap_counts_an_item_that_advanced_in_a_run_cancelled_for_its_write(w
     assert _results(survey, "title") == [("unresolved", UNCHECKED_DETAIL)]
     with system_context(reason="tests.workflows_checklists.questions"):
         questions = list(Decision.objects.order_by("pk"))
-    assert [question.is_open for question in questions] == [False, False, False, True]
+    # The owner's question was asked once and handed from run to run.
+    assert [question.is_open for question in questions] == [True]
 
 
 def _reviewer(survey_fields: dict[str, Any], world: Any, *relations: str) -> tuple[Any, Any]:

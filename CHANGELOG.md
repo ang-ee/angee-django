@@ -10,6 +10,19 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.decisions`, `angee.workflows`, `angee.workflows_checklists`: **An
+  unchanged open question survives a new check run.** When a record's token
+  moved, the bridge cancelled its run, which withdrew the open question, and
+  the next run asked the same question again: the person lost the question
+  they had open and got a new mail for it. `Decision.asks_the_same(request)`
+  says whether an open question asks exactly what a request would; a step can
+  take over an open question another step waits on (`ctx.ask(...,
+  adopt=decision)`), and a run that ends no longer withdraws a question a
+  step of another open run waits on. The bridge keeps an earlier run that
+  waits on a question while a run at the current token is open or starting;
+  that run's item takes the question over when it is unchanged, or withdraws
+  it once when it asks something else or nothing, and the earlier run is then
+  cancelled. Only the newest run waiting on a question applies its answer.
 - `angee.workflows`: **A workflow can say a result is not a plain success.**
   A result entry of the declaration takes `reads_as`: `success` (the
   default), `neutral` when nothing came of the run, `attention` when it ended

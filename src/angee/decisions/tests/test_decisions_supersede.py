@@ -177,3 +177,16 @@ def test_a_question_a_workflow_step_holds_is_replaced_only_by_that_step(executio
         supersede(held, request(subject, None), actor=actor)
     assert Decision.system_queryset().count() == 1
     assert Decision.system_queryset().get(pk=held.pk).is_open
+
+
+def test_an_open_question_says_whether_a_request_asks_the_same(asked):
+    """What an asker that starts again compares: kind, records, context and proposal, put to the same people."""
+    requester, reviewer, lead, subject, question = asked
+    assert question.asks_the_same(request(subject, requester, reviewer))
+    assert not question.asks_the_same(request(subject, requester, lead))
+    other = vault_for(requester, name="Another hold")
+    assert not question.asks_the_same(request(other, requester, reviewer))
+    changed = request(subject, requester, reviewer).model_copy(update={"kind": "hold_recheck"})
+    assert not question.asks_the_same(changed)
+    later = request(subject, requester, reviewer).model_copy(update={"due_at": timezone.now() + timedelta(days=2)})
+    assert question.asks_the_same(later)

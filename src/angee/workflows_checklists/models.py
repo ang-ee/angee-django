@@ -90,8 +90,11 @@ class StandingChecklistQuestion(Composable, extends="decisions.Decision"):
 
     def validate_verdict(self, chosen: tuple[Any, ...], *, actor: Any) -> None:
         super().validate_verdict(chosen, actor=actor)
-        # Read as the system: the person answering need not be able to see the run that asked.
-        steps = apps.get_model("workflows", "StepRun").system_queryset().filter(decision_id=self.pk)
+        # Read as the system: the person answering need not be able to see the run that asked. Only the
+        # newest step waiting on the question applies its answer: an earlier run's step has handed it on.
+        steps = apps.get_model("workflows", "StepRun").system_queryset().filter(
+            decision_id=self.pk, status="waiting",
+        ).order_by("-run_id")[:1]
         with system_context(reason="workflows_checklists.validate_verdict"):
             asked = [
                 (step, self._asked_about(step.run)) for step in steps.select_related("run__run_as")
