@@ -1406,9 +1406,11 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         """
         overdue = Now() - timedelta(seconds=DISPATCH_RECOVERY_SECONDS)
         try:
+            # The write has a savepoint of its own: a wait that runs out aborts it, and the
+            # timeout is then restored in the transaction that set it, which is still usable.
             with transaction.atomic(), system_context(reason="workflows.return_delivery"), database_timeout(
                 DELIVERY_RETURN_WAIT, setting="lock_timeout",
-            ):
+            ), transaction.atomic():
                 return self.filter(status=StepRunStatus.READY).update(dispatched_at=overdue)
         except OperationalError as error:
             if sqlstate(error) != "55P03":
