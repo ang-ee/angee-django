@@ -22,6 +22,8 @@ export const enChecklistsMessages: Record<string, string> = {
   "waiting.open": "Open the question",
   "settled_one": "{count} check passed",
   "settled_other": "{count} checks passed",
+  "settledNotApplicable_one": "{count} not applicable",
+  "settledNotApplicable_other": "{count} not applicable",
   "nothingOpen": "Nothing here needs you.",
   "title": "Checks",
   "help": "What was checked. Anything that needs someone is listed first.",

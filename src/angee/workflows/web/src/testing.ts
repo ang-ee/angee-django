@@ -14,6 +14,7 @@ const origins = [
   { value: "MANUAL", description: "Manual" }, { value: "WORKFLOW", description: "Workflow" },
   { value: "REPROCESS", description: "Reprocess" },
   { value: "TRIGGER", description: "Trigger" },
+  { value: "RECORD", description: "Record" },
 ];
 const stepStates = [{ value: "READY", description: "Ready" }, ...runStates, { value: "SKIPPED", description: "Skipped" }];
 const waitKinds = ["TIME", "RECORD", "DECISION", "MAP", "RUN", "ERROR"]

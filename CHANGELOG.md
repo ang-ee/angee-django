@@ -10,6 +10,40 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`, `angee.workflows_checklists`: **A run its record starts
+  by itself has its own origin.** `RunOrigin.RECORD` ("record") marks a run
+  the subject record's own owner starts for it with no person asking;
+  `WorkflowRun.objects.start(..., by_record=True)` sets it, takes a subject
+  and no other cause, and the origin's check constraint holds it to that. The
+  checklist bridge starts its runs so, where they read "Started manually by
+  <the check workflow's user>"; the timeline says "Started automatically for
+  this record". A continuation now reads "Continued from an earlier run" in
+  place of naming the actor it runs as. **Host action:** the origin's choices
+  and its check constraint change, so the host authors a migration.
+- `angee.workflows`: **A map item no worker has claimed yet is named by its
+  item.** A row gets its input when it is claimed, so a planned item row
+  had none and read as its body's label and position ("Checklist item 2").
+  It is now named from its map's admitted item, which is its input when its
+  body takes the item as it is; execution is unchanged.
+- `angee.workflows`: **A retryable database failure is told to a reader in
+  the engine's words.** A step that failed on a canceled statement, a
+  deadlock or an unavailable lock kept the driver's text as its
+  reader-facing error, so a record's list of runs read "Failed: canceling
+  statement due to statement timeout". The reader is now told "The database
+  took too long to answer." or "Records this step needs were in use."
+  (`RETRYABLE_REASONS`); the driver's text stays on the attempt, for whoever
+  operates the run.
+- `angee.workflows_checklists`: **A refresh of one record honours the
+  records its model offers.** `checklist_sweep_records()` narrowed only the
+  sweep; a refresh of one record started a run whatever it said, so a
+  refresh asked for while a record was offered and run after it left (a
+  draft since posted) checked it again. It now starts no run and records
+  nothing for a record its model leaves out; a run open at another token is
+  still ended.
+- `angee.workflows`: **A run's name gives its start in the reader's time
+  zone.** `WorkflowRun.__str__` printed the stored UTC instant ("Checks ·
+  2026-12-03 14:12") beside local times on the same page; it now uses the
+  active time zone.
 - `angee.workflows`: **A step can say how long its DATABASE body waits for a
   row lock.** `Step.lock_timeout` sets PostgreSQL's `lock_timeout` for the
   body beside its statement limit; unset, a body waits as long as a
@@ -57,14 +91,14 @@ live in code docstrings.
  once more, so the holder's commit sends that row again. The tick's
  recovery and its allowance are unchanged.
 - `angee.checklists`, `angee.workflows_checklists`: **A list of records
- reads its checklist details once per page.** The node projection read the
- page's statuses in one statement, but then resolved each row's cited
- records and asked each row what its items wait on, a handful of statements
- per row. Both are now read once for the page, and only when the query
- selects `items.evidence` or `items.waiting`; a list that shows statuses
- alone costs the one assessment statement. `ChecklistMixin` gains
- `checklist_waiting_page(records, actor=...)`, which the bridge answers for
- a whole page in a flat number of statements.
+  reads its checklist details once per page.** The node projection read the
+  page's statuses in one statement, but then resolved each row's cited
+  records and asked each row what its items wait on, a handful of statements
+  per row. Both are now read once for the page, and only when the query
+  selects `items.evidence` or `items.waiting`; a list that shows statuses
+  alone costs the one assessment statement. `ChecklistMixin` gains
+  `checklist_waiting_page(records, actor=...)`, which the bridge answers for
+  a whole page in a flat number of statements.
 - `angee.workflows_checklists`, `angee.checklists`: **A check reads before
   it takes its record's lock.** The record's lock is its owner's and may be
   wider than the record. An asking item computed its question's basis after

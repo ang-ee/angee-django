@@ -3,6 +3,7 @@
 import pytest
 from django.apps import apps
 from django.db import IntegrityError, transaction
+from django.utils import timezone
 from rebac import RelationshipTuple, to_object_ref, to_subject_ref, write_relationships
 
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
@@ -436,6 +437,10 @@ def test_published_labels_describe_node_and_run_outcomes(schema, execution):
     run_until(run)
     assert run.outcome == "accepted"
     assert str(run).startswith("Labeled flow")
+    # The start time reads in the active time zone, not the stored UTC.
+    with timezone.override("Pacific/Auckland"):
+        assert str(run) == f"Labeled flow · {timezone.localtime(run.created_at).strftime('%Y-%m-%d %H:%M')}"
+        assert run.created_at.strftime("%H:%M") != timezone.localtime(run.created_at).strftime("%H:%M")
     data = result_data(
         execute_schema(
             schema,

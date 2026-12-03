@@ -225,7 +225,8 @@ function RunSteps({ run, recordId, card, link, retry }: {
   const routine = (node: typeof ordered[number]) => !node.step_run?.decision && !node.step_run?.notes.length
     && optionToken(node.step_run?.status) === "succeeded";
   const items: StepListItem[] = [{ id: "trigger", state: "trigger", title: run.trigger_event?.trigger?.display_name
-    ?? (run.parent_step ? t("timeline.continuedBy", { name: run.run_as?.display_name ?? t("timeline.user") })
+    ?? (run.parent_step ? t("timeline.continued")
+      : optionToken(run.origin) === "record" ? t("timeline.startedForRecord")
       : optionToken(run.origin) === "manual" ? t("timeline.startedBy", { name: run.run_as?.display_name ?? t("timeline.user") }) : t("timeline.originStarted", { origin: String(optionLabel(originOptions, run.origin)) })), timestamp: run.created_at,
     children: run.trigger_event?.record_model && run.trigger_event.record_id ? link(run.trigger_event.record_model, run.trigger_event.record_id)
       : run.subject_model && run.subject_id ? link(run.subject_model, run.subject_id) : null }];
