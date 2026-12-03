@@ -21,6 +21,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection, models
 from django.db.models import Value
 from django.db.models.lookups import Exact
+from django.test import override_settings
 from django.test.utils import CaptureQueriesContext, isolate_apps
 from rebac import (
     MissingActorError,
@@ -869,6 +870,14 @@ def test_an_anonymous_reader_never_sees_a_result_its_evidence_hides(world: Any) 
         assert [item.status for item in notice.checklist_assessment().items] == ["risk"]
         rows = Notice.objects.with_actor(anonymous)
         assert rows.annotate(status=checklist_status(rows)).values_list("status", flat=True).get() == "risk"
+
+
+def test_with_rebac_disabled_every_recorded_result_is_shown(world: Any) -> None:
+    _record(world, "owner", "passed", evidence=(world.report,))
+    _record(world, "totals", "risk")
+    with override_settings(REBAC_ENABLED=False):
+        statuses = _statuses(_assess(world, world.outsider))
+    assert (statuses["owner"], statuses["totals"]) == ("passed", "risk")
 
 
 def test_a_null_content_token_reads_every_pass_stale(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:

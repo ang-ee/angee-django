@@ -37,6 +37,7 @@ from django.db.models.lookups import Exact, In, IsNull
 from django.utils import timezone
 from rebac import current_actor, generic_target, system_context
 from rebac.actors import is_sudo
+from rebac.conf import app_settings
 from rebac.field_backing import canonical_model
 from rebac.relation_loading import relation_actor
 
@@ -105,13 +106,16 @@ class _ReadScope:
 
     @cached_property
     def results(self) -> models.QuerySet[Any] | None:
-        """The scope, ready for a subquery; ``None`` under a named system context, which reads every result.
+        """The scope, ready for a subquery; ``None`` under a named system context, or with ``REBAC_ENABLED`` off.
 
-        Without an actor or system context it fails closed, as REBAC's ambient read does.
+        Either reads every result. Without an actor or system context it fails
+        closed, as REBAC's ambient read does.
         """
 
         if self.actor is None and is_sudo():
             return None
+        if not app_settings.REBAC_ENABLED:
+            return None  # Nothing is enforced, so no result is hidden.
         rows = (
             require_rebac_queryset(_result_model())
             if self.actor is None

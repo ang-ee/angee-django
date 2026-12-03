@@ -354,6 +354,12 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   through `useActionResultMutation` or `useRecordChromeActionMutation`, is
   toasted there, under the server's message.
 - React does not own business logic, permissions, models, or persistence.
+- Agent chat uses the endpoint's start capability and the selected record's
+  projected session permissions. ACP access changes refresh that projection,
+  and revocation drops the affected attachment from the transcript and rail.
+  The IAM Share dialog reads the available grant
+  roles from the record-access API. ACP tool source links come from the explicit
+  public source envelope and use the ordinary resource navigation and access checks.
 - Dashboard widget visibility is declared separately from its data filter.
   [`WidgetSpec.visibility`](../../packages/ui/src/dashboard/headless.ts) names
   the resource scope that authorizes listing; the dashboards backend answers
@@ -1688,6 +1694,8 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
 - **Agent sessions are URL selections, created on intent.** The
   [routed chat](../../src/angee/agents/web/src/views/RoutedAgentChat.tsx)
   owns `?session=` and the primary pane for the sessions page and page chat widget.
+  Optional `sessionCwd` carries an external session's working directory for
+  reload, shared links, and browser history. New and agent switches clear it.
   The first session restores, starts, or opens from history by replacing the
   empty selection. Later New and history selections push a location. At bind
   time an explicit session or draft takes precedence over the native endpoint's
@@ -1700,6 +1708,17 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   creation only writes to the history entry where it began.
   Native Query pages own the list, with the history observer active only for the
   visible routed chat. The app's pending and active View As states pause ACP transport.
+  The sessions page and side drawer use the callable agent roster. The drawer
+  prefers the actor's default when callable and keeps an open transcript for each
+  selected agent.
+- **Tool results supply chat source links.** A successful ACP tool result can
+  return `references` with `model`, public `id`, `label`, and optional `pointer`,
+  and `queries` with canonical `resource`, `label`, `filter`, and optional
+  collection `route`. The chat renders these alongside the tool card on live
+  delivery and replay. Queries must contain field comparisons in every
+  Boolean branch and pass resource metadata validation. Their route declares
+  `acceptsQueryFilter: true` with the matching resource, and the filter retains
+  its field comparisons independently of the list's text search control.
 - **ACP view context follows the protocol owner.** The
   [runtime](../../src/angee/agents/web/src/useAcpRuntime.ts) derives Current view
   attachment from the session's sent prompts: first/changed views attach automatically,
@@ -1904,9 +1923,10 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   borrowed page's own links stay in the borrowing app. The node's
   `defaultResourceView` and `recordMatch` go onto the alias.
 - **Record ownership has one order.** A record link opens at the `recordMatch`
-  claim its row matches, from every app; otherwise at the active app's own
-  claim (with an app selected, each rail root claims its own routes);
-  otherwise at the canonical route
+  claim its row matches, from every app. A base-model link to the exact record
+  open on a concrete detail page then uses that detail route. Otherwise it opens
+  at the active app's own claim, with each rail root claiming its own routes
+  when an app is selected. The canonical route is the final fallback
   ([`AppRouteProjection.resourceRoutes`](../../packages/app/src/resource-projection.ts)).
   Two claims on one resource with the same field and value fail at boot; a row
   two different claims match fails where it renders. Lists read every claimed

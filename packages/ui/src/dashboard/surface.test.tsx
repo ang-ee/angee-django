@@ -1,5 +1,7 @@
 // @vitest-environment happy-dom
 
+import { ModelMetadataProvider, schemaFieldMetadataFromDataResources } from "@angee/metadata";
+import { testDataResource } from "@angee/metadata/testing";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
@@ -273,6 +275,36 @@ test("a full-view action composes the outward link affordance", () => {
   const link = screen.getByRole("link", { name: "Open Incoming requests in full view" });
   expect(link.getAttribute("href")).toBe("/tasks");
   expect(link.querySelector(".glyph")).toBeTruthy();
+});
+
+test("a filtered widget links to its canonical collection without a query link declaration", () => {
+  const resource = "projects.Task";
+  const filter = { queue: { exact: "incoming" } };
+  const linked: WidgetSpec = {
+    ...widget,
+    visibility: undefined,
+    data: { shape: "rows", source: { resource, filter } },
+  };
+  const metadata = schemaFieldMetadataFromDataResources([testDataResource(resource)]);
+
+  render(
+    <ModelMetadataProvider metadata={metadata}>
+      <AppRuntimeProvider runtime={{
+        routeHref: createRouteHref([{ name: "tasks.list", path: "/tasks" }]),
+        routesByResource: { [resource]: { collection: "tasks.list" } },
+      }}>
+        <DashboardSurface
+          target={{ scope: "addon", key: "overview" }}
+          definition={{ ...definition, widgets: [linked] }}
+        />
+      </AppRuntimeProvider>
+    </ModelMetadataProvider>,
+  );
+
+  const href = screen.getByRole("link", { name: "Open Incoming requests in full view" }).getAttribute("href")!;
+  const url = new URL(href, "https://example.test");
+  expect(url.pathname).toBe("/tasks");
+  expect(JSON.parse(url.searchParams.get("filter")!)).toEqual(filter);
 });
 
 test("a hosted full-view link retains its preset and page scope", () => {

@@ -16,7 +16,11 @@ export interface RecordReferenceProps extends RecordTargetSearch {
   id: string;
   /** A retained display label avoids another record read. */
   label?: ReactNode;
+  /** All references on this page. References of one model share a bounded label read. */
+  references?: readonly RecordReferenceIdentity[];
 }
+
+type RecordReferenceIdentity = Pick<RecordReferenceProps, "model" | "id">;
 
 /**
  * Display a record through its metadata and follow its registered record route.
@@ -25,10 +29,12 @@ export interface RecordReferenceProps extends RecordTargetSearch {
  * record's own page.
  * @kind fragment
  */
-export function RecordReference({ model, id, label, tab, search }: RecordReferenceProps): ReactElement {
+export function RecordReference({ model, id, label, references, tab, search }: RecordReferenceProps): ReactElement {
   const recordHref = useResourceRecordHrefLookup();
   const openBeside = useOpenBeside(model, id, search);
-  const content = label || <RecordReferenceLabel model={model} id={id} />;
+  const content = label || (references
+    ? <BatchedRecordReferenceLabel model={model} id={id} references={references} />
+    : <RecordReferenceLabel model={model} id={id} />);
   const href = recordHref(model, id);
   const className = "max-w-full whitespace-normal text-left leading-snug [overflow-wrap:anywhere]";
   return href ? <NavLink href={recordTargetHref(href, { tab, search })} variant="inline" className={className} onClick={openBeside}>{content}</NavLink> : <span className={className}>{content}</span>;
@@ -65,7 +71,7 @@ export function RecordReferencePreview(props: RecordReferenceProps): ReactElemen
 export interface RecordReferenceRowProps extends Pick<RecordReferenceProps, "model" | "id" | "tab" | "search">,
   Pick<PaneRowProps, "icon" | "detail" | "meta" | "sub"> {
   /** All references in this list. Rows of one model share one bounded, cached label read. */
-  references: readonly Pick<RecordReferenceProps, "model" | "id">[];
+  references: readonly RecordReferenceIdentity[];
 }
 
 /**
@@ -74,13 +80,10 @@ export interface RecordReferenceRowProps extends Pick<RecordReferenceProps, "mod
  * @owner RecordReference
  */
 export function RecordReferenceRow({ model, id, references, tab, search, icon = "link", ...props }: RecordReferenceRowProps): ReactElement {
-  const metadata = useModelMetadata(model);
-  const ids = useMemo(() => [...new Set(references.filter((reference) => reference.model === model)
-    .map((reference) => reference.id))].sort(), [model, references]);
-  const options = useRelationSelectedOptions(relationFieldInfoForResource(model, metadata), ids, []);
+  const label = useBatchedRecordReferenceLabel(model, id, references);
   const href = useResourceRecordHrefLookup()(model, id);
   const openBeside = useOpenBeside(model, id, search);
-  return <PaneRow {...props} icon={icon} title={options.find((option) => option.value === id)?.label ?? id}
+  return <PaneRow {...props} icon={icon} title={label}
     href={href ? recordTargetHref(href, { tab, search }) : undefined} onClick={openBeside} />;
 }
 
@@ -95,8 +98,22 @@ export function RecordReferenceChips({ model, records }: {
   }))} />;
 }
 
-function RecordReferenceLabel({ model, id }: Pick<RecordReferenceProps, "model" | "id">): ReactElement {
+function RecordReferenceLabel({ model, id }: RecordReferenceIdentity): ReactElement {
   const metadata = useModelMetadata(model);
   const selected = useRelationSelectedOption(relationFieldInfoForResource(model, metadata), id);
   return <>{selected?.value === id ? selected.label : id}</>;
+}
+
+function BatchedRecordReferenceLabel({ model, id, references }: RecordReferenceIdentity & {
+  references: readonly RecordReferenceIdentity[];
+}): ReactElement {
+  return <>{useBatchedRecordReferenceLabel(model, id, references)}</>;
+}
+
+function useBatchedRecordReferenceLabel(model: string, id: string, references: readonly RecordReferenceIdentity[]): string {
+  const metadata = useModelMetadata(model);
+  const ids = useMemo(() => [...new Set(references.filter((reference) => reference.model === model)
+    .map((reference) => reference.id))].sort(), [model, references]);
+  const options = useRelationSelectedOptions(relationFieldInfoForResource(model, metadata), ids, []);
+  return options.find((option) => option.value === id)?.label ?? id;
 }

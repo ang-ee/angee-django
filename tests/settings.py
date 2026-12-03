@@ -41,6 +41,7 @@ INSTALLED_APPS = [
     "angee.integrate",
     "angee.integrate_vcs",
     "angee.iam_integrate_oidc",
+    "angee.dashboards",
     "angee.agents",
     "angee.workflows",
     "angee.decisions",

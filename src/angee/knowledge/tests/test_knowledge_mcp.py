@@ -16,13 +16,21 @@ import importlib
 from typing import Any
 
 import pytest
+from asgiref.sync import async_to_sync
 from django.apps import apps
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from rebac import actor_context
 
+from angee.base.testing.permissions import grant_test_relation
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.testing import create_user
+from angee.knowledge.testing import vault_for
 from angee.mcp.graphql import DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT
+from angee.mcp.protocol import PUBLIC_SOURCES_META
+from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
+from angee.provenance.evidence import EvidenceReference, readable_evidence
 
 knowledge_schema = importlib.import_module("angee.knowledge.schema")
 knowledge_mcp_tools = importlib.import_module("angee.knowledge.mcp_tools")
@@ -73,7 +81,11 @@ def _registered_tools() -> dict[str, Any]:
 def test_all_knowledge_tools_compile_and_register() -> None:
     """Every declared knowledge spec compiles and registers under its expected name."""
 
-    assert set(_registered_tools()) == _EXPECTED_TOOLS
+    tools = _registered_tools()
+    assert set(tools) == _EXPECTED_TOOLS
+    assert {name for name, tool in tools.items() if ALWAYS_LOADED_TOOL_TAG in tool.tags} == {
+        "list_vaults", "read_page", "search_pages",
+    }
 
 
 @pytest.mark.usefixtures("knowledge_discovery")
@@ -124,6 +136,53 @@ def test_search_pages_passes_named_arguments() -> None:
     )
     # A list operation projects its rows under ``result``.
     assert set(tool.output_schema["properties"]) == {"result"}
+
+
+@pytest.mark.usefixtures("knowledge_discovery")
+def test_page_tools_publish_only_returned_pages_as_sources(transactional_db: None) -> None:
+    owner = create_user("knowledge-mcp-owner")
+    reader = create_user("knowledge-mcp-reader")
+    outsider = create_user("knowledge-mcp-outsider")
+    page_model = apps.get_model("knowledge", "Page")
+    vault = vault_for(owner, name="Research")
+    private_vault = vault_for(owner, name="Private")
+    grant_test_relation(vault, "viewer", reader)
+    with actor_context(owner):
+        body = "# Octopus\n\nAn octopus has three hearts."
+        page = page_model.objects.create_in(vault, title="Octopus facts", body=body)
+        other_page = page_model.objects.create_in(vault, title="Octopus habitat")
+        private_page = page_model.objects.create_in(private_vault, title="Octopus private notes")
+    tools = _registered_tools()
+    expected = {str(item.sqid): item.title for item in (page, other_page)}
+
+    with actor_context(reader):
+        search = async_to_sync(tools["search_pages"].run)({"query": "octopus"})
+        detail = async_to_sync(tools["read_page"].run)({"sqid": str(page.sqid)})
+        empty = async_to_sync(tools["search_pages"].run)({"query": "no-matching-pages"})
+        with pytest.raises(ToolError, match="No matching record"):
+            async_to_sync(tools["read_page"].run)({"sqid": str(private_page.sqid)})
+
+    assert search.structured_content is not None
+    rows = search.structured_content["result"]
+    assert {row["sqid"]: row["title"] for row in rows} == expected
+    assert all(set(row) == {"sqid", "title", "kind"} for row in rows)
+    assert search.meta == {PUBLIC_SOURCES_META: {"references": [
+        {"model": "knowledge.Page", "id": row["sqid"], "label": expected[row["sqid"]]} for row in rows
+    ]}}
+    assert detail.structured_content is not None
+    assert detail.structured_content["markdown"]["body"] == body
+    assert detail.meta == {PUBLIC_SOURCES_META: {"references": [
+        {"model": "knowledge.Page", "id": str(page.sqid), "label": page.title}
+    ]}}
+    assert empty.structured_content == {"result": []}
+    assert empty.meta is None
+
+    refs = [
+        EvidenceReference(model=ref["model"], id=ref["id"])
+        for ref in search.meta[PUBLIC_SOURCES_META]["references"]
+    ]
+    assert readable_evidence(refs, reader) == refs
+    assert readable_evidence(refs, outsider) == []
 
 
 @pytest.mark.usefixtures("knowledge_discovery")

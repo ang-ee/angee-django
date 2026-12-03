@@ -49,7 +49,7 @@ from angee.base.permissions import (
     instance_actor,
 )
 from angee.base.querysets import row_lock_paths
-from angee.base.signals import record_access_revoked
+from angee.base.signals import record_access_granted, record_access_revoked
 
 if TYPE_CHECKING:
     from rebac import ObjectRef
@@ -408,6 +408,7 @@ class AngeeModel(
     def _write_declared_record_access(self, relation: str, subject: models.Model | SubjectRef) -> None:
         """Keep fresh subject admission and the native relationship write under owner locks."""
 
+        subject_ref = _relationship_subject(subject)
         with transaction.atomic():
             actor, elevated = self.effective_actor()
             target = self.lock_for_record_access()
@@ -423,9 +424,15 @@ class AngeeModel(
                     RelationshipTuple(
                         resource=to_object_ref(target),
                         relation=relation,
-                        subject=_relationship_subject(subject),
+                        subject=subject_ref,
                     )
                 ]
+            )
+            record_access_granted.send(
+                sender=type(target),
+                instance=target,
+                relation=relation,
+                subject=subject_ref,
             )
 
     def revoke_record_access(self, relation: str, subject: models.Model | SubjectRef) -> None:

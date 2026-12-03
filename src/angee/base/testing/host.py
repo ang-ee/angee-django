@@ -30,6 +30,8 @@ from typing import Any
 from django.core.exceptions import ImproperlyConfigured
 from django.template import Context, Engine
 
+from angee.base.conf import sqlite_connection_options
+
 SETTINGS_MODULE = "composed_test_settings"
 TEST_APPS_INI = "angee_test_apps"
 # Named for the host alone: a project's own ``runtime`` package elsewhere on the path must not shadow it.
@@ -54,9 +56,8 @@ TEST_HOST_SETTINGS: Mapping[str, Any] = {
 def sqlite_database(path: Path) -> dict[str, Any]:
     """Return a file-backed SQLite test database, refusing a release the suite cannot run on.
 
-    A file, not ``:memory:``, gives each thread its own connection, so a worker thread's
-    write waits on the busy timeout instead of failing on a shared connection's table
-    lock; WAL keeps concurrent reads non-blocking. SQLite 3.53 is required: older
+    A file gives worker threads independent connections. Use the application's
+    SQLite transaction mode and allow up to 30 seconds for a writer. SQLite 3.53 is required: older
     releases reject an ``ORDER BY`` naming an outer query's column, and 3.54 refuses
     django-zed-rebac's permission reads (docs/checks.md#sqlite-version).
     """
@@ -72,7 +73,7 @@ def sqlite_database(path: Path) -> dict[str, Any]:
     return {
         "ENGINE": "django.db.backends.sqlite3",
         "NAME": name,
-        "OPTIONS": {"timeout": 30, "init_command": "PRAGMA journal_mode=WAL;"},
+        "OPTIONS": sqlite_connection_options(timeout=30),
         "TEST": {"NAME": name},
     }
 

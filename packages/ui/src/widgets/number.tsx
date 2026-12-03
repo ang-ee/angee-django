@@ -8,6 +8,12 @@ import type { WidgetDefinition, WidgetRenderProps } from "./types";
 
 type NumericWidgetValue = number | string | null;
 
+/**
+ * Numeric widgets show values ungrouped: ports, ids and years read as typed.
+ * The edit control shares the read and cell rule, so "3143" never becomes "3,143".
+ */
+const UNGROUPED: Intl.NumberFormatOptions = { useGrouping: false };
+
 function IntegerEdit({
   value,
   onChange,
@@ -22,6 +28,7 @@ function IntegerEdit({
       className="w-full"
       value={normaliseNumber(value)}
       readOnly={readOnly}
+      format={UNGROUPED}
       step={1}
       snapOnStep
       inputProps={{
@@ -54,6 +61,7 @@ function FloatEdit({
       className="w-full"
       value={normaliseNumber(value)}
       readOnly={readOnly}
+      format={UNGROUPED}
       step={0.01}
       inputProps={{
         ref: controlRef,
@@ -74,13 +82,13 @@ function NumberRead({
 }: WidgetRenderProps<NumericWidgetValue>): ReactElement {
   return (
     <span className={textRoleVariants({ role: "value" })}>
-      {formatNumber(value, { useGrouping: false, maximumFractionDigits: 20 })}
+      {formatNumber(value, { ...UNGROUPED, maximumFractionDigits: 20 })}
     </span>
   );
 }
 
 function NumberCell({ value }: WidgetRenderProps<NumericWidgetValue>): ReactElement {
-  return <span className={textRoleVariants({ numeric: true })}>{formatNumber(value, { useGrouping: false, maximumFractionDigits: 20 }) || "—"}</span>;
+  return <span className={textRoleVariants({ numeric: true })}>{formatNumber(value, { ...UNGROUPED, maximumFractionDigits: 20 }) || "—"}</span>;
 }
 
 function PercentRead({ value }: WidgetRenderProps<NumericWidgetValue>): ReactElement {

@@ -8,13 +8,17 @@ the other modules run Angee's configured ``registry`` store.
 
 from __future__ import annotations
 
+import asyncio
 import importlib
+from contextlib import aclosing
 from functools import partial
 from typing import Any
 
 import pytest
+from asgiref.sync import sync_to_async
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from rebac import (
     ObjectRef,
     RelationshipTuple,
@@ -32,6 +36,8 @@ from rebac.roles import ROLE_RELATION, grant, revoke
 from angee.base.pagination import MAX_PAGE_SIZE
 from angee.base.testing.fixtures import relationship_storage
 from angee.graphql.data.metadata import _grantable_relations
+from angee.graphql.publishing import connect_publishers, disconnect_publishers
+from angee.graphql.subscriptions import subscribe
 from angee.graphql.testing.documents import execute_schema
 from angee.graphql.testing.documents import result_data as _data
 from angee.graphql.testing.schemas import addon_schema
@@ -44,6 +50,53 @@ Project = apps.get_model("projects", "Project")
 User = get_user_model()
 iam_schema = importlib.import_module("angee.iam.schema")
 iam_roles = importlib.import_module("angee.iam.roles")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_group_membership_notifies_only_after_commit_without_row_fields() -> None:
+    member = User.objects.create_user(username="membership-event-user")
+    group_model = iam_schema.Group
+    with system_context(reason="test.iam.group_membership_event"):
+        group = group_model.objects.create(name="Membership notifications")
+    subject = f"auth/user:{member.sqid}"
+    was_connected = disconnect_publishers(group_model)
+    connect_publishers(group_model)
+
+    def change(*, add: bool = False, rollback: bool = False) -> None:
+        with system_context(reason="test.iam.group_membership_event"), transaction.atomic():
+            if add:
+                group.add_member(subject)
+            else:
+                assert group.remove_member(subject)
+            if rollback:
+                transaction.set_rollback(True)
+
+    async def scenario() -> None:
+        ready = asyncio.Event()
+        async with aclosing(subscribe(group_model, ready=ready)) as stream, asyncio.TaskGroup() as tasks:
+            pending = tasks.create_task(anext(stream))
+            await asyncio.wait_for(ready.wait(), timeout=5)
+            await sync_to_async(change)(add=True)
+            added = await asyncio.wait_for(pending, timeout=5)
+            assert (added.id, added.action, added.changed_fields, added.changed_values) == (
+                str(group.sqid), "update", (), {},
+            )
+            pending = tasks.create_task(anext(stream))
+            await sync_to_async(change)(rollback=True)
+            done, _ = await asyncio.wait((pending,), timeout=0.1)
+            assert not done
+            await sync_to_async(change)()
+            removed = await asyncio.wait_for(pending, timeout=5)
+            assert (removed.id, removed.action, removed.changed_fields, removed.changed_values) == (
+                str(group.sqid), "update", (), {},
+            )
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        disconnect_publishers(group_model)
+        if was_connected:
+            connect_publishers(group_model)
 
 
 @pytest.mark.parametrize("storage", ["denormalized", "registry"])

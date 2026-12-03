@@ -28,7 +28,7 @@ describe("selectSessionModel", () => {
   });
 
   test("sets the model config option to the agent model handle", async () => {
-    const setSessionConfigOption = vi.fn(async () => undefined);
+    const setSessionConfigOption = vi.fn(async () => ({ configOptions: [modelOption("claude-opus-4-8", ["claude-opus-4-8"])] }));
 
     await selectSessionModel(
       { setSessionConfigOption },
@@ -45,7 +45,7 @@ describe("selectSessionModel", () => {
   });
 
   test("does not set when the selected model is already current", async () => {
-    const setSessionConfigOption = vi.fn(async () => undefined);
+    const setSessionConfigOption = vi.fn(async () => ({ configOptions: [] }));
 
     await selectSessionModel(
       { setSessionConfigOption },
@@ -60,7 +60,7 @@ describe("selectSessionModel", () => {
   test("defers when the agent advertises no model config option", async () => {
     // The agent owns its model (env/config-pinned in its container), so the client must not
     // fail the session — it leaves the configured model in place.
-    const setSessionConfigOption = vi.fn(async () => undefined);
+    const setSessionConfigOption = vi.fn(async () => ({ configOptions: [] }));
 
     await selectSessionModel(
       { setSessionConfigOption },
