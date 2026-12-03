@@ -234,6 +234,10 @@ ended `done` is finished; the run's output lists each item's outcome.
 - **A sweep costs one statement over the records its model offers,** each with
   its token. A model with many closed records narrows
   `checklist_sweep_records()`.
+- **A sweep waits for a free worker process, like any task.** While long
+  tasks hold every process, the records it would refresh wait as long. The
+  scheduled sweep's extra task lapses with its tick, so no backlog gathers;
+  the task behind a set mark stays and runs when a process is free.
 - **A record outside the principal's reach is taken by every sweep,** which
   asks one permission question for it and counts it in its warning line. A
   model with many such records keeps them out of
