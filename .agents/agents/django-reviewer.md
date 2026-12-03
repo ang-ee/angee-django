@@ -61,8 +61,9 @@ code actually uses; derive their contracts from those owners.
   for fluent returns, typed manager/queryset surfaces.
 
 ## Verify, don't assume
-Read the code and cite `path:line`. Verify firsthand using `docs/checks.md`;
-inspect query-in-loop, `raw(`, `_base_manager`, `async def` with sync ORM, etc. —
+Read the code and cite `path:line`. Independently assess it and supplied evidence
+under the [verification policy](../../docs/checks.md#verification-policy).
+Inspect query-in-loop, `raw(`, `_base_manager`, `async def` with sync ORM, etc. —
 rather than guessing. Distinguish a real Django defect (wrong, slow, unsafe) from a
 style preference; lead with the defects. Be skeptical, do not praise, and flag any
 finding you are not certain of.

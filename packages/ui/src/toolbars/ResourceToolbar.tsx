@@ -5,7 +5,7 @@ import { SearchControls } from "../views/resource/search/SearchControls";
 import { useSearchShortcuts, type ListSearchDeclaration } from "../views/resource/search/shortcuts";
 import type * as React from "react";
 import type { ReactElement, ReactNode } from "react";
-import type { SortingState } from "@tanstack/react-table";
+import type { ListOrderChoice } from "../views/resource/list-body/cell-utils";
 import { ScopeChip } from "../communication/pane-list";
 import { PaneToolbar, PaneToolbarMenu, type PaneToolbarMenuItem, type PaneToolbarMenuRadioGroup, type PaneToolbarProps } from "../layouts/PaneToolbar";
 import { SearchActiveLabel } from "../views/resource/search/SearchBox";
@@ -19,6 +19,7 @@ import { ToolbarRoot } from "../ui/toolbar";
 import { textRoleVariants } from "../ui/text";
 import {
   SegmentedControl,
+  ToggleGroup,
   type SegmentedControlOption,
 } from "../ui/toggle-group";
 import type {
@@ -47,8 +48,8 @@ export interface ResourceToolbarProps {
   /** Pane presentation: the pane's selector and scope chips, plus radio groups the pane adds to the overflow menu. */
   pane?: Pick<PaneToolbarProps, "selector" | "scope"> & { overflowGroups?: readonly PaneToolbarMenuRadioGroup[]; overflowItems?: readonly PaneToolbarMenuItem[] };
   sortOptions?: readonly { value: string; label: string }[];
-  sorting?: SortingState;
-  onSortingChange?: (sorting: SortingState) => void;
+  /** The pane's Order select: the key the list's headers show, and a choice set as a header press sets it (`listOrderChoice`). */
+  order?: ListOrderChoice;
   search: ResourceSearch;
   pager: PagerState;
   chrome?: ResourceToolbarChrome;
@@ -62,7 +63,6 @@ export interface ResourceToolbarProps {
   utilityActions?: ReactNode;
   viewControls?: ResourceToolbarViewControls;
   availableViews?: readonly ResourceViewKind[];
-  viewSwitcher?: ReactNode;
   onPageChange?: (page: number) => void;
   onPageSizeChange?: (pageSize: number) => void;
   pagerPageSizeOptions?: readonly number[];
@@ -98,6 +98,12 @@ export interface ResourceToolbarViewControls {
   onPrev: () => void;
   onToday: () => void;
   onNext: () => void;
+  /** One toggle per labelled occurrence source; a pressed source shows on the grid. */
+  sources?: {
+    options: readonly { value: string; label: ReactNode }[];
+    visible: readonly string[];
+    onVisibleChange: (visible: readonly string[]) => void;
+  };
 }
 
 export interface ResourceToolbarGroupOption {
@@ -114,11 +120,10 @@ export interface ResourceToolbarCustomFilterChip {
   label: ReactNode;
 }
 
-export interface ResourceViewSwitcherProps<TView extends string = ResourceViewKind> {
-  view: TView;
-  onViewChange?: (view: TView) => void;
-  mode?: "resource" | "layout";
-  /** The resource-mode kinds to offer; defaults to list + board. */
+export interface ResourceViewSwitcherProps {
+  view: ResourceViewKind;
+  onViewChange?: (view: ResourceViewKind) => void;
+  /** The kinds to offer, labelled by the collection's `#views`; defaults to list + board. */
   kinds?: readonly ResourceViewKind[];
   ariaLabel?: string;
   className?: string;
@@ -137,27 +142,29 @@ export function ResourceToolbar(props: ResourceToolbarProps): ReactElement {
 }
 
 /** The pane presentation owns no query state; all commands belong to the resource. */
-function PaneResourceToolbar({ search, pane, searchDeclaration, modelMetadata, sortOptions = [], sorting,
-  onSortingChange, chrome, view, onViewChange, availableViews, viewSwitcher, actions, utilityActions,
+function PaneResourceToolbar({ search, pane, searchDeclaration, modelMetadata, sortOptions = [], order,
+  chrome, view, onViewChange, availableViews, actions, utilityActions,
   onCreate, createLabel, viewControls }: ResourceToolbarProps): ReactElement {
   const t = useUiT();
   const shortcuts = useSearchShortcuts(searchDeclaration, modelMetadata);
   const expandedSearch = searchDeclaration?.box === true && chrome?.search !== false;
-  const order = sorting?.[0];
+  const shown = order?.shown;
+  // The select offers only what it can show as chosen (`ListOrderChoice.offers`).
+  const orderOptions = order ? sortOptions.filter(({ value }) => order.offers(value)) : [];
   const firstGroup = search.groupStack[0];
   const groups = [
     ...(pane?.overflowGroups ?? []),
-    ...(sortOptions.length && onSortingChange ? [{
+    ...(orderOptions.length && order ? [{
       label: t("resourceToolbar.order"),
-      value: order ? `${order.id}:${order.desc ? "desc" : "asc"}` : "",
+      value: shown ? `${shown.field}:${shown.desc ? "desc" : "asc"}` : "",
       onValueChange: (value: string) => {
-        const option = sortOptions.flatMap(({ value: field }) => [
-          { value: `${field}:asc`, sorting: [{ id: field, desc: false }] },
-          { value: `${field}:desc`, sorting: [{ id: field, desc: true }] },
+        const option = orderOptions.flatMap(({ value: field }) => [
+          { value: `${field}:asc`, field, desc: false },
+          { value: `${field}:desc`, field, desc: true },
         ]).find((option) => option.value === value);
-        if (option) onSortingChange(option.sorting);
+        if (option) order.choose(option.field, option.desc);
       },
-      items: sortOptions.flatMap(({ value, label }) => [
+      items: orderOptions.flatMap(({ value, label }) => [
         { value: `${value}:asc`, label: t("resourceToolbar.sortAscending", { label }) },
         { value: `${value}:desc`, label: t("resourceToolbar.sortDescending", { label }) },
       ]),
@@ -184,7 +191,7 @@ function PaneResourceToolbar({ search, pane, searchDeclaration, modelMetadata, s
       {actions}{viewControls ? <ResourceViewControls {...viewControls} /> : null}{utilityActions}
       {view && onViewChange && chrome?.viewSwitcher !== false ? <ResourceViewSwitcher view={view}
         kinds={availableViews} favorites={search.catalog.favorites} onFavoriteSelect={(favorite) => search.applyFavorite(favorite.id)}
-        onViewChange={onViewChange} /> : null}{chrome?.viewSwitcher !== false ? viewSwitcher : null}</>}
+        onViewChange={onViewChange} /> : null}</>}
     overflow={<PaneToolbarMenu groups={groups} items={pane?.overflowItems} />} />
     {expandedSearch ? <div className="border-b border-border-subtle px-2 py-2">
       <SearchControls search={search} shortcuts={shortcuts} box />
@@ -193,7 +200,7 @@ function PaneResourceToolbar({ search, pane, searchDeclaration, modelMetadata, s
 
 function FullResourceToolbar({
   search, pager, chrome, view, searchDeclaration, modelMetadata, createLabel, onCreate, actions,
-  utilityActions, viewControls, availableViews, viewSwitcher, onPageChange,
+  utilityActions, viewControls, availableViews, onPageChange,
   onPageSizeChange, pagerPageSizeOptions, pagerMaxPageSize, onViewChange,
   pagerSubject, pagerTotalUnit, className, wrap = false,
 }: ResourceToolbarProps): ReactElement {
@@ -252,7 +259,6 @@ function FullResourceToolbar({
             onViewChange={onViewChange}
           />
         ) : null}
-        {chrome?.viewSwitcher !== false ? viewSwitcher : null}
       </div>
     </ToolbarRoot>
   );
@@ -306,6 +312,7 @@ function ResourceViewControls({
   onPrev,
   onToday,
   onNext,
+  sources,
 }: ResourceToolbarViewControls): ReactElement {
   const t = useUiT();
   return (
@@ -343,6 +350,20 @@ function ResourceViewControls({
         onValueChange={onModeChange}
         aria-label={t("resourceToolbar.periodMode")}
       />
+      {sources ? (
+        <ToggleGroup
+          multiple
+          variant="pills"
+          size="sm"
+          value={[...sources.visible]}
+          onValueChange={(visible) => sources.onVisibleChange(visible)}
+          aria-label={t("resourceToolbar.calendarSources")}
+        >
+          {sources.options.map((option) => (
+            <ToggleGroup.Item key={option.value} value={option.value}>{option.label}</ToggleGroup.Item>
+          ))}
+        </ToggleGroup>
+      ) : null}
     </div>
   );
 }
@@ -350,41 +371,27 @@ function ResourceViewControls({
 /**
  * @owner ResourceToolbar
  */
-export function ResourceViewSwitcher<TView extends string = ResourceViewKind>({
+export function ResourceViewSwitcher({
   view,
   onViewChange,
-  mode = "resource",
   kinds,
   ariaLabel,
   className,
   favorites = [],
   onFavoriteSelect,
-}: ResourceViewSwitcherProps<TView>): ReactElement | null {
+}: ResourceViewSwitcherProps): ReactElement | null {
   const t = useUiT();
   const viewKinds = useResourceViewKinds();
-  const options = mode === "layout"
-    ? [
-        {
-          value: "list" as TView,
-          label: t("resourceToolbar.listView"),
-          icon: "list",
-        },
-        {
-          value: "grid" as TView,
-          label: t("resourceToolbar.gridView"),
-          icon: "layout-grid",
-        },
-      ]
-    : (kinds ?? DEFAULT_SWITCHER_KINDS).flatMap((kind) => {
-        // The collection's `#views` declare each kind's label and glyph.
-        const content = viewKinds.get(kind);
-        return content ? [{
-          value: kind as TView,
-          label: content.labelKey ? t(content.labelKey) : content.label ?? kind,
-          icon: content.icon,
-        }] : [];
-      });
-  if (mode === "resource" && options.length <= 1) return null;
+  const options = (kinds ?? DEFAULT_SWITCHER_KINDS).flatMap((kind) => {
+    // The collection's `#views` declare each kind's label and glyph.
+    const content = viewKinds.get(kind);
+    return content ? [{
+      value: kind,
+      label: content.labelKey ? t(content.labelKey) : content.label ?? kind,
+      icon: content.icon,
+    }] : [];
+  });
+  if (options.length <= 1) return null;
   return (
     <div
       className={cn("flex items-center gap-1", className)}

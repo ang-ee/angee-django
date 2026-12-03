@@ -1,8 +1,7 @@
 import * as React from "react";
 import { DndContext, useDraggable, type DragEndEvent } from "@dnd-kit/core";
 import { useModelMetadata } from "@angee/metadata";
-import { useAppRuntime, useResourceRoute, useRouteHref } from "../runtime/runtime";
-import { useDashboardRegistry } from "../runtime/runtime";
+import { useAppRuntime, useDashboardRegistry } from "../runtime/runtime";
 import { useDndKitSensors } from "../lib/dnd";
 import { cn } from "../lib/cn";
 import { Button } from "../ui/button";
@@ -13,6 +12,8 @@ import { Input } from "../ui/input";
 import { NavLink } from "../ui/nav-link";
 import { ErrorBanner } from "../fragments/ErrorBanner";
 import { InlineEmpty } from "../fragments/InlineEmpty";
+import { LazyBoundary } from "../fragments/LazyBoundary";
+import { LoadingPanel } from "../fragments/LoadingPanel";
 import { SurfaceHeader, type SurfaceHeaderProps } from "../fragments/SurfaceHeader";
 import { PageBody } from "../page/PageBody";
 import { Skeleton, SkeletonStatus, SkeletonText } from "../ui/skeleton";
@@ -25,9 +26,10 @@ import type {
   DashboardStoreBinding,
   DashboardTarget,
   DashboardWidgetKind,
+  DashboardWidgetRenderProps,
   WidgetSpec,
 } from "./headless";
-import { DASHBOARD_SCHEMA_VERSION, parseDashboardSnapshot } from "./headless";
+import { dashboardDefinitionForTarget, dashboardDefinitionSnapshot, parseDashboardSnapshot } from "./headless";
 import { firstDashboardSlot, moveDashboardRect, packDashboardLayout, projectDashboardLayout, resizeDashboardRect } from "./layout";
 import { useDashboardWidgetData } from "./data";
 import { useUnsavedChangesNavigationGuard } from "../views/form/use-unsaved-changes-navigation-guard";
@@ -36,7 +38,8 @@ import { DashboardWidgetPickerDialog } from "./WidgetPickerDialog";
 import { useDashboardT } from "./i18n";
 import { titleCase } from "../lib/titleCase";
 import { SectionHeading } from "../views/form/SectionHeading";
-import { Filter, createResourceViewState, resourceViewStateToSearch } from "../views/resource/resource-view-model";
+import { Filter } from "../views/resource/resource-view-model";
+import { useResourceViewHref } from "../views/resource/resource-view-href";
 
 const ROW_HEIGHT = 56;
 const GRID_GAP = 16;
@@ -55,27 +58,6 @@ export interface DashboardSurfaceProps {
   toolbar?: React.ReactNode;
 }
 
-function snapshotForDefinition(definition: DashboardDefinition | undefined): DashboardSnapshot | null {
-  if (!definition) return null;
-  return parseDashboardSnapshot({
-    schemaVersion: DASHBOARD_SCHEMA_VERSION,
-    columns: definition.columns ?? 12,
-    widgets: definition.widgets.map((widget) => ({
-      ...widget,
-      definitionRef: widget.definitionRef ?? widget.id,
-    })),
-  });
-}
-
-function definitionForTarget(registry: DashboardRegistry, target: DashboardTarget): DashboardDefinition | undefined {
-  if (target.scope === "addon") return registry.definitions[target.key];
-  if (target.scope === "resource") {
-    const key = registry.resourceDefaults[target.key];
-    return key ? registry.definitions[key] : undefined;
-  }
-  return undefined;
-}
-
 /** The committed layout presented by a ready dashboard, including a newer declaration.
  * @kind null
  * @reason Codec and transport infrastructure: translates runtime data and addresses.
@@ -84,10 +66,10 @@ export function visibleDashboardSnapshot(
   registry: DashboardRegistry,
   target: DashboardTarget,
   state: Extract<DashboardLoadState, { status: "ready" }>,
-  definition = definitionForTarget(registry, target),
-  baseline = snapshotForDefinition(definition),
+  definition = dashboardDefinitionForTarget(registry, target),
+  baseline = definition ? dashboardDefinitionSnapshot(definition) : null,
 ): DashboardSnapshot {
-  return definition && baseline && definition.revision !== state.declarationRevision
+  return definition && baseline && (definition.presentation === "page" || definition.revision !== state.declarationRevision)
     ? baseline : state.snapshot;
 }
 
@@ -96,8 +78,20 @@ export function visibleDashboardSnapshot(
  */
 export function DashboardSurface(props: DashboardSurfaceProps): React.ReactElement {
   const registry = useDashboardRegistry();
-  const definition = props.definition ?? definitionForTarget(registry, props.target);
-  const baseline = props.fallbackSnapshot ?? snapshotForDefinition(definition);
+  const { className, pageScope } = props;
+  const definition = props.definition ?? dashboardDefinitionForTarget(registry, props.target);
+  if (definition?.presentation === "page") {
+    const snapshot = dashboardDefinitionSnapshot(definition);
+    return (
+      <PageBody gutter="none" scroll="hidden" className={cn("flex flex-col", className)}>
+        <DashboardWidgets snapshot={snapshot} registry={registry} render={([widget]) => widget ? (
+          <ResolvedWidget key={widget.id} widget={widget} registry={registry} definition={definition}
+            editing={false} pageScope={pageScope} presentation="page" />
+        ) : <DashboardEmpty />} />
+      </PageBody>
+    );
+  }
+  const baseline = props.fallbackSnapshot ?? (definition ? dashboardDefinitionSnapshot(definition) : null);
   if (registry.store) {
     return <StoredDashboardSurface {...props} registry={registry} definition={definition} baseline={baseline} />;
   }
@@ -239,6 +233,16 @@ function DashboardUnavailable({ message }: { message?: string }): React.ReactEle
   return <ErrorBanner className="m-4" description={message ?? t("surface.unavailable")} />;
 }
 
+type DashboardEditorProps = DashboardSurfaceProps & {
+  registry: DashboardRegistry;
+  definition?: DashboardDefinition;
+  committed: DashboardSnapshot;
+  capabilities: { canEdit: boolean; canReset: boolean };
+  onSave?: (snapshot: DashboardSnapshot) => Promise<void>;
+  onReset?: () => Promise<void>;
+  onReload?: () => Promise<void>;
+};
+
 function DashboardEditor({
   registry,
   definition,
@@ -255,15 +259,7 @@ function DashboardEditor({
   headingLevel = 2,
   headerActions,
   toolbar,
-}: DashboardSurfaceProps & {
-  registry: DashboardRegistry;
-  definition?: DashboardDefinition;
-  committed: DashboardSnapshot;
-  capabilities: { canEdit: boolean; canReset: boolean };
-  onSave?: (snapshot: DashboardSnapshot) => Promise<void>;
-  onReset?: () => Promise<void>;
-  onReload?: () => Promise<void>;
-}): React.ReactElement {
+}: DashboardEditorProps): React.ReactElement {
   const t = useDashboardT();
   const [editing, setEditing] = React.useState(false);
   const [draft, setDraft] = React.useState(committed);
@@ -338,14 +334,17 @@ function DashboardEditor({
       <PageBody gutter="none" scroll="auto">
         {toolbar}
         <ErrorBanner description={error?.message ?? null} />
-        <DashboardGrid
-          snapshot={draft}
-          registry={registry}
-          definition={definition}
-          editing={editing}
-          pageScope={pageScope}
-          onWidgetsChange={mutate}
-        />
+        <DashboardWidgets snapshot={draft} registry={registry} render={(active) => (
+          <DashboardGrid
+            snapshot={draft}
+            active={active}
+            registry={registry}
+            definition={definition}
+            editing={editing}
+            pageScope={pageScope}
+            onWidgetsChange={mutate}
+          />
+        )} />
       </PageBody>
     </section>
   );
@@ -367,45 +366,53 @@ function useResponsiveColumns(canonical: number): [React.RefObject<HTMLDivElemen
   return [ref, columns];
 }
 
-function DashboardGrid(props: React.ComponentProps<typeof DashboardLayout>): React.ReactElement {
-  const policies = props.snapshot.widgets.flatMap((widget) =>
-    !widget.isArchived && widget.visibility ? [{ id: widget.id, policy: widget.visibility }] : [],
-  );
-  const useVisibility = props.registry.store?.useWidgetVisibility;
-  if (policies.length && useVisibility) {
-    return <DashboardVisibility {...props} policies={policies} useVisibility={useVisibility} />;
-  }
-  return <DashboardLayout {...props} visibleIds={props.snapshot.widgets
-    .filter((widget) => !widget.visibility).map(({ id }) => id)} />;
+function DashboardEmpty(): React.ReactElement {
+  const t = useDashboardT();
+  return <InlineEmpty icon="dashboard" label={t("surface.empty")} />;
 }
 
-function DashboardVisibility({ policies, useVisibility, ...props }: React.ComponentProps<typeof DashboardLayout> & {
+type RenderDashboardWidgets = (widgets: readonly WidgetSpec[]) => React.ReactElement;
+
+function DashboardWidgets({ snapshot, registry, render }: {
+  snapshot: DashboardSnapshot;
+  registry: DashboardRegistry;
+  render: RenderDashboardWidgets;
+}): React.ReactElement {
+  const active = snapshot.widgets.filter((widget) => !widget.isArchived);
+  const policies = active.flatMap((widget) => widget.visibility ? [{ id: widget.id, policy: widget.visibility }] : []);
+  const useVisibility = registry.store?.useWidgetVisibility;
+  if (policies.length && useVisibility) {
+    return <DashboardVisibility widgets={active} policies={policies} useVisibility={useVisibility} render={render} />;
+  }
+  return render(active.filter((widget) => !widget.visibility));
+}
+
+function DashboardVisibility({ widgets, policies, useVisibility, render }: {
+  widgets: readonly WidgetSpec[];
   policies: readonly { id: string; policy: NonNullable<WidgetSpec["visibility"]> }[];
   useVisibility: NonNullable<NonNullable<DashboardRegistry["store"]>["useWidgetVisibility"]>;
+  render: RenderDashboardWidgets;
 }): React.ReactElement {
   const t = useDashboardT();
   const visibility = useVisibility(policies.map(({ policy }) => policy));
   if (visibility.error) return <ErrorBanner description={visibility.error.message} />;
   if (visibility.loading) return <SkeletonStatus loadingLabel={t("surface.loading")} />;
   const permitted = new Set(policies.filter((_, index) => visibility.allowed[index] === true).map(({ id }) => id));
-  return <DashboardLayout {...props} visibleIds={props.snapshot.widgets
-    .filter((widget) => !widget.visibility || permitted.has(widget.id)).map(({ id }) => id)} />;
+  return render(widgets.filter((widget) => !widget.visibility || permitted.has(widget.id)));
 }
 
-function DashboardLayout({ snapshot, registry, definition, editing, pageScope, onWidgetsChange, visibleIds }: {
+function DashboardGrid({ snapshot, active, registry, definition, editing, pageScope, onWidgetsChange }: {
   snapshot: DashboardSnapshot;
+  active: readonly WidgetSpec[];
   registry: DashboardRegistry;
   definition?: DashboardDefinition;
   editing: boolean;
   pageScope?: DashboardPageScope;
   onWidgetsChange: (widgets: readonly WidgetSpec[]) => void;
-  visibleIds?: readonly string[];
 }): React.ReactElement {
-  const t = useDashboardT();
   const sensors = useDndKitSensors(6);
   const [containerRef, responsiveColumns] = useResponsiveColumns(snapshot.columns);
   const columns = editing ? snapshot.columns : responsiveColumns;
-  const active = snapshot.widgets.filter((widget) => !widget.isArchived && (!visibleIds || visibleIds.includes(widget.id)));
   const retained = snapshot.widgets.filter((widget) => !active.includes(widget));
   const projected = editing
     ? packDashboardLayout(active, columns)
@@ -437,7 +444,7 @@ function DashboardLayout({ snapshot, registry, definition, editing, pageScope, o
   };
   return (
     <div ref={containerRef} className={cn("min-w-0 p-4", editing && "min-w-[720px]")}>
-      {projected.length === 0 ? <InlineEmpty icon="dashboard" label={t("surface.empty")} /> : (
+      {projected.length === 0 ? <DashboardEmpty /> : (
         <DndContext sensors={sensors} onDragEnd={handleDragEnd}>
           <div className="grid min-h-0" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gridAutoRows: `${ROW_HEIGHT}px`, gap: GRID_GAP }}>
             {projected.map((widget) => (
@@ -455,7 +462,13 @@ function DashboardLayout({ snapshot, registry, definition, editing, pageScope, o
                   ...retained,
                 ])}
                 onResize={(dw, dh) => onWidgetsChange([
-                  ...resizeDashboardRect(active, widget.id, { w: widget.w + dw, h: widget.h + dh }, columns),
+                  ...resizeDashboardRect(
+                    active,
+                    widget.id,
+                    { w: widget.w + dw, h: widget.h + dh },
+                    columns,
+                    registry.widgetKinds[widget.kind]?.minSize,
+                  ),
                   ...retained,
                 ])}
               />
@@ -500,14 +513,11 @@ function DashboardCell({ widget, registry, definition, editing, pageScope, onArc
     : widget.data.source.resource;
   const preset = widget.data.shape === "resourceView" ? resourceViews[widget.data.preset] : undefined;
   const sourceFilter = widget.data.shape === "none" || widget.data.shape === "resourceView" ? preset?.filter : widget.data.source.filter;
-  const search = resourceViewStateToSearch(createResourceViewState({
+  const fullViewHref = useResourceViewHref(sourceResource, {
+    route: typeof widget.options.fullViewRoute === "string" ? widget.options.fullViewRoute || undefined : undefined,
     preset: preset?.id,
     filter: Filter.combineOptional(sourceFilter, pageScope?.resource === sourceResource ? pageScope.filter : undefined),
-  }));
-  const resourceRoute = useResourceRoute(sourceResource, search);
-  const routeHref = useRouteHref();
-  const fullViewRoute = typeof widget.options.fullViewRoute === "string" ? widget.options.fullViewRoute : undefined;
-  const fullViewHref = fullViewRoute ? routeHref.maybe(fullViewRoute, undefined, search) : resourceRoute;
+  });
   const sourceMetadata = useModelMetadata(sourceResource);
   const resourceLabel = sourceMetadata?.resource.modelName
     ? titleCase(sourceMetadata.resource.modelName)
@@ -584,21 +594,25 @@ function DashboardCell({ widget, registry, definition, editing, pageScope, onArc
   );
 }
 
-function ResolvedWidget({ widget, registry, definition, editing, pageScope, titleId, onCountChange }: {
+interface ResolvedWidgetProps {
   widget: WidgetSpec;
   registry: DashboardRegistry;
   definition?: DashboardDefinition;
   editing: boolean;
   pageScope?: DashboardPageScope;
-  titleId: string;
-  onCountChange: (count: number | null) => void;
-}): React.ReactElement {
+  titleId?: string;
+  onCountChange?: (count: number | null) => void;
+  presentation?: DashboardWidgetRenderProps["presentation"];
+}
+
+function ResolvedWidget(props: ResolvedWidgetProps): React.ReactElement {
+  const { widget, registry } = props;
   const t = useDashboardT();
   const kind = registry.widgetKinds[widget.kind];
   if (!kind || kind.version !== widget.kindVersion || kind.shape !== widget.data.shape) {
     return <ErrorBanner className="m-3" description={t("surface.widgetKindUnavailable", { kind: widget.kind, version: widget.kindVersion })} />;
   }
-  return <WidgetDataBody widget={widget} kind={kind} definition={definition} editing={editing} pageScope={pageScope} titleId={titleId} onCountChange={onCountChange} />;
+  return <WidgetDataBody {...props} kind={kind} />;
 }
 
 function normalizeDashboardWidgetTitle(title: string, resource: string, resourceLabel: string): string {
@@ -608,31 +622,36 @@ function normalizeDashboardWidgetTitle(title: string, resource: string, resource
   return title;
 }
 
-function WidgetDataBody({ widget, kind, definition, editing, pageScope, titleId, onCountChange }: {
-  widget: WidgetSpec;
+function WidgetDataBody({ widget, kind, definition, editing, pageScope, titleId, onCountChange, presentation = "embedded" }: Omit<ResolvedWidgetProps, "registry"> & {
   kind: DashboardWidgetKind;
-  definition?: DashboardDefinition;
-  editing: boolean;
-  pageScope?: DashboardPageScope;
-  titleId: string;
-  onCountChange: (count: number | null) => void;
 }): React.ReactElement {
   const t = useDashboardT();
   const data = useDashboardWidgetData(widget, pageScope);
   React.useEffect(() => {
     if (widget.data.shape !== "resourceView" && widget.data.shape !== "none") {
-      onCountChange(data.count ?? null);
+      onCountChange?.(data.count ?? null);
     }
   }, [data.count, data.value, onCountChange, widget.data.shape, widget.kind]);
   const Component = kind.Component;
   const Authored = definition?.authored?.[widget.id];
   const HostedView = widget.data.shape === "resourceView" ? definition?.views?.[widget.data.preset] : undefined;
+  const body = (
+    <div className={cn("min-h-0 flex-1", kind.shape === "rows" || kind.shape === "resourceView" ? "overflow-auto" : "overflow-hidden")}>
+      <LazyBoundary
+        pending={<LoadingPanel loadingLabel={t("widget.loading")} />}
+        fallback={<ErrorBanner description={t("surface.widgetKindUnavailable", { kind: kind.id, version: kind.version })} />}
+        resetKey={`${kind.id}:${kind.version}`}
+      >
+        <Component spec={widget} data={data} titleId={titleId} pageScope={pageScope}
+          authored={Authored ? <Authored /> : undefined} presentation={presentation}
+          hostedView={HostedView} onCountChange={onCountChange} />
+      </LazyBoundary>
+    </div>
+  );
+  if (presentation === "page") return body;
   return (
     <CardContent className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div className={cn("min-h-0 flex-1", kind.shape === "rows" || kind.shape === "resourceView" ? "overflow-auto" : "overflow-hidden")}>
-        <Component spec={widget} data={data} titleId={titleId} pageScope={pageScope}
-          authored={Authored ? <Authored /> : undefined} hostedView={HostedView} onCountChange={onCountChange} />
-      </div>
+      {body}
       {!editing && widget.data.shape !== "none" && widget.data.shape !== "resourceView" ? (
         <ActionMenu label={null} aria-label={t("surface.widgetMenu", { title: widget.title })} glyph="more-horizontal" size="iconSm" align="end" className="absolute right-3 top-2">
           <ActionTrigger glyph="refresh" onClick={data.refetch}>{t("surface.refresh")}</ActionTrigger>
@@ -706,8 +725,7 @@ export function DashboardCollectionSurface({
   const t = useDashboardT();
   const metadata = useModelMetadata(resource);
   const registry = useDashboardRegistry();
-  const declaredKey = registry.resourceDefaults[resource];
-  const definition = declaredKey ? registry.definitions[declaredKey] : undefined;
+  const definition = dashboardDefinitionForTarget(registry, { scope: "resource", key: resource });
   const fallback = React.useMemo<DashboardSnapshot | undefined>(() => {
     if (definition || !metadata?.resource) return undefined;
     const count: WidgetSpec = {

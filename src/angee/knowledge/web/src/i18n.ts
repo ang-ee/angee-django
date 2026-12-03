@@ -2,7 +2,7 @@
 // active translations; these are the defaults used when a key is missing.
 // Components resolve them through `useKnowledgeT()` (below).
 
-import { createNamespaceT } from "@angee/ui";
+import { createNamespaceT } from "@angee/ui/i18n";
 
 export const enKnowledgeMessages: Record<string, string> = {
   "record.loading": "Loading bound pages",
@@ -19,6 +19,8 @@ export const enKnowledgeMessages: Record<string, string> = {
   "notes.prompt": "Add note",
   "notes.add": "Add note",
   "notes.added": "Note added.",
+  "notes.savedEarlier": "An earlier version of this note was already saved.",
+  "notes.saveLost": "No answer came back, so the note may have been saved. Saving again from this page saves it once.",
   "notes.bodyRequired": "Write a note before posting.",
   "notes.createError": "Could not create the note.",
   "notes.loadError": "Could not load the notes.",
@@ -26,6 +28,22 @@ export const enKnowledgeMessages: Record<string, string> = {
   "vaults.unavailableTitle": "Knowledge unavailable",
   "vaults.emptyTitle": "No vaults",
   "vaults.emptyDescription": "No vaults are available to you.",
+  "search.label": "Search Knowledge",
+  "search.placeholder": "Ask a question or enter keywords…",
+  "search.submit": "Search",
+  "search.scope": "Search scope",
+  "search.allVaults": "All readable vaults",
+  "search.currentVault": "Current vault",
+  "search.namedVault": "Current vault · {name}",
+  "search.startDescription": "Search page contents by asking a question in your own words.",
+  "search.loading": "Searching Knowledge",
+  "search.results": "Search results",
+  "search.empty": "No matching pages",
+  "search.partialEmpty": "No matches from the available search methods",
+  "search.error": "Knowledge search failed",
+  "search.errorDescription": "Could not search Knowledge.",
+  "search.partial": "Some search results may be missing",
+  "search.retry": "Retry",
   "nav.label": "Pages",
   "vault.label": "Vault",
   "vault.placeholder": "Select a vault",
@@ -54,6 +72,7 @@ export const enKnowledgeMessages: Record<string, string> = {
   "vault.clone": "Create from template",
   "vault.cloneName": "New vault name",
   "vault.cloneFailed": "Could not create the vault from this template.",
+  "vault.clonedEarlier": "An earlier attempt already created a vault from this template.",
   "settings.title": "Settings",
   "settings.description": "The access boundary a tree of pages lives in.",
 };

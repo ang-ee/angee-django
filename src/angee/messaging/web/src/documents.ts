@@ -91,6 +91,7 @@ export const MessageSenderFields = graphql(`
     party_link_confirmed
     avatar { id url }
     party { id display_name display_avatar { id url } }
+    merged_into { id party_link_confirmed party { id display_name display_avatar { id url } } }
   }
 `);
 
@@ -108,6 +109,7 @@ export const MessagePartFields = graphql(`
     file {
       id
       filename
+      content_hash
       title
       size_bytes
       url
@@ -141,7 +143,7 @@ export const MessageReaderFields = graphql(`
     starred
     sender { ...MessageSenderFields }
     parent { ...MessageReplyFields }
-    participants {
+    recipients {
       id
       role
       handle { ...MessageSenderFields }
@@ -263,6 +265,8 @@ export const RecordMessageFields = graphql(`
 
 // One projection for the transcript's window reads and authoritative retained-ID
 // revalidation. Messaging owns the total order and opaque fixed-window cursors.
+// A row written here and going out shows its delivery: status, when it is due to go
+// out or be retried, and the attempts made (`is_locally_written` with `direction`).
 export const TranscriptMessageFields = graphql(`
   fragment TranscriptMessageFields on MessageType {
     id
@@ -272,6 +276,10 @@ export const TranscriptMessageFields = graphql(`
     preview
     parent { ...MessageReplyFields }
     message_type
+    status
+    is_locally_written
+    scheduled_at
+    delivery_attempts
     sent_at
     created_at
     sender {
@@ -321,6 +329,69 @@ export const ThreadTranscriptRevalidateDocument = graphql(`
         ...TranscriptMessageFields
       }
       absent_ids
+    }
+  }
+`);
+
+/**
+ * The channels the viewer may send a new email on (the server's `sendable` filter), at
+ * most two: enough to tell none (no New message), exactly one (the dialog's channel,
+ * fixed) and a choice. With the bound `compose_message` takes, the dialog's To hint.
+ */
+export const MessagingSendableChannels = graphql(`
+  query MessagingSendableChannels {
+    channels(where: { sendable: { _eq: true } }, order_by: [{ display_name: asc }], limit: 2) {
+      id
+      display_name
+    }
+    message_recipient_limit
+  }
+`);
+
+/** Which of a transcript's channels the viewer may send on: the email rows on them offer Reply. */
+export const MessagingSendableChannelIds = graphql(`
+  query MessagingSendableChannelIds($ids: [String!]!) {
+    channels(where: { sendable: { _eq: true }, id: { _in: $ids } }) {
+      id
+    }
+  }
+`);
+
+/**
+ * One outgoing message through `compose_message`: a new email on `channel`, or an answer
+ * to `parent`. Each refusal of an argument is keyed by its name as the schema spells it;
+ * a keyed replay returns the original, whatever its delivery became.
+ */
+export const MessagingComposeMessage = graphql(`
+  mutation MessagingComposeMessage(
+    $text: String!
+    $idempotency_key: String!
+    $queued: Boolean!
+    $parent: ID
+    $channel: ID
+    $to: [String!]
+    $cc: [String!]
+    $bcc: [String!]
+    $subject: String! = ""
+    $scheduled_at: DateTime
+  ) {
+    compose_message(
+      text: $text
+      idempotency_key: $idempotency_key
+      queued: $queued
+      parent: $parent
+      channel: $channel
+      to: $to
+      cc: $cc
+      bcc: $bcc
+      subject: $subject
+      scheduled_at: $scheduled_at
+    ) {
+      ok
+      message
+      code
+      validation_errors
+      id
     }
   }
 `);

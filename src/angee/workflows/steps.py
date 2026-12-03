@@ -32,6 +32,11 @@ from angee.workflows.states import (
 class Retryable(Exception):
     """A transient failure eligible for the step's declared retry policy."""
 
+    def __init__(self, *args: object, reader_reason: str = "") -> None:
+        """Opt in with an already reader-safe reason for the retry hold."""
+        super().__init__(*args)
+        self.reader_reason = reader_reason
+
 
 class Superseded(Exception):
     """An attempt lost its fence; its settlement and further effects are forbidden."""
@@ -217,6 +222,7 @@ class AttemptRecord:
     stacktrace: str = ""
     retryable: bool = False
     timed_out: bool = False
+    retry_reason: str = ""
 
     @classmethod
     def from_settlement(cls, settlement: Settlement) -> AttemptRecord:
@@ -228,7 +234,7 @@ class AttemptRecord:
     @classmethod
     def failure(
         cls, error: str, *, diagnostic_error: str | None = None, stacktrace: str = "",
-        retryable: bool = False, timed_out: bool = False,
+        retryable: bool = False, timed_out: bool = False, retry_reason: str = "",
     ) -> AttemptRecord:
         """Record a failure the runner classified, as a timeout when ``timed_out``."""
         return cls(
@@ -236,7 +242,7 @@ class AttemptRecord:
                 AttemptResult, AttemptResult.TIMED_OUT if timed_out else AttemptResult.FAILED,
             ),
             error=error, diagnostic_error=diagnostic_error, stacktrace=stacktrace,
-            retryable=retryable, timed_out=timed_out,
+            retryable=retryable, timed_out=timed_out, retry_reason=retry_reason,
         )
 
 
@@ -281,7 +287,7 @@ class Step[I, O, C](ImplBase):
         super().__init_subclass__(**kwargs)
         if not isinstance(cls.mode, StepMode):
             raise ImproperlyConfigured("A step mode must be DATABASE or IO.")
-        if "timeout" not in cls.__dict__ and cls.mode != getattr(super(cls, cls), "mode"):
+        if "timeout" not in cls.__dict__ and cls.mode != cast(type[Step], super(cls, cls)).mode:
             cls.timeout = timedelta(minutes=5) if cls.mode == StepMode.IO else Step.timeout
         cls.outcomes = validate_value(dict[Outcome, str], cls.outcomes, field="outcomes")
         for base in get_original_bases(cls):

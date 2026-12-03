@@ -1,4 +1,4 @@
-import { createNamespaceT } from "@angee/ui";
+import { createNamespaceT } from "@angee/ui/i18n";
 
 export const enStorageIntegrateMessages: Record<string, string> = {
   "mount.localFolder.button": "Connect local folder",
@@ -12,6 +12,9 @@ export const enStorageIntegrateMessages: Record<string, string> = {
   "mount.connect.mode": "File handling",
   "mount.connect.modeCopy": "Copy files",
   "mount.connect.modeReference": "Leave files in place",
+  "mount.connect.copyBackend": "Copy into",
+  "mount.connect.copyBackendDefault": "Default storage",
+  "mount.browse.chooseAccount": "Choose an account to browse its folders.",
   "mount.connect.submit": "Connect",
   "mount.connect.submitting": "Connecting…",
   "mount.connect.menu": "Connect",

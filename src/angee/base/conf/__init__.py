@@ -16,21 +16,33 @@ from django_compose.conf import expand_attribute_refs, fail_on_yamlconf_errors
 from angee.base.paths import resolve_path
 
 
-def configure(namespace: MutableMapping[str, Any]) -> None:
+def configure(namespace: MutableMapping[str, Any], *, settings_file: str | os.PathLike[str] | None = None) -> None:
     """Load Angee deployment inputs, then delegate composition once.
 
     The calling settings module owns the source directory. ANGEE_PROJECT_DIR
     may select a deployment directory; no ancestor configuration is searched.
     Candidates are reported before reads, including absent files. Python
-    declarations, source YAML, deployment YAML, explicit final YAML and YAMLCONF
-    environment definitions keep django-yamlconf's native precedence.
+    declarations, source YAML, deployment YAML, the host's ``settings_file``,
+    explicit final YAML and YAMLCONF environment definitions keep
+    django-yamlconf's native precedence. ``settings_file`` is a YAML layer the
+    host's settings module declares, relative to the deployment directory, so
+    every entrypoint of the host loads it, a hand-run ``manage.py`` included.
+    Unlike the optional YAML files, a declared layer that is not a file is
+    refused: running without the settings the host declares is never silent.
     """
     source = resolve_path(namespace["__file__"]).parent
     project = resolve_path(os.environ.get("ANGEE_PROJECT_DIR", source))
     env_file = project / ".env"
     env = environ.Env()
     candidates = list(dict.fromkeys((source / "settings.yaml", project / "settings.yaml")))
+    declared = project / settings_file if settings_file else None
+    if declared is not None:
+        candidates.append(declared)
     report_inputs(files=(*candidates, env_file))
+    if declared is not None and not declared.is_file():
+        raise ImproperlyConfigured(
+            f"The settings module declares settings_file {str(settings_file)!r}, but {declared} is not a file."
+        )
     if env_file.is_file():
         env.read_env(env_file)
     target = ModuleType(str(namespace.get("__name__", "settings")))
@@ -67,11 +79,9 @@ def configure(namespace: MutableMapping[str, Any]) -> None:
         and info.get("source") == str(project / "settings.yaml")
     )
     _deployment_urls(namespace, env)
+    # Base's autoconfig joins the resolved ANGEE_PUBLIC_ORIGIN to this list.
     origins = namespace.get("CSRF_TRUSTED_ORIGINS", ())
     namespace["CSRF_TRUSTED_ORIGINS"] = [origins] if isinstance(origins, str) else list(origins)
-    if origin := env.str("ANGEE_PUBLIC_ORIGIN", default=""):
-        if origin not in namespace["CSRF_TRUSTED_ORIGINS"]:
-            namespace["CSRF_TRUSTED_ORIGINS"].append(origin)
     namespace["COMPOSE_COMPONENT_GROUP"] = "angee.addons"
     namespace["COMPOSE_ENV_PREFIXES"] = ("ANGEE_",)
     from django_compose.conf import configure as compose_configure
@@ -82,13 +92,91 @@ def configure(namespace: MutableMapping[str, Any]) -> None:
         _start_error_reporting(namespace, env)
 
 
+def sqlite_connection_options(*, timeout: int = 20) -> dict[str, int | str]:
+    """Use WAL for concurrent readers and reserve the SQLite writer at transaction start."""
+    return {
+        "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
+        "transaction_mode": "IMMEDIATE",
+        "timeout": timeout,
+    }
+
+
+# The PostgreSQL engines django-environ's URL schemes select. Its `POSTGRES_FAMILY` is
+# undocumented, so the set is explicit, and a test pins it to django-environ's mapping.
+_POSTGRESQL_ENGINES = frozenset({
+    "django.db.backends.postgresql",
+    "django.contrib.gis.db.backends.postgis",
+    "django_prometheus.db.backends.postgresql",
+    "django_prometheus.db.backends.postgis",
+})
+
+
+def disable_jit(database: MutableMapping[str, Any]) -> None:
+    """Run a PostgreSQL database's Django sessions with JIT off.
+
+    On permission-scoped reads JIT compiles thousands of functions per
+    statement for no plan change. ``configure`` applies this to the database
+    ``DATABASE_URL`` selects; a hand-written ``DATABASES`` entry opts in by
+    calling it. ``-c jit=off`` goes before the libpq ``options`` the entry
+    already carries, so a ``jit`` set in them wins: PostgreSQL applies the
+    last setting. Only the four PostgreSQL engines django-environ selects are
+    recognised; any other engine, a custom backend path included, is left
+    unchanged.
+    """
+    if database.get("ENGINE") not in _POSTGRESQL_ENGINES:
+        return
+    options = database.setdefault("OPTIONS", {})
+    carried = options.get("options")
+    options["options"] = f"-c jit=off {carried}" if carried else "-c jit=off"
+
+
+PREPARE_THRESHOLD = 1
+"""Executions of a statement on a connection before psycopg prepares it under ``ANGEE_DB_PREPARED_STATEMENTS``.
+
+At 1 a statement is prepared on its second execution, so one that runs once, such
+as a migration's DDL, is never prepared. Neither is one carrying several commands,
+such as Django's schema editor's ``ALTER TABLE …; SET CONSTRAINTS …``: psycopg sends
+it unprepared and drops its count, because it returned more than one result. At 0
+psycopg would prepare that statement on its first execution and PostgreSQL would
+refuse it. ``docs/stack.md`` (Prepared statements) owns the operating guidance.
+"""
+
+
+def enable_prepared_statements(options: MutableMapping[str, Any]) -> None:
+    """Set Django's native options that make a PostgreSQL connection prepare its repeated statements.
+
+    ``server_side_binding`` sends parameters apart from the statement text, without
+    which psycopg prepares nothing; ``prepare_threshold`` is :data:`PREPARE_THRESHOLD`.
+    PostgreSQL's ``plan_cache_mode`` is left at ``auto``. It must stay off behind a
+    PgBouncer that cannot route named prepared statements or ``DEALLOCATE ALL``.
+    ``docs/stack.md`` (Prepared statements) says when this pays, what it costs and
+    where else it must stay off.
+    """
+
+    options["server_side_binding"] = True
+    options["prepare_threshold"] = PREPARE_THRESHOLD
+
+
 def _deployment_urls(namespace: MutableMapping[str, Any], env: environ.Env) -> None:
-    """Project URL environment inputs through django-environ's native parsers."""
+    """Project URL environment inputs through django-environ's native parsers.
+
+    ``ANGEE_DB_PREPARED_STATEMENTS`` applies to a PostgreSQL ``DATABASE_URL`` and
+    refuses a URL that names the options it sets.
+    """
     if "DATABASE_URL" in os.environ:
         database = env.db()
-        if "postgresql" in database.get("ENGINE", ""):
+        disable_jit(database)
+        if database.get("ENGINE") in _POSTGRESQL_ENGINES:
             options = database.setdefault("OPTIONS", {})
-            options.setdefault("options", "-c jit=off")
+            if env.bool(
+                "ANGEE_DB_PREPARED_STATEMENTS",
+                default=environ.Env.parse_value(namespace.get("ANGEE_DB_PREPARED_STATEMENTS", False), bool),
+            ):
+                if named := [name for name in ("server_side_binding", "prepare_threshold") if name in options]:
+                    raise ImproperlyConfigured(
+                        f"ANGEE_DB_PREPARED_STATEMENTS cannot be used with DATABASE_URL {' or '.join(named)}"
+                    )
+                enable_prepared_statements(options)
             if env.bool("ANGEE_DB_POOL", default=environ.Env.parse_value(namespace.get("ANGEE_DB_POOL", False), bool)):
                 if database.get("CONN_MAX_AGE"):
                     raise ImproperlyConfigured("ANGEE_DB_POOL cannot be used with DATABASE_URL CONN_MAX_AGE")

@@ -1,3 +1,5 @@
+import type { Parent, PhrasingContent, Root, RootContent, Text } from "mdast";
+import { decodeString } from "micromark-util-decode-string";
 import { useMemo, type ReactElement } from "react";
 import ReactMarkdown, {
   defaultUrlTransform,
@@ -36,61 +38,83 @@ const PROSE_CLASS = cn(
 );
 
 const WIKILINK_PREFIX = "wikilink:";
-const WIKILINK_PATTERN = /\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g;
+const WIKILINK_PATTERN = /\[\[([^\[\]|\n]+?)(?:\|([^\[\]\n]+?))?\]\]/g;
+const LINE_BREAK = /\r\n?|\n/;
 
-interface MdastNode {
-  type: string;
-  value?: string;
-  url?: string;
-  children?: MdastNode[];
-}
-
-/**
- * A remark plugin that turns `[[target]]` / `[[target|display]]` in text into
- * link nodes whose href carries the target on a custom scheme (rendered by the
- * components map below). Operates on the parsed tree so code spans/blocks — where
- * `[[...]]` is a literal example — are left untouched.
- */
+/** Transform only source bracket pairs that CommonMark parsed as prose. */
 function remarkWikilinks() {
-  return (tree: MdastNode): void => transformWikilinks(tree);
+  return (tree: Root, file: { toString(): string }): void => transformWikilinks(tree, file.toString());
 }
 
-function transformWikilinks(node: MdastNode): void {
-  if (!node.children) return;
-  const next: MdastNode[] = [];
-  for (const child of node.children) {
-    if (child.type === "inlineCode" || child.type === "code") {
-      next.push(child);
-    } else if (
-      child.type === "text" &&
-      typeof child.value === "string" &&
-      child.value.includes("[[")
-    ) {
-      next.push(...splitWikilinks(child.value));
-    } else {
-      transformWikilinks(child);
-      next.push(child);
+function transformWikilinks(node: Parent, source: string): void {
+  node.children = node.children.flatMap<RootContent>((child) => {
+    if (child.type === "text") return splitWikilinks(child, source);
+    if (child.type !== "link" && child.type !== "linkReference" && "children" in child) {
+      transformWikilinks(child, source);
     }
-  }
-  node.children = next;
+    return [child];
+  });
 }
 
-function splitWikilinks(value: string): MdastNode[] {
-  const out: MdastNode[] = [];
-  let last = 0;
-  for (const match of value.matchAll(WIKILINK_PATTERN)) {
-    const start = match.index ?? 0;
-    if (start > last) out.push({ type: "text", value: value.slice(last, start) });
-    const target = (match[1] ?? "").trim();
-    const display = (match[2] ?? match[1] ?? "").trim();
-    out.push({
-      type: "link",
-      url: `${WIKILINK_PREFIX}${encodeURIComponent(target)}`,
-      children: [{ type: "text", value: display }],
-    });
-    last = start + match[0].length;
+function escapedAt(source: string, position: number): boolean {
+  let start = position;
+  while (source[start - 1] === "\\") start--;
+  return (position - start) % 2 === 1;
+}
+
+function splitWikilinkDestination(value: string): [string, string] {
+  const hash = value.indexOf("#");
+  return hash === -1 ? [value, ""] : [value.slice(0, hash), value.slice(hash + 1)];
+}
+
+function decodeWikilinkPart(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
   }
-  if (last < value.length) out.push({ type: "text", value: value.slice(last) });
+}
+
+function splitWikilinks(node: Text, source: string): PhrasingContent[] {
+  const startOffset = node.position?.start.offset;
+  const endOffset = node.position?.end.offset;
+  if (!node.value.includes("[[") || startOffset === undefined || endOffset === undefined) return [node];
+  const sourceLines = source.slice(startOffset, endOffset).split(LINE_BREAK);
+  const lines = node.value.split(LINE_BREAK);
+  const value = lines.join("\n");
+  const out: PhrasingContent[] = [];
+  let cursor = 0;
+  let lineOffset = 0;
+  for (const [lineIndex, line] of lines.entries()) {
+    const raw = sourceLines[lineIndex] ?? "";
+    const decoded = decodeString(raw);
+    if (decoded.endsWith(line)) {
+      // Parsed continuation lines can omit quote/list prefixes. Align the
+      // parsed suffix before translating the raw match into text offsets.
+      const prefixLength = decoded.length - line.length;
+      for (const match of raw.matchAll(WIKILINK_PATTERN)) {
+        if (escapedAt(raw, match.index)) continue;
+        const start = decodeString(raw.slice(0, match.index)).length - prefixLength;
+        const spelling = decodeString(match[0]);
+        if (start < 0 || !line.startsWith(spelling, start)) continue;
+        const absolute = lineOffset + start;
+        if (absolute > cursor) out.push({ type: "text", value: value.slice(cursor, absolute) });
+        const target = decodeString(match[1] ?? "").trim();
+        const display = decodeString(match[2] ?? match[1] ?? "").trim();
+        const [title, fragment] = splitWikilinkDestination(target);
+        const suffix = fragment ? `#${encodeURIComponent(fragment)}` : "";
+        out.push({
+          type: "link",
+          url: `${WIKILINK_PREFIX}${encodeURIComponent(title.trim())}${suffix}`,
+          children: [{ type: "text", value: display }],
+        });
+        cursor = absolute + spelling.length;
+      }
+    }
+    lineOffset += line.length + 1;
+  }
+  if (out.length === 0) return [node];
+  if (cursor < value.length) out.push({ type: "text", value: value.slice(cursor) });
   return out;
 }
 
@@ -100,9 +124,11 @@ function wikilinkComponents(resolve: WikilinkResolver): Components {
       if (typeof href !== "string" || !href.startsWith(WIKILINK_PREFIX)) {
         return <a href={href}>{children}</a>;
       }
-      const { href: targetHref, onActivate, broken } = resolve(
-        decodeURIComponent(href.slice(WIKILINK_PREFIX.length)),
-      );
+      const [rawTitle, rawFragment] = splitWikilinkDestination(href.slice(WIKILINK_PREFIX.length));
+      const title = decodeWikilinkPart(rawTitle);
+      const { href: targetHref, onActivate, broken } = rawFragment
+        ? resolve(title, decodeWikilinkPart(rawFragment))
+        : resolve(title);
       if (targetHref && !broken) return <NavLink href={targetHref} variant="inline">{children}</NavLink>;
       return (
         <button

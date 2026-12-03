@@ -69,6 +69,20 @@ test("preview UI consumes auth identity, focuses entry and restores the picker o
   rendered.unmount();
 });
 
+test("the preview picker stays out until the people the app reads after the page arrive", () => {
+  const realUser = { id: "manager-1", name: "Alex" };
+  const waiting = { viewAs: null, realUser: null, currentUser: realUser, viewablePeople: [], enter: vi.fn(), exit: vi.fn() };
+  const auth: RuntimeAuthState = { user: realUser, status: "authenticated", hasRole: () => false, viewAs: waiting };
+  const rendered = render(createElement(AppRuntimeProvider, { runtime: { auth }, children: <ViewAsPicker /> }));
+  expect(screen.queryByRole("combobox")).toBeNull();
+  rendered.rerender(createElement(AppRuntimeProvider, {
+    runtime: { auth: { ...auth, viewAs: { ...waiting, viewablePeople: [{ id: "responder-1", name: "Morgan" }] } } },
+    children: <ViewAsPicker />,
+  }));
+  expect(screen.getByRole("combobox", { name: "Preview as a person" })).toBeTruthy();
+  rendered.unmount();
+});
+
 describe("useWidget", () => {
   test("returns a registered widget by id", () => {
     const wrapper = wrapperFor({ widgets: { text: "TEXT_WIDGET" } });

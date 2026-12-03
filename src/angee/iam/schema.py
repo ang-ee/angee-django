@@ -1,9 +1,9 @@
 """GraphQL schema contributions for Angee IAM.
 
 Pure identity: the user projection, the password session login, and the REBAC
-permission hub. The OAuth/OIDC connection substrate (clients, external accounts,
-credentials, connect/disconnect) lives in ``integrate``; OIDC *login* lives in
-``iam_integrate_oidc``.
+permission hub. ``iam_messaging`` adds the sign-in link's redemption and action. The OAuth/OIDC connection substrate
+(clients, external accounts, credentials, connect/disconnect) lives in
+``integrate``; OIDC *login* lives in ``iam_integrate_oidc``.
 """
 
 from __future__ import annotations
@@ -11,12 +11,13 @@ from __future__ import annotations
 from functools import partial
 from itertools import islice
 from operator import methodcaller
+from types import GenericAlias
 from typing import Any, cast
 
 import strawberry
 import strawberry_django
 from django.apps import apps
-from django.contrib.auth import authenticate, get_user_model
+from django.contrib.auth import get_user_model, update_session_auth_hash
 from django.contrib.auth import login as auth_login
 from django.contrib.auth import logout as auth_logout
 from django.contrib.auth.models import AnonymousUser
@@ -24,6 +25,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models import QuerySet
 from django.http import HttpRequest
+from django.views.decorators.debug import sensitive_variables
 from rebac import (
     RebacQuerySet,
     current_actor,
@@ -50,15 +52,16 @@ from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instance_from_public_id
 from angee.graphql.access import ActorSelfChangeReadGate
 from angee.graphql.actions import ActionResult, action_guard, authorized_permission_target, session_user
-from angee.graphql.capabilities import permission_expression
+from angee.graphql.capabilities import permission_enum, permission_expression
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.data.pydantic_resource import hasura_pydantic_resource
-from angee.graphql.deletion import DeletePreview, attach_delete_preview_metadata, delete_by_public_id
+from angee.graphql.deletion import DeletePreview, delete_by_public_id
 from angee.graphql.ids import PublicID
 from angee.graphql.node import AngeeNode
 from angee.graphql.sharing import authorized_record_access
 from angee.graphql.subscriptions import changes
 from angee.graphql.view_as import ViewAs
+from angee.iam.auth import authenticate_once
 from angee.iam.identity import user_display_label, user_label
 from angee.iam.models import VISIBLE_PEOPLE_DEFAULT_LIMIT, UserAccountAction
 from angee.iam.models import Group as GroupModel
@@ -106,33 +109,54 @@ from angee.iam.roles import subject_permitted as _subject_permitted_owner
 
 User = cast(type[Any], get_user_model())
 Group = cast(type[Any], apps.get_model("iam", "Group"))
-strawberry.enum(cast(Any, UserAccountAction))
+AccountAction = permission_enum(User.account_actions())
+"""The composed account actions as one GraphQL enum, in offer order, each spelled as its Zed permission."""
 
 
 def _view_as(info: strawberry.Info) -> ViewAs | None:
     """Read the optional view-as carrier owned by the GraphQL transport."""
 
-    return cast(ViewAs | None, getattr(get_request(info), "view_as", None))
+    return ViewAs.bound_to(get_request(info))
+
+
+def _signed_in(user: Any) -> bool:
+    """Whether ``user`` is an authenticated identity rather than no session at all."""
+
+    return not isinstance(user, AnonymousUser) and user is not None and user.is_authenticated
 
 
 def _account_action_allowed(action: str, info: strawberry.Info) -> Any:
-    """Return one verb's eligibility, batching annotations within Django HTTP requests."""
+    """Return one account action's eligibility, batching annotations within Django HTTP requests."""
 
     actor = current_actor()
     request = get_request(info)
     if not isinstance(request, HttpRequest):
         return User.account_action_annotations(actor)[action]
-    memo = getattr(request, "_iam_account_action_annotations", None)
+    memo = request.__dict__.get("_iam_account_action_annotations")
     if memo is None or memo[0] != actor:
         memo = (actor, User.account_action_annotations(actor))
-        setattr(request, "_iam_account_action_annotations", memo)
+        request.__dict__["_iam_account_action_annotations"] = memo
     return memo[1][action]
+
+
+def _account_actions(root: Any) -> Any:
+    """Account actions the viewer may run on this row, each named by its Zed permission, from their owner."""
+
+    actions = User.account_actions()
+    if all(hasattr(root, f"_iam_{action}") for action in actions):
+        allowed = [action for action in actions if getattr(root, f"_iam_{action}")]
+    else:
+        allowed = root.account_actions_for(current_actor())
+    return [AccountAction(action) for action in allowed]
+
+
+_account_actions.__annotations__["return"] = GenericAlias(list, (AccountAction,))
 
 
 def _preference_object(user: Any) -> JSON:
     """Return a safe UI preference object for user projections."""
 
-    preferences = getattr(user, "preferences", {})
+    preferences = user.preferences
     return cast(JSON, preferences if isinstance(preferences, dict) else {})
 
 
@@ -160,18 +184,10 @@ class UserType(AngeeNode):
     last_login: auto
     revision: int = strawberry_django.field(field_name="account_revision")
 
-    @strawberry_django.field(
-        annotate={f"_iam_{action}": partial(_account_action_allowed, action) for action in UserAccountAction.values}
+    account_actions = strawberry_django.field(
+        resolver=_account_actions,
+        annotate={f"_iam_{action}": partial(_account_action_allowed, action) for action in User.account_actions()},
     )
-    def account_actions(self) -> list[UserAccountAction]:
-        """Account verbs the viewer may run on this row, from the verbs' own owner."""
-
-        user = cast(Any, self)
-        if all(hasattr(user, f"_iam_{action}") for action in UserAccountAction.values):
-            allowed = [action for action in UserAccountAction.values if getattr(user, f"_iam_{action}")]
-        else:
-            allowed = user.account_actions_for(current_actor())
-        return [UserAccountAction(action) for action in allowed]
 
     @strawberry_django.field
     def assignment_subject(self) -> str:
@@ -209,6 +225,14 @@ class CurrentUserType(AngeeNode):
     kind: auto
     is_staff: auto
     is_active: auto
+
+    @strawberry_django.field(only=["password"])
+    def has_usable_password(self, info: strawberry.Info) -> bool | None:
+        """Disclose password usability to the session itself, never during a preview."""
+
+        if _view_as(info) is not None:
+            return None
+        return bool(cast(Any, self).has_usable_password())
 
     @strawberry_django.field(only=["first_name", "last_name", "username"])
     def display_name(self) -> str:
@@ -639,19 +663,22 @@ class IAMUserWriteBackend:
         *,
         expected_revision: int | None = None,
     ) -> Any:
-        """Patch one user through its ``write`` and field gates, hashing ``password`` when supplied."""
+        """Patch user metadata through its ``write`` and field gates."""
 
-        payload = dict(data)
-        password = payload.pop("password", None)
         with transaction.atomic():
             user = _user_for_resource_id(pk, User.objects.for_write().lock_if_supported())
-            user.update_account(payload, password=password, expected_revision=expected_revision)
+            user.update_account(data, expected_revision=expected_revision)
             return user
+
+    def delete_preview(self, info: strawberry.Info, pk: str, *, confirm: bool) -> DeletePreview:
+        """Preview or confirm deletion through the user's write scope and delete permission."""
+
+        return delete_by_public_id(User, str(pk), confirm=confirm, queryset=User.objects.for_write())
 
     def delete(self, info: strawberry.Info, pk: str) -> Any | None:
         """Delete one user by public id through its ``delete`` permission and return the deleted row."""
 
-        preview = delete_by_public_id(User, str(pk), confirm=True, queryset=User.objects.for_write())
+        preview = self.delete_preview(info, pk, confirm=True)
         preview.require_no_blockers()
         return preview.deleted_instance
 
@@ -706,6 +733,7 @@ _GRANT_RESOURCE = hasura_pydantic_resource(
         "namespace",
         "caveat_name",
     ],
+    record_search_fields=("subject_label", "role_name"),
     sortable=["subject_label", "subject_type", "role", "role_name", "namespace", "caveat_name"],
     rows=_grant_rows_for,
 )
@@ -719,6 +747,7 @@ _USER_RESOURCE = hasura_model_resource(
     model=User,
     name="users",
     filterable=["id", "first_name", "last_name", "active", "directory"],
+    record_search_fields=("first_name", "last_name"),
     filter_expressions={
         "active": methodcaller("readable", "is_active"),
         "directory": partial(permission_expression, name="list"),
@@ -726,7 +755,7 @@ _USER_RESOURCE = hasura_model_resource(
     sortable=["first_name", "last_name"],
     aggregatable=["id"],
     insertable=["username", "email", "first_name", "last_name"],
-    updatable=["username", "password", "email", "first_name", "last_name", "is_staff", "is_active"],
+    updatable=["username", "email", "first_name", "last_name", "is_staff", "is_active"],
     get_queryset=_user_queryset,
     write_backend=IAMUserWriteBackend(),
     id_column="sqid",
@@ -774,6 +803,7 @@ _REBAC_RELATIONSHIP_RESOURCE = hasura_model_resource(
     model=active_relationship_model(),
     name="rebac_relationships",
     filterable=list(_RELATIONSHIP_FILTER_FIELDS),
+    record_search_fields=("relation", "caveat_name"),
     sortable=list(_RELATIONSHIP_FILTER_FIELDS),
     aggregatable=["id"],
     get_queryset=_admin_relationship_queryset,
@@ -802,13 +832,7 @@ class IAMQuery:
 
         view_as = _view_as(info)
         user = view_as.target if view_as is not None else get_current_user(info)
-        if isinstance(user, AnonymousUser) or not getattr(
-            user,
-            "is_authenticated",
-            False,
-        ):
-            return None
-        return cast(CurrentUserType, user)
+        return cast(CurrentUserType, user) if _signed_in(user) else None
 
 
 @strawberry.type
@@ -878,7 +902,7 @@ class IAMConsoleQuery:
                 you=ref == viewer,
             )
             for ref in refs
-            if ref in resolved and getattr(resolved[ref], "kind", None) == "person"
+            if ref in resolved and isinstance(resolved[ref], User) and cast(Any, resolved[ref]).is_person
         ]
 
     @strawberry.field
@@ -913,10 +937,12 @@ class IAMConsoleQuery:
         search: str = "",
         limit: int = VISIBLE_PEOPLE_DEFAULT_LIMIT,
     ) -> list[UserType]:
-        """List permitted preview targets for the real actor, even during preview."""
+        """List permitted preview targets for the real actor, even during preview, and none without a session."""
 
         view_as = _view_as(info)
-        actor = view_as.real_user if view_as is not None else session_user(info)
+        actor = view_as.real_user if view_as is not None else get_current_user(info)
+        if not _signed_in(actor):
+            return []
         return cast(list[UserType], User.objects.viewable_people(actor, search=search, limit=limit))
 
     @strawberry.field(permission_classes=_ADMIN_PERMISSION_CLASSES)
@@ -954,7 +980,7 @@ class IAMMutation:
         username: str,
         password: str,
     ) -> LoginPayload:
-        """Authenticate credentials and bind the user to the session."""
+        """Authenticate credentials and bind the user to the session; one sign-in attempt per request."""
 
         request = get_request(info)
         # Elevate the whole credential-verification flow: Django upgrades a
@@ -965,7 +991,7 @@ class IAMMutation:
         # would raise, ``authenticate`` would swallow it as a backend refusal,
         # and a user with valid credentials would be denied.
         with system_context(reason="iam.login"):
-            user = authenticate(
+            user = authenticate_once(
                 request,
                 username=username,
                 password=password,
@@ -983,6 +1009,17 @@ class IAMMutation:
         return True
 
     @strawberry.mutation
+    @action_guard("Changing the password failed.", camel_case_keys=False)
+    @sensitive_variables("current_password", "new_password")
+    def change_password(self, info: strawberry.Info, current_password: str, new_password: str) -> ActionResult:
+        """Change the signed-in user's own password and keep this session signed in; takes no target id."""
+
+        user = session_user(info)
+        user.change_password(get_request(info), current_password=current_password, new_password=new_password)
+        update_session_auth_hash(get_request(info), user)
+        return ActionResult(ok=True, message="Password changed.")
+
+    @strawberry.mutation
     def update_preferences(
         self,
         info: strawberry.Info,
@@ -997,7 +1034,19 @@ class IAMMutation:
 
 @strawberry.type
 class IAMUserAccountMutation:
-    """Account verbs gated by the target user's zed permissions and protection."""
+    """Account actions gated by the target user's zed permissions and protection."""
+
+    @strawberry.mutation
+    @action_guard("Setting the password failed.", camel_case_keys=False)
+    @sensitive_variables("password")
+    def set_user_password(
+        self, info: strawberry.Info, id: PublicID, password: str, expected_revision: int,
+    ) -> ActionResult:
+        """Set another person's password through the account's administration gates without disclosing it."""
+
+        user = authorized_permission_target(info, User, id, str(UserAccountAction.SET_PASSWORD))
+        user.set_account_password(password, expected_revision=expected_revision)
+        return ActionResult(ok=True, message="Password set.")
 
     @strawberry.mutation
     def issue_user_password(self, info: strawberry.Info, id: PublicID) -> IssuedUserPassword:
@@ -1057,25 +1106,6 @@ class IAMUserAccountMutation:
             expected_revision=expected_revision,
         )
         return ActionResult(ok=True, message="Account renamed.")
-
-
-@strawberry.type
-class IAMUserDeletePreviewMutation:
-    """Authored cascade delete preview for users."""
-
-    @strawberry.mutation(name="delete_user")
-    def delete_user(self, info: strawberry.Info, id: PublicID, confirm: bool = False) -> DeletePreview:
-        """Preview or confirm deletion of one user by public id through its ``delete`` permission."""
-
-        return delete_by_public_id(User, str(id), confirm=confirm, queryset=User.objects.for_write())
-
-
-attach_delete_preview_metadata(
-    IAMUserDeletePreviewMutation,
-    model=User,
-    node=UserType,
-    field="delete_user",
-)
 
 
 @strawberry.type
@@ -1179,12 +1209,11 @@ schemas = {
             IAMMutation,
             _USER_RESOURCE.mutation,
             _GROUP_RESOURCE.mutation,
-            IAMUserDeletePreviewMutation,
             IAMUserAccountMutation,
             IAMPermissionHubMutation,
             IAMGroupMembershipMutation,
         ],
-        "subscription": [changes(User, field="userChanged")],
+        "subscription": [changes(User, field="userChanged"), changes(Group, field="groupChanged")],
         "types": [
             UserType,
             CurrentUserType,

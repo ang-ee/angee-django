@@ -11,9 +11,9 @@ export function AgentSessionsRail({ sessions }: { sessions: AcpSessionNavigation
     <SessionRail
       label={t("sessions.sessionsLabel")}
       busy={sessions.loading}
-      action={<Button size="sm" variant="ghost" onClick={sessions.create} disabled={!sessions.ready}>
+      action={sessions.canCreate ? <Button size="sm" variant="ghost" onClick={() => { void sessions.create(); }} disabled={!sessions.ready}>
         <Glyph name="plus" />{t("sessions.create")}
-      </Button>}
+      </Button> : undefined}
     >
       {sessions.error ? <li><ErrorBanner description={sessions.error} actions={<Button size="sm" onClick={sessions.refresh}>{t("sessions.retry")}</Button>} /></li> : null}
       {sessions.loading ? <li><SkeletonText lines={3} /></li> : null}
@@ -26,7 +26,7 @@ export function AgentSessionsRail({ sessions }: { sessions: AcpSessionNavigation
       )) : sessions.currentId ? <SessionRailItem active render={<Button type="button" variant="ghost" size="sm" className="w-full justify-start" disabled />}>
         {t("sessions.live")}
       </SessionRailItem> : null}
-      {sessions.hasMore ? <li><Button size="sm" variant="ghost" disabled={sessions.loadingMore || !sessions.ready} onClick={sessions.loadMore}>
+      {sessions.hasMore ? <li><Button size="sm" variant="ghost" disabled={sessions.fetching || !sessions.ready} onClick={sessions.loadMore}>
         {t("sessions.loadMore")}
       </Button></li> : null}
     </SessionRail>

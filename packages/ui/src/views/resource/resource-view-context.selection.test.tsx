@@ -1,17 +1,15 @@
 // @vitest-environment happy-dom
 
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import { StrictMode, useState, type ReactElement } from "react";
-import { afterEach, expect, test } from "vitest";
+import { expect, test } from "vitest";
 import { ModelMetadataProvider, ResourceQuery, schemaFieldMetadataFromDataResources } from "@angee/metadata";
 import { testDataResource } from "@angee/metadata/testing";
 import { AppRuntimeProvider } from "../../runtime";
 import { routeSearchString } from "../../runtime/route-href";
 import type { ResourceViewPreset } from "./model/favorites";
 import { ResourceViewProvider, useResourceView, withResourceViewScope, type ResourceViewContextValue, type ResourceViewProviderProps } from "./resource-view-context";
-
-afterEach(cleanup);
 
 const preset: ResourceViewPreset = {
   id: "notes.open", label: "Open", resource: "notes.Note", fixedFilter: { status: { exact: "open" } },
@@ -92,6 +90,23 @@ test.each(["local", "route"] as const)("%s a query change discards selection wri
   expect(f.view.selectedRows).toEqual([]);
   act(() => f.view.toggleSelectedId("after-render", true));
   expect(f.view.state.rowSelection).toEqual({ "after-render": true });
+});
+
+test.each(["local", "route"] as const)("%s a field shown or hidden keeps the view's filter, grouping and sorting", async (scope) => {
+  const f = fixture(scope, { initialState: {
+    filter: { status: { exact: "open" } }, sorting: [{ id: "title", desc: true }], groupStack: [{ field: "status" }],
+  } });
+  await waitFor(() => expect(f.view).toBeDefined());
+  const before = f.view.state;
+  act(() => f.view.setColumnVisibility({ title: false }));
+  await waitFor(() => expect(f.view.state.columnVisibility).toEqual({ title: false }));
+  expect(f.view.state.filter).toBe(before.filter);
+  expect(f.view.state.groupStack).toBe(before.groupStack);
+  expect(f.view.state.sorting).toBe(before.sorting);
+  // A changed fact still reaches the view.
+  act(() => f.view.setFilter({ status: { exact: "closed" } }));
+  await waitFor(() => expect(f.view.state.filter).toEqual({ status: { exact: "closed" } }));
+  expect(f.view.state.groupStack).toBe(before.groupStack);
 });
 
 test("a local query change clears a selection write in the same React batch", () => {

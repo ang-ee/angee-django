@@ -11,8 +11,9 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass
+from functools import cache
 from itertools import batched, groupby
-from typing import Any, ClassVar, Self, cast
+from typing import Any, ClassVar, Protocol, Self, cast
 
 from django.core import checks
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
@@ -46,10 +47,11 @@ from angee.base.models.merge_references import MergeContractMixin
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.timestamps import TimestampMixin, update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
-from angee.base.permissions import instance_actor, require_rebac_queryset
+from angee.base.permissions import instance_actor, reader_queryset, require_rebac_queryset
 from angee.base.prefetch import ReaderMemo
 from angee.base.querysets import by_key, query_batch_size
 from angee.base.validators import validate_value
+from angee.provenance.bases import ChangesetHistory
 from angee.provenance.context import current_changeset
 from angee.provenance.contrib.angee.history import HistoryDocumentMixin, HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryUnscopedManager
@@ -61,7 +63,6 @@ from angee.provenance.evidence import (
     readable_evidence_records,
     readable_records,
 )
-from angee.provenance.history import ChangesetHistory
 
 
 def _statement_column(model: type[models.Model], name: str) -> models.Field:
@@ -102,13 +103,13 @@ class _StatementQuerySet[T: Statement](models.QuerySet[T]):
 
     def _clone(self, **kwargs: Any) -> Self:
         clone = super()._clone(**kwargs)
-        clone._statement_reader = getattr(self, "_statement_reader", None)
+        clone._statement_reader = self._statement_reader
         return clone
 
     def _fetch_all(self) -> None:
         fresh = self._result_cache is None
         super()._fetch_all()
-        reader = getattr(self, "_statement_reader", None)
+        reader = self._statement_reader
         if fresh and reader is not None and self._result_cache and issubclass(self._iterable_class, ModelIterable):
             prime_readable_statement_records(self._result_cache, reader)
 
@@ -121,11 +122,11 @@ class _StatementQuerySet[T: Statement](models.QuerySet[T]):
         The scopes are applied eagerly (``scoped()``): a lazily scoped queryset
         embedded as a subquery compiles without the actor's scope. Nullable member
         columns belong to other aspects and do not withhold those rows.
+        Without an explicit reader, ambient system scope reads unscoped and an
+        absent actor outside that scope fails closed.
         """
 
-        if actor is None:
-            return self.none()
-        subjects = require_rebac_queryset(self.model.statement_subject_model, actor=actor).with_action("read")
+        subjects = reader_queryset(self.model.statement_subject_model, actor)
         rows = self.filter(subject_id__in=models.Subquery(cast(Any, subjects).scoped().values("pk")))
         member_names = sorted({name for aspect in self.model.statement_aspects.values() for name in aspect.members})
         for name in member_names:
@@ -135,7 +136,7 @@ class _StatementQuerySet[T: Statement](models.QuerySet[T]):
             related = field.remote_field.model
             if model_resource_type(related) is None:
                 continue
-            members = require_rebac_queryset(related, actor=actor).with_action("read").scoped()
+            members = reader_queryset(related, actor).scoped()
             rows = rows.filter(
                 Q(**{f"{field.attname}__isnull": True})
                 | Q(**{f"{field.attname}__in": models.Subquery(members.values(field.target_field.name))})
@@ -156,6 +157,16 @@ class _StatementQuerySet[T: Statement](models.QuerySet[T]):
         return self.current().filter(
             status=self.model.StatementStatus.ASSERTED, applied=True, snak=self.model.StatementSnak.VALUE
         )
+
+    def confirmed(self) -> Self:
+        """The applied statements (:meth:`applied`: current, asserted, applied) whose stance is a confirmation.
+
+        The stance is ``Statement.CONFIRMED_STANCE``, a person's or a seed's preferred statement with a
+        value, which ``Statement.is_confirmed`` checks of a row; that property checks no status, so a
+        confirmation that is not applied (a withdrawn one, say) is one as a row and is not here.
+        """
+
+        return self.applied().filter(**self.model.CONFIRMED_STANCE)
 
     def provenance(self, field: str) -> Self:
         """Return the applied assertions, including a preferred dismissal."""
@@ -204,7 +215,8 @@ def prime_readable_statement_records(rows: Sequence[Any], actor: Any) -> None:
 
 
 def readable_statement_read(
-    row: Any, actor: Any,
+    row: Any,
+    actor: Any,
 ) -> tuple[tuple[tuple[EvidenceReference, models.Model], ...], models.Model | None]:
     """A statement row's readable origins and asserting principal: its page's batch for ``actor``, else read now.
 
@@ -224,7 +236,8 @@ def readable_statement_read(
 
 
 def _readable_statement_reads(
-    rows: Sequence[Any], actor: Any,
+    rows: Sequence[Any],
+    actor: Any,
 ) -> list[tuple[Any, tuple[tuple[EvidenceReference, models.Model], ...], models.Model | None]]:
     """Each row's readable origins with their rows and its readable asserting principal, read by model for ``actor``."""
 
@@ -233,9 +246,7 @@ def _readable_statement_reads(
     sources_by_model: dict[tuple[type[models.Model], str], set[str]] = defaultdict(set)
     sources_by_row: list[tuple[type[models.Model], str, str] | None] = []
     for row in rows:
-        evidence = tuple(
-            EvidenceReference.model_validate(value) for value in row.evidence[: Statement.EVIDENCE_LIMIT]
-        )
+        evidence = tuple(EvidenceReference.model_validate(value) for value in row.evidence[: Statement.EVIDENCE_LIMIT])
         evidence_by_row.append((row, evidence))
         refs.extend(evidence)
         source = SubjectRef.parse(row.asserted_by)
@@ -252,14 +263,8 @@ def _readable_statement_reads(
     }
     readable_sources: dict[tuple[type[models.Model], str, str], models.Model] = {}
     for (model, id_attr), sources in sources_by_model.items():
-        visible = (
-            require_rebac_queryset(model, actor=actor)
-            .with_action("read")
-            .filter(**{f"{id_attr}__in": sources})
-        )
-        readable_sources.update({
-            (model, id_attr, str(getattr(row, id_attr))): row for row in visible
-        })
+        visible = reader_queryset(model, actor).filter(**{f"{id_attr}__in": sources})
+        readable_sources.update({(model, id_attr, str(getattr(row, id_attr))): row for row in visible})
     return [
         (
             row,
@@ -377,6 +382,10 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
         kind = StatementSourceMixin.source_kind_for(source)
         if kind is None:
             raise ValidationError("The source must declare a known per-row source_kind.")
+        if kind == SourceKind.PERSON and not declaration.admits_person:
+            # Its precedence leaves people out: the fields are the native owner's, and a person's
+            # stance at any rank (a preferred one outranks precedence) would displace the source's.
+            raise PermissionDenied("A person may not state an aspect whose precedence leaves people out.")
         rank = self.model.StatementRank.NORMAL if rank is None else rank
         snak = self.model.StatementSnak.VALUE if snak is None else snak
         if rank == self.model.StatementRank.PREFERRED and kind not in (
@@ -393,7 +402,7 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
         if kind == SourceKind.PERSON:
             readable_records(refs, (source,))
         members = declaration.coerce_members(self.model, source, member_key, kind=SourceKind(kind))
-        defaults = {name: values.get(name) for name in declaration.fields}
+        defaults = {declaration.column(name): values.get(name) for name in declaration.fields}
         defaults.update(
             snak=snak,
             confidence=confidence,
@@ -404,9 +413,10 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
             basis_hash=basis_hash,
         )
         if self.model.statement_link:
-            if link is not None and not type(link).objects.with_actor(source).with_action("read").filter(
-                pk=link.pk
-            ).exists():
+            if (
+                link is not None
+                and not type(link).objects.with_actor(source).with_action("read").filter(pk=link.pk).exists()
+            ):
                 raise PermissionDenied("The asserting source requires read on the link.")
             defaults["link"] = link
         elif link is not None:
@@ -548,7 +558,7 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
                     else next((row for row in ordered if row.snak == self.model.StatementSnak.VALUE), None)
                 )
                 values = {
-                    name: _statement_column(type(winner), name).value_from_object(winner)
+                    name: winner.stated_value(name)
                     if winner is not None and winner.snak == self.model.StatementSnak.VALUE
                     else None
                     for name in declaration.fields
@@ -558,10 +568,10 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
                         if value in (None, ""):
                             values[name] = next(
                                 (
-                                    _statement_column(type(row), name).value_from_object(row)
+                                    row.stated_value(name)
                                     for row in ordered
                                     if row.snak == self.model.StatementSnak.VALUE
-                                    and _statement_column(type(row), name).value_from_object(row) not in (None, "")
+                                    and row.stated_value(name) not in (None, "")
                                 ),
                                 value,
                             )
@@ -637,10 +647,17 @@ class StatementPairManager[T: StatementPair](_StatementPairManagerBase[T]):
 
         first, second = sorted((left.pk, right.pk))
         statements = self.model.statements
-        return statements.current().filter(
-            subject__left_id=first, subject__right_id=second, aspect=self.model.pair_name,
-            applied=True, snak=statements.model.StatementSnak.NO_VALUE,
-        ).exists()
+        return (
+            statements.current()
+            .filter(
+                subject__left_id=first,
+                subject__right_id=second,
+                aspect=self.model.pair_name,
+                applied=True,
+                snak=statements.model.StatementSnak.NO_VALUE,
+            )
+            .exists()
+        )
 
     def for_pair(self, left: Any, right: Any) -> Any:
         model = _statement_foreign_key(self.model, "left").remote_field.model
@@ -653,10 +670,10 @@ class StatementPairManager[T: StatementPair](_StatementPairManagerBase[T]):
                 raise PermissionDenied("A pair requires read on both endpoints.")
         ordered = sorted((left, right), key=lambda endpoint: endpoint.pk)
         with transaction.atomic():
-            for endpoint in ordered:
-                endpoint.lock_subject()
+            cast(type[StatementsMixin], model).lock_subjects(ordered)
             pair, _ = self.model._base_manager.get_or_create(
-                left_id=ordered[0].pk, right_id=ordered[1].pk,
+                left_id=ordered[0].pk,
+                right_id=ordered[1].pk,
             )
             pair.with_actor(actor)
             if pair.is_trashed:
@@ -681,10 +698,7 @@ class StatementSubjectQuerySet[T: models.Model](TrashQuerySet[T], AngeeHistoryQu
     """Canonical asserted rows, retaining withdrawn subjects and their identities."""
 
     def canonical(self) -> Self:
-        statement_model = getattr(self.model, "statements").model
-        statements = statement_model._base_manager.filter(subject_id=OuterRef("pk"))
-        remaining = statements.exclude(status=statement_model.StatementStatus.WITHDRAWN)
-        return self.untrashed().filter(~Exists(statements) | Exists(remaining))
+        return self.untrashed().filter(cast(type[StatementsMixin], self.model).canonical_statement_condition())
 
 
 _StatementSubjectManagerBase = AngeeManager.from_queryset(StatementSubjectQuerySet)
@@ -692,6 +706,7 @@ _StatementSubjectManagerBase = AngeeManager.from_queryset(StatementSubjectQueryS
 
 class StatementSubjectManager[T: models.Model](_StatementSubjectManagerBase[T]):
     """Shared scope for canonical models whose presence is asserted."""
+
 
 class SourceKind(models.TextChoices):
     """Source classification, never a global precedence order."""
@@ -736,8 +751,9 @@ class StatementSourceMixin(models.Model):
             principal = model._base_manager.get(**{id_attr: source.subject_id})
             kind = principal.source_kind
             return SourceKind(kind) if kind is not None else None
-        except (model.DoesNotExist, TypeError, ValueError, ImproperlyConfigured, ValidationError):
+        except model.DoesNotExist, TypeError, ValueError, ImproperlyConfigured, ValidationError:
             return None
+
 
 class StatementLinkMixin(models.Model):
     """Contract of the model a ``StatementRecords(link=…)`` declaration names.
@@ -770,8 +786,12 @@ class StatementLinkMixin(models.Model):
 class Aspect:
     """One field group and its optional typed membership identity.
 
-    ``member`` reuses a canonical field name or maps names to new Django fields.
-    Shared members reuse one field. ``allow_fill`` fills missing winner values.
+    ``member`` reuses a canonical field name or maps names to new Django fields;
+    a mapped foreign key keeps the reverse name it declares
+    (:meth:`StatementRecords.copy_fields`). Shared members reuse one field.
+    ``allow_fill`` fills missing winner values.
+    Value fields keep their subject names; :meth:`column` names their statement
+    column.
     """
 
     fields: tuple[str, ...] = ()
@@ -788,6 +808,22 @@ class Aspect:
         if isinstance(self.member, str):
             return (self.member,)
         return tuple(sorted(self.member or ()))
+
+    def column(self, name: str) -> str:
+        """The statement column holding this aspect's field or member ``name``.
+
+        A value field the stance already names a column after (a subject's own
+        ``status``, beside the stance's) is held as ``stated_<name>``; every other
+        field and member keeps its name.
+        """
+
+        return f"stated_{name}" if name in self.fields and name in Statement.reserved_columns() else name
+
+    @property
+    def admits_person(self) -> bool:
+        """Whether a person states this aspect; one whose precedence leaves PERSON out belongs to its native owner."""
+
+        return not self.precedence or SourceKind.PERSON in self.precedence
 
     def priority(self, row: Any) -> int:
         """Place the row's source in this precedence; unlisted kinds sort last.
@@ -843,8 +879,35 @@ class Aspect:
 class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
     """Subject-owned eligibility and application hooks for typed statements."""
 
+    statements: HistoryDescriptor | None = None
+    statement_write_permission: ClassVar[str] = "write"
+    """The subject permission admitting a source's assertions (:meth:`require_statement_write`).
+
+    A subject whose ``write`` other rows inherit names a narrower permission, so a
+    system of record reaches only the rows it states, never what their access lends.
+    """
+    person_stances_once_stated: ClassVar[bool] = False
+    """Whether a person's save states aspects only on a row that already carries a statement.
+
+    Retained statements protect their subject and every row they name from
+    deletion. A subject whose local rows stay deletable sets this: a person's
+    edit on a row no source has stated is an ordinary save, and the row joins
+    survivorship with its first statement (:meth:`carries_statements`).
+    """
+
     class Meta:
         abstract = True
+
+    @classmethod
+    def canonical_statement_condition(cls) -> Q:
+        """Match a row with no statements or at least one non-withdrawn statement."""
+        manager = cls.statements
+        if manager is None:
+            raise ImproperlyConfigured("Canonical subjects require a StatementRecords declaration.")
+        statement_model = manager.model
+        statements = statement_model._base_manager.filter(subject_id=OuterRef("pk"))
+        remaining = statements.exclude(status=statement_model.StatementStatus.WITHDRAWN)
+        return Q(~Exists(statements)) | Q(Exists(remaining))
 
     @classmethod
     def history_related_columns(cls) -> dict[type[models.Model], tuple[str, ...]]:
@@ -856,9 +919,7 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
         return columns
 
     @classmethod
-    def history_related_scopes(
-        cls, predicate: Q, root_pk: Any, *, direct: bool
-    ) -> dict[type[models.Model], Q]:
+    def history_related_scopes(cls, predicate: Q, root_pk: Any, *, direct: bool) -> dict[type[models.Model], Q]:
         """Contribute assertions for direct subjects or the document's retained owned lines."""
 
         scopes = super().history_related_scopes(predicate, root_pk, direct=direct)
@@ -874,7 +935,7 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
 
         seen = set()
         for owner in (*reversed(cls._meta.get_parent_list()), cls):
-            declaration = getattr(owner, "statements", None)
+            declaration = owner.statements if issubclass(owner, StatementsMixin) else None
             if declaration is not None and declaration.model not in seen:
                 seen.add(declaration.model)
                 yield declaration.model
@@ -886,26 +947,48 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
         carriers = {
             relation.related_model
             for relation in cls._meta.get_fields(include_hidden=True)
-            if relation.auto_created and relation.one_to_many
-            and relation.related_model is not None and issubclass(relation.related_model, StatementPair)
+            if relation.auto_created
+            and relation.one_to_many
+            and relation.related_model is not None
+            and issubclass(relation.related_model, StatementPair)
         }
         return tuple(sorted(carriers, key=lambda model: model._meta.label_lower))
 
     def statement_managers(self) -> Iterable[Any]:
-        """Yield each MTI owner's bound table once, including parent declarations."""
+        """Yield each MTI owner's bound table once, including parent declarations.
 
+        A parent declaration's subject is the ancestor row built by Django's
+        ``from_db`` from this row's primary key and loaded fields, deferring what
+        this row deferred, so binding it reads nothing.
+        """
+
+        deferred = self.get_deferred_fields()
         for model in self.statement_models():
             subject_model = model.statement_subject_model
-            subject = (
-                self
-                if subject_model is type(self)
-                else subject_model._base_manager.get(pk=self.pk)
-            )
+            subject: Any = self
+            if self._meta.concrete_model is not subject_model:
+                fields = [
+                    field
+                    for field in subject_model._meta.concrete_fields
+                    if field.primary_key or field.attname not in deferred
+                ]
+                subject = subject_model.from_db(
+                    self._state.db,
+                    [field.attname for field in fields],
+                    [self.pk if field.primary_key else getattr(self, field.attname) for field in fields],
+                )
             if subject is not self and (actor := instance_actor(self)) is not None:
                 if not isinstance(subject, RebacMixin):
                     raise ImproperlyConfigured("Statement subjects require REBAC actor binding.")
                 subject.with_actor(actor)
-            yield getattr(subject, "statements")
+            yield cast(StatementsMixin, subject).statements
+
+    def carries_statements(self) -> bool:
+        """Whether a statement table, a parent declaration's included, names this persisted row."""
+
+        return not self._state.adding and any(
+            model._base_manager.filter(subject_id=self.pk).exists() for model in self.statement_models()
+        )
 
     def statements_for(self, aspect: str) -> Any:
         """Return the single table declaring this aspect; conflicting owners refuse."""
@@ -928,14 +1011,20 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
         as an ordinary save and records no statement that later resolution could
         restore over the owner's writes. A create states no group whose values are
         all empty: an empty field on insert is the absence of a fact, so it never
-        outranks a later source. Explicit confirm and dismiss stay available.
+        outranks a later source. A subject declaring ``person_stances_once_stated``
+        states nothing until its row carries a statement. Explicit
+        ``confirm_statement`` and ``dismiss_statement`` stay available.
         """
 
         if is_sudo():
             super().save(*args, **kwargs)
             return
         actor = instance_actor(self)
-        if actor is None or StatementSourceMixin.source_kind_for(actor) != SourceKind.PERSON:
+        if (
+            actor is None
+            or StatementSourceMixin.source_kind_for(actor) != SourceKind.PERSON
+            or (self.person_stances_once_stated and not self.carries_statements())
+        ):
             super().save(*args, **kwargs)
             return
         using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
@@ -953,13 +1042,14 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
             previous = type(self)._base_manager.filter(pk=self.pk).first() if self.pk else None
             super().save(*args, **kwargs)
             resolved_fields: set[str] = set()
+            reloaded = False
             for manager in self.statement_managers():
                 for aspect, declaration in manager.model.statement_aspects.items():
                     fields = declaration.fields
                     if (
                         declaration.members
                         or not fields
-                        or (declaration.precedence and SourceKind.PERSON not in declaration.precedence)
+                        or not declaration.admits_person
                         or not any(
                             (saved_fields is None or name in saved_fields)
                             and (previous is None or getattr(previous, name) != getattr(self, name))
@@ -976,13 +1066,34 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
                         continue
                     manager.set(aspect=aspect, values=values, asserted_by=actor)
                     resolved_fields.update(fields if saved_fields is None else set(fields) & saved_fields)
-            if resolved_fields:
+                    # An aspect's own apply may write any column (a projected stage, say).
+                    reloaded = reloaded or declaration.apply is not None
+            if reloaded:
+                self.refresh_from_db()
+            elif resolved_fields:
                 self.refresh_from_db(fields=sorted(resolved_fields))
+
+    @classmethod
+    def lock_subjects(cls, subjects: Sequence[Any]) -> None:
+        """Lock several subjects of this model before a write that spans them, as a pair's endpoints.
+
+        The default locks each in key order (:meth:`lock_subject`). A subject whose
+        lock takes prerequisite rows first overrides this to take every subject's
+        prerequisites before any subject row, so two subjects never interleave
+        their lock order.
+        """
+
+        for subject in sorted(subjects, key=lambda row: row.pk):
+            subject.lock_subject()
 
     def require_statement_write(self, actor: SubjectRef | None) -> None:
         """Admit assertions through the subject's native REBAC write scope."""
 
-        rows = require_rebac_queryset(type(self), actor=actor).filter(pk=self.pk).with_action("write")
+        rows = (
+            require_rebac_queryset(type(self), actor=actor)
+            .filter(pk=self.pk)
+            .with_action(self.statement_write_permission)
+        )
         if not rows.exists():
             raise PermissionDenied("The asserting source requires write on the subject.")
 
@@ -1028,24 +1139,21 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
                 return manager.provenance(field)
         raise FieldDoesNotExist(f"No aspect owns {field!r}.")
 
-    def confirm(self, *, aspect: str, values: Mapping[str, Any], **members: Any) -> Any:
-        manager = self.statements_for(aspect)
-        return manager.set(
-            aspect=aspect,
-            values=values,
-            rank=manager.model.StatementRank.PREFERRED,
-            **members,
-        )
+    def confirm_statement(self, *, aspect: str, values: Mapping[str, Any], **members: Any) -> Any:
+        """Write the acting person's preferred statement of ``aspect``'s ``values`` on this subject.
 
-    def dismiss(self, *, aspect: str, **members: Any) -> Any:
+        Named for the statement, not the subject: a subject's own ``confirm``
+        (an order's transition, say) keeps its name.
+        """
+
         manager = self.statements_for(aspect)
-        return manager.set(
-            aspect=aspect,
-            values={},
-            rank=manager.model.StatementRank.PREFERRED,
-            snak=manager.model.StatementSnak.NO_VALUE,
-            **members,
-        )
+        return manager.set(aspect=aspect, values=values, **manager.model.CONFIRMED_STANCE, **members)
+
+    def dismiss_statement(self, *, aspect: str, **members: Any) -> Any:
+        """Write the acting person's preferred no-value statement of ``aspect`` on this subject."""
+
+        manager = self.statements_for(aspect)
+        return manager.set(aspect=aspect, values={}, **manager.model.DISMISSED_STANCE, **members)
 
     def apply_pair(self, *, aspect: str, other: Any, statement: Any | None) -> None:
         raise ImproperlyConfigured("Pair aspects require the endpoint's apply_pair hook.")
@@ -1053,6 +1161,11 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
 
 class StatementHistory(ModelHistory):
     """Retained stance replay and subject admission on statement history."""
+
+    def get_extra_fields(self, model: Any, fields: Any) -> dict[str, Any]:
+        """Declare the readable link projection populated by a record-history page."""
+
+        return {**super().get_extra_fields(model, fields), "_readable_statement_link": None}
 
     def subjects(self, first: Any, last: Any, previous: Any) -> Iterable[Any]:
         model = type(first.instance).statement_subject_model
@@ -1100,9 +1213,7 @@ class StatementHistory(ModelHistory):
         row = (previous or first).instance
         model = type(row)
         values = {
-            field.attname: getattr(row, field.attname)
-            for field in model._meta.concrete_fields
-            if not field.primary_key
+            field.attname: getattr(row, field.attname) for field in model._meta.concrete_fields if not field.primary_key
         }
         values.pop("changeset_id", None)  # the update attributes the writing changeset
         values.update(applied=False)
@@ -1145,6 +1256,24 @@ class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, T
         QUARANTINED = "quarantined"
         DEPRECATED = "deprecated"
 
+    CONFIRMED_STANCE: ClassVar[Mapping[str, str]] = {"rank": StatementRank.PREFERRED, "snak": StatementSnak.VALUE}
+    """A confirmation's stance, column by column: a preferred statement with a value.
+
+    Only a person or a seed source asserts a preferred statement (``stance_constraint``). The verb
+    ``confirm_statement`` writes it, :attr:`is_confirmed` checks a row's stance alone, and
+    ``confirmed()`` keeps the applied statements with it, so all three read this one mapping.
+    ``is_confirmed`` checks no status: a confirmation that is not applied (a withdrawn one, say) is
+    still one as a row and is absent from ``confirmed()``, on purpose. A source's later stance on the
+    same key replaces its row (``set``), so a person who dismisses what they confirmed leaves a
+    dismissal, not a confirmation beside it.
+    """
+    DISMISSED_STANCE: ClassVar[Mapping[str, str]] = {"rank": StatementRank.PREFERRED, "snak": StatementSnak.NO_VALUE}
+    """A dismissal's stance, column by column: a preferred statement asserting no value.
+
+    The verb ``dismiss_statement`` writes it and :attr:`is_dismissed` checks a row's stance alone; a
+    query for dismissals filters by this mapping and the status it needs.
+    """
+
     history = StatementHistory(inherit=True)
     objects = StatementManager()
     _angee_base = _StatementUnscopedManager()
@@ -1171,6 +1300,15 @@ class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, T
         rebac_resource_type = None
 
     @classmethod
+    def live_reference_filter(cls, *, principal: SubjectRef | None) -> Q:
+        """Retain current non-withdrawn claims and every other principal's claim."""
+
+        if principal is None:
+            return Q()
+        current = cls._base_manager.current().exclude(status=cls.StatementStatus.WITHDRAWN)
+        return ~Q(asserted_by=str(principal)) | Q(pk__in=current.values("pk"))
+
+    @classmethod
     def stance_constraint(cls) -> models.CheckConstraint:
         return models.CheckConstraint(
             condition=Q(confidence__gte=0, confidence__lte=1)
@@ -1187,12 +1325,17 @@ class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, T
         )
 
     @classmethod
+    def reserved_columns(cls) -> frozenset[str]:
+        """Names the stance's own columns and relations hold on every statement model."""
+
+        return _stance_columns()
+
+    @classmethod
     def valid_column(cls, name: str, field: Any) -> bool:
         """The generator omits invalid columns; check() reports their declarations."""
 
-        reserved = {field.name for field in Statement._meta.fields} | {"subject", "link", "id", "pk", "history"}
         return (
-            name not in reserved
+            name not in cls.reserved_columns()
             and name.isidentifier()
             and isinstance(field, models.Field)
             and not field.primary_key
@@ -1231,15 +1374,15 @@ class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, T
             if not key or len(key) > 64 or not isinstance(aspect, Aspect):
                 error(f"Invalid or conflicting aspect {key!r}; use a key of at most 64 characters.", "E040")
                 continue
-            if claimed.intersection(aspect.fields) or len(set(aspect.fields)) != len(aspect.fields):
+            value_columns = [aspect.column(name) for name in aspect.fields]
+            if claimed.intersection(value_columns) or len(set(value_columns)) != len(value_columns):
                 error("A value field belongs to exactly one aspect.", "E041")
-            claimed.update(aspect.fields)
-            if (
-                len(set(aspect.precedence)) != len(aspect.precedence)
-                or any(kind not in SourceKind.values for kind in aspect.precedence)
+            claimed.update(value_columns)
+            if len(set(aspect.precedence)) != len(aspect.precedence) or any(
+                kind not in SourceKind.values for kind in aspect.precedence
             ):
                 error(f"Invalid source precedence on {key!r}.", "E042")
-            columns = {name: cls.statement_subject_model._meta.get_field(name) for name in aspect.fields}
+            columns = {aspect.column(name): cls.statement_subject_model._meta.get_field(name) for name in aspect.fields}
             members = (
                 aspect.member
                 if isinstance(aspect.member, Mapping)
@@ -1331,11 +1474,11 @@ class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, T
 
     @property
     def is_confirmed(self) -> bool:
-        return self.rank == self.StatementRank.PREFERRED and self.snak == self.StatementSnak.VALUE
+        return all(getattr(self, name) == value for name, value in self.CONFIRMED_STANCE.items())
 
     @property
     def is_dismissed(self) -> bool:
-        return self.rank == self.StatementRank.PREFERRED and self.snak == self.StatementSnak.NO_VALUE
+        return all(getattr(self, name) == value for name, value in self.DISMISSED_STANCE.items())
 
     def member_values(self) -> dict[str, Any]:
         """This stance's member identity, as the subject verbs take it."""
@@ -1345,15 +1488,16 @@ class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, T
     def confirm(self) -> Any:
         """Write the acting person's preferred statement for this stance's values."""
 
-        values = {name: getattr(self, name) for name in self.statement_aspects[self.aspect].fields}
-        return self.subject.with_actor(instance_actor(self)).confirm(
+        values = {name: self.stated_value(name) for name in self.statement_aspects[self.aspect].fields}
+        return self.subject.with_actor(instance_actor(self)).confirm_statement(
             aspect=self.aspect, values=values, **self.member_values()
         )
 
     def dismiss(self) -> Any:
         """Write the acting person's preferred no-value statement for this stance."""
 
-        return self.subject.with_actor(instance_actor(self)).dismiss(aspect=self.aspect, **self.member_values())
+        subject = self.subject.with_actor(instance_actor(self))
+        return subject.dismiss_statement(aspect=self.aspect, **self.member_values())
 
     @property
     def evidence_truncated(self) -> bool:
@@ -1371,6 +1515,17 @@ class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, T
         self.subject.require_access("read", actor)
         refs = [EvidenceReference.model_validate(value) for value in self.evidence[: self.EVIDENCE_LIMIT]]
         return readable_evidence(refs, actor)
+
+    @classmethod
+    def stated_field(cls, aspect: str, name: str) -> models.Field:
+        """The column holding subject field or member ``name`` on this model's ``aspect`` stances."""
+
+        return _statement_column(cls, cls.statement_aspects[aspect].column(name))
+
+    def stated_value(self, name: str) -> Any:
+        """The value this stance states for subject field or member ``name``; a version reads ``stated_field``."""
+
+        return self.stated_field(self.aspect, name).value_from_object(self)
 
     def same_values(self, other: Statement, names: Iterable[str]) -> bool:
         return all(
@@ -1418,6 +1573,13 @@ class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, T
         cls.objects.merge(reference, rows, survivor=survivor)
 
 
+@cache
+def _stance_columns() -> frozenset[str]:
+    """The abstract stance's column and relation names, read once from its prepared metadata."""
+
+    return frozenset({field.name for field in Statement._meta.fields} | {"subject", "link", "id", "pk", "history"})
+
+
 class StatementPairQuerySet(TrashQuerySet, AngeeHistoryQuerySet):
     """Retained pair carriers use the same removal scopes as canonical subjects."""
 
@@ -1428,6 +1590,18 @@ class _StatementPairUnscopedQuerySet(TrashQuerySet, AngeeHistoryUnscopedQuerySet
 
 _StatementPairManager = StatementPairManager.from_queryset(StatementPairQuerySet)
 _StatementPairUnscopedManager = AngeeHistoryUnscopedManager.from_queryset(_StatementPairUnscopedQuerySet)
+
+
+class _PairStatements(Protocol):
+    """The ``statements`` descriptor :class:`PairAspect` generates on every carrier.
+
+    simple-history's ``HistoryDescriptor`` returns the table's manager on the
+    class, and bound to the pair on a row.
+    """
+
+    def __get__(
+        self, instance: models.Model | None, owner: type[models.Model] | None = None
+    ) -> StatementManager[Statement]: ...
 
 
 class StatementPair(
@@ -1442,7 +1616,7 @@ class StatementPair(
     left: models.ForeignKey[Any, Any]
     right: models.ForeignKey[Any, Any]
     pair_name: str
-    statements: StatementManager[Statement]
+    statements: _PairStatements
 
     class Meta:
         abstract = True
@@ -1454,10 +1628,10 @@ class StatementPair(
             endpoint.require_statement_write(actor)
 
     def lock_subject(self, members: Mapping[str, Any] | None = None) -> Any:
-        """Lock both endpoint owners before their retained pair."""
+        """Lock both endpoint owners in one pass (``lock_subjects``) before their retained pair."""
 
-        for endpoint in (self.left, self.right):
-            endpoint.lock_subject()
+        endpoints = cast(type[StatementsMixin], _statement_foreign_key(type(self), "left").remote_field.model)
+        endpoints.lock_subjects((self.left, self.right))
         return super().lock_subject(members)
 
     @classmethod
@@ -1476,6 +1650,14 @@ class StatementPair(
         expected_revision: int | None = None,
     ) -> None:
         self.left.apply_pair(aspect=self.pair_name, other=self.right, statement=statement)
+
+
+class StatementField(models.Field):
+    """Field base for explicit adaptation after simple-history copies statement fields."""
+
+    def for_statement(self, fields: Mapping[str, models.Field]) -> models.Field:
+        """Keep the native field by default; a specialized field owns any replacement."""
+        return self
 
 
 class StatementRecords(HistoricalRecords):
@@ -1571,8 +1753,19 @@ class StatementRecords(HistoricalRecords):
         setattr(module, name, model)
         setattr(sender, self.manager_name, HistoryDescriptor(model, self.history_manager, self.historical_queryset))
 
+    def value_columns(self, model: Any) -> dict[str, str]:
+        """Each value field's statement column (:meth:`Aspect.column`), by subject field name."""
+
+        return {
+            name: aspect.column(name)
+            for aspect in self.aspects_for(model).values()
+            if isinstance(aspect, Aspect)
+            for name in aspect.fields
+        }
+
     def fields_included(self, model: Any) -> list[models.Field]:
         fields = {}
+        columns = self.value_columns(model)
         for aspect in self.aspects_for(model).values():
             if not isinstance(aspect, Aspect):
                 continue
@@ -1593,19 +1786,36 @@ class StatementRecords(HistoricalRecords):
         return [
             field
             for name, field in sorted(fields.items())
-            if name not in self.excluded_fields and Statement.valid_column(name, field)
+            if name not in self.excluded_fields and Statement.valid_column(columns.get(name, name), field)
         ]
 
     def copy_fields(self, model: Any) -> dict[str, models.Field]:
-        fields = super().copy_fields(model)
+        """Copy each statement column, a value field under its aspect's column name.
+
+        simple-history rebuilds every copied foreign key with ``related_name="+"``,
+        so a copy of a subject field never takes the accessor that field holds. A
+        member an aspect maps to a new foreign key has no subject field: it keeps
+        the ``related_name`` it declares (Django formats ``%(class)s`` with the
+        statement model), and its target reaches the statements naming it. One
+        that declares none, and the statement table's own history, get none.
+        """
+
+        reverse_names = {
+            name: field.remote_field.related_name
+            for aspect in self.aspects_for(model).values()
+            if isinstance(aspect, Aspect) and isinstance(aspect.member, Mapping)
+            for name, field in aspect.member.items()
+            if isinstance(field, models.ForeignKey) and field.remote_field.related_name
+        }
+        columns = self.value_columns(model)
+        fields = {}
+        for name, field in super().copy_fields(model).items():
+            if (column := columns.get(name, name)) != name:
+                field.name, field.db_column = column, None
+            fields[column] = field
         for name, field in list(fields.items()):
-            currency_field = getattr(field, "angee_currency_field", None)
-            if currency_field is not None and currency_field not in fields:
-                # A money column copied without its currency column states the amount
-                # alone; the subject keeps the currency binding (money's E011 check).
-                field = fields[name] = models.DecimalField(
-                    max_digits=field.max_digits, decimal_places=field.decimal_places, db_index=field.db_index
-                )
+            if isinstance(field, StatementField):
+                field = fields[name] = field.for_statement(fields)
             field.null = field.blank = True
             field.default = field.db_default = models.NOT_PROVIDED
             field.auto_created = False
@@ -1613,6 +1823,8 @@ class StatementRecords(HistoricalRecords):
                 field.remote_field.on_delete = models.PROTECT
                 field.remote_field.parent_link = False
                 field.db_constraint = True
+                if name in reverse_names:
+                    field.remote_field.related_name = reverse_names[name]
         return fields
 
     def get_extra_fields(self, model: Any, fields: Any) -> dict[str, Any]:

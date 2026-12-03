@@ -1,4 +1,4 @@
-import { useCallback, useRef } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import {
   useCustomMutation,
   useDataProvider,
@@ -31,6 +31,7 @@ import type {
 import { useActiveDataProviderName } from "./data-provider-context";
 import { authoredOperationData, mutationMeta } from "./wire";
 import { authoredQueryKey, authoredQueryOptions, useAuthoredErrorPolicy } from "./authored-query-options";
+import { labelBatchResults, projectQueryBatch, type QueryBatchEntry } from "./query-batch";
 export { authoredQueryKey, authoredQueryOptions } from "./authored-query-options";
 export { authoredOperationData } from "./wire";
 
@@ -66,8 +67,8 @@ export interface AuthoredQueryOptions extends AuthoredOperationOptions {
   errorNotification?: false;
   /** Retain the last result while a new variable set loads, using native Query placeholders. */
   keepPreviousData?: boolean;
-  /** Exact rows whose live changes invalidate this read; omitted keeps model-wide semantics. */
-  records?: readonly { model: string; id: string }[];
+  /** Rows whose live changes invalidate this read; omit an id to match any row of that model. */
+  records?: readonly { model: string; id?: string }[];
   /** Models whose changes match only through their event's related records. */
   relatedModels?: readonly string[];
   /** Native TanStack Query polling policy for durable external operations. */
@@ -115,33 +116,48 @@ export function useAuthoredQuery<TDocument extends AuthoredDocument>(
   return result;
 }
 
-/** Native query results addressed by a domain label; labels never key the cache. */
+/**
+ * Native query results addressed by a domain label; labels never key the cache.
+ * Each entry holds what callers read of its result ({@link QueryBatchEntry}). The
+ * Map, and each entry in it, keeps its identity until one of those or a label's
+ * request changes; a change replaces only the entries it touched.
+ */
 export function useAuthoredQueryBatch<TDocument extends AuthoredDocument>(
   scopes: readonly AuthoredQueryBatchScope<TDocument>[],
   options: AuthoredOperationOptions & Pick<AuthoredQueryOptions, "enabled" | "errorNotification" | "refetchInterval"> = {},
-): ReadonlyMap<string, UseQueryResult<DocumentData<TDocument>, Error>> {
+): ReadonlyMap<string, QueryBatchEntry<DocumentData<TDocument>>> {
   const activeProvider = useActiveDataProviderName();
   const provider = options.dataProviderName ?? activeProvider ?? "default";
   const dataProvider = useDataProvider();
   const client = useQueryClient();
-  const configured = scopes.map((scope) => authoredQueryOptions(
-    client, dataProvider, provider, scope.document, scope.variables, scope.models, scope.records, scope.relatedModels,
-  ));
   // Labels address results; only native provider/document/variables identity owns
   // requests. A dynamic batch may contain several labels for the same request.
-  const hashes = configured.map((query) => client.defaultQueryOptions(query).queryHash);
-  const unique = new Map(hashes.map((hash, index) => [hash, configured[index]!]));
-  const indexByHash = new Map([...unique.keys()].map((hash, index) => [hash, index]));
+  const labelled = scopes.map((scope) => {
+    const query = authoredQueryOptions(
+      client, dataProvider, provider, scope.document, scope.variables, scope.models, scope.records, scope.relatedModels,
+    );
+    return { label: scope.key, query, hash: client.defaultQueryOptions(query).queryHash };
+  });
+  const unique = new Map(labelled.map(({ hash, query }) => [hash, query]));
+  const requested = [...unique.keys()];
   const queries = [...unique.values()].map((query) => ({
     ...query,
     enabled: options.enabled ?? true,
     refetchInterval: options.refetchInterval,
   }));
-  const results = useQueries({ queries });
+  const entries = useQueries({
+    queries,
+    combine: (current) => projectQueryBatch<DocumentData<TDocument>, Error>(requested, current),
+  });
   const models = useStableArray([...new Set(scopes.flatMap((scope) => scope.models ?? []))].sort());
   useAuthoredLiveInterest(options.enabled ?? true, models);
   useAuthoredErrorPolicy(queries.map((query) => query.queryKey), { notify: options.errorNotification !== false });
-  return new Map(scopes.map((scope, index) => [scope.key, results[indexByHash.get(hashes[index]!)!]!]));
+  // The requests are rebuilt each render; each label's request, named by its hash,
+  // is one value keyed by its own content, so it changes exactly when they do.
+  const labels = useStableValue<readonly (readonly [string, string])[]>(
+    labelled.map(({ label, hash }) => [label, hash]), [],
+  );
+  return useMemo(() => labelBatchResults("useAuthoredQueryBatch", labels, entries), [entries, labels]);
 }
 
 /** Invalidate every authored read registered against any supplied model. */
@@ -154,7 +170,12 @@ export function useInvalidateAuthoredModels(): (
   }, [queryClient]);
 }
 
-/** Cancel older snapshots before accepting a complete typed result at its exact native key. */
+/**
+ * Cancel older snapshots before accepting a complete typed result at its exact native key, in one
+ * synchronous call: a first read that has not answered goes from waiting to the accepted result
+ * without a render seeing it idle with no data. An updater that accepts nothing (`undefined`)
+ * cancels nothing, so the read it declined to replace still answers.
+ */
 export function useSetAuthoredQueryData(): <TDocument extends AuthoredDocument>(
   document: TDocument,
   variables: AuthoredVariables<TDocument> | undefined,
@@ -165,21 +186,39 @@ export function useSetAuthoredQueryData(): <TDocument extends AuthoredDocument>(
   const activeProvider = useActiveDataProviderName();
   return useCallback(async (document, variables, data, options) => {
     const queryKey = authoredQueryKey(document, variables, options?.dataProviderName ?? activeProvider ?? "default");
-    await queryClient.cancelQueries({ queryKey, exact: true });
-    queryClient.setQueryData(queryKey, data);
+    // Decided before cancelling: the cached value is the same on either side of a cancellation's
+    // revert, and a read cancelled for a result that never arrives would stay idle with no data.
+    const accepted: unknown = typeof data === "function"
+      ? (data as (current: unknown) => unknown)(queryClient.getQueryData(queryKey))
+      : data;
+    if (accepted === undefined) return;
+    // Not awaited, as in `invalidateAuthoredQueries`: the cancellation reverts the read synchronously.
+    void queryClient.cancelQueries({ queryKey, exact: true });
+    queryClient.setQueryData(queryKey, accepted);
   }, [activeProvider, queryClient]);
 }
 
 export type AuthoredMutate<TDocument extends AuthoredDocument> = (
   variables?: AuthoredVariables<TDocument>,
+  options?: AuthoredMutateOptions,
 ) => Promise<DocumentData<TDocument> | undefined>;
+
+/** One call's options: the surface that runs the call may render its failure itself. */
+export interface AuthoredMutateOptions {
+  /**
+   * `false` turns off refine's generic error notification for this call, as the
+   * hook option does for every call: the surface running it (a dialog under its
+   * fields) renders the failure, so no toast repeats it.
+   */
+  errorNotification?: false;
+}
 
 export interface AuthoredMutationOptions<
   TData = unknown,
   TVariables = Record<string, unknown>,
 > extends AuthoredOperationOptions {
   /**
-   * For operations whose result is a secret shown once: observer reset on
+   * For operations carrying secret inputs or a secret result shown once: observer reset on
    * settlement; the cache entry is collected on the next tick; single-flight
    * per hook instance. Overlapping calls reject before executing.
    */
@@ -187,7 +226,9 @@ export interface AuthoredMutationOptions<
   /**
    * `false` turns off refine's generic error notification, for a caller that
    * renders the failure itself (a callback page, a form's own error). The
-   * mutation still rejects with the error.
+   * mutation still rejects with the error. A surface that runs one call and
+   * renders its failure (`MutationDialog`) turns it off for that call instead
+   * ({@link AuthoredMutateOptions}).
    */
   errorNotification?: false;
   /**
@@ -294,15 +335,15 @@ export function useAuthoredMutation<TDocument extends AuthoredDocument>(
     transient: options.transient,
     errorNotification: options.errorNotification,
   };
-  const mutate = useCallback<AuthoredMutate<TDocument>>(async (variables) => {
+  const mutate = useCallback<AuthoredMutate<TDocument>>(async (variables, callOptions) => {
     const {
       dataProviderName,
       document,
       ordinaryRun,
       transientRun,
       transient,
-      errorNotification,
     } = mutationRef.current;
+    const errorNotification = callOptions?.errorNotification ?? mutationRef.current.errorNotification;
     // Guard synchronously, before native MutationObserver creates an operation.
     // Also protect a transient operation if the next render changes its policy.
     if (inFlight.current.count > 0 && (transient || inFlight.current.transient)) {
@@ -351,17 +392,31 @@ export interface AuthoredMutationEnvelope {
   error_code?: unknown;
 }
 
+/**
+ * A refusal the server answered in band, in a mutation's result envelope: the write's
+ * answer arrived, unlike a transport failure. `code` is the envelope's `error_code`, or
+ * null for a refusal its caller read as a message alone.
+ */
+export class AuthoredEnvelopeError extends Error {
+  readonly code: string | null;
+
+  constructor(message: string, code: string | null) {
+    super(message);
+    this.name = "AuthoredEnvelopeError";
+    this.code = code;
+  }
+}
+
 export function errorFromAuthoredEnvelope(
   value: AuthoredMutationEnvelope | Error | string | null | undefined,
 ): Error | null {
   if (!value) return null;
   if (value instanceof Error) return value;
-  if (typeof value === "string") return value ? new Error(value) : null;
+  if (typeof value === "string") return value ? new AuthoredEnvelopeError(value, null) : null;
   if (!value.error_code) return null;
-  const message = typeof value.error === "string" && value.error
-    ? value.error
-    : String(value.error_code);
-  return new Error(message);
+  const code = String(value.error_code);
+  const message = typeof value.error === "string" && value.error ? value.error : code;
+  return new AuthoredEnvelopeError(message, code);
 }
 
 const EMPTY_INVALIDATIONS: readonly InvalidateParams[] = [];

@@ -56,17 +56,38 @@ confirmed opening verb.
 
 ## Managed people
 
-Saved User records inherit IAM's account verbs as `iam.User#actions-menu`
+Saved User records inherit IAM's account actions as `iam.User#actions-menu`
 children: deactivate/reactivate (`set_user_active`), rename (`rename_user`,
-name fields only), give access (`issue_user_password`) and reset access
-(`reset_user_password`). Each takes a confirmation and the revision the client
-read (issue excepted), checks its own Zed permission on `auth/user`
-(`set_active`, `rename`, `issue_password`, `reset_password`; admin by default)
-and refuses protected accounts: the actor's own, staff, superusers and effective
-members of `iam/protected:main#member`. Issue and reset return the username with
-a one-time secret, shown only in a read-only `usePrompt` reveal with a copy
+name fields only), give access (`issue_user_password`), reset access
+(`reset_user_password`) and set a chosen password (`set_user_password`). Set
+password confirms the new password locally; the other changing actions take an
+explicit confirmation. The actions are an open set: `User.account_actions` names
+them, and an addon contributes its own by extending it and
+`User.account_action_blockers` through `super()`, running its action under
+`User.lock_for_account_action`. Whatever its hook returns, the action first
+meets IAM's person-kind and protected-account blockers
+(`account_action_refusals`), which no override of that hook drops.
+`account_action_blockers` is the one extension point: `account_action_error`,
+`account_action_annotations`, `lock_for_account_action` and `account_actions_for`
+are IAM's own, and a donor that overrode one would remove protection unreported.
+The addon adds its `iam.User#actions-menu` child
+(`AccountActionBar`, `offersAccountAction`), as
+[`iam_messaging`](../iam_messaging/README.md)'s Send sign-in link does. Its
+permission unions into `active_account_granted` or `nonstaff_account_granted`
+when the action acts only on active or non-staff accounts; IAM derives
+`active_account` and `nonstaff_account` from them and seals both
+(`angee.iam.E004`). At start-up IAM refuses a composed action offered twice or
+not declared on `auth/user` (`angee.iam.E005`). Changing actions take the revision the client read (the issue
+actions excepted), check their own Zed permission on `auth/user`
+(`set_active`, `rename`, `issue_password`, `reset_password`, `set_password`;
+admin by default)
+and refuse protected accounts: the actor's own, staff, superusers and effective
+members of `iam/protected:main#member`, except Set password's administrative
+admission described below. Issue and reset return the username with
+a one-time secret, shown only in the shared `useSecretReveal` prompt with a copy
 control; nothing reaches a record or query cache. Controls read the row's
-`account_actions` projection, which batches the verbs' own conditions.
+`account_actions` projection, which batches the actions' own conditions and lists
+each offered action by its Zed permission name.
 
 The generic update runs through `write` plus `write__<field>` gates: identity,
 credential and authority columns, a person's UI preferences and the account's
@@ -98,14 +119,91 @@ definition iam/protected {
 }
 ```
 
+## Chosen passwords
+
+The user menu's **Change password** form calls `change_password` in the same
+session schema as preferences. `User.change_password` acts only on its actor's
+own account and authenticates its current password through `authenticate_once`
+before locking the row: the login throttle and one-attempt-per-request rule
+apply. It rejects an unchanged password. The mutation has no user id.
+Django's `update_session_auth_hash` keeps the current session signed in and
+rotates its key; other sessions lose their valid password hash. Link-only and
+OIDC-only accounts keep their sign-in method. The session user's boolean
+`has_usable_password` hides the menu entry when explicitly false; an identity
+payload without that fact leaves the entry visible. The server still refuses
+accounts without a usable password. Under view-as the server returns null for
+this fact, the menu omits Change password, and the preview rejects the mutation.
+
+The user record's **Set password** action submits a chosen password through
+`set_user_password(id, password, expected_revision)`, returning `ActionResult`.
+`User.set_account_password` checks `set_password`, the shared account blockers
+and the required observed revision before validation or hashing. Zed owns the
+permission's `admin->member & write & write__password` intersection; IAM seals
+it so fragments cannot bypass platform-admin membership or either write gate
+(`angee.iam.E003`). Extending the protected-update permission `administer` does
+not widen this audience. A concrete platform-administrator user can set another
+person's password across **all protected classes**: peer administrators, staff,
+superusers and holders of any elevated role, as well as ordinary accounts.
+The actor's own account still requires Change password with the current password,
+which keeps the requesting session; service and other non-person accounts remain
+refused. Issue password, Reset password and the other account actions retain their
+protected-account refusals. A successful set invalidates the target's existing
+session hashes. After commit, IAM logs one
+`set_password` event with `actor_public_id` and `target_public_id`; it records no
+password, hash or validator message. Actorless system calls retain the full
+protected-account refusal; other non-user subjects cannot set passwords.
+**Contract change:** the raw `users` update input no longer accepts `password`.
+Set a password with `set_user_password`; creation still accepts `password`.
+Metadata updates and password changes are separate operations.
+
+`User._set_validated_password` runs Django's configured validators with the user
+as context, then hashes the value. Actor-requested `create_person` (including
+GraphQL creation), Set password and Change password all use it. Trusted
+`create_user`/`create_superuser` bootstrap, resource and OIDC paths keep Django's
+native factory behavior; `create_person_as_system` creates passwordless people.
+
+Both forms use masked inputs with explicit autocomplete and transient mutation
+handling. Both confirm the new password locally; confirmation never reaches the server.
+The new mutations return no password, and neither the form's record nor the
+database stores a plaintext password.
+
+## Login throttling
+
+Every credential authenticates through Django's `authenticate()`, as the
+request's one attempt (`angee.iam.auth.authenticate_once`): a second attempt in
+the same HTTP request (aliased or batched fields) is refused with "Only one
+sign-in attempt is allowed per request." before `authenticate()` runs.
+
+IAM owns the axes policy in its autoconfig. `AXES_COOLOFF_TIME` lifts a lockout
+after an hour, and nothing else does: a successful sign-in clears no failures,
+so a client cannot reset its count by signing in to an account it holds. Axes
+records each failure under the client's IP address and a username, which
+`AXES_USERNAME_CALLABLE` sets: for a password, the sign-in name; for another
+credential, the account it names as `sign_in_account`, unmasked (the string it
+carries, for an account that does not exist). IAM leaves axes locking out by IP
+address. A deployment that adds `username` to `AXES_LOCKOUT_PARAMETERS`
+throttles each account under those keys, separately per credential, and never
+under an empty username. A credential backend that refuses a genuine but spent
+credential calls `mark_spent_credential`; `AXES_WHITELIST_CALLABLE`
+(`spent_credential`) exempts that attempt only, only for credentials naming the
+same account, and the mark ends with the attempt. A project that sets its own
+whitelist callable loses that exemption.
+
+Every session records `angee.iam.auth.SESSION_BACKEND`, IAM's `ModelBackend`,
+whatever credential opened it: a credential's sign-in binds it, as OIDC login
+does, so a session outlives its credential's backend.
+Start-up refuses an `AUTHENTICATION_BACKENDS` entry that does not import, and a
+list without `SESSION_BACKEND` (`angee.iam.E006`): Django imports backends only
+when someone signs in.
+
 ## Presence
 
 `current_user { permitted(refs: [String!]!) }` answers which
 `<app_label.ModelName>#<permission>` refs the identity (the viewed one in a
 preview) holds at type level: the engine's create-path evaluation of a
-candidate row with no proposed relationships, batched, so role- and
-const-backed arms and the administrator set decide and a row-dependent arm is
-false. An unknown model or permission is an error; anonymous sessions have no
+candidate row with no proposed relationships, once per ref inside one evaluator
+scope, so role- and const-backed arms and the administrator set decide and a
+row-dependent arm is false. An unknown model or permission is an error; anonymous sessions have no
 identity and hold none. The web shell asks once per identity load for every
 `requires` its menus and container children declare and leaves out what the
 identity lacks; the server still decides data, row verbs and field values. The
@@ -113,3 +211,16 @@ users list's last sign-in column (`iam.last-login`) requires
 `iam.User#read__last_login`, so it shows to people managers; its `self` arm is
 row-dependent and holds at no type level. The users menu entry requires
 `iam.User#list`.
+
+## Demo accounts
+
+Demo resources use predictable credentials for disposable development and test
+hosts. The resource ledger identifies accounts created by the demo. If a
+username or person email is already in use by an unrelated account, the demo
+load fails and rolls back. A reload preserves existing credentials, profiles,
+and account flags for its recorded accounts. Deleting an account through
+Django detaches its demo ledger target so a later account at the same primary
+key cannot receive demo grants through that ledger. Review the existing
+account and ledger links when upgrading databases previously loaded with
+username adoption or restored with reused account IDs. Database restores
+bypass Django's deletion receivers.

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import operator
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
+from functools import reduce
 from typing import TYPE_CHECKING, Any, ClassVar, Protocol, Self, cast
 
 from django.apps import apps
@@ -11,7 +13,9 @@ from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist
 from django.db import models, router, transaction
+from django.db.models import Case, Exists, Expression, OuterRef, Q, Subquery, Value, When
 from django.db.models.base import ModelBase
+from django.db.models.functions import Cast, Concat
 from django.utils import timezone
 from django.utils.functional import classproperty
 from simple_history.manager import HistoricalQuerySet, HistoryManager
@@ -19,8 +23,16 @@ from simple_history.models import HistoricalRecords
 from simple_history.signals import pre_create_historical_record
 from simple_history.utils import get_change_reason_from_object, get_history_manager_for_model
 
-from angee.provenance.context import changeset_model_label, current_changeset, write_group
+from angee.base.fields.implementation import ImplClassField
+from angee.provenance.bases import ChangesetHistory as ChangesetHistory
+from angee.provenance.context import changeset, changeset_model_label, current_changeset, write_group
 from angee.provenance.querysets import HistoryQuerySet, model_history
+
+BASELINE_REASON = "history.baseline"
+"""The change reason of a baseline: a row's stored state recorded before its first tracked write.
+
+A baseline is the state before the boundary that triggered it, never a write of its own.
+"""
 
 UNLOADED = object()
 """Default for a history argument the caller has not loaded; the history owner reads it itself."""
@@ -34,21 +46,6 @@ def _copy_history_metadata(source: models.Model, target: models.Model) -> None:
             setattr(target, name, getattr(source, name))
 
 
-class ChangesetHistory(models.Model):
-    """The writing changeset's foreign key, shared by generated history models and retained statements."""
-
-    changeset = models.ForeignKey(
-        changeset_model_label(),
-        null=True,
-        blank=True,
-        on_delete=models.PROTECT,
-        related_name="+",
-    )
-
-    class Meta:
-        abstract = True
-
-
 class ModelHistoricalQuerySet[T: models.Model](HistoricalQuerySet[T]):
     """Stock historical rows under the Angee-declared row type variable.
 
@@ -58,6 +55,35 @@ class ModelHistoricalQuerySet[T: models.Model](HistoricalQuerySet[T]):
     ``historical_queryset`` subclasses it, so the provenance mypy plugin binds
     the concrete historical row to ``T``.
     """
+
+    def versions_of(self, pk: Any, *, before: Any = None) -> Self:
+        """The versions of tracked row ``pk`` in this table, those recorded before version ``before`` if given.
+
+        The latest comes first: sequence ids order one table's versions, dates may tie.
+        Each argument is a value or an ``OuterRef``, so a reader fetches what a check wraps in ``Exists``.
+        """
+
+        key = cast(_GeneratedHistory, self.model).instance_type._meta.pk.attname
+        rows = self.filter(**{key: pk})
+        if before is not None:
+            rows = rows.filter(history_id__lt=before)
+        return cast(Self, rows.order_by("-history_id"))
+
+    def dated_versions_of(self, pk: Any, *, until: Any = None, excluding_changeset: Any = None) -> Self:
+        """The versions of row ``pk`` dated no later than ``until`` and outside ``excluding_changeset``, if given.
+
+        The latest comes first by date: dates order versions across tables, as an MTI
+        descendant's versions, which carry an ancestor's columns, are read. Each
+        argument is a value or an ``OuterRef``.
+        """
+
+        key = cast(_GeneratedHistory, self.model).instance_type._meta.pk.attname
+        rows = self.filter(**{key: pk})
+        if until is not None:
+            rows = rows.filter(history_date__lte=until)
+        if excluding_changeset is not None:
+            rows = rows.exclude(changeset_id=excluding_changeset)
+        return cast(Self, rows.order_by("-history_date", "-history_id"))
 
 
 class _GeneratedHistory(Protocol):
@@ -127,6 +153,7 @@ class ModelHistoryManager[T: models.Model](HistoryManager[T]):
     ) -> list[T]:
         """Fill upstream 3.13's constructor-loop gap for explicit deletion history types."""
 
+        # django-simple-history treats its absent enable switch as true.
         if not getattr(settings, "SIMPLE_HISTORY_ENABLED", True):
             return []
         generated = cast(_GeneratedHistory, self.model)
@@ -134,7 +161,9 @@ class ModelHistoryManager[T: models.Model](HistoryManager[T]):
         for instance in objs:
             attrs = {field.attname: getattr(instance, field.attname) for field in generated.tracked_fields}
             row = self.model(
+                # django-simple-history allows an optional instance-level history-date override.
                 history_date=getattr(instance, "_history_date", default_date or timezone.now()),
+                # django-simple-history allows an optional instance-level history-user override.
                 history_user=getattr(
                     instance, "_history_user", default_user or generated.get_default_history_user(instance)
                 ),
@@ -143,6 +172,7 @@ class ModelHistoryManager[T: models.Model](HistoryManager[T]):
                 **attrs,
                 **(custom_historical_attrs or {}),
             )
+            # django-simple-history adds history_relation only when reverse history is configured.
             if hasattr(self.model, "history_relation"):
                 setattr(row, "history_relation_id", instance.pk)
             rows.append(row)
@@ -156,6 +186,7 @@ class ModelHistory(HistoricalRecords):
     def capture_enabled(self) -> bool:
         """Honor the native simple-history switch at the registered history owner."""
 
+        # django-simple-history treats its absent enable switch as true.
         return bool(getattr(settings, "SIMPLE_HISTORY_ENABLED", True))
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -163,6 +194,8 @@ class ModelHistory(HistoricalRecords):
         kwargs.setdefault("historical_queryset", ModelHistoricalQuerySet)
         kwargs.setdefault("bases", (ChangesetHistory,))
         super().__init__(*args, **kwargs)
+        if not any(issubclass(base, ChangesetHistory) for base in self.bases):
+            self.bases = tuple(base for base in self.bases if base is not models.Model) + (ChangesetHistory,)
 
     def contribute_to_class(self, cls: Any, name: str) -> None:
         super().contribute_to_class(cls, name)
@@ -234,14 +267,11 @@ class ModelHistory(HistoricalRecords):
 
         target = last.history_object
         model = type(target)
-        key = model._meta.pk.attname
         if previous is UNLOADED:
-            previous = (
-                type(last)
-                .objects.filter(**{key: getattr(last, key)}, history_id__lt=first.history_id)
-                .order_by("-history_id")
-                .first()
-            )
+            key = model._meta.pk.attname
+            previous = get_history_manager_for_model(model).versions_of(
+                getattr(last, key), before=first.history_id,
+            ).first()
         fields = {
             field.name: field
             for field in model._meta.concrete_fields
@@ -327,6 +357,105 @@ class ModelHistory(HistoricalRecords):
                     )
         return captured
 
+    def carriers(self, model: type[models.Model]) -> tuple[type[models.Model], ...]:
+        """Return the tables whose versions carry ``model``'s columns: its own and its tracked MTI descendants'.
+
+        A multi-table child's version stores the inherited columns too, so a row
+        created through a child (a ``Person``) has its parent's state in the
+        child's history even while the parent table (``Party``) has none.
+        """
+
+        tables, pending = [model], [model]
+        while pending:
+            for child in self.capture_children(pending.pop()):
+                if model_history(child) is not None:
+                    tables.append(child)
+                    pending.append(child)
+        return tuple(tables)
+
+    def recorded(self, model: type[models.Model]) -> Q:
+        """Whether the outer row (``OuterRef("pk")``) has a version carrying ``model``'s columns yet.
+
+        A tracked write carries this test on the read it already makes of the
+        rows it is about to change (:meth:`HistoryQuerySet.update`).
+        """
+
+        return reduce(operator.or_, (
+            Q(Exists(get_history_manager_for_model(table).filter(**{table._meta.pk.attname: OuterRef("pk")})))
+            for table in self.carriers(model)
+        ))
+
+    def current_version(self, model: type[models.Model]) -> Expression:
+        """The outer row's (``OuterRef("pk")``) current version: its latest version's id, as text; ``NULL`` before one.
+
+        Every tracked write records a version in its own transaction, numbered after
+        the row lock it writes under, so a committed tracked change always gives the
+        row an id no earlier state of it had. Compare versions for equality, never by
+        order: equal means the row's tracked columns are as they were. A model whose
+        columns tracked MTI descendants carry (:meth:`carriers`) joins each table's
+        latest id. While capture is off nothing is versioned, and this is ``NULL``;
+        a reader that needs a version of a row without one gives it its baseline
+        (:meth:`record_missing_baselines`).
+        """
+
+        if not self.capture_enabled:
+            return Value(None, output_field=models.CharField())
+        latest = [
+            Cast(
+                Subquery(get_history_manager_for_model(table).versions_of(OuterRef("pk")).values("history_id")[:1]),
+                models.CharField(),
+            )
+            for table in self.carriers(model)
+        ]
+        if len(latest) == 1:
+            return latest[0]
+        joined = Concat(*(part for version in latest for part in (version, Value("."))))
+        return Case(When(self.recorded(model), then=joined), output_field=models.CharField())
+
+    def record_baselines(self, model: type[models.Model], keys: Sequence[Any]) -> None:
+        """Snapshot the stored state of ``keys``, rows with no history yet, before a tracked write changes them.
+
+        A row written before its model kept history (or whose history was
+        pruned) has no version a revert could restore. Its first tracked write
+        records the stored state first, in a system changeset of its own, never
+        the write's. A baseline is a ``~`` snapshot, not a creation: reverting it
+        is refused for want of a predecessor, so no revert removes a row that
+        predates its history. A queryset update finds these rows on its own key
+        read (:meth:`recorded`); an instance save, which reads nothing first,
+        probes its one row (:meth:`record_missing_baselines`). There is no
+        backfill: only a write, or a reader that versions the rows it read
+        (:meth:`current_version`), baselines a row.
+        """
+
+        if not keys:
+            return
+        with changeset(fresh=True, activity="system", change_reason=BASELINE_REASON), write_group() as group:
+            pending = set(group.seen)
+            self.bulk_history_create(model, keys, "~")
+            # The baseline is not the native capture the following write still owes.
+            group.seen.intersection_update(pending)
+
+    def record_missing_baselines(self, model: type[models.Model], keys: Sequence[Any]) -> None:
+        """Record the baseline of each of ``keys`` no version carries yet; nothing while capture is off.
+
+        One probe (:meth:`recorded`) selects them; :meth:`record_baselines` owns
+        the snapshot. Afterwards each has a :meth:`current_version`.
+        """
+
+        if not keys or not self.capture_enabled:
+            return
+        missing = model._base_manager.filter(pk__in=keys).exclude(self.recorded(model))
+        self.record_baselines(model, list(missing.order_by("pk").values_list("pk", flat=True)))
+
+    def record_baseline(self, instance: models.Model) -> None:
+        """Record the stored state of ``instance`` before a tracked touch when no version carries it yet.
+
+        An instance reads nothing before it is touched, so this probes its one
+        row (:meth:`record_missing_baselines`).
+        """
+
+        self.record_missing_baselines(type(instance)._meta.concrete_model or type(instance), [instance.pk])
+
     def create_historical_record(self, instance: models.Model, history_type: str, using: str | None = None) -> None:
         """Keep native signals and M2M capture on the same stored-snapshot writer."""
 
@@ -357,6 +486,7 @@ class ModelHistory(HistoricalRecords):
         """Snapshot while stored values exist, inside Django's delete transaction."""
 
         super().pre_delete(instance, **kwargs)
+        # django-simple-history treats its absent enable switch as true.
         if getattr(settings, "SIMPLE_HISTORY_ENABLED", True) and not self.cascade_delete_history:
             self.create_historical_record(instance, "-", using=kwargs.get("using"))
 
@@ -372,10 +502,15 @@ class ModelHistory(HistoricalRecords):
         return options
 
     def copy_fields(self, model: type[models.Model]) -> dict[str, models.Field]:
-        """Copy MTI identity as a regular historical relation, not an inheritance link."""
+        """Copy MTI identity as a regular historical relation, not an inheritance link.
+
+        An implementation key's copy records the key its row saved, refusing none.
+        """
 
         fields = super().copy_fields(model)
         for name, field in fields.items():
+            if isinstance(field, ImplClassField):
+                field.refuses_unknown_keys = False
             source = model._meta.get_field(name)
             if not isinstance(source, models.ForeignKey):
                 continue
@@ -418,6 +553,7 @@ class ModelHistory(HistoricalRecords):
     def get_history_user(self, instance: models.Model) -> models.Model | None:
         """Honor a native instance override before attribution storage's user."""
 
+        # django-simple-history allows an optional instance-level history-user override.
         if hasattr(instance, "_history_user"):
             return instance._history_user
         context = current_changeset()
@@ -425,7 +561,7 @@ class ModelHistory(HistoricalRecords):
 
     def get_extra_fields(self, model: Any, fields: Any) -> dict[str, Any]:
         extra = super().get_extra_fields(model, fields)
-        extra["_provenance_history"] = classproperty(lambda cls: self)
+        extra["provenance_history"] = classproperty(lambda cls: self)
         if model._meta.apps is not apps:
             if self.user_id_field is None and self.user_model is None:
                 user = get_user_model()
@@ -473,10 +609,13 @@ class HistoryMixin(models.Model):
 
         alias = using or router.db_for_write(type(self), instance=self)
         with transaction.atomic(using=alias, savepoint=not raw), write_group():
+            # django-simple-history suppresses capture via an optional instance marker.
             if not raw and not hasattr(self, "skip_history_when_saving"):
                 history = model_history(type(self))
                 if history is not None and history.capture_enabled:
                     current_changeset(required=True, record=True)
+                    if not self._state.adding:
+                        history.record_baseline(self)
             super().save_base(raw, force_insert, force_update, alias, update_fields)
 
     def delete(self, *args: Any, **kwargs: Any) -> tuple[int, dict[str, int]]:

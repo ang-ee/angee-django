@@ -1,4 +1,4 @@
-import { createNamespaceT } from "@angee/ui";
+import { createNamespaceT } from "@angee/ui/i18n";
 
 export const enDecisionsMessages = {
   "attention.title": "Attention",
@@ -46,11 +46,10 @@ export const enDecisionsMessages = {
   "context.title": "Context",
   "context.facts": "Facts",
   "context.references": "References",
-  "context.evidence": "Evidence",
+  "context.evidenceFor": "Evidence for {label}",
   "context.invalid": "Context is unavailable.",
-  "context.source": "Source",
-  "context.correction": "Correction",
-  "context.unverified": "Unverified",
+  "context.correction": "(correction)",
+  "context.unverified": "(unverified)",
 };
 
 export const useDecisionsT = createNamespaceT("decisions", enDecisionsMessages);

@@ -42,7 +42,9 @@ use the native compiler owner for generic Django composition.
    addon index. Do not introduce a parallel discovery cache or loader.
 5. Change dependencies at the owning package's `pyproject.toml` or JS manifest,
    update the concern row in `docs/stack.md`, and regenerate the native lock at
-   its owner. Root releases select the framework cohort; fixtures and examples
+   its owner ([relock](../../../docs/checks.md#choose-the-working-directory)), in
+   a pull request of its own ([why](../../../docs/checks.md#what-ci-actually-runs)).
+   Root releases select the framework cohort; fixtures and examples
    retain independent versions. The external backend has its own release process.
 6. A template change preserves Copier answers and relative-path semantics across
    project, stack and workspace templates. Shared Python runtime settings live
@@ -51,12 +53,9 @@ use the native compiler owner for generic Django composition.
 
 ## Verify
 
-Use [Checks](../../../docs/checks.md) for the execution root and appropriate
-Python/template/package checks. Complete source and caller migrations before
-consolidated verification. Reuse passing evidence for unchanged code. Shared
-foundation changes need the full relevant integrated Python suite; meaningful UI
-changes need browser evidence. Missing integration or dependencies are explicit
-handoff boundaries, never reasons to weaken checks.
+Use the [verification policy](../../../docs/checks.md#verification-policy) and
+its area-specific commands and execution roots. Report missing integration or
+dependencies as explicit handoff boundaries.
 
 ## Read next
 

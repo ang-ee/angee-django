@@ -1,7 +1,7 @@
 """Source models for the messaging addon.
 
 Messaging is threads and messages built on the parties contacts foundation: a
-message's sender and participants are :class:`~angee.parties.models.Handle` rows,
+message's sender and recipients are :class:`~angee.parties.models.Handle` rows,
 so the dependency points one way (messaging → parties). A :class:`Channel` is an
 ``integrate.Integration`` child (a bridge) that ingests messages from an external
 source; the email/social mapping lands in ``messaging_integrate_*`` backends.
@@ -22,20 +22,22 @@ The write path lives on the managers.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+import logging
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from email.utils import getaddresses
 from typing import Any, ClassVar, Self, cast
 
 from django.apps import apps
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, ValidationError
-from django.core.validators import MinValueValidator
-from django.db import models, transaction
+from django.db import models, router, transaction
 from django.db.models.fields.json import KeyTextTransform
 from django.db.models.functions import MD5, Coalesce
 from django.utils import timezone
@@ -43,27 +45,31 @@ from django.views.decorators.debug import sensitive_variables
 from django_compose.models import Composable
 from rebac import (
     PermissionDenied,
+    SubjectRef,
     current_actor,
     system_context,
     to_subject_ref,
 )
+from rebac.actors import current_sudo_reason
 
+from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.fields import ModelLabelField
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.locks import task_locks_are_cross_process
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel, AngeeModel
-from angee.base.models.locks import OptimisticLockMixin
+from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.trash import TrashMixin
-from angee.base.permissions import require_rebac_queryset
+from angee.base.permissions import require_rebac_queryset, user_subject_ref
 from angee.base.prefetch import prefetched, prefetched_objects
 from angee.base.refs import RecordRef
 from angee.base.serialization import strip_null_bytes
 from angee.graphql.mixins import ChangeBroadcastMixin
+from angee.integrate.errors import IntegrationError
 from angee.integrate.impl import LiveBridgeImpl
 from angee.integrate.live import (
     PairingProjection,
@@ -73,31 +79,40 @@ from angee.integrate.live import (
     skipped_password_marker,
 )
 from angee.integrate.models import Bridge, IntegrationCreateMode, IntegrationLifecycle, IntegrationRuntimeStatus
+from angee.messaging.authorship import (
+    PART_CONTENT_FIELDS,
+    invalidate_author_proof,
+    is_new_message_content,
+    lock_content_files,
+)
 from angee.messaging.backends import (
     ChannelBackend,
     OutboundEmailChannelMissing,
     PairingActionError,
-    ParsedHandle,
-    ParsedMessage,
-    ParsedPart,
-    ParsedThread,
 )
-from angee.messaging.constants import DELIVERY_TASK_EXPIRES
-from angee.messaging.delivery import queue_message_delivery
+from angee.messaging.constants import DELIVERY_TASK_EXPIRES, ORIGINAL_AUTHOR_WRITE_REASON
+from angee.messaging.delivery import DeliveryAdmission, DeliveryAdmissionRef, queue_message_delivery
+from angee.messaging.email import header_text
 from angee.messaging.managers import (
     ChannelManager,
+    DeliveryReconciliationBusy,
     FragmentManager,
+    FragmentUnscopedManager,
     MessageEdgeManager,
     MessageManager,
     MessagePointers,
     MessageStarManager,
     MessageSubtypeManager,
+    MessageUnscopedManager,
     PartManager,
+    PartUnscopedManager,
     ReactionManager,
     ThreadAttachmentManager,
     ThreadFollowerManager,
     ThreadManager,
     ThreadNotificationManager,
+    _require_at_most,
+    normalize_subject,
 )
 from angee.messaging.mixins import (
     AudienceMember as AudienceMember,
@@ -118,22 +133,22 @@ from angee.messaging.mixins import (
     ThreadedModelMixin as ThreadedModelMixin,
 )
 from angee.messaging.mixins import (
-    _user_subject_ref,
-)
-from angee.messaging.mixins import (
     chatter_record as chatter_record,
 )
 from angee.messaging.resources import MessageResource
 from angee.messaging.source_copies import SourceCopyMixin
-from angee.messaging.webforms import WebformChanged, WebformSpec, WebformUnavailable, default_webform_schema
 from angee.parties.models import Handle
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryMergeableUnscopedManager
+from angee.provenance.evidence import EvidenceReference
 from angee.provenance.statements import (
     SourceKind,
 )
 from angee.resources.mixins import ResourceLoadMixin
+from angee.storage.models import UploadState
 from angee.tags.models import TaggedModel
+
+logger = logging.getLogger(__name__)
 
 
 class Channel(Bridge, inherits="integrate.Integration"):
@@ -150,6 +165,11 @@ class Channel(Bridge, inherits="integrate.Integration"):
     """
 
     rebac_grantable = {"reader": "write", "replier": "write", "annotator": "write"}
+    reply_permission: ClassVar[str] = "reply"
+    """The channel permission that admits sending on it.
+
+    An answer (``Message.require_reply``) and a new message (``MessageManager.compose``) both decide it.
+    """
     integration_create_mode: ClassVar[IntegrationCreateMode | None] = IntegrationCreateMode.CONNECT
     live_impl_field: ClassVar[str | None] = "backend_class"
 
@@ -180,6 +200,12 @@ class Channel(Bridge, inherits="integrate.Integration"):
 
         return self.get_backend_class_impl().source_kind
 
+    @property
+    def system_only(self) -> bool:
+        """Whether this channel's protocol serves the system channel alone (``ChannelBackend.system_only``)."""
+
+        return self.get_backend_class_impl().system_only
+
     def can_reconcile_delivery(self) -> bool:
         """Read the concrete capability's backend declaration without opening it."""
 
@@ -205,16 +231,6 @@ class Channel(Bridge, inherits="integrate.Integration"):
         if self.lifecycle != self.Lifecycle.CONNECTED:
             raise OutboundEmailChannelMissing
         return self.backend.outbound_sender()
-
-    def validate_webform_answers(self, answers: dict[str, Any]) -> None:
-        """Validate domain meaning after the public form's scalar validation.
-
-        Same-row Channel donors may override this hook and call ``super()`` to
-        cooperate with other contributors. Raise ``ValidationError`` with answer
-        field names as keys so the public form can return structured errors.
-        """
-
-        del answers
 
     def test_connection(self) -> str:
         """Exercise the selected backend's connection (the Integration test contract)."""
@@ -369,147 +385,6 @@ class Channel(Bridge, inherits="integrate.Integration"):
         if self.subscription_state.get("desired") == self.LiveState.LIVE:
             return None
         return super()._next_sync_at(now=now)
-
-
-class ChannelWebform(Composable, extends="messaging.Channel"):
-    """Same-row public-form configuration and message mapping for ``messaging.Channel``."""
-
-
-    hasura_readable_fields: ClassVar[tuple[str, ...]] = (
-        "slug",
-        "is_published",
-        "form_schema_version",
-        "form_schema",
-        "max_body_bytes",
-        "max_field_bytes",
-    )
-    hasura_filterable_fields: ClassVar[tuple[str, ...]] = ("slug", "is_published", "form_schema_version")
-    hasura_sortable_fields: ClassVar[tuple[str, ...]] = hasura_filterable_fields
-    hasura_aggregatable_fields: ClassVar[tuple[str, ...]] = ()
-    hasura_groupable_fields: ClassVar[tuple[str, ...]] = ("is_published", "form_schema_version")
-    hasura_updatable_fields: ClassVar[tuple[str, ...]] = hasura_readable_fields
-
-    slug = models.SlugField(max_length=80, blank=True, default="")
-    is_published = models.BooleanField(default=False)
-    form_schema_version = models.PositiveSmallIntegerField(
-        default=1,
-        validators=(MinValueValidator(1),),
-    )
-    form_schema = models.JSONField(default=default_webform_schema, blank=True)
-    max_body_bytes = models.PositiveIntegerField(
-        default=65_536,
-        validators=(MinValueValidator(1),),
-    )
-    max_field_bytes = models.PositiveIntegerField(
-        default=4_096,
-        validators=(MinValueValidator(1),),
-    )
-
-    class Meta:
-        """Abstract webform columns and the public-slug identity constraint."""
-
-        abstract = True
-        constraints = (
-            models.UniqueConstraint(
-                fields=("slug",),
-                condition=~models.Q(slug=""),
-                name="uq_messaging_channel_webform_slug",
-            ),
-        )
-
-    def clean(self) -> None:
-        """Keep published/form-specific facts attached only to webform channels."""
-
-        super().clean()
-        is_webform = str(self.backend_class) == "webform"
-        errors: dict[str, str] = {}
-        if (self.slug or self.is_published) and not is_webform:
-            errors["backend_class"] = "A public form requires the webform channel backend."
-        if self.is_published and not self.slug:
-            errors["slug"] = "A published public form requires a slug."
-        if errors:
-            raise ValidationError(errors)
-        if is_webform:
-            self.webform_spec()
-
-    def submit_webform(self, parsed: Any) -> None:
-        """Ingest one validated submission only while this observed form is still current.
-
-        The published row is re-read under its lock, so an unpublish or a
-        configuration change committed after the caller validated the answers
-        refuses the submission instead of landing it against a stale form.
-        """
-
-        with system_context(reason=f"public form {self.slug}"), transaction.atomic():
-            locked = (
-                type(self).objects.published_webforms(self.slug).filter(pk=self.pk).lock_if_supported().first()
-            )
-            if locked is None:
-                raise WebformUnavailable
-            if any(getattr(locked, name) != getattr(self, name) for name in (
-                "form_schema_version", "form_schema", "max_body_bytes", "max_field_bytes",
-            )):
-                raise WebformChanged
-            apps.get_model("messaging", "Message").objects.ingest([parsed], channel=locked, quote_edges=False)
-
-    def webform_spec(self) -> WebformSpec:
-        """Return this row's server-validated versioned form spec."""
-
-        return WebformSpec.deserialize(
-            self.form_schema,
-            version=int(self.form_schema_version),
-        )
-
-    def webform_message(
-        self,
-        *,
-        submission_id: str,
-        answers: dict[str, Any],
-    ) -> Any:
-        """Map one validated answer envelope to messaging's neutral ingest DTO."""
-
-        spec = self.webform_spec()
-        email_field = spec.email_field
-        email = str(answers.get(email_field.name) or "").strip() if email_field else ""
-        content_answers = (
-            {name: value for name, value in answers.items() if name != email_field.name} if email_field else answers
-        )
-        stable_id = f"webform:{self.slug}:{submission_id}"
-        sender = ParsedHandle(
-            platform="other",
-            value=stable_id,
-            external_id=stable_id,
-            display_name="Anonymous",
-        )
-        title = str(self.display_name or f"Public form {self.slug}")
-        now = timezone.now()
-        return ParsedMessage(
-            external_id=stable_id,
-            platform="other",
-            sender=sender,
-            sent_at=now,
-            received_at=now,
-            thread=ParsedThread(
-                external_id=f"webform:{self.slug}",
-                title=title,
-                metadata={"webform_slug": self.slug},
-            ),
-            body=ParsedPart(
-                type="text/plain",
-                role="body",
-                text=spec.render_markdown(content_answers),
-            ),
-            metadata={
-                "webform": {
-                    "slug": self.slug,
-                    "schema_version": int(self.form_schema_version),
-                    "submission_id": submission_id,
-                    "answers": content_answers,
-                    "unverified_submitter_email": email or None,
-                }
-            },
-        )
-
 
 
 class ChatterHistory(ModelHistory):
@@ -749,8 +624,9 @@ class Thread(
     def broadcasts_changes(self) -> bool:
         """Whether this thread's changes reach the generic ``changes`` subscription.
 
-        Record chatter stays off the generic surface: its own ``owner``/``admin`` read
-        would otherwise deliver change events to a subject who cannot read the record.
+        Record chatter stays off the generic surface: its thread's own grants and
+        admin read would otherwise deliver change events to a subject who cannot read
+        the record.
         A host opts back in per model (a chat room): ``host_broadcasts_changes``, stamped
         from :attr:`ThreadedModelMixin.thread_broadcasts_changes` at attachment, streams
         the thread's changes to its members (who hold ``messaging/thread.reader``) while
@@ -759,22 +635,30 @@ class Thread(
 
         return self.host_broadcasts_changes or not self.is_record_attached()
 
+    @staticmethod
+    def _reader_subject(*, user: models.Model | None, user_id: Any) -> SubjectRef:
+        """Resolve an existing user before changing direct reader access."""
+
+        if user is None and user_id is not None:
+            user = get_user_model()._base_manager.get(pk=user_id)
+        return user_subject_ref(user=user, user_id=user_id)
+
     def grant_reader(self, *, user: models.Model | None = None, user_id: Any = None) -> None:
-        """Grant a user direct ``reader`` access through the declared share surface."""
+        """Grant an existing user direct ``reader`` access through the declared share surface."""
 
         self._grant_declared_record_access(
             Thread.record_access_permission,
             "reader",
-            _user_subject_ref(user=user, user_id=user_id),
+            self._reader_subject(user=user, user_id=user_id),
         )
 
     def revoke_reader(self, *, user: models.Model | None = None, user_id: Any = None) -> None:
-        """Revoke a user's direct ``reader`` access to this thread (mirror of :meth:`grant_reader`)."""
+        """Revoke an existing user's direct ``reader`` access (mirror of :meth:`grant_reader`)."""
 
         self._revoke_declared_record_access(
             Thread.record_access_permission,
             "reader",
-            _user_subject_ref(user=user, user_id=user_id),
+            self._reader_subject(user=user, user_id=user_id),
         )
 
 
@@ -884,7 +768,7 @@ class FileSourceThreads(Composable, extends="storage.File"):
         abstract = True
 
 
-class ThreadFollower(AuditMixin, AngeeDataModel, concrete=True):
+class ThreadFollower(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """A party's per-thread subscription row — subscription policy plus read receipt.
 
     The one row per ``(thread, party)``: it carries how the follower wants updates
@@ -896,11 +780,12 @@ class ThreadFollower(AuditMixin, AngeeDataModel, concrete=True):
     thread follow (a room membership without a host record).
     This cursor records progress through the record's messages; it does not
     acknowledge individual inbox items, which own ``ThreadNotification.read_at``.
+    History tracks the subscription, not the receipt: a read is not a version.
     """
-
 
     NotificationPolicy = NotificationPolicy
 
+    history = ModelHistory(inherit=True, excluded_fields=("last_read_message",))
     sqid_prefix = "tfl_"
     thread = models.ForeignKey(
         "messaging.Thread",
@@ -973,7 +858,6 @@ class MessageSubtype(AuditMixin, AngeeDataModel, concrete=True):
     opt into precise event families. ``model_label`` scopes a subtype to one
     model; an empty value is a global subtype.
     """
-
 
     # The built-in subtype catalogue this base messaging slice ships: the closed set of
     # keys the chatter write path classifies messages under. The model owns the catalogue
@@ -1066,6 +950,50 @@ class MessageReactionGroup:
 
 
 @dataclass(frozen=True)
+class ReplyEnvelope:
+    """Whom an answer to a message goes to, under which subject, from which address (``Message.reply_envelope``).
+
+    An email answer goes to ``addresses`` (the ``Reply-To``'s, each ``(address,
+    display name)``), else to the handle ``handle_id`` names (the sender); it is
+    titled ``subject`` and sent from the channel's default ``sender``, ``(name,
+    address)``. An answer of another kind carries none of these: its transport's
+    own sender answers, and it addresses nobody.
+    """
+
+    addresses: tuple[tuple[str, str], ...] = ()
+    handle_id: Any = None
+    subject: str = ""
+    sender: tuple[str, str] | None = None
+
+
+@dataclass(frozen=True)
+class ReplyAddressees:
+    """Whom an answer to a message is addressed to (``Message.reply_addressees``), at the handle level.
+
+    ``addresses`` are the ones its ``Reply-To`` names, each ``(address, display name)`` as the header first spells it;
+    with none, ``handle`` is its sender's handle, given only when it carries no ``Reply-To`` at all, and may be
+    ``None``. Each caller judges what it needs of them: whether that handle can be answered, its id or its value.
+    """
+
+    addresses: tuple[tuple[str, str], ...] = ()
+    handle: Handle | None = None
+
+
+def _reply_to_addresses(values: Iterable[str]) -> dict[str, str]:
+    """The addresses ``Reply-To`` values name, each with its display name: ``Message.reply_addresses``'s rule."""
+
+    addresses: dict[str, str] = {}
+    named: set[str] = set()
+    for name, address in getaddresses(list(values)):
+        address = address.strip(ADDRESS_WHITESPACE)
+        key = Handle.spelling_key_of(Handle.Platform.EMAIL, address)
+        if Handle.is_email_address(address) and key not in named:
+            named.add(key)
+            addresses[address] = name.strip()
+    return addresses
+
+
+@dataclass(frozen=True)
 class WebformSubmission:
     """A public form's answers and claimed email; the email proves no identity."""
 
@@ -1079,6 +1007,7 @@ class Message(
     ResourceLoadMixin,
     TaggedModel,
     TrashMixin,
+    ImmutableFieldsMixin,
     OptimisticLockMixin,
     AuditMixin,
     AngeeDataModel,
@@ -1097,7 +1026,7 @@ class Message(
     cross-message relations live on :class:`MessageEdge`. The body — including a
     sparse ``TITLE`` part for the subject and ``HEADER`` parts for retained
     envelope headers — is the :class:`Part` tree; raw envelope recipients are kept
-    in ``metadata`` as the lossless source behind :class:`Participant`.
+    in ``metadata`` as the lossless source behind :class:`Recipient`.
 
     Edits are data, not shadow rows: ``edit_history`` appends newest-first
     ``{edited_at, edited_by_id, prev_fragment_hashes}`` entries while the replaced
@@ -1107,7 +1036,12 @@ class Message(
     Moderation is trash (:class:`~angee.base.models.trash.TrashMixin`): a trashed
     message is withheld from every reader but channel managers and admins, and
     record chatter leaves it out of every read but its moderators' removed list.
+
+    A handle merge keeps a message on the handle it was sent from; readers
+    resolve ``sender`` through the handle's merge redirect.
     """
+
+    merge_policies: ClassVar[Mapping[str, Any]] = {"sender": MergePolicy.KEEP}
 
     _inbox_attachment: ThreadAttachment | None = None
     """Authorized notification context set by the notification read owner."""
@@ -1145,7 +1079,9 @@ class Message(
         Every value has a live producer: ``COMMENT`` is a chatter note *or* a
         public post (disambiguated structurally — ``direction``/thread shape, see
         :meth:`Message.content_edit_error`), ``EMAIL``/``CHAT`` are set by the
-        ingest producers, ``NOTIFICATION`` by the retained system log. Add a value only together with its producer.
+        ingest producers and by ``MessageManager.compose`` (an outgoing message
+        keeps its parent's kind, and a new one is an email), ``NOTIFICATION`` by
+        the retained system log. Add a value only together with its producer.
         """
 
         COMMENT = "comment", "Comment"
@@ -1178,6 +1114,11 @@ class Message(
         on_delete=models.SET_NULL,
         related_name="sent_messages",
     )
+    original_author = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, editable=False,
+        on_delete=models.PROTECT, related_name="+",
+    )
+    """Authenticated native author of the original content, if established."""
     parent = models.ForeignKey(
         "self",
         null=True,
@@ -1204,6 +1145,13 @@ class Message(
     """Draft release, queued retry, or idle UNCERTAIN recovery horizon."""
     delivery_lease_until = models.DateTimeField(null=True, blank=True)
     """Pending dispatch or live claim deadline; unleased queues stay inert."""
+    delivery_admission_kind = ImplClassField(
+        DeliveryAdmission, default=DeliveryAdmission.key, create_only=True, editable=False,
+    )
+    delivery_admission = models.JSONField(default=dict, blank=True, editable=False)
+    delivery_superseded = models.BooleanField(default=False, editable=False)
+    """A retained message whose previous attempt may reconcile but cannot send again."""
+    immutable_fields = ("delivery_admission_kind", "delivery_admission", "original_author_id")
     delivery_claim = models.UUIDField(null=True, blank=True, editable=False)
     """Committed effect marker and settlement fence for the current provider attempt."""
     delivery_started_at = models.DateTimeField(null=True, blank=True, editable=False)
@@ -1221,6 +1169,39 @@ class Message(
     metadata = models.JSONField(blank=True, default=dict)
 
     objects = MessageManager()
+    unscoped_objects = MessageUnscopedManager()
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        if current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON:
+            fields = kwargs.get("update_fields")
+            if fields is not None:
+                fields = frozenset(fields)
+                kwargs["update_fields"] = fields
+            if (
+                (self._state.adding and self.original_author_id is not None)
+                or "original_author_id" in self._allowed_immutable_fields
+                or (fields is not None and {"original_author", "original_author_id"}.intersection(fields))
+            ):
+                raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
+            if not self._state.adding and fields is None:
+                # Preserve Django's deferred-field behavior without including a
+                # stale proof value when another transaction has invalidated it.
+                kwargs["update_fields"] = {
+                    field.attname for field in self._meta.concrete_fields
+                    if not field.primary_key and not field.generated and field.attname in self.__dict__
+                    and field.attname != "original_author_id"
+                }
+        super().save(*args, **kwargs)
+
+    def _record_original_author(self, author_id: Any) -> None:
+        """Stamp completed native content inside the transaction that created it."""
+        if author_id is not None:
+            if self.parts.filter(file__isnull=False).exclude(file__upload_state=UploadState.READY).exists():
+                return
+        with system_context(reason=ORIGINAL_AUTHOR_WRITE_REASON):
+            self.original_author_id = author_id
+            self.allow_immutable_save("original_author_id")
+            self.save(update_fields=("original_author",))
 
     @classmethod
     def protected_local_keys(cls) -> frozenset[str]:
@@ -1286,6 +1267,26 @@ class Message(
         local = (self.metadata or {}).get("local")
         return dict(local) if isinstance(local, dict) else {}
 
+    @staticmethod
+    def local_metadata_annotation() -> dict[str, Any]:
+        """Annotate a list's rows with their local facts, which :meth:`local_fact` then reads.
+
+        The ``local`` object is read whole, as JSON, so every fact keeps its
+        stored type on SQLite as on PostgreSQL. Reading one key would not:
+        SQLite decodes a text that looks like JSON (``"0"``) as another value,
+        and renders ``false`` or ``null`` as text.
+        """
+
+        return {"_local_metadata": models.F("metadata__local")}
+
+    def local_fact(self, key: str) -> Any:
+        """The local fact ``key``, from the row's :meth:`local_metadata_annotation` when a list loaded it."""
+
+        local = self.__dict__.get("_local_metadata", models.DEFERRED)
+        if local is models.DEFERRED:
+            return self.local_metadata.get(key)
+        return local.get(key) if isinstance(local, dict) else None
+
     @property
     def is_locally_written(self) -> bool:
         """Local delivery states distinguish authored envelopes from synced own mail."""
@@ -1299,12 +1300,82 @@ class Message(
         return bool(self.delivery_possibly_accepted)
 
     @property
+    def delivery_admission_ref(self) -> DeliveryAdmissionRef | None:
+        """Return the durable fresh-effect policy and its subject, if one was declared."""
+        if self.delivery_admission_kind == DeliveryAdmission.key:
+            return None
+        return DeliveryAdmissionRef(
+            str(self.delivery_admission_kind),
+            EvidenceReference.model_validate(self.delivery_admission["subject"]),
+            self.delivery_admission["context"],
+        )
+
+    @property
     def delivery_blocked(self) -> bool:
         """Whether removal, discard, or a provider identity collision prevents a send."""
 
-        return (self.is_trashed and not self.delivery_needs_reconciliation) or bool(
-            self.local_metadata.get("delivery_conflict")
+        if (self.is_trashed or self.delivery_superseded) and not self.delivery_needs_reconciliation:
+            return True
+        return bool(self.local_fact("delivery_conflict"))
+
+    delivery_action_permission: ClassVar[str] = "send_held"
+
+    def delivery_actions(self, permissions: Collection[str]) -> list[str]:
+        """Delivery recovery verbs admitted by the held permission and retained envelope."""
+
+        if self.delivery_action_permission not in permissions:
+            return []
+        return [
+            action for action in ("retry", "acknowledge")
+            if self.delivery_resolution_error(retry=action == "retry") is None
+        ]
+
+    def delivery_error(self, permissions: Collection[str]) -> str | None:
+        """Why delivery last failed, for a viewer holding :attr:`delivery_action_permission`; else ``None``.
+
+        Settlement records the refusal in words safe for operators
+        (``safe_integration_failure``), so it is read by those who may act on it,
+        as :meth:`delivery_actions` is. Acceptance clears it; an operator's retry
+        keeps it until the next settlement.
+        """
+
+        if self.delivery_action_permission not in permissions:
+            return None
+        error = self.local_fact("delivery_error")
+        return str(error) if error else None
+
+    @property
+    def delivery_attempts(self) -> int:
+        """The provider attempts settlement has counted, ``0`` before the first; an operator's retry resets it."""
+
+        return int(self.local_fact("delivery_attempts") or 0)
+
+    def delivery_resolution_error(self, *, retry: bool) -> ValidationError | None:
+        """The retained row's admission for an operator retry or acknowledgement.
+
+        The locked mutation and the viewer's delivery-actions projection use
+        this predicate. Authorization and observed-revision checks stay with
+        their respective owners.
+        """
+
+        if (
+            self.status == self.MessageStatus.UNCERTAIN and self.scheduled_at is None
+            and self.delivery_lease_until is not None and self.delivery_lease_until > timezone.now()
+        ):
+            return DeliveryReconciliationBusy()
+        allowed = (
+            (self.MessageStatus.UNCERTAIN, self.MessageStatus.FAILED) if retry else (self.MessageStatus.UNCERTAIN,)
         )
+        if self.status not in allowed or self.delivery_blocked or retry and self.delivery_superseded:
+            return ValidationError(
+                "Retry requires a retained failed or uncertain delivery; acknowledgement requires uncertainty."
+            )
+        if retry:
+            try:
+                self.validate_delivery()
+            except ValidationError as error:
+                return error
+        return None
 
     @property
     def delivery_held(self) -> bool:
@@ -1342,6 +1413,7 @@ class Message(
         """Django model options for the message source model."""
 
         abstract = True
+        base_manager_name = "unscoped_objects"
         ordering = ("-sent_at", "sqid")
         rebac_resource_type = "messaging/message"
         constraints = (
@@ -1356,6 +1428,11 @@ class Message(
             ),
         )
         indexes = (
+            models.Index(
+                fields=("delivery_admission_kind", "-id"),
+                condition=~models.Q(delivery_admission_kind=DeliveryAdmission.key),
+                name="ix_message_delivery_admit",
+            ),
             models.Index(
                 fields=("id",), condition=models.Q(status="uncertain", delivery_operator_only=False),
                 name="ix_message_uncertain",
@@ -1378,9 +1455,9 @@ class Message(
             ),
             # Receipt scans and mark-read walk (thread, id > anchor) directly.
             models.Index(fields=("thread", "id"), name="ix_message_thread_id"),
-            # In-Reply-To / References resolution is platform-wide (a reply through
-            # account B must find the parent account A ingested), which the
-            # channel-led unique index cannot serve — this digest probe can.
+            # Cross-channel identity reads (an email's copies in other accounts, a
+            # platform's post ids) span channels, which the channel-led unique index
+            # cannot serve — this digest probe can. Reply threading stays channel-scoped.
             models.Index(
                 MD5("external_id"),
                 name="ix_message_external_id_md5",
@@ -1415,8 +1492,129 @@ class Message(
             parent__isnull=True, role="header", name__iexact=name, fragment__isnull=False,
         ).order_by("position", "pk").values_list("fragment__text", flat=True))
 
+    def reply_addresses(self, *, actor: Any = None) -> dict[str, str]:
+        """Return the addresses this message's ``Reply-To`` names, each with its display name.
+
+        The header is read through :meth:`source_header_values` with the caller's
+        access, in header order. Which entries are one address is the spelling
+        key's (``Handle.spelling_key_of``); each is returned as the header first
+        spells it, with that entry's display name: what an answer is landed on
+        (``MessageManager.compose``). An address no handle holds yet is stored and
+        sent in that spelling; an address a handle holds is sent as that handle
+        stores it, with its display name, as every recipient is. An entry is
+        trimmed of ASCII whitespace only (the folding white space and comments of
+        RFC 5322 the mail parser removes aside): one a non-ASCII space pads is
+        returned as written when the handle owner's predicate
+        (``Handle.is_email_address``) takes it as an address, a handle of its own
+        whose delivery the transport refuses, and is otherwise no address, as any
+        entry that predicate rejects. Without a ``Reply-To`` the mapping is empty;
+        whom an answer goes to without one is :meth:`reply_addressees`'s.
+        """
+
+        return _reply_to_addresses(self.source_header_values("reply-to", actor=actor))
+
+    def reply_addressees(self, *, actor: Any = None) -> ReplyAddressees:
+        """Return whom an answer to this message is addressed to, or refuse a ``Reply-To`` that names no address.
+
+        The one statement of the order: the addresses its ``Reply-To`` names (:meth:`reply_addresses`), else its
+        sender, only when it carries no ``Reply-To``. A ``Reply-To`` with anything but ASCII whitespace in it, a
+        non-ASCII space included, is carried; one that names no address is refused (``reply_to``,
+        ``reply_to_invalid``) rather than answered at the sender, which may be a relay. The header is read once,
+        with ``actor``'s access. Whether the sender can be answered is each caller's (:meth:`reply_envelope` asks the
+        handle owner's predicate).
+        """
+
+        values = self.source_header_values("reply-to", actor=actor)
+        addresses = _reply_to_addresses(values)
+        if addresses:
+            return ReplyAddressees(addresses=tuple(addresses.items()))
+        if any(value.strip(ADDRESS_WHITESPACE) for value in values):
+            raise ValidationError({"reply_to": ValidationError(
+                "The message's Reply-To names no address to answer.", code="reply_to_invalid",
+            )})
+        return ReplyAddressees(handle=self.sender)
+
+    def require_reply(self, actor: Any) -> Channel:
+        """Return the channel ``actor`` answers this message on, once they may read it and reply there.
+
+        Read on the message is decided first, so a refusal reads nothing of a
+        channel the actor may not know of; the channel is then read once, under
+        the actor, and its ``reply`` decided. Who may answer is decided here alone;
+        whether the message can be answered is :meth:`reply_envelope`'s. A
+        refusal raises ``PermissionDenied``.
+        """
+
+        if self.pk is None or self.channel_id is None or not self.with_actor(actor).has_access("read"):
+            raise PermissionDenied("Answering a message requires reading it and reply on its channel.")
+        channel = apps.get_model("messaging", "Channel").objects.with_actor(actor).filter(pk=self.channel_id).first()
+        if channel is None or not channel.has_access(channel.reply_permission):
+            raise PermissionDenied("Answering a message requires reading it and reply on its channel.")
+        return cast(Channel, channel)
+
+    def reply_envelope(self, *, actor: Any = None, channel: Channel | None = None) -> ReplyEnvelope:
+        """Return whom ``MessageManager.compose`` answers this message to, or raise why it cannot.
+
+        An answer needs a saved message with a thread and a channel (``parent``,
+        code ``reply_incomplete``). An email is answered from its channel's default
+        sender (``Channel.outbound_sender``, whose refusal is raised as it is) under
+        ``Re: <thread title>``, to whom :meth:`reply_addressees` names, read with
+        ``actor``'s access: its ``Reply-To``'s addresses, refusing one that names
+        none (``reply_to``, ``reply_to_invalid``), else its sender, refused
+        (``parent``, ``reply_unaddressed``) when it has none or one the handle
+        owner's predicate does not take as an address. A
+        ``Reply-To`` naming more than :meth:`MessageManager.recipient_limit` addresses
+        is refused (``reply_to``, ``too_many``), as a typed list of as many is. Any other
+        kind is answered by its transport's own sender: the envelope is empty.
+        ``channel`` is the transport channel when the caller has read it
+        (:meth:`require_reply`); otherwise it is read here. Who may answer is
+        :meth:`require_reply`'s.
+        """
+
+        if self.pk is None or self.thread_id is None or self.channel_id is None:
+            raise ValidationError({"parent": ValidationError(
+                "An answer needs a saved message with a thread and a channel.", code="reply_incomplete",
+            )})
+        if self.message_type != self.MessageKind.EMAIL:
+            return ReplyEnvelope()
+        if channel is None:
+            channel = cast(Channel, self.transport_channel(reason="messaging.reply_envelope"))
+        sender = channel.outbound_sender()
+        addressees = self.reply_addressees(actor=actor)
+        addresses, handle = addressees.addresses, addressees.handle
+        _require_at_most(MessageManager.recipient_limit(), "recipients",
+                         (("reply_to", tuple(address for address, _name in addresses)),))
+        if not addresses and (handle is None or not Handle.is_email_address(handle.value)):
+            # The sender an answer falls back to is checked as a Reply-To address is.
+            raise ValidationError({"parent": ValidationError(
+                "An email answer needs a Reply-To or a sender to address.", code="reply_unaddressed",
+            )})
+        title = normalize_subject(cast(Thread, self.thread).display_title)
+        return ReplyEnvelope(
+            addresses=addresses,
+            handle_id=None if addresses or handle is None else handle.pk,
+            subject=header_text(f"Re: {title}") if title else "",
+            sender=sender,
+        )
+
+    def reply_error(self, *, actor: Any = None, channel: Channel | None = None) -> ValidationError | None:
+        """Why ``MessageManager.compose`` cannot answer this message (:meth:`reply_envelope`'s refusal), or ``None``.
+
+        Side-effect free; who may answer is :meth:`require_reply`'s.
+        """
+
+        try:
+            self.reply_envelope(actor=actor, channel=channel)
+        except ValidationError as error:
+            return error
+        return None
+
     def webform_submission(self) -> WebformSubmission | None:
-        """Read the public-form envelope without interpreting it in consumers."""
+        """Read the ``webform`` envelope a form submission's message carries in its metadata.
+
+        The envelope holds the ``answers`` by question name and the
+        ``unverified_submitter_email``. Consumers read it here and never
+        interpret the metadata themselves; a message without one returns ``None``.
+        """
 
         envelope = (self.metadata or {}).get("webform")
         if not isinstance(envelope, dict) or not isinstance(envelope.get("answers"), dict):
@@ -1447,19 +1645,30 @@ class Message(
     def delete_error(self) -> str | None:
         """Only comments may be deleted; notes and automatic messages are retained."""
 
-        return self._retained_error("deleted")
+        if self.message_type != self.MessageKind.COMMENT:
+            return "Only comment messages can be deleted."
+        return None
 
     def trash_error(self) -> str | None:
-        """Only comments may be trashed; notes and automatic messages stay on record."""
+        """Only comments and received messages may be trashed; sent mail and system notes stay on record.
 
-        return self._retained_error("removed")
+        Trash is a record moderator's verb, asked on the record's own thread
+        (``ThreadedModelMixin.message_trash``, the chatter's ``can_trash``). A
+        message received there came from outside, whoever sent it (an answer that
+        its threading headers placed on the chatter, or anything mailed with a
+        chatter mail's Message-ID), so its moderator may take it off as a comment.
+        A record's chatter thread has no channel, nor has one a record merge folded
+        in: a message whose own thread has one is mail in a mailbox's conversation
+        that an earlier version merged into the record, and stays its owner's.
+        """
 
-    def _retained_error(self, verb: str) -> str | None:
-        """Return why this message is a retained record that no removal verb may take."""
-
-        if self.message_type != self.MessageKind.COMMENT:
-            return f"Only comment messages can be {verb}."
-        return None
+        if self.message_type == self.MessageKind.COMMENT:
+            return None
+        if self.thread_id is not None and cast(Thread, self.thread).channel_id is not None:
+            return "Mail in its owner's own mailbox conversation stays theirs to remove."
+        if self.direction == self.Direction.INBOUND:
+            return None
+        return "Only comments and received messages can be removed."
 
     def can_trash(self, *, moderate_access: bool) -> bool:
         """Return whether a record moderator may move this comment to the trash."""
@@ -1552,7 +1761,7 @@ class Message(
                 .select_related("handle")
                 .order_by("pk")
             )
-        user_id = getattr(user, "pk", None)
+        user_id = (user.pk if user is not None else None)
         grouped: dict[str, list[Any]] = {}
         for reaction in reactions:
             grouped.setdefault(str(reaction.reaction), []).append(reaction)
@@ -1592,7 +1801,7 @@ class Message(
     def sender_name(self) -> str:
         """Return the actor-visible sender label, using its selected SQL value."""
 
-        annotated = getattr(self, "_sender_name", None)
+        annotated = self.__dict__.get("_sender_name", None)
         if annotated is not None:
             return str(annotated)
         actor = self.actor() or current_actor()
@@ -1611,7 +1820,7 @@ class Message(
     def thread_title(self) -> str:
         """Return the readable thread title selected by the inbox projection."""
 
-        annotated = getattr(self, "_thread_title", None)
+        annotated = self.__dict__.get("_thread_title", None)
         if annotated is not None:
             return str(annotated)
         actor = self.actor() or current_actor()
@@ -1645,7 +1854,7 @@ class Message(
     def channel_vendor_name(self) -> str:
         """Return the readable channel vendor selected by the inbox projection."""
 
-        annotated = getattr(self, "_channel_vendor_name", None)
+        annotated = self.__dict__.get("_channel_vendor_name", None)
         if annotated is not None:
             return str(annotated)
         actor = self.actor() or current_actor()
@@ -1677,7 +1886,7 @@ class Message(
         the GraphQL resolver and displays never re-derive which part is the title.
         """
 
-        annotated = getattr(self, "_title_text", None)
+        annotated = self.__dict__.get("_title_text", None)
         if annotated is not None:
             # A list-scale read annotated the title in SQL (with_title_text) —
             # Coalesce makes "" the no-title value, so None only means unannotated.
@@ -1748,16 +1957,19 @@ class Message(
         self.revision = row.revision
         return row
 
+    # A row's str is its preview, so an error report (DEBUG off) hides every local from here down, for any mail.
+    @sensitive_variables()
     def deliver(self) -> bool:
         """Queue this outbound message through messaging's fenced delivery owner.
 
-        This is the consumer seam: callers compose and persist the message,
-        envelope participants, and parts, then call ``message.deliver()``. The
-        transport always runs through ``angee.jobs``, never in the request.
+        The transport always runs through ``angee.jobs``, never in the request.
         """
 
         return queue_message_delivery(self)
 
+    # The operator's verbs hold the row, whose str is its preview: an error report (DEBUG off)
+    # hides every local from here down, the manager's resolution and Django's save included.
+    @sensitive_variables()
     def acknowledge_delivery(self, *, actor: Any, expected_revision: int) -> Any:
         """Confirm an uncertain provider effect as sent without making another call."""
 
@@ -1765,6 +1977,7 @@ class Message(
             self, actor=actor, expected_revision=expected_revision, retry=False,
         )
 
+    @sensitive_variables()
     def retry_delivery(self, *, actor: Any, expected_revision: int) -> Any:
         """Retry FAILED, or explicitly accept repeat-effect risk for UNCERTAIN."""
 
@@ -1814,7 +2027,6 @@ class ThreadNotification(AuditMixin, AngeeDataModel, concrete=True):
     Every account told under inbox or email policy gets a delivery row, including
     explicit followers; acknowledgement and the follower cursor remain independent.
     """
-
 
     class NotificationType(models.TextChoices):
         """How this notification should be delivered."""
@@ -1892,7 +2104,7 @@ class ThreadNotification(AuditMixin, AngeeDataModel, concrete=True):
         return prefetched(self, _MESSAGE_POINTER, lambda: type(self).message_pointers_prefetch(actor))
 
 
-class Fragment(AuditMixin, AngeeDataModel, concrete=True):
+class Fragment(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
     """A content-addressed text node shared across messages.
 
     Email threads re-quote the same paragraphs in every reply; a hashed shared row
@@ -1908,7 +2120,6 @@ class Fragment(AuditMixin, AngeeDataModel, concrete=True):
     the row is reached only through a readable Part and is never enumerable on its
     own, mirroring storage's unscoped ``MimeType`` catalogue.
     """
-
 
     class FragmentKind(models.TextChoices):
         """What a fragment of text is."""
@@ -1934,14 +2145,22 @@ class Fragment(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     objects = FragmentManager()
+    unscoped_objects = FragmentUnscopedManager()
+    immutable_fields = ("text", "hash", "kind")
 
     class Meta:
         """Django model options for the fragment source model."""
 
         abstract = True
+        base_manager_name = "unscoped_objects"
         # No rebac_resource_type: a content-addressed shared row is unscoped
         # substrate, gated through the owning Part/Message (see the class docstring).
         indexes = (GinIndex(fields=("search",), name="ix_fragment_search"),)
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        if self._allowed_immutable_fields.intersection(self.immutable_fields):
+            raise ValidationError("Fragment content is immutable.")
+        super().save(*args, **kwargs)
 
     def part_count(self) -> int:
         """Return how many actor-readable parts use this fragment."""
@@ -1975,7 +2194,6 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
     inline document (``disposition=inline`` with a filename and a document type, as
     forwarded bills arrive); inline images are ``disposition=inline`` + ``cid``.
     """
-
 
     class Disposition(models.TextChoices):
         """How a part is presented."""
@@ -2034,11 +2252,13 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
     )
 
     objects = PartManager()
+    unscoped_objects = PartUnscopedManager()
 
     class Meta:
         """Django model options for the part source model."""
 
         abstract = True
+        base_manager_name = "unscoped_objects"
         ordering = ("message", "position", "sqid")
         rebac_resource_type = "messaging/part"
         constraints = (
@@ -2048,6 +2268,32 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
                 name="uq_part_message_title",
             ),
         )
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        if self._state.adding and self.file_id is None and is_new_message_content(self.message_id):
+            super().save(*args, **kwargs)
+            return
+        fields = kwargs.get("update_fields")
+        if fields is not None and PART_CONTENT_FIELDS.isdisjoint(fields):
+            super().save(*args, **kwargs)
+            return
+        using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=using):
+            previous = (
+                type(self)._base_manager.using(using).filter(pk=self.pk).values_list(
+                    "message_id", "parent_id", "file_id",
+                ).first()
+                if not self._state.adding else None
+            )
+            old_message, old_parent, old_file = previous or (None, None, None)
+            if self.file_id != old_file:
+                lock_content_files(using=using, file_ids=(self.file_id,))
+            invalidate_author_proof(
+                using=using,
+                message_ids=(old_message, self.message_id),
+                parent_ids=(old_parent, self.parent_id),
+            )
+            super().save(*args, **kwargs)
 
     def __str__(self) -> str:
         """Return the part type for Django displays."""
@@ -2063,7 +2309,6 @@ class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
     ``fragment`` (the shared content-addressed text) and a ``confidence``; both
     direction indexes back the bulk BFS.
     """
-
 
     class EdgeKind(models.TextChoices):
         """The type of cross-message relation.
@@ -2126,78 +2371,165 @@ class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
         return f"{self.src_id} -{self.kind}-> {self.dst_id}"
 
 
-class Participant(AuditMixin, AngeeDataModel, concrete=True):
-    """A Handle-keyed membership of a thread/message — the queryable recipient row.
+class Recipient(AuditMixin, AngeeDataModel, concrete=True):
+    """One mailbox of a handle a message is addressed to, in one envelope role: the queryable recipient row.
 
-    The raw to/cc/bcc stays in ``Message.metadata`` as the lossless source; this is
-    its queryable projection, so the inbox can group/filter by participant.
-    One row states one fact: a handle's role on a message, or, without a message,
-    in a thread. A merge moving a handle's rows onto one already stating the same
-    fact drops the moved copy (``merge_identity``).
+    The raw To/Cc/Bcc stays in ``Message.metadata`` as the lossless source; this is
+    its queryable projection, so the inbox can group and filter by recipient. The
+    sender is ``Message.sender``, never a row here. ``thread`` is its message's
+    thread, set by :meth:`save` on insert and moved with the message by
+    ``MessageManager.correct_source_thread``. A handle merge keeps the row on the
+    handle it names; readers resolve ``handle`` through the handle's merge redirect.
+    ``address`` is the spelling a writer was handed for the handle, which the
+    message is mailed at (:attr:`envelope_address`); readers and search still go by
+    the handle, so a system mail to two addresses merged into one handle lists that
+    handle twice in its role, a row for each address.
     """
 
-    merge_identity = (("message", "handle", "role"), ("thread", "handle", "role"))
+    merge_policies: ClassVar[Mapping[str, Any]] = {"handle": MergePolicy.KEEP}
 
-    class ParticipantRole(models.TextChoices):
-        """The RFC-5322 envelope role of a participant."""
+    class RecipientRole(models.TextChoices):
+        """The RFC-5322 envelope role of a recipient."""
 
-        FROM = "from", "From"
         TO = "to", "To"
         CC = "cc", "Cc"
         BCC = "bcc", "Bcc"
 
-    sqid_prefix = "ptp_"
+    sqid_prefix = "rcp_"
     thread = models.ForeignKey(
         "messaging.Thread",
         null=True,
         blank=True,
         on_delete=models.CASCADE,
-        related_name="participants",
+        related_name="recipients",
     )
     message = models.ForeignKey(
         "messaging.Message",
-        null=True,
-        blank=True,
         on_delete=models.CASCADE,
-        related_name="participants",
+        related_name="recipients",
     )
     handle = models.ForeignKey(
         "parties.Handle",
         on_delete=models.CASCADE,
-        related_name="participations",
+        related_name="recipient_rows",
     )
-    role = StateField(choices_enum=ParticipantRole, default=ParticipantRole.TO)
-    joined_at = models.DateTimeField(null=True, blank=True)
-    left_at = models.DateTimeField(null=True, blank=True)
+    role = StateField(choices_enum=RecipientRole, default=RecipientRole.TO)
+    address = models.CharField(max_length=512, blank=True, default="", db_default="", editable=False)
+    """The address the caller handed for this recipient, as its recipient rule cleaned it
+    (``MessageManager.clean_recipient``), which the transport carries (one it cannot is refused before anything
+    is written, ``email.require_carried``): a spelling of the handle's address
+    or of a handle merged into it (``Handle.is_spelling_of(..., merged=True)``): the bound for every writer,
+    of which system mail alone records a merged handle's address, so it goes there while the row is on the
+    survivor (``MessageManager._land_addressees``); the reader (:attr:`envelope_address`) refuses a system
+    mail whose recorded address its handle's merges no longer name, and mails a person's at the handle.
+    Empty for a recipient no
+    caller handed as an address (one a reply inherits from its parent, one known only as a handle, an
+    ingested one), which is mailed at the handle's own ``value``. It leaves with the row: with its handle,
+    its message and a channel's purge."""
+    addressed_handle: Any = None
+    """Not stored: the handle owning :attr:`address` before the merge redirect the compose writer followed to
+    :attr:`handle` (``HandleManager.find_identity_owners``), given for one save so its check reads nothing."""
 
     class Meta:
-        """Django model options for the participant source model."""
+        """Django model options for the recipient source model."""
 
         abstract = True
         ordering = ("role", "sqid")
-        rebac_resource_type = "messaging/participant"
+        rebac_resource_type = "messaging/recipient"
         constraints = (
-            # One row per envelope fact; the write path dedupes a repeated
-            # address, the constraint keeps a concurrent rebuild honest.
+            # One row per mailbox of a handle in a role. The writer
+            # (``MessageManager._write_recipients``) owns the dedup by spelling, so
+            # two spellings of one address are one row; this is the backstop on the
+            # exact text, keeping a concurrent rebuild honest.
             models.UniqueConstraint(
-                fields=("message", "handle", "role"),
-                condition=models.Q(message__isnull=False),
-                name="uq_participant_message_handle_role",
-            ),
-            models.UniqueConstraint(
-                fields=("thread", "handle", "role"),
-                condition=models.Q(message__isnull=True),
-                name="uq_participant_thread_handle_role",
+                fields=("message", "handle", "role", "address"),
+                name="uq_recipient_message_handle_role_address",
             ),
         )
 
     def __str__(self) -> str:
-        """Return a readable participant label for Django displays."""
+        """Return a readable recipient label for Django displays."""
 
         return f"{self.handle_id} ({self.role})"
 
+    @property
+    def envelope_address(self) -> str:
+        """The address this row is mailed at: :attr:`address` while it spells the handle's address, else the handle's
+        own ``value``.
 
-class Reaction(AuditMixin, AngeeDataModel, concrete=True):
+        A recorded address of a handle merged into this row's handle is read once to confirm it. A recorded address
+        that neither names (the merge it was written under reverted, a row written past :meth:`save`), or that carries
+        surrounding ASCII whitespace, is read as its message's channel says. On the system channel
+        (``Channel.system_only``, asked only here, one read of the channel), and for a message whose channel is gone,
+        which the reader cannot tell from system mail, the whole message is refused, an ``IntegrationError`` settled as
+        its stored delivery reason, so system mail is exact or not sent and never reaches the kept handle's mailbox.
+        A person's row, which records only spellings of its own handle and follows the handle, is mailed at its
+        handle's ``value`` with a warning naming the row. Mail never goes where its handle's merges do not name.
+        """
+
+        handle = self.handle
+        if self.address and not self._names_its_handle():
+            channel = self.message.channel
+            if channel is None or channel.system_only:
+                raise IntegrationError("A recipient of this message no longer names the address it was written for.")
+            logger.warning("Recipient %s holds an address its handle does not name; it is mailed at the handle's own.",
+                           self.pk)
+            return str(handle.value)
+        return self.address or str(handle.value)
+
+    def clean(self) -> None:
+        """Validate the row as :meth:`save` does: an ``address`` is a spelling of its handle's address, or of a handle
+        merged into it, as written."""
+
+        super().clean()
+        self._require_its_address()
+
+    def _names_its_handle(self) -> bool:
+        """Whether :attr:`address` is written as itself and spells the handle's address or one merged into it.
+
+        Its own spelling and the writer's :attr:`addressed_handle` are checked in memory: that handle spells the address
+        and redirects to this row's handle, as a fold leaves every handle it merged. Otherwise the handle owner reads
+        the handles merged into the survivor of this row's handle, once: the handle itself while it is live, else its
+        survivor (``canonical``, read only then), since merging the row's handle away re-points every handle merged
+        into it at that survivor.
+        """
+
+        address, handle, owner = self.address, self.handle, self.addressed_handle
+        if address != address.strip(ADDRESS_WHITESPACE):
+            return False
+        if handle.is_spelling_of(address):
+            return True
+        if owner is not None and owner.merged_into_id == handle.pk and owner.is_spelling_of(address):
+            return True
+        survivor = handle if handle.merged_into_id is None else handle.canonical()
+        return bool(survivor.is_spelling_of(address, merged=True))
+
+    def _require_its_address(self) -> None:
+        if self.address and not self._names_its_handle():
+            raise ValidationError({"address": ValidationError(
+                "A recipient's address is a spelling of its handle's address, or of a handle merged into it, as "
+                "written.",
+                code="not_its_handle",
+            )})
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Insert the row on its message's thread; a different ``thread`` raises ``ValueError``.
+
+        Pass ``message=`` (the instance) so the message is not read again, and ``handle=`` when ``address`` is set, so
+        the handle is not read either. An ``address`` that is not a spelling of the handle's address raises
+        ``ValidationError`` on ``address`` before anything is written.
+        """
+
+        self._require_its_address()
+        if self._state.adding:
+            thread_id = self.message.thread_id
+            if self.thread_id is not None and self.thread_id != thread_id:
+                raise ValueError("A recipient row is on its message's thread.")
+            self.thread_id = thread_id
+        super().save(*args, **kwargs)
+
+
+class Reaction(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """One attributed reaction to a message, keyed by the reactor's parties ``Handle``.
 
     This is the single per-actor reaction store: ``MessageManager.set_reaction``
@@ -2277,7 +2609,6 @@ class Reaction(AuditMixin, AngeeDataModel, concrete=True):
 
 class MessageStar(AuditMixin, AngeeDataModel, concrete=True):
     """A user's Odoo-style star/favorite marker on a message."""
-
 
     sqid_prefix = "msr_"
     message = models.ForeignKey(

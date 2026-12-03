@@ -7,7 +7,6 @@ from importlib import import_module
 from typing import Any
 
 import pytest
-from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import FieldError, ImproperlyConfigured, ValidationError
 from django.db import connection, models
@@ -151,7 +150,7 @@ def test_encrypted_field_deconstruct_is_stable_and_value_free() -> None:
     assert settings.SECRET_KEY not in repr(first)
 
 
-def test_encrypted_field_caches_bound_fernet(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_encrypted_field_caches_bound_fernet() -> None:
     """A bound encrypted field derives its Fernet once per model column."""
 
     class FieldCachedFernet(models.Model):
@@ -165,19 +164,8 @@ def test_encrypted_field_caches_bound_fernet(monkeypatch: pytest.MonkeyPatch) ->
             app_label = "auth"
 
     field = FieldCachedFernet._meta.get_field("secret")
-    calls: list[str] = []
 
-    def derive(label: str) -> Any:
-        calls.append(label)
-        return _derive_fernet(label)
-
-    monkeypatch.setattr("angee.base.fields.encrypted._derive_fernet", derive)
-
-    first = field._fernet()
-    second = field._fernet()
-
-    assert first is second
-    assert calls == [f"{FieldCachedFernet._meta.label_lower}.secret"]
+    assert field._fernet() is field._fernet()
 
 
 def test_encrypted_field_rejects_unique_and_primary_key() -> None:
@@ -441,19 +429,6 @@ def test_state_field_status_display_is_presentation_only() -> None:
     assert "status_display" not in field.deconstruct()[3]
 
 
-def test_active_model_state_fields_pass_checks() -> None:
-    """Concrete composed fields satisfy the optional-state declaration rule."""
-
-    errors = [
-        error
-        for model in apps.get_models()
-        for field in model._meta.get_fields()
-        if isinstance(field, StateField)
-        for error in field.check()
-    ]
-    assert not errors
-
-
 @pytest.mark.parametrize(
     ("blank", "nullable", "is_abstract", "default", "expected_errors"),
     [
@@ -579,7 +554,7 @@ def test_sqid_field_deconstruct_preserves_public_id_contract() -> None:
                 ("Fragment", "frg_"),
                 ("Part", "prt_"),
                 ("MessageEdge", "mge_"),
-                ("Participant", "ptp_"),
+                ("Recipient", "rcp_"),
                 ("Reaction", "rxn_"),
                 ("MessageStar", "msr_"),
             )

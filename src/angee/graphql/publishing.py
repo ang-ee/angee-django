@@ -3,13 +3,16 @@
 ``angee.base.signals`` observes owner writes. This adapter projects each
 observation of a declared feed (a model with a ``changes`` subscription) into a
 :class:`ChangePayload` and queues its channel-layer delivery on commit, after
-local observers queued theirs.
+local observers queued theirs. A model's feed is its own or, for an MTI child
+without one, its nearest ancestor's (:func:`change_feed`): the child's rows share
+that ancestor's primary key and public id, so its writes publish there as rows
+of the ancestor, and resource metadata points the child's reads at that feed.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Iterable, Mapping
+from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
@@ -20,9 +23,9 @@ from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import models, transaction
 
-from angee.base.refs import RecordRef, record_view_refs
+from angee.base.lineage import concrete_lineage, nearest_lineage_model
 from angee.base.signals import ModelChange, change_observed, connect_observers, disconnect_observers
-from angee.graphql.events import ChangePayload, ChangeRelatedRecord, ReadableFields
+from angee.graphql.events import ChangePayload, ReadableFields
 from angee.graphql.mixins import ChangeBroadcastMixin
 from angee.graphql.sdl import PUBLISHERS_ARTIFACT
 
@@ -36,6 +39,21 @@ def change_group(model: type[models.Model]) -> str:
     """Return the channel-layer group name for ``model`` changes."""
 
     return f"angee.changes.{model._meta.app_label}.{model._meta.model_name}"
+
+
+def change_feed(model: type[models.Model]) -> type[models.Model] | None:
+    """Return the declared feed carrying ``model``'s rows: its own, else its nearest MTI ancestor's."""
+
+    return nearest_lineage_model(model, _publisher_fields)
+
+
+def _inheriting_children(model: type[models.Model]) -> tuple[type[models.Model], ...]:
+    """Return the MTI descendants of ``model`` whose writes publish on its feed."""
+
+    return tuple(
+        child for child in concrete_lineage(model)
+        if child is not model and issubclass(child, model) and change_feed(child) is model
+    )
 
 
 def connect_change_publishers(metadata: Mapping[str, list[str]] | None = None) -> tuple[type[models.Model], ...]:
@@ -79,7 +97,8 @@ def connect_publishers(
 ) -> None:
     """Declare ``model`` a transport feed, upgrading any local-only observation.
 
-    Writes through an MTI parent class are observed as writes of this feed's rows.
+    Writes through an MTI parent class are observed as writes of this feed's rows,
+    and so are writes through an MTI child without a feed of its own.
     The adapter projects feeds after every local observer of a write has run.
     """
 
@@ -87,6 +106,8 @@ def connect_publishers(
     _publisher_fields[model] = readable_fields if callable(readable_fields) else frozenset(readable_fields)
     change_observed.connect(_on_change_observed, weak=False, dispatch_uid="angee.graphql.changes")
     connect_observers(model, include_parents=include_parents)
+    for child in _inheriting_children(model):
+        connect_observers(child)
 
 
 def disconnect_publishers(model: type[models.Model]) -> bool:
@@ -96,7 +117,10 @@ def disconnect_publishers(model: type[models.Model]) -> bool:
     feed restores prior state through this seam.
     """
 
+    children = _inheriting_children(model) if model in _publisher_fields else ()
     _publisher_fields.pop(model, None)
+    for child in children:
+        disconnect_observers(child)
     return disconnect_observers(model)
 
 
@@ -114,13 +138,14 @@ def validate_channel_layer() -> None:
     so a configured ``CELERY_BROKER_URL`` means a worker process broadcasts.
     """
 
-    layer_config = getattr(settings, "CHANNEL_LAYERS", {}).get("default", {})
+    layer_config = settings.CHANNEL_LAYERS.get("default", {})
     backend = layer_config.get("BACKEND", "")
     if backend != _INMEMORY_CHANNEL_LAYER:
         return
-    if getattr(settings, "ANGEE_GRAPHQL_ALLOW_INMEMORY_CHANNEL_LAYER", False) is True:
+    if settings.ANGEE_GRAPHQL_ALLOW_INMEMORY_CHANNEL_LAYER is True:
         return
-    if getattr(settings, "DEBUG", False) is True and not getattr(settings, "CELERY_BROKER_URL", None):
+    # Celery broker settings are optional when the jobs addon is absent.
+    if settings.DEBUG is True and not getattr(settings, "CELERY_BROKER_URL", None):
         return
     raise ImproperlyConfigured(
         "channels.layers.InMemoryChannelLayer cannot deliver GraphQL changes across processes. "
@@ -131,14 +156,16 @@ def validate_channel_layer() -> None:
 
 
 def _on_change_observed(sender: type[models.Model], *, payload: ModelChange, **kwargs: Any) -> None:
-    """Project one observed write of a declared feed and queue its delivery on commit.
+    """Project one observed write onto its feed and queue its delivery on commit.
 
-    The row's broadcast policy (:class:`ChangeBroadcastMixin`) is read while the
-    row is live, so a delete keeps the same boundary.
+    A write through an MTI child without a feed of its own publishes as a row of
+    the ancestor's feed. Its delete is left to the ancestor row, which Django
+    deletes with it. The row's broadcast policy (:class:`ChangeBroadcastMixin`) is
+    read while the row is live, so a delete keeps the same boundary.
     """
 
-    fields = _publisher_fields.get(sender)
-    if fields is None or not payload.broadcasts:
+    feed = change_feed(sender)
+    if feed is None or not payload.broadcasts or (feed is not sender and payload.action == "delete"):
         return
     instance = payload.instance
     if isinstance(instance, ChangeBroadcastMixin) and not instance.broadcasts_changes():
@@ -147,31 +174,13 @@ def _on_change_observed(sender: type[models.Model], *, payload: ModelChange, **k
         instance,
         action=payload.action,
         update_fields=payload.changed_fields,
-        readable_fields=fields,
+        readable_fields=_publisher_fields[feed],
         field_values=payload.changed_values,
     )
-    _queue_transport(sender, replace(projected, id=payload.id, occurrence_id=payload.occurrence_id))
-
-
-def broadcast_related_records(records: Iterable[models.Model]) -> None:
-    """Refresh derived record reads after a source change, without observing another write.
-
-    Only declared record feeds transport these identity-only invalidations,
-    including inherited views when the canonical model has no feed. Their normal
-    subscriber read policy applies; private source models gain no feed.
-    """
-
-    for reference in record_view_refs(*(RecordRef.from_instance(record) for record in records)):
-        model = apps.get_model(reference.model_label)
-        if model not in _publisher_fields:
-            continue
-        payload = ChangePayload.from_instance(
-            model(pk=reference.object_id), action="update", update_fields=None, broadcasts=False,
-        )
-        _queue_transport(model, replace(
-            payload, id=reference.public_id, broadcasts=True,
-            related_records=(ChangeRelatedRecord(reference.model_label, reference.public_id),),
-        ))
+    _queue_transport(
+        feed,
+        replace(projected, model=feed._meta.label, id=payload.id, occurrence_id=payload.occurrence_id),
+    )
 
 
 def _queue_transport(model: type[models.Model], payload: ChangePayload) -> None:
@@ -187,10 +196,16 @@ def _queue_transport(model: type[models.Model], payload: ChangePayload) -> None:
 def _broadcast(model: type[models.Model], payload: dict[str, Any]) -> None:
     """Send ``payload`` to the model's channel-layer change group."""
 
+    broadcast_group(change_group(model), payload)
+
+
+def broadcast_group(group: str, payload: dict[str, Any]) -> None:
+    """Send one change notification through the shared channel-layer transport."""
+
     layer = change_channel_layer()
     if layer is None:
         return
     async_to_sync(layer.group_send)(
-        change_group(model),
+        group,
         {"type": "angee.change", "payload": payload},
     )

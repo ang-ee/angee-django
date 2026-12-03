@@ -4,6 +4,7 @@ import { holdsPermission, type ModelMetadata, type Row } from "@angee/metadata";
 import type { ComposedContainerChild } from "../../runtime";
 import { pageChildren, type FieldDescriptor } from "../page";
 import { rowDependentChildren } from "./container-admission";
+import { isFieldVisible, resolveField, type FormValues } from "./form-view-model";
 
 export interface RecordRailField {
   field: FieldDescriptor;
@@ -70,26 +71,60 @@ function assertUniqueRailGroups(groups: readonly RecordRailGroupProps[]): void {
   }
 }
 
-/** Only the server-authorized, projected rows reach the record rail, from the children the record admits. */
-export function visibleRecordRailGroups(
+/**
+ * The rail groups `record`'s form holds, each with only the rows it holds: the one place the rail's
+ * conditions on the record are decided. A group is held where `admits`, the form's container
+ * admission, admits its row-decided child (`containerChild`) and the record holds the group's
+ * `permission` and its child's (`holdsPermission`); a row, where the record also holds the row's
+ * `permission` and `metadata` reads the row's field. The fields the form checks and saves read it,
+ * and so does the rail's display (`visibleRecordRailGroups`), which then leaves out the rows hidden
+ * for the form's values. Two alternatives the record admits together (two impl children for its
+ * impl) still clash, whatever their permissions.
+ */
+export function displayedRailGroups(
   groups: readonly ContributedRailGroup[],
-  record: Row | null,
+  record: Row,
+  admits: (child: string, record: Row) => boolean,
   metadata: ModelMetadata | null,
-  admits: (child: string, record: Row) => boolean = () => true,
 ): readonly ContributedRailGroup[] {
-  if (!record) return [];
   const admitted = groups.filter((group) => group.containerChild === undefined || admits(group.containerChild, record));
-  // Two alternatives a record admits together (two impl children for its impl) still clash.
   assertUniqueRailGroups(admitted);
   return admitted.flatMap((group) => {
     if (group.permission && !holdsPermission(record, group.permission)) return [];
     if (group.childPermission && !holdsPermission(record, group.childPermission)) return [];
-    const fields = (group.fields ?? []).filter(({ field, permission }) =>
-      !field.hidden
-      && (!permission || holdsPermission(record, permission))
-      && Boolean(metadata?.fields[field.name])
-      && metadata?.fields[field.name]?.readable !== false,
-    );
+    return [{ ...group, fields: (group.fields ?? []).filter((row) => {
+      const fieldMetadata = metadata?.fields[row.field.name];
+      return Boolean(fieldMetadata) && fieldMetadata?.readable !== false
+        && (!row.permission || holdsPermission(record, row.permission));
+    }) }];
+  });
+}
+
+/**
+ * Only the server-authorized, projected rows reach the record rail: those the record displays
+ * (`displayedRailGroups`); of those, a field shows as the sheet's do:
+ * visible for the form's `values` (its `showWhen`, resolved through `resolve`) and not `hidden`.
+ * Where the sheet's own declared fields (`declared`) hold one of the row's name, that declaration
+ * decides whether the row is visible, through its `showWhen` and `resolve`; the row's own descriptor
+ * decides only how it presents (its label, its widget, its own `hidden`). A row the sheet does not
+ * declare decides both itself: one rail row never decides another's. A group left with no field and
+ * no content is dropped, and without a record (an edit's, while it loads) the rail shows no group.
+ */
+export function visibleRecordRailGroups(
+  groups: readonly ContributedRailGroup[],
+  record: Row | null,
+  values: FormValues,
+  metadata: ModelMetadata | null,
+  admits: (child: string, record: Row) => boolean = () => true,
+  declared: readonly FieldDescriptor[] = [],
+): readonly ContributedRailGroup[] {
+  if (!record) return [];
+  return displayedRailGroups(groups, record, admits, metadata).flatMap((group) => {
+    const fields = (group.fields ?? []).flatMap((row) => {
+      const field = resolveField(row.field, values);
+      const owner = declared.find((candidate) => candidate.name === row.field.name);
+      return isFieldVisible(owner ? resolveField(owner, values) : field, values) && !field.hidden ? [{ ...row, field }] : [];
+    });
     return fields.length > 0 || group.content != null ? [{ ...group, fields }] : [];
   });
 }

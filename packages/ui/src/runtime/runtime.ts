@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { createElement, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useMatches, useRouterState } from "@tanstack/react-router";
 import type {
   MessageResources,
@@ -25,6 +25,7 @@ import { createAngeeI18nInstance } from "./i18n";
 import {
   createRouteHref,
   recordMatchValues,
+  REFINE_CREATE_ID,
   type RouteHref,
   type RouteHrefSearch,
   type RuntimeResourceRoutes,
@@ -34,8 +35,11 @@ import type { DashboardRegistry } from "../dashboard/headless";
 import type { ThemeContribution } from "../theme";
 import type { StatusToneMap } from "../widgets/status-tones";
 import { setHumanDateLocale } from "../widgets/date-format";
+import { IdempotencyKeyStore, IdempotencyKeyStoreContext } from "../lib/idempotency-key";
 
 /**
+ * The sign-in URL of a runtime that composes no `auth.login` route (a workshop,
+ * a bare test); a composed `auth.login` route's declaration owns it otherwise.
  * @kind null
  * @reason Runtime infrastructure: composition, state, validation or lifecycle support without rendered anatomy.
  */
@@ -106,6 +110,8 @@ export type ResourceRecordHrefLookup = (
 export interface AppRuntime {
   /** The selected app's brand, else the deployment's; rail, sign-in and document title show it. */
   brand: RuntimeBrand | null;
+  /** The brand only stands in for an undeclared one (the first rail root's label and icon). */
+  brandFallback?: true;
   /** The selected app's rail roots, null showing every root; this shapes navigation, never server access. */
   rail: readonly string[] | null;
   /** The selected app's desktop rail default; a saved expansion preference takes precedence. */
@@ -136,7 +142,7 @@ export interface AppRuntime {
   routesByResource: Readonly<Record<string, RuntimeResourceRoutes>>;
   /** Resolve a composed route name to an encoded href. */
   routeHref: RouteHref;
-  /** App-owned sign-in destination shared by auth gates and chrome. */
+  /** The sign-in destination auth gates and chrome share: the `auth.login` route's path. */
   loginPath: string;
   /** Installed theme catalogue composed from addon contributions. */
   themes: readonly ThemeContribution[];
@@ -172,6 +178,8 @@ export interface RuntimeAuthUser {
   id: string;
   name: string;
   username?: string;
+  /** Session-user fact; absent on identity payloads that did not select it. */
+  hasUsablePassword?: boolean;
   email?: string;
   roles?: readonly string[];
   /**
@@ -219,6 +227,7 @@ export interface RuntimeViewAs {
   viewAs: { userId: string } | null;
   currentUser: RuntimeAuthUser | null;
   realUser: RuntimeAuthUser | null;
+  /** The people the real user may preview: a read of their own, empty until it answers. */
   viewablePeople: readonly RuntimeAuthUser[];
   enter: (userId: string) => void;
   exit: () => void;
@@ -307,6 +316,10 @@ export function AppRuntimeProvider(props: {
 }): React.ReactNode {
   const { runtime } = props;
   const parent = RuntimeContext.useMaybe();
+  // The root provider holds the runtime's idempotency keys, as the app's query client is held once.
+  const parentKeys = useContext(IdempotencyKeyStoreContext);
+  const [ownKeys] = useState(() => parentKeys ? null : new IdempotencyKeyStore());
+  const keys = parentKeys ?? ownKeys!;
   const [languageRevision, setLanguageRevision] = useState(0);
   const value = useMemo<AppRuntime>(
     () => ({ ...EMPTY_RUNTIME, ...(parent ?? {}), ...runtime }),
@@ -314,6 +327,11 @@ export function AppRuntimeProvider(props: {
   );
   // Set before descendants render: the formatter API is pure and has no hook.
   if (value.i18n?.language) setHumanDateLocale(value.i18n.language);
+  // The keys belong to the person signed in (the real one during a preview, whose writes are
+  // refused): another person forgets them. The provider that supplies `auth` says who that is.
+  const suppliesAuth = runtime.auth !== undefined;
+  const actor = value.auth.viewAs?.realUser?.id ?? value.auth.user?.id ?? "";
+  useEffect(() => { if (suppliesAuth) keys.setActor(actor); }, [actor, keys, suppliesAuth]);
   useEffect(() => {
     const i18n = value.i18n;
     if (!i18n?.on || !i18n.off) return;
@@ -324,7 +342,10 @@ export function AppRuntimeProvider(props: {
     i18n.on("languageChanged", onLanguageChanged);
     return () => { i18n.off?.("languageChanged", onLanguageChanged); };
   }, [value.i18n]);
-  return RuntimeContext.Provider({ value, children: props.children });
+  return RuntimeContext.Provider({
+    value,
+    children: parentKeys ? props.children : createElement(IdempotencyKeyStoreContext.Provider, { value: keys }, props.children),
+  });
 }
 
 /** The merged runtime, or the empty runtime when unprovided.
@@ -340,6 +361,17 @@ export function useAppRuntime(): AppRuntime {
  */
 export function useRuntimeBrand(): RuntimeBrand | null {
   return useAppRuntime().brand ?? null;
+}
+
+/**
+ * The brand a deployment, an app or a menu root declared; null when the
+ * selection's brand only stands in for a missing one. Chrome that fronts the
+ * brand over several apps (the app chooser and the rail caption) reads this.
+ * @owner AppChooser
+ */
+export function useDeclaredBrand(): RuntimeBrand | null {
+  const { brand, brandFallback } = useAppRuntime();
+  return brandFallback ? null : brand ?? null;
 }
 
 /** Preview state injected by the app; absent injection leaves preview inactive.
@@ -378,12 +410,12 @@ export function useFormOverride(resource: string): FormOverrideMap[string] | und
  * @owner RecordReference
  */
 export function useResourceRoute(resource: string, search?: RouteHrefSearch): string | undefined {
-  const route = useResourceRoutes(resource);
+  const collection = useResourceRoutes(resource)?.collection;
   const routeHref = useAppRuntime().routeHref;
-  return route ? routeHref.maybe(route.collection, undefined, search) : undefined;
+  return collection ? routeHref.maybe(collection, undefined, search) : undefined;
 }
 
-function useResourceRoutes(resource: string): RuntimeResourceRoutes | undefined {
+export function useResourceRoutes(resource: string): RuntimeResourceRoutes | undefined {
   const metadata = useSchemaFieldMetadata();
   const canonicalResource = useMemo(() => {
     if (!resource) return "";
@@ -407,14 +439,10 @@ export function useResourceRecordHref(
   const routeHref = useAppRuntime().routeHref;
   return useMemo(
     () =>
-      routes?.record === undefined
+      !routes?.record && !routes?.currentRecord
         ? undefined
-        : (id: string, row?: Readonly<Record<string, unknown>>) => {
-          const record = recordDestination(routes, row);
-          return record ? routeHref.maybe(record.name, {
-            [record.param]: id,
-          }) : undefined;
-        },
+        : (id: string, row?: Readonly<Record<string, unknown>>) =>
+          recordHrefForId(routeHref, routes, id, row),
     [routes, routeHref],
   );
 }
@@ -435,36 +463,54 @@ export function useResourceRecordHrefLookup(): ResourceRecordHrefLookup {
   const { routesByResource, routeHref } = useAppRuntime();
   return useCallback(
     (resource: string, id: string, row?: Readonly<Record<string, unknown>>) => {
-      if (!resource || !id) return undefined;
+      if (!resource) return undefined;
       const canonicalResource = canonicalModelLabelOrNull(
         metadata.resources ?? [],
         resource,
         "resource record route lookup",
       );
-      const record = canonicalResource
-        ? recordDestination(routesByResource?.[canonicalResource], row)
-        : undefined;
-      return record
-        ? routeHref.maybe(record.name, { [record.param]: id })
+      return canonicalResource
+        ? recordHrefForId(routeHref, routesByResource?.[canonicalResource], id, row)
         : undefined;
     },
     [metadata, routeHref, routesByResource],
   );
 }
 
+/** Evidence and relations link to existing records; the create route is explicit. */
+function recordHrefForId(
+  routeHref: RouteHref,
+  routes: RuntimeResourceRoutes | undefined,
+  id: string,
+  row?: Readonly<Record<string, unknown>>,
+): string | undefined {
+  if (!id || id.trim() !== id || id === "." || id === ".." || id === REFINE_CREATE_ID) return undefined;
+  const record = recordDestination(routes, id, row);
+  if (!record) return undefined;
+  try {
+    return routeHref.maybe(record.name, { [record.param]: id });
+  } catch (error) {
+    if (error instanceof URIError) return undefined;
+    throw error;
+  }
+}
+
 function recordDestination(
   routes: RuntimeResourceRoutes | undefined,
+  id: string,
   row?: Readonly<Record<string, unknown>>,
 ): RuntimeResourceRoutes["record"] {
   if (!routes) return undefined;
-  if (!routes.recordDestinations?.length) return routes.record;
+  const { currentRecord } = routes;
+  const contextual = currentRecord?.id === id ? currentRecord.record : undefined;
+  if (!routes.recordDestinations?.length) return contextual ?? routes.record;
   const matching = routes.recordDestinations.filter(({ match }) => {
     const value = match.field.split(".").reduce<unknown>((current, key) =>
       current && typeof current === "object" ? (current as Record<string, unknown>)[key] : undefined, row);
     return typeof value === "string" && recordMatchValues(match).includes(value);
   });
   if (matching.length > 1) throw new Error("Record matches more than one app route.");
-  return matching[0]?.record ?? routes.recordFallback;
+  return matching[0]?.record ?? contextual ?? routes.recordFallback;
 }
 
 /** The app-composed, fail-fast route href builder.
@@ -489,7 +535,7 @@ export function useActiveRoute<T extends { path: string }>(routes: readonly T[])
   );
 }
 
-/** The app-owned login destination used by shell and IAM surfaces.
+/** The sign-in destination shell and IAM surfaces use: the `auth.login` route's path.
  * @kind null
  * @reason Runtime infrastructure: composition, state, validation or lifecycle support without rendered anatomy.
  */

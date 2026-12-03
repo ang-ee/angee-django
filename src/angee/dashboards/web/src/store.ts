@@ -1,7 +1,8 @@
 import * as React from "react";
 import type { DocumentType } from "@angee/gql/console";
-import { useAuthoredMutation, useAuthoredQuery } from "@angee/refine";
+import { AuthoredEnvelopeError, useAuthoredMutation, useAuthoredQuery, type AuthoredMutateOptions } from "@angee/refine";
 import { jsonValueFromUnknown, type JsonValue } from "@angee/ui";
+import { useDashboardsT } from "./i18n";
 import {
   parseDashboardSnapshot,
   type DashboardCapabilities,
@@ -57,18 +58,26 @@ function capabilities(payload: FullPayload): DashboardCapabilities {
   };
 }
 
-function payloadError(payload: ErrorPayload | null | undefined): Error | null {
+/**
+ * The server's in-band refusal as the envelope error its readers classify (`failedWriteOutcome`):
+ * a conflict with a current revision is a stale one, and a keyed create's conflict without one is
+ * its spent idempotency key, told in the create's own words (`keyConflict`, given only for a keyed
+ * create); every other refusal is the server's answer, with no code.
+ */
+function payloadError(payload: ErrorPayload | null | undefined, keyConflict?: string): Error | null {
   if (!payload) return new Error("The dashboard API returned no result.");
   if (payload.status === "ready" || payload.status === "absent") return null;
   if (payload.status === "conflict") {
+    if (payload.current_revision == null && keyConflict !== undefined) return new AuthoredEnvelopeError(keyConflict, "CREATION_KEY_CONFLICT");
     const suffix = payload.current_revision == null ? "" : ` Current revision: ${payload.current_revision}.`;
-    return new Error(`${payload.message ?? "The dashboard changed since it was loaded."}${suffix}`);
+    const code = payload.current_revision != null ? "STALE_REVISION" : null;
+    return new AuthoredEnvelopeError(`${payload.message ?? "The dashboard changed since it was loaded."}${suffix}`, code);
   }
-  return new Error(payload.message ?? "The dashboard operation failed.");
+  return new AuthoredEnvelopeError(payload.message ?? "The dashboard operation failed.", null);
 }
 
-function saveResult(payload: FullPayload | null | undefined): DashboardSaveResult {
-  const error = payloadError(payload);
+function saveResult(payload: FullPayload | null | undefined, keyConflict?: string): DashboardSaveResult {
+  const error = payloadError(payload, keyConflict);
   if (error) throw error;
   if (!payload?.id || payload.revision == null || payload.snapshot == null) {
     throw new Error("The dashboard API returned an incomplete snapshot.");
@@ -87,7 +96,8 @@ function loadState(
   error: Error | null,
 ): DashboardLoadState {
   const rights = payload ? capabilities(payload) : { canEdit: false, canReset: false, canTrash: false };
-  if (error) return { status: "error", error, capabilities: rights };
+  // Native Query retains the last server answer through a failed background read.
+  if (!payload && error) return { status: "error", error, capabilities: rights };
   if (!payload) return fetching ? { status: "loading", capabilities: rights } : { status: "unavailable", capabilities: rights };
   if (payload.status === "absent") return { status: "absent", capabilities: rights };
   if (payload.status === "forbidden") return { status: "forbidden", message: payload.message ?? undefined, capabilities: rights };
@@ -113,20 +123,25 @@ function loadState(
 }
 
 function useCreatePersonal() {
+  const t = useDashboardsT();
   const [create] = useAuthoredMutation(CreatePersonalDashboardDocument, {
     invalidateModels: DASHBOARD_MODELS,
   });
-  return React.useCallback(async (input: { name: string; description?: string; idempotencyKey: string }) => {
+  return React.useCallback(async (
+    input: { name: string; description?: string; idempotencyKey: string },
+    options?: AuthoredMutateOptions,
+  ) => {
     const result = await create({
       name: input.name,
       description: input.description ?? "",
       idempotencyKey: input.idempotencyKey,
-    });
-    return saveResult(result?.create_personal_dashboard);
-  }, [create]);
+    }, options);
+    return saveResult(result?.create_personal_dashboard, t("catalogue.createdEarlier"));
+  }, [create, t]);
 }
 
 function useDashboard(target: DashboardTarget) {
+  const t = useDashboardsT();
   const variables = React.useMemo(() => ({ target: targetInput(target) }), [target]);
   const query = useAuthoredQuery(DashboardDocument, variables, { models: DASHBOARD_MODELS });
   const loadedState = loadState(query.data?.dashboard, query.isFetching, query.error);
@@ -138,7 +153,7 @@ function useDashboard(target: DashboardTarget) {
   return {
     state: loadedState,
     reload: React.useCallback(async () => { await query.refetch(); }, [query.refetch]),
-    save: React.useCallback(async (command: DashboardSaveCommand) => {
+    save: React.useCallback(async (command: DashboardSaveCommand, options?: AuthoredMutateOptions) => {
       const result = await saveMutation({
         target: targetInput(command.target),
         snapshot: dashboardSnapshotInput(command.snapshot),
@@ -147,7 +162,7 @@ function useDashboard(target: DashboardTarget) {
         declarationRevision: command.declarationRevision ?? "",
         name: command.name ?? "",
         description: command.description ?? "",
-      });
+      }, options);
       return saveResult(result?.save_dashboard);
     }, [saveMutation]),
     reset: React.useCallback(async (resetTarget: DashboardTarget, persistedId: string, expectedRevision: number) => {
@@ -163,8 +178,8 @@ function useDashboard(target: DashboardTarget) {
         idempotencyKey: input.idempotencyKey,
         snapshot: dashboardSnapshotInput(input.snapshot),
       });
-      return saveResult(result?.duplicate_dashboard);
-    }, [duplicateMutation]),
+      return saveResult(result?.duplicate_dashboard, t("common.duplicatedEarlier"));
+    }, [duplicateMutation, t]),
   };
 }
 
@@ -265,7 +280,7 @@ function useWidgetVisibility(policies: readonly WidgetVisibility[]) {
   return {
     allowed: query.data?.dashboard_widget_visibility ?? [],
     loading: !query.data,
-    error: query.error,
+    error: query.data ? null : query.error,
   };
 }
 

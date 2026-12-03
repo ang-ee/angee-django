@@ -95,6 +95,36 @@ include_arp:
   default: false
   help: Install the angee-arp collection from its workspace source override; root app activation remains explicit.
 
+# Addon repositories the stack checks out beside the framework slot, as the
+# operator canonicalizes them from `angee init --repository` (a JSON list of
+# `{name, ref, repo, ssh}`). Each becomes a requirement on the distribution named
+# after the repository, resolved from its workspaces/src/<name> slot; the roster
+# still decides which of its addons run.
+repositories:
+  type: json
+  default: "[]"
+  help: Addon repositories installed from their workspaces/src/<name> slots; the stack passes its own list.
+
+# Root apps to enable beside the profile's roster, comma-separated. A stack whose
+# host is rendered once and never hand-edited names its product's roots here.
+roots:
+  type: str
+  default: ""
+  help: Comma-separated root apps appended to INSTALLED_APPS (e.g. "shop.catalog,shop.checkout").
+
+# A YAML settings layer the host's settings.py declares to `angee.base.conf.configure`,
+# relative to the project root: every entrypoint loads it after settings.yaml.
+settings_file:
+  type: str
+  default: ""
+  validator: '{% if settings_file and settings_file|first == "/" %}settings_file is a path relative to the project root, e.g. workspaces/src/<repository>/deploy/settings.yaml.{% endif %}'
+  help: Settings file every entrypoint loads after settings.yaml, relative to the project root; the stack passes its own.
+
+mailpit_smtp_port:
+  type: int
+  default: 0
+  help: Host loopback SMTP port for the Mailpit transport the dev stack enables. Zero leaves the transport unconfigured.
+
 # Whether the host sits at the root of a stack that materializes the consolidated
 # framework source as workspaces/src/angee. When true, native uv sources select
 # that workspace and, per profile, the optional external bridge distributions.

@@ -8,7 +8,7 @@ import { USER_DIRECTORY_FILTER, USER_LIST_PRESET_IDS, USER_MODEL } from "../user
 /**
  * The managed people list: the viewer's people directory, so it lists every
  * account for people managers and no one for anyone else. Columns come from
- * `iam.users#columns`; account verbs (deactivate, rename, give or reset access)
+ * `iam.users#columns`; account actions (deactivate, rename, give or reset access)
  * are the `iam.User#actions-menu` children, each offered by the row's
  * server-projected `account_actions`. Administrators also edit identity fields
  * here; password is write-only.
@@ -36,8 +36,8 @@ export function UsersPage(): React.ReactElement {
           <Field name="is_active" editOnly />
           <Field name="last_login" editOnly readOnly />
         </Group>
-        {/* Write-only: set on create, hashed server-side; resets go through the reset-access verb. */}
-        <Field name="password" widget="text" kind="string" createOnly />
+        {/* Write-only on create; chosen replacements use the Set password action. */}
+        <Field name="password" widget="password" kind="string" autoComplete="new-password" createOnly />
       </Form>
     </ResourceList>
   );

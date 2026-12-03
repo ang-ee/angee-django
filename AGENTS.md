@@ -208,8 +208,8 @@ see [Where Knowledge Lives](#where-knowledge-lives).
 ## Area Rules
 
 - **Shared owners:** keep generic composition in the upstream compiler and Angee
-  primitives in base. Changes affecting every composed area require the full
-  relevant Python suite.
+  primitives in base. Verification follows the
+  [shared-impact policy](docs/checks.md#verification-policy).
 - **Addons:** keep package metadata, capability declarations, resources,
   permissions, and web fragments together. Generated SDL and `@angee/gql` belong
   to the composed host.
@@ -229,12 +229,10 @@ Meaningful UI changes require browser verification as well as relevant tests.
 
 ## Common Errors
 
-- **Testing instead of building.** Finish the agreed owner changes and caller
-  migrations before a consolidated final verification pass. During implementation,
-  use a focused check only to resolve a concrete uncertainty or failure. Carry
-  forward valid evidence for unchanged code; repeat a suite only when a new change,
-  failure, or unresolved concern justifies it. Passing checks never replace
-  unfinished implementation, and required final checks remain delivery gates.
+- **Testing instead of building.** Follow the
+  [verification policy](docs/checks.md#verification-policy) for check selection,
+  timing, execution ownership and evidence reuse. Passing checks never replace
+  unfinished implementation.
 - **Repeating settled research.** Keep one current ownership and completion
   ledger. Reuse delegated findings and recorded evidence; reopen an audit only
   when new code or conflicting evidence changes its conclusion. Turn findings

@@ -18,15 +18,23 @@ dependencies = [
     "angee-appearance==3.0.0",
     "angee-appearance-integrate==3.0.0",
     "angee-base==3.0.0",
+    "angee-brandkit==3.0.0",
+    "angee-calendar==3.0.0",
+    "angee-calendar-integrate-google==3.0.0",
+    "angee-calendar-integrate-ics==3.0.0",
+    "angee-checklists==3.0.0",
     "angee-dashboards==3.0.0",
     "angee-decisions==3.0.0",
+    "angee-decisions-messaging==3.0.0",
     "angee-extraction==3.0.0",
     "angee-graphql==3.0.0",
     "angee-iam==3.0.0",
     "angee-iam-integrate-oidc==3.0.0",
+    "angee-iam-messaging==3.0.0",
     "angee-intake==3.0.0",
     "angee-integrate==3.0.0",
     "angee-integrate-github==3.0.0",
+    "angee-integrate-google==3.0.0",
     "angee-integrate-iphone==3.0.0",
     "angee-integrate-vcs==3.0.0",
     "angee-jobs==3.0.0",
@@ -37,11 +45,13 @@ dependencies = [
     "angee-messaging==3.0.0",
     "angee-messaging-integrate-imap==3.0.0",
     "angee-messaging-integrate-slack==3.0.0",
+    "angee-messaging-templates==3.0.0",
     "angee-money==3.0.0",
     "angee-nexus==3.0.0",
     "angee-operator==3.0.0",
     "angee-parties==3.0.0",
     "angee-parties-integrate-carddav==3.0.0",
+    "angee-parties-integrate-hubspot==3.0.0",
     "angee-platform==3.0.0",
     "angee-platform-integrate-operator==3.0.0",
     "angee-platform-integrate-vcs==3.0.0",
@@ -49,6 +59,7 @@ dependencies = [
     "angee-portfolio==3.0.0",
     "angee-posts==3.0.0",
     "angee-projects==3.0.0",
+    "angee-projects-calendar==3.0.0",
     "angee-proposals==3.0.0",
     "angee-proposals-work==3.0.0",
     "angee-provenance==3.0.0",
@@ -59,6 +70,7 @@ dependencies = [
     "angee-spaces==3.0.0",
     "angee-storage==3.0.0",
     "angee-storage-integrate==3.0.0",
+    "angee-storage-integrate-google-drive==3.0.0",
     "angee-storage-integrate-iphone==3.0.0",
     "angee-tags==3.0.0",
     "angee-theme-angee==3.0.0",
@@ -72,6 +84,8 @@ dependencies = [
     "angee-timeline==3.0.0",
     "angee-uom==3.0.0",
     "angee-web==3.0.0",
+    "angee-webforms==3.0.0",
+    "angee-webforms-messaging==3.0.0",
     "angee-work==3.0.0",
     "angee-workflows==3.0.0",
     "angee-workflows-agents==3.0.0",
@@ -86,22 +100,31 @@ dependencies = [
 postgres = ["psycopg[binary,pool]>=3.2"]
 
 [dependency-groups]
-dev = [
-    "daphne>=4.0",
-    "django-zed-rebac[caveats]>=0.31.5,<0.32",
-    "faker>=30.0",
-    "psycopg[binary,pool]>=3.2",
+checks = [
+    "grimp>=3.19",
+    "iniconfig>=2.3",
     "angee-django-stubs[compatible-mypy]==6.1.2.post3",
     "angee-mypy==2.1.0",
-    "angee-server[profiling]==3.0.0",
-    "pytest>=8.0",
+    "pytest>=9",
     "pytest-django>=4.8",
-    "pytest-randomly>=3.16",
     "pytest-xdist>=3.6",
     "ruff>=0.15.12",
-    "vulture>=2.16",
     "pytest-split>=0.11",
     "tomlkit>=0.13",
+]
+dev = [
+    {include-group = "checks"},
+    "angee-base[testing]==3.0.0",
+    "daphne>=4.0",
+    "django-zed-rebac[caveats]>=0.40.0,<0.41",
+    "faker>=30.0",
+    "hypothesis>=6.100",
+    "html5lib>=1.1,<2",
+    "import-linter>=2.1",
+    "psycopg[binary,pool]>=3.2",
+    "angee-server[profiling]==3.0.0",
+    "pytest-randomly>=3.16",
+    "vulture>=2.16",
     "example-notes==3.0.0",
     "example-theme==3.0.0",
     "tests-blankchoices==3.0.0",
@@ -128,15 +151,23 @@ angee-agents-runtime-pydantic = {workspace = true}
 angee-appearance = {workspace = true}
 angee-appearance-integrate = {workspace = true}
 angee-base = {workspace = true}
+angee-brandkit = {workspace = true}
+angee-calendar = {workspace = true}
+angee-calendar-integrate-google = {workspace = true}
+angee-calendar-integrate-ics = {workspace = true}
+angee-checklists = {workspace = true}
 angee-dashboards = {workspace = true}
 angee-decisions = {workspace = true}
+angee-decisions-messaging = {workspace = true}
 angee-extraction = {workspace = true}
 angee-graphql = {workspace = true}
 angee-iam = {workspace = true}
 angee-iam-integrate-oidc = {workspace = true}
+angee-iam-messaging = {workspace = true}
 angee-intake = {workspace = true}
 angee-integrate = {workspace = true}
 angee-integrate-github = {workspace = true}
+angee-integrate-google = {workspace = true}
 angee-integrate-iphone = {workspace = true}
 angee-integrate-vcs = {workspace = true}
 angee-jobs = {workspace = true}
@@ -147,11 +178,13 @@ angee-mcp = {workspace = true}
 angee-messaging = {workspace = true}
 angee-messaging-integrate-imap = {workspace = true}
 angee-messaging-integrate-slack = {workspace = true}
+angee-messaging-templates = {workspace = true}
 angee-money = {workspace = true}
 angee-nexus = {workspace = true}
 angee-operator = {workspace = true}
 angee-parties = {workspace = true}
 angee-parties-integrate-carddav = {workspace = true}
+angee-parties-integrate-hubspot = {workspace = true}
 angee-platform = {workspace = true}
 angee-platform-integrate-operator = {workspace = true}
 angee-platform-integrate-vcs = {workspace = true}
@@ -159,6 +192,7 @@ angee-pm = {workspace = true}
 angee-portfolio = {workspace = true}
 angee-posts = {workspace = true}
 angee-projects = {workspace = true}
+angee-projects-calendar = {workspace = true}
 angee-proposals = {workspace = true}
 angee-proposals-work = {workspace = true}
 angee-provenance = {workspace = true}
@@ -169,6 +203,7 @@ angee-server = {workspace = true}
 angee-spaces = {workspace = true}
 angee-storage = {workspace = true}
 angee-storage-integrate = {workspace = true}
+angee-storage-integrate-google-drive = {workspace = true}
 angee-storage-integrate-iphone = {workspace = true}
 angee-tags = {workspace = true}
 angee-theme-angee = {workspace = true}
@@ -182,6 +217,8 @@ angee-theme-warm-red = {workspace = true}
 angee-timeline = {workspace = true}
 angee-uom = {workspace = true}
 angee-web = {workspace = true}
+angee-webforms = {workspace = true}
+angee-webforms-messaging = {workspace = true}
 angee-work = {workspace = true}
 angee-workflows = {workspace = true}
 angee-workflows-agents = {workspace = true}
@@ -200,10 +237,11 @@ bypass-selection = true
 only-include = ["pyproject.toml", "LICENSE", "LICENSE.GPL"]
 
 [tool.pytest.ini_options]
+markers = ["shared_inputs: reads inputs across the composed host or repository"]
 cache_dir = ".pytest_cache"
 DJANGO_SETTINGS_MODULE = "tests.settings"
 python_files = ["test_*.py"]
-testpaths = ["tests", "src/angee/resources/tests"]
+testpaths = ["tests", "src/angee/integrate_iphone/tests"]
 pythonpath = ["src", "examples/src", "."]
 addopts = "-ra --strict-markers --import-mode=importlib -p no:randomly"
 
@@ -225,13 +263,155 @@ exclude = [
   # Django-authored migrations live here. The composer owns its shape; lint
   # the abstract sources instead.
   "**/runtime",
+  # Addon test hosts (angee.base.testing.host) are emitted output too.
+  ".test-hosts",
   # Materialized addon migration sources are pinned by digest and immutable.
+  # Addon migration templates (compose_migrations/) are source and stay checked.
   "**/runtime_migrations",
-  "**/compose_migrations",
 ]
 
 [tool.ruff.lint]
 select = ["E", "F", "I"]
+
+# Import boundaries, checked by `lint-imports`. Imports inside functions and
+# TYPE_CHECKING blocks count; `ignore_imports` names each admitted importer.
+[tool.importlinter]
+root_packages = ["angee", "django_compose", "rebac"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Base serving entrypoints stay vendor-free"
+type = "forbidden"
+as_packages = false
+source_modules = ["angee.base", "angee.base.conf", "angee.base.addons", "angee.server"]
+forbidden_modules = [
+  "anthropic", "anymail", "authlib", "axes", "channels_redis", "croniter", "cryptg", "dateutil", "discord",
+  "fastmcp", "httpcore", "httpcore2", "httpx", "httpx2", "imapclient", "import_export", "jwt", "magic",
+  "mailparser_reply", "markdown_it", "mcp", "neonize", "openai", "phonenumbers", "pydantic", "pydantic_ai",
+  "qrcode", "ruamel", "slack_sdk", "strawberry", "strawberry_django", "strawberry_django_aggregates",
+  "strawberry_django_hasura", "tablib", "telethon", "vobject",
+]
+
+[[tool.importlinter.contracts]]
+name = "GraphQL wire contracts stay projection-free"
+type = "forbidden"
+as_packages = false
+source_modules = ["angee.graphql", "angee.graphql.data", "angee.graphql.data.contracts"]
+forbidden_modules = [
+  "angee.graphql.data.metadata", "angee.graphql.data.resource_fields", "angee.graphql.data.hasura",
+  "angee.money", "angee.money.**", "strawberry",
+]
+
+[[tool.importlinter.contracts]]
+name = "Record pointers reach only the identity model contract"
+type = "forbidden"
+as_packages = false
+source_modules = ["angee.base", "angee.base.refs", "angee.base.models", "angee.base.models.identity"]
+forbidden_modules = ["angee.base.models.**"]
+ignore_imports = ["angee.base.refs -> angee.base.models.identity"]
+
+[[tool.importlinter.contracts]]
+name = "Integrate does not import workflows"
+type = "forbidden"
+source_modules = ["angee.integrate"]
+forbidden_modules = [
+  "angee.workflows", "angee.workflows_agents", "angee.workflows_extraction", "angee.workflows_integrate",
+  "angee.workflows_messaging", "angee.workflows_parties", "angee.workflows_posts",
+]
+
+[[tool.importlinter.contracts]]
+name = "Checklists do not import workflows"
+type = "forbidden"
+source_modules = ["angee.checklists"]
+forbidden_modules = [
+  "angee.workflows", "angee.workflows_agents", "angee.workflows_extraction", "angee.workflows_integrate",
+  "angee.workflows_messaging", "angee.workflows_parties", "angee.workflows_posts",
+]
+
+[[tool.importlinter.contracts]]
+name = "Web forms and messaging meet only in their bridge"
+type = "forbidden"
+source_modules = ["angee.messaging", "angee.intake"]
+forbidden_modules = ["angee.webforms", "angee.webforms_messaging"]
+
+[[tool.importlinter.contracts]]
+name = "Messaging does not import message templates"
+type = "forbidden"
+source_modules = ["angee.messaging"]
+forbidden_modules = ["angee.messaging_templates"]
+
+[[tool.importlinter.contracts]]
+name = "Web forms do not import messaging, intake or the bridge"
+type = "forbidden"
+source_modules = ["angee.webforms"]
+forbidden_modules = ["angee.messaging", "angee.intake", "angee.webforms_messaging"]
+
+[[tool.importlinter.contracts]]
+name = "OAuth and its vendor presets do not import the login addon"
+type = "forbidden"
+source_modules = ["angee.integrate", "angee.integrate_google"]
+forbidden_modules = ["angee.iam_integrate_oidc"]
+
+[[tool.importlinter.contracts]]
+name = "IAM does not import its emailed sign-in"
+type = "forbidden"
+source_modules = ["angee.iam"]
+forbidden_modules = ["angee.iam_messaging"]
+
+[[tool.importlinter.contracts]]
+name = "Serving modules never import build owners"
+type = "forbidden"
+as_packages = false
+allow_indirect_imports = true
+source_modules = ["angee.**"]
+forbidden_modules = [
+  "angee.*.build", "angee.base.typing", "angee.provenance.typing",
+  "django_compose.build", "django_compose.model_composition", "django_compose.rendering",
+]
+ignore_imports = [
+  "angee.*.build -> django_compose.**",
+  "angee.base.testing.permissions -> angee.base.build",
+  "angee.base.testing.permissions -> django_compose.**",
+  "angee.graphql.sdl -> django_compose.model_composition",  # TYPE_CHECKING only
+  # Native test modules exercise emitted composition contracts directly.
+  "angee.*.tests.** -> angee.*.build",
+  "angee.*.tests.** -> django_compose.model_composition",
+]
+
+[[tool.importlinter.contracts]]
+name = "Foundation stays below every capability addon"
+type = "forbidden"
+allow_indirect_imports = true
+source_modules = ["angee.base"]
+forbidden_modules = ["angee.*"]
+
+[[tool.importlinter.contracts]]
+name = "Production sources do not import test support"
+type = "forbidden"
+as_packages = false
+allow_indirect_imports = true
+source_modules = ["angee.**"]
+forbidden_modules = ["tests", "angee.*.testing", "angee.*.testing.**", "html5lib"]
+ignore_imports = [
+  "angee.*.tests.** -> angee.*.testing",
+  "angee.*.tests.** -> angee.*.testing.**",
+  "angee.*.tests.** -> tests",
+  "angee.*.conftest -> angee.*.testing",
+  "angee.*.conftest -> angee.*.testing.**",
+  "angee.decisions_messaging.tests.test_decisions_messaging -> html5lib",
+  "angee.messaging_templates.testing.html -> html5lib",
+  "angee.*.testing -> angee.*.testing.**",
+  "angee.*.testing.** -> angee.*.testing",
+  "angee.*.testing.** -> angee.*.testing.**",
+]
+
+[[tool.importlinter.contracts]]
+name = "Addon app configs do not subclass the foundation config"
+type = "forbidden"
+as_packages = false
+allow_indirect_imports = true
+source_modules = ["angee.*.apps"]
+forbidden_modules = ["angee.base.apps"]
 
 [tool.mypy]
 plugins = ["angee.base.typing", "angee.provenance.typing"]
@@ -242,9 +422,11 @@ files = ["src/angee"]
 ignore_missing_imports = true
 mypy_path = ["src", ".mypy_cache"]
 warn_unused_ignores = true
-# Historical addon migrations are digest-pinned executable artifacts, like the
+# Materialized addon migrations are digest-pinned executable artifacts, like the
 # Ruff boundary above; integrity and execution tests validate their bodies.
-exclude = ["(^|/)(runtime_migrations|compose_migrations)/"]
+# Addon migration templates (compose_migrations/) are typed source and checked.
+# Addon-local pytest suites replace root tests, which are outside typed source discovery.
+exclude = ["(^|/)runtime_migrations/", "(^|/)src/angee/[^/]+/tests/"]
 
 [[tool.mypy.overrides]]
 module = ["simple_history.*", "django_sqids.*"]
@@ -252,7 +434,7 @@ module = ["simple_history.*", "django_sqids.*"]
 follow_untyped_imports = true
 
 [[tool.mypy.overrides]]
-module = ["*.runtime_migrations.*", "*.compose_migrations.*"]
+module = ["*.runtime_migrations.*"]
 # Integrity tests still import typed Migration contracts. Preserve those types
 # and caller diagnostics without re-checking immutable historical source bodies.
 follow_imports = "silent"

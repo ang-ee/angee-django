@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from os import PathLike
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple, overload
 
 from django.apps import AppConfig, apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import models
 from django.db.models.query import EmptyQuerySet
-from rebac import SubjectRef, check_new, current_actor, proposed_forward_relationships, to_subject_ref
+from rebac import PermissionDenied, SubjectRef, check_new, current_actor, proposed_forward_relationships, to_subject_ref
 from rebac import user_subject_type as _user_subject_type
 from rebac.backends import backend
 from rebac.managers import RebacQuerySet
@@ -24,21 +24,52 @@ from rebac.schema.introspection import relation_dependencies
 from rebac.schema.parser import parse_zed
 
 
-def declared_grants(model: type[models.Model]) -> dict[str, str]:
-    """Validate the record-share relations declared on this model itself."""
+class RecordGrant(NamedTuple):
+    """One relation on a record's share surface: the permission that manages it and the label people see.
+
+    A ``rebac_grantable`` value is a bare permission or this pair, its label a
+    message marked with ``gettext_noop``: ``{"reader": "share", "reviewer":
+    RecordGrant("share", gettext_noop("Reviewer"))}``. The label is the
+    source-language message. The composer renders it into the concrete model as a
+    literal and the resource metadata emits it as declared, never translated at
+    composition (:meth:`AngeeModel.record_access_label`); a lazy translation is
+    refused, since rendering it would fix whatever language composed the host. A
+    relation declared without a label is named after itself, as Django names a
+    field without a ``verbose_name``.
+    """
+
+    permission: str
+    label: str | None = None
+
+
+def declared_grants(model: type[models.Model]) -> dict[str, RecordGrant]:
+    """Validate the record-share relations declared on this model itself.
+
+    Each value is a permission name, or a ``(permission, label)`` pair such as a
+    :class:`RecordGrant` or the composer's rendering of one, its label a message or ``None``.
+    """
 
     raw = model.__dict__.get("rebac_grantable", {})
     if not isinstance(raw, Mapping):
         raise ImproperlyConfigured(f"{model._meta.label}.rebac_grantable must be a mapping.")
-    declaration: dict[str, str] = {}
-    for relation, permission in raw.items():
+    declaration: dict[str, RecordGrant] = {}
+    for relation, value in raw.items():
         if not isinstance(relation, str) or not relation:
             raise ImproperlyConfigured(
                 f"{model._meta.label}.rebac_grantable relation names must be non-empty strings."
             )
-        if not isinstance(permission, str) or not permission:
+        if isinstance(value, tuple) and len(value) == 2:
+            grant = RecordGrant(*value)
+        else:
+            grant = RecordGrant(value)
+        if not isinstance(grant.permission, str) or not grant.permission:
             raise ImproperlyConfigured(f"{model._meta.label}.rebac_grantable[{relation!r}] must name a permission.")
-        declaration[relation] = permission
+        if grant.label is not None and (type(grant.label) is not str or not grant.label):
+            raise ImproperlyConfigured(
+                f"{model._meta.label}.rebac_grantable[{relation!r}] label must be a non-empty message "
+                "marked with gettext_noop."
+            )
+        declaration[relation] = grant
     return declaration
 
 
@@ -63,6 +94,26 @@ def require_rebac_queryset[M: models.Model](model: type[M], *, actor: Any = _AMB
     return queryset.with_actor(actor) if actor is not None else queryset.none()
 
 
+@overload
+def reader_queryset[Q: RebacQuerySet[Any]](source: Q, actor: Any) -> Q: ...
+
+
+@overload
+def reader_queryset[M: models.Model](source: type[M], actor: Any) -> RebacQuerySet[M]: ...
+
+
+def reader_queryset(source: type[models.Model] | RebacQuerySet[Any], actor: Any) -> RebacQuerySet[Any]:
+    """Read as a pinned actor when given, otherwise through REBAC's ambient scope.
+
+    An existing queryset retains its subtype and filters. Unlike
+    ``require_rebac_queryset(..., actor=None)``, an absent reader permits ambient
+    system work; without an ambient actor or system scope, reads fail closed.
+    """
+
+    rows = source if isinstance(source, RebacQuerySet) else require_rebac_queryset(source)
+    return (rows.with_actor(actor) if actor is not None else rows).with_action("read")
+
+
 def relation_read_queryset[M: models.Model](model: type[M], source: models.QuerySet[Any]) -> RebacQuerySet[M]:
     """``model``'s ``read`` queryset for the rows ``source`` relates to, read as ``source`` reads.
 
@@ -78,9 +129,7 @@ def relation_read_queryset[M: models.Model](model: type[M], source: models.Query
 
     if isinstance(source, EmptyQuerySet):
         return require_rebac_queryset(model, actor=None).with_action("read").none()
-    actor = relation_actor(source)
-    related = require_rebac_queryset(model) if actor is None else require_rebac_queryset(model, actor=actor)
-    return related.with_action("read")
+    return reader_queryset(model, relation_actor(source))
 
 
 def scoped_relation_read[M: models.Model](model: type[M], source: models.QuerySet[Any]) -> RebacQuerySet[M]:
@@ -316,6 +365,21 @@ def instance_actor(instance: models.Model) -> SubjectRef | None:
     return actor if actor is not None else current_actor()
 
 
+def user_subject_ref(*, user: models.Model | None = None, user_id: Any = None) -> SubjectRef:
+    """Return a user's canonical subject identity without loading a bare primary key.
+
+    A supplied row uses REBAC's native conversion. A bare key uses REBAC's user
+    subject type, the inverse of :func:`actor_user_id`. Callers requiring proof
+    that the user exists must read that row explicitly before constructing its ref.
+    """
+
+    if user is not None:
+        return to_subject_ref(user)
+    if user_id is None:
+        raise ValueError("A user or user_id is required to build a subject reference.")
+    return SubjectRef.of(_user_subject_type(), str(user_id))
+
+
 def actor_user_id(actor: Any) -> Any | None:
     """Return ``actor``'s user primary key, or ``None`` when no user backs it.
 
@@ -353,7 +417,7 @@ def subject_reaches_user(subject: models.Model | SubjectRef, user_id: Any) -> bo
     reference = to_subject_ref(subject)
     if reference.subject_id == "*":
         return True
-    user = SubjectRef.of(_user_subject_type(), str(user_id))
+    user = user_subject_ref(user_id=user_id)
     if reference == user:
         return True
     if not reference.optional_relation:
@@ -408,3 +472,35 @@ def candidate_relationships(instance: models.Model, action: str) -> CandidateRel
     required = frozenset(relation_dependencies(schema, resource_type, action))
     relationships = proposed_forward_relationships(instance, definition, required_relations=required)
     return CandidateRelationships(resource_type, definition, required, relationships)
+
+
+def require_save_allowed(instance: models.Model, *, update_fields: Iterable[str] | None = None) -> None:
+    """Refuse a save its REBAC gates deny, before anything validates or writes it.
+
+    REBAC's ``check_save`` rehearses ``instance.save(update_fields=...)`` (the
+    model's own ``save()``, then its gates) in a transaction it rolls back; a
+    refused verdict raises ``PermissionDenied`` with the save's own denial text.
+    A verb calls this before it validates the row, so a caller the save would
+    refuse runs none of the row's field validators, ``clean()``, uniqueness or
+    constraint checks.
+
+    The rule's limit: validation a model performs in its own ``save()``,
+    before the save gate, runs before the decision and answers the caller as
+    it would from the save; a model that needs the guarantee moves that
+    validation to ``clean()``. An unscoped instance (sudo, a system context)
+    has no gate to ask, and a model without REBAC write gates no save to refuse.
+
+    The raising form is REBAC's to own: it moves there with REBAC deciding a
+    save before validating and writing it, which retires this rehearsal.
+    """
+
+    # This module loads before Django setup, and REBAC defines its mixins with its models.
+    from rebac import RebacMixin, RebacTrackedMixin
+
+    if not isinstance(instance, RebacTrackedMixin):
+        return
+    if isinstance(instance, RebacMixin) and instance.effective_actor()[1]:
+        return
+    verdict = instance.check_save(update_fields=update_fields)
+    if not verdict.allowed:
+        raise PermissionDenied(verdict.reason)

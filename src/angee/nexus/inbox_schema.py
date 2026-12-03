@@ -196,7 +196,11 @@ class InboxRelatedTarget:
 
 @strawberry.type
 class InboxConnection:
-    """A typed use, participant, confirmed handle, or produced relation; its page carries the messages."""
+    """A typed use, participant, confirmed handle, or produced relation; its page carries the messages.
+
+    ``role`` is a participant's: a recipient's envelope role, or ``sender`` for the
+    message's sender; every other row's is empty.
+    """
 
     id: str
     label: str
@@ -479,17 +483,10 @@ class NexusInboxQuery:
     ) -> InboxPage[MessageType]:
         """Exact file/shared-text uses, independent of the selected sender and coverage."""
 
+        inbox = Message.objects.all().explorer()
         return cast(
             InboxPage[MessageType],
-            Message.objects.all()
-            .explorer()
-            .related(
-                target,
-                text=text,
-                page=page,
-                size=size,
-                oldest=oldest,
-            ),
+            inbox.related(inbox.target_parts(target), text=text, page=page, size=size, oldest=oldest),
         )
 
 

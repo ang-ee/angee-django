@@ -10,31 +10,37 @@ from datetime import timedelta
 from typing import Any
 
 import pytest
-from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
-from django.db.models import DO_NOTHING
+from django.db import transaction
+from django.db.models import DO_NOTHING, Q, Subquery
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 from rebac import PermissionDenied, RelationshipTuple, actor_context, system_context, to_object_ref, write_relationships
 from rebac.actors import to_subject_ref
 from rebac.roles import grant as grant_role
 
+from angee.base.hooks import resolve_hooks
 from angee.base.models import merge as merge_module
+from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import public_id_of
 from angee.base.models.merge_references import (
     EdgeReference,
     ForeignKeyReference,
-    MergeContractMixin,
     MergePolicy,
     references,
 )
 from angee.base.models.refs import RecordRefMixin
 from angee.graphql import records
 from angee.graphql.testing.documents import execute_schema, result_data
-from angee.messaging.testing.models import Directory, Participant, Party, Reaction
+from angee.messaging.testing.models import Directory, Handle, Message, Party, Reaction, Recipient
 from angee.projects.testing.models import Link, Project, Queue, Task
+from angee.provenance import checks as provenance_checks
 from angee.provenance.context import changeset
+from angee.provenance.contrib.angee.history import ModelHistory
+from angee.provenance.querysets import model_history
 from angee.provenance.statements import (
     SourceKind,
 )
@@ -48,7 +54,7 @@ from tests.mtidemo.models import MtiChild, MtiParent
 from tests.recordrefdemo.models import CustomColumnEdge, MergeReferenceNode, SelfLinkedNode, TagSlot
 from tests.workflow_steps import document
 
-pytestmark = pytest.mark.usefixtures("composed_permissions")
+pytestmark = pytest.mark.django_db
 
 
 @pytest.fixture(autouse=True)
@@ -142,6 +148,7 @@ def test_a_retained_alias_protects_its_survivor_from_deletion() -> None:
     assert _tagged_parties(mobile) == sorted([ada.pk, bob.pk])
 
 
+@pytest.mark.django_db(transaction=True)
 def test_reverting_a_merge_restores_exact_assignment_identities_and_clears_the_alias() -> None:
     curator = _curator("merge-revert")
     mobile, mobil, _ada, _bob = _vocabulary(owner=curator)
@@ -159,6 +166,7 @@ def test_reverting_a_merge_restores_exact_assignment_identities_and_clears_the_a
     assert set(TagAssignment._base_manager.values_list("pk", "tag_id", "content_type_id", "object_id")) == before
 
 
+@pytest.mark.django_db(transaction=True)
 def test_a_second_merge_flattens_aliases_and_revert_restores_the_previous_survivor() -> None:
     curator = _curator("merge-flatten")
     mobile, mobil, ada, bob = _vocabulary(owner=curator)
@@ -179,18 +187,47 @@ def test_a_second_merge_flattens_aliases_and_revert_restores_the_previous_surviv
     assert _tagged_parties(phones) == []
 
 
+@pytest.mark.django_db(transaction=True)
 def test_a_later_survivor_write_refuses_merge_revert_before_edges_move() -> None:
     curator = _curator("merge-revert-later-write")
     mobile, mobil, ada, bob = _vocabulary(owner=curator)
     with actor_context(curator):
         survivor = Tag.objects.get(pk=mobile.pk).merge(records=[public_id_of(mobil)])
         boundary = Tag.history.filter(id=mobil.pk).order_by("-history_id").first().changeset
+        assert boundary.pk in survivor.revertable_changesets((boundary,), actor=curator)
         survivor.name = "Mobile phones"
         survivor.save(update_fields=("name",))
-        with pytest.raises(ValidationError, match="later write prevents revert"):
+        assert boundary.pk not in survivor.revertable_changesets((boundary,), actor=curator)
+        with pytest.raises(ValidationError) as refusal:
             boundary.with_actor(curator).revert()
+        assert refusal.value.code == "later_change"
     assert Tag._base_manager.get(pk=mobil.pk).merged_into_id == mobile.pk
     assert _tagged_parties(mobile) == sorted([ada.pk, bob.pk])
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_merge_whose_survivor_is_gone_is_not_refused_for_what_its_survivor_recorded(settings: Any) -> None:
+    """Only a standing survivor's history speaks for an unchanged survivor; a deleted one's later rows do not."""
+    curator = _curator("merge-revert-survivor-gone")
+    mobile, mobil, _ada, _bob = _vocabulary(owner=curator)
+    with actor_context(curator):
+        Tag.objects.get(pk=mobile.pk).merge(records=[public_id_of(mobil)])
+    boundary = Tag.history.filter(id=mobil.pk).order_by("-history_id").first().changeset
+    history = model_history(Tag)
+    assert isinstance(history, ModelHistory)
+    assert not Tag.history.filter(id=mobile.pk, changeset=boundary).exists()
+    with system_context(reason="merge test survivor write"), changeset(fresh=True, change_reason="Survivor write"):
+        Tag._base_manager.filter(pk=mobile.pk).update(name="Mobile phones")
+    assert history.revert_blockers(Tag, (boundary,)) == {boundary.pk: "later_change"}
+
+    # Detached and deleted untracked, so the absorbed tag gains no later version of its own.
+    settings.SIMPLE_HISTORY_ENABLED = False
+    with system_context(reason="merge test survivor removal"):
+        Tag._base_manager.filter(pk=mobil.pk).update(merged_into=None)
+        Tag._base_manager.filter(pk=mobile.pk).delete()
+    settings.SIMPLE_HISTORY_ENABLED = True
+
+    assert history.revert_blockers(Tag, (boundary,)) == {}
 
 
 def test_merging_needs_write_on_the_survivor() -> None:
@@ -501,16 +538,42 @@ def test_a_collision_no_field_set_describes_refuses_the_merge() -> None:
 
 
 def test_a_merge_identity_must_be_a_declared_unique_set(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Edges and plain pointing rows (a message's participants and reactions) declare their identity alike."""
-
-    pointing = [model for model in apps.get_models() if issubclass(model, MergeContractMixin)]
-    assert {Participant, Reaction} <= set(pointing)
-    assert not [error for model in pointing for error in model.check() if error.id == "angee.E037"]
+    """Edges and plain pointing rows reject identity without a declared unique set."""
 
     monkeypatch.setattr(CustomColumnEdge, "merge_identity", (("target_ct", "target_id"),))
     assert [error.id for error in CustomColumnEdge.check() if error.id == "angee.E037"] == ["angee.E037"]
-    monkeypatch.setattr(Participant, "merge_identity", (("message", "handle"),))
-    assert [error.id for error in Participant.check() if error.id == "angee.E037"] == ["angee.E037"]
+    monkeypatch.setattr(Reaction, "merge_identity", (("message", "handle"),))
+    assert [error.id for error in Reaction.check() if error.id == "angee.E037"] == ["angee.E037"]
+
+
+def test_a_model_a_revertible_merge_moves_must_keep_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Revert replays history only, so ``angee.E053`` names a moved model without it, or without the moved column.
+
+    A merge of a model without history (``MergeReferenceNode``) is never revertible and is exempt. Only
+    this module's probes are judged: other modules register test models of their own.
+    """
+
+    def probes() -> list[Any]:
+        errors = provenance_checks.check_merge_history()
+        return [error for error in errors if error.obj in (TagSlot, MergeReferenceNode)]
+
+    assert probes() == []
+    tracked = provenance_checks.model_history
+    monkeypatch.setattr(tracked(TagSlot), "excluded_fields", ["tag"])
+    [error] = probes()
+    assert (error.id, error.obj) == ("angee.E053", TagSlot)
+    assert "excludes tag from history" in error.msg
+    monkeypatch.setattr(provenance_checks, "model_history", lambda model: None if model is TagSlot else tracked(model))
+    [error] = probes()
+    assert error.msg.startswith("recordrefdemo.TagSlot.tag moves in tags.Tag merges but keeps no history")
+
+
+def test_merge_policies_merge_along_the_class_hierarchy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model's own policy wins per key without dropping the keys its bases declare."""
+
+    monkeypatch.setattr(AngeeDataModel, "merge_policies", {"handle": MergePolicy.BLOCK, "message": MergePolicy.BLOCK})
+    policies = {(ref.model, ref.name): ref.policy for owner in (Handle, Message) for ref in references(owner)}
+    assert (policies[Recipient, "handle"], policies[Recipient, "message"]) == (MergePolicy.KEEP, MergePolicy.BLOCK)
 
 
 def test_a_moved_stance_keeps_its_recency_so_the_tie_break_keeps_its_winner() -> None:
@@ -519,17 +582,17 @@ def test_a_moved_stance_keeps_its_recency_so_the_tie_break_keeps_its_winner() ->
     statements = Party.statements.model
     with system_context(reason="merge test stance recency"):
         owner = create_user("merge-recency")
-        kept = Party._base_manager.create(display_name="Ada Lovelace", created_by=owner)
-        merged = Party._base_manager.create(display_name="Ada King", created_by=owner)
+        # The parties agree on their name, so the merge decides nothing and survivorship alone picks a stance.
+        kept, merged = (Party._base_manager.create(display_name="Ada Lovelace", created_by=owner) for _ in range(2))
         older, newer = (
             statements._base_manager.create(
                 subject=party,
                 aspect="identity",
-                display_name=party.display_name,
+                display_name=name,
                 asserted_by=str(to_subject_ref(make_integration(slug, model=Directory))),
                 source_kind=SourceKind.DIRECTORY,
             )
-            for party, slug in ((merged, "recency-older"), (kept, "recency-newer"))
+            for party, name, slug in ((merged, "Ada King", "recency-older"), (kept, "Ada Lovelace", "recency-newer"))
         )
         statements._base_manager.filter(pk=older.pk).update(updated_at=timezone.now() - timedelta(days=7))
         older.refresh_from_db()
@@ -606,6 +669,44 @@ def test_a_record_an_unfinished_run_works_on_refuses_its_merge(execution: Any) -
     assert _tagged_parties(mobile) == sorted([ada.pk, bob.pk])
 
 
+@pytest.mark.usefixtures("workflow_step_classes")
+def test_no_registered_merge_guard_names_the_record_in_its_reason(execution: Any) -> None:
+    """A guard's reason reaches the merge dialog and any log of the refusal: it names the record by public id.
+
+    Every guard ``ANGEE_MERGE_GUARDS`` registers on this host is triggered here, on a record whose name is personal
+    data; a guard added later fails this test until its refusal is triggered here too, and then meets the same rule.
+    """
+
+    actor, _ = execution
+    name = "Zephyrine Quillfeather"
+    with system_context(reason="merge guard reasons"):
+        record = Tag.objects.create(name=name)
+    workflow = Workflow.objects.install_definition(
+        key="merge_guard_reasons", name="Merge guard reasons", draft=document("entry"), actor=actor,
+    )
+
+    def seeded() -> None:
+        with system_context(reason="merge guard reasons ledger"):
+            Resource.objects.create(
+                source_addon="angee.tags", source_path="resources/install/tags.yaml", tier=Resource.Tier.INSTALL,
+                xref="zephyrine", content_hash="sha256:" + "0" * 64,
+                target_model=Tag._meta.label, target_id=public_id_of(record),
+            )
+
+    def working() -> None:
+        WorkflowRun.objects.start(workflow, actor=actor, subject=record)
+
+    triggers = {"seeded_record_merge_guard": seeded, "unfinished_run_merge_guard": working}
+    guards = resolve_hooks("ANGEE_MERGE_GUARDS")
+    assert sorted(guard.__name__ for guard in guards) == sorted(triggers)
+    for guard in guards:
+        assert guard(record) is None
+        triggers[guard.__name__]()
+        reason = guard(record)
+        assert reason is not None and public_id_of(record) in reason
+        assert name not in reason and "Zephyrine" not in reason
+
+
 def test_the_shared_verb_merges_a_mergeable_type_and_refuses_another() -> None:
     mobile, mobil, ada, bob = _vocabulary()
     curator = _curator("merge-verb")
@@ -635,3 +736,44 @@ def test_metadata_marks_a_mergeable_resource() -> None:
     assert resources["tags.Tag"].mergeable
     wire = {item["modelLabel"]: item for item in schema._schema.extensions["angee"]["resources"]}
     assert wire["tags.Tag"]["mergeable"] is True
+
+
+def test_redirect_groups_reads_a_subquery_through_one_union_of_its_indexed_arms() -> None:
+    """A subquery of survivors compiles to ``pk IN (… UNION ALL …)``, never ``IN (…) OR IN (…)``.
+
+    PostgreSQL cannot estimate a disjunction of two ``IN`` sublinks and plans it as a
+    scan of most of the table. Values keep the disjunction, which the indexes serve.
+    """
+
+    survivors = Handle._base_manager.filter(platform="email").values("pk")
+    for shape in (survivors, Subquery(survivors)):
+        sql, _ = Handle._base_manager.redirect_groups(shape).query.sql_with_params()
+        assert "UNION ALL" in sql and " OR " not in sql
+    sql, _ = Handle._base_manager.redirect_groups([1, 2]).query.sql_with_params()
+    assert " OR " in sql and "UNION" not in sql
+
+
+@settings(deadline=None, max_examples=25, suppress_health_check=[HealthCheck.function_scoped_fixture])
+@given(survivors=st.integers(min_value=1, max_value=4), data=st.data())
+def test_redirect_groups_selects_what_the_disjunction_selects(survivors: int, data: st.DataObject) -> None:
+    """Over random one-hop merge graphs, every input shape selects the rows of ``pk IN … OR merged_into IN …``.
+
+    Unselected survivors and their redirects are the unrelated rows; examples roll back.
+    """
+
+    targets = data.draw(st.lists(st.integers(min_value=0, max_value=survivors - 1), max_size=6), label="redirects")
+    with transaction.atomic(), system_context(reason="test redirect groups merge graph"):
+        create = Handle._base_manager.create
+        rows = [create(platform="email", value=f"s{index}@example.test") for index in range(survivors)]
+        rows += [
+            create(platform="email", value=f"r{index}@example.test", merged_into=rows[target])
+            for index, target in enumerate(targets)
+        ]
+        ids = sorted(data.draw(st.sets(st.sampled_from([row.pk for row in rows])), label="survivors"))
+        expected = set(
+            Handle._base_manager.filter(Q(pk__in=ids) | Q(merged_into_id__in=ids)).values_list("pk", flat=True)
+        )
+        subquery = Handle._base_manager.filter(pk__in=ids).values("pk")
+        for shape in (ids, subquery, Subquery(subquery)):
+            assert set(Handle._base_manager.redirect_groups(shape).values_list("pk", flat=True)) == expected
+        transaction.set_rollback(True)

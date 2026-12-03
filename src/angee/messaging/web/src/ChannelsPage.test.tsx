@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createUiTestProviders } from "@angee/ui/testing";
 import { composeAddons } from "@angee/app";
 import type { TypedDocumentNode } from "@angee/refine";
 import type { ComposedContainers, ContainerChild } from "@angee/ui";
 import * as React from "react";
-import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 
 const pageMocks = vi.hoisted(() => ({
   resourceProps: null as Record<string, unknown> | null,
@@ -70,11 +71,7 @@ import { AppRuntimeProvider, createAngeeI18nInstance, defaultWidgets, ToastProvi
 import { ConnectChannelAction } from "./ConnectChannelAction";
 import { ChannelsPage } from "./ChannelsPage";
 
-beforeAll(() => { Element.prototype.getAnimations ??= () => []; });
-
 describe("ChannelsPage", () => {
-  afterEach(cleanup);
-
   beforeEach(() => {
     pageMocks.resourceProps = null;
     pageMocks.columnFields = [];
@@ -98,18 +95,13 @@ describe("ChannelsPage", () => {
     expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Connect IMAP" })).toBeNull();
     expect(pageMocks.columnFields).toEqual(
-      expect.arrayContaining(["sync_stage", "last_sync_items", "last_sync_completed_at"]),
+      expect.arrayContaining(["sync_status", "open_failure_count", "last_sync_completed_at"]),
     );
     expect(pageMocks.fieldNames).toEqual(
       expect.arrayContaining([
         "credential_status",
-        "slug",
-        "is_published",
-        "form_schema_version",
-        "form_schema",
-        "max_body_bytes",
-        "max_field_bytes",
-        "is_syncing",
+        "sync_status",
+        "sync_activity",
         "sync_stage",
         "sync_error",
         "sync_progress",
@@ -189,6 +181,9 @@ function connectEntry(vendor: string, sequence: number): ContainerChild {
   };
 }
 
+// The app's providers a form dialog renders under: the router it guards and the ModalsHost it asks through.
+const { Provider } = createUiTestProviders({ router: true });
+
 function renderPage(): void {
   const messaging = Object.fromEntries(vendors.flatMap((vendor) => [
     [`channel.${vendor}.button`, `Connect ${vendor}`],
@@ -200,5 +195,6 @@ function renderPage(): void {
       i18n: createAngeeI18nInstance({ messaging }) }}>
       <ToastProvider><ChannelsPage /></ToastProvider>
     </AppRuntimeProvider>,
+    { wrapper: Provider },
   );
 }

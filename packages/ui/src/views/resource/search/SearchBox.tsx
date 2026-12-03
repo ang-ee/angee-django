@@ -17,6 +17,7 @@ import { FilterClauseEditor } from "../../../toolbars/FilterClauseEditor";
 import { QueryConditionEditor } from "../../../toolbars/ResourceConditionEditor";
 import { useRelationOptions, useRelationSelectedOption } from "../../relation/relation-options";
 import { labelText } from "../resource-view-utils";
+import { optionGroups } from "../../../lib/option-groups";
 import { GroupStackPanel, GroupLevelLabel, groupLevelLabel } from "./GroupStackPanel";
 import type { ResourceSearch, SearchActiveItem, SearchFacet, SearchFacetOption } from "./types";
 
@@ -31,6 +32,13 @@ type SearchSuggestion = { id: `suggest:${string}`; kind: "suggest"; label: strin
 type SearchItem = SearchActiveItem | SearchSuggestion;
 type SuggestionGroup = { label: string; items: SearchSuggestion[] };
 type RemoteFacetOptions = { facet: SearchFacet; options: readonly SearchFacetOption[] };
+
+// Base UI syncs the root's value, items and item callbacks into its store whenever
+// their identity changes, then renders the input and chips again on their own; with
+// nothing typed and the search unchanged, every one of them is the same object.
+const NO_SUGGESTIONS: readonly SuggestionGroup[] = [];
+const sameSearchItem = (item: SearchItem, value: SearchItem): boolean => item.id === value.id;
+const searchItemId = (item: SearchItem): string => item.id;
 
 /** Presentation only: the model owns every active item and query transition. */
 export function SearchBox({ search, box = true, toolbar = false }: { search: ResourceSearch; box?: true | "collapsed"; toolbar?: boolean }): React.ReactElement {
@@ -85,21 +93,30 @@ function SearchBoxContent({ search, box, toolbar, remote, inputValue, setInputVa
   const inputRef = React.useRef<HTMLInputElement>(null);
   const text = inputValue.trim();
   const groups = suggestionsFor(search, text, remote, t);
-  const suggestions = groups.flatMap((group) => group.items);
+  const suggestions = React.useMemo(() => groups.flatMap((group) => group.items), [groups]);
   const collapsed = box === "collapsed";
   const active = search.active;
+  const removable = React.useMemo(() => active.filter((item) => item.kind !== "group" || search.groupingEnabled),
+    [active, search.groupingEnabled]);
+  const items = React.useMemo(() => [...removable, ...suggestions], [removable, suggestions]);
+  const itemLabel = React.useCallback((item: SearchItem) => item.kind === "suggest" ? item.label : activeLabel(item, t), [t]);
+  const remove = (item: SearchActiveItem) => removable.includes(item)
+    ? () => { search.clear(item.id); inputRef.current?.focus(); } : undefined;
   // The box keeps one line: the chips that fit stay in it and the rest collapse
   // into "+N", which opens the panel. The input is the last entry and is always
-  // kept, so the row reserves its minimum width. Visible chips are a prefix of the
-  // combobox value, which keeps Base UI's chip removal index aligned with it.
+  // kept, so the row reserves its minimum width. Only removable chips join the
+  // combobox value and chip list, keeping Base UI's removal indices aligned.
   const entries = React.useMemo(() => [...active, null], [active]);
   const [rowRef, measurementRef, visible] = useOverflowCount(entries, active.length);
   const shown = collapsed ? active : active.filter((_, index) => visible.includes(index));
   const hidden = active.length - shown.length;
   const input = <Combobox.Chips ref={collapsed ? undefined : rowRef} aria-label={t("search.active")}
     className={cn("flex-1", collapsed ? "flex-wrap" : "flex-nowrap")}>
-    {shown.map((item) => <Combobox.Chip key={item.id} render={<ActiveChip item={item} search={search}
-      onRemove={() => { search.clear(item.id); inputRef.current?.focus(); }} />} />)}
+    {shown.map((item) => {
+      const onRemove = remove(item);
+      const chip = <ActiveChip key={item.id} item={item} search={search} onRemove={onRemove} />;
+      return onRemove ? <Combobox.Chip key={item.id} render={chip} /> : chip;
+    })}
     {hidden ? <PopoverTrigger render={<MoreChip count={hidden} pressed={false} />} aria-label={t("search.moreActive", { count: hidden })}
       title={t("search.moreActive", { count: hidden })} /> : null}
     <Combobox.Input ref={inputRef} aria-label={t("resourceToolbar.filterRecords")}
@@ -112,16 +129,15 @@ function SearchBoxContent({ search, box, toolbar, remote, inputValue, setInputVa
     if (!open) setInputValue("");
   }}>
     <Combobox.Root<SearchItem, true> multiple autoHighlight
-      value={[...active]} items={[...active, ...suggestions]} filteredItems={suggestions} filter={null}
+      value={removable} items={items} filteredItems={suggestions} filter={null}
       inputValue={inputValue} onInputValueChange={setInputValue}
       open={suggestionsOpen && Boolean(text)} onOpenChange={setSuggestionsOpen}
-      isItemEqualToValue={(item, value) => item.id === value.id}
-      itemToStringValue={(item) => item.id} itemToStringLabel={(item) => item.kind === "suggest" ? item.label : activeLabel(item, t)}
+      isItemEqualToValue={sameSearchItem} itemToStringValue={searchItemId} itemToStringLabel={itemLabel}
       onValueChange={(next, details) => {
         // Native Escape clears all selections when already closed. In a search
         // box Escape dismisses drafts/popups; explicit model commands clear facts.
         if (details.reason === "escape-key") { details.allowPropagation(); return; }
-        active.filter((item) => !next.some((value) => value.id === item.id)).forEach((item) => search.clear(item.id));
+        removable.filter((item) => !next.some((value) => value.id === item.id)).forEach((item) => search.clear(item.id));
         const added = next.filter((item): item is SearchSuggestion => item.kind === "suggest");
         added.forEach((item) => item.apply());
         if (added.length) { setInputValue(""); setSuggestionsOpen(false); }
@@ -132,7 +148,7 @@ function SearchBoxContent({ search, box, toolbar, remote, inputValue, setInputVa
           {/* One intrinsic copy per entry, then "+N"; clipped, inert and hidden so it is never reachable. */}
           <div inert aria-hidden="true" className="pointer-events-none invisible absolute inset-0 overflow-hidden">
             <div ref={measurementRef} className="flex w-max items-center gap-1">
-              {active.map((item) => <ActiveChip key={item.id} item={item} search={search} onRemove={() => undefined} />)}
+              {active.map((item) => <ActiveChip key={item.id} item={item} search={search} onRemove={remove(item)} />)}
               <span className="w-28 shrink-0" />
               <MoreChip count={active.length} />
             </div>
@@ -159,7 +175,8 @@ function SearchBoxContent({ search, box, toolbar, remote, inputValue, setInputVa
           className={cn("grid", roomy && !collapsed ? "w-[48rem] grid-cols-3" : "w-[22rem] grid-cols-1")}>
           <SearchPanel search={search} stacked={!roomy || collapsed} lead={collapsed ? input : hidden ? <section
             aria-label={t("search.active")} className="flex flex-wrap gap-1 pb-1">
-            {active.map((item) => <ActiveChip key={item.id} item={item} search={search} onRemove={() => search.clear(item.id)} />)}
+            {active.map((item) => <ActiveChip key={item.id} item={item} search={search}
+              onRemove={removable.includes(item) ? () => search.clear(item.id) : undefined} />)}
           </section> : null} />
         </PopoverContent>
       </PopoverPositioner></PopoverPortal>
@@ -167,8 +184,8 @@ function SearchBoxContent({ search, box, toolbar, remote, inputValue, setInputVa
   </PopoverRoot>;
 }
 
-function suggestionsFor(search: ResourceSearch, text: string, remote: readonly RemoteFacetOptions[], t: UiTranslate): SuggestionGroup[] {
-  if (!text) return [];
+function suggestionsFor(search: ResourceSearch, text: string, remote: readonly RemoteFacetOptions[], t: UiTranslate): readonly SuggestionGroup[] {
+  if (!text) return NO_SUGGESTIONS;
   const { catalog } = search;
   const matches = (label: React.ReactNode) => (labelText(label) ?? "").toLocaleLowerCase().includes(text.toLocaleLowerCase());
   const suggest = (id: string, label: string, apply: () => void): SearchSuggestion => ({ id: `suggest:${id}`, kind: "suggest", label, apply });
@@ -206,15 +223,19 @@ function activeLabel(item: SearchActiveItem, t: UiTranslate): string {
   }
 }
 
-/** A removable active item; the label truncates, and its full text names the chip and titles it. */
-function ActiveChip({ item, search, className, ...props }: { item: SearchActiveItem; search: ResourceSearch }
-  & Omit<React.ComponentProps<typeof RemovableChip>, "children" | "removeLabel">): React.ReactElement {
+/** An active item; a fixed view axis carries a label without a remove action. */
+function ActiveChip({ item, search, className, onRemove, ...props }: {
+  item: SearchActiveItem; search: ResourceSearch; onRemove?: () => void;
+} & Omit<React.ComponentProps<typeof Chip>, "children">): React.ReactElement {
   const t = useUiT();
   const label = activeLabel(item, t);
-  return <RemovableChip {...props} tone="brand" size="sm" className={cn("max-w-64 focus-visible:focus-ring", className)}
-    aria-label={label} title={label} removeLabel={item.kind === "group" ? groupLevelLabel(item, t) : label}>
-    <SearchActiveLabel item={item} search={search} />
-  </RemovableChip>;
+  const chipProps = { ...props, tone: "brand" as const, size: "sm" as const,
+    className: cn("max-w-64 focus-visible:focus-ring", className), "aria-label": label,
+    title: onRemove ? label : `${label} · ${t("search.fixedGrouping")}` };
+  const children = <SearchActiveLabel item={item} search={search} />;
+  return onRemove
+    ? <RemovableChip {...chipProps} onRemove={onRemove} removeLabel={item.kind === "group" ? groupLevelLabel(item, t) : label}>{children}</RemovableChip>
+    : <Chip {...chipProps}>{children}</Chip>;
 }
 
 /** The search owner's complete label, also used by pane scope chips. */
@@ -247,27 +268,19 @@ function SearchPanel({ search, stacked, lead }: { search: ResourceSearch; stacke
   const [favoriteOpen, setFavoriteOpen] = React.useState(false);
   const [editingFavoriteId, setEditingFavoriteId] = React.useState<string | null>(null);
   const [favoriteLabel, setFavoriteLabel] = React.useState(t("resourceToolbar.savedSearch"));
-  const sections = new Map<string, typeof search.catalog.filters[number][]>();
-  for (const option of search.catalog.filters) {
-    const key = option.group ?? "";
-    const choices = sections.get(key) ?? [];
-    choices.push(option);
-    sections.set(key, choices);
-  }
+  const sections = optionGroups(search.catalog.filters);
   return <>
     <PickerColumn stacked={stacked} icon={<Glyph name="filter" className="size-3.5" />} title={t("resourceToolbar.filters")}>
       {lead}
-      {[...sections].map(([label, choices]) => <section key={label} aria-label={label || undefined} className="grid gap-1">
-        {label ? <h4 className="px-2 pt-2 text-2xs font-semibold text-fg-muted">{label}</h4> : null}
-        {choices.map((option) => <PickerButton key={option.id} active={search.active.some((item) => item.id === `filter:${option.id}`)}
-          onClick={() => search.toggleFilter(option.id)}>{option.label}</PickerButton>)}
-      </section>)}
-      {search.catalog.facets.map((facet) => <section key={facet.field} className="grid gap-1">
-        <h4 className="px-2 pt-2 text-2xs font-semibold text-fg-muted">{facet.label}</h4>
-        {facet.options.map((option) => <PickerButton key={option.id}
-          active={search.active.some((item) => item.kind === "facet" && item.field === facet.field && item.options.some((active) => active.id === option.id))}
-          onClick={() => search.toggleFacetOption(facet.field, option.id)}>{option.label}</PickerButton>)}
-      </section>)}
+      {sections.map((section, index) => {
+        const label = section.label ?? (index > 0 ? t("options.otherGroup") : undefined);
+        return <section key={section.label ?? ""} aria-label={label} className="grid gap-1">
+          {label ? <h4 className="px-2 pt-2 text-2xs font-semibold text-fg-muted">{label}</h4> : null}
+          {section.options.map((option) => <PickerButton key={option.id} active={search.active.some((item) => item.id === `filter:${option.id}`)}
+            onClick={() => search.toggleFilter(option.id)}>{option.label}</PickerButton>)}
+        </section>;
+      })}
+      {search.catalog.facets.map((facet) => <FacetPickerSection key={facet.field} facet={facet} search={search} />)}
       {!search.catalog.filters.length && !search.catalog.facets.length ? <PickerMuted>{t("resourceToolbar.noFilters")}</PickerMuted> : null}
       <PickerDivider />
       <PickerButton active={clauseOpen} muted={!clauseOpen} onClick={() => setClauseOpen((open) => !open)}>
@@ -309,6 +322,63 @@ function SearchPanel({ search, stacked, lead }: { search: ResourceSearch; stacke
       </div>)}
     </PickerColumn>
   </>;
+}
+
+/** One facet's options in the panel, under the facet's heading; a refused read says why above the
+ * options its last read still holds. */
+function FacetPickerSection({ facet, search }: { facet: SearchFacet; search: ResourceSearch }): React.ReactElement {
+  return <section className="grid gap-1">
+    <h4 className="px-2 pt-2 text-2xs font-semibold text-fg-muted">{facet.label}</h4>
+    {facet.error ? <p className="px-2 text-xs text-fg-muted">{facet.error}</p> : null}
+    {facet.optionGroupField && facet.relation
+      ? <GroupedFacetOptions facet={facet} relation={facet.relation} optionGroupField={facet.optionGroupField} search={search} />
+      : <FacetOptionButtons facet={facet} options={facet.options} search={search} />}
+  </section>;
+}
+
+function FacetOptionButtons({ facet, options, search }: {
+  facet: SearchFacet; options: readonly SearchFacetOption[]; search: ResourceSearch;
+}): React.ReactElement {
+  return <>{options.map((option) => <PickerButton key={option.id}
+    active={search.active.some((item) => item.kind === "facet" && item.field === facet.field && item.options.some((active) => active.id === option.id))}
+    onClick={() => search.toggleFacetOption(facet.field, option.id)}>{option.label}</PickerButton>)}</>;
+}
+
+/**
+ * A relation facet declaring `optionGroupField` lists its options under the
+ * headings its related records name, in their order, read in one bounded
+ * relation query while the panel is open; ungrouped options trail.
+ */
+function GroupedFacetOptions({ facet, relation, optionGroupField, search }: {
+  facet: SearchFacet; relation: NonNullable<SearchFacet["relation"]>; optionGroupField: string; search: ResourceSearch;
+}): React.ReactElement {
+  const t = useUiT();
+  const ids = React.useMemo(() => facet.options.flatMap((option) => option.value === undefined ? [] : [option.value]), [facet.options]);
+  const related = useRelationOptions(relation, {
+    enabled: ids.length > 0,
+    filters: [{ field: "id", operator: "in", value: ids }],
+    // One page holds exactly the facet's options.
+    pageSize: Math.max(ids.length, 1),
+    optionGroupField,
+    optionGroupOrderField: facet.optionGroupOrderField,
+  });
+  const groups = React.useMemo(() => {
+    const byId = new Map(related.options.map((option) => [option.value, option]));
+    return optionGroups(facet.options.map((option) => {
+      const relatedOption = option.value === undefined ? undefined : byId.get(option.value);
+      return { option, group: relatedOption?.group, groupOrder: relatedOption?.groupOrder };
+    }));
+  }, [facet.options, related.options]);
+  if (!groups.some((group) => group.label !== null)) {
+    return <FacetOptionButtons facet={facet} options={facet.options} search={search} />;
+  }
+  return <>{groups.map((group, index) => {
+    const label = group.label ?? (index > 0 ? t("options.otherGroup") : undefined);
+    return <div key={group.label ?? ""} role="group" aria-label={label} className="grid gap-1">
+      {label ? <h5 className={cn(textRoleVariants({ role: "caption" }), "px-2 pt-1")}>{label}</h5> : null}
+      <FacetOptionButtons facet={facet} options={group.options.map((entry) => entry.option)} search={search} />
+    </div>;
+  })}</>;
 }
 
 function PickerColumn({ stacked, icon, title, children }: {

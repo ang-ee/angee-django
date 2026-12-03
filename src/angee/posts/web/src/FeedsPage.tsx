@@ -170,9 +170,7 @@ export function FeedsPage(): React.ReactElement {
         <Column field="lifecycle" header={t("feed.lifecycle")} widget="statusBadge" />
         <Column field="runtime_status" header={t("feed.runtime")} widget="statusBadge" />
         {IntegrationSyncColumns({
-          fields: ["sync_stage", "last_sync_completed_at"],
           labels: {
-            sync_stage: t("feed.sync"),
             last_sync_completed_at: t("feed.syncedAt"),
           },
         })}

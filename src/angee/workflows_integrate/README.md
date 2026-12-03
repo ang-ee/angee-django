@@ -38,7 +38,14 @@ the existing bridge sync/webhook advisory lock through the operation. Another
 partition or run waits in the native time-wait state with its checkpoint and
 retry count unchanged, before beginning an external effect. Native map fan-out
 still owns admission; this seam guarantees serialization for the exact-one cap,
-not arbitrary workflow concurrency limits above one.
+not arbitrary workflow concurrency limits above one. A bridge awaiting connection
+discovery (a re-entered secret, an attach) waits the same way, before any IO or
+lock, until discovery's next attempt is due, with the discovery message as a
+note once per discovery attempt; while that attempt is already due it checks back
+after a wait that doubles from one second. Once discovery has failed, the step
+fails with that message. A step
+already in its IO when discovery turns pending spends that one attempt, then
+the next one waits.
 
 Cycles pull only. No stage pushes local changes or retries a refused write, and
 the rescan leaves refused writes to the push, so `StreamStage` and the coverage
@@ -70,8 +77,16 @@ the gate asks one question with an alternative per actor-writable candidate
 target plus skip, and the workflow `map` runs one IO attempt per confirmed
 mapping. Extractors own parsing and idempotent target ingest. Each attempt reports progress
 through `ArchiveExecutionReporter.heartbeat()`; the workflow retains source
-and target step records. No compatible candidate takes `unsupported`; the
-installed resource needs no target configuration patch or answer input form.
+and target step records. Incompatible target resource types take `unsupported`.
+When no writable candidate is eligible, the gate fails with the extractors'
+`target_instructions`; correcting the target state and retrying opens review.
+The installed resource needs no target configuration patch or answer input form.
+
+An extractor's `target_filters` narrow the writable candidates and are rechecked
+before each import attempt. Paged extractors read `reporter.context.state` and
+return `reporter.context.next_page(checkpoint)` to continue through the native
+workflow runner. Their final JSON result is wrapped by `archive_execute` as usual;
+extractors must make replay of the last unacknowledged page idempotent.
 
 `ArchiveExtractor` owns the `ANGEE_WORKFLOW_ARCHIVE_EXTRACTOR_CLASSES` registry;
 its addon registers a native Django check for every contributed extractor.

@@ -6,7 +6,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { composeAddons } from "@angee/app/define-addon";
 import { installTestLocalStorage, ShellPageTestProviders } from "@angee/app/testing";
-import { AppearanceProvider, ControlBandProvider, dirtyControlBandClassName, ModalsHost, useAppearance, type AppearanceState, type RuntimeUserPreferences, type RuntimeUserPreferencesPatch } from "@angee/ui";
+import { AppearanceProvider, ControlBandProvider, dirtyControlBandClassName, ModalsHost, useAppearance, type AppearanceState, type HostAppearanceDefaults, type RuntimeUserPreferences, type RuntimeUserPreferencesPatch } from "@angee/ui";
 import { createThemeCustomizationOptions, defineTheme, defineThemeContribution, parseThemeCustomization, resolveThemeOptions, ThemeCustomizationEditor, type AppearancePreferences } from "@angee/ui/theme";
 
 import appearanceAddon from "../index";
@@ -34,7 +34,11 @@ const saved: AppearancePreferences = {
 };
 const { containers } = composeAddons([appearanceAddon], { canonicalModelLabel: (label) => label });
 
-async function fixture(initial: RuntimeUserPreferences = { appearance: saved, unrelated: true }) {
+async function fixture(
+  initial: RuntimeUserPreferences = { appearance: saved, unrelated: true },
+  hostDefaults: HostAppearanceDefaults = { themeId: paper.definition.id, colorScheme: "light" },
+  themeLocked = false,
+) {
   let stored = initial;
   let current!: AppearanceState;
   let commit!: (preferences: RuntimeUserPreferences) => void;
@@ -54,7 +58,7 @@ async function fixture(initial: RuntimeUserPreferences = { appearance: saved, un
       themes: [paper, ink], containers,
       auth: { status: "authenticated", user: { id: "actor-1", name: "Example" }, hasRole: () => false },
       userPreferences: { available: true, preferences, patchPreferences },
-    }}><AppearanceProvider host={{ themeId: paper.definition.id, colorScheme: "light" }}><ModalsHost>
+    }}><AppearanceProvider host={hostDefaults} themeLocked={themeLocked}><ModalsHost>
       <Probe />
       <div ref={setHost} data-testid="control-host" />
       <ControlBandProvider host={host}>{mounted ? <Outlet /> : null}</ControlBandProvider>
@@ -150,6 +154,31 @@ test("Discard restores saved values in every control and permits another draft",
   expect(f.patchPreferences).not.toHaveBeenCalled();
 });
 
+test("while the host's own options are still pending, a picked theme and its scheme re-theme the document at once", async () => {
+  const f = await fixture({ unrelated: true }, { themeId: paper.definition.id, colorScheme: "light", pending: true });
+  // Following the app default, the document waits for the host's options.
+  expect(document.documentElement.dataset.themeId).toBeUndefined();
+  fireEvent.click(radio(/ink.label/));
+  fireEvent.click(radio("Dark"));
+  await waitFor(() => expect(document.documentElement.dataset).toMatchObject({ themeId: ink.definition.id, colorScheme: "dark" }));
+  expect(f.patchPreferences).not.toHaveBeenCalled();
+});
+
+test("customising while following the app default starts from the options the app wears and pins its theme", async () => {
+  const worn = {
+    version: paper.definition.options!.version,
+    value: { ...parseThemeCustomization(paper.definition.options!.defaults), brand: "#778899", radius: "soft" },
+  };
+  const f = await fixture({ unrelated: true }, { themeId: paper.definition.id, colorScheme: "light", options: worn });
+  expect(brandInput().value).toBe("#778899");
+  fireEvent.change(screen.getByLabelText<HTMLInputElement>("Accent color"), { target: { value: "#abcdef" } });
+  await waitFor(() => expect(f.appearance().currentPreferences).toMatchObject({
+    themeId: paper.definition.id,
+    options: { value: { brand: "#778899", accent: "#abcdef", radius: "soft" } },
+  }));
+  expect(f.patchPreferences).not.toHaveBeenCalled();
+});
+
 test("Restore theme defaults edits the draft while Reset appearance deletes the saved preference directly", async () => {
   const f = await fixture();
   fireEvent.click(screen.getByRole("button", { name: "Restore theme defaults" }));
@@ -224,7 +253,12 @@ test("pending Save disables the band actions and controls; a failed Save keeps t
   fireEvent.click(radio("Dark"));
   fireEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "Discard" }).disabled).toBe(true);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled).toBe(true);
+  // A pending Save stays focusable, so whoever pressed it from the keyboard keeps their place; it is
+  // disabled to assistive technology and a second press sends nothing.
+  const pendingSave = screen.getByRole("button", { name: "Save" });
+  expect(pendingSave.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(pendingSave);
+  expect(f.patchPreferences).toHaveBeenCalledTimes(1);
   expect(brandInput().disabled).toBe(true);
   await act(async () => { reject(new Error("Preference write failed")); });
   expect(await screen.findByText("Preference write failed")).toBeTruthy();
@@ -236,4 +270,21 @@ test("pending Save disables the band actions and controls; a failed Save keeps t
   await waitFor(() => expect(f.appearance().dirty).toBe(false));
   expect(f.patchPreferences).toHaveBeenCalledTimes(2);
   expectClean();
+});
+
+test("a locked app theme says why, disables the theme choice and its options, and keeps the scheme editable", async () => {
+  const f = await fixture({ appearance: { ...saved, themeId: ink.definition.id, options: undefined } },
+    { themeId: paper.definition.id, colorScheme: "light" }, true);
+  expect(screen.getByText(/This app uses its own theme/)).toBeTruthy();
+  expect(f.appearance().effectiveThemeId).toBe(paper.definition.id);
+  for (const name of [/paper.label/, /ink.label/]) {
+    const control = radio(name);
+    expect(control.hasAttribute("disabled") || control.getAttribute("aria-disabled") === "true").toBe(true);
+    const reason = document.getElementById(control.getAttribute("aria-describedby") ?? "");
+    expect(reason?.textContent).toMatch(/This app uses its own theme/);
+  }
+  expect(screen.queryByLabelText("Brand color")).toBeNull();
+  fireEvent.click(radio("Dark"));
+  await waitFor(() => expect(f.appearance().currentPreferences.colorScheme).toBe("dark"));
+  expect(f.appearance().effectiveThemeId).toBe(paper.definition.id);
 });

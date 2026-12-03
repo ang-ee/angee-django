@@ -26,7 +26,7 @@ from angee.graphql.access import is_gated_read_axis
 from angee.graphql.data.contracts import DataResourceFieldMetadata, DataResourceMetadata
 from angee.graphql.schema import GraphQLSchemas
 from angee.mcp.graphql import ACTOR_EXECUTION_META, GraphQLTool, register_graphql_tools
-from angee.mcp.tool_tags import RESOURCE_READER_TOOL_TAG
+from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG, RESOURCE_READER_TOOL_TAG
 from mcp.types import ToolAnnotations
 
 RESOURCE_SCHEMA = "console"
@@ -56,7 +56,7 @@ def register_resource_tools(server: FastMCP) -> None:
             description="List the data resources available through generated read tools.",
             annotations=ToolAnnotations(readOnlyHint=True),
             meta=ACTOR_EXECUTION_META,
-            tags={RESOURCE_READER_TOOL_TAG},
+            tags={ALWAYS_LOADED_TOOL_TAG, RESOURCE_READER_TOOL_TAG},
         )
     )
     register_graphql_tools(server, list(specs))

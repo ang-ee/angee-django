@@ -9,11 +9,11 @@ establish.
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import sys
-import textwrap
 import tomllib
 from pathlib import Path
 
@@ -23,33 +23,18 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 ADDON_TEMPLATE = ROOT / "templates" / "addons" / "web"
 REPOSITORY_TEMPLATE = ROOT / "templates" / "addons" / "repository"
+PROJECT_TEMPLATE = ROOT / "templates" / "projects" / "web"
 WEB_DIR = "{% if include_web %}web{% endif %}"
-TESTING_DIR = '{% if test_host == "bare" %}testing{% endif %}'
-TESTS_DIR = '{% if test_host == "composed" %}tests{% endif %}'
-BARE_TEST = '{% if test_host == "bare" %}test_{{ addon_id }}.py{% endif %}'
-
 ADDON_FILES = {
     "__init__.py",
     "pyproject.toml",
     "models.py",
     "permissions.zed",
     "schema.py",
+    "pytest.ini",
+    "tests/__init__.py",
+    "tests/test_{{ addon_id }}.py",
     "resources/demo/010_{{ addon_id }}.{{ model_name | lower }}.yaml",
-}
-# A consumer addon (`test_host=composed`) keeps its tests inside the addon: it
-# reads its runtime model through `apps.get_model`, registers nothing, and
-# consumer CI collects the package in place.
-COMPOSED_FILES = {
-    f"{TESTS_DIR}/__init__.py",
-    TESTS_DIR + "/test_{{ addon_id }}.py",
-}
-# A framework addon (`test_host=bare`) renders the concrete test model the bare
-# host registers, and its test at the addon root: pytest `testpaths` collects
-# only the repository `tests`, so adoption moves the module there.
-TESTING_FILES = {
-    f"{TESTING_DIR}/__init__.py",
-    f"{TESTING_DIR}/models.py",
-    BARE_TEST,
 }
 WEB_FILES = {
     f"{WEB_DIR}/package.json",
@@ -82,14 +67,11 @@ def test_addon_template_renders_one_complete_source_addon() -> None:
         "addon_title",
         "model_name",
         "route_path",
-        "test_host",
         "include_web",
         "package_name",
     }
     assert copier["package_name"]["when"] == "{{ include_web }}"
-    assert copier["test_host"]["default"] == "composed"
-    assert copier["test_host"]["choices"] == ["composed", "bare"]
-    assert _template_files(ADDON_TEMPLATE) == ADDON_FILES | COMPOSED_FILES | TESTING_FILES | WEB_FILES
+    assert _template_files(ADDON_TEMPLATE) == ADDON_FILES | WEB_FILES
 
     # The route claims the canonical `<label>.<Model>` label, never a bare model name.
     index = (ADDON_TEMPLATE / "template" / WEB_DIR / "src" / "index.tsx.jinja").read_text(encoding="utf-8")
@@ -111,19 +93,17 @@ def test_addon_template_renders_one_complete_source_addon() -> None:
         "rebac:const=admin",
     ):
         assert arm in gate
-    # The bare-host registration contract is prose at its owner: the testing package
-    # docstring names the framework-repository files, and the template emits none of them.
-    adoption = (ADDON_TEMPLATE / "template" / TESTING_DIR / "__init__.py.jinja").read_text(encoding="utf-8")
-    assert "``tests/settings.py`` ``INSTALLED_APPS``" in adoption
-    assert "``tests/conftest.py``" in adoption
-    assert "repository's ``tests/test_{{ addon_id }}.py``" in adoption
 
 
 def test_repository_template_renders_a_consumer_addon_root() -> None:
     copier = yaml.safe_load((REPOSITORY_TEMPLATE / "copier.yml").read_text(encoding="utf-8"))
     assert copier["_angee"]["kind"] == "addon"
     assert copier["_preserve_symlinks"] is True
-    assert _template_files(REPOSITORY_TEMPLATE) == {"AGENTS.md", "CLAUDE.md", "src/{{ addon_namespace }}/.gitkeep"}
+    namespace_config = "src/{{ addon_namespace }}/tsconfig.base.json"
+    assert _template_files(REPOSITORY_TEMPLATE) == {"AGENTS.md", "CLAUDE.md", namespace_config}
+    assert json.loads((REPOSITORY_TEMPLATE / "template" / namespace_config).read_text()) == {
+        "extends": "../../../angee/src/angee/tsconfig.base.json",
+    }
     claude = REPOSITORY_TEMPLATE / "template" / "CLAUDE.md"
     assert claude.is_symlink() and claude.readlink() == Path("AGENTS.md")
 
@@ -143,7 +123,7 @@ def test_repository_template_renders_a_consumer_addon_root() -> None:
         "`../angee/src/angee/jobs/skills/jobs-tasks/SKILL.md`",
         f"1. [`angee-design`]({skill.format(name='angee-design')})",
         f"2. [`angee-addon`]({skill.format(name='angee-addon')})",
-        "`test_host=composed`",
+        "The addon-local test reads the emitted model through `apps.get_model`.",
         f"3. [`angee-models`]({skill.format(name='angee-models')}) + [`angee-permissions`]",
         f"4. [`angee-graphql`]({skill.format(name='angee-graphql')}) + [`angee-resources`]",
         f"5. [`angee-forms`]({skill.format(name='angee-forms')}) + [`angee-pages`]",
@@ -160,7 +140,14 @@ def test_repository_template_renders_a_consumer_addon_root() -> None:
     assert "`testing/models.py`, fragment" not in instructions
 
 
-def _render_addon(tmp_path: Path, *, include_web: bool, test_host: str) -> Path:
+def test_project_namespace_reuses_its_web_compiler_policy() -> None:
+    source = PROJECT_TEMPLATE / "template/src/{{ addon_namespace }}/tsconfig.base.json.jinja"
+    config = json.loads(source.read_text().replace("{{ web_path }}", "frontend"))
+
+    assert config == {"extends": "../../frontend/tsconfig.json", "compilerOptions": {"types": []}}
+
+
+def _render_addon(tmp_path: Path, *, include_web: bool) -> Path:
     """Render the addon template as ``acme.contacts`` into ``tmp_path/src/acme/contacts``."""
 
     copier = shutil.which("copier")
@@ -188,8 +175,6 @@ def _render_addon(tmp_path: Path, *, include_web: bool, test_host: str) -> Path:
             "-d",
             "route_path=/contacts",
             "-d",
-            f"test_host={test_host}",
-            "-d",
             f"include_web={str(include_web).lower()}",
             str(source),
             str(target),
@@ -202,46 +187,23 @@ def _render_addon(tmp_path: Path, *, include_web: bool, test_host: str) -> Path:
     return target
 
 
-@pytest.mark.parametrize("test_host", ["composed", "bare"])
 @pytest.mark.parametrize("include_web", [True, False])
-def test_copier_renders_the_addon_template(tmp_path: Path, include_web: bool, test_host: str) -> None:
+def test_copier_renders_the_addon_template(tmp_path: Path, include_web: bool) -> None:
     """Rendered files parse: TOML manifest, YAML rows, JSON package, Python sources."""
 
-    target = _render_addon(tmp_path, include_web=include_web, test_host=test_host)
+    target = _render_addon(tmp_path, include_web=include_web)
     rendered = {str(path.relative_to(target)) for path in target.rglob("*") if path.is_file()}
     expected = {
         name.replace("{{ addon_id }}", "contacts").replace("{{ model_name | lower }}", "contact")
         for name in ADDON_FILES
     }
-    if test_host == "bare":
-        expected |= {
-            name.replace(TESTING_DIR, "testing").replace(BARE_TEST, "test_contacts.py") for name in TESTING_FILES
-        }
-    else:
-        expected |= {name.replace(TESTS_DIR, "tests").replace("{{ addon_id }}", "contacts") for name in COMPOSED_FILES}
     if include_web:
         expected |= {name.replace(WEB_DIR, "web").replace("{{ model_name }}", "Contact") for name in WEB_FILES}
     assert rendered == expected
 
-    if test_host == "bare":
-        # Not under the addon's `tests/`: the bare host collects only the repository
-        # `tests` (pytest `testpaths`), and the module states that adoption contract.
-        assert not (target / "tests").exists()
-        test_module = (target / "test_contacts.py").read_text(encoding="utf-8")
-        assert "from acme.contacts.testing.models import Contact" in test_module
-        assert "composed_tables" in test_module
-        for step in (
-            "``tests/test_contacts.py``",
-            '``"acme.contacts"`` in ``tests/settings.py`` ``INSTALLED_APPS``',
-            "``acme.contacts.testing.models`` once from ``tests/conftest.py``",
-        ):
-            assert step in test_module
-    else:
-        test_module = (target / "tests/test_contacts.py").read_text(encoding="utf-8")
-        assert 'Contact = apps.get_model("contacts", "Contact")' in test_module
-        assert 'call_command("rebac", "sync", verbosity=0)' in test_module
-        assert "TransactionTestCase" in test_module
-        assert "testing" not in test_module
+    test_module = (target / "tests/test_contacts.py").read_text(encoding="utf-8")
+    assert 'Contact = apps.get_model("contacts", "Contact")' in test_module
+    assert "class ContactVisibilityTests(TestCase)" in test_module
 
     manifest = tomllib.loads((target / "pyproject.toml").read_text(encoding="utf-8"))
     assert manifest["project"]["name"] == "acme-contacts"
@@ -256,68 +218,44 @@ def test_copier_renders_the_addon_template(tmp_path: Path, include_web: bool, te
         compile(path.read_text(encoding="utf-8"), str(path), "exec")
     if include_web:
         assert '"contacts.Contact",' in (target / "web/src/index.tsx").read_text(encoding="utf-8")
+        assert json.loads((target / "web/tsconfig.json").read_text()) == {
+            "extends": "../../tsconfig.base.json",
+            "include": ["src"],
+        }
 
 
-BOOT_SCRIPT = """
-import importlib
-import os
-import sys
+def test_rendered_addon_runs_on_its_native_host(tmp_path: Path) -> None:
+    """An installed scaffold composes its model and executes the emitted test."""
 
-sys.path[:0] = [{addons!r}, {root!r}, {framework_addons!r}, {example_addons!r}]
-os.environ["DJANGO_SETTINGS_MODULE"] = "tests.settings"
-
-import django
-from django.apps import apps
-from django.conf import settings
-
-settings.INSTALLED_APPS = [*settings.INSTALLED_APPS, "acme.contacts"]
-django.setup()
-
-config = apps.get_app_config("contacts")
-assert config.name == "acme.contacts", config.name
-source = importlib.import_module("acme.contacts.models").Contact
-assert source._meta.abstract and source._meta.app_label == "contacts", source._meta
-if {test_host!r} == "bare":
-    importlib.import_module("acme.contacts.testing.models")
-    concrete = apps.get_model("contacts", "Contact")
-    assert not concrete._meta.abstract, concrete
-    assert concrete._meta.db_table == "test_contacts_contact", concrete._meta.db_table
-else:
-    # A consumer addon registers no concrete model: only a composed host emits one.
-    try:
-        apps.get_model("contacts", "Contact")
-    except LookupError:
-        pass
-    else:
-        raise AssertionError("composed-host scaffolding must not register a bare-host model")
-print("booted")
-"""
-
-
-@pytest.mark.parametrize("test_host", ["composed", "bare"])
-def test_rendered_addon_boots_on_the_bare_django_host(tmp_path: Path, test_host: str) -> None:
-    """Django installs the rendered addon: its label resolves and its source model is abstract.
-
-    Runs in a subprocess so the parent's Django registry stays untouched: the bare
-    test settings are extended with the rendered label and ``django.setup()`` runs.
-    """
-
-    pytest.importorskip("django")
-    target = _render_addon(tmp_path, include_web=False, test_host=test_host)
-    script = textwrap.dedent(BOOT_SCRIPT).format(
-        addons=str(target.parents[1]),
-        root=str(ROOT),
-        framework_addons=str(ROOT / "src"),
-        example_addons=str(ROOT / "examples" / "src"),
-        test_host=test_host,
+    uv = shutil.which("uv")
+    if uv is None:
+        pytest.skip("Installing the rendered addon requires uv.")
+    target = _render_addon(tmp_path, include_web=False)
+    installed = tmp_path / "installed"
+    built = subprocess.run(
+        [uv, "pip", "install", "--no-deps", "--target", str(installed), str(target)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
     )
+    assert built.returncode == 0, built.stdout + built.stderr
+    environment = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join((str(target.parents[1]), str(installed))),
+    }
+    environment.pop("DATABASE_URL", None)
     result = subprocess.run(
-        [sys.executable, "-c", script],
+        [
+            sys.executable, "-m", "angee.base.testing.host", "acme.contacts",
+            "--hosts-dir", str(tmp_path / "hosts"), "-q",
+        ],
         capture_output=True,
         text=True,
         timeout=300,
-        cwd=ROOT,
-        env={**os.environ, "DJANGO_SETTINGS_MODULE": "tests.settings"},
+        cwd=tmp_path,
+        env=environment,
+        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "booted" in result.stdout
+    assert "1 passed" in result.stdout

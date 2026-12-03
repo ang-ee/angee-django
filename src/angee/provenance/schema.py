@@ -31,7 +31,7 @@ from angee.base.identity import public_subject_ref
 from angee.base.models.base import record_display_label
 from angee.base.models.identity import public_id_for, public_id_of
 from angee.base.pagination import valid_page_size
-from angee.base.permissions import require_rebac_queryset
+from angee.base.permissions import reader_queryset, relation_read_queryset, require_rebac_queryset
 from angee.base.refs import generic_pointer_model
 from angee.base.serialization import json_safe
 from angee.graphql.actions import ActionResult, action_guard, authorized_permission_target
@@ -307,7 +307,7 @@ def _history_reference(record: models.Model, *, pointer: str = "", label: str | 
 def _statement_source_reference(version: Any, actor: Any) -> HistoryReferenceType | None:
     """Prefer a readable retained link; otherwise name the readable principal."""
 
-    link = getattr(version, "_readable_statement_link", None)
+    link = version._readable_statement_link
     if link is not None:
         return _history_reference(link, label=link.statement_source_label)
     source = readable_statement_read(version, actor)[1]
@@ -321,6 +321,7 @@ class RecordHistory:
         self.record = record
         self.actor = actor
         self.model = type(record)
+        self.source = reader_queryset(self.model, actor)
         self.scopes = record.history_scope()
         self.statement_scopes: dict[type[Statement], models.Q] = {}
         for model, scope in record.history_scopes().items():
@@ -378,13 +379,9 @@ class RecordHistory:
         grouped: defaultdict[Any, list[_Version]] = defaultdict(list)
         for table, predicate in self.scopes.items():
             key = table._meta.pk.attname
-            historical = get_history_manager_for_model(table).model
             predecessor = (
-                historical._base_manager.filter(
-                    **{key: models.OuterRef(key)},
-                    history_id__lt=models.OuterRef("history_id"),
-                )
-                .order_by("-history_id")
+                get_history_manager_for_model(table)
+                .versions_of(models.OuterRef(key), before=models.OuterRef("history_id"))
                 .values("history_id")[:1]
             )
             rows = (
@@ -452,7 +449,7 @@ class RecordHistory:
         readable_links: dict[tuple[type[models.Model], Any], models.Model] = {}
         for link_model, ids in links_by_model.items():
             assert issubclass(link_model, StatementLinkMixin)
-            rows = require_rebac_queryset(link_model, actor=self.actor).with_action("read").filter(pk__in=ids)
+            rows = relation_read_queryset(link_model, self.source).filter(pk__in=ids)
             if link_model.presentation_related:
                 rows = rows.select_related(*link_model.presentation_related)
             readable_links.update({(link_model, row.pk): row for row in rows})
@@ -475,11 +472,7 @@ class RecordHistory:
         result: dict[tuple[type[models.Model], Any, Any | None], frozenset[str]] = {}
         for model, items in snapshots.items():
             keys = {pk for pk, _changeset_id in items}
-            readable = (
-                require_rebac_queryset(model, actor=self.actor).with_action("read").filter(pk__in=keys)
-                if self.actor is not None
-                else model._base_manager.none()
-            )
+            readable = relation_read_queryset(model, self.source).filter(pk__in=keys)
             current = {row.pk: row for row in readable}
             missing = keys - current.keys()
             retained = set(model._base_manager.filter(pk__in=missing).values_list("pk", flat=True))
@@ -553,8 +546,7 @@ class RecordHistory:
             for name in (*declaration.fields, *declaration.members):
                 if name in redacted:
                     continue
-                field = statement_model._meta.get_field(name)
-                assert isinstance(field, models.Field)
+                field = statement_model.stated_field(version.aspect, name)
                 values[name] = _reference_value(field, field.value_from_object(version))
             projected.append(
                 HistoryStatementType(
@@ -640,15 +632,11 @@ def _validate_page(limit: int, offset: int) -> None:
 class HistoryQuery:
     @strawberry.field
     def field_provenance(self, model: str, id: PublicID) -> list[FieldProvenanceType] | None:
-        """Applied field statements through their subject and source read gates."""
+        """Applied field statements through ambient subject and source read gates."""
 
         subject_model = provenance_model(model)
         actor = current_actor()
-        queryset = (
-            require_rebac_queryset(subject_model, actor=actor).with_action("read")
-            if actor is not None
-            else subject_model._base_manager.none()
-        )
+        queryset = require_rebac_queryset(subject_model).with_action("read")
         record = instance_for_id(subject_model, id, queryset=queryset)
         if record is None:
             return None
@@ -663,16 +651,12 @@ class HistoryQuery:
         offset: int = 0,
         selected: PublicID | None = None,
     ) -> RecordHistoryType | None:
-        """A record's changesets through its read gate; hidden and unknown records read as null."""
+        """A record's changesets through its ambient read gate; hidden and unknown records read as null."""
 
         _validate_page(limit, offset)
         tracked = history_model(model)
         actor = current_actor()
-        queryset = (
-            require_rebac_queryset(tracked, actor=actor).with_action("read")
-            if actor is not None
-            else tracked._base_manager.none()
-        )
+        queryset = require_rebac_queryset(tracked).with_action("read")
         record = instance_for_id(tracked, id, queryset=queryset)
         if record is None:
             return None
@@ -694,7 +678,8 @@ class HistoryMutation:
             tracked.history_revert_permission,
         )
         target = require_instance_for_id(Changeset, changeset, queryset=Changeset._base_manager.all())
-        if not target.revertable(record, actor=current_actor()):
+        # The boundary refusal answers first; the verb then refuses a later change or a lost earlier state in band.
+        if target.pk not in record.admitted_reverts((target,)):
             raise ValidationError("This changeset must be reverted from the owner of its complete write boundary.")
         reverted = target.revert()
         return ActionResult(ok=True, message="Changeset reverted.", id=PublicID(public_id_of(reverted)))

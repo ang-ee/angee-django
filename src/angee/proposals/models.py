@@ -8,7 +8,7 @@ Deliberate shares remain independent of these derived permissions.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date
@@ -47,16 +47,15 @@ from angee.base.exceptions import DomainError, RecordAccessSubjectRefused
 from angee.base.expressions import JSONArraySubquery
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.fields.state import StateField
-from angee.base.managers import AngeeManager
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.ownership import OwnerQuerySet
 from angee.base.models.roles import role_anchor
 from angee.base.models.transitions import StateTransitions, save_state, transition
-from angee.base.permissions import actor_user_id, instance_actor, subject_reaches_user
+from angee.base.permissions import actor_user_id, instance_actor, subject_reaches_user, user_subject_ref
 from angee.base.prefetch import prefetched
-from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, ClosedUpdateQuerySet
+from angee.base.querysets import ClosedUpdateQuerySet
 from angee.base.serialization import STRINGIFIED_JSON, canonical_json_sha256
 from angee.base.validators import validate_value
 from angee.iam.identity import user_label_expression, user_label_queryset
@@ -65,6 +64,9 @@ from angee.money.fields import MoneyField
 from angee.proposals.inputs import RoundTemplate
 from angee.proposals.validators import normalize_topic_key
 from angee.provenance.context import changeset, changeset_model, require_changeset
+from angee.provenance.contrib.angee.history import HistoryMixin
+from angee.provenance.contrib.angee.managers import AngeeHistoryManager
+from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
 
 if TYPE_CHECKING:
     from django_stubs_ext import WithAnnotations
@@ -216,40 +218,21 @@ class RosterEntry:
 class _RoundRequesterWrites(ClosedUpdateQuerySet):
     """Reserve requester identity changes for the round's locked instance owner."""
 
-    def update(self, **kwargs: Any) -> int:
-        if {"requester_party", "requester_party_id"}.intersection(kwargs):
+    def validate_collection_update(self, fields: Iterable[str], *, operation: str) -> None:
+        """Permit collection edits of fields that do not change requester identity."""
+
+        if {"requester_party", "requester_party_id"}.intersection(fields):
             raise ValidationError({"requester_party": "Change requester identity through the round instance."})
-        return self.owner_update(**kwargs)
-
-    def bulk_update(self, objs: Any, fields: Any, *args: Any, **kwargs: Any) -> int:
-        """Keep native batch edits subject to the requester update guard."""
-
-        return super(ClosedUpdateQuerySet, self).bulk_update(objs, fields, *args, **kwargs)
-
-    def bulk_create(
-        self,
-        objs: Iterable[Any],
-        batch_size: int | None = None,
-        ignore_conflicts: bool = False,
-        update_conflicts: bool = False,
-        update_fields: Collection[str] | None = None,
-        unique_fields: Collection[str] | None = None,
-    ) -> list[Any]:
-        if update_conflicts and {"requester_party", "requester_party_id"}.intersection(update_fields or ()):
-            raise ValidationError({"requester_party": "Change requester identity through the round instance."})
-        return super().bulk_create(
-            objs, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields,
-        )
 
 
-class _RoundBaseQuerySet(_RoundRequesterWrites, AngeeUnscopedQuerySet):
+class _RoundBaseQuerySet(_RoundRequesterWrites, AngeeHistoryUnscopedQuerySet):
     """Keep native unfiltered manager writes under the requester identity contract."""
 
 
 _RoundBaseManager = models.Manager.from_queryset(_RoundBaseQuerySet)
 
 
-class RoundQuerySet[T: Round](_RoundRequesterWrites, AngeeQuerySet[T]):
+class RoundQuerySet[T: Round](_RoundRequesterWrites, AngeeHistoryQuerySet[T]):
     """Round collection scopes shared by record projections."""
 
     def active_for_project(self, project: Project) -> Self:
@@ -267,7 +250,7 @@ class RoundQuerySet[T: Round](_RoundRequesterWrites, AngeeQuerySet[T]):
         )
 
 
-_RoundManagerBase = AngeeManager.from_queryset(RoundQuerySet)
+_RoundManagerBase = AngeeHistoryManager.from_queryset(RoundQuerySet)
 
 
 class RoundManager[T: Round](_RoundManagerBase[T]):
@@ -395,7 +378,15 @@ class _RosterProjection(TypedDict):
     _roster_track_status: str | None
 
 
-class Round(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, ThreadedModelMixin, AngeeDataModel, concrete=True):
+class Round(
+    HistoryMixin,
+    OptimisticLockMixin,
+    ImmutableFieldsMixin,
+    AuditMixin,
+    ThreadedModelMixin,
+    AngeeDataModel,
+    concrete=True,
+):
     """A bounded solicitation on one project or task; its chatter is shared."""
 
     _roster_entries: list[WithAnnotations[Proposal, _RosterProjection]]
@@ -761,7 +752,7 @@ class Round(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, ThreadedModel
                     raise ValidationError({"party": "The shell has a different party."})
                 if track:
                     proposal.create_track()
-                if follow and getattr(user, "kind", None) == "person":
+                if follow and (user.kind if user is not None else None) == "person":
                     locked.message_subscribe(user=user)
         return proposal.with_actor(actor)
 
@@ -800,7 +791,7 @@ class Round(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, ThreadedModel
             proposal.save(update_fields=("retired_at", "retired_by", "updated_at"))
             task_model = apps.get_model("projects", "Task")
             clarification_tasks = task_model.objects.filter(clarification_round=self)
-            collections = [
+            collections: list[tuple[models.QuerySet[Any], bool]] = [
                 (type(self).system_queryset().filter(pk=self.pk), False),
                 (clarification_tasks, False),
                 *self._build_collections(),
@@ -957,7 +948,7 @@ class Round(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, ThreadedModel
                 clarification_by_manager=manager,
                 clarification_default_visibility=default,
                 clarification_surrendered=audience == "managers",
-                visibility="restricted" if audience == "managers" else default,
+                visibility=task_model.TaskVisibility.RESTRICTED if audience == "managers" else default,
                 assignee_id=locked.facilitator_id,
             )
             with actor_context(_CLARIFICATION_SYSTEM_ACTOR):
@@ -1166,9 +1157,10 @@ class Round(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, ThreadedModel
             super().save(*args, **kwargs)
 
 
-    def delete_blocker(self) -> str | None:
-        """Return why this Round's own lifecycle prevents deletion."""
+    def delete_blocker(self, *, cascaded: bool = False) -> str | None:
+        """Return why this Round's own lifecycle prevents deletion, wherever the delete started."""
 
+        del cascaded
         if self.status != RoundStatus.COLLECTING or self.outcome is not None:
             return "Only a collecting round can be deleted."
         return None
@@ -1263,7 +1255,7 @@ class Round(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, ThreadedModel
         if self.pk is None:
             raise ValidationError("A saved round is required.")
         try:
-            outcome_value = RoundOutcome(getattr(outcome, "value", outcome))
+            outcome_value = RoundOutcome(outcome)
         except ValueError as error:
             raise ValidationError({"outcome": "Choose awarded or no award."}) from error
         accepted_ids = self._selection_ids(accepted, "accepted")
@@ -1369,7 +1361,7 @@ class Round(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, ThreadedModel
         """Record the immutable opening receipt."""
 
         self._stamp_opening_receipt()
-        self._transition_fields = {"opened_at", "opened_by"}
+        self.transition_fields = {"opened_at", "opened_by"}
 
     def _stamp_opening_receipt(self) -> None:
         """Record disclosure without changing a terminal lifecycle state."""
@@ -1386,7 +1378,7 @@ class Round(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, ThreadedModel
         self.closed_at = timezone.now()
         self.closed_by_id = _receipt_user_id(self.facilitator_id)
         self.allow_immutable_save("closed_at", "closed_by_id")
-        self._transition_fields = {"outcome", "closed_at", "closed_by"}
+        self.transition_fields = {"outcome", "closed_at", "closed_by"}
 
     @transition(
         status,
@@ -1401,7 +1393,7 @@ class Round(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, ThreadedModel
         self.closed_at = timezone.now()
         self.closed_by_id = _receipt_user_id(self.facilitator_id)
         self.allow_immutable_save("closed_at", "closed_by_id")
-        self._transition_fields = {"outcome", "closed_at", "closed_by"}
+        self.transition_fields = {"outcome", "closed_at", "closed_by"}
 
     def _validate_target(self) -> None:
         if (self.task_id is None) == (self.project_id is None):
@@ -1519,7 +1511,33 @@ class Topic(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
         super().save(*args, **kwargs)
 
 
-class ProposalManager[T: Proposal](AngeeManager[T]):
+class _ProposalRoundFirstDeletes(models.QuerySet[Any]):
+    """Take the proposals' rounds before history locks the proposals, the order submission holds.
+
+    ``Proposal.lock_for_delete`` takes the round first on every delete; a queryset
+    delete's history capture would otherwise lock the proposal rows before it.
+    """
+
+    def delete(self) -> tuple[int, dict[str, int]]:
+        with transaction.atomic(using=self.db):
+            rounds = apps.get_model("proposals", "Round").system_queryset(lock=("self",))
+            list(rounds.filter(pk__in=self.order_by().values("round_id")).order_by("pk").only("pk"))
+            return super().delete()
+
+
+class ProposalQuerySet[T: Proposal](_ProposalRoundFirstDeletes, AngeeHistoryQuerySet[T]):
+    """Proposal collection writes under the round-first lock order."""
+
+
+class _ProposalBaseQuerySet(_ProposalRoundFirstDeletes, AngeeHistoryUnscopedQuerySet):
+    """Keep native unfiltered deletes under the round-first lock order."""
+
+
+_ProposalBaseManager = models.Manager.from_queryset(_ProposalBaseQuerySet)
+_ProposalManagerBase = AngeeHistoryManager.from_queryset(ProposalQuerySet)
+
+
+class ProposalManager[T: Proposal](_ProposalManagerBase[T]):
     """Own replay-safe message capture into Proposal and Answer rows."""
 
     CAPTURE_PARSER_VERSION = "proposals.capture.v1"
@@ -1725,12 +1743,12 @@ class ProposalManager[T: Proposal](AngeeManager[T]):
             answer.sudo(reason="proposals.capture.answer").save()
 
     def _resolved_sender_party(self, message: Message) -> Party | None:
-        """Resolve the sender through the parties-owned handle matching seam."""
+        """Resolve the sender, through its merge redirect, with the parties-owned handle matching seam."""
 
         if message.sender_id is None:
             return None
-        handle = message.sender
-        assert handle is not None
+        assert message.sender is not None
+        handle = message.sender.canonical()
         if handle.party_id is None:
             apps.get_model("parties", "Party").objects.suggest_for(handle)
             # Matching may assign the party through another Handle instance.
@@ -1748,7 +1766,7 @@ class ProposalManager[T: Proposal](AngeeManager[T]):
         return canonical_json_sha256(chunks=(STRINGIFIED_JSON.encode(payload),))
 
 
-class Proposal(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
+class Proposal(HistoryMixin, OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
     """One responder's structured response; its private work lives on ``track``."""
 
     sqid_prefix = "prp_"
@@ -1863,6 +1881,7 @@ class Proposal(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataM
     capture_parser_version = models.CharField(max_length=64, blank=True, default="", editable=False)
 
     objects = ProposalManager()
+    _angee_base = _ProposalBaseManager()
 
     class Meta:
         """Django options for sealed response documents."""
@@ -1959,7 +1978,7 @@ class Proposal(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataM
                 raise ValidationError({"round": "This round is not accepting proposal shells."})
             self.round = locked_round
             if self.responder_id is not None:
-                subject = SubjectRef.of(user_subject_type(), str(self.responder_id))
+                subject = user_subject_ref(user_id=self.responder_id)
                 if (
                     backend()
                     .check_access(subject=subject, action="manage", resource=to_object_ref(locked_round))
@@ -2009,9 +2028,10 @@ class Proposal(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataM
         apps.get_model("proposals", "Round").system_queryset(lock=("self",)).filter(pk=self.round_id).first()
         return super().lock_for_delete(queryset=queryset)
 
-    def delete_blocker(self) -> str | None:
-        """Return why this Proposal is no longer an untouched draft."""
+    def delete_blocker(self, *, cascaded: bool = False) -> str | None:
+        """Return why this Proposal is no longer an untouched draft, wherever the delete started."""
 
+        del cascaded
         if self.state != ProposalState.DRAFT or any(
             value is not None for value in (self.submitted_at, self.decided_at, self.retired_at, self.disclosed_at)
         ):
@@ -2276,7 +2296,7 @@ class Proposal(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataM
         self.submitted_at = timezone.now()
         self.submitted_by_id = _receipt_user_id(fallback_user_id)
         self.allow_immutable_save("submitted_at", "submitted_by_id")
-        self._transition_fields = {"submitted_at", "submitted_by"}
+        self.transition_fields = {"submitted_at", "submitted_by"}
 
     @transition(state, source=ProposalState.SUBMITTED, target=ProposalState.ACCEPTED, on_success=save_state)
     def _mark_accepted(self, fallback_user_id: Any | None = None) -> None:
@@ -2311,7 +2331,7 @@ class Proposal(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataM
         self.decided_at = timezone.now()
         self.decided_by_id = _receipt_user_id(fallback_user_id)
         self.allow_immutable_save("decided_at", "decided_by_id")
-        self._transition_fields = {"decided_at", "decided_by"}
+        self.transition_fields = {"decided_at", "decided_by"}
 
     def _submit_locked(self, fallback_user_id: Any | None = None) -> None:
         if self.state == ProposalState.SUBMITTED:
@@ -2999,8 +3019,8 @@ class Answer(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataMod
 
         super().clean()
         if self.proposal_id is not None and self.topic_id is not None:
-            proposal_round_id = getattr(self.proposal, "round_id", None)
-            topic_round_id = getattr(self.topic, "round_id", None)
+            proposal_round_id = self.proposal.round_id
+            topic_round_id = self.topic.round_id
             if proposal_round_id != topic_round_id:
                 raise ValidationError({"topic": "Answer topic must belong to the proposal's round."})
 

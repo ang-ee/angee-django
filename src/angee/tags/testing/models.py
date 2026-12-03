@@ -5,21 +5,31 @@ from conftest before Django creates the test database. One concrete model per
 resource type.
 """
 
-from django.db import models
-
 from angee.tags.models import Tag as AbstractTag
 from angee.tags.models import TagAssignment as AbstractTagAssignment
+from angee.tags.models import TagCategory as AbstractTagCategory
 from angee.tags.models import TagRole as AbstractTagRole
+from angee.tags.testing.consumer.models import TagConsumerFields
 
 
-class Tag(AbstractTag):
+class TagCategory(AbstractTagCategory):
+    """Concrete tag category used by tags tests."""
+
+    class Meta(AbstractTagCategory.Meta):
+        """Django model options for the canonical test tag category."""
+
+        abstract = False
+        app_label = "tags"
+        db_table = "test_tags_category"
+        rebac_resource_type = "tags/tag_category"
+
+
+class Tag(TagConsumerFields, AbstractTag):
     """Concrete tag carrying an ordinary consumer marker unrelated to visibility.
 
     ``shared_marker`` stands for a field a consumer adds to the shared vocabulary;
     the tags tests pin that it never controls who reads a tag.
     """
-
-    shared_marker = models.BooleanField(default=True)
 
     class Meta(AbstractTag.Meta):
         """Django model options for the canonical test tag."""

@@ -4,10 +4,13 @@ on:
   workflow_call:
     inputs:
       python-version:
-        description: Python version for the uv test lane.
+        description: >-
+          Python version for the uv lanes. Empty, uv reads the checked-out repository's
+          .python-version, and the composed-stack lane the framework's
+          (docs/checks.md#sqlite-version).
         required: false
         type: string
-        default: "3.14"
+        default: ""
       pytest-extra-args:
         description: Optional arguments appended to the pytest command.
         required: false
@@ -52,7 +55,7 @@ on:
         description: Release version of the angee CLI the stack lane installs (without the v prefix).
         required: false
         type: string
-        default: "0.27.0"
+        default: "0.29.1"
       consumer-sources:
         description: JSON array of additional addon sources with repository, path (sibling slot), and ref.
         required: false
@@ -68,16 +71,24 @@ on:
         required: false
         type: string
         default: ""
-      consumer-tests:
-        description: JSON array of test paths relative to the consumer slot, including addon tests.
+      consumer-extra:
+        description: Native uv extra shared by the caller's selection proof and test workers.
+        required: false
+        type: string
+        default: ""
+      consumer-quality-tests:
+        description: JSON array of source-only pytest files run in the consumer quality job.
         required: false
         type: string
         default: "[]"
-      consumer-pytest-plugins:
-        description: JSON array of additional owning test-fixture plugins for the consumer.
+      runs-on:
+        description: >-
+          Where every job runs, as a JSON runs-on value: "ubuntu-latest" for GitHub-hosted
+          runners, or self-hosted labels such as ["self-hosted", "angee-local"]. Callers pass
+          their CI_RUNS_ON variable.
         required: false
         type: string
-        default: "[]"
+        default: '"ubuntu-latest"'
     secrets:
       ADDON_SOURCES_TOKEN:
         description: Token with read access to every private consumer dependency source.
@@ -89,375 +100,113 @@ on:
 permissions:
   contents: read
 
+env:
+  # uv runs its managed CPython, whose bundled SQLite the SQLite lanes need
+  # (docs/checks.md#sqlite-version); a runner image's system Python links the
+  # distribution's older library.
+  UV_PYTHON_PREFERENCE: only-managed
+
+  PRIMARY_SLOT: ${{ inputs.consumer-path || (github.repository == 'ang-ee/angee-messaging-bridges' && 'angee-messaging-bridges') || 'angee' }}
+  COMPARE_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+  BRIDGE_SOURCE_GUARD: tests/test_layering.py
+  FRAMEWORK_METADATA_TESTS: >-
+    tests/test_documentation_contracts.py tests/test_owner_index.py
+    tests/test_agent_methodology.py tests/test_agent_owner_map_guard.py
+    tests/test_agent_stack_root_policy.py tests/test_agent_work_state_policy.py
+  FRAMEWORK_QUALITY_TESTS: >-
+    tests/test_patch_targets.py tests/test_runtime_image.py tests/test_messaging_system_mail_callers.py tests/test_packaging.py
+    tests/test_stack.py tests/test_layering.py tests/test_resource_fixtures.py
+  FRAMEWORK_TEMPLATE_METADATA_NODES: >-
+    tests/test_addon_templates.py::test_repository_template_renders_a_consumer_addon_root
+    tests/test_stack_templates.py::test_every_stack_renders_shared_root_agent_instructions
+    tests/test_stack_templates.py::test_project_template_renders_root_agent_instructions
+    tests/test_stack_templates.py::test_stack_agent_instructions_name_the_rendered_restart_job
+  FRAMEWORK_QUALITY_NODES: >-
+    tests/test_stack_templates.py::test_stack_root_installs_with_the_framework_pnpm
+    tests/test_stack_templates.py::test_playwright_image_matches_e2e_lock_version
+    tests/test_stack_templates.py::test_stack_install_roots_compose_the_shared_pnpm_policy
+
 jobs:
   python-quality:
-    if: ${{ inputs.uv-enabled }}
-    runs-on: ubuntu-latest
+    needs: select
+    if: ${{ needs.select.outputs.quality-enabled == 'true' }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+        if: inputs.uv-enabled
       - uses: astral-sh/setup-uv@v7
+        if: inputs.uv-enabled
         with:
           python-version: ${{ inputs.python-version }}
-      - run: uv run --locked python -m ruff check . --no-cache
-      - run: uv run --locked python -m mypy src
+      - if: ${{ inputs.uv-enabled && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'lint') }}
+        run: uv run --locked python -m ruff check . --no-cache
+      - if: ${{ inputs.uv-enabled && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'python') }}
+        run: uv run --locked lint-imports --no-cache
+      - if: ${{ inputs.uv-enabled && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'python') }}
+        run: uv run --locked python -m mypy src
         env:
           PYTHONPATH: src
-
-  # The suite runs as six contiguous shards of equal stored time
-  # (.test_durations, pytest-split); a test missing from it still runs in one.
-  # loadfile keeps a file on one worker. Allow for long file-scoped campaigns
-  # and runner cleanup; retain per-test timings for balancing the shards.
-  uv-shard:
-    name: uv ${{ matrix.group }}/6
-    if: ${{ inputs.uv-enabled }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [1, 2, 3, 4, 5, 6]
-    steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v7
-        with:
-          python-version: ${{ inputs.python-version }}
-      - run: >-
-          uv run pytest -q -n auto --dist loadfile --durations=25
-          --splits 6 --group ${{ matrix.group }} ${{ inputs.pytest-extra-args }}
-
-  # The PostgreSQL selection is balanced over its own timing map
-  # (.test_durations_postgres, least_duration): every worker flushes the
-  # whole schema between transactional tests, so one job no longer fits.
-  # CI runs 1.9-2.6x the local timings the map records, so six groups under
-  # the SQLite shards' 60-minute limit keep the margin the map cannot predict.
-  uv-postgres:
-    name: uv postgres ${{ matrix.group }}/6
-    if: ${{ inputs.uv-enabled }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [1, 2, 3, 4, 5, 6]
-    services:
-      postgres:
-        image: pgvector/pgvector:pg17
+      - name: Check reached source-only contracts
+        if: inputs.uv-enabled
         env:
-          POSTGRES_DB: angee
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_USER: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d angee"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    steps:
-      - uses: actions/checkout@v5
-      - uses: astral-sh/setup-uv@v7
-        with:
-          python-version: ${{ inputs.python-version }}
-      - name: Size the lock table for one-pass schema creation
-        # Each worker creates every table in one transaction, which the default
-        # lock table (64 per transaction x 100 connections) no longer holds.
+          CHECK_SOURCE: ${{ contains(fromJSON(needs.select.outputs.plan).quality.paths, 'source') }}
+          CHECK_TEMPLATE_METADATA: ${{ contains(fromJSON(needs.select.outputs.plan).quality.paths, 'template-metadata') }}
         run: |
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d angee -c "ALTER SYSTEM SET max_locks_per_transaction = 256"
-          docker restart ${{ job.services.postgres.id }}
-          until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres -d angee; do sleep 1; done
-          docker exec ${{ job.services.postgres.id }} psql -U postgres -d angee -tAc "SHOW max_locks_per_transaction"
-      - name: Enable pgvector for test databases
-        # --nomigrations and composed hosts create tables without the pre_migrate
-        # extension receiver; each native test database inherits template1.
-        run: docker exec ${{ job.services.postgres.id }} psql -U postgres -d template1 -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm"
-      - name: Verify PostgreSQL contracts execute without skips
-        # Every PostgreSQL-only contract (row and advisory locks, MVCC reads,
-        # two-writer campaigns, vendor branches by node id) with the workflow,
-        # decision and agent-session selection, in six duration-balanced groups.
-        # These source tests register bare concrete Django models, so PostgreSQL
-        # must create their tables in one sync-app pass.
-        env:
-          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/angee
-        run: |
-          uv run --locked python -m pytest -q -n 4 --dist loadfile --nomigrations --durations=25 --junitxml=postgresql-contracts.xml \
-            --splits 6 --group ${{ matrix.group }} --splitting-algorithm least_duration \
-            --durations-path .test_durations_postgres \
-            tests/test_workflows_definition.py tests/test_workflows_concurrency.py \
-            tests/test_workflows_runtime.py tests/test_workflows_install.py \
-            tests/test_workflows_subject.py tests/test_workflows_publication.py \
-            tests/test_workflows_testing.py tests/test_testing.py \
-            tests/test_workflows_io.py tests/test_workflows_contract.py tests/test_workflows_graphql.py \
-            tests/test_workflows_fix_round.py tests/test_workflows_run_graph.py \
-            tests/test_workflows_cancel.py tests/test_workflows_cancel_concurrency.py \
-            tests/test_workflows_review.py tests/test_workflows_review_concurrency.py \
-            tests/test_workflows_review_graphql.py tests/test_decisions_inbox.py \
-            tests/test_timeline_workflows.py \
-            tests/test_decision_display_nested.py \
-            tests/test_workflows_map_definition.py tests/test_workflows_map.py \
-            tests/test_workflows_map_concurrency.py tests/test_workflows_map_surface.py \
-            tests/test_workflows_await_definition.py tests/test_workflows_children.py \
-            tests/test_workflows_children_concurrency.py tests/test_workflows_children_surface.py \
-            tests/test_workflows_retention.py \
-            tests/test_workflows_triggers.py tests/test_workflows_triggers_surface.py \
-            tests/test_workflows_triggers_concurrency.py tests/test_workflows_messaging.py \
-            tests/test_workflows_posts.py \
-            tests/test_workflows_watches.py tests/test_workflows_watch_concurrency.py \
-            tests/test_workflows_parties.py \
-            tests/test_composed_note_workflow.py \
-            tests/test_extraction_steps.py \
-            tests/test_extraction_models.py::test_extraction_rejects_targets_outside_file_and_message \
-            tests/test_extraction_models.py::test_competing_revision_requests_allocate_exactly_one_successor \
-            tests/test_extraction_models.py::test_retention_waits_for_a_held_file_and_refuses_its_committed_change \
-            tests/test_composed_extraction_workflow.py \
-            tests/test_decisions_lifecycle.py tests/test_decisions_concurrency.py \
-            tests/test_agent_sessions.py tests/test_agent_sessions_concurrency.py \
-            tests/test_integrate_discovery_concurrency.py \
-            tests/test_framework_integration.py \
-            tests/test_messaging_delivery.py tests/test_messaging_delivery_concurrency.py \
-            tests/test_base_row_lock.py \
-            tests/test_connections.py::test_ensure_fresh_serializes_two_processes_on_postgresql \
-            tests/test_hierarchy.py tests/test_iam_concurrency_campaign.py \
-            tests/test_iam_graphql.py tests/test_intake_access_decision.py \
-            tests/test_integrate_streams.py \
-            tests/test_knowledge_clone_concurrency_campaign.py tests/test_knowledge_search.py \
-            tests/test_postgresql_extensions.py \
-            tests/test_knowledge_graph_pgvector_extraction.py tests/test_knowledge_graph_pgvector_local.py \
-            tests/test_knowledge_graph_pgvector_index.py tests/test_knowledge_graph_pgvector_jobs.py \
-            tests/test_knowledge_graph_pgvector_evaluation.py \
-            tests/test_knowledge_graph_pgvector_postgres.py tests/test_knowledge_graph_pgvector_resolution.py \
-            tests/test_knowledge_access_campaign.py::test_record_note_and_binding_keep_locks_replay_and_rollback \
-            tests/test_messaging.py tests/test_messaging_concurrency_campaign.py \
-            tests/test_messaging_channel_concurrency.py tests/test_messaging_webform_submission.py \
-            tests/test_messaging_inbox_read.py tests/test_inbox_explorer.py tests/test_inbox_part_reads.py \
-            tests/test_group_rows.py \
-            tests/test_optimistic_lock.py \
-            tests/test_ownership_seams.py tests/test_portfolio_concurrency.py \
-            tests/test_proposals_campaign_queries.py tests/test_proposals_concurrency.py \
-            tests/test_resource_ledger.py::test_concurrent_upserts_converge_on_one_row_and_refuse_another_model \
-            tests/test_sequence.py \
-            tests/test_spaces_concurrency_campaign.py tests/test_stage_fractional_transition.py \
-            tests/test_storage.py tests/test_storage_upload_campaign.py \
-            tests/test_system_queryset.py::test_system_queryset_emits_for_update_on_postgresql \
-            tests/test_task_locks.py tests/test_task_project_ordering.py \
-            tests/test_task_rank_allocation.py tests/test_projects_record_tasks.py \
-            tests/test_projects_access_projections.py tests/test_timeline_concurrency.py \
-            tests/test_work_intake_lock_campaign.py tests/test_work_stage_lock_campaign.py \
-            tests/test_workflows_integrate_cycle.py tests/test_workflows_integrate_steps.py
-          uv run --locked python -c 'import xml.etree.ElementTree as ET; root = ET.parse("postgresql-contracts.xml").getroot(); cases = list(root.iter("testcase")); skipped = sum(any(child.tag.rsplit("}", 1)[-1] == "skipped" for child in case) for case in cases); assert cases and skipped == 0, f"expected executed PostgreSQL tests, got tests={len(cases)}, skipped={skipped}"; print(f"PostgreSQL tests={len(cases)}, skipped={skipped}")'
-
-  # One verdict under the check name pull requests and callers already know:
-  # a failed, cancelled or timed-out shard fails it.
-  uv:
-    if: ${{ always() && inputs.uv-enabled }}
-    needs: [python-quality, uv-shard, uv-postgres]
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - run: |
-          echo "quality=${{ needs.python-quality.result }} shards=${{ needs.uv-shard.result }} postgres=${{ needs.uv-postgres.result }}"
-          test "${{ needs.python-quality.result }}" = success
-          test "${{ needs.uv-shard.result }}" = success
-          test "${{ needs.uv-postgres.result }}" = success
-
-  pnpm:
-    if: ${{ inputs.pnpm-enabled }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
+          tests=( $FRAMEWORK_METADATA_TESTS )
+          if [ "$CHECK_SOURCE" = true ]; then
+            tests+=( $FRAMEWORK_QUALITY_TESTS $FRAMEWORK_QUALITY_NODES )
+          fi
+          if [ "$CHECK_SOURCE" = true ] || [ "$CHECK_TEMPLATE_METADATA" = true ]; then
+            tests+=( $FRAMEWORK_TEMPLATE_METADATA_NODES )
+          fi
+          uv run --locked python -m pytest -p no:django --noconftest -c /dev/null --rootdir=. -q "${tests[@]}"
+      - name: Start from an empty stack directory
+        if: ${{ inputs.consumer-path != '' || inputs.consumer-quality-tests != '[]' }}
+        run: rm -rf stack
       - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v5
-        with:
-          version: 11.1.3
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "26"
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm -r --filter './packages/**' typecheck
-      - run: pnpm -r --filter './packages/**' test
-      - run: pnpm -r --filter './packages/**' --filter '!@angee/storybook' build
-      - run: node packages/scripts/check-dist-imports.mjs
-      - run: node packages/ui/scripts/check-views-exports.mjs
-
-  # The composed-stack lane dogfoods the two-command install path: install the
-  # released angee CLI, render the in-repo framework-dev stack template,
-  # compose it (native compose + prebuilt schema check + web codegen — no database needed), then
-  # typecheck/test addon fragments (the stack root's runtime/ is the @angee/gql
-  # fixture), and run the optional bridge source tests.
-  # The consolidated checkout supplies packages, src, examples, and
-  # templates. Only the optional full-profile bridges remain external.
-  # Consumer collections span independent PostgreSQL hosts; the first group
-  # also checks lint, types and frontend fragments. The stack job keeps one verdict.
-  stack-shard:
-    name: stack ${{ matrix.group }}/${{ strategy.job-total }}
-    if: ${{ inputs.stack-enabled }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        group: ${{ fromJSON(inputs.consumer-path != '' && '[1,2,3,4,5,6]' || '[1]') }}
-    services:
-      postgres:
-        image: pgvector/pgvector:pg17
-        env:
-          POSTGRES_DB: angee
-          POSTGRES_PASSWORD: postgres
-          POSTGRES_USER: postgres
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d angee"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    steps:
-      - uses: actions/checkout@v5
+        if: ${{ inputs.consumer-path != '' || inputs.consumer-quality-tests != '[]' }}
         with:
           repository: ${{ inputs.framework-repository }}
           ref: ${{ github.repository == 'ang-ee/angee-django' && github.sha || inputs.framework-ref }}
           path: stack/workspaces/src/angee
-      - uses: actions/checkout@v5
-        if: ${{ inputs.addons-profile == 'full' }}
+      - uses: ./stack/workspaces/src/angee/.github/actions/prepare-checks
+        if: ${{ inputs.consumer-path != '' || inputs.consumer-quality-tests != '[]' }}
+        id: prepare
         with:
-          repository: ang-ee/angee-messaging-bridges
-          ref: ${{ github.repository == 'ang-ee/angee-messaging-bridges' && github.sha || inputs.bridges-ref }}
-          path: stack/workspaces/src/angee-messaging-bridges
-          token: ${{ secrets.BRIDGES_TOKEN || github.token }}
-      - name: Check out declared consumer addon sources
-        if: ${{ inputs.consumer-path != '' }}
-        env:
-          GH_TOKEN: ${{ secrets.ADDON_SOURCES_TOKEN || github.token }}
-          CONSUMER_SOURCES: ${{ inputs.consumer-sources }}
-          CALLER_REPOSITORY: ${{ github.repository }}
-          CALLER_SHA: ${{ github.sha }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          import subprocess
-          from pathlib import Path
-
-          sources = json.loads(os.environ["CONSUMER_SOURCES"])
-          assert sources, "Consumer checks require declared addon sources"
-          subprocess.run(["gh", "auth", "setup-git"], check=True)
-          for source in sources:
-              slot = source["path"]
-              assert Path(slot).name == slot and slot not in {".", "..", "angee"}, slot
-              target = Path("stack/workspaces/src") / slot
-              repository = source["repository"]
-              ref = os.environ["CALLER_SHA"] if repository == os.environ["CALLER_REPOSITORY"] else source["ref"]
-              subprocess.run(["gh", "repo", "clone", repository, str(target), "--", "--depth=1", "--no-checkout"], check=True)
-              subprocess.run(["git", "-C", str(target), "fetch", "--depth=1", "origin", ref], check=True)
-              subprocess.run(["git", "-C", str(target), "checkout", "--detach", "FETCH_HEAD"], check=True)
-          PY
-      - name: Install the angee CLI (the public install path)
-        run: curl -fsSL https://raw.githubusercontent.com/ang-ee/angee-operator/main/scripts/install.sh | ANGEE_VERSION=${{ inputs.angee-version }} sh
-      - uses: astral-sh/setup-uv@v7
-        with:
+          slot: ${{ env.PRIMARY_SLOT }}
+          extra: ${{ inputs.consumer-extra }}
+          profile: ${{ inputs.addons-profile }}
+          bridges-ref: ${{ inputs.bridges-ref }}
+          sources: ${{ inputs.consumer-sources }}
+          sources-token: ${{ secrets.ADDON_SOURCES_TOKEN || github.token }}
+          bridges-token: ${{ secrets.BRIDGES_TOKEN || github.token }}
+          angee-version: ${{ inputs.angee-version }}
           python-version: ${{ inputs.python-version }}
-      - uses: pnpm/action-setup@v5
-        with:
-          version: 11.1.3
-      - uses: actions/setup-node@v5
-        with:
-          node-version: "26"
-      - name: Render the stack (local template ref — no registry round-trip)
-        run: >-
-          angee stack init "$GITHUB_WORKSPACE/stack/workspaces/src/angee/templates/stacks/dev"
-          "$GITHUB_WORKSPACE/stack" --force --yes
-          --input project_name=ci-stack
-          --input addons_profile=${{ inputs.addons-profile }}
-      - name: Configure the consumer composition and workspace
-        if: ${{ inputs.consumer-path != '' }}
+          roots: ${{ inputs.consumer-roots }}
+      - name: Check consumer source without the shared host
+        if: ${{ inputs.consumer-path != '' || inputs.consumer-quality-tests != '[]' }}
         working-directory: stack
         env:
-          CONSUMER_SOURCES: ${{ inputs.consumer-sources }}
-          CONSUMER_ROOTS: ${{ inputs.consumer-roots }}
+          QUALITY_TESTS: ${{ inputs.consumer-quality-tests }}
+          CHECK_PYTHON: ${{ contains(fromJSON(needs.select.outputs.plan).quality.paths, 'python') }}
         run: |
-          uv run --no-project --with pyyaml python - <<'PY'
-          import json
-          import os
-          import subprocess
-          from pathlib import Path
-          import yaml
-
-          sources = json.loads(os.environ["CONSUMER_SOURCES"])
-          roots = json.loads(os.environ["CONSUMER_ROOTS"])
-          assert roots, "Consumer checks require explicit installed app roots"
-          path = Path("settings.yaml")
-          settings = yaml.safe_load(path.read_text())
-          settings["INSTALLED_APPS"] = roots
-          path.write_text(yaml.safe_dump(settings, sort_keys=False))
-          path = Path("pnpm-workspace.yaml")
-          workspace = yaml.safe_load(path.read_text())
-          workspace["packages"].extend(
-              "workspaces/src/" + source["path"] + "/src/*/*/web" for source in sources
-          )
-          path.write_text(yaml.safe_dump(workspace, sort_keys=False))
-          # Native uv reads each collection's pyproject and workspace sources.
-          subprocess.run([
-              "uv", "add", "--editable", "--no-workspace",
-              *(str(Path("workspaces/src") / source["path"]) for source in sources),
-          ], check=True)
-          PY
-      - name: Enable Matrix to check every bridge web fragment
-        if: ${{ inputs.addons-profile == 'full' }}
-        working-directory: stack
-        run: |
-          uv run --no-project --with pyyaml python - <<'PY'
-          from pathlib import Path
-          import yaml
-
-          path = Path("settings.yaml")
-          settings = yaml.safe_load(path.read_text())
-          settings["INSTALLED_APPS"].append("angee.messaging_integrate_matrix")
-          path.write_text(yaml.safe_dump(settings, sort_keys=False))
-          PY
-      - name: Export the framework's locked check tools
-        if: ${{ inputs.consumer-path != '' || inputs.addons-profile == 'full' }}
-        working-directory: stack/workspaces/src/angee
-        run: uv export --locked --only-group dev --no-hashes --no-emit-workspace --output-file "$GITHUB_WORKSPACE/check-tools.txt"
-      - name: Resolve check tools with the stack runtime
-        if: ${{ inputs.consumer-path != '' || inputs.addons-profile == 'full' }}
-        working-directory: stack
-        # One environment keeps plugin entry points consistent with imported code.
-        run: uv add --dev --requirements "$GITHUB_WORKSPACE/check-tools.txt" --no-sync
-      - name: Enable pgvector for the host and test databases
-        run: |
-          # The host database already exists; worker databases inherit template1.
-          for database in angee template1; do
-            docker exec ${{ job.services.postgres.id }} psql -U postgres -d "$database" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm"
-          done
-      - name: Compose the runtime and SDL (no database needed)
-        working-directory: stack
-        run: |
-          uv sync
-          uv run --no-sync python manage.py compose
-          # Author disposable native history, then verify the native composition.
-          uv run --no-sync python manage.py makemigrations --noinput
-          uv run --no-sync python manage.py compose --check
-          uv run --no-sync python manage.py schema --check
-      - name: Provision the composed stack
-        working-directory: stack
-        run: |
-          uv run --no-sync python manage.py provision
-      - name: Lint the consumer with the framework policy
-        if: ${{ inputs.consumer-path != '' && matrix.group == 1 }}
-        working-directory: stack
-        env:
-          CONSUMER_PATH: ${{ inputs.consumer-path }}
-        run: uv run --no-sync python -m ruff check "workspaces/src/$CONSUMER_PATH" --no-cache
+          if [ "$CHECK_PYTHON" = true ]; then
+            .venv/bin/python -m ruff check "workspaces/src/$PRIMARY_SLOT" --no-cache
+          fi
+          mapfile -t tests < <(jq -r '.[]' <<< "$QUALITY_TESTS")
+          if (("${#tests[@]}")); then
+            cd "workspaces/src/$PRIMARY_SLOT"
+            "$GITHUB_WORKSPACE/stack/.venv/bin/python" -m pytest -p no:django --noconftest -c /dev/null --rootdir=. -q "${tests[@]}"
+          fi
       - name: Typecheck the consumer with the framework policy and native typing host
-        if: ${{ inputs.consumer-path != '' && matrix.group == 1 }}
+        if: ${{ inputs.consumer-path != '' && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'python') }}
         working-directory: stack
         env:
           CONSUMER_PATH: ${{ inputs.consumer-path }}
           CONSUMER_SOURCES: ${{ inputs.consumer-sources }}
         run: |
-          uv run --no-sync python - <<'PY'
+          .venv/bin/python - <<'PY'
           import json
           import os
           import subprocess
@@ -470,11 +219,18 @@ jobs:
           host = Path.cwd().resolve()
           slot = host / "workspaces/src" / os.environ["CONSUMER_PATH"]
           framework = host / "workspaces/src/angee"
+          sys.path.insert(0, str(framework / "scripts"))
+          from changed_path_selection import addon_graph
+
           typing_root = host / ".mypy_cache/consumer_typing"
           typing_root.mkdir(parents=True, exist_ok=True)
           # Authored isolated settings use the same native configuration owner.
           (typing_root / "ci_consumer_typing.py").write_text((host / "settings.py").read_text())
           authored = yaml.safe_load((host / "settings.yaml").read_text())
+          # Mypy checks the whole consumer source, including addons outside the runtime roots.
+          roots = authored["INSTALLED_APPS"]
+          owned = addon_graph(slot, roots).owners.values()
+          authored["INSTALLED_APPS"] = list(dict.fromkeys([*roots, *sorted(owned)]))
           authored["COMPOSE_OUTPUT_DIR"] = str(typing_root / "ci_typing_runtime")
           authored["COMPOSE_OUTPUT_MODULE"] = "ci_typing_runtime"
           authored["DATABASES"] = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}}
@@ -503,96 +259,722 @@ jobs:
               str(slot / "src"),
           ], cwd=framework, check=True)
           PY
-      - name: Size the PostgreSQL lock table for consumer test schemas
-        if: ${{ inputs.consumer-path != '' }}
+
+  # One plan for scripts, isolated addon suites, workspace packages and composed checks.
+  select:
+    if: ${{ inputs.uv-enabled || inputs.stack-enabled || inputs.pnpm-enabled || inputs.consumer-path != '' || inputs.consumer-quality-tests != '[]' }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 10
+    outputs:
+      plan: ${{ steps.select.outputs.plan }}
+      sqlite-matrix: ${{ steps.select.outputs.sqlite-matrix }}
+      postgres-matrix: ${{ steps.select.outputs.postgres-matrix }}
+      quality-enabled: ${{ steps.select.outputs.quality-enabled }}
+      stack-matrix: ${{ steps.select.outputs.stack-matrix }}
+    steps:
+      - uses: actions/checkout@v5
+        if: ${{ inputs.uv-enabled && !inputs.stack-enabled }}
+      - uses: astral-sh/setup-uv@v7
+        if: ${{ inputs.uv-enabled && !inputs.stack-enabled }}
+        with:
+          python-version: ${{ inputs.python-version }}
+      # The selector uses the same managed install and donor as the worker.
+      - name: Start from an empty stack directory
+        if: ${{ inputs.stack-enabled || !inputs.uv-enabled }}
+        run: rm -rf stack
+      - uses: actions/checkout@v5
+        if: ${{ inputs.stack-enabled || !inputs.uv-enabled }}
+        with:
+          repository: ${{ inputs.framework-repository }}
+          ref: ${{ github.repository == 'ang-ee/angee-django' && github.sha || inputs.framework-ref }}
+          path: stack/workspaces/src/angee
+      - uses: ./stack/workspaces/src/angee/.github/actions/prepare-checks
+        if: ${{ inputs.stack-enabled || !inputs.uv-enabled }}
+        id: prepare
+        with:
+          slot: ${{ env.PRIMARY_SLOT }}
+          extra: ${{ inputs.consumer-extra }}
+          profile: ${{ inputs.addons-profile }}
+          bridges-ref: ${{ inputs.bridges-ref }}
+          sources: ${{ inputs.consumer-sources }}
+          sources-token: ${{ secrets.ADDON_SOURCES_TOKEN || github.token }}
+          bridges-token: ${{ secrets.BRIDGES_TOKEN || github.token }}
+          angee-version: ${{ inputs.angee-version }}
+          python-version: ${{ inputs.python-version }}
+          roots: ${{ inputs.consumer-roots }}
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.1.3
+          dest: ${{ runner.temp }}/setup-pnpm
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - id: select
+        shell: bash
+        env:
+          UV_ENABLED: ${{ inputs.uv-enabled }}
+          USE_STACK: ${{ inputs.stack-enabled || !inputs.uv-enabled }}
+          HEAD_SHA: ${{ github.sha }}
+          DONOR: ${{ steps.prepare.outputs.donor }}
+          EXTRA: ${{ inputs.consumer-extra }}
+          ROOTS: ${{ inputs.consumer-roots }}
+          QUALITY_TESTS: ${{ inputs.consumer-quality-tests }}
+          CONSUMER_LINT: ${{ inputs.consumer-path != '' }}
         run: |
+          base=$COMPARE_BASE
+          if [[ "$base" =~ ^0+$ ]]; then base=; fi
+          slot=$PWD
+          python=( uv run --locked python )
+          if [ "$USE_STACK" = true ]; then
+            slot="$PWD/stack/workspaces/src/$PRIMARY_SLOT"
+            python=( "$PWD/stack/.venv/bin/python" )
+          fi
+          if [ -n "$base" ] && ! git -C "$slot" cat-file -e "$base^{commit}"; then
+            git -C "$slot" fetch --depth=1 origin "$base" || echo "::warning::Comparison base unavailable; running full tests"
+          fi
+          compare=( --base "$base" --head "$HEAD_SHA" )
+          if [ -n "$DONOR" ]; then compare+=( --donor "$DONOR" ); fi
+          args=()
+          if [ "$UV_ENABLED" = true ]; then
+            for test_path in $FRAMEWORK_METADATA_TESTS $FRAMEWORK_QUALITY_TESTS; do args+=( --ignore "$test_path" ); done
+            for node in $FRAMEWORK_QUALITY_NODES $FRAMEWORK_TEMPLATE_METADATA_NODES; do args+=( --deselect "$node" ); done
+            plan=$(cd "$slot" && env -u DATABASE_URL "${python[@]}" scripts/changed_path_selection.py framework "${compare[@]}" -- "${args[@]}")
+          else
+            if [ -n "$EXTRA" ]; then args+=( --extra "$EXTRA" ); fi
+            while IFS= read -r app; do args+=( --app "$app" ); done < <(jq -r '.[]' <<< "$ROOTS")
+            ignore=()
+            while IFS= read -r test_path; do ignore+=( --ignore "$test_path" ); done < <(jq -r '.[]' <<< "$QUALITY_TESTS")
+            if [ "$PRIMARY_SLOT" = angee-messaging-bridges ]; then
+              ignore+=( --ignore "$BRIDGE_SOURCE_GUARD" )
+            fi
+            plan=$("${python[@]}" stack/workspaces/src/angee/scripts/changed_path_selection.py \
+              plan --root "$slot" "${compare[@]}" "${args[@]}" -- "${ignore[@]}")
+          fi
+          jq . <<< "$plan"
+          matrix=$(jq -c --arg slot "$PRIMARY_SLOT" '
+            .shared.mode as $shared |
+            (if .stack.mode != "empty" or ($slot == "angee-messaging-bridges" and $shared != "empty")
+             then [{kind: "integration", group: 1, splits: 1}] else [] end)
+            + (if $slot != "angee" and $slot != "angee-messaging-bridges" then
+                .consumer_splits as $splits |
+                [range(1; $splits + 1) | {kind: "consumer", group: ., splits: $splits}]
+               else [] end)
+          ' <<< "$plan")
+          quality_enabled=false
+          if [ "$(jq -r '.quality.mode' <<< "$plan")" != empty ] &&
+             { [ "$UV_ENABLED" = true ] || [ "$QUALITY_TESTS" != '[]' ] ||
+               { [ "$CONSUMER_LINT" = true ] && jq -e '.quality.paths | index("python") != null' <<< "$plan" >/dev/null; }; }; then
+            quality_enabled=true
+          fi
+          {
+            echo "plan=$(jq -c . <<< "$plan")"
+            echo "sqlite-matrix=$(jq -c '.sqlite.matrix' <<< "$plan")"
+            echo "postgres-matrix=$(jq -c '.postgres.matrix // []' <<< "$plan")"
+            echo "quality-enabled=$quality_enabled"
+            echo "stack-matrix=$matrix"
+          } >> "$GITHUB_OUTPUT"
+      - name: Check the bridge source boundary
+        if: >-
+          ${{ fromJSON(steps.select.outputs.plan).quality.mode != 'empty' &&
+          (env.PRIMARY_SLOT == 'angee-messaging-bridges' ||
+          (inputs.uv-enabled && inputs.stack-enabled && inputs.addons-profile == 'full')) }}
+        working-directory: stack/workspaces/src/angee-messaging-bridges
+        run: |
+          if [ "$PRIMARY_SLOT" = angee-messaging-bridges ]; then
+            "$GITHUB_WORKSPACE/stack/.venv/bin/python" -m ruff check . --no-cache
+          fi
+          "$GITHUB_WORKSPACE/stack/.venv/bin/python" -m pytest -q -p no:django --noconftest "$BRIDGE_SOURCE_GUARD"
+
+  uv-shard:
+    name: uv ${{ matrix.group }}/${{ strategy.job-total }}
+    needs: select
+    if: ${{ needs.select.outputs.sqlite-matrix != '[]' }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.sqlite-matrix) }}
+    services:
+      postgres:
+        image: ${{ !inputs.uv-enabled && inputs.consumer-path != '' && 'pgvector/pgvector:pg17' || '' }}
+        env: &postgres-env
+          POSTGRES_DB: angee
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        ports: &postgres-ports
+          # Actions keys the mapping by container port. Publish only the address used by DATABASE_URL.
+          - "127.0.0.1::5432"
+        options: &postgres-health >-
+          --health-cmd "pg_isready -U postgres -d angee"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+        if: inputs.uv-enabled
+      - uses: astral-sh/setup-uv@v7
+        if: inputs.uv-enabled
+        with:
+          python-version: ${{ inputs.python-version }}
+      - uses: actions/cache@v4
+        if: ${{ inputs.uv-enabled && toJSON(matrix.addons) != '{}' }}
+        with:
+          path: .test-hosts/*/composed_test_runtime
+          key: test-hosts-${{ matrix.group }}-${{ hashFiles('uv.lock') }}-${{ hashFiles('src/**/*.py', 'src/**/*.zed', 'src/**/pyproject.toml', '!src/**/tests/**') }}
+          restore-keys: test-hosts-${{ matrix.group }}-${{ hashFiles('uv.lock') }}-
+      - name: Start from an empty stack directory
+        if: ${{ !inputs.uv-enabled }}
+        run: rm -rf stack
+      - uses: actions/checkout@v5
+        if: ${{ !inputs.uv-enabled }}
+        with:
+          repository: ${{ inputs.framework-repository }}
+          ref: ${{ github.repository == 'ang-ee/angee-django' && github.sha || inputs.framework-ref }}
+          path: stack/workspaces/src/angee
+      - uses: ./stack/workspaces/src/angee/.github/actions/prepare-checks
+        if: ${{ !inputs.uv-enabled }}
+        id: prepare
+        with:
+          slot: ${{ env.PRIMARY_SLOT }}
+          extra: ${{ inputs.consumer-extra }}
+          profile: ${{ inputs.addons-profile }}
+          bridges-ref: ${{ inputs.bridges-ref }}
+          sources: ${{ inputs.consumer-sources }}
+          sources-token: ${{ secrets.ADDON_SOURCES_TOKEN || github.token }}
+          bridges-token: ${{ secrets.BRIDGES_TOKEN || github.token }}
+          angee-version: ${{ inputs.angee-version }}
+          python-version: ${{ inputs.python-version }}
+          roots: ${{ inputs.consumer-roots }}
+      - name: Size the PostgreSQL lock table
+        if: ${{ job.services.postgres.id != '' }}
+        run: &size-postgres-lock-table |
           docker exec ${{ job.services.postgres.id }} psql -U postgres -d angee -c "ALTER SYSTEM SET max_locks_per_transaction = 256"
           docker restart ${{ job.services.postgres.id }}
           until docker exec ${{ job.services.postgres.id }} pg_isready -U postgres -d angee; do sleep 1; done
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d angee -tAc "SHOW max_locks_per_transaction"
+          # Docker published the service on a free host port, so jobs sharing one Docker
+          # host never collide; the restart can move it, so the URL is read after it.
+          port=$(docker inspect --format '{{ (index (index .NetworkSettings.Ports "5432/tcp") 0).HostPort }}' ${{ job.services.postgres.id }})
+          echo "DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:$port/angee" >> "$GITHUB_ENV"
+      - name: Enable pgvector for test databases
+        if: ${{ job.services.postgres.id != '' }}
+        run: &enable-postgres-test-extensions >-
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -d template1 -v ON_ERROR_STOP=1
+          -c "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm"
+      - name: Check reached shared SQLite paths
+        id: shared-sqlite
+        if: ${{ matrix.group <= fromJSON(needs.select.outputs.plan).sqlite.splits }}
+        shell: bash
+        env:
+          TESTS: ${{ toJSON(fromJSON(needs.select.outputs.plan).shared.paths) }}
+          MODE: ${{ fromJSON(needs.select.outputs.plan).shared.mode }}
+          GROUP: ${{ matrix.group }}
+          SPLITS: ${{ fromJSON(needs.select.outputs.plan).sqlite.splits }}
+        run: |
+          mapfile -t tests < <(jq -r '.[]' <<< "$TESTS")
+          args=()
+          for test_path in $FRAMEWORK_METADATA_TESTS $FRAMEWORK_QUALITY_TESTS; do args+=( --ignore "$test_path" ); done
+          for node in $FRAMEWORK_QUALITY_NODES $FRAMEWORK_TEMPLATE_METADATA_NODES; do args+=( --deselect "$node" ); done
+          if [ "$SPLITS" -gt 1 ]; then args+=( --splits "$SPLITS" --group "$GROUP" ); fi
+          env -u DATABASE_URL uv run --locked pytest -q -n auto --dist loadfile --durations=25 \
+            ${{ inputs.pytest-extra-args }} "${args[@]}" "${tests[@]}" \
+            || { [ $? -eq 5 ] && [ "$MODE" = selected ] && [ "$SPLITS" -gt 1 ]; }
+      - name: Check assigned addon hosts
+        if: ${{ !cancelled() && (success() || steps.shared-sqlite.outcome == 'failure') && toJSON(matrix.addons) != '{}' }}
+        shell: bash
+        env:
+          UV_ENABLED: ${{ inputs.uv-enabled }}
+          USE_POSTGRES: ${{ job.services.postgres.id != '' }}
+          ADDONS: ${{ toJSON(matrix.addons) }}
+        run: |
+          python=( uv run --locked python )
+          args=( -q --durations=10 )
+          if [ "$UV_ENABLED" = true ]; then
+            args+=( -n 2 --dist loadfile )
+          else
+            python=( "$PWD/stack/.venv/bin/python" )
+            cd "stack/workspaces/src/$PRIMARY_SLOT"
+          fi
+          if [ "$USE_POSTGRES" = false ]; then
+            unset DATABASE_URL
+          fi
+          mapfile -t addons < <(jq -r 'keys[]' <<< "$ADDONS")
+          status=0
+          for addon in "${addons[@]}"; do
+            echo "::group::$addon"
+            mapfile -t targets < <(jq -r --arg addon "$addon" '.[$addon][]' <<< "$ADDONS")
+            "${python[@]}" -m angee.base.testing.host "$addon" "${args[@]}" "${targets[@]}" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
+
+  # The PostgreSQL selection is balanced over its own timing map
+  # (.test_durations_postgres, least_duration): every worker flushes the
+  # whole schema between transactional tests, so one job no longer fits.
+  # Six groups under the SQLite shards' 60-minute limit keep the margin the
+  # map cannot predict. The select job sets the entries and the groups.
+  uv-postgres:
+    name: uv postgres ${{ matrix.group }}/${{ strategy.job-total }}
+    needs: select
+    if: ${{ inputs.uv-enabled && needs.select.outputs.postgres-matrix != '[]' }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 60
+    env:
+      # A push to main measures the tests each group runs and keeps the measurements
+      # for the timing map refresh in docs/checks.md; CI never writes the map itself.
+      RECORD_DURATIONS: ${{ github.ref == 'refs/heads/main' && fromJSON(needs.select.outputs.plan).shared.mode == 'full' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.postgres-matrix) }}
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env: *postgres-env
+        ports: *postgres-ports
+        options: *postgres-health
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+      - name: Size the lock table for one-pass schema creation
+        # Each worker creates every table in one transaction, which the default
+        # lock table (64 per transaction x 100 connections) no longer holds.
+        run: *size-postgres-lock-table
+      - name: Enable pgvector for test databases
+        # --nomigrations and composed hosts create tables without the pre_migrate
+        # extension receiver; each native test database inherits template1.
+        run: *enable-postgres-test-extensions
+      - name: Verify selected PostgreSQL contracts execute without skips
+        env:
+          TESTS: ${{ toJSON(fromJSON(needs.select.outputs.plan).postgres.tests) }}
+          SPLITS: ${{ fromJSON(needs.select.outputs.plan).postgres.splits }}
+          GROUP: ${{ matrix.group }}
+          ADDONS: ${{ toJSON(matrix.addons) }}
+        run: |
+          verify_report() {
+            uv run --locked python - "$1" <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          cases = list(ET.parse(sys.argv[1]).getroot().iter("testcase"))
+          skipped = sum(case.find("skipped") is not None for case in cases)
+          assert cases and not skipped, f"expected executed PostgreSQL tests, got tests={len(cases)}, skipped={skipped}"
+          PY
+          }
+          status=0
+          if ((GROUP <= SPLITS)); then
+            mapfile -t tests < <(jq -r '.[]' <<< "$TESTS")
+            durations=.test_durations_postgres
+            record=()
+            if [ "$RECORD_DURATIONS" = true ]; then
+              durations="postgres-durations-$GROUP.json"
+              cp .test_durations_postgres "$durations"
+              record=(--store-durations --clean-durations)
+            fi
+            uv run --locked python -m pytest -q -n 4 --dist loadfile --nomigrations --durations=25 \
+              --junitxml=postgresql-contracts.xml --splits "$SPLITS" --group "$GROUP" \
+              --splitting-algorithm least_duration --durations-path "$durations" "${record[@]}" "${tests[@]}" || status=1
+            verify_report postgresql-contracts.xml || status=1
+          fi
+          while IFS= read -r addon; do
+            mapfile -t tests < <(jq -r --arg addon "$addon" '.[$addon][]' <<< "$ADDONS")
+            report="$PWD/postgresql-contracts-$addon.xml"
+            uv run --locked python -m angee.base.testing.host "$addon" -q -n 4 --dist loadfile --durations=25 \
+              --junitxml="$report" "${tests[@]}" || status=1
+            verify_report "$report" || status=1
+          done < <(jq -r 'keys[]' <<< "$ADDONS")
+          exit "$status"
+      - name: Keep the group's measured durations
+        # A green group's measurements and its JUnit report, for two weeks.
+        if: env.RECORD_DURATIONS == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: postgres-durations-${{ matrix.group }}
+          path: |
+            postgres-durations-${{ matrix.group }}.json
+            postgresql-contracts*.xml
+          retention-days: 14
+
+  # Preserve the required check name and accept only skips justified by the plan.
+  uv:
+    if: ${{ !cancelled() && inputs.uv-enabled }}
+    needs: [python-quality, select, uv-shard, uv-postgres]
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 5
+    steps:
+      - shell: bash
+        env:
+          SELECT: ${{ needs.select.result }}
+          QUALITY: ${{ needs.python-quality.result }}
+          QUALITY_ENABLED: ${{ needs.select.outputs.quality-enabled }}
+          SQLITE: ${{ needs.uv-shard.result }}
+          SQLITE_MATRIX: ${{ needs.select.outputs.sqlite-matrix }}
+          POSTGRES: ${{ needs.uv-postgres.result }}
+          POSTGRES_MATRIX: ${{ needs.select.outputs.postgres-matrix }}
+        run: |
+          test "$SELECT" = success
+          test "$QUALITY" = success || { test "$QUALITY" = skipped && test "$QUALITY_ENABLED" = false; } || exit 1
+          test "$SQLITE" = success || { test "$SQLITE" = skipped && test "$SQLITE_MATRIX" = '[]'; } || exit 1
+          test "$POSTGRES" = success || { test "$POSTGRES" = skipped && test "$POSTGRES_MATRIX" = '[]'; } || exit 1
+
+  pnpm:
+    needs: select
+    if: ${{ inputs.pnpm-enabled && fromJSON(needs.select.outputs.plan).packages.mode != 'empty' }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      # The action empties its destination first, so on runners sharing one home its
+      # default ~/setup-pnpm lets one job delete another's pnpm mid-run.
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 11.1.3
+          dest: ${{ runner.temp }}/setup-pnpm
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "26"
+          # GitHub's cache only on GitHub-hosted runners; a self-hosted runner installs from
+          # the registry and leaves the repository's cache space to them.
+          # package-manager-cache turns off the caching v5 otherwise starts on its own
+          # from package.json's packageManager.
+          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          package-manager-cache: ${{ runner.environment == 'github-hosted' }}
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - name: Check reached framework packages
+        env:
+          PACKAGES: ${{ toJSON(fromJSON(needs.select.outputs.plan).packages) }}
+        run: |
+          filters=( --filter './packages/**' )
+          if [ "$(jq -r '.mode' <<< "$PACKAGES")" = selected ]; then
+            filters=( --filter '!./src/**' --filter '!./examples/**' )
+            while IFS= read -r directory; do filters+=( --filter "...{./$directory}" ); done < <(
+              jq -r '.paths[]' <<< "$PACKAGES"
+            )
+          fi
+          pnpm -r --fail-if-no-match "${filters[@]}" typecheck
+          pnpm -r --fail-if-no-match "${filters[@]}" test
+      - run: pnpm -r --filter './packages/**' --filter '!@angee/storybook' build
+      - run: node packages/scripts/check-dist-imports.mjs
+      - run: node packages/ui/scripts/check-views-exports.mjs
+
+  # Consumers keep their authored project roots for legacy tests and use native
+  # addon roots for a focused integration. The matrix does not encode test policy.
+  stack-shard:
+    name: stack ${{ matrix.kind }} ${{ matrix.group }}/${{ matrix.splits }}
+    needs: select
+    if: ${{ inputs.stack-enabled && needs.select.outputs.stack-matrix != '[]' }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.select.outputs.stack-matrix) }}
+    services:
+      postgres:
+        image: >-
+          ${{ (matrix.kind == 'consumer' || fromJSON(needs.select.outputs.plan).stack.mode == 'full' ||
+          (fromJSON(needs.select.outputs.plan).stack.mode == 'selected' &&
+          fromJSON(needs.select.outputs.plan).packages.mode == 'empty')) && 'pgvector/pgvector:pg17' || '' }}
+        env: *postgres-env
+        ports: *postgres-ports
+        options: *postgres-health
+    steps:
+      - name: Start from an empty stack directory
+        run: rm -rf stack
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ inputs.framework-repository }}
+          ref: ${{ github.repository == 'ang-ee/angee-django' && github.sha || inputs.framework-ref }}
+          path: stack/workspaces/src/angee
+      - uses: ./stack/workspaces/src/angee/.github/actions/prepare-checks
+        id: prepare
+        with:
+          slot: ${{ env.PRIMARY_SLOT }}
+          extra: ${{ inputs.consumer-extra }}
+          profile: ${{ inputs.addons-profile }}
+          bridges-ref: ${{ inputs.bridges-ref }}
+          sources: ${{ inputs.consumer-sources }}
+          sources-token: ${{ secrets.ADDON_SOURCES_TOKEN || github.token }}
+          bridges-token: ${{ secrets.BRIDGES_TOKEN || github.token }}
+          angee-version: ${{ inputs.angee-version }}
+          python-version: ${{ inputs.python-version }}
+          roots: >-
+            ${{ matrix.kind == 'integration' &&
+            fromJSON(needs.select.outputs.plan).stack.mode == 'selected' &&
+            fromJSON(needs.select.outputs.plan).packages.mode == 'empty' &&
+            toJSON(fromJSON(needs.select.outputs.plan).stack.paths) || inputs.consumer-roots }}
+          add-roots: >-
+            ${{ matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode == 'full' &&
+            toJSON(fromJSON(needs.select.outputs.plan).stack.paths) || '[]' }}
+      - name: Fetch the verified comparison base for native pytest
+        if: ${{ env.PRIMARY_SLOT != 'angee' && fromJSON(needs.select.outputs.plan).shared.mode == 'selected' }}
+        env:
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          slot="stack/workspaces/src/$PRIMARY_SLOT"
+          if ! git -C "$slot" cat-file -e "$COMPARE_BASE^{commit}"; then
+            git -C "$slot" fetch --depth=1 origin "$COMPARE_BASE"
+          fi
+          test "$(git -C "$slot" rev-parse HEAD)" = "$HEAD_SHA"
+          {
+            echo "TEST_BASE=$COMPARE_BASE"
+            echo "TEST_HEAD=$HEAD_SHA"
+          } >> "$GITHUB_ENV"
+      - name: Enable pgvector for provision or PostgreSQL pytest
+        if: >-
+          ${{ matrix.kind == 'consumer' || fromJSON(needs.select.outputs.plan).stack.mode == 'full' ||
+          (fromJSON(needs.select.outputs.plan).stack.mode == 'selected' &&
+          fromJSON(needs.select.outputs.plan).packages.mode == 'empty') }}
+        run: |
+          for database in angee template1; do
+            docker exec ${{ job.services.postgres.id }} psql -U postgres -d "$database" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector; CREATE EXTENSION IF NOT EXISTS pg_trgm"
+          done
+          echo "DATABASE_URL=postgresql://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/angee" >> "$GITHUB_ENV"
+      - name: Compose the runtime
+        if: ${{ matrix.kind == 'consumer' || fromJSON(needs.select.outputs.plan).stack.mode != 'empty' }}
+        working-directory: stack
+        run: .venv/bin/python manage.py compose
+      - name: Verify native migration history and SDL
+        if: ${{ matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode != 'empty' }}
+        working-directory: stack
+        run: |
+          .venv/bin/python manage.py makemigrations --noinput
+          .venv/bin/python manage.py makemigrations --check --dry-run
+          .venv/bin/python manage.py compose --check
+          .venv/bin/python manage.py shell --verbosity 0 -c '
+          from django.core.management import call_command, get_commands
+
+          if "schema" in get_commands():
+              call_command("schema", check=True)
+          '
+      - name: Migrate the selected composition
+        if: >-
+          ${{ matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode == 'selected' &&
+          fromJSON(needs.select.outputs.plan).packages.mode == 'empty' }}
+        working-directory: stack
+        run: |
+          .venv/bin/python manage.py migrate --noinput
+          # Populate the empty test database's permission schema before the smoke's system checks.
+          # Until it runs, the checks report the stored policy as behind the apps (rebac.W016).
+          .venv/bin/python manage.py rebac sync
+      - name: Provision the composed stack
+        if: ${{ matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode == 'full' }}
+        working-directory: stack
+        run: .venv/bin/python manage.py provision
+      # Composition escapes the bare source host cannot see: every system check on the
+      # composed models, the demo tier loading, and every folded model with a row loading
+      # one with only its primary key and saving it again (deferred-column reads,
+      # MRO-ordered save overrides). Append-only models refuse edits by contract, so they
+      # only load.
+      - name: Smoke the composed models
+        if: >-
+          ${{ matrix.kind == 'integration' && (fromJSON(needs.select.outputs.plan).stack.mode == 'full' ||
+          (fromJSON(needs.select.outputs.plan).stack.mode == 'selected' &&
+          fromJSON(needs.select.outputs.plan).packages.mode == 'empty')) }}
+        working-directory: stack
+        run: |
+          .venv/bin/python manage.py check --database default
+          .venv/bin/python manage.py shell --verbosity 0 -c '
+          from django.apps import apps
+          from django.core.management import call_command, get_commands
+          from rebac import system_context
+
+          from angee.base.addons import is_angee_addon
+          from angee.base.models.append_only import AppendOnlyModel
+
+          if "resources" in get_commands():
+              call_command("resources", "load", "--include-demo")
+
+          failures, loaded = [], 0
+          with system_context(reason="ci.composed_model_smoke"):
+              for model in apps.get_models():
+                  if model._meta.managed and is_angee_addon(model._meta.app_config):
+                      try:
+                          for row in model._base_manager.only("pk")[:1]:
+                              loaded += 1
+                              if not issubclass(model, AppendOnlyModel):
+                                  row.save()
+                      except Exception as error:
+                          failures.append(f"{model._meta.label}: {error!r}")
+          print(f"Loaded and saved one row of {loaded} composed models.")
+          assert not failures, "\n".join(failures)
+          '
+      - name: Size the PostgreSQL lock table for consumer test schemas
+        if: ${{ matrix.kind == 'consumer' }}
+        run: *size-postgres-lock-table
       - name: Run the consumer's PostgreSQL test shard
-        if: ${{ inputs.consumer-path != '' }}
+        if: ${{ matrix.kind == 'consumer' }}
         working-directory: stack
         env:
-          DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/angee
           ANGEE_PROJECT_DIR: ${{ github.workspace }}/stack
           DJANGO_SETTINGS_MODULE: settings
-          CONSUMER_PATH: ${{ inputs.consumer-path }}
-          CONSUMER_TESTS: ${{ inputs.consumer-tests }}
-          CONSUMER_PYTEST_PLUGINS: ${{ inputs.consumer-pytest-plugins }}
-          CONSUMER_SPLITS: ${{ strategy.job-total }}
+          QUALITY_TESTS: ${{ inputs.consumer-quality-tests }}
+          CONSUMER_ROOTS: ${{ inputs.consumer-roots }}
+          CONSUMER_EXTRA: ${{ inputs.consumer-extra }}
+          CONSUMER_SPLITS: ${{ matrix.splits }}
           CONSUMER_GROUP: ${{ matrix.group }}
+          DONOR: ${{ steps.prepare.outputs.donor }}
         run: |
-          uv run --no-sync python - <<'PY'
+          .venv/bin/python - <<'PY'
           import json
           import os
           import sys
           from pathlib import Path
 
           import django
-          import pytest
 
-          slot = (Path("workspaces/src") / os.environ["CONSUMER_PATH"]).resolve()
-          paths = json.loads(os.environ["CONSUMER_TESTS"])
-          assert paths, "Consumer checks require explicit test paths"
           host = Path.cwd().resolve()
-          os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (
-              str(host), os.environ.get("PYTHONPATH"),
-          )))
+          slot = (host / "workspaces/src" / os.environ["PRIMARY_SLOT"]).resolve()
+          os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, (str(host), os.environ.get("PYTHONPATH"))))
           os.chdir(slot)
-          sys.path[:0] = [str(slot), str(host)]
-          # Populate the authored host before collecting consumer fixture plugins.
-          # Native installed distributions already own addon importability.
+          sys.path[:0] = [str(slot), str(host), str(host / "workspaces/src/angee/scripts")]
+          from changed_path_selection import run_selected
+
           django.setup()
-          plugins = json.loads(os.environ["CONSUMER_PYTEST_PLUGINS"])
-          raise SystemExit(pytest.main([
-              "-c", "/dev/null", "--rootdir", str(slot), "--confcutdir", str(slot),
-              "--import-mode=importlib", "--nomigrations", "-o", "python_files=test*.py",
-              # Register pytest-django before the shared django_db_setup override.
-              "-p", "django", "-p", "angee.base.testing.fixtures", "-p", "angee.provenance.testing.fixtures",
-              "-p", "angee.parties.testing.fixtures",
-              *(arg for plugin in plugins for arg in ("-p", plugin)),
-              "-p", "no:randomly", "-n", "4", "--dist", "worksteal", "-q",
-              "--splits", os.environ["CONSUMER_SPLITS"], "--group", os.environ["CONSUMER_GROUP"],
-              "--splitting-algorithm", "least_duration", "--durations=25",
-              "-o", "faulthandler_timeout=300",
-              *(str(slot / path) for path in paths),
-          ]))
+          args = ["-n", "4", "--dist", "worksteal", "-q", "--durations=25", "-o", "faulthandler_timeout=300"]
+          for test_path in json.loads(os.environ["QUALITY_TESTS"]):
+              args.extend(("--ignore", test_path))
+          splits = os.environ["CONSUMER_SPLITS"]
+          if int(splits) > 1:
+              args.extend((
+                  "--splits", splits, "--group", os.environ["CONSUMER_GROUP"],
+                  "--splitting-algorithm", "least_duration",
+              ))
+          extra = os.environ["CONSUMER_EXTRA"]
+          donor = os.environ["DONOR"]
+          raise SystemExit(run_selected(
+              args, root=slot, base=os.environ.get("TEST_BASE"), head=os.environ.get("TEST_HEAD"),
+              apps=json.loads(os.environ["CONSUMER_ROOTS"]), extra=(extra,) if extra else (),
+              donor=Path(donor) if donor else None,
+          ))
           PY
-      - name: Install the stack JS workspace and generate typed documents
-        if: ${{ matrix.group == 1 }}
-        working-directory: stack
-        run: |
-          if [ ! -f pnpm-lock.yaml ]; then
-            pnpm install --lockfile-only --no-frozen-lockfile
-          fi
-          pnpm install --frozen-lockfile
-          pnpm --config.verify-deps-before-run=false --dir web exec angee-web-codegen --runtime ../runtime --web-root .
-      - name: Typecheck and test all fragments against the composition
-        if: ${{ matrix.group == 1 }}
+      - name: Identify the composed web projects
+        id: fragments
+        if: ${{ matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode != 'empty' }}
         working-directory: stack
         env:
-          CONSUMER_PATH: ${{ inputs.consumer-path }}
+          PLAN: ${{ needs.select.outputs.plan }}
         run: |
-          if [ -n "$CONSUMER_PATH" ]; then
-            pnpm -r --fail-if-no-match --filter "./workspaces/src/$CONSUMER_PATH/src/**" typecheck
-            pnpm -r --fail-if-no-match --filter "./workspaces/src/$CONSUMER_PATH/src/**" test
+          filters=()
+          mode=$(jq -r '.stack.mode' <<< "$PLAN")
+          package_mode=$(jq -r '.packages.mode' <<< "$PLAN")
+          if [ "$mode" = full ] || [ "$package_mode" = full ]; then
+            if [ "$PRIMARY_SLOT" = angee ] || [ "$PRIMARY_SLOT" = angee-messaging-bridges ]; then
+              filters+=( --filter '!./workspaces/src/angee/packages/**' )
+            else
+              filters+=( --filter "./workspaces/src/$PRIMARY_SLOT/src/**" )
+            fi
           else
-            pnpm -r typecheck
-            pnpm -r test
+            if [ -f runtime/web/manifest.json ]; then
+              roots=$(jq -c '.stack.paths' <<< "$PLAN")
+              while IFS= read -r name; do filters+=( --filter "...$name" ); done < <(
+                jq -r --argjson roots "$roots" '
+                  .addonPackages[] | .app as $app | select($roots | index($app)) | .package
+                ' runtime/web/manifest.json
+              )
+            fi
+            while IFS= read -r directory; do
+              filters+=( --filter "...{./workspaces/src/$PRIMARY_SLOT/$directory}" )
+            done < <(jq -r '.packages.paths[]' <<< "$PLAN")
+            if (("${#filters[@]}")); then filters+=( --filter '!./workspaces/src/angee/packages/**' ); fi
+          fi
+          if (("${#filters[@]}")); then
+            printf '%s\n' "${filters[@]}" > .ci-fragment-filters
+            echo "reached=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: pnpm/action-setup@v5
+        if: steps.fragments.outputs.reached == 'true'
+        with:
+          version: 11.1.3
+          dest: ${{ runner.temp }}/setup-pnpm
+      - uses: actions/setup-node@v5
+        if: steps.fragments.outputs.reached == 'true'
+        with:
+          node-version: "26"
+          package-manager-cache: false
+      - name: Check reached fragments against generated documents
+        if: steps.fragments.outputs.reached == 'true'
+        working-directory: stack
+        env:
+          TEST_FRAGMENTS: ${{ fromJSON(needs.select.outputs.plan).fragment_tests }}
+        run: |
+          cp "workspaces/src/$PRIMARY_SLOT/.github/ci/pnpm-lock.yaml" pnpm-lock.yaml
+          pnpm install --frozen-lockfile
+          pnpm --config.verify-deps-before-run=false --dir web exec angee-web-codegen --runtime ../runtime --web-root .
+          mapfile -t filters < .ci-fragment-filters
+          pnpm -r --fail-if-no-match "${filters[@]}" typecheck
+          if [ "$TEST_FRAGMENTS" = true ]; then
+            pnpm -r --fail-if-no-match --workspace-concurrency=1 "${filters[@]}" test
           fi
       - name: Pytest the bridge source contracts
-        if: ${{ inputs.addons-profile == 'full' && matrix.group == 1 }}
-        working-directory: stack
-        run: >-
-          uv run --no-sync --project "$GITHUB_WORKSPACE/stack"
-          --directory "$GITHUB_WORKSPACE/stack/workspaces/src/angee-messaging-bridges"
-          python -m pytest -q ${{ inputs.pytest-extra-args }}
+        if: >-
+          ${{ matrix.kind == 'integration' &&
+          ((env.PRIMARY_SLOT == 'angee-messaging-bridges' && fromJSON(needs.select.outputs.plan).shared.mode != 'empty') ||
+           (env.PRIMARY_SLOT == 'angee' && inputs.addons-profile == 'full' && fromJSON(needs.select.outputs.plan).stack.mode != 'empty')) }}
+        working-directory: stack/workspaces/src/angee-messaging-bridges
+        env:
+          DONOR: ${{ steps.prepare.outputs.donor }}
+          QUALITY_TESTS: ${{ inputs.consumer-quality-tests }}
+          STACK_MODE: ${{ fromJSON(needs.select.outputs.plan).stack.mode }}
+          REACHED_ROOTS: ${{ toJSON(fromJSON(needs.select.outputs.plan).stack.paths) }}
+        run: |
+          if [ "$PRIMARY_SLOT" = angee ] && [ "$STACK_MODE" = selected ]; then
+            reached=$("$GITHUB_WORKSPACE/stack/.venv/bin/python" - <<'PY'
+          import json
+          import os
+          from pathlib import Path
 
-  # Preserve the public check name and fail it for any unsuccessful matrix result.
+          from django_compose.components import inspect_apps
+
+          roots = json.loads(os.environ["REACHED_ROOTS"])
+          entries = inspect_apps(roots, group="angee.addons")["app_entries"] if roots else []
+          print(any(
+              entry["name"] in roots and Path(entry["path"]).is_relative_to(Path.cwd())
+              for entry in entries
+          ))
+          PY
+            )
+            if [ "$reached" = False ]; then
+              echo "No bridge source provider reached."
+              exit 0
+            fi
+          fi
+          args=()
+          ignore=( --ignore "$BRIDGE_SOURCE_GUARD" )
+          if [ -n "$DONOR" ]; then args+=( --donor "$DONOR" ); fi
+          while IFS= read -r test_path; do ignore+=( --ignore "$test_path" ); done < <(jq -r '.[]' <<< "$QUALITY_TESTS")
+          env -u DATABASE_URL "$GITHUB_WORKSPACE/stack/.venv/bin/python" ../angee/scripts/changed_path_selection.py pytest \
+            --base "${TEST_BASE:-}" --head "${TEST_HEAD:-}" "${args[@]}" -- -q "${ignore[@]}" ${{ inputs.pytest-extra-args }}
+
+  # A green aggregate requires the exact plan and each enabled worker's verdict.
   stack:
-    if: ${{ always() && inputs.stack-enabled }}
-    needs: [stack-shard]
-    runs-on: ubuntu-latest
+    if: ${{ !cancelled() && inputs.stack-enabled }}
+    needs: [select, stack-shard, uv-shard, python-quality, pnpm]
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: 5
     steps:
-      - run: test "${{ needs.stack-shard.result }}" = success
+      - shell: bash
+        env:
+          PLAN: ${{ needs.select.outputs.plan }}
+          SELECT: ${{ needs.select.result }}
+          MATRIX: ${{ needs.select.outputs.stack-matrix }}
+          SHARDS: ${{ needs.stack-shard.result }}
+          SQLITE: ${{ needs.uv-shard.result }}
+          SQLITE_MATRIX: ${{ needs.select.outputs.sqlite-matrix }}
+          QUALITY: ${{ needs.python-quality.result }}
+          QUALITY_ENABLED: ${{ needs.select.outputs.quality-enabled }}
+          PACKAGES: ${{ needs.pnpm.result }}
+          PNPM_ENABLED: ${{ inputs.pnpm-enabled }}
+        run: |
+          test "$SELECT" = success
+          test "$SQLITE" = success || { test "$SQLITE" = skipped && test "$SQLITE_MATRIX" = '[]'; } || exit 1
+          test "$SHARDS" = success || { test "$SHARDS" = skipped && test "$MATRIX" = '[]'; } || exit 1
+          test "$QUALITY" = success || { test "$QUALITY" = skipped && test "$QUALITY_ENABLED" = false; } || exit 1
+          if [ "$PNPM_ENABLED" = true ]; then
+            test "$PACKAGES" = success || { test "$PACKAGES" = skipped && jq -e '.packages.mode == "empty"' <<< "$PLAN"; } || exit 1
+          fi

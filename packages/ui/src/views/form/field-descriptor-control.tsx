@@ -101,11 +101,12 @@ export function FieldDescriptorControl(props: FieldDescriptorControlProps): Reac
     value={relationValueId(props.value) || null} onChange={props.onChange} onCommit={props.onCommit}
     readOnly={props.readOnly || props.disabled} relation={relation} filters={field.filters} where={props.where}
     selectedOption={relationSelectedOption(props.value, relation.labelField)}
+    fieldName={field.name} edit={field.relationEdit}
     aria-label={ariaLabel} controlRef={props.controlRef} controlProps={props.controlProps} />;
   if (relationList) return <RelationMultiFieldWidget
     value={Array.isArray(props.value) ? props.value : []} onChange={props.onChange} onCommit={props.onCommit}
     readOnly={props.readOnly || props.disabled} relation={relationList} filters={field.filters} where={props.where}
-    aria-label={ariaLabel} controlRef={props.controlRef} controlProps={props.controlProps} />;
+    fieldName={field.name} aria-label={ariaLabel} controlRef={props.controlRef} controlProps={props.controlProps} />;
   const Component = props.readOnly ? widget.read : (widget.edit ?? widget.read);
   const mode = Component === widget.read ? "read" : "edit";
   // Draft validity belongs to the mounted editor; temporary disabling keeps it.
@@ -145,6 +146,7 @@ function FieldDescriptorControlInstance({
     label: field.label,
     options: field.options,
     placeholder: field.placeholder,
+    autoComplete: field.autoComplete,
     ...(controlProps ? { controlProps: {
         ...controlProps,
         ...(field.minimum !== undefined ? { min: field.minimum } : {}),
@@ -161,6 +163,7 @@ function FieldDescriptorControlInstance({
     ...(field.maxItems !== undefined ? { maxItems: field.maxItems } : {}),
     ...(field.currencyField ? { currencyField: field.currencyField } : {}),
     ...(field.statusDisplay ? { statusDisplay: field.statusDisplay } : {}),
+    ...(field.relationEdit === null ? { relationEdit: null } : {}),
   };
   return (
     <Component

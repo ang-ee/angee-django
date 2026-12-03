@@ -1,11 +1,11 @@
 // @vitest-environment happy-dom
 import { searchFixture } from "../views/resource/search/search-fixture.test-support";
 
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { RouterContextProvider, createMemoryHistory, createRootRoute, createRouter } from "@tanstack/react-router";
 import { ModelMetadataProvider, schemaFieldMetadataFromDataResources } from "@angee/metadata";
 import { testDataResource, testQueryField } from "@angee/metadata/testing";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import * as v from "valibot";
 import { useEffect, type ReactElement } from "react";
 
@@ -60,8 +60,6 @@ const data: DashboardWidgetData = {
   updatedAt: null,
   refetch: () => {},
 };
-
-afterEach(() => cleanup());
 
 const renderWidget = (node: ReactElement) => render(node, {
   wrapper: ({ children }) => <AppRuntimeProvider runtime={{}}>{children}</AppRuntimeProvider>,
@@ -255,6 +253,16 @@ describe("dashboard table columns", () => {
     });
     expect(snapshot.widgets[0]!.options.columns).toBe(false);
   });
+});
+
+test("a standalone widget kind does not need a binding, while an authored panel requires one", () => {
+  const sourceFree: WidgetSpec = { ...spec, kind: "example.independent", data: { shape: "none" } };
+  const snapshot = { schemaVersion: 1, columns: 12, widgets: [sourceFree] };
+  expect(parseDashboardSnapshot(snapshot).widgets[0]?.data).toEqual({ shape: "none" });
+  expect(() => parseDashboardSnapshot({ ...snapshot, widgets: [{ ...sourceFree, kind: "authored" }] }))
+    .toThrow("Authored widgets require a binding and no data source.");
+  expect(() => parseDashboardSnapshot({ ...snapshot, widgets: [{ ...spec, kind: "authored" }] }))
+    .toThrow("Authored widgets require a binding and no data source.");
 });
 
 test("hosts a shipped list preset with reduced chrome and reports the server total", async () => {

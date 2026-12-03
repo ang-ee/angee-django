@@ -22,8 +22,11 @@ export {
   ListView,
   type ListViewProps,
   type BoardCardSpec,
+  type GalleryCardSpec,
   type ListChrome,
   type CardActionContext,
+  type CardRenderContext,
+  type CardRenderer,
   type ListEmptyAction,
   type ListEmptyContent,
   type ListEmptyState,
@@ -31,6 +34,11 @@ export {
   type ListViewNavigationScope,
   type ResourceListSnapshot,
   type ColumnAlign,
+  type SelectedGroup,
+  type SelectedGroupLevel,
+  type AllMatching,
+  type AllMatchingRecords,
+  type AllMatchingGroups,
 } from "./resource/ListView";
 export {
   useListRecordNavigation,
@@ -77,6 +85,7 @@ export {
 } from "./relation/RelationPicker";
 export {
   MutationDialog,
+  type KeyedMutationDialogProps,
   type MutationDialogParseValues,
   type MutationDialogProps,
   type MutationDialogValues,
@@ -100,8 +109,8 @@ export {
   parseFormSpecPayload,
   type FormSpecWire,
 } from "./form/form-spec-schema";
-export { structuredFieldErrorPaths, textValue } from "./form/field-values";
-export { useUnsavedChangesNavigationGuard } from "./form/use-unsaved-changes-navigation-guard";
+export { structuredFieldErrors, textValue, type FieldRuleError } from "./form/field-values";
+export { pathnameChanges, useUnsavedChangesNavigationGuard, type UnsavedChangesMove } from "./form/use-unsaved-changes-navigation-guard";
 export {
   ActionFormDialog,
   type ActionFormDialogProps,
@@ -112,24 +121,29 @@ export {
   dirtyControlBandClassName,
   type SaveDiscardActionsProps,
 } from "./form/SaveDiscardActions";
-export { useWatch, useFormState, type ResolverResult } from "react-hook-form";
+export { useController, useWatch, useFormState, type ResolverResult } from "react-hook-form";
 export {
   useActionForm,
   type UseActionFormOptions,
   type UseActionFormResult,
 } from "./form/use-action-form";
 export { ActionFormProvider } from "./form/ActionFormProvider";
+export { useLateAnswerReport, type LateAnswer } from "./form/late-answer";
 export {
   actionFormSubmitResult,
   actionOutcomeSubmitResult,
   invalidFormSubmit,
   formSubmitError,
+  formSubmitOutcome,
   savedFormSubmitResult,
+  SURFACE_RENDERS_FAILURE,
   applyFormErrors,
+  formErrorsFromForm,
+  useRefusalFocus,
+  type FormSubmitConflictCode,
   type FormSubmitResult,
   useDottedPathFieldErrors,
   directDottedPathMessages,
-  lineRowErrorsFromDottedPaths,
   messagesForDottedPath,
   validationErrorMessages,
   validationErrorMap,
@@ -230,13 +244,13 @@ export {
   calendarWindowSource,
   type AnyCalendarWindowSource,
   type CalendarWindowBounds,
+  type CalendarWindowOptions,
   type CalendarWindowSource,
   type UseCalendarWindowResult,
 } from "./calendar/use-calendar-window";
 export {
   CalendarCollectionSurface,
   type CalendarCollectionSurfaceProps,
-  type CalendarWindowFetch,
 } from "./calendar/calendar-collection-surface";
 export {
   Tree,
@@ -265,6 +279,7 @@ export {
   type SectionHeadingProps,
   type RecordRailField,
   type RecordRailGroupProps,
+  type FormNextSave,
   type FormSubmit,
   type FormSubmitAcknowledgement,
   type FormSubmitContext,
@@ -362,10 +377,8 @@ export {
   TRASH_PERMISSION,
   TRASH_REASON_MAX_LENGTH,
   TRASH_STAMP_FIELDS,
-  useTrashActions,
   useTrashPrompt,
   useTrashRecord,
-  useTrashRowActions,
   type RemovedDisclosureProps,
   type RemovedItemProps,
   type RemovedListProps,
@@ -405,6 +418,7 @@ export {
 export {
   useRelationOptions,
   useRelationPickerOptions,
+  useRelationPickerSearch,
   useRelationSelectedOption,
   relationSelectedOption,
   type RelationOptionsConfig,
@@ -412,7 +426,18 @@ export {
   type RelationOptionsResult,
 } from "./relation/relation-options";
 export * from "./resource/resource-view-model";
-export * from "./resource/resource-view-context";
+export { useResourceViewHref } from "./resource/resource-view-href";
+export {
+  ResourceViewProvider,
+  useResourceView,
+  useResourceViewMaybe,
+  withResourceViewScope,
+  type ResourceViewContextValue,
+  type ResourceViewGroupExpansion,
+  type ResourceViewProviderProps,
+  type ResourceViewProviderScope,
+  type ResourceViewScopeMountOptions,
+} from "./resource/resource-view-context";
 export {
   ResourceViewUtilities,
   useResourceViewUtilities,

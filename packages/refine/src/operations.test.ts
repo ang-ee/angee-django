@@ -2,6 +2,7 @@ import type { DocumentNode } from "graphql";
 import { describe, expect, test } from "vitest";
 
 import {
+  actionOutcomeReasons,
   actionRequest,
   aggregateRequest,
   deletePreviewRequest,
@@ -75,7 +76,7 @@ describe("Hasura custom operations", () => {
       definitions: [],
     } as unknown as DocumentNode;
     const request = deletePreviewRequest(
-      target("delete_note"),
+      target("notes_delete"),
       {
         id: "note_123",
         confirm: true,
@@ -84,7 +85,7 @@ describe("Hasura custom operations", () => {
     );
 
     expect(request.dataProviderName).toBe("console");
-    expect(request.root).toBe("delete_note");
+    expect(request.root).toBe("notes_delete");
     expect(request.meta.gqlVariables).toEqual({
       id: "note_123",
       confirm: true,
@@ -188,7 +189,7 @@ describe("Hasura custom operations", () => {
     expect(
       extractDeletePreview(
         {
-          delete_note: {
+          notes_delete: {
             total_deleted_count: 2,
             has_blockers: false,
             refusals: [],
@@ -210,7 +211,7 @@ describe("Hasura custom operations", () => {
             },
           },
         },
-        "delete_note",
+        "notes_delete",
       ),
     ).toEqual({
       totalDeletedCount: 2,
@@ -237,7 +238,7 @@ describe("Hasura custom operations", () => {
 
   test("preserves the server's refusal list and blocker flag", () => {
     expect(extractDeletePreview({
-      delete_note: {
+      notes_delete: {
         total_deleted_count: 2,
         has_blockers: false,
         refusals: ["Stop active work first.", "Stop active work first.", "Release the note first.", 3],
@@ -246,7 +247,7 @@ describe("Hasura custom operations", () => {
         blocked: [{ label: "comments", count: 1 }],
         root: { label: "note", object_label: "Draft", object_id: "note_123", children: [] },
       },
-    }, "delete_note")).toMatchObject({
+    }, "notes_delete")).toMatchObject({
       hasBlockers: false,
       refusals: ["Stop active work first.", "Stop active work first.", "Release the note first."],
       blocked: [{ label: "comments", count: 1 }],
@@ -263,7 +264,22 @@ describe("Hasura custom operations", () => {
     expect(success?.id).toBeUndefined();
     expect(() =>
       runActionResult({ ok: false, message: "Provisioning failed." }),
-    ).toThrow("Provisioning failed.");
+    ).toThrow(new Error("Provisioning failed."));
+  });
+
+  test("a refusal projected to the rendered action contract throws its reasons, each once, instead of its summary", () => {
+    // A refused target, as the server sends it: the message is the verb's summary and the reason arrives in-band.
+    const refused = extractActionOutcome({ confirm_sale: {
+      ok: false, message: "Confirm failed.",
+      validation_errors: { __all__: ["You are not allowed to modify this sales order."] },
+    } }, "confirm_sale");
+    expect(() => runActionResult(refused)).toThrow(new Error("You are not allowed to modify this sales order."));
+
+    const several = { validationErrors: { lines: ["The order has no lines.", "The customer is archived."], partner: ["The customer is archived."] } };
+    expect(actionOutcomeReasons(several)).toBe("The order has no lines.; The customer is archived.");
+    expect(() => runActionResult({ ok: false, message: "Confirm failed.", ...several }))
+      .toThrow(new Error("The order has no lines.; The customer is archived."));
+    expect(actionOutcomeReasons({})).toBe("");
   });
 
   test("carries the created record id a create-and-return verb populates", () => {
@@ -281,6 +297,13 @@ describe("Hasura custom operations", () => {
       "confirm_record",
     );
     expect(mutated).toEqual({ ok: true, message: "Confirmed." });
+  });
+
+  test("carries a refusal's stable code when the answer has one, and omits an empty one", () => {
+    expect(extractActionOutcome({ start: { ok: false, message: "Refused.", code: "VALIDATION" } }, "start"))
+      .toEqual({ ok: false, message: "Refused.", code: "VALIDATION" });
+    expect(extractActionOutcome({ start: { ok: false, message: "Refused.", code: null } }, "start"))
+      .toEqual({ ok: false, message: "Refused." });
   });
 
   test("carries the in-band snake_case validation_errors as a camelCase field map", () => {

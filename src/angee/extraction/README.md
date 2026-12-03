@@ -17,6 +17,36 @@ use `agents.InferenceModel.infer`. Consumers hold a protected reference to
 its typed accessors. An absent fact raises `KeyError`; a retained JSON null stays
 `None`. Candidates awaiting identity correspondence cannot be read by identity.
 
+Use `Extraction.objects.current_for(target, profile=..., schema=..., actor=...)`
+to resolve a pinned source contract. The returned `CurrentExtraction.anchor` is
+the first retained evidence row of the contract, suitable for a stable reference
+alongside the logical document identity. `current_for_attempt(anchor, ...)` resolves
+its current attempt. `current_documents` denotes identities whose selectors refer
+to values in that attempt, including partial reads with proven correspondence.
+A fresh attempt that cannot prove continuity of a previously grounded fact is
+held for review. If a failed or held attempt retained an earlier map, those selectors
+belong to `identity_authority`. Historical selectors cannot read current candidate
+values. Profiles and schemas keep independent authority, with compatible retained
+history reused. A different profile or schema cannot replace an anchored head.
+If two older lineages match one target and contract, `current_for` raises
+`ExtractionSourceAmbiguity` with the actor-readable retained candidates. A
+consumer reports unresolved correspondence until an authorized owner proves an
+anchor. Then `current_for_attempt` reads the selected history and
+`retain_result(anchor=...)` captures fresh sources under the profile's
+correspondence authority.
+
+Use `with Extraction.objects.lock_current_for_attempt(anchor, ...) as current:`
+when an authorized domain mutation depends on the resolved current evidence.
+The native lineage lock prevents retention from replacing the head until the
+transaction completes. Acquire it before locking any source File or Part.
+
+`ExtractionProfile.require_retention` admits the concrete actor before capture.
+The default requires target write. A declared profile can admit derived capture
+on its own source authorization. Explicit remapping or retirement requires the
+profile's correspondence authority. Extraction independently verifies the
+readability of the target and sources and validates their retained digests and
+carrier identities.
+
 The `workflows_extraction` adapter's `document_extraction` definition prepares
 pages once, maps recognition over raster pages, collects partial results, and
 retains processed evidence or a source hold. `infer_evidence` consumes that
@@ -34,7 +64,17 @@ finalizes the held candidate without another inference call.
 An extraction reports whether a mapping model is configured. If a needed model
 is absent or unusable, `infer_evidence` settles on `inference_failed` with a
 reader-facing reason so the graph can route to review; implementation failures
-still fail the step.
+still fail the step. Provider refusals retain safe diagnostic codes under the
+outcome without replacing the evidence or source-hold decision. Recovery and
+replay can show the same reason without exposing provider response content.
+An output-limit finish is a failure for mapping and recognition, even when
+the returned JSON parses or the transcription contains valid text.
+Transient requests retain a safe reason on the workflow attempt and retry hold.
+Retry and duplicate-effect acknowledgement follow the usual workflow policy.
+
+A registered profile can supply trusted `mapping_instructions` to guide the
+mapping request. The default is empty. The inference owner still treats all
+retained evidence as untrusted data and derives source claims locally.
 
 Acquisition and inference run as IO steps with fenced heartbeats, declared retry
 policy and retained artifacts. Non-idempotent inference marks its effect before

@@ -14,10 +14,11 @@ import re
 from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
+from datetime import datetime
 from enum import StrEnum
 from graphlib import CycleError, TopologicalSorter
+from itertools import batched
 from typing import Any, ClassVar, Self, cast
-from urllib.parse import quote, unquote
 
 from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey
@@ -27,7 +28,6 @@ from django.db import models, transaction
 from django.db.models.signals import post_save
 from django.utils import timezone
 from django_compose.models import Composable
-from markdown_it import MarkdownIt
 from rebac import (
     PermissionDenied,
     SubjectRef,
@@ -37,6 +37,7 @@ from rebac import (
     system_context,
     to_subject_ref,
 )
+from rebac.actors import is_sudo
 from rebac.errors import MissingActorError
 from rebac.mixins import RebacModelBase
 from rebac.resources import model_resource_type
@@ -53,9 +54,11 @@ from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
-from angee.base.permissions import actor_user_id, scoped_relation_read
-from angee.base.querysets import row_lock_paths
+from angee.base.permissions import actor_user_id, require_save_allowed, scoped_relation_read
+from angee.base.querysets import row_lock_queryset
 from angee.base.signals import send_created_batch
+from angee.knowledge.markdown import MARKDOWN, wikilink_url
+from angee.knowledge.markdown import parse_wikilinks as parse_wikilinks
 from angee.knowledge.retrieval import MAX_SEARCH_PAGE_SIZE, RetrievalBackend, RetrievalHit, RetrievalResult
 from angee.messaging.models import ThreadedModelMixin
 from angee.provenance.context import changeset, changeset_model, require_changeset, write_group
@@ -64,14 +67,9 @@ from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
 from angee.tags.models import TaggedModel
 
-_WIKILINK_RE = re.compile(r"\[\[([^\[\]\n]+?)\]\]")
-_WIKILINK_PREFIX = "wikilink:"
 logger = logging.getLogger(__name__)
 
 MAX_SEARCH_VAULTS = 100
-
-# CommonMark owns code, link syntax and outline tokens for the derived indexes.
-_MD = MarkdownIt("commonmark")
 
 # Slug shaping for heading anchors: drop punctuation, collapse whitespace/
 # underscores to single hyphens (GitHub-ish). Anchors are advisory — section
@@ -104,35 +102,6 @@ class MarkdownSection:
     heading_path: tuple[str, ...]
     line: int
     end_line: int
-
-
-def parse_wikilinks(body: str) -> dict[str, str]:
-    """Index native wikilinks and Markdown links to ``wikilink:encoded-title``.
-
-    Markdown owns code and link syntax. Wiki brackets strip a heading fragment;
-    encoded link destinations preserve literal title punctuation. First wins.
-    """
-
-    found: dict[str, str] = {}
-    for block in _MD.parse(body):
-        children = block.children or []
-        for index, token in enumerate(children):
-            if token.type == "text":
-                for raw in _WIKILINK_RE.findall(token.content):
-                    target, _, display = raw.partition("|")
-                    target = target.split("#", 1)[0].strip()
-                    if target:
-                        found.setdefault(target, display.strip())
-            elif token.type == "link_open" and (href := str(token.attrGet("href") or "")).startswith(_WIKILINK_PREFIX):
-                target = unquote(href[len(_WIKILINK_PREFIX):])
-                label = []
-                for child in children[index + 1:]:
-                    if child.type == "link_close":
-                        break
-                    label.append(child.content)
-                if target:
-                    found.setdefault(target, "".join(label))
-    return found
 
 
 class VaultQuerySet[VaultT: Vault](TrashQuerySet[VaultT], AngeeHistoryQuerySet[VaultT]):
@@ -338,6 +307,13 @@ class Vault(OwnerMixin, TrashMixin, HistoryMixin, AngeeDataModel, concrete=True)
 
     rebac_grantable = {"viewer": "share"}
 
+    PEOPLE: ClassVar[str] = "knowledge.vault_people"
+    """The resource handle of the people vault, provisioned by knowledge's install tier (``for_resource``).
+
+    One unowned vault holds a folder page per person (:meth:`RecordBindingManager.party_folder`). Its readers and
+    writers are a vault's own; nobody reads it until a deployment grants it, but its administrators.
+    """
+
     sqid_prefix = "vlt_"
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True, default="")
@@ -408,12 +384,17 @@ _PageManagerBase = AngeeHistoryManager.from_queryset(PageQuerySet)
 class PageManager[PageT: Page](_PageManagerBase[PageT]):
     """Factories for actor-scoped page writes."""
 
-    def create_in(self, vault: Any, **fields: Any) -> PageT:
+    def create_in(self, vault: Any, *, created_at: datetime | None = None, **fields: Any) -> PageT:
         """Create a page in ``vault`` after the REBAC create preflight.
 
-        The preflight evaluates the schema's ``create = vault->write`` with
-        the relations the new row would carry, so only actors who can write
-        the vault may add pages to it. A parent from another vault is
+        An owner that makes the page from a source's text passes ``created_at``,
+        when the source says it was written, and the insert keeps it
+        (``TimestampMixin.stamp_created_at``); a page made without one stamps
+        its insert. The preflight evaluates the schema's
+        ``create = vault->write`` with the relations the new row would carry, so only actors who can write
+        the vault may add pages to it. Without an actor, inside a system
+        context (an import), the page is system work: no preflight, and no
+        author. A parent from another vault is
         refused — the vault is the permission boundary, and a foreign
         parent would extend ``parent->read``/``parent->write`` across it.
         """
@@ -422,18 +403,21 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         if parent is not None and parent.vault_id != vault.pk:
             raise ValueError("Page parent must belong to the same vault.")
         actor = current_actor()
-        if actor is None:
+        if actor is None and not is_sudo():
             raise MissingActorError("Creating a knowledge page requires an actor.")
         relationships = {"vault": (to_subject_ref(vault),)}
         if parent is not None:
             relationships["parent"] = (to_subject_ref(parent),)
         resource_type = model_resource_type(self.model)
-        if resource_type is None or not check_new(
-            subject=to_subject_ref(actor),
-            action="create",
-            resource_type=resource_type,
-            relationships=relationships,
-        ).allowed:
+        if actor is not None and (
+            resource_type is None
+            or not check_new(
+                subject=to_subject_ref(actor),
+                action="create",
+                resource_type=resource_type,
+                relationships=relationships,
+            ).allowed
+        ):
             raise PermissionDenied(f"Denied: {actor} cannot create {resource_type or 'knowledge/page'}")
         kind = fields.pop("kind", self.model.PageKind.NOTE)
         page_model: type[Page] = self.model
@@ -444,10 +428,11 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
             fields["kind"] = kind
         # The create preflight above authorizes this instance. Carry that verdict
         # through native constraint validation as well as persistence.
-        page = page_model(vault=vault, **fields).sudo(reason="knowledge.page.create")
+        page = page_model(vault=vault, **fields).stamp_created_at(created_at).sudo(reason="knowledge.page.create")
         page.full_clean()
         page.save()
-        return self.model._base_manager.get(pk=page.pk).with_actor(actor)
+        created = self.model._base_manager.get(pk=page.pk)
+        return created.with_actor(actor) if actor is not None else created
 
     def _copy_tree_in(
         self, vault: Vault, pages: Mapping[Any, Page], *, actor: SubjectRef,
@@ -561,7 +546,7 @@ class Page(
     def wikilink_url(self) -> str:
         """Portable Markdown destination for this page within its own vault."""
 
-        return f"{_WIKILINK_PREFIX}{quote(self.title, safe='')}"
+        return wikilink_url(self.title)
 
     @property
     def kind(self) -> str:
@@ -615,6 +600,47 @@ class Page(
 
 
 
+class MarkdownImportSource(Composable, models.Model, concrete=True):
+    """Operator-named filesystem source; only the vault and source name are stored."""
+
+    vault = models.ForeignKey("knowledge.Vault", on_delete=models.CASCADE, related_name="+")
+    name = models.CharField(max_length=200)
+
+    class Meta:
+        abstract = True
+        constraints = (
+            models.UniqueConstraint(fields=("vault", "name"), name="uniq_knowledge_markdown_import_source"),
+        )
+
+
+class MarkdownImportEntry(Composable, models.Model, concrete=True):
+    """Stable path binding and CAS baseline for a directory-imported page."""
+
+    source = models.ForeignKey("knowledge.MarkdownImportSource", on_delete=models.CASCADE, related_name="entries")
+    path = models.TextField()
+    page = models.OneToOneField("knowledge.Page", on_delete=models.SET_NULL, null=True, related_name="+")
+    body_hash = models.CharField(max_length=64, blank=True, default="")
+
+    class Meta:
+        abstract = True
+        verbose_name_plural = "markdown import entries"
+        constraints = (
+            models.UniqueConstraint(fields=("source", "path"), name="uniq_knowledge_markdown_import_path"),
+        )
+
+
+class SourcedWrite(StrEnum):
+    """What :meth:`RecordBindingManager.write_sourced_page` did with a source's text."""
+
+    WRITTEN = "written"
+    UNCHANGED = "unchanged"
+    EDITED = "edited"
+
+
+SOURCED_TEXT_MARKER = "Newer text from the source, not written over this page's edits:"
+"""The line that introduces a source's newer text appended below a person's edit of a sourced page."""
+
+
 class RecordBindingQuerySet[BindingT: RecordBinding](AngeeHistoryQuerySet[BindingT]):
     """Binding selections that keep the selected population and its actor."""
 
@@ -650,6 +676,123 @@ class RecordBindingManager[BindingT: RecordBinding](_RecordBindingManagerBase[Bi
     """
 
     DEFAULT_ROLE = "related"
+    FOLDER_ROLE = "folder"
+    """The role a party's folder page is bound under (:meth:`party_folder`); like every role, it grants nothing."""
+
+    def party_folder(self, party: models.Model, *, vault: Vault, title: str) -> Any:
+        """Return ``party``'s folder page in ``vault``: the oldest live page bound to it under :attr:`FOLDER_ROLE`.
+
+        When it has none, create a folder page titled ``title`` (a title is unique
+        in its vault) and bind it under that role. The party's row is locked
+        before its folders are read, as :meth:`upsert` locks a target, so two
+        requests for one party serialize and the second finds the first's
+        folder. A merge moves every folder of the merged party to the survivor:
+        the oldest is its folder, none is made, and a person tidies the others.
+        A person makes it by the vault's own permissions and the binding's (write
+        on the page and on the party); an import, in a system context, as
+        system work. The folder's pages read and write through the vault alone.
+        """
+
+        page_model = self.model._meta.apps.get_model("knowledge", "Page")
+        with transaction.atomic():
+            found = self._oldest_bound_page(party, vault=vault, role=self.FOLDER_ROLE)
+            if found is None:
+                created = page_model.objects.create_in(vault, title=title, kind=page_model.PageKind.FOLDER)
+                self.upsert(target=party, page=created, role=self.FOLDER_ROLE)
+                return created
+            return self._readable(page_model, found)
+
+    def write_sourced_page(
+        self, party: models.Model, *, vault: Vault, role: str, folder_title: str, title: str, body: str,
+        written: str | None, created_at: datetime | None = None,
+    ) -> SourcedWrite:
+        """Write a source's text ``body`` into ``party``'s note bound to it under ``role``, never over a person's edit.
+
+        The note is the oldest live markdown page of ``vault`` bound to the party
+        under ``role`` (normalized as every role is: stripped, a slug; knowledge's
+        own :attr:`DEFAULT_ROLE` and :attr:`FOLDER_ROLE` are refused), so a person
+        may rename or move it and it stays the source's; after a merge the
+        survivor's oldest is it, and none is made. When there is none, a note
+        titled ``title`` is made under the party's folder (:meth:`party_folder`,
+        ``folder_title``) and bound under ``role``: the title must be free in the
+        vault. ``written`` is the text this source last wrote there, ``None`` for
+        none (a directory mapping reads it from its link:
+        ``DirectoryMapping.applied``): the compare-and-set token below, never a
+        time. ``created_at`` is when the source says it wrote ``body``: a note this
+        call makes takes it as its creation time (:meth:`PageManager.create_in`), and
+        an existing note and the party's folder keep their own. The same text again,
+        or an empty first one, writes nothing, not even the folder (``UNCHANGED``). A new note, or one
+        that still holds ``written`` (an empty one when there is none), takes
+        ``body``, compare-and-set on the hash it holds (``WRITTEN``). A note a
+        person has edited since keeps their text, and the newer text is appended
+        below it under a marker, quoted, so it is neither applied over theirs nor
+        lost (``EDITED``); the source's record history keeps it too. A concurrent
+        edit refuses the write (``StaleBodyError``). An import calls it as system
+        work. The binding shows the note in the party's Pages group, by its title.
+        """
+
+        role = self.model.normalize_role(role)
+        if role in (self.DEFAULT_ROLE, self.FOLDER_ROLE):
+            raise ValidationError({"role": f"{role!r} is a role of knowledge's own: name the source's text."})
+        if body == (written or ""):
+            return SourcedWrite.UNCHANGED
+        apps_ = self.model._meta.apps
+        page_model, markdown_model = apps_.get_model("knowledge", "Page"), apps_.get_model("knowledge", "MarkdownPage")
+        bodies = markdown_model.objects
+        with transaction.atomic():
+            found = self._oldest_bound_page(party, vault=vault, role=role, page__markdown__isnull=False)
+            if found is None:
+                if page_model._base_manager.filter(vault=vault, title=title, is_trashed=False).exists():
+                    raise ValidationError(
+                        {"title": f"Another page of this vault already uses the title {title!r}: give the source's "
+                         "new note a title of its own."}
+                    )
+                folder = self.party_folder(party, vault=vault, title=folder_title)
+                note = page_model.objects.create_in(vault, parent=folder, title=title, body=body, created_at=created_at)
+                self.upsert(target=party, page=note, role=role)
+                return SourcedWrite.WRITTEN
+            markdown = self._readable(markdown_model, found)
+            if markdown.body_hash == markdown.hash_body(written or ""):
+                bodies.write_body(markdown, body, expected_hash=markdown.body_hash)
+                return SourcedWrite.WRITTEN
+            quoted = "\n".join(f"> {line}" if line else ">" for line in body.splitlines())
+            bodies.append(markdown, f"{SOURCED_TEXT_MARKER}\n\n{quoted}", expected_hash=markdown.body_hash)
+            return SourcedWrite.EDITED
+
+    def _oldest_bound_page(self, party: models.Model, *, vault: Vault, role: str, **filters: Any) -> Any | None:
+        """Lock ``party``'s row, then return the id of its oldest live page of ``vault`` bound under ``role``.
+
+        The lock is the one :meth:`upsert` takes on a target, so two requests for
+        one party's page serialize and the second reads the first's binding.
+        """
+
+        party_model = apps.get_model("parties", "Party")
+        reference = generic_target(self.model.require_saved(party, "party"))
+        if reference.content_type.model_class() is not party_model:
+            raise ValidationError("A person's pages belong to a person or an organization.")
+        with system_context(reason="knowledge.party_page"):
+            row_lock_queryset(party_model, no_key=True).get(pk=reference.object_id)
+            return (
+                self.model._base_manager.filter(
+                    **reference.lookups(self.model, "target"),
+                    role=role,
+                    page__vault=vault,
+                    page__is_trashed=False,
+                    **filters,
+                )
+                .order_by("page_id")
+                .values_list("page_id", flat=True)
+                .first()
+            )
+
+    @staticmethod
+    def _readable(model: type[models.Model], pk: Any) -> Any:
+        """Return the row ``pk`` as the caller reads it; refuse one the caller cannot read."""
+
+        row = model._default_manager.filter(pk=pk).first()
+        if row is None:
+            raise PermissionDenied("The page is not readable.")
+        return row
 
     def create_note(
         self, *, target: models.Model, vault: Vault, body: str,
@@ -724,18 +867,12 @@ class RecordBindingManager[BindingT: RecordBinding](_RecordBindingManagerBase[Bi
                 canonical = reference.content_type.model_class()
                 if canonical is None:
                     raise ValueError("Knowledge binding target model is unavailable.")
-                canonical._base_manager.select_for_update(of=row_lock_paths(canonical), no_key=True).get(
-                    pk=reference.object_id
-                )
+                row_lock_queryset(canonical, no_key=True).get(pk=reference.object_id)
             owner = page
             if owner is not None:
                 # Serialize binding admission with page trash.
                 with system_context(reason="knowledge.record_binding.page_lock"):
-                    owner = (
-                        type(owner)
-                        ._base_manager.select_for_update(of=row_lock_paths(type(owner)), no_key=True)
-                        .get(pk=owner.pk)
-                    )
+                    owner = row_lock_queryset(type(owner), no_key=True).get(pk=owner.pk)
                     assert isinstance(owner, TrashMixin)
                     if owner.is_trashed:
                         raise ValidationError("Cannot bind a page in the trash.")
@@ -997,8 +1134,10 @@ class MarkdownPageManager[MarkdownT: MarkdownPage](_MarkdownPageManager[Markdown
             fields = {"body"}
             if title is not None:
                 markdown.title = title
-                markdown.full_clean()
                 fields.add("title")
+                # Decided first: a caller who may not write the page runs none of its field validators.
+                require_save_allowed(markdown, update_fields=fields)
+                markdown.full_clean()
             markdown.save(update_fields=fields, expected_revision=expected_revision)
             return markdown
 
@@ -1152,7 +1291,7 @@ class MarkdownPage(HistoryMixin, Composable, metaclass=RebacModelBase, inherits=
         headings.
         """
 
-        tokens = _MD.parse(MarkdownPage._normalize_newlines(body))
+        tokens = MARKDOWN.parse(MarkdownPage._normalize_newlines(body))
         return [
             OutlineEntry(
                 level=int(token.tag[1:]),
@@ -1387,35 +1526,38 @@ class LinkManager[LinkT: Link](_LinkManagerBase[LinkT]):
     def rebuild_many(self, bodies: Iterable[MarkdownPage]) -> None:
         """Replace a batch's wikilinks, resolving titles once per source vault."""
 
-        batch = list(bodies)
-        if not batch:
-            return
-        page_model = apps.get_model("knowledge", "Page")
-        vault_ids = {body.vault_id for body in batch}
-        links = self.model._base_manager
-        with system_context(reason="knowledge.backlinks"), transaction.atomic():
-            resolved = {
-                (vault_id, title): pk
-                for vault_id, title, pk in page_model._base_manager.filter(
-                    vault_id__in=vault_ids, is_trashed=False,
-                )
-                .values_list("vault_id", "title", "pk")
-            }
-            links.filter(source_page_id__in=[body.pk for body in batch]).delete()
-            rows = []
-            for body in batch:
-                for target, display in parse_wikilinks(body.body).items():
-                    target_id = resolved.get((body.vault_id, target))
-                    if target_id == body.pk:
-                        target_id = None
-                    rows.append(self.model(
-                        source_page_id=body.pk,
-                        target_page_id=target_id,
-                        target_text=target,
-                        display_text=display,
-                        is_resolved=target_id is not None,
-                    ))
-            links.bulk_create(rows)
+        page_model = self.model._meta.apps.get_model("knowledge", "Page")
+        pages = page_model._base_manager.using(self.db)
+        links = self.model._base_manager.using(self.db)
+        with system_context(reason="knowledge.backlinks"), transaction.atomic(using=self.db):
+            for batch in batched(bodies, 256):
+                outgoing = [(body, parse_wikilinks(body.body)) for body in batch]
+                titles_by_vault: dict[Any, set[str]] = {}
+                for body, references in outgoing:
+                    titles_by_vault.setdefault(body.vault_id, set()).update(references)
+                resolved = {
+                    (vault_id, title): pk
+                    for vault_id, titles in titles_by_vault.items()
+                    for title_batch in batched(sorted(titles), 256)
+                    for title, pk in pages.filter(
+                        vault_id=vault_id, is_trashed=False, title__in=title_batch,
+                    ).values_list("title", "pk")
+                }
+                links.filter(source_page_id__in=[body.pk for body in batch]).delete()
+                rows = []
+                for body, references in outgoing:
+                    for target, display in references.items():
+                        target_id = resolved.get((body.vault_id, target))
+                        if target_id == body.pk:
+                            target_id = None
+                        rows.append(self.model(
+                            source_page_id=body.pk,
+                            target_page_id=target_id,
+                            target_text=target,
+                            display_text=display,
+                            is_resolved=target_id is not None,
+                        ))
+                links.bulk_create(rows, batch_size=256)
 
     def refresh_targets(self, pages: Iterable[Page]) -> None:
         """Re-resolve incoming titles after target creation, rename or trash changes."""

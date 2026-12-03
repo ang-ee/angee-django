@@ -1,19 +1,34 @@
-"""Foundation registry and permission fixtures requiring pytest and pytest-django."""
+"""Foundation registry, permission and test-database fixtures requiring pytest and pytest-django."""
 
+import gc
+import os
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Generator, Iterator
+from contextlib import chdir, contextmanager
+from importlib.util import find_spec
+from io import StringIO
+from pathlib import Path
 from typing import Any
 
 import pytest
-from django.apps import apps
+from django.apps import AppConfig, apps
 from django.conf import settings
 from django.core.management import call_command
+from django.db import DEFAULT_DB_ALIAS, connections, transaction
+from django.db.backends.base.base import BaseDatabaseWrapper
+from django.db.models.fields.related_descriptors import ReverseManyToOneDescriptor, ReverseOneToOneDescriptor
 from django.db.models.signals import post_migrate
+from django.test import override_settings
 from pytest_django.plugin import DjangoDbBlocker
+from rebac.backends import reset_backend
 
 from angee.base.permissions import SCHEMA_BINDING
+from angee.base.testing.host import SETTINGS_MODULE, TEST_APPS_INI
+from angee.base.testing.packages import addon_fixture_resources as addon_fixture_resources
 from angee.base.testing.permissions import composed_permissions as composed_permissions
+from angee.base.testing.permissions import emit_permissions
+
+type Rows = tuple[tuple[str, str, list[tuple[Any, ...]]], ...]
 
 
 @contextmanager
@@ -26,15 +41,24 @@ def installed_app_registry_restored() -> Iterator[None]:
     file order. A model from a module already imported when the block began was
     created by the block and is unregistered, with its auto-created through models; a
     module first imported in the block keeps its models registered, as its import does.
-    Installed app configs the block adds, replaces or removes are put back.
+    Installed app configs the block adds, replaces or removes are put back, as
+    are reverse descriptors installed on surviving models by removed relations.
     """
 
     registered = {label: dict(entries) for label, entries in apps.all_models.items()}
+    descriptors = {
+        model: {
+            name: value for name, value in vars(model).items()
+            if isinstance(value, ReverseManyToOneDescriptor | ReverseOneToOneDescriptor)
+        }
+        for entries in registered.values() for model in entries.values()
+    }
     configs = dict(apps.app_configs)
     imported = set(sys.modules)
     try:
         yield
     finally:
+        removed = set()
         restored = apps.app_configs != configs
         if restored:
             apps.app_configs.clear()
@@ -46,9 +70,25 @@ def installed_app_registry_restored() -> Iterator[None]:
                 if model.__module__ in sys.modules and model.__module__ not in imported
             }
             if entries != kept:
+                removed.update(set(entries.values()) - set(kept.values()))
                 entries.clear()
                 entries.update(kept)
                 restored = True
+        for entries in apps.all_models.values():
+            for model in entries.values():
+                for name, value in tuple(vars(model).items()):
+                    if isinstance(value, ReverseOneToOneDescriptor):
+                        related_model = value.related.related_model
+                    elif isinstance(value, ReverseManyToOneDescriptor):
+                        related_model = value.rel.related_model
+                    else:
+                        continue
+                    if related_model in removed:
+                        previous = descriptors.get(model, {})
+                        if name in previous:
+                            setattr(model, name, previous[name])
+                        else:
+                            delattr(model, name)
         if restored:
             apps.clear_cache()
 
@@ -69,40 +109,243 @@ def monkeypatch(installed_app_registry: None) -> Iterator[pytest.MonkeyPatch]:
         yield patch
 
 
+@contextmanager
+def relationship_storage(mode: str) -> Iterator[None]:
+    """Run the block on REBAC's ``mode`` relationship storage, the session baseline carried there.
+
+    ``mode`` is ``"denormalized"`` or ``"registry"``. The baseline's relationships
+    (every install tier's grants) live in the storage the host configures, and
+    ``REBAC_LOCAL_BACKEND_STORAGE`` only names the table REBAC reads: a bare switch
+    reads the other table, where none of them is. When ``mode``
+    is not the active storage, the block copies the relationships there with REBAC's
+    own ``rebac migrate-storage --to <mode>``, then selects it through
+    ``override_settings``, whose ``setting_changed`` signal clears REBAC's settings
+    cache; REBAC keys its compiled statements by the active table and the process
+    backend is rebuilt on each side. On exit, also when the block raises, the setting
+    is restored and that table loses every row added since the block began (the copy
+    and the block's own writes), so later reads, in this test or a later one, find the
+    baseline where the host keeps it. Inside a test's transaction the copy and its
+    removal also roll back with the test. When ``mode`` is already active the block
+    runs unchanged and copies nothing.
+    """
+
+    from rebac.conf import app_settings
+    from rebac.models import Relationship, RelationshipRegistry
+
+    if mode == app_settings.REBAC_LOCAL_BACKEND_STORAGE:
+        yield
+        return
+    table = RelationshipRegistry if mode == "registry" else Relationship
+    kept = set(table._base_manager.values_list("pk", flat=True))
+    call_command("rebac", "migrate-storage", "--to", mode, verbosity=0, stdout=StringIO())
+    try:
+        with override_settings(REBAC_LOCAL_BACKEND_STORAGE=mode):
+            reset_backend()
+            yield
+    finally:
+        reset_backend()
+        table._base_manager.exclude(pk__in=kept).delete()
+
+
+SESSION_BASELINE = pytest.StashKey[Rows]()
+
+
+def prime_content_types() -> None:
+    """Warm Django's content-type cache for every installed model, as every test starts with it."""
+
+    content_types = apps.get_model("contenttypes", "ContentType").objects
+    content_types.clear_cache()
+    content_types.get_for_models(*apps.get_models(), for_concrete_models=False)
+
+
+def post_migrate_senders() -> list[AppConfig]:
+    """The app configs a migrate or a flush sends ``post_migrate`` for, in sending order."""
+
+    return [config for config in apps.get_app_configs() if config.models_module is not None]
+
+
+def disable_autovacuum(*, sender: AppConfig, using: str, **kwargs: Any) -> None:
+    """Switch autovacuum off on every table of a PostgreSQL test database once migrate has built it.
+
+    A ``post_migrate`` receiver, connected by this plugin for every test database a
+    session migrates (each alias, each xdist worker's, a reused one) and by a host
+    running Django's test runner for its own. At the last app's turn, when every table
+    exists, it sets ``autovacuum_enabled`` and ``toast.autovacuum_enabled`` off, in one
+    transaction, on the tables the session's role owns that still lack them. The
+    setting survives a flush's ``TRUNCATE``, so a flush's signal costs one catalog
+    read. Other backends are left alone.
+
+    Tests roll back, and a test that rolls back more than 50 rows of a table makes
+    autovacuum due there. The vacuum lands during a later test, counts none of that
+    test's uncommitted rows and records the table as empty (``reltuples = 0``). Until
+    the next vacuum the planner estimates it at one row and plans every join over it as
+    a nested loop, so reads of seconds take minutes. A table never vacuumed is
+    estimated from its size instead.
+
+    With vacuum off, statistics a test records stand until the session ends. A test
+    that needs statistics ``ANALYZE``s the tables it filled, by name, inside its own
+    transaction, and never the whole database: that would record every table at the
+    rows it holds then, over the pages earlier tests left, and slow every later test.
+    """
+
+    connection = connections[using]
+    if connection.vendor != "postgresql" or sender is not post_migrate_senders()[-1]:
+        return
+    with transaction.atomic(using=using), connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT c.oid::regclass::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+            " WHERE c.relkind = 'r' AND n.nspname = ANY(current_schemas(false))"
+            " AND pg_has_role(c.relowner, 'USAGE')"
+            " AND NOT coalesce(c.reloptions @> '{autovacuum_enabled=false}', false) ORDER BY 1"
+        )
+        for (table,) in cursor.fetchall():
+            cursor.execute(f"ALTER TABLE {table} SET (autovacuum_enabled = false, toast.autovacuum_enabled = false)")
+
+
+@pytest.hookimpl(wrapper=True, tryfirst=True)
+def pytest_load_initial_conftests() -> Generator[None, None, None]:
+    """Let pytest-django initialize the generated project from its own directory.
+
+    Celery's Django fixup adds the working directory to the interpreter path.
+    The addon directory can contain names such as http.py that hide standard
+    library modules from pytest and its spawned children. Pytest retains its
+    original invocation directory to locate configs and selected nodes.
+    """
+
+    if os.environ.get("DJANGO_SETTINGS_MODULE") == SETTINGS_MODULE:
+        spec = find_spec(SETTINGS_MODULE)
+        if spec is not None and spec.origin is not None:
+            with chdir(Path(spec.origin).parent):
+                yield
+            return
+    yield
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Recognize the addon's companion roots when pytest validates its configuration."""
+
+    parser.addini(TEST_APPS_INI, "Companion app roots composed by the addon test host.")
+
+
+def pytest_configure() -> None:
+    """Switch autovacuum off on each test database the session migrates (:func:`disable_autovacuum`)."""
+
+    post_migrate.connect(disable_autovacuum)
+
+
+def database_rows(connection: BaseDatabaseWrapper) -> Rows:
+    """Return each table a flush clears that holds rows, with an ``INSERT`` statement and its parameters."""
+
+    quote = connection.ops.quote_name
+    rows = []
+    with connection.cursor() as cursor:
+        for table in sorted(connection.introspection.django_table_names(only_existing=True, include_views=False)):
+            cursor.execute(f"SELECT * FROM {quote(table)}")
+            if values := cursor.fetchall():
+                columns = [column[0] for column in cursor.description]
+                rows.append((
+                    quote(table),
+                    f"INSERT INTO {quote(table)} ({', '.join(map(quote, columns))}) "
+                    f"VALUES ({', '.join(['%s'] * len(columns))})",
+                    values,
+                ))
+    return tuple(rows)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_fixture_setup(
+    fixturedef: pytest.FixtureDef[Any], request: pytest.FixtureRequest,
+) -> Generator[None, Any, Any]:
+    """Record the default database as each ``django_db_setup`` layer returns.
+
+    The outermost layer returns last, so the record that stands is the whole session
+    baseline, including the rows a host's extension of the fixture loads. The objects
+    still alive by then are frozen, so later full collections scan only what tests allocate.
+    """
+
+    value = yield
+    if fixturedef.argname == "django_db_setup":
+        with request.getfixturevalue("django_db_blocker").unblock():
+            request.config.stash[SESSION_BASELINE] = database_rows(connections[DEFAULT_DB_ALIAS])
+        gc.collect()
+        gc.freeze()
+    return value
+
+
+@pytest.fixture(scope="session", autouse=True)
+def composed_permission_inputs(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Bind the installed addons' merged permission inputs for the whole session.
+
+    A composed host binds its generated inputs when it starts; a bare source host
+    gets the same composition here, before any test reads a declaration or the
+    database synchronizes it.
+    """
+
+    if getattr(settings, "COMPOSE_SNAPSHOT", None) is None:
+        emit_permissions(apps.get_app_configs(), tmp_path_factory.mktemp("permissions"))
+
+
 @pytest.fixture(scope="session")
 def django_db_setup(
     django_db_setup: None,
     django_db_blocker: DjangoDbBlocker,
+    composed_permission_inputs: None,
+    pytestconfig: pytest.Config,
 ) -> Iterator[None]:
-    """Install the host's permission schema and restore it after transaction flushes.
+    """Synchronize the session's permission baseline once and restore its rows after transactional flushes.
 
-    Native Django database setup owns table creation. A composed host gets the
-    current generated REBAC declarations, including on a reused test database.
-    Disposable test policy has no local overrides to preserve. Bare source-model
-    tests own their per-test schemas through ``composed_permissions`` instead.
+    Native Django database setup owns table creation. REBAC synchronizes the bound
+    inputs with a forced overwrite: a disposable or reused test database has no
+    local policy to preserve. A host extends this fixture to load its own baseline
+    rows; once its outermost layer returns, every row of the default database is the
+    recorded baseline. Tests roll back to it. A transactional test's flush empties
+    every table and re-sends ``post_migrate``. At the first app's turn every recorded
+    table is emptied again and refilled with the recorded rows, keys included, so the
+    later turns' receivers find the rows they converge instead of rebuilding them. At
+    the last app's turn the recorded rows are restored once more, undoing what those
+    receivers still write (audit rows, reflections the baseline recorded stale), and
+    Django's content-type cache and REBAC's process backend start again from them.
     """
 
-    if not getattr(settings, "COMPOSE_OUTPUT_DIR", None):
-        yield
-        return
+    configs = post_migrate_senders()
+    first, last = configs[0], configs[-1]
 
-    rebac_app = apps.get_app_config("rebac")
+    def restore(*, sender: AppConfig, using: str, **kwargs: Any) -> None:
+        if using != DEFAULT_DB_ALIAS:
+            return
+        connection, recorded = connections[using], pytestconfig.stash[SESSION_BASELINE]
+        with transaction.atomic(using=using), connection.cursor() as cursor:
+            for table, _, _ in recorded:
+                cursor.execute(f"DELETE FROM {table}")
+            for _, statement, values in recorded:
+                cursor.executemany(statement, values)
+        if sender is last:
+            prime_content_types()
+            reset_backend()
 
-    def sync_rebac_schema(**kwargs: Any) -> None:
+    with django_db_blocker.unblock():
         call_command("rebac", "sync", "--force-overwrite", "--yes", verbosity=0)
-
-    post_migrate.connect(sync_rebac_schema, sender=rebac_app, weak=False)
+        prime_content_types()
+    for sender in (first, last):
+        post_migrate.connect(restore, sender=sender, weak=False)
     try:
-        with django_db_blocker.unblock():
-            sync_rebac_schema()
         yield
     finally:
-        post_migrate.disconnect(sync_rebac_schema, sender=rebac_app)
+        for sender in (first, last):
+            post_migrate.disconnect(restore, sender=sender)
 
 
 @pytest.fixture(autouse=True)
-def restore_composed_permission_bindings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Restore generated permission paths and source annotations after each test."""
+def restore_composed_permission_bindings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Restore generated permission paths, source annotations and REBAC's backend after each test.
+
+    A test may install its own schema on the process backend
+    (``rebac.testing.install_schema``); the next test reads the stored baseline again.
+    """
+
+    if not apps.is_installed("rebac"):
+        yield
+        return
 
     for config in apps.get_app_configs():
         for key in ("rebac_schema", SCHEMA_BINDING):
@@ -110,16 +353,5 @@ def restore_composed_permission_bindings(monkeypatch: pytest.MonkeyPatch) -> Non
             monkeypatch.setitem(config.__dict__, key, config.__dict__.get(key))
             if not existed:
                 del config.__dict__[key]
-
-
-@pytest.fixture()
-def composed_tables(transactional_db: None) -> None:
-    """Use Django's test tables and synchronize their REBAC permissions.
-
-    ``transactional_db`` delegates table creation and per-test cleanup to
-    pytest-django and Django. Permission synchronization runs after native
-    database setup and after the previous test's flush.
-    """
-
-    del transactional_db
-    call_command("rebac", "sync", verbosity=0)
+    yield
+    reset_backend()

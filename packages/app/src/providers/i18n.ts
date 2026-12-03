@@ -113,10 +113,6 @@ export function composeAppVocabulary(
           if (!value.trim() || !isTone(tone)) throw new Error(`Vocabulary field "${model}.${field}" names an unknown tone "${String(tone)}" for "${value}".`);
         }
       }
-      const relations = new Set(modelResources.flatMap((resource) => (resource.grantable ?? []).map((relation) => relation.relation)));
-      for (const relation of Object.keys(words.relations ?? {})) {
-        if (!relations.has(relation)) throw new Error(`Vocabulary references unknown relation "${model}.${relation}".`);
-      }
       if (normalized[model]) throw new Error(`Vocabulary claims resource "${model}" twice.`);
       normalized[model] = words;
     }

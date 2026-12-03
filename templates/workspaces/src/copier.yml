@@ -12,9 +12,9 @@ _angee:
     Conventional framework-source workspace. The consolidated angee checkout
     is one slot on `<branch_prefix>/<name>` (the stack supplies its name as
     the prefix through workspace_defaults), with optional external-addon slots
-    for messaging bridges and arpee on the same branch. slot_mode cuts the
-    three code slots as git worktrees (the default) or as jj workspaces of
-    their source's store; the work-state slot names no mode and follows the
+    for messaging bridges and arpee, and one per stack source marked
+    `slot: true`, on the same branch. slot_mode cuts every code slot as a git
+    worktree (the default) or as a jj workspace of its source's store; the work-state slot names no mode and follows the
     stack's vcs. Update a worktree slot through workspaceSourcePull (`angee ws
     source pull`), a jj slot through `angee ws sync-base`; never switch a slot
     to its base ref.
@@ -53,7 +53,7 @@ _angee:
       type: str
       default: worktree
       choices: [worktree, jj]
-      help: How the three code slots are cut — git worktrees of their source's cache, or jj workspaces of it; a slot keeps the mode it was cut with. The work-state slot names no mode and follows the stack's vcs. A stack's workspace_defaults for this template supplies it without --input.
+      help: How the code slots (the framework, bridges, arpee and each repository slot) are cut — git worktrees of their source's cache, or jj workspaces of it; a slot keeps the mode it was cut with. The work-state slot names no mode and follows the stack's vcs. A stack's workspace_defaults for this template supplies it without --input.
   sources:
     angee:
       source: angee
@@ -87,6 +87,13 @@ _angee:
       source: "${inputs.work_state_source}"
       subpath: .work
       optional: true
+  # One more slot per stack source marked `slot: true` (a repository given to
+  # `angee init --repository` or `--extra-source`): slot, source and subpath are
+  # the source's name, and the slot starts from the source's default_ref. A
+  # marked source that a slot above already binds keeps that one slot.
+  source_slot:
+    mode: "${inputs.slot_mode}"
+    branch: "${inputs.branch_prefix}/${name | slug}"
 
 agent_name:
   type: str

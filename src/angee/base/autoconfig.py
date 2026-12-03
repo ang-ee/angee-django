@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
+from angee.base.conf import sqlite_connection_options
+from angee.base.origins import public_origin
 from angee.base.paths import resolve_path
 
 _Settings = TypedDict(
@@ -14,6 +16,7 @@ _Settings = TypedDict(
         "COMPOSE_INTEGRATIONS:append": list[str],
         "COMPOSE_FINGERPRINT_GLOBS:append": list[str],
         "COMPOSE_EXTERNAL_ARTIFACT_ROOTS:append": list[str],
+        "ANGEE_PROJECT_YAML_SETTINGS": frozenset[str],
         "DEBUG": bool,
         "USE_TZ": bool,
         "DEFAULT_AUTO_FIELD": str,
@@ -21,12 +24,14 @@ _Settings = TypedDict(
         "MEDIA_URL": str,
         "ANGEE_REBAC_FORCE_OVERWRITE": bool,
         "ANGEE_MERGE_GUARDS": list[str],
+        "ANGEE_IMPL_KEY_REMEDIES": dict[str, dict[str, str]],
         "REBAC_LOCAL_BACKEND_STORAGE": str,
         "REBAC_STRICT_MODE": bool,
         "REBAC_LINT_BARE_PREFETCH": bool,
         "REBAC_FIELD_READ_MODE": str,
         "REBAC_ALLOW_SUDO": bool,
         "REBAC_SUPERUSER_BYPASS": bool,
+        "ANGEE_PUBLIC_ORIGIN": str,
     },
 )
 
@@ -34,14 +39,21 @@ SETTINGS: _Settings = {
     "COMPOSE_INTEGRATIONS:append": ["angee.base.build.PermissionIntegration"],
     "COMPOSE_FINGERPRINT_GLOBS:append": ["pyproject.toml", "**/*.zed"],
     "COMPOSE_EXTERNAL_ARTIFACT_ROOTS:append": ["permissions"],
+    "ANGEE_PROJECT_YAML_SETTINGS": frozenset(),
     "DEBUG": False,
     "USE_TZ": True,
     "DEFAULT_AUTO_FIELD": "django.db.models.BigAutoField",
     "STATIC_URL": "/static/",
     "MEDIA_URL": "/media/",
     "ANGEE_REBAC_FORCE_OVERWRITE": False,
-    # Additive guards refuse removal before one record is folded into another.
+    # Additive guards refuse removal before one record is folded into another; a guard's
+    # reason names the record by public id, never by name (``angee.base.models.merge``).
     "ANGEE_MERGE_GUARDS": [],
+    # What an operator does about stored rows whose implementation key nothing
+    # registers (`angee.E052`), by registry setting and key. The addon that
+    # stopped providing a key adds its line with a yamlconf dotted key, e.g.
+    # ``"ANGEE_IMPL_KEY_REMEDIES.<REGISTRY_SETTING>.<key>"``.
+    "ANGEE_IMPL_KEY_REMEDIES": {},
     "REBAC_LOCAL_BACKEND_STORAGE": "registry",
     "REBAC_STRICT_MODE": True,
     "REBAC_LINT_BARE_PREFETCH": False,
@@ -49,31 +61,43 @@ SETTINGS: _Settings = {
     "REBAC_ALLOW_SUDO": True,
     # Administrator reach is expressed in schema relations, so every actor uses grants.
     "REBAC_SUPERUSER_BYPASS": False,
+    # The deployment's public browser origin (`https://host`, no path), fed by the
+    # ANGEE_PUBLIC_ORIGIN environment variable the stack sets. A valid one joins
+    # the CSRF trusted origins, and owners that build links without a request
+    # read it through `angee.base.origins.public_origin`.
+    "ANGEE_PUBLIC_ORIGIN": "",
 }
 
 
-class _DerivedSettings(TypedDict):
-    REBAC_DEPTH_LIMIT: int
-    ALLOWED_HOSTS: list[str]
-    ANGEE_DATA_DIR: Path
-    STATIC_ROOT: Path
-    MEDIA_ROOT: Path
-    DATABASES: dict[str, Any]
+_DerivedSettings = TypedDict(
+    "_DerivedSettings",
+    {
+        "REBAC_DEPTH_LIMIT": int,
+        "ALLOWED_HOSTS": list[str],
+        "ANGEE_DATA_DIR": Path,
+        "STATIC_ROOT": Path,
+        "MEDIA_ROOT": Path,
+        "DATABASES": dict[str, Any],
+        "CSRF_TRUSTED_ORIGINS:append": NotRequired[list[str]],
+    },
+)
 
 
 def settings(namespace: Mapping[str, Any]) -> _DerivedSettings:
-    """Derive storage and permission defaults while preserving project settings."""
+    """Derive storage and permission defaults while preserving project settings.
+
+    The resolved ``ANGEE_PUBLIC_ORIGIN``, authored or from the environment,
+    joins ``CSRF_TRUSTED_ORIGINS`` when it is a valid public origin
+    (:func:`angee.base.origins.public_origin`); ``angee.E051`` reports one that
+    is not.
+    """
 
     data = resolve_path(namespace.get("ANGEE_DATA_DIR", resolve_path(namespace["BASE_DIR"]) / ".angee" / "data"))
     databases = namespace.get("DATABASES", {
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": data / "db.sqlite3",
-            "OPTIONS": {
-                "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
-                "transaction_mode": "IMMEDIATE",
-                "timeout": 20,
-            },
+            "OPTIONS": sqlite_connection_options(),
         },
     })
     engine = databases.get("default", {}).get("ENGINE")
@@ -87,4 +111,7 @@ def settings(namespace: Mapping[str, Any]) -> _DerivedSettings:
             "REBAC_DEPTH_LIMIT", 8 if engine == "django.db.backends.sqlite3" else 16,
         )),
     }
+    origin = public_origin(namespace.get("ANGEE_PUBLIC_ORIGIN"), debug=bool(namespace.get("DEBUG", False)))
+    if origin and origin not in namespace.get("CSRF_TRUSTED_ORIGINS", ()):
+        derived["CSRF_TRUSTED_ORIGINS:append"] = [origin]
     return derived

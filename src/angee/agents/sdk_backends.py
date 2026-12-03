@@ -7,6 +7,7 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, ClassVar
 
 from django.utils.module_loading import import_string
+from pydantic import BaseModel
 from pydantic_ai.embeddings import EmbeddingModel
 from pydantic_ai.models import Model
 
@@ -17,8 +18,11 @@ from angee.integrate.credentials import CredentialKind
 class SDKInferenceBackend(InferenceBackend):
     """Base for inference backends that wrap a vendor's official Python SDK."""
 
+    supports_native_chat = True
     client_class: ClassVar[Any | None] = None
     client_class_path: ClassVar[str] = ""
+    async_client_class: ClassVar[Any | None] = None
+    """The async SDK client factory; unset, ``async_client_class_path`` is imported."""
     async_client_class_path: ClassVar[str] = ""
     default_broker_name: ClassVar[str] = ""
     default_model_limit: ClassVar[int] = 1000
@@ -32,6 +36,8 @@ class SDKInferenceBackend(InferenceBackend):
         return client_class(**self._client_kwargs())
 
     def _async_client_class(self) -> Any:
+        if self.async_client_class is not None:
+            return self.async_client_class
         if not self.async_client_class_path:
             raise RuntimeError(f"{self.label} inference does not declare an async SDK client.")
         try:
@@ -57,7 +63,7 @@ class SDKInferenceBackend(InferenceBackend):
 
         client_class = self._async_client_class()
         kwargs = self._async_client_kwargs(credential=credential)
-        handle = self._provider_model(handle)
+        handle = self.native_model_handle(handle)
 
         @asynccontextmanager
         async def binding() -> AsyncIterator[ModelT]:
@@ -128,10 +134,10 @@ class SDKInferenceBackend(InferenceBackend):
         value = self._config_value("broker_name", default=self.default_broker_name)
         return str(value or "").strip().strip("/")
 
-    def _provider_model(self, model: str) -> str:
+    def native_model_handle(self, handle: str) -> str:
         """Strip this provider's broker prefix before calling the vendor SDK."""
 
-        handle = model.strip()
+        handle = handle.strip()
         broker_name = self._broker_name()
         prefix = f"{broker_name}/" if broker_name else ""
         return handle.removeprefix(prefix) if prefix else handle
@@ -182,7 +188,7 @@ class SDKInferenceBackend(InferenceBackend):
     def _config_value(self, key: str, *, default: Any = None) -> Any:
         """Return one provider config value."""
 
-        config = getattr(self.provider, "config", None)
+        config = self.provider.config
         if isinstance(config, Mapping) and key in config:
             return config[key]
         return default
@@ -231,7 +237,6 @@ class SDKInferenceBackend(InferenceBackend):
     def _sdk_json(cls, value: Any) -> Any:
         """Return SDK-owned JSON data without walking arbitrary Python objects."""
 
-        model_dump = getattr(value, "model_dump", None)
-        if callable(model_dump):
-            return model_dump(mode="json")
+        if isinstance(value, BaseModel):
+            return value.model_dump(mode="json")
         return value

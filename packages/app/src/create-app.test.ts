@@ -2,7 +2,7 @@ import { parse } from "graphql";
 // @vitest-environment happy-dom
 
 import { Fragment, createElement, useEffect, useState, type ReactNode } from "react";
-import { cleanup, fireEvent, waitFor, within } from "@testing-library/react";
+import { fireEvent, waitFor, within } from "@testing-library/react";
 import { createAngeeHasuraDataProvider } from "@angee/refine";
 import { useBreadcrumb as useRefineBreadcrumb } from "@refinedev/core";
 import { useAuthoredQuery } from "@angee/refine";
@@ -20,7 +20,7 @@ import { lazyRouteComponent, useParams } from "@tanstack/react-router";
 import { ControlBand, ControlBandProvider } from "@angee/ui/layouts/ControlBand";
 import { resourcePageRoutes } from "./define-base-addon";
 import type { ShellSettings } from "./define-addon";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import {
   createApp,
@@ -30,6 +30,7 @@ import {
   type BaseAddonRoute,
   type CreateAppInput,
   type RefineLayoutChromeProps,
+  retryAppQuery,
 } from "./create-app";
 import { MenuTree } from "@angee/ui/chrome/menu-tree";
 import { ChromePlaceProvider, useChromeMenuTree, useChromePlace } from "@angee/ui/chrome/refine-menu";
@@ -49,8 +50,6 @@ import { ResourceQuery, useModelMetadata, type DataResourceMetadata } from "@ang
 import type { ContainersDeclaration } from "@angee/ui/runtime";
 import { testDataResource, testQueryField, testResourceQuery } from "@angee/metadata/testing";
 import { statusBadgeWidget } from "@angee/ui/widgets/statusBadge";
-
-afterEach(() => cleanup());
 
 test("search contributions validate shapes and model field capabilities at createApp", () => {
   const contract = ResourceQuery.forRows({ fields: { title: { scalar: "String" }, amount: { scalar: "Float" }, hidden: { scalar: "String" } } }).contract;
@@ -105,6 +104,40 @@ describe("route-owned chrome", () => {
       await waitFor(() => expect(captured?.item).toBe("accounting.payable"));
       expect(captured).toMatchObject({ app: "accounting", activeApp: "accounting" });
       expect(captured?.breadcrumbs).toEqual(["Accounting", "Vendors", "Accounts Payable"]);
+    } finally {
+      root.unmount();
+      host.remove();
+    }
+  });
+
+  test("removing the only menu link to one dashboard leaves the shared route available", async () => {
+    function Dashboard(): ReactNode {
+      const params: Record<string, unknown> = useParams({ strict: false });
+      return createElement("p", null, `Dashboard ${String(params.key)}`);
+    }
+    history.replaceState(null, "", "/dashboards/addon/another");
+    const app = createApp(testAppInput([
+      { id: "dashboards", routes: [
+        { name: "dashboards.index", path: "/dashboards", component: EmptyPage },
+        { name: "dashboards.addon", path: "/dashboards/addon/$key", component: Dashboard, menu: "dashboards" },
+      ], menus: { dashboards: { route: "dashboards.index" } } },
+      { id: "reports", menus: {
+        reports: {},
+        "reports.summary": { parent: "reports", route: "dashboards.addon", params: { key: "summary" } },
+      } },
+      { id: "trim", dependsOn: ["reports"], menus: { "reports.summary": { remove: true } } },
+    ]));
+    expect(app.explain.menus.removed).toContainEqual({
+      id: "reports.summary", parent: "reports", route: "dashboards.addon", params: { key: "summary" }, by: "trim",
+    });
+    expect(app.explain.menus.unavailable["dashboards.addon"]).toBeUndefined();
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = app.mount(host);
+    try {
+      await within(host).findByText("Dashboard another");
+      expect(window.location.pathname).toBe("/dashboards/addon/another");
     } finally {
       root.unmount();
       host.remove();
@@ -200,6 +233,13 @@ describe("createApp selection", () => {
     });
     expect(select({ search: "?app=nowhere", hostname: "elsewhere.localhost" })).toMatchObject({ app: null, rail: null, brand: null });
     expect(select({ search: "" })).toMatchObject({ app: null, rail: null, diagnostics: [] });
+    // A host that opens one app still reaches every root through a named app without a rail.
+    const console = deployment({ apps: { console: {} }, app: "requests.files" });
+    const opened = (search: string) => createApp({ ...testAppInput([...addons, console], layouts), location: { search } });
+    expect(opened("").explain.selection).toMatchObject({ app: "requests.files", rail: ["requests.files"] });
+    const full = opened("?app=console");
+    expect(full.explain.selection).toMatchObject({ app: "console", rail: null, sources: { app: "?app=console" } });
+    expect(full.explain.selection.rail).toBeNull();
     // Without a location the page's own URL selects.
     const { location: _location, ...unlocated } = input;
     history.replaceState(null, "", "/files?app=requests");
@@ -235,6 +275,11 @@ describe("createApp selection", () => {
     expect(() => createApp(input(valid, { hosts: { "requests.localhost": "nothing" } }))).toThrow(
       'ANGEE_UI.shell.hosts["requests.localhost"] selects "nothing", which is neither a menu root id nor an ANGEE_UI.shell.apps name.',
     );
+    expect(() => createApp(input(valid, { app: "nothing" }))).toThrow(
+      'ANGEE_UI.shell.app selects "nothing", which is neither a menu root id nor an ANGEE_UI.shell.apps name.',
+    );
+    expect(() => createApp(input(valid, { apps: { console: {} }, app: "requests", hosts: { "requests.localhost": "console" } })))
+      .not.toThrow();
     expect(() => createApp(input(valid, { hosts: { "Requests.localhost": "requests" } }))).toThrow(
       'ANGEE_UI.shell.hosts["Requests.localhost"] must be a lower-case hostname.',
     );
@@ -258,6 +303,7 @@ describe("createApp selection", () => {
       app: "focus",
       rail: ["requests", "requests.files"],
       brand: { name: "Requests", mark: "requests" },
+      brandFallback: true,
       home: "requests.all",
       sources: {
         app: "?app=focus",
@@ -524,9 +570,9 @@ describe("createApp presence", () => {
       // Container children follow the same refs.
       await mounted.app.router.navigate({ to: "/people" });
       await waitFor(() => expect(mounted.host.textContent).toContain("people.directory page [people.print]"));
-      // The console read, which yields the identity, asks about every composed ref; the public read about none.
+      // The console read, the only identity read, asks about every composed ref.
       expect(mounted.asked).toContainEqual(ALL_REFS);
-      expect(mounted.asked).toContainEqual([]);
+      expect(mounted.asked).not.toContainEqual([]);
     } finally {
       mounted.cleanup();
     }
@@ -883,7 +929,6 @@ describe("createApp auth routing", () => {
       ],
       defaultSchema: "console",
       subscriptionSchema: "console",
-      loginPath: "/sign-in",
       layouts: {
         public: {
           chrome: TestChrome,
@@ -925,7 +970,6 @@ describe("createApp auth routing", () => {
         public: { chrome: TestChrome, requireAuth: false, schema: "public" },
         console: { chrome: TestChrome, requireAuth: true },
       }),
-      loginPath: "/sign-in",
     });
     const host = document.createElement("div");
     document.body.append(host);
@@ -1932,12 +1976,11 @@ describe("createApp route tree", () => {
     const app = createApp({
       ...testAppInput([{ id: "pages", routes: [
         { name: "private", path: "/private", component: () => createElement("p", null, "Private page") },
-        { name: "sign-in", path: "/sign-in", layout: "public", component: () => createElement("p", null, "Sign-in page") },
+        { name: "auth.login", path: "/sign-in", layout: "public", component: () => createElement("p", null, "Sign-in page") },
       ] }], {
         console: { chrome: TestChrome, requireAuth: true },
         public: { chrome: TestChrome, requireAuth: false, schema: "public" },
       }),
-      loginPath: "/sign-in",
       schemas: {
         public: { ...TEST_SCHEMAS.public, fetch: unauthorizedFetch },
         console: { ...TEST_SCHEMAS.console, fetch: unauthorizedFetch },
@@ -2548,9 +2591,13 @@ test("a mount serves the mounted page in the borrowing app, which keeps its link
     await waitFor(() => expect(seen).toMatchObject({
       route: "desk.people", app: "desk", menu: "desk.people", apps: ["desk"], label: "Colleague",
       list: "/desk/people", record: "/desk/people/u1", staff: "/desk/staff/u2", other: "/desk/people/u3",
-      canonical: "/desk/people/u4",
+      canonical: "/core/principals/u4",
       filter: { resource: "iam.User", filter: { kind: { exact: "staff" } } },
     }));
+    await app.router.navigate({ to: "/desk/people/u4" });
+    await waitFor(() => expect(seen).toMatchObject({ route: "desk.people.record", canonical: "/desk/people/u4" }));
+    await app.router.navigate({ to: "/desk/people/u5" });
+    await waitFor(() => expect(seen).toMatchObject({ route: "desk.people.record", canonical: "/core/principals/u4" }));
     await app.router.navigate({ to: "/desk/home" });
     await waitFor(() => expect(seen).toMatchObject({
       route: "desk.home", app: "desk", menu: "desk", apps: ["desk"],
@@ -2562,10 +2609,69 @@ test("a mount serves the mounted page in the borrowing app, which keeps its link
     await waitFor(() => expect(seen).toMatchObject({
       route: "iam.users", app: "iam", menu: "iam.users", apps: ["iam"], label: undefined,
       list: "/iam/users", record: "/iam/users/u1", staff: "/desk/staff/u2", other: "/iam/users/u3",
-      canonical: "/iam/users/u4",
+      canonical: "/core/principals/u4",
       filter: undefined,
     }));
   } finally { root.unmount(); host.remove(); }
+});
+
+test("a model's card is its one child at <app.Model>#card, reading fields the model has", () => {
+  const card = { render: () => null };
+  const notes = testDataResource("notes.Note", { fields: [{ name: "title", kind: "scalar", scalar: "String", readable: true,
+    aggregatable: false, creatable: false, updatable: false, requiredOnCreate: false }] });
+  const input = (...addons: BaseAddon[]): CreateAppInput => ({
+    ...testAppInput([{
+      id: "desk",
+      routes: resourcePageRoutes("desk.all", "/desk", EmptyPage, "notes.Note"),
+      menus: { desk: { route: "desk.all" } },
+    }, ...addons]),
+    schemas: testSchemasWithConsoleResources([notes]),
+  });
+  const cards: BaseAddon = { id: "cards", containers: { "notes.Note#card": { "cards.note": { content: card, requiredFields: ["title"] } } } };
+  expect(() => createApp(input(cards))).not.toThrow();
+  // The composer allows one card per model (unique: "address").
+  expect(() => createApp(input(cards, { id: "skin", containers: { "notes.Note#card": { "skin.note": { content: card } } } })))
+    .toThrow(/Children "cards.note" and "skin.note" of "notes.Note#card" are both its one child/);
+  // Impl children and variants vary the one card per row.
+  expect(() => createApp(input(cards, { id: "skin", dependsOn: ["cards"], containers: { "notes.Note#card": {
+    "skin.note-pinned": { content: card, variant: { of: "cards.note", impl: "pinned" } },
+    "skin.note-archived": { content: card, impl: "archived" },
+  } } }))).not.toThrow();
+  // The card owner checks the content as the search owner checks shortcuts.
+  // Untyped manifests (JavaScript, JSON-built) reach the content check too.
+  const untyped = (content: unknown) => ({ id: "cards", containers: { "notes.Note#card": { "cards.note": { content } } } }) as BaseAddon;
+  expect(() => createApp(input(untyped({ render: "card" })))).toThrow(/Card "cards.note" needs a render function/);
+  expect(() => createApp(input(untyped({ ...card, frame: "bleed" })))).toThrow(/Card "cards.note" names frame "bleed"/);
+  // A field path resolves through the metadata path owner: a scalar has no sub-field.
+  expect(() => createApp(input({ id: "cards", containers: { "notes.Note#card": { "cards.note": { content: card, requiredFields: ["title.length"] } } } })))
+    .toThrow(/reads unknown fields "title.length"/);
+  // A layer replaces a model's card by removing the one its dependency declared.
+  expect(() => createApp(input(cards, { id: "skin", dependsOn: ["cards"], containers: { "notes.Note#card": {
+    "cards.note": { remove: true }, "skin.note": { content: card },
+  } } }))).not.toThrow();
+  expect(() => createApp(input({ id: "cards", containers: { "resource#card": { "cards.any": { content: card } } } })))
+    .toThrow(/a card belongs to one model/);
+  expect(() => createApp(input({ id: "cards", containers: { "notes.Note#card": { "cards.note": { content: card, requiredFields: ["missing"] } } } })))
+    .toThrow(/Card "cards.note" of "notes.Note" reads unknown fields "missing"/);
+});
+
+test("the login page takes one contributed hero: two fail at boot until a layer removes one, and its content is checked", () => {
+  const hero = { render: () => createElement("p", null, "Hero"), presentation: "full-bleed" as const, backgroundImageUrl: "/brand.webp" };
+  const brand: BaseAddon = { id: "brand", containers: { "auth.login#hero": { "brand.login-hero": { content: hero } } } };
+  const other: BaseAddon = { id: "other", containers: { "auth.login#hero": { "other.login-hero": { content: { render: () => null } } } } };
+  expect(() => createApp(testAppInput([brand]))).not.toThrow();
+  // The framework declares the hero unique per address, as a model's card.
+  expect(() => createApp(testAppInput([brand, other])))
+    .toThrow(/Children "brand.login-hero" and "other.login-hero" of "auth.login#hero" are both its one child/);
+  // The deployment's ANGEE_UI.containers, which depends on every addon, removes the one it does not want.
+  const deployment: BaseAddon = { id: "deployment", dependsOn: ["brand", "other"],
+    containers: { "auth.login#hero": { "other.login-hero": { remove: true } } } };
+  expect(() => createApp(testAppInput([brand, other, deployment]))).not.toThrow();
+  // Untyped manifests (JavaScript, JSON-built) reach the content check too.
+  const untyped = (content: unknown) => ({ id: "brand", containers: { "auth.login#hero": { "brand.login-hero": { content } } } }) as BaseAddon;
+  expect(() => createApp(testAppInput([untyped({ render: "hero" })]))).toThrow(/Login hero "brand.login-hero" needs a render component/);
+  expect(() => createApp(testAppInput([untyped({ ...hero, presentation: "split" })]))).toThrow(/names presentation "split"/);
+  expect(() => createApp(testAppInput([untyped({ ...hero, backgroundImageUrl: 1 })]))).toThrow(/needs a string backgroundImageUrl/);
 });
 
 test("a preset opening on a contributed view kind needs a resource#views child offering it", () => {
@@ -2585,4 +2691,17 @@ test("a preset opening on a contributed view kind needs a resource#views child o
   expect(() => createApp(input({ "resource#views": { "nexus.graph": { content: graph } } }))).not.toThrow();
   expect(() => createApp(input({ "tasks.Task#views": { "nexus.graph": { content: graph } } })))
     .toThrow(/Resource view "desk.graph" opens on view kind "nexus.graph", which no addon contributes to "notes.Note#views"/);
+});
+
+describe("the app's retry rule for a failed read", () => {
+  const refusal = { response: { status: 200, errors: [{ message: "Not allowed.", extensions: { code: "PERMISSION_DENIED" } }] } };
+
+  test("a refused request is never retried: a retry repeats the answer", () => {
+    expect(retryAppQuery(0, refusal)).toBe(false);
+  });
+
+  test("a failure a retry can fix is retried three times, then given up", () => {
+    const lost = new TypeError("Failed to fetch");
+    expect([0, 1, 2, 3].map((failures) => retryAppQuery(failures, lost))).toEqual([true, true, true, false]);
+  });
 });

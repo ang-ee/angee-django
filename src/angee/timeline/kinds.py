@@ -135,16 +135,3 @@ def _forget_kinds(*, setting: str, **_: Any) -> None:
 def actor_label(user: Any) -> str:
     """A selected user's display label, empty when no actor is recorded."""
     return str(user) if user is not None else ""
-
-
-
-
-def timeline_subject(model: type[models.Model]) -> bool:
-    """Whether a model's rows have a timeline of their own.
-
-    A record declares ``timeline_subject = False`` when its rows are bookkeeping read
-    through another record (a sync link's history is evidence on its target), so no kind
-    admits them to the chronology.
-    """
-
-    return bool(getattr(model, "timeline_subject", True))

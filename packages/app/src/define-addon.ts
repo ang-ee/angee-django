@@ -9,6 +9,9 @@
 // - Menus and containers are layered: an addon declares in its own namespace
 //   and alters what the addons it depends on declared; unrelated layers setting
 //   one field collide (`menus.ts`, `containers.ts`).
+// - Install-one contributions (the dashboard store, the host appearance) are sets
+//   of hooks at most one installed addon provides: a second provider is a
+//   composition-time error.
 //
 // The ordered lists sort by sequence and contribution key, never by addon order.
 
@@ -41,7 +44,7 @@ import { DEPLOYMENT_LAYER_ID, layerAncestry, routeOwners } from "./layers";
 import { compileContainers } from "./containers";
 import { CORE_CONTAINERS } from "./core-containers";
 import {
-  parseDashboardSnapshot,
+  dashboardDefinitionSnapshot,
   type DashboardDefinition,
   type DashboardRegistry,
   type DashboardStore,
@@ -50,7 +53,9 @@ import {
 import { BUILTIN_DASHBOARD_WIDGET_KINDS } from "@angee/ui/dashboard/kinds";
 import {
   assertThemeDefinition,
+  type HostAppearanceDefaults,
   type ThemeDefinition,
+  type ThemeOptionsEnvelope,
 } from "@angee/ui/theme";
 
 export type {
@@ -86,6 +91,8 @@ export interface AddonRoute {
   resource?: string;
   /** Model displayed by a projection of an existing resource. */
   recordModel?: string;
+  /** This collection reads routed query filters for its declared resource or recordModel. */
+  acceptsQueryFilter?: true;
   /** Named shipped view selected by this collection route. */
   defaultResourceView?: string;
   /** Initial editable filter for this collection route. */
@@ -106,15 +113,19 @@ export interface LayoutProviderContribution {
 /**
  * A named app the deployment declares: a rail of top-level menu roots, with the
  * brand, theme and home it shows when selected. Each unset one comes from its
- * first rail root.
+ * first rail root. Without a rail it shows every root, with its own brand and
+ * theme else the shell's: the full console a host that selects another app
+ * still reaches by `?app=<name>`.
  */
 export interface AppDeclaration {
-  /** Top-level menu root ids, in rail order. */
-  rail: readonly string[];
+  /** Top-level menu root ids, in rail order; unset shows every root. */
+  rail?: readonly string[];
   brand?: RuntimeBrand;
   /** An installed theme id. */
   theme?: string;
-  /** A route name inside the rail. */
+  /** This app's `theme` wins over the person's own theme choice while it is selected; needs `theme` beside it. */
+  themeLocked?: boolean;
+  /** A route name inside the rail; an app without a rail lands where nothing selected does. */
   home?: string;
   /** Desktop rail expansion until the person chooses otherwise; inherits the first root's default. */
   railExpanded?: boolean;
@@ -122,17 +133,54 @@ export interface AppDeclaration {
 
 /**
  * The deployment's `ANGEE_UI.shell`. `?app=` or the hostname's `hosts` entry
- * selects an app (a menu root id or an `apps` name); with nothing selected the
- * rail shows every root, with this `brand` and `theme`.
+ * selects an app (a menu root id or an `apps` name), else `app`; with nothing
+ * selected the rail shows every root, with this `brand` and `theme`.
  */
 export interface ShellSettings {
   brand?: RuntimeBrand;
+  /**
+   * The deployment's static HTML head, shared by every ingress alias. The runtime
+   * never reads it: it travels in the deployment layer, boot validates it, and only
+   * the web build writes it. Every value is a non-empty string; `icon` (.svg, .png
+   * or .ico), `touchIcon` (.png) and `image` (.png, .jpg or .jpeg) name an
+   * `angee.assets` entry an addon declares in its `web/package.json`.
+   */
+  site?: {
+    /** Defaults to `shell.brand.name`; required without a shell brand. */
+    title?: string;
+    description?: string;
+    icon?: string;
+    touchIcon?: string;
+    image?: string;
+  };
   /** An installed theme id; it also backs a selected app that names none. */
   theme?: string;
   /** Named rails; a name must not be a menu root id. */
   apps?: Readonly<Record<string, AppDeclaration>>;
   /** Lower-case hostname to the app it selects: a menu root id or an `apps` name. */
   hosts?: Readonly<Record<string, string>>;
+  /** The app selected when neither `?app=` nor the hostname's `hosts` entry names one: a menu root id or an `apps` name. */
+  app?: string;
+}
+
+/** What a host appearance source answers: the host theme's options, undefined keeping the build's, and `HostAppearanceDefaults.pending`. */
+export type HostAppearanceRead = Pick<HostAppearanceDefaults, "options"> & { pending: boolean };
+
+/**
+ * The deployment's appearance at run time: an install-one set of hooks, like
+ * `dashboardStore`. Where its options rank is docs/frontend/appearance.md, "Host and
+ * user precedence".
+ */
+export interface HostAppearanceSource {
+  /**
+   * A React hook `createApp` calls once per render of its session frame, above every
+   * layout, the same way on every render. `theme` is the host theme `createApp` asks
+   * about, or null: there is none, or its options decline the source
+   * (`acceptsHostAppearanceSource: false`). For null, or a theme without options, `createApp`
+   * wears none of the answer, options or `pending`; a source should send no read. `build` is
+   * the build's options for that theme, or undefined.
+   */
+  useOptions(theme: ThemeDefinition<unknown> | null, build: ThemeOptionsEnvelope | undefined): HostAppearanceRead;
 }
 
 /** One addon's self-describing manifest. */
@@ -187,6 +235,8 @@ export interface AddonManifest {
   dashboardWidgetKinds?: readonly DashboardWidgetKind[];
   /** The persistence behind saved dashboards; at most one installed addon provides it. */
   dashboardStore?: DashboardStore;
+  /** The deployment's appearance at run time; at most one installed addon provides it. */
+  hostAppearance?: HostAppearanceSource;
   /** Installed visual implementations. Theme ids are globally unique. */
   themes?: readonly ThemeManifestContribution[];
 }
@@ -222,6 +272,8 @@ export interface ComposedAddons {
   dataProviders: Readonly<Record<string, unknown>>;
   layoutProviders: readonly LayoutProviderContribution[];
   dashboards: DashboardRegistry;
+  /** The one installed host appearance source, or null: the build's appearance stands. */
+  hostAppearance: HostAppearanceSource | null;
   themes: readonly ThemeManifestContribution[];
 }
 
@@ -443,6 +495,7 @@ export function composeAddons(
     previews,
     recordSearchKeys: Object.keys(recordSearchKeys).sort(),
     dashboards: composeDashboardRegistry(addons, canonicalizeModel),
+    hostAppearance: soleProvider(addons, "hostAppearance", "host appearance"),
     themes: themes.sort((left, right) => {
       const leftId = "definition" in left ? left.definition.id : left.id;
       const rightId = "definition" in right ? right.definition.id : right.id;
@@ -464,11 +517,7 @@ function composeDashboardRegistry(
       }
       assertUnclaimed(definitions, definition.key, addon.id, "dashboard");
       const resource = definition.resource ? canonicalizeModel(definition.resource) : undefined;
-      const snapshot = parseDashboardSnapshot({
-        schemaVersion: 1,
-        columns: definition.columns ?? 12,
-        widgets: definition.widgets,
-      });
+      const snapshot = dashboardDefinitionSnapshot(definition);
       definitions[definition.key] = { ...definition, ...snapshot, ...(resource ? { resource } : {}) };
       if (resource) {
         assertUnclaimed(resourceDefaults, resource, addon.id, "resource dashboard default");
@@ -504,11 +553,20 @@ function composeDashboardRegistry(
   }
   for (const [id, replacement] of replacements) widgetKinds[id] = replacement;
 
-  const providers = addons.filter((addon) => addon.dashboardStore);
+  return { definitions, resourceDefaults, widgetKinds, store: soleProvider(addons, "dashboardStore", "dashboard store") };
+}
+
+/** The contribution of the one addon that provides an install-one key, or null; a second provider fails composition. */
+function soleProvider<K extends "dashboardStore" | "hostAppearance">(
+  addons: readonly AddonManifest[],
+  key: K,
+  label: string,
+): NonNullable<AddonManifest[K]> | null {
+  const providers = addons.filter((addon) => addon[key]);
   if (providers.length > 1) {
-    throw new Error(`Addons ${providers.map((addon) => `"${addon.id}"`).join(", ")} each provide the dashboard store; install one.`);
+    throw new Error(`Addons ${providers.map((addon) => `"${addon.id}"`).join(", ")} each provide the ${label}; install one.`);
   }
-  return { definitions, resourceDefaults, widgetKinds, store: providers[0]?.dashboardStore ?? null };
+  return providers[0]?.[key] ?? null;
 }
 
 function isRuntimeFormRegistration(value: unknown): value is RuntimeFormRegistration {

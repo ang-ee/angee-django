@@ -2,7 +2,7 @@
 
 Messages arrive through channel sync and the manager-owned ingest path; the
 console browses and moderates them through Hasura resources. Parts,
-participants and edges expose read-only collections; ingest and relation
+recipients and edges expose read-only collections; ingest and relation
 producers retain their writes. Reactions remain nested message projections.
 """
 
@@ -22,7 +22,7 @@ from django.db import models, transaction
 from django.db.models.deletion import ProtectedError, RestrictedError
 from django.views.decorators.debug import sensitive_variables
 from graphql import GraphQLError
-from rebac import PermissionDenied, current_actor
+from rebac import PermissionDenied, RebacMixin, current_actor
 from rebac.resources import model_resource_type
 from strawberry import auto
 from strawberry_django.utils.requests import get_request
@@ -36,8 +36,14 @@ from angee.graphql.actions import (
     action_target,
     authorized_permission_target,
     resolve_action_target,
+    session_user,
 )
-from angee.graphql.capabilities import held_permissions, permissions_field
+from angee.graphql.capabilities import (
+    PermissionsExtension,
+    held_permissions,
+    permission_expression,
+    permissions_field,
+)
 from angee.graphql.data.hasura import (
     AngeeHasuraWriteBackend,
     SortAlias,
@@ -45,7 +51,7 @@ from angee.graphql.data.hasura import (
     hasura_model_resource,
     public_pk_decoder,
 )
-from angee.graphql.deletion import DeletePreview, attach_delete_preview_metadata
+from angee.graphql.deletion import DeletePreview
 from angee.graphql.ids import PublicID, instance_for_id, require_instance_for_id
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
 from angee.graphql.related_counts import RelatedCount
@@ -91,8 +97,8 @@ Message = apps.get_model("messaging", "Message")
 Part = apps.get_model("messaging", "Part")
 Fragment = apps.get_model("messaging", "Fragment")
 MessageEdge = apps.get_model("messaging", "MessageEdge")
-Participant = apps.get_model("messaging", "Participant")
 Reaction = apps.get_model("messaging", "Reaction")
+Recipient = apps.get_model("messaging", "Recipient")
 MessageStar = apps.get_model("messaging", "MessageStar")
 
 _CHANNEL_EXTENSION_READ_FIELDS = declared_hasura_resource_fields(
@@ -128,6 +134,9 @@ _CHANNEL_EXTENSION_PUBLIC_ID_FIELDS = tuple(
 class ChannelType(BridgeTypeMixin, AngeeNode):
     """GraphQL projection of a connected message channel (e.g. an email account)."""
 
+    # The permission to send: the viewer may answer the channel's messages and send new ones on it.
+    permissions = permissions_field((Channel.reply_permission,))
+
     @strawberry_django.field
     def pairing_state(self) -> PairingState | None:
         """Return the live bridge's actual pairing state, or null for poll channels."""
@@ -136,37 +145,6 @@ class ChannelType(BridgeTypeMixin, AngeeNode):
             return cast(Any, self).pairing().state
         except ValueError:
             return None
-
-
-def _channel_webform_extension() -> type[Any] | None:
-    """Project the messaging-owned donor only when this graph composes it."""
-
-    required_fields = {
-        "slug",
-        "is_published",
-        "form_schema_version",
-        "form_schema",
-        "max_body_bytes",
-        "max_field_bytes",
-    }
-    if not required_fields.issubset(field.name for field in Channel._meta.get_fields()):
-        return None
-
-    @strawberry_django.type(Channel, name="ChannelType", extend=True)
-    class ChannelWebformExtension:
-        """Contribute public-form configuration onto messaging's channel node."""
-
-        slug: auto
-        is_published: auto
-        form_schema_version: auto
-        form_schema: strawberry.scalars.JSON
-        max_body_bytes: auto
-        max_field_bytes: auto
-
-    return ChannelWebformExtension
-
-
-_CHANNEL_WEBFORM_EXTENSION = _channel_webform_extension()
 
 
 def _pairing_result(operation: Any, *args: Any, **kwargs: Any) -> Any:
@@ -251,52 +229,6 @@ class MessagingPairingMutation:
         return ActionResult(ok=True, message="Disconnected channel.")
 
 
-@strawberry.type
-class MessagingChannelMutation:
-    """Owner/admin console mutation for deleting a connected channel."""
-
-    @strawberry.mutation(name="delete_channel")
-    def delete_channel(self, id: PublicID, confirm: bool = False) -> DeletePreview:
-        """Preview, then optionally purge, one channel and everything it ingested.
-
-        Deleting a channel is a purge: its threads and messages FK the shared
-        ``integrate.Integration`` parent with ``SET_NULL``, so removing the channel row
-        alone would orphan them. The preview forecasts the channel + its Integration row
-        + the channel's thread/message totals **and their CASCADE children** as
-        **deleted** — the single inventory :meth:`ChannelManager.inventory` counts with
-        ``.count()``, never materialized, so it stays fast on a 90k-message channel — and
-        ``confirm`` runs that same scope through :meth:`ChannelManager.purge`
-        (:meth:`ThreadManager.teardown_for_channel` first, then the channel + Integration
-        row). Gated by the channel's own ``delete`` permission (its integration owner or a
-        platform admin): a caller who cannot write the channel never resolves it, and
-        :meth:`ChannelManager.purge` re-checks ``delete`` before any destructive work. A
-        ``PROTECT``/``RESTRICT`` blocker on the confirm delete is surfaced as a blocked
-        preview rather than a raw error.
-        """
-
-        with transaction.atomic():
-            channel = require_instance_for_id(Channel, str(id), queryset=Channel.objects.for_write().of_concrete_type())
-            preview = DeletePreview.from_counts(
-                channel, Channel.objects.inventory(channel), blockers=channel.purge_blockers(),
-            )
-            if confirm and not preview.has_blockers:
-                try:
-                    Channel.objects.purge(channel)
-                except (ProtectedError, RestrictedError) as error:
-                    preview = DeletePreview.blocked_from_error(channel, error)
-                else:
-                    preview.deleted_instance = channel
-        return preview
-
-
-attach_delete_preview_metadata(
-    MessagingChannelMutation,
-    model=Channel,
-    node=ChannelType,
-    field="delete_channel",
-)
-
-
 @strawberry_django.type(Fragment)
 class FragmentType(AngeeNode):
     """GraphQL projection of a content-addressed text fragment."""
@@ -348,14 +280,12 @@ class MessageSubtypeType(AngeeNode):
     hidden: auto
 
 
-@strawberry_django.type(Participant)
-class ParticipantType(AngeeNode):
-    """GraphQL projection of a thread/message participant."""
+@strawberry_django.type(Recipient)
+class RecipientType(AngeeNode):
+    """GraphQL projection of one recipient of a message."""
 
     role: auto
     handle: HandleType | None = actor_scoped_to_one("handle")
-    joined_at: auto
-    left_at: auto
 
 
 @strawberry.type
@@ -407,6 +337,46 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
 
         return cast(Any, self).is_held
 
+    @strawberry_django.field(only=["status"])
+    def is_locally_written(self) -> bool:
+        """Whether this message was written here rather than synced from its source: a function of its status alone.
+
+        An internal note is written here too and has no delivery, so a reader that
+        shows delivery status also requires an outgoing ``direction``.
+        """
+
+        return cast(Any, self).is_locally_written
+
+    @strawberry_django.field(
+        only=[
+            "status", "scheduled_at", "delivery_lease_until", "is_trashed", "delivery_possibly_accepted",
+            "direction", "channel", "external_id", "delivery_superseded",
+        ],
+        annotate=Message.local_metadata_annotation(),
+        extensions=[PermissionsExtension((Message.delivery_action_permission,))],
+    )
+    def delivery_actions(self) -> list[str]:
+        """Operator verbs admitted by the same retained-state check as their locked mutation."""
+
+        row = cast(Any, self)
+        return row.delivery_actions(held_permissions(row, (Message.delivery_action_permission,)))
+
+    @strawberry_django.field(
+        annotate=Message.local_metadata_annotation(),
+        extensions=[PermissionsExtension((Message.delivery_action_permission,))],
+    )
+    def delivery_error(self) -> str | None:
+        """Why delivery last failed, for a viewer who may act on it as ``delivery_actions`` offers; else null."""
+
+        row = cast(Any, self)
+        return row.delivery_error(held_permissions(row, (Message.delivery_action_permission,)))
+
+    @strawberry_django.field(annotate=Message.local_metadata_annotation())
+    def delivery_attempts(self) -> int:
+        """The provider attempts delivery has made, for every reader of the message."""
+
+        return cast(Any, self).delivery_attempts
+
     platform: auto
     direction: auto
     status: auto
@@ -418,7 +388,7 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
     scheduled_at: auto
     revision: auto
     is_trashed: auto
-    permissions = permissions_field(("write", "delete", "send_held"))
+    permissions = permissions_field(("write", "delete", Message.delivery_action_permission))
     sender: HandleType | None = actor_scoped_to_one("sender")
 
     @strawberry_django.field(
@@ -452,7 +422,7 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
     subtype: MessageSubtypeType | None
     thread: "ThreadType | None" = actor_scoped_to_one("thread")
     channel: ChannelType | None = actor_scoped_to_one("channel")
-    participants: list[ParticipantType] = actor_scoped_to_many("participants")
+    recipients: list[RecipientType] = actor_scoped_to_many("recipients")
     created_at: auto
     updated_at: auto
 
@@ -630,7 +600,7 @@ class RecordMessageType(TrashedRefMixin, AngeeNode):
         return cast(Any, self).can_delete(**_message_access(self, info))
 
     @strawberry_django.field(
-        only=["thread_id", "message_type", "is_trashed"],
+        only=["thread_id", "message_type", "direction", "is_trashed"],
     )
     def can_trash(self, info: strawberry.Info) -> bool:
         """Return whether the reader moderates this record and may trash this comment."""
@@ -676,7 +646,6 @@ class ThreadType(TaggedNode, AngeeNode):
     last_message_at: auto
     channel: "ChannelType | None" = actor_scoped_to_one("channel")
     messages: list[MessageType] = actor_scoped_to_many("messages")
-    participants: list[ParticipantType] = actor_scoped_to_many("participants")
     created_at: auto
     updated_at: auto
 
@@ -720,7 +689,9 @@ class FollowerIdentity:
             return None
         cached_person = party._state.fields_cache.get("person")
         if "person" not in party._state.fields_cache or (
-            cached_person is not None and getattr(cached_person, "_rebac_actor", None) != current_actor()
+            cached_person is not None and (
+                not isinstance(cached_person, RebacMixin) or cached_person.actor() != current_actor()
+            )
         ):
             person = apps.get_model("parties", "Person").objects.with_actor(current_actor()).filter(pk=party.pk).first()
             party._meta.get_field("person").set_cached_value(party, person)
@@ -1011,6 +982,7 @@ class RecordErrorPayload:
 
         code = "PERMISSION_DENIED" if isinstance(error, PermissionDenied) else invalid_code
         if isinstance(error, ValidationError):
+            # Django ValidationError omits code on aggregate errors.
             code = getattr(error, "code", None) or code
         message = " ".join(error.messages) if isinstance(error, ValidationError) else str(error)
         return cls(error=message, error_code=code)
@@ -1257,6 +1229,12 @@ class MessagingQuery:
         row = instance_for_id(Message, id, queryset=Message.objects.inbox().scoped())
         return MessageTextType(body_text=row.body_text(max_bytes=4096)) if row is not None else None
 
+    @strawberry.field(name="message_recipient_limit")
+    def message_recipient_limit(self) -> int:
+        """The most addresses ``compose_message`` takes across ``to``, ``cc`` and ``bcc`` (``recipient_limit``)."""
+
+        return Message.objects.recipient_limit()
+
     @strawberry.field
     def thread_message_feed(
         self,
@@ -1370,6 +1348,22 @@ class MessagingQuery:
         edges = ThreadAttachment.objects.source_threads_for_record(record).order_by("-created_at", "pk")
         return list(with_record_reference_access(edges))
 
+
+_COMPOSE_RESULT_MESSAGE: dict[str, tuple[str, ...]] = {
+    Message.MessageStatus.DRAFT: ("Message held for approval.", "Message scheduled."),
+    Message.MessageStatus.QUEUED: ("Message queued for delivery.", "Message queued; delivery will be retried."),
+    **dict.fromkeys(Message.PUBLISHED_STATUSES, ("Message sent.",)),
+    Message.MessageStatus.FAILED: ("Message not delivered.",),
+    Message.MessageStatus.UNCERTAIN: ("Message delivery is uncertain.",),
+}
+"""The result message of ``compose_message`` by the returned message's status, closed over every status.
+
+A keyed replay returns its original as it is now: held, queued, retrying, sent
+or failed. Where a pair is given, the second applies when the row carries a
+release or retry time.
+"""
+
+
 @strawberry.type
 class MessagingMutation:
     """Inbox lifecycle verbs and record-backed chatter mutations."""
@@ -1384,12 +1378,63 @@ class MessagingMutation:
         first.identify_source_copy(other, same=same)
         return True
 
+    @strawberry.mutation(name="compose_message")
+    @action_guard("Message not sent.", camel_case_keys=False)
+    def compose_message(
+        self,
+        info: strawberry.Info,
+        text: str,
+        idempotency_key: str,
+        queued: bool,
+        parent: PublicID | None = None,
+        channel: PublicID | None = None,
+        to: list[str] | None = None,
+        cc: list[str] | None = None,
+        bcc: list[str] | None = None,
+        subject: str = "",
+        attachments: list[PublicID] | None = None,
+        scheduled_at: datetime | None = None,
+    ) -> ActionResult:
+        """Write one outgoing message (``MessageManager.compose``): an answer to ``parent``, or an email on ``channel``.
+
+        A verb, not the generic keyed insert, which the messages resource does
+        not expose: that insert would decide the message's ``create`` rather than
+        ``reply`` on the channel, look its replay up before deciding, and
+        fingerprint the request as sent, where compose replays the same intent
+        whatever its hold; and none of compose's arguments is a message column.
+        The resolver refuses a caller with no session and an answer to a parent
+        the caller cannot read (``not_found``); ``compose`` decides and refuses
+        everything else, each refusal of an argument keyed by the argument's
+        name as the schema spells it. ``id`` is the message, fresh or replayed.
+        """
+
+        actor = session_user(info)
+        # compose refuses an answer that names a channel before it reads
+        # anything, so the parent is read, under the actor, only when answered.
+        answered = (
+            None if parent is None
+            else _message(parent) if channel is None
+            else Message(pk=public_pk_decoder(Message)(parent))
+        )
+        message = Message.objects.compose(
+            actor=actor, authored_user=actor,
+            parent=answered,
+            channel=None if channel is None else Channel(pk=public_pk_decoder(Channel)(channel)),
+            to=to or (), cc=cc or (), bcc=bcc or (), subject=subject, text=text,
+            attachments=[File(pk=public_pk_decoder(File)(file)) for file in attachments or ()],
+            idempotency_key=idempotency_key, queued=queued, scheduled_at=scheduled_at,
+        )
+        result_messages = _COMPOSE_RESULT_MESSAGE[message.status]
+        return ActionResult(
+            ok=True, message=result_messages[-1] if message.scheduled_at else result_messages[0], id=message.sqid,
+        )
+
     @strawberry.mutation(name="acknowledge_message_delivery")
     @action_guard("Delivery acknowledgement refused.")
     def acknowledge_message_delivery(self, info: strawberry.Info, id: PublicID, expected_revision: int) -> ActionResult:
         """Operator confirmation without another provider effect."""
 
-        row = authorized_permission_target(info, Message, id, "send_held")
+        row = authorized_permission_target(info, Message, id, Message.delivery_action_permission)
         row.acknowledge_delivery(actor=_request_user(info), expected_revision=expected_revision)
         return ActionResult(ok=True, message="Delivery acknowledged as sent.")
 
@@ -1398,7 +1443,7 @@ class MessagingMutation:
     def retry_message_delivery(self, info: strawberry.Info, id: PublicID, expected_revision: int) -> ActionResult:
         """Explicit retry of FAILED, or acceptance of repeat-effect risk for UNCERTAIN."""
 
-        row = authorized_permission_target(info, Message, id, "send_held")
+        row = authorized_permission_target(info, Message, id, Message.delivery_action_permission)
         row.retry_delivery(actor=_request_user(info), expected_revision=expected_revision)
         return ActionResult(ok=True, message="Delivery retry queued.")
 
@@ -1463,6 +1508,7 @@ class MessagingMutation:
             else:
                 message = cast(Any, record).message_post(
                     input.body,
+                    authored_user=session_user(info),
                     attachments=attachments,
                     recipient_user_ids=recipient_user_ids,
                     autofollow_recipients=input.autofollow_recipients,
@@ -1756,26 +1802,54 @@ class _InboxWriteBackend(AngeeHasuraWriteBackend):
 
 
 class _ChannelWriteBackend(AngeeHasuraWriteBackend):
-    """Make the generic ``delete_channels_by_pk`` a purge, not an orphan.
+    """Share channel purge semantics across both generated delete roots."""
 
-    ``delete=True`` on the channel resource is what lights the console's delete button
-    (the generic views gate on the presence of the delete root). Its default backend
-    would ``SET_NULL`` the channel's threads/messages — the shared-Integration-parent
-    orphan this whole feature exists to prevent — so the auto path routes through the
-    same :meth:`ChannelManager.purge` as the authored ``delete_channel`` preview mutation
-    the console actually drives; both are thin dispatchers to that one owner.
-    """
+    def delete_preview(self, info: strawberry.Info, pk: str, *, confirm: bool) -> DeletePreview:
+        """Preview, then optionally purge, the channel and everything it ingested.
 
-    def delete(self, info: strawberry.Info, pk: str) -> Any:
-        """Purge, then delete, one public-id-addressed channel; return the deleted row."""
+        Threads and messages reference the Integration parent with SET_NULL.
+        ChannelManager.inventory counts the purge's full cascade without
+        materializing it; ChannelManager.purge owns teardown and rechecks delete
+        permission. A protected or restricted confirm returns a blocked preview.
+        """
 
         del info
         queryset = self.write_target_queryset()
         if not isinstance(queryset, ChannelQuerySet):
             raise ImproperlyConfigured("The channel write backend requires a channel queryset.")
-        channel = require_instance_for_id(Channel, str(pk), queryset=queryset.of_concrete_type())
-        Channel.objects.purge(channel)
-        return channel
+        with transaction.atomic():
+            channel = require_instance_for_id(Channel, str(pk), queryset=queryset.of_concrete_type())
+            if not channel.has_access("delete"):
+                raise PermissionDenied("You are not allowed to delete this record.")
+            preview = DeletePreview.from_counts(
+                channel, Channel.objects.inventory(channel), blockers=channel.purge_blockers(),
+            )
+            if confirm and not preview.has_blockers:
+                try:
+                    Channel.objects.purge(channel)
+                except (ProtectedError, RestrictedError) as error:
+                    preview = DeletePreview.blocked_from_error(channel, error)
+                else:
+                    preview.deleted_instance = channel
+        return preview
+
+
+def _sendable_expression(queryset: models.QuerySet[Any]) -> models.Expression:
+    """The channels the actor may send a new email on: their ``reply``, on a channel that can send email now.
+
+    The channel's sender is not checked here but when a message is sent
+    (:meth:`ChannelQuerySet.outbound_email_rule`), so a listed channel whose
+    configured sender is not an address still refuses a message under ``channel``.
+    """
+
+    return models.Case(
+        models.When(
+            cast(ChannelQuerySet[Any], queryset).outbound_email_rule(),
+            then=permission_expression(queryset, Channel.reply_permission),
+        ),
+        default=models.Value(False),
+        output_field=models.BooleanField(),
+    )
 
 
 _CHANNEL_RESOURCE = hasura_model_resource(
@@ -1792,8 +1866,11 @@ _CHANNEL_RESOURCE = hasura_model_resource(
         "sync_stage",
         "last_sync_completed_at",
         "updated_at",
+        # `sendable`: the channels the actor may send a new email on, as a new message offers them.
+        "sendable",
         *_CHANNEL_EXTENSION_FILTER_FIELDS,
     ],
+    filter_expressions={"sendable": _sendable_expression},
     sortable=[
         "display_name",
         "backend_class",
@@ -1816,8 +1893,7 @@ _CHANNEL_RESOURCE = hasura_model_resource(
     # the row is runtime truth a session writes. Blank falls back to the
     # vendor-derived `Integration.display_label`, so clearing it is a real intent.
     updatable=["display_name", *_CHANNEL_EXTENSION_UPDATE_FIELDS],
-    # Deleting a channel purges everything it ingested (see `delete_channel` /
-    # `_ChannelWriteBackend`); `delete=True` lights the console's delete button.
+    # Both generated delete roots use the channel backend's purge preview.
     delete=True,
     write_backend=_ChannelWriteBackend(
         Channel,
@@ -1830,6 +1906,10 @@ _MESSAGE_RESOURCE = hasura_model_resource(
     name="messages",
     filterable=[
         "id",
+        "title",
+        "preview",
+        "sender_name",
+        "thread_title",
         "status",
         "message_type",
         "subtype",
@@ -1845,6 +1925,12 @@ _MESSAGE_RESOURCE = hasura_model_resource(
         # The transcript's keyset "load older" cursors on (sent_at, created_at).
         "created_at",
     ],
+    filter_expressions={
+        "title": lambda queryset: cast(MessageQuerySet, queryset).title_text_expression(),
+        "sender_name": lambda queryset: cast(MessageQuerySet, queryset).sender_name_expression(),
+        "thread_title": lambda queryset: cast(MessageQuerySet, queryset).thread_title_expression(),
+    },
+    record_search_fields=("title", "preview", "sender_name", "thread_title"),
     sortable=[
         "sent_at",
         "received_at",
@@ -1901,7 +1987,8 @@ _THREAD_RESOURCE = hasura_model_resource(
     ThreadType,
     model=Thread,
     name="threads",
-    filterable=["id", "platform", "modality", "visibility", "channel", "last_message_at"],
+    filterable=["id", "title__text", "platform", "modality", "visibility", "channel", "last_message_at"],
+    record_search_fields=("title__text",),
     sortable=["last_message_at", "message_count", "created_at"],
     aggregatable=["id", "message_count"],
     groupable=["channel", "channel__display_name", "modality", "visibility", "last_message_at"],
@@ -1917,7 +2004,8 @@ _PART_RESOURCE = hasura_model_resource(
     PartType,
     model=Part,
     name="parts",
-    filterable=["id", "message", "parent", "role", "type", "disposition", "fragment"],
+    filterable=["id", "name", "fragment__text", "message", "parent", "role", "type", "disposition", "fragment"],
+    record_search_fields=("name", "fragment__text"),
     sortable=["position", "created_at"],
     aggregatable=["id"],
     groupable=[
@@ -1943,10 +2031,10 @@ _PART_RESOURCE = hasura_model_resource(
 
 # Read-only collections expose canonical model metadata and live interests for
 # authored explorer reads; ingest and relation producers remain the write owners.
-_PARTICIPANT_RESOURCE = hasura_model_resource(
-    ParticipantType,
-    model=Participant,
-    name="participants",
+_RECIPIENT_RESOURCE = hasura_model_resource(
+    RecipientType,
+    model=Recipient,
+    name="recipients",
     filterable=["id", "message", "thread", "handle", "role"],
     sortable=["created_at"],
     aggregatable=["id"],
@@ -2008,7 +2096,7 @@ _RESOURCE_TYPES = [
     *_MESSAGE_RESOURCE.types,
     *_THREAD_RESOURCE.types,
     *_PART_RESOURCE.types,
-    *_PARTICIPANT_RESOURCE.types,
+    *_RECIPIENT_RESOURCE.types,
     *_MESSAGE_EDGE_RESOURCE.types,
     *_NOTIFICATION_INBOX_RESOURCE.types,
 ]
@@ -2022,13 +2110,12 @@ _MESSAGING_SCHEMA_BUCKET = {
         _MESSAGE_RESOURCE.query,
         _THREAD_RESOURCE.query,
         _PART_RESOURCE.query,
-        _PARTICIPANT_RESOURCE.query,
+        _RECIPIENT_RESOURCE.query,
         _MESSAGE_EDGE_RESOURCE.query,
         _NOTIFICATION_INBOX_RESOURCE.query,
     ],
     "mutation": [
         MessagingPairingMutation,
-        MessagingChannelMutation,
         MessagingMutation,
         _CHANNEL_RESOURCE.mutation,
         _MESSAGE_RESOURCE.mutation,
@@ -2048,7 +2135,7 @@ _MESSAGING_SCHEMA_BUCKET = {
         PartType,
         FragmentType,
         MessageEdgeType,
-        ParticipantType,
+        RecipientType,
         ReactionType,
         MessageStarType,
         MessageSubtypeOptionType,
@@ -2071,7 +2158,6 @@ _MESSAGING_SCHEMA_BUCKET = {
         RecordFollowPayload,
         *_RESOURCE_TYPES,
     ],
-    "type_extensions": ([] if _CHANNEL_WEBFORM_EXTENSION is None else [_CHANNEL_WEBFORM_EXTENSION]),
 }
 
 
@@ -2092,7 +2178,7 @@ schemas = {
             changes(ThreadNotification, field="threadNotificationChanged"),
             changes(MessageStar, field="messageStarChanged"),
             changes(Part, field="partChanged"),
-            changes(Participant, field="participantChanged"),
+            changes(Recipient, field="recipientChanged"),
             changes(MessageEdge, field="messageEdgeChanged"),
         ],
     },
@@ -2151,11 +2237,7 @@ def _record_message_access_cache(info: strawberry.Info | None) -> dict[Any, tupl
     request = get_request(info) if info is not None else None
     if request is None:
         return {}
-    cache = getattr(request, "_messaging_record_access", None)
-    if cache is None:
-        cache = {}
-        setattr(request, "_messaging_record_access", cache)
-    return cache
+    return request.__dict__.setdefault("_messaging_record_access", {})
 
 
 def _record_message_access(record: ThreadedModelMixin, user: Any) -> tuple[bool, bool]:
@@ -2165,8 +2247,8 @@ def _record_message_access(record: ThreadedModelMixin, user: Any) -> tuple[bool,
         return False, False
     if not model_resource_type(record):
         return record.can_post(user), record.can_moderate(user)
-    permissions = held_permissions(record, (record.thread_post_access, "write"))
-    return record.thread_post_access in permissions, "write" in permissions
+    permissions = held_permissions(record, (record.thread_post_access, record.thread_moderate_access))
+    return record.thread_post_access in permissions, record.thread_moderate_access in permissions
 
 
 def _message_access(message: Any, info: strawberry.Info | None) -> dict[str, Any]:
@@ -2180,7 +2262,10 @@ def _message_access(message: Any, info: strawberry.Info | None) -> dict[str, Any
             record = message.threaded_record()
             cache[message.thread_id] = _record_message_access(record, user) if record is not None else (False, False)
         post_access, moderate_access = cache[message.thread_id]
-    return {"post_access": post_access, "moderate_access": moderate_access, "actor_id": getattr(user, "pk", None)}
+    return {
+        "post_access": post_access, "moderate_access": moderate_access,
+        "actor_id": user.pk if user is not None else None,
+    }
 
 
 def _prime_follower_identities(followers: list[Any], actor: Any) -> None:
@@ -2314,7 +2399,7 @@ def _record_thread_payload(
         else 0
     )
     user = _request_user(info) if info is not None else None
-    user_id = getattr(user, "pk", None)
+    user_id = (user.pk if user is not None else None)
     suggested_recipients = [
         SuggestedRecipientType(
             user=suggestion["user"],
@@ -2390,8 +2475,9 @@ def _request_user(info: strawberry.Info | None) -> Any | None:
     if info is None:
         return None
     request = get_request(info)
+    # Django AuthenticationMiddleware supplies user; bare HttpRequest does not.
     user = getattr(request, "user", None)
-    if user is None or getattr(user, "is_authenticated", False) is False:
+    if user is None or user.is_authenticated is False:
         return None
     return user
 

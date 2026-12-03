@@ -61,6 +61,51 @@ test("a failed check opens the dialog, retries on one bounded schedule and retai
   queryClient.clear();
 });
 
+test("retry clicks bypass backoff, coalesce and retain one automatic recovery schedule", async () => {
+  vi.useFakeTimers();
+  const probe = vi.fn().mockRejectedValue(new TypeError("offline"));
+  const { connection, queryClient, onRestored, failRequest } = boundary(probe);
+  await failRequest();
+  const retry = screen.getByRole("button", { name: "Reconnecting · Retry now" });
+  expect(retry.hasAttribute("disabled")).toBe(false);
+  await act(async () => { fireEvent.click(retry); fireEvent.click(retry); });
+  expect(probe).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(4_999); });
+  expect(probe).toHaveBeenCalledTimes(2);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  expect(probe).toHaveBeenCalledTimes(3);
+  probe.mockResolvedValue(undefined);
+  await act(async () => { fireEvent.click(retry); });
+  expect(probe).toHaveBeenCalledTimes(4);
+  expect(connection.getSnapshot()).toBe("connected");
+  expect(onRestored).toHaveBeenCalledTimes(1);
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  queryClient.clear();
+});
+
+test("retry cancels an unresponsive connection check before starting another", async () => {
+  vi.useFakeTimers();
+  let pending: AbortSignal | undefined;
+  const probe = vi.fn<(signal: AbortSignal) => Promise<void>>()
+    .mockRejectedValueOnce(new TypeError("offline"))
+    .mockImplementationOnce(signal => new Promise((_resolve, reject) => {
+      pending = signal;
+      signal.addEventListener("abort", () => { reject(signal.reason); });
+    }))
+    .mockResolvedValue(undefined);
+  const { connection, queryClient, onRestored, failRequest } = boundary(probe);
+  await failRequest();
+  await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+  expect(pending?.aborted).toBe(false);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Reconnecting · Retry now" })); });
+  expect(pending?.aborted).toBe(true);
+  expect(probe).toHaveBeenCalledTimes(3);
+  expect(connection.getSnapshot()).toBe("connected");
+  expect(onRestored).toHaveBeenCalledTimes(1);
+  queryClient.clear();
+});
+
 /** A read fails before a request arms the probe, another while the probe checks; then the outage recovers. */
 async function recoverAroundReads() {
   vi.useFakeTimers();
@@ -157,7 +202,7 @@ test("customer containers and vocabulary replace the default artwork and copy", 
       "connection.lost#artwork": { "customer.orbit": { content: <span>Customer artwork</span> } },
       "connection.lost#help": { "customer.support": { content: <a href="https://status.example.test">Service status</a> } },
     }),
-  }}><ConnectionLostDialog open /></AppRuntimeProvider>);
+  }}><ConnectionLostDialog open onRetry={vi.fn()} /></AppRuntimeProvider>);
   expect(CONNECTION_CONTAINERS.map(container => container.address)).toEqual(["connection.lost#artwork", "connection.lost#help"]);
   expect(screen.getByRole("dialog", { name: "Back with you shortly" })).toBeTruthy();
   expect(screen.getByText("Customer artwork")).toBeTruthy();
@@ -174,7 +219,7 @@ test("a suspending or throwing contribution degrades without blanking the dialog
       "connection.lost#artwork": { "customer.orbit": { content: <Pending /> } },
       "connection.lost#help": { "customer.support": { content: <NeedsRouter /> } },
     }),
-  }}><ConnectionLostDialog open /></AppRuntimeProvider>);
+  }}><ConnectionLostDialog open onRetry={vi.fn()} /></AppRuntimeProvider>);
   expect(screen.getByRole("dialog", { name: "Finding our way back" })).toBeTruthy();
   expect(screen.getByTestId("connection-cube")).toBeTruthy();
 });
@@ -182,14 +227,14 @@ test("a suspending or throwing contribution degrades without blanking the dialog
 test("the brand mark replaces Angee artwork for a branded customer", () => {
   render(<AppRuntimeProvider runtime={{
     brand: { name: "Customer", mark: "customer" }, icons: { customer: () => <span>Customer mark</span> },
-  }}><ConnectionLostDialog open /></AppRuntimeProvider>);
+  }}><ConnectionLostDialog open onRetry={vi.fn()} /></AppRuntimeProvider>);
   expect(screen.getByText("Customer mark")).toBeTruthy();
   expect(screen.queryByTestId("connection-cube")).toBeNull();
 });
 
 test("reduced motion keeps the default cube still", () => {
   vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-  render(<ConnectionLostDialog open />);
+  render(<ConnectionLostDialog open onRetry={vi.fn()} />);
   expect(screen.getByTestId("connection-cube").getAttribute("data-animation")).toBe("none");
 });
 

@@ -3,7 +3,8 @@
 import * as React from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { DashboardStoreBinding } from "@angee/ui/dashboard/headless";
+import type { MutationDialogProps } from "@angee/ui";
+import type { DashboardSaveResult, DashboardStoreBinding } from "@angee/ui/dashboard/headless";
 import type { RuntimeUserPreferencesState } from "@angee/ui/runtime";
 
 const mocks = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   trash: vi.fn<(id: string, name?: string) => Promise<boolean>>(),
   navigate: vi.fn<(options: { to: string }) => Promise<void>>(),
   settle: vi.fn(),
+  dialog: null as MutationDialogProps<{ name: string; description: string }> | null,
 }));
 
 vi.mock("@tanstack/react-router", async (importOriginal) => ({
@@ -29,7 +31,10 @@ vi.mock("@angee/ui", async (importOriginal) => ({
   PageToolbar: ({ start, end }: { start: React.ReactNode; end: React.ReactNode }) => <>{start}{end}</>,
   DashboardSurface: ({ toolbar }: { toolbar: React.ReactNode }) => toolbar,
   RecordChrome: () => null,
-  MutationDialog: () => null,
+  MutationDialog: (props: MutationDialogProps<{ name: string; description: string }>) => {
+    mocks.dialog = props;
+    return null;
+  },
   useBreadcrumbLeafLabel: () => {},
   useDashboardRegistry: () => ({ store: { useDashboard: () => mocks.binding } }),
   useRouteParam: () => "dashboard-1",
@@ -41,7 +46,7 @@ vi.mock("@angee/ui", async (importOriginal) => ({
   useActionResultRun: () => mocks.settle,
 }));
 
-import { HOME_PATH_PREFERENCE_KEY, ROUTE_SHORTCUTS_PREFERENCE_KEY, ToastProvider } from "@angee/ui";
+import { AppRuntimeProvider, HOME_PATH_PREFERENCE_KEY, ROUTE_SHORTCUTS_PREFERENCE_KEY, ToastProvider } from "@angee/ui";
 import { PersonalDashboardPage } from "./DashboardPage";
 
 let root: Root;
@@ -49,6 +54,7 @@ let host: HTMLDivElement;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
+  mocks.dialog = null;
   mocks.trash.mockReset().mockResolvedValue(true);
   mocks.patchPreferences.mockReset().mockResolvedValue(undefined);
   mocks.navigate.mockReset().mockResolvedValue(undefined);
@@ -101,6 +107,27 @@ async function trashDashboard(): Promise<HTMLButtonElement> {
   return menu;
 }
 
+describe("dashboard details dialog", () => {
+  test("saves through the binding with refine's toast off, and acknowledges with the saved message", async () => {
+    const saved: DashboardSaveResult = {
+      persistedId: "dashboard-1", revision: 2, snapshot: { schemaVersion: 1, columns: 12, widgets: [] },
+      capabilities: { canEdit: true, canReset: true, canTrash: true },
+    };
+    vi.mocked(mocks.binding!.save).mockResolvedValue(saved);
+    await React.act(async () => root.render(<ToastProvider><PersonalDashboardPage /></ToastProvider>));
+    const dialog = mocks.dialog!;
+
+    // The dialog renders a refused save itself, so the binding's call runs quiet.
+    expect(dialog.onSubmit).toBeUndefined();
+    const data = await dialog.mutation!({ name: "Renamed", description: "" }, { errorNotification: false });
+    expect(mocks.binding!.save).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ persistedId: "dashboard-1", expectedRevision: 1, name: "Renamed", description: "" }),
+      { errorNotification: false },
+    );
+    expect(dialog.mutationResult!(data)).toEqual({ status: "ok", data: saved, message: "Details saved" });
+  });
+});
+
 describe("dashboard trash follow-ups", () => {
   test("cleans preferences and leaves feedback to the shared trash verb", async () => {
     const menu = await trashDashboard();
@@ -144,5 +171,32 @@ describe("dashboard trash follow-ups", () => {
     expect(mocks.patchPreferences).not.toHaveBeenCalled();
     expect(mocks.navigate).not.toHaveBeenCalled();
     expect(menu.disabled).toBe(false);
+  });
+});
+
+describe("duplicating a dashboard", () => {
+  test("is one draft: a retry after a lost answer sends the same key, so the server makes one copy", async () => {
+    const copied: DashboardSaveResult = {
+      persistedId: "dashboard-2", revision: 1, snapshot: { schemaVersion: 1, columns: 12, widgets: [] },
+      capabilities: { canEdit: true, canReset: true, canTrash: true },
+    };
+    vi.mocked(mocks.binding!.duplicate).mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce(copied);
+    // Settle as the shared owner does: run the work, report a failure, resolve nothing.
+    mocks.settle.mockImplementation(async (work: () => Promise<unknown>) => { try { return await work(); } catch { return undefined; } });
+    await React.act(async () => root.render(<AppRuntimeProvider runtime={{}}><ToastProvider><PersonalDashboardPage /></ToastProvider></AppRuntimeProvider>));
+    const duplicate = async () => {
+      const menu = host.querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+      await React.act(async () => menu.click());
+      const item = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+        .find((entry) => entry.textContent?.includes("Duplicate"))!;
+      await React.act(async () => item.click());
+    };
+    await duplicate();
+    await vi.waitFor(() => expect(mocks.binding!.duplicate).toHaveBeenCalledOnce());
+    await duplicate();
+    await vi.waitFor(() => expect(mocks.binding!.duplicate).toHaveBeenCalledTimes(2));
+    const [first, retry] = vi.mocked(mocks.binding!.duplicate).mock.calls.map(([, input]) => input.idempotencyKey);
+    expect(first).toEqual(expect.any(String));
+    expect(retry).toBe(first);
   });
 });

@@ -21,7 +21,7 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.db import close_old_connections
 from django.test import TransactionTestCase, override_settings
-from rebac import SubjectRef, system_context, to_subject_ref
+from rebac import RelationshipTuple, SubjectRef, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.agents.models import MCPPlacement
 from angee.integrate.credentials import CredentialKind
@@ -31,12 +31,14 @@ from angee.mcp.server import MOUNT_PATH, mcp_app, mcp_server
 Agent = apps.get_model("agents", "Agent")
 Credential = apps.get_model("integrate", "Credential")
 MCPServer = apps.get_model("agents", "MCPServer")
+MCPTool = apps.get_model("agents", "MCPTool")
 Note = apps.get_model("notes", "Note")
 Page = apps.get_model("knowledge", "Page")
 User = get_user_model()
 
 _BEARER = "test-mcp-alice"
 _AGENT_SERVER_SECRET = "test-mcp-agent"
+_NOTES_TOOLS = ("list_notes", "read_note", "create_note", "update_note", "delete_note")
 
 
 def _verify_bearer(bearer: str) -> SubjectRef | None:
@@ -103,7 +105,11 @@ class MCPStreamableHTTPMixin:
         return envelope["result"]
 
     async def _drive(self, body: bytes, *, bearer: str | None) -> tuple[int, bytes]:
-        """Send one StreamableHTTP request to the mounted app and capture the response."""
+        """Send one StreamableHTTP request to the mounted app's root as the server's mount sends it.
+
+        ``angee.server.asgi`` hands a request for ``/mcp`` or ``/mcp/`` to the app as its
+        root: path ``/mcp/`` with the mount prefix in ``root_path``.
+        """
 
         captured: dict[str, Any] = {"status": 0, "body": bytearray()}
 
@@ -129,10 +135,10 @@ class MCPStreamableHTTPMixin:
             "http_version": "1.1",
             "method": "POST",
             "scheme": "http",
-            "path": MOUNT_PATH,
-            "raw_path": MOUNT_PATH.encode(),
+            "path": f"{MOUNT_PATH}/",
+            "raw_path": f"{MOUNT_PATH}/".encode(),
             "query_string": b"",
-            "root_path": "",
+            "root_path": MOUNT_PATH,
             "headers": headers,
             "server": ("localhost", 80),
             "client": ("127.0.0.1", 0),
@@ -157,6 +163,12 @@ class NotesMCPServerTests(MCPStreamableHTTPMixin, TransactionTestCase):
         call_command("resources", "load", include_demo=True, allow_non_dev=True, verbosity=0)
         with system_context(reason="test-setup"):
             self.alice = User.objects.get(username="alice")
+            MCPTool.objects.sync_builtin()
+            tools = MCPServer.objects.builtin().tools.filter(name__in=_NOTES_TOOLS)
+            write_relationships([
+                RelationshipTuple(resource=to_object_ref(tool), relation="grantee", subject=to_subject_ref(self.alice))
+                for tool in tools
+            ])
             self.owned = {str(note.sqid) for note in Note.objects.filter(owner=self.alice)}
 
     def test_round_trip_scoped_to_the_authenticated_actor(self) -> None:
@@ -177,7 +189,7 @@ class NotesMCPServerTests(MCPStreamableHTTPMixin, TransactionTestCase):
         async with app.router.lifespan_context(app):
             tools = {tool["name"] for tool in (await self._rpc("tools/list", {}))["tools"]}
             self.assertTrue(
-                {"list_notes", "read_note", "create_note", "update_note", "delete_note"}.issubset(tools)
+                set(_NOTES_TOOLS).issubset(tools)
             )
 
             # list_notes is scoped to the actor (no admin fallback): every row is
@@ -213,7 +225,7 @@ class NotesMCPServerTests(MCPStreamableHTTPMixin, TransactionTestCase):
             self.assertEqual(reread["tags"], ["x"])
             self.assertEqual(reread["body"], "one two three")
 
-            # delete_note exercises the fixed-arg (confirm=true) + DeletePreview path; the
+            # The delete_note tool calls the generated notes_delete root with confirm=true; the
             # note is then gone, so a follow-up read returns a tool error.
             deleted = await self._tool("delete_note", {"sqid": created["sqid"]})
             self.assertGreaterEqual(deleted["total_deleted_count"], 1)
@@ -262,6 +274,13 @@ class AgentNotesMCPServerTests(MCPStreamableHTTPMixin, TransactionTestCase):
             agent.mark_provisioning()
             agent.mark_provisioned(workspace="ws-notes-agent", service="svc-notes-agent")
             agent.mcp_servers.add(server)
+            MCPTool.objects.sync_builtin()
+            catalogue = MCPServer.objects.builtin()
+            agent.mcp_tools.set(
+                catalogue.tools.filter(name__in=("create_note", "read_page", "list_notes", "read_note")),
+            )
+            catalogue.tools.filter(name="list_notes").update(enabled=False)
+            catalogue.tools.filter(name="read_note").update(requires_approval=True)
             self.bearer = server.bearer_for(agent)
             self.agent_id = agent.pk
             self.agent_user_id = agent.user_id
@@ -298,6 +317,7 @@ class AgentNotesMCPServerTests(MCPStreamableHTTPMixin, TransactionTestCase):
                 )
             ],
         )
+        await sync_to_async(self._select_attribution_tool)()
         app = mcp_app()
         async with app.router.lifespan_context(app):
             created = await self._tool(
@@ -309,6 +329,12 @@ class AgentNotesMCPServerTests(MCPStreamableHTTPMixin, TransactionTestCase):
         created_by_id, updated_by_id = await sync_to_async(self._note_audit_user_ids)(created["sqid"])
         self.assertEqual(created_by_id, self.agent_user_id)
         self.assertEqual(updated_by_id, self.agent_user_id)
+
+    def _select_attribution_tool(self) -> None:
+        with system_context(reason="test-agent-mcp-attribution-tool"):
+            MCPTool.objects.sync_builtin()
+            tool = MCPServer.objects.builtin().tools.get(name="create_note_as_agent_test")
+            Agent.objects.get(pk=self.agent_id).mcp_tools.add(tool)
 
     def _note_audit_user_ids(self, sqid: str) -> tuple[int | None, int | None]:
         """Return audit FK ids for a note under the system attribution context."""
@@ -325,6 +351,11 @@ class AgentNotesMCPServerTests(MCPStreamableHTTPMixin, TransactionTestCase):
             tools = {tool["name"] for tool in (await self._rpc("tools/list", {}))["tools"]}
             self.assertIn("read_page", tools)
             self.assertIn("create_note", tools)
+            for denied_name in ("list_notes", "read_note", "update_note"):
+                self.assertNotIn(denied_name, tools)
+                denial = await self._rpc("tools/call", {"name": denied_name, "arguments": {}})
+                self.assertTrue(denial.get("isError"), denial)
+                self.assertIn("unavailable", _tool_error_text(denial))
 
             knowledge_read = await self._rpc(
                 "tools/call",
