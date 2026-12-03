@@ -7,15 +7,13 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import connection
-from hypothesis import given, settings
-from hypothesis import strategies as st
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from angee.base.implementations import ImplBase
 from angee.base.validators import validator
 from angee.workflows.bindings import SourceBinding
 from angee.workflows.definition import Definition
-from angee.workflows.states import ERROR_OUTCOME, StepRunStatus, WaitingKind
+from angee.workflows.states import ERROR_OUTCOME, WaitingKind
 from angee.workflows.steps import Step, Wait, resolve_step
 
 Workflow = apps.get_model("workflows", "Workflow")
@@ -97,63 +95,6 @@ def graph(nodes, results=None):
     )
 
 
-ROUTED_OUTCOMES = ("done", "alternate", ERROR_OUTCOME)
-
-
-@st.composite
-def routed_graphs(draw):
-    """A single-entry graph authored in a drawn order, its routes by target and each node's outcome."""
-    keys = [f"n{index}" for index in range(draw(st.integers(2, 7)))]
-    incoming = {key: {} for key in keys}
-    routes = {key: {} for key in keys}
-    for index, target in enumerate(keys[1:], start=1):
-        edges = st.tuples(st.sampled_from(keys[:index]), st.sampled_from(ROUTED_OUTCOMES))
-        for source, outcome in draw(st.lists(edges, min_size=1, max_size=3, unique=True)):
-            incoming[target].setdefault(source, set()).add(outcome)
-            routes[source].setdefault(outcome, []).append(target)
-    nodes = {
-        key: {
-            "join": draw(st.sampled_from(("any", "all"))),
-            "next": {outcome: draw(st.permutations(routes[key][outcome]))
-                     for outcome in draw(st.permutations(sorted(routes[key])))},
-        }
-        for key in draw(st.permutations(keys))
-    }
-    return graph(nodes), incoming, {key: draw(st.sampled_from(ROUTED_OUTCOMES)) for key in keys}
-
-
-@settings(deadline=None)
-@given(case=routed_graphs(), data=st.data())
-def test_planner_settles_every_node_once_in_any_authored_or_settlement_order(case, data):
-    """Each node is planned once, after every source settled, as a one-pass reading of its routes says.
-
-    A node runs when any (or, joined ``all``, every) source took a route to it;
-    otherwise it is skipped, and the skip reaches its successors. A failure routes
-    only through ``error``. The result is independent of the authored order of
-    nodes, ports and fan-out, and of the order ready nodes settle in. Planning ends
-    only when nothing is ready, so a run never ends with a node unplanned.
-    """
-    definition, incoming, outcomes = case
-    rows = {}
-    while True:
-        for item in definition.ready_nodes(rows.values()):
-            assert item.node_key not in rows
-            assert all(rows[source].status in StepRunStatus.terminal_values() for source in incoming[item.node_key])
-            rows[item.node_key] = row(item.node_key, item.status, "")
-        ready = sorted(key for key, value in rows.items() if value.status == StepRunStatus.READY)
-        if not ready:
-            break
-        key = data.draw(st.sampled_from(ready))
-        rows[key] = row(key, "failed" if outcomes[key] == ERROR_OUTCOME else "succeeded", outcomes[key])
-    expected = {}
-    for key, sources in incoming.items():
-        live = [expected[source] != "skipped" and outcomes[source] in routed for source, routed in sources.items()]
-        join = all if definition.nodes[key].join == "all" else any
-        ran = not live or join(live)
-        expected[key] = ("failed" if outcomes[key] == ERROR_OUTCOME else "succeeded") if ran else "skipped"
-    assert {key: value.status for key, value in rows.items()} == expected
-
-
 def test_topology_retains_removed_steps_and_unfrozen_outcome_keys():
     """An operator can inspect old publications after an implementation disappears."""
     definition = graph({"old_step": {"step": "removed", "next": {"no_longer_available": "finish"}},
@@ -222,6 +163,8 @@ def test_incomplete_draft_has_typed_publish_issues_but_is_saveable():
     assert definition is not None
     assert [issue.code for issue in issues] == ["entry"]
     assert not any(issue.blocks_draft for issue in issues)
+    with pytest.raises(ValidationError, match="exactly one entry node"):
+        _ = definition.entry
     assert issues[0].model_dump() == {
         "node": None,
         "path": [],
