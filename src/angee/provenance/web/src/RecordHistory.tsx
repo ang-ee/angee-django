@@ -1,7 +1,7 @@
 import type { ActionFieldName } from "@angee/gql/console/actions";
 import { useAuthoredQuery } from "@angee/refine";
 import { useModelMetadata } from "@angee/metadata";
-import { Chip, Code, CodeBlock, ComparisonRows, EmptyState, ErrorBanner, PaneRow, PaneRows, PaneRowsSkeleton, PaneToolbar, RecordActionBar, RecordReference, ResourcePaneFooter, SectionEyebrow, StatusBadge, formatDateTime, formatJson, optionToken, useActionResultMutation, useChatter, useContainer, useStatusTone, type ActionDescriptor, type ComparisonRow, type StatusIconTone } from "@angee/ui";
+import { Chip, Code, CodeBlock, ComparisonRows, EmptyState, ErrorBanner, PaneRow, PaneRows, PaneRowsSkeleton, PaneToolbar, RecordActionBar, RecordReference, ResourcePaneFooter, SectionEyebrow, formatDateTime, formatJson, optionToken, useActionResultMutation, useChatter, useContainer, useStatusTone, type ActionDescriptor, type ComparisonRow, type StatusIconTone } from "@angee/ui";
 import { useEffect, useMemo, useRef, useState, createElement, type ComponentType, type ReactElement, type ReactNode } from "react";
 
 import {
@@ -303,6 +303,24 @@ function FieldName({ model, field }: { model: string; field: string }): ReactEle
   return label ? <span className="font-medium text-fg">{label}</span> : <Code>{field}</Code>;
 }
 
+/** A stated value as a reader reads it: a referenced record by its label, a scalar as itself, nothing as a dash. */
+function statedValue(value: unknown, t: ProvenanceT): string {
+  if (value === null || value === undefined || value === "") return t("history.empty");
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
+  if (typeof value === "object" && "label" in value && typeof value.label === "string" && value.label) return value.label;
+  return formatJson(value, { compact: true });
+}
+
+/** The fields one statement states, each by its label and value; the aspect's name only when it states none. */
+function StatedValues({ model, values, fallback, t }: {
+  model: string; values: unknown; fallback: string; t: ProvenanceT;
+}): ReactElement {
+  const entries = values && typeof values === "object" && !Array.isArray(values) ? Object.entries(values) : [];
+  if (!entries.length) return <FieldName model={model} field={fallback} />;
+  return <>{entries.map(([field, value], index) => <span key={field}>{index ? "; " : ""}
+    <FieldName model={model} field={field} />{": "}{statedValue(value, t)}</span>)}</>;
+}
+
 function StatementVersions({ statements, record, t }: {
   statements: readonly HistoryStatement[];
   record: RecordHistory;
@@ -319,15 +337,12 @@ function StatementVersions({ statements, record, t }: {
               <PaneRow
                 icon="pencil"
                 tone={verb === "withdrawn" ? "warning" : "muted"}
-                title={<FieldName model={record.model} field={statement.aspect} />}
+                // What was stated, field by field in the record's own labels, then where it came from.
+                title={<StatedValues model={record.model} values={statement.values} fallback={statement.aspect} t={t} />}
                 detail={statementVerbLabel(t, verb)}
-                meta={t("history.statement.confidence", { confidence: statement.confidence })}
+                meta={statement.confidence < 1 ? t("history.statement.unsure") : undefined}
                 sub={<>
-                  <StatusBadge value={statement.source_kind} display="text">{SOURCE_KIND_LABELS[statement.source_kind](t)}</StatusBadge>
-                  {" · "}
-                  {statement.source ? <StatementReference reference={statement.source} record={record} /> : statement.asserted_by}
-                  {" · "}
-                  <Code truncate>{formatJson(statement.values, { compact: true })}</Code>
+                  {statement.origin}
                   {statement.evidence.map((reference) => <span key={`${reference.model}:${reference.id}:${reference.pointer}`}> · <StatementReference reference={reference} record={record} /></span>)}
                 </>}
               />
