@@ -1663,7 +1663,9 @@ class RecordLinkType(AngeeNode):
     created_at: auto
     updated_at: auto
 
-    @strawberry_django.field(only=["stream_id", "external_key"], select_related=["stream__integration"])
+    @strawberry_django.field(
+        only=["stream_id", "external_key", "parent__external_key"], select_related=["stream__integration", "parent"],
+    )
     def source_url(self) -> str | None:
         """Return the selected connector's provider URL for this remote identity."""
 

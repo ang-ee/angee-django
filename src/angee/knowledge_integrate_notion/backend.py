@@ -1334,8 +1334,8 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
             )
 
     def source_url(self, link: Any) -> str:
-        """Use Notion's immutable page identity for the shared source-record link."""
-        return notion_url(UUID(link.external_key))
+        """Use Notion's immutable page identity: a child link's is its root's page."""
+        return notion_url(UUID(link.root_link.external_key))
 
     def source_label(self, link: Any) -> str:
         """Project the retained Notion title through its existing payload schema."""
