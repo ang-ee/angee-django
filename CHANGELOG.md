@@ -10,6 +10,18 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `@angee/ui`, `angee.storage`: **A file opens beside the record.** Every
+  record view has a File drill-in in its context aside, showing one file in the
+  storage preview on the page the address names. A drill-in whose `target` sets
+  `references` takes `RecordReference` links to its model: a plain click opens
+  the record beside the view (`useOpenBeside`) and the link still names the
+  record's page. `FileBesideControl`, declared under a model's `#chrome`, is a
+  header control that opens the record's file and does so by itself on a first
+  visit. `ChatterTabContent` gains `fill` and `width`; `setActiveTab` gains
+  `search` and `replace`; `CollapsiblePane` gains `widen`. The aside re-adopts
+  the address only when the path or its own keys change, so a form's tab
+  change no longer reopens a pane the person closed. `previewPage` is a
+  record search key.
 - `angee.workflows`, `angee.workflows_checklists`: **A run reads in words.**
   A step row is named by `StepRun.label`, and by it everywhere a row's name
   shows: what its step calls it from its input (the new `Step.row_label`), else

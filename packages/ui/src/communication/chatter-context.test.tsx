@@ -102,6 +102,36 @@ describe("ChatterProvider", () => {
     expect(expand).toHaveBeenCalledOnce();
   });
 
+  test("a width asked before the pane is ready is given when it registers, and a drawer ignores it", () => {
+    let bridge: ReturnType<typeof useChatter> | null = null;
+    const widen = vi.fn();
+    render(<ChatterProvider>
+      <CaptureBridge onRender={(value) => { bridge = value; }} />
+    </ChatterProvider>);
+
+    act(() => bridge!.widen(45));
+    act(() => bridge!.registerSecondaryController({
+      collapsed: false, ready: false, collapse: vi.fn(), expand: vi.fn(), toggle: vi.fn(), widen,
+    }));
+    expect(widen).not.toHaveBeenCalled();
+    act(() => bridge!.registerSecondaryController({
+      collapsed: false, ready: true, collapse: vi.fn(), expand: vi.fn(), toggle: vi.fn(), widen,
+    }));
+    expect(widen).toHaveBeenCalledExactlyOnceWith(45);
+
+    // Asked once, given once; a ready pane takes the next request at once.
+    act(() => bridge!.registerSecondaryController({
+      collapsed: false, ready: true, collapse: vi.fn(), expand: vi.fn(), toggle: vi.fn(), widen,
+    }));
+    expect(widen).toHaveBeenCalledOnce();
+    act(() => bridge!.widen(60));
+    expect(widen).toHaveBeenLastCalledWith(60);
+
+    // A pane with no width of its own, such as a drawer.
+    act(() => bridge!.registerSecondaryController({ collapsed: false, collapse: vi.fn(), expand: vi.fn(), toggle: vi.fn() }));
+    expect(() => act(() => bridge!.widen(45))).not.toThrow();
+  });
+
   test("keeps the local collapsed default until a controller is ready", () => {
     let bridge: ReturnType<typeof useChatter> | null = null;
     function State() {

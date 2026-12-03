@@ -2283,7 +2283,10 @@ child shows on saved model-backed record views; the shared create-route sentinel
 does not identify a record. A model-level child shows on that
 model's pages and may narrow itself further with its content's `when`. A
 `ChatterTabContent` carries `label`, `icon`, `render` and `strip`, and
-optionally `when`, `count`/`useCount`, `target` and `panelClassName`. Every
+optionally `when`, `count`/`useCount`, `target`, `panelClassName`, `fill` (the
+pane takes the aside's height and scrolls inside itself) and `width` (the share
+of the window a drill-in needs to be read; the aside grows to it when the
+drill-in opens, and a pane already wider stays). Every
 pane renders into the shell's `PaneToolbar` band (scope · selector · search ·
 actions · overflow; back and title first on a drill-in) instead of its own
 header row; the same band heads explorer panes on the left.
@@ -2319,6 +2322,29 @@ shows an unavailable state with Back when the target cannot be read. Hiding a
 destination from the strip never unregisters its drill-in. The record's own
 state belongs in the header and sheet; a drill-in acts on the record's process
 (answer, stop, revert) and never edits its content.
+
+The address is the aside's request: the path and the four `chatter*` keys. A
+form's tab or a list's filter changing beside them asks nothing of the aside,
+so a pane the person closed stays closed. A page that opens a tab as its own
+default, not as the person's step, passes `replace` to `setActiveTab` and adds
+no Back step; `search` writes the opened tab's declared detail keys with the
+choice.
+
+A drill-in whose `target` sets `references` shows any record of its model, not
+only the open record's. Where a view's aside offers one, a plain click on a
+[`RecordReference`](../../packages/ui/src/views/relation/RecordReference.tsx)
+to that model opens it there with the reference's own detail keys
+(`useOpenBeside`), and the view stays. The link still names the record's page,
+which a modified click, a copied link and a reference inside a dialog follow.
+Run and History do not take references: they show the open record's own runs
+and changes.
+
+Storage's [`storage.file`](../../src/angee/storage/web/src/FileBeside.tsx)
+drill-in is the one that does: a file in the storage preview, on the page
+`previewPage` names for it. A form whose record has a file to read beside it
+declares `FileBesideControl` under its model's `#chrome`; the control opens the
+file, and on a first visit to a record opens it as the form's default unless
+the address already names an aside tab.
 
 Messaging's [`messaging.conversation`](../../src/angee/messaging/web/src/index.tsx)
 drill-in targets a `ThreadAttachment`. Its pane resolves the thread through the
