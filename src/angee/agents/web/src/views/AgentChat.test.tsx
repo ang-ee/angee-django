@@ -590,3 +590,68 @@ test("keeps settled tool activity, sources and safe Markdown after a live or rep
   await expectSettledActivity();
   expect(agent.created).toHaveLength(1);
 });
+
+test("a conversation reader can check the current record without inspecting private grants", async () => {
+  const agent = new FakeAcpAgent(2);
+  const sessionId = await agent.history("A shared session", "An answer");
+  const dataAccess = vi.fn(({ includeGrants }: { includeGrants?: boolean }) => ({
+    subject: "auth/user:usr_scout", subject_type: "auth/user", subject_relation: "",
+    current_view: includeGrants ? null : "DENIED" as const, grants: null, next_grant_offset: null,
+  }));
+  const { Provider } = native(agent, {
+    sessionBootstrap: { session_id: sessionId }, canStart: false, dataAccess,
+    sessionAccess: () => ({ status: "IDLE", permissions: [] }),
+  });
+  render(<Provider><AgentChat agentName="Scout" agentId="agt-1" view={props.view} /></Provider>);
+  await screen.findByText("The agent cannot read this record.");
+  expect(dataAccess).toHaveBeenCalledExactlyOnceWith({ sessionId, view: props.view });
+
+  fireEvent.click(screen.getByRole("button", { name: "Data access" }));
+  const panel = within(await screen.findByRole("dialog", { name: "Data access" }));
+  expect(await panel.findByText("Only agent managers can view its grants.")).toBeTruthy();
+  expect(panel.getByText("Access changes apply to Scout across all conversations.")).toBeTruthy();
+  expect(dataAccess).toHaveBeenLastCalledWith({ sessionId, includeGrants: true, grantOffset: 0 });
+});
+
+test("a late current-view check cannot supply a verdict for a different selected session", async () => {
+  const agent = new FakeAcpAgent(2);
+  const firstId = await agent.history("First question", "First answer");
+  const secondId = await agent.history("Second question", "Second answer");
+  const subject = { subject: "auth/user:usr_scout", subject_type: "auth/user", subject_relation: "" };
+  let resolveFirst!: (read: { current_view: "READABLE" } & typeof subject) => void;
+  const late = new Promise<{ current_view: "READABLE" } & typeof subject>((resolve) => { resolveFirst = resolve; });
+  const dataAccess = vi.fn(async ({ sessionId }: { sessionId: string }) =>
+    sessionId === firstId ? late : { ...subject, current_view: "DENIED" as const });
+  const { Provider } = native(agent, { sessionBootstrap: { session_id: null }, dataAccess });
+  const chat = (sessionId: string) => <Provider><AgentChat agentId="agt-1" sessionId={sessionId} view={props.view} /></Provider>;
+  const connected = render(chat(firstId));
+  await waitFor(() => expect(dataAccess).toHaveBeenCalledWith({ sessionId: firstId, view: props.view }));
+
+  connected.rerender(chat(secondId));
+  await screen.findByText("The agent cannot read this record.");
+  await act(async () => { resolveFirst({ ...subject, current_view: "READABLE" }); await late; });
+  expect(screen.queryByText("The agent can read this record.")).toBeNull();
+  expect(screen.getByText("The agent cannot read this record.")).toBeTruthy();
+});
+
+test("the access panel starts a native conversation before the first prompt", async () => {
+  const agent = new FakeAcpAgent(2);
+  const dataAccess = vi.fn(({ includeGrants }: { includeGrants?: boolean }) => ({
+    subject: "auth/user:usr_scout", subject_type: "auth/user", subject_relation: "",
+    current_view: includeGrants ? null : "RESTRICTED" as const, grants: [], next_grant_offset: null,
+  }));
+  const { Provider } = native(agent, { sessionBootstrap: { session_id: null }, dataAccess });
+  render(<Provider><AgentChat agentName="Scout" agentId="agt-1" sessionId={undefined} view={props.view} /></Provider>);
+  await screen.findByPlaceholderText("Message Scout…");
+  const trigger = screen.getByRole("button", { name: "Data access" });
+  fireEvent.click(trigger);
+  const panel = within(await screen.findByRole("dialog", { name: "Data access" }));
+  fireEvent.click(await panel.findByRole("button", { name: "New conversation" }));
+  await panel.findByText("Deployment policy blocks this agent from using the current view.");
+  expect(agent.prompts).toHaveLength(0);
+  expect(dataAccess).toHaveBeenCalledWith({ sessionId: "s-1", view: props.view });
+
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Data access" })).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(trigger));
+});

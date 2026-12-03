@@ -138,6 +138,8 @@ export const enUiMessages: Record<string, string> = {
   "access.direct": "Shared directly",
   "access.title": "Share {label}",
   "access.selection": "{count} selected records",
+  "access.fixedRecipient": "Manage direct access for {recipient}.",
+  "access.noRecipientPermission": "There are no access roles you can grant to this recipient on these records.",
   "access.directOnly": "Manage direct access to the selected records.",
   "access.relation": "Access",
   "access.recipientType": "Recipient type",
