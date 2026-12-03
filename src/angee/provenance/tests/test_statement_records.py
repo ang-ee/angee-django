@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from django.apps import apps
+from django.core.exceptions import PermissionDenied as NotPermitted
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.test.utils import isolate_apps
@@ -534,3 +535,146 @@ def test_statements_admit_through_the_subjects_declared_permission(db: None) -> 
     assert record.status == "closed"
     with actor_context(reader), pytest.raises(PermissionDenied):
         record.with_actor(reader).statements.set(aspect="state", values={"status": "open", "note": ""})
+
+
+def _claimed(*writers: Any, vat: str = "PL1234567890") -> Any:
+    """A ``Claimed`` row no source has stated, which ``writers`` may write."""
+
+    with system_context(reason="test deliberate statement fixture"):
+        record = Claimed.objects.create(name="Acme", vat=vat)
+        write_relationships([
+            RelationshipTuple(to_object_ref(record), "writer", to_subject_ref(writer)) for writer in writers
+        ])
+    return record
+
+
+def _person_rows(record: Any) -> list[Any]:
+    with system_context(reason="test deliberate statement read"):
+        return list(type(record).statements.model._base_manager.filter(subject=record, source_kind=P).order_by("pk"))
+
+
+def test_a_save_asked_to_state_unchanged_fields_states_them_and_cites_its_evidence(db: None) -> None:
+    """A person who keeps a value on purpose takes a stance; only the saved fields' aspects are stated."""
+
+    del db
+    writer = create_user("deliberate-writer")
+    record = _claimed(writer)
+    cited = EvidenceReference.of(record)
+    with actor_context(writer):
+        row = Claimed.objects.get(pk=record.pk)
+        row.save(update_fields=["vat"])
+    assert _person_rows(record) == []
+
+    with actor_context(writer):
+        row = Claimed.objects.get(pk=record.pk)
+        row.save(update_fields=["vat"], state_unchanged=True, statement_evidence=(cited,))
+    [stated] = _person_rows(record)
+    assert (stated.aspect, stated.vat, stated.rank, stated.applied) == ("tax", "PL1234567890", "normal", True)
+    assert [EvidenceReference.model_validate(value) for value in stated.evidence] == [cited]
+    assert stated.asserted_by == str(to_subject_ref(writer))
+    record.refresh_from_db()
+    assert (record.name, record.vat) == ("Acme", "PL1234567890")
+
+
+def test_evidence_alone_is_cited_only_by_what_a_save_changed(db: None) -> None:
+    del db
+    writer = create_user("evidence-writer")
+    record = _claimed(writer)
+    cited = EvidenceReference.of(record)
+    with actor_context(writer):
+        row = Claimed.objects.get(pk=record.pk)
+        row.name = "Acme Limited"
+        row.save(update_fields=["name", "vat"], statement_evidence=(cited,))
+    [stated] = _person_rows(record)
+    assert (stated.aspect, stated.name) == ("identity", "Acme Limited")
+    assert [EvidenceReference.model_validate(value) for value in stated.evidence] == [cited]
+
+
+def test_two_people_who_keep_the_same_value_each_hold_a_row_and_the_value_stands(db: None) -> None:
+    del db
+    first, second = create_user("keeper-one"), create_user("keeper-two")
+    record = _claimed(first, second)
+    for person in (first, second):
+        with actor_context(person):
+            row = Claimed.objects.get(pk=record.pk)
+            row.save(update_fields=["vat"], state_unchanged=True)
+    rows = _person_rows(record)
+    assert [row.asserted_by for row in rows] == [str(to_subject_ref(first)), str(to_subject_ref(second))]
+    assert {row.vat for row in rows} == {"PL1234567890"}
+    assert sum(row.applied for row in rows) == 1
+    record.refresh_from_db()
+    assert record.vat == "PL1234567890"
+
+
+def test_keeping_one_field_states_its_whole_group_at_current_values_and_moves_nothing(db: None) -> None:
+    del db
+    writer = create_user("group-keeper")
+    record = _stated(writer)
+    source = _state_stance(record, "src:ledger", SOR, stated_status="open", note="remote")
+    with actor_context(writer):
+        row = Stated.objects.get(pk=record.pk)
+        row.save(update_fields=["note"], state_unchanged=True)
+    [stated] = _person_rows(record)
+    assert (stated.stated_status, stated.note, stated.applied) == ("open", "remote", True)
+    source.refresh_from_db()
+    assert not source.applied
+    record.refresh_from_db()
+    assert (record.status, record.note) == ("open", "remote")
+
+
+def test_a_deliberate_save_keeps_the_rules_of_an_ordinary_one(db: None) -> None:
+    """No statement on a row that waits for its first one, on an aspect people do not state, or from a system."""
+
+    del db
+    writer = create_user("rule-keeper")
+    unstated = _stated(writer)
+    with actor_context(writer):
+        row = Stated.objects.get(pk=unstated.pk)
+        row.save(update_fields=["note"], state_unchanged=True)
+    assert not unstated.carries_statements()
+
+    record = _claimed(writer)
+    with actor_context(writer):
+        row = Claimed.objects.get(pk=record.pk)
+        row.save(update_fields=["registry"], state_unchanged=True)
+    with system_context(reason="test deliberate system save"):
+        row = Claimed.objects.get(pk=record.pk)
+        row.save(update_fields=["vat"], state_unchanged=True, statement_evidence=(EvidenceReference.of(record),))
+    assert _person_rows(record) == []
+    assert not record.carries_statements()
+
+
+def test_keeping_a_value_again_on_the_same_evidence_writes_no_new_version(db: None) -> None:
+    del db
+    writer = create_user("repeat-keeper")
+    record = _claimed(writer)
+    other = _claimed(writer, vat="")
+    first, second = EvidenceReference.of(record), EvidenceReference.of(other)
+
+    def keep(evidence: EvidenceReference) -> Any:
+        with actor_context(writer):
+            row = Claimed.objects.get(pk=record.pk)
+            row.save(update_fields=["vat"], state_unchanged=True, statement_evidence=(evidence,))
+        [stated] = _person_rows(record)
+        return stated
+
+    def versions(stated: Any) -> int:
+        with system_context(reason="test deliberate history read"):
+            return int(stated.history.count())
+
+    written = versions(keep(first))
+    assert versions(keep(first)) == written
+    stated = keep(second)
+    assert versions(stated) == written + 1
+    assert [EvidenceReference.model_validate(value) for value in stated.evidence] == [second]
+
+
+def test_a_deliberate_save_refuses_evidence_its_person_cannot_read(db: None) -> None:
+    del db
+    writer = create_user("blind-keeper")
+    record = _claimed(writer)
+    hidden = _claimed()
+    with actor_context(writer), pytest.raises(NotPermitted):
+        row = Claimed.objects.get(pk=record.pk)
+        row.save(update_fields=["vat"], state_unchanged=True, statement_evidence=(EvidenceReference.of(hidden),))
+    assert _person_rows(record) == []

@@ -48,8 +48,8 @@ export const enDecisionsMessages = {
   "context.references": "References",
   "context.evidenceFor": "Evidence for {label}",
   "context.invalid": "Context is unavailable.",
-  "context.correction": "(correction)",
-  "context.unverified": "(unverified)",
+  "context.correction": "(set by a person)",
+  "context.unverified": "(not confirmed)",
 };
 
 export const useDecisionsT = createNamespaceT("decisions", enDecisionsMessages);

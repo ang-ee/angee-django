@@ -1165,9 +1165,11 @@ def test_a_mail_shows_the_facts_its_reader_may_see(world: Any) -> None:
     assert mail_decision(question.pk, "asked") == 2
     ((_subject, admin_text),) = mails(DecisionNotice, world.admin, decision=question)
     ((_subject, reviewer_text),) = mails(DecisionNotice, world.reviewer, decision=question)
-    assert "Supplier | Acme Ltd\nAmount | 1234.5 (correction)\nPaid | no (unverified)" in admin_text
-    assert "Supplier | Acme Ltd\nAmount | 1234.5 (correction)" in reviewer_text
+    assert "Supplier | Acme Ltd\nAmount | 1234.5\nPaid | no" in admin_text
+    assert "Set by a person: Amount" in admin_text and "Not confirmed: Paid" in admin_text
+    assert "Supplier | Acme Ltd\nAmount | 1234.5" in reviewer_text and "Set by a person: Amount" in reviewer_text
     assert "Paid" not in reviewer_text, "its evidence is unreadable now"
+    assert "(" not in admin_text.split("Supplier | Acme Ltd")[1].split("Set by a person")[0], "a value is a value"
 
 
 def test_one_overlong_fact_is_cut_and_its_question_still_mailed(world: Any) -> None:
@@ -1284,16 +1286,17 @@ def test_an_asked_mail_shows_its_facts_in_order_as_two_column_tables_and_caption
     )
     assert data_tables(html) == [
         {"caption": "", "columns": [], "rows": [["Supplier", "Acme Ltd"], ["Number", "INV-7"]]},
-        {"caption": "Lines (unverified)", "columns": ["Description", "Quantity"],
+        {"caption": "Lines", "columns": ["Description", "Quantity"],
          "rows": [["Tuning", "1"], ["Strings", "—"]]},
-        {"caption": "", "columns": [], "rows": [["Total", "135.00 (correction)"]]},
+        {"caption": "", "columns": [], "rows": [["Total", "135.00"]]},
     ]
     lines = [line for line in text.splitlines() if line]
     start = lines.index("Supplier | Acme Ltd")
-    assert lines[start:start + 7] == [
+    assert lines[start:start + 9] == [
         "Supplier | Acme Ltd", "Number | INV-7",
-        "Lines (unverified)", "Description | Quantity", "Tuning | 1", "Strings | —",
-        "Total | 135.00 (correction)",
+        "Lines", "Description | Quantity", "Tuning | 1", "Strings | —",
+        "Total | 135.00",
+        "Not confirmed: Lines", "Set by a person: Total",
     ]
     assert "more row" not in text and "more fact" not in text
 
@@ -1548,7 +1551,8 @@ def test_a_digest_lists_a_table_fact_as_one_line_of_its_text_form(world: Any) ->
     assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2)) == 2
     ((_subject, text),) = mails(DigestNotice, world.reviewer)
     (html,) = html_of(DigestNotice, world.reviewer)
-    assert "- Supplier: Acme Ltd" in text and "- Lines: Tuning · 1; Strings · 2 (correction)" in text
+    assert "- Supplier: Acme Ltd" in text and "- Lines: Tuning · 1; Strings · 2\n" in text
+    assert "Set by a person: Lines" in text
     (notes,) = [line for line in text.splitlines() if line.startswith("- Notes: ")]
     assert notes == f"- Notes: {('; '.join(['z' * 100] * 50))[:DIGEST_FACT_TEXT_LIMIT - 1]}…"
     assert "- Deliveries: —" in text, "a table with no rows reads a dash"

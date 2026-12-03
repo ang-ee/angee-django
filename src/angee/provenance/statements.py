@@ -1003,7 +1003,9 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
 
         return [self]
 
-    def save(self, *args: Any, **kwargs: Any) -> None:
+    def save(
+        self, *args: Any, statement_evidence: Sequence[Any] = (), state_unchanged: bool = False, **kwargs: Any,
+    ) -> None:
         """Ordinary person edits assert normal statements; resolved saves stay ordinary.
 
         An aspect whose declared precedence leaves PERSON out is not a person's to
@@ -1014,6 +1016,16 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
         outranks a later source. A subject declaring ``person_stances_once_stated``
         states nothing until its row carries a statement. Explicit
         ``confirm_statement`` and ``dismiss_statement`` stay available.
+
+        Two arguments serve a caller that applies a person's deliberate choice,
+        such as an answered decision. ``statement_evidence`` is cited by every
+        statement this save asserts; the person must be able to read each record
+        it names. With ``state_unchanged`` the save asserts the aspects of the
+        fields it saves whether or not their values changed, since a person who
+        keeps a value on purpose takes a stance as much as one who changes it;
+        pass ``update_fields`` with it, or every aspect is asserted. The rows are
+        still normal-rank, so a colleague's later edit stands. A save that asserts
+        nothing, a system's or a non-person's, ignores both.
         """
 
         if is_sudo():
@@ -1052,7 +1064,11 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
                         or not declaration.admits_person
                         or not any(
                             (saved_fields is None or name in saved_fields)
-                            and (previous is None or getattr(previous, name) != getattr(self, name))
+                            and (
+                                state_unchanged
+                                or previous is None
+                                or getattr(previous, name) != getattr(self, name)
+                            )
                             for name in fields
                         )
                     ):
@@ -1064,7 +1080,7 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
                     if previous is None and all(value in (None, "") for value in values.values()):
                         # A field left empty on create is no fact; a later edit that clears one is.
                         continue
-                    manager.set(aspect=aspect, values=values, asserted_by=actor)
+                    manager.set(aspect=aspect, values=values, asserted_by=actor, evidence=statement_evidence)
                     resolved_fields.update(fields if saved_fields is None else set(fields) & saved_fields)
                     # An aspect's own apply may write any column (a projected stage, say).
                     reloaded = reloaded or declaration.apply is not None

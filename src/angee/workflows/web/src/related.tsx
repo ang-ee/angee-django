@@ -155,7 +155,7 @@ function RecordRunsGroup({ context, label }: { context: ChatterViewContext; labe
       : !query.data ? <PaneRowsSkeleton loadingLabel={t("related.loading")} rowCount={1} />
         : <PaneRows>{runs.map((run) => <li key={run.id}>
           <PaneRow icon="workflow" title={run.version?.workflow?.display_name ?? run.display_name}
-            detail={run.outcome_label || undefined}
+            detail={run.summary || undefined}
             meta={<StatusBadge value={run.status} options={statuses} display="dot" />}
             sub={<AbsoluteTime value={run.created_at} display="datetime" />}
             href={recordHref(RUN_MODEL, run.id)} />

@@ -357,12 +357,12 @@ def test_map_progress_and_body_identity_are_resource_owned(execution, map_steps,
     }""", {"run": run.sqid}, user=actor))["steprun"]
     parent = next(row for row in result if not row["is_mapped"])
     assert parent == {
-        "node_key": "items", "display_name": "items", "rank": mapped.rank, "map_index": 0,
+        "node_key": "items", "display_name": "Items", "rank": mapped.rank, "map_index": 0,
         "is_map": True, "is_mapped": False, "map_total": 3, "map_settled": 1,
     }
     bodies = [row for row in result if row["is_mapped"]]
     assert [row["map_index"] for row in bodies] == [0, 1, 2]
-    assert [row["display_name"] for row in bodies] == [f"items.body [{index}]" for index in range(3)]
+    assert [row["display_name"] for row in bodies] == [f"Items {index + 1}" for index in range(3)]
     assert all(not row["is_map"] for row in bodies)
     assert all(row["rank"] == mapped.rank and row["map_total"] == row["map_settled"] == 0 for row in bodies)
 

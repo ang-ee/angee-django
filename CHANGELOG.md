@@ -10,6 +10,40 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`, `angee.workflows_checklists`: **A run reads in words.**
+  A step row is named by `StepRun.label`, and by it everywhere a row's name
+  shows: what its step calls it from its input (the new `Step.row_label`), else
+  its node's label, never its key; a map item no step names is its map's label
+  and position. A checklist item's row is its check's own label, and its `done`
+  outcome reads "Checked". A run's line on a record's timeline is its outcome,
+  why it failed, or how far a mapped step is and what it waits on, such as
+  "3 of 5 done · Waiting for Ana Novak: Owner known"; the run type serves it as
+  `summary`. A finished run folds under the newest run of its workflow about
+  the record, shown as a count. The run type's `permissions` carries `write`.
+  **Upgrade:** a client or test that read a step row's `display_name` as its
+  node key reads its label now; recompose and regenerate SDL and codegen.
+- `angee.provenance`, `angee.workflows`: **An applied decision answer is its
+  giver's statement and cites the decision.** `StatementsMixin.save` takes
+  `statement_evidence`, cited by each statement the save asserts, and
+  `state_unchanged`, which asserts the aspects of the saved fields whether or
+  not a value changed. `apply_proposals` passes both, with the decision, when
+  the record it writes keeps statements, so a person's applied statement that
+  cites a decision is an override by that decision and one that cites nothing
+  is an edit by hand. The rows are normal-rank, as an edit's are. An applying
+  actor who is no person states nothing, as before. A reader who cannot read
+  the decision sees the statement without its citation.
+- `angee.decisions_messaging`, `angee.decisions`: **A decision mail prints a value
+  as a value and says where it came from on its own line.** The suffixes
+  "(correction)" and "(unverified)" are gone from values and table captions. Under
+  the facts the question part prints one line per origin, naming its facts: "Set by
+  a person: …" and "Not confirmed: …" (`fact_origins`, as `question.origins`;
+  `FactPacket.origins` for a product's own packet). "Set by a person" also covers a
+  value a person kept, which "correction" did not. `DecisionFact.authority_word` is
+  now `authority_note` and returns these phrases; the stored and served authority
+  values are unchanged. The card says the same words. The shipped samples describe
+  a venue booking and name no product's records. **Upgrade:** an override of the
+  question part or of a decision template shows the new lines once it prints
+  `question.origins`; reload resources to take the shipped rows.
 - `angee.workflows_checklists` (new), `angee.checklists`, `angee.decisions`, `angee.base`: **A record's
   checklist items can run in one workflow run per content token.** A model
   composes `ChecklistRunSubject`, names its check workflow and implements

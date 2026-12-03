@@ -71,7 +71,7 @@ export function DecisionContext({ context, reasonOnly = false, representedRecord
   const references = context.output.references.filter((reference) => !representedRecords.includes(reference.id));
   if (!facts.length && !references.length) return null;
   const notes = { correction: t("context.correction"), unverified: t("context.unverified") };
-  // A value that is not the source's says so in words, as the mail does: "(correction)", "(unverified)".
+  // A value that is not the source's says so in words beside its label, the mail's words: "set by a person", "not confirmed".
   const label = (fact: Fact) => <>{fact.label}{fact.authority === "source" ? null : <span> {notes[fact.authority]}</span>}</>;
   const evidence = (fact: Fact, heading: "h3" | "h4") => {
     const shown = fact.evidence.filter((reference) => !representedRecords.includes(reference.id));

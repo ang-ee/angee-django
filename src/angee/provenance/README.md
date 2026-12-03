@@ -28,6 +28,19 @@ APIs; the independently usable native capture boundary is `context`, `history`
 and `querysets`. IAM principal participation comes from the optional
 [`UserSource` donor](contrib/iam/models.py), keeping IAM independent of provenance.
 
+A person's save of a statement subject asserts the aspects whose fields it
+changed, as normal-rank rows. A caller applying a person's deliberate choice
+passes two arguments to that save: `statement_evidence` is cited by each
+statement the save asserts, and `state_unchanged` asserts the aspects of the
+saved fields whether or not a value changed. An applied decision answer uses
+both ([`apply_proposals`](../workflows/decision_steps.py)), so a person's
+applied statement that cites a decision is an override by that decision and
+one that cites nothing is an edit by hand. A statement shows to every reader of
+its subject; each cited record keeps its own read gate, so a reader who cannot
+read the decision sees the statement without its citation. A later answer by
+the same person on the same aspect replaces the citation on their row, and
+history keeps the earlier version.
+
 
 The [permission schema](permissions.zed) owns direct access. Other actor types
 contribute additive permission fragments from their own addons. Attribution never

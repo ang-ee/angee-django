@@ -13,12 +13,20 @@ from angee.base.models.persistence import PersistenceMixin
 from angee.base.permissions import require_rebac_queryset
 from angee.base.querysets import row_lock_paths
 from angee.decisions.contracts import DecisionContext, DecisionProposal, DecisionRequest
+from angee.provenance.evidence import EvidenceReference
+from angee.provenance.statements import StatementsMixin
 from angee.workflows.states import DONE_OUTCOME
 from angee.workflows.steps import Settlement, Step, StepMode
 
 
 def apply_proposals(decision: Any, *, actor: Any, ctx: Any = None) -> str:
-    """Apply one verdict in authored order through each record's write owner."""
+    """Apply one verdict in authored order through each record's write owner.
+
+    On a record that keeps statements, the fields a chosen action sets are the
+    applying person's statement, whether or not a value changed, and cite the
+    decision. A reader tells an override by decision from a manual edit by that
+    citation. An applying actor who is no person states nothing.
+    """
     outcomes = set()
     with transaction.atomic(), actor_context(actor):
         if decision.is_open:
@@ -66,7 +74,12 @@ def apply_proposals(decision: Any, *, actor: Any, ctx: Any = None) -> str:
                     if any(field.name == "updated_at" for field in record._meta.fields):
                         updated.append("updated_at")
                     if updated:
-                        record.save(update_fields=updated)
+                        stated: dict[str, Any] = {}
+                        if isinstance(record, StatementsMixin):
+                            stated = {
+                                "statement_evidence": (EvidenceReference.of(decision),), "state_unchanged": True,
+                            }
+                        record.save(update_fields=updated, **stated)
                     for name, value in relations.items():
                         getattr(record, name).set(value)
                     if ctx is not None:
