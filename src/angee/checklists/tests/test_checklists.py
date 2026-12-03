@@ -765,8 +765,13 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
     one, many = page(1), page(25)
     assert one == many and one > bare.statements + 1
     assert waits == [1, 25]
-    # A list that shows statuses alone reads neither the cited records nor the waits.
-    statuses = "query { inspections { name checklist { status groups { key status } items { status } } } }"
+    # A list that shows statuses reads neither the cited records nor the waits, also when it names what each
+    # item cites: a citation's model and id come from the assessment, and only its label reads the record.
+    statuses = """
+        query { inspections { name checklist {
+          status groups { key status } items { status evidence { model id } }
+        } } }
+    """
     assert page(25, statuses) == bare.statements + 1
     assert waits == [1, 25]
 

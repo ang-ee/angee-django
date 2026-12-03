@@ -41,12 +41,18 @@ export const CHECKLIST_FIELDS: readonly string[] = [
     .map((field) => `checklist.items.${field}`),
 ];
 
-/** What each list column selects: the fields its cell renders, so a list asks for no item's evidence or waits. */
+/**
+ * What each list column selects: what its cell renders and checks, so a list asks for no item's waits and for no
+ * evidence label. The items column still reads each item whole, with the records it cites by reference, so a
+ * malformed item counts nothing; the server resolves cited records only for their labels.
+ */
 const CHECKLIST_STATUS_FIELDS: readonly string[] = ["checklist.status", "checklist.detail"];
 const CHECKLIST_GROUP_FIELDS: readonly string[] = ["key", "label", "status", "detail"]
   .map((field) => `checklist.groups.${field}`);
 const CHECKLIST_COUNT_FIELDS: readonly string[] = [
-  "checklist.status", "checklist.complete", "checklist.stale", "checklist.items.status",
+  "checklist.status", "checklist.complete", "checklist.stale",
+  ...["key", "label", "category", "blocking", "status", "detail", "stale", "evidence.model", "evidence.id"]
+    .map((field) => `checklist.items.${field}`),
 ];
 
 /** Each status's label key: the type requires one for every status, and each key is a literal. */
@@ -129,11 +135,6 @@ function isGroupSummary(value: unknown): value is ChecklistGroupSummary {
     && "label" in value && typeof value.label === "string"
     && "status" in value && typeof value.status === "string"
     && "detail" in value && typeof value.detail === "string";
-}
-
-function itemStatus(value: unknown): string | null {
-  return !!value && typeof value === "object" && "status" in value && typeof value.status === "string"
-    ? value.status : null;
 }
 
 export function ChecklistStatusBadge({ status }: { status: string }): React.ReactElement {
@@ -276,15 +277,16 @@ function ChecklistItemsCell({ row, options }: { row: Row; options: ChecklistColu
   const t = useChecklistsT();
   const label = useChecklistStatusLabel();
   const statusTone = useStatusTone();
-  // Fail closed: a row whose items are not all read counts none of them.
+  // Fail closed: a row with a malformed item, or without its flags, counts nothing and infers no pass.
   const part = checklistPart(row);
   const items: unknown = part?.items;
-  const read = Array.isArray(items) ? items.map(itemStatus) : null;
-  const checklist = part && read && read.every((status) => status !== null) ? part : null;
+  const read: readonly ChecklistItem[] | null = Array.isArray(items) && items.every(isItem) ? items : null;
+  const checklist = part && read && typeof part.status === "string"
+    && typeof part.complete === "boolean" && typeof part.stale === "boolean" ? part : null;
   const incomplete = Boolean(checklist && checklist.complete !== true && checklist.status !== "not_checked");
   const counts = new Map<string, number>();
   for (const item of checklist && read ? read : []) {
-    const status = item !== null && isKnownStatus(item) ? item : "unknown";
+    const status = isKnownStatus(item.status) ? item.status : "unknown";
     counts.set(status, (counts.get(status) ?? 0) + 1);
   }
   const entries = [...CHECKLIST_STATUSES, "unknown"].flatMap((status) => {
