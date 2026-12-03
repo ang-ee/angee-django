@@ -591,3 +591,13 @@ celery_concurrency:
   default: 2
   validator: '{% if celery_concurrency < 1 %}Run at least one worker process.{% endif %}'
   help: Number of prefork processes of the shared Celery worker; each loads the whole application.
+
+celery_workflow_concurrency:
+  type: int
+  default: 0
+  validator: >-
+    {% if celery_workflow_concurrency < 0 %}Use a nonnegative workflow worker concurrency.
+    {% elif enable_celery and celery_workflow_concurrency > 0 %}
+    {% for queue in celery_queues|split:"," %}{% if queue|trim == "workflows" %}Remove workflows from celery_queues when enabling the dedicated workflow worker.{% endif %}{% endfor %}
+    {% endif %}
+  help: Number of dedicated workflow worker processes when Celery is enabled. Zero uses the shared worker.

@@ -5,8 +5,7 @@ Every stack template (``stacks/dev`` = process or docker mode, ``stacks/local`` 
 (``stacks/_shared/stack-body.yaml.jinja``): each ``angee.yaml.jinja`` is a thin
 ``{% set %}`` header that includes it. The mini-renderer below inlines that include,
 then evaluates the template constructs the operator's pongo2 engine handles —
-``{% set %}``, nested equality/bare-flag conditionals, the celery
-``{% for role in [...] %}`` loop, and loops over a JSON list or a split string — so
+``{% set %}``, nested conditionals and loops over a JSON list or a split string — so
 the contract tests pin whatever the templates compute, never a value re-derived here.
 """
 
@@ -17,6 +16,7 @@ import fnmatch
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import textwrap
@@ -26,6 +26,7 @@ from typing import Any
 
 import pytest
 import yaml
+from celery.concurrency import get_implementation
 from packaging.requirements import Requirement
 from packaging.utils import canonicalize_name
 from uvicorn._types import ASGIReceiveCallable, ASGISendCallable, ASGISendEvent, HTTPRequestEvent, HTTPScope, Scope
@@ -131,9 +132,9 @@ def _render_stack_manifest(
     """Render a wrapper manifest + its shared body into a YAML contract dict.
 
     Runs the template passes in dependency order: inline the shared-body include,
-    strip comments, bind ``{% set %}`` variables, expand the item loops and the celery
-    ``{% for %}`` loop, evaluate nested/inline conditionals, evaluate the queue worker's
-    ``{{ var|split:…|length * n }}`` product, then substitute the remaining
+    strip comments, bind ``{% set %}`` variables, expand the item loops, evaluate
+    nested/inline conditionals and the queue worker's ``{{ var|split:…|length * n }}``
+    product, then substitute the remaining
     ``{{ var }}`` interpolations. Every render refuses a blank line in a frontend
     ``env:`` block, which parsing would hide.
     """
@@ -141,10 +142,7 @@ def _render_stack_manifest(
     text = _inline_includes(manifest_path)
     text = _strip_jinja_comments(text)
     text = _render_jinja_set_tags(text, variables)
-    # Item loops first: the shared Python environment carries one, and it is included
-    # inside the celery role loop, whose expansion ends at the first `endfor`.
     text = _render_item_loops(text, variables)
-    text = _render_for_loops(text, variables)
     text = _render_conditionals(text, variables)
     text = _render_length_products(text, variables)
     for key, value in variables.items():
@@ -294,7 +292,7 @@ def _apply_set_line(line: str, variables: dict[str, str]) -> None:
 
 
 def _render_conditionals(text: str, variables: dict[str, str]) -> str:
-    """Evaluate nested equality/bare-flag blocks, including inline boundary tags."""
+    """Evaluate nested conditional blocks, including inline boundary tags."""
 
     frames: list[dict[str, bool]] = []
     output: list[str] = []
@@ -329,57 +327,9 @@ def _parent_active(frames: list[dict[str, bool]]) -> bool:
     return all(frame["active"] for frame in frames)
 
 
-def _render_for_loops(text: str, variables: dict[str, str]) -> str:
-    """Expand the celery role loop, including the queue-worker extension.
-
-    pongo2 has no list literals in expressions and takes Django-style (colon)
-    filter args, so the template iterates a split string — optionally
-    concatenated with the ``celery_queues`` input (``"…"|add:VAR|split:","``)
-    and guarded by ``{% if role %}`` so the trailing comma's empty item is
-    skipped. Per-role inline conditionals (``role == "…"`` with an optional
-    ``{% else %}``, and the two-way ``role != … and role != …`` queue-args
-    guard) resolve against each concrete item.
-    """
-
-    def resolve_role_conditionals(piece: str, item: str) -> str:
-        piece = re.sub(
-            r'{%\s*if\s+role\s*==\s*"([^"]*)"\s*%}(.*?)(?:{%\s*else\s*%}(.*?))?{%\s*endif\s*%}',
-            lambda m: m.group(2) if item == m.group(1) else (m.group(3) or ""),
-            piece,
-            flags=re.DOTALL,
-        )
-        piece = re.sub(
-            r'{%\s*if\s+role\s*!=\s*"([^"]*)"\s+and\s+role\s*!=\s*"([^"]*)"\s*%}(.*?){%\s*endif\s*%}',
-            lambda m: m.group(3) if item not in (m.group(1), m.group(2)) else "",
-            piece,
-            flags=re.DOTALL,
-        )
-        return piece.replace("{{ role }}", item)
-
-    def expand(match: re.Match[str]) -> str:
-        literal, add_var, sep, body = match.groups()
-        joined = literal + (variables.get(add_var, "") if add_var else "")
-        guard = re.match(r"\s*{%\s*if\s+role\s*%}(.*){%\s*endif\s*%}\s*$", body, flags=re.DOTALL)
-        inner = guard.group(1) if guard is not None else body
-        return "".join(
-            resolve_role_conditionals(inner, item.strip())
-            for item in joined.split(sep)
-            if item.strip() or guard is None
-        )
-
-    return re.sub(
-        r'{%\s*for\s+role\s+in\s+"([^"]*)"(?:\|add:(\w+))?\|split:"([^"]*)"\s*%}(.*?){%\s*endfor\s*%}',
-        expand,
-        text,
-        flags=re.DOTALL,
-    )
-
-
 _ITEM_LOOP = re.compile(
-    r'{%\s*for\s+(\w+)\s+in\s+(\w+)(?:\|split:"([^"]*)")?\s*%}(.*?){%\s*endfor\s*%}', flags=re.DOTALL,
-)
-_LITERAL_CONDITIONAL = re.compile(
-    r'{%\s*if\s+"([^"]*)"\s*%}((?:(?!{%\s*if\s).)*?)(?:{%\s*else\s*%}((?:(?!{%\s*if\s).)*?))?{%\s*endif\s*%}',
+    r'{%\s*for\s+(\w+)\s+in\s+(\w+)(?:\|split:"([^"]*)")?\s*%}'
+    r'((?:(?!{%\s*for\s).)*?){%\s*endfor\s*%}',
     flags=re.DOTALL,
 )
 
@@ -389,9 +339,9 @@ def _render_item_loops(text: str, variables: dict[str, str]) -> str:
 
     The operator hands a ``type: json`` input to pongo2 as a list of mappings, so a
     template reads ``{{ item.key }}`` and tests ``{% if item.key %}``; a comma list
-    is split in the template and its empty item guarded by ``{% if item %}``. Each
-    item's own values and tests resolve here; conditions on other variables stay
-    for the conditional pass.
+    is split in the template and its empty item guarded by ``{% if item %}``.
+    Inner loops expand first so their enclosing loop keeps its full body.
+    Conditions stay for the conditional pass.
     """
 
     def literal(value: Any) -> str:
@@ -408,12 +358,11 @@ def _render_item_loops(text: str, variables: dict[str, str]) -> str:
             return value.replace(match.group(2), "") if match.group(2) is not None else value
 
         body = re.sub(rf'{{{{\s*{name}(?:\.(\w+))?(?:\|cut:"([^"]*)")?\s*}}}}', expression, body)
-        body = re.sub(
+        return re.sub(
             r"{%.*?%}",
             lambda tag: re.sub(rf"\b{name}(?:\.(\w+))?\b", lambda m: f'"{value_of(m.group(1))}"', tag.group(0)),
             body,
         )
-        return _LITERAL_CONDITIONAL.sub(lambda m: m.group(2) if m.group(1) else (m.group(3) or ""), body)
 
     def expand(match: re.Match[str]) -> str:
         name, source, separator, body = match.groups()
@@ -421,7 +370,10 @@ def _render_item_loops(text: str, variables: dict[str, str]) -> str:
         items: list[Any] = raw.split(separator) if separator is not None else json.loads(raw or "[]")
         return "".join(render(body, name, item) for item in items)
 
-    return _ITEM_LOOP.sub(expand, text)
+    text, count = _ITEM_LOOP.subn(expand, text)
+    while count:
+        text, count = _ITEM_LOOP.subn(expand, text)
+    return text
 
 
 def _eval_condition(condition: str, variables: dict[str, str]) -> bool:
@@ -432,9 +384,17 @@ def _eval_condition(condition: str, variables: dict[str, str]) -> bool:
     # conjunct can itself be an equality test.
     if " and " in condition:
         return all(_eval_condition(part, variables) for part in condition.split(" and "))
+    if condition.startswith("not "):
+        return not _eval_condition(condition.removeprefix("not "), variables)
     left, ne, right = condition.partition("!=")
     if ne:
         return _eval_operand(left, variables) != _eval_operand(right, variables)
+    left, comparison, right = condition.partition(" > ")
+    if comparison:
+        return int(_eval_operand(left, variables)) > int(_eval_operand(right, variables))
+    left, comparison, right = condition.partition(" < ")
+    if comparison:
+        return int(_eval_operand(left, variables)) < int(_eval_operand(right, variables))
     left, eq, right = condition.partition("==")
     if not eq:
         # Bare-flag condition (`{% if uv_project %}`): pongo2 truthiness — a
@@ -449,6 +409,8 @@ def _eval_operand(operand: str, variables: dict[str, str]) -> str:
     value = _eval_expr(base, variables)
     if sep and filter_name.strip() == "first":
         return value[:1]
+    if sep and filter_name.strip() == "trim":
+        return value.strip()
     return value
 
 
@@ -462,6 +424,8 @@ def _eval_atom(atom: str, variables: dict[str, str]) -> str:
     atom = atom.strip()
     if atom.startswith('"') and atom.endswith('"'):
         return atom[1:-1]
+    if atom.lstrip("-").isdigit():
+        return atom
     return variables.get(atom, "")
 
 
@@ -472,6 +436,7 @@ def _render_local_stack(
     *,
     framework: str = "source",
     celery_queues: str = "",
+    celery_workflow_concurrency: int = 0,
     enable_celery: bool = True,
     serve_mode: str = "development",
     serve_workers: int = 2,
@@ -487,6 +452,7 @@ def _render_local_stack(
         "caddy_image": "caddy:2.9-alpine",
         "celery_queues": celery_queues,
         "celery_concurrency": "2",
+        "celery_workflow_concurrency": str(celery_workflow_concurrency),
         "enable_celery": "true" if enable_celery else "",
         "django_image": "ghcr.io/ang-ee/django-angee-base:latest",
         "django_port": "8000",
@@ -528,6 +494,7 @@ def _render_dev_stack(
     vcs: str = "git",
     slot_mode: str = "worktree",
     celery_queues: str = "",
+    celery_workflow_concurrency: int = 0,
     enable_celery: bool = True,
     enable_ollama: bool = False,
     ollama_port: str = "11434",
@@ -572,6 +539,7 @@ def _render_dev_stack(
         "arp_repo": arp_repo,
         "celery_queues": celery_queues,
         "celery_concurrency": "2",
+        "celery_workflow_concurrency": str(celery_workflow_concurrency),
         "enable_celery": "true" if enable_celery else "",
         "caddy_image": "caddy:2.9-alpine",
         "django_image": "ghcr.io/ang-ee/django-angee-base:latest",
@@ -628,6 +596,7 @@ def _render_dev_stack(
 def _render_dev_docker_stack(
     *,
     celery_queues: str = "",
+    celery_workflow_concurrency: int = 0,
     enable_celery: bool = True,
     ingress_domain: str = "localhost",
     ingress_aliases: str = "",
@@ -639,6 +608,7 @@ def _render_dev_docker_stack(
 
     return _render_dev_stack(
         celery_queues=celery_queues,
+        celery_workflow_concurrency=celery_workflow_concurrency,
         enable_celery=enable_celery,
         ingress_domain=ingress_domain,
         ingress_aliases=ingress_aliases,
@@ -664,6 +634,7 @@ def _render_staging_stack(
     ingress_domain: str = "staging.example.com",
     ingress_aliases: str = "",
     celery_queues: str = "",
+    celery_workflow_concurrency: int = 0,
     enable_celery: bool = True,
     operator_home: str = "",
     sentry_web_dsn: str = "",
@@ -679,6 +650,7 @@ def _render_staging_stack(
         "caddy_image": "caddy:2.9-alpine",
         "celery_queues": celery_queues,
         "celery_concurrency": "2",
+        "celery_workflow_concurrency": str(celery_workflow_concurrency),
         "db_pool_max_size": "2",
         "db_pool_timeout": "5",
         "deploy_keys": "true" if deploy_keys else "",
@@ -726,28 +698,22 @@ def _render_project_settings(
 ) -> dict[str, Any]:
     """Render project settings enough for stack-owned contract tests."""
 
-    text = PROJECT_SETTINGS_TEMPLATE.read_text(encoding="utf-8")
-    text = _render_item_loops(text, {"roots": roots})
-    text = _render_project_settings_conditionals(
-        text,
-        conditions={
-            "{% if include_operator_installer %}": include_operator_installer,
-            '{% if addon_installer_backend != "local" %}': addon_installer_backend != "local",
-            '{% if addons_profile == "full" %}': addons_profile == "full",
-            "{% if framework_workspace %}": framework_workspace,
-            "{% if include_arp %}": include_arp,
-            '{% if framework_source_path and not framework_workspace and framework != "baked" %}':
-                bool(framework_source_path) and not framework_workspace and framework != "baked",
-        },
-    )
-    replacements = {
+    variables = {
         "framework_source_path": framework_source_path,
+        "framework": framework,
+        "framework_workspace": "true" if framework_workspace else "",
+        "include_arp": "true" if include_arp else "",
+        "include_operator_installer": "true" if include_operator_installer else "",
         "addon_installer_backend": addon_installer_backend,
+        "addons_profile": addons_profile,
         "addon_namespace": "angee_local",
         "project_name": "angee-local",
         "project_title": "Angee",
+        "roots": roots,
     }
-    for key, value in replacements.items():
+    text = PROJECT_SETTINGS_TEMPLATE.read_text(encoding="utf-8")
+    text = _render_conditionals(_render_item_loops(text, variables), variables)
+    for key, value in variables.items():
         text = text.replace(f"{{{{ {key} }}}}", value)
     assert "{{" not in text
     assert "{%" not in text
@@ -767,49 +733,22 @@ def _render_project_pyproject(
 ) -> tuple[str, dict[str, Any]]:
     """Render the project Python manifest enough for dependency contract tests."""
 
-    text = PROJECT_PYPROJECT_TEMPLATE.read_text(encoding="utf-8")
-    text = _render_item_loops(text, {"repositories": json.dumps(list(repositories))})
-    text = _render_project_settings_conditionals(
-        text,
-        conditions={
-            '{% if framework_source_path and framework != "baked" %}':
-                bool(framework_source_path) and framework != "baked",
-            '{% if framework_workspace %}': framework_workspace,
-            '{% if addons_profile == "full" %}': addons_profile == "full",
-            '{% if include_arp %}': include_arp,
-        },
-    )
-    replacements = {
+    variables = {
         "addons_profile": addons_profile,
+        "framework": framework,
         "framework_source_path": framework_source_path,
+        "framework_workspace": "true" if framework_workspace else "",
+        "include_arp": "true" if include_arp else "",
+        "repositories": json.dumps(list(repositories)),
         "project_name": "angee-local",
     }
-    for key, value in replacements.items():
+    text = PROJECT_PYPROJECT_TEMPLATE.read_text(encoding="utf-8")
+    text = _render_conditionals(_render_item_loops(text, variables), variables)
+    for key, value in variables.items():
         text = text.replace(f"{{{{ {key} }}}}", value)
     assert "{{" not in text
     assert "{%" not in text
     return text, tomllib.loads(text)
-
-
-def _render_project_settings_conditionals(text: str, *, conditions: dict[str, bool]) -> str:
-    """Evaluate the settings-template line conditionals these tests need."""
-
-    frames: list[bool] = []
-    output: list[str] = []
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped in conditions:
-            frames.append(conditions[stripped] and all(frames))
-            continue
-        if stripped == "{% endif %}":
-            frames.pop()
-            continue
-        if all(frames):
-            output.append(line)
-
-    assert not frames
-    return "\n".join(output) + "\n"
-
 
 # --- shared-body contract ------------------------------------------------------
 
@@ -2898,12 +2837,16 @@ def test_python_jobs_and_services_share_the_selected_platform_environment() -> N
         assert "exec uv sync --locked" in command
 
 
-@pytest.mark.parametrize("render", [_render_dev_stack, _render_dev_docker_stack, _render_local_stack])
+@pytest.mark.parametrize(
+    "render", [_render_dev_stack, _render_dev_docker_stack, _render_local_stack, _render_staging_stack],
+)
 def test_worker_free_hosts_have_no_celery_services_or_dependency_holds(render) -> None:
-    stack = render(enable_celery=False, celery_queues="reports")
+    stack = render(enable_celery=False, celery_queues="reports,workflows", celery_workflow_concurrency=3)
     assert not any(name.startswith("celery-") for name in stack["services"])
     assert stack["jobs"]["py-sync"]["holds"] == ["django"]
     assert stack["jobs"]["compose"]["holds"] == ["django"]
+    assert "ANGEE_WORKFLOW_QUEUE" not in stack["services"]["django"]["env"]
+    assert "ANGEE_WORKFLOW_QUEUE" not in stack["jobs"]["compose"]["env"]
 
 
 # --- staging contracts ---------------------------------------------------------
@@ -3405,6 +3348,85 @@ def test_the_shared_celery_worker_runs_a_bounded_prefork_pool(render) -> None:
     for path in (DEV_COPIER, LOCAL_COPIER, STAGING_COPIER):
         question = yaml.safe_load(path.read_text(encoding="utf-8"))["celery_concurrency"]
         assert (question["type"], question["default"]) == ("int", 2)
+
+
+@pytest.mark.parametrize(
+    "render", [_render_dev_stack, _render_dev_docker_stack, _render_local_stack, _render_staging_stack],
+)
+@pytest.mark.parametrize("queues", ["", "reports"])
+def test_workflow_worker_has_isolated_capacity_and_shares_the_python_lifecycle(render, queues: str) -> None:
+    stack = render(celery_queues=queues, celery_workflow_concurrency=3)
+    services, jobs = stack["services"], stack["jobs"]
+    general = services["celery-worker"]
+    workflow = services["celery-workflows"]
+    assert workflow["after"] == general["after"]
+    assert workflow["after"][0] == "provision"
+    assert workflow["stop_grace_period"] == general["stop_grace_period"] == "10s"
+    for key in ("runtime", "image", "workdir", "mounts", "env"):
+        assert workflow.get(key) == general.get(key)
+
+    roles = ["celery-worker"]
+    if queues:
+        roles.append("celery-queues")
+    roles.append("celery-workflows")
+    assert {name for name in services if name.startswith("celery-")} == set(roles)
+    assert jobs["py-sync"]["holds"] == jobs["compose"]["holds"] == ["django", *roles]
+    for node in [services[name] for name in ["django", *roles]] + [
+        jobs[name] for name in ("py-sync", "compose", "provision", "operator-schema")
+    ]:
+        assert node["env"]["ANGEE_WORKFLOW_QUEUE"] == "workflows"
+
+    commands = {name: services[name]["command"] for name in roles}
+    if workflow["runtime"] == "container":
+        commands = {name: shlex.split(command[-1]) for name, command in commands.items()}
+    for name, command in commands.items():
+        assert command[command.index("--hostname") + 1] == f"{name}@%h"
+    assert [name for name, command in commands.items() if "--beat" in command] == ["celery-worker"]
+    general_command = commands["celery-worker"]
+    assert "-Q" not in general_command
+    assert general_command[general_command.index("-X") + 1] == "workflows"
+    workflow_command = commands["celery-workflows"]
+    assert workflow_command[workflow_command.index("-Q") + 1] == "workflows"
+    pool = workflow_command[workflow_command.index("--pool") + 1]
+    assert get_implementation(pool) is get_implementation("prefork")
+    assert workflow_command[workflow_command.index("--concurrency") + 1] == "3"
+
+
+@pytest.mark.parametrize(
+    "render", [_render_dev_stack, _render_dev_docker_stack, _render_local_stack, _render_staging_stack],
+)
+def test_default_workflow_capacity_preserves_extra_queues(render) -> None:
+    stack = render(celery_queues="reports,workflows")
+    services, jobs = stack["services"], stack["jobs"]
+    assert "celery-workflows" not in services
+    assert jobs["py-sync"]["holds"] == jobs["compose"]["holds"] == ["django", "celery-worker", "celery-queues"]
+    assert "ANGEE_WORKFLOW_QUEUE" not in services["django"]["env"]
+    assert "ANGEE_WORKFLOW_QUEUE" not in services["celery-worker"]["env"]
+    assert "ANGEE_WORKFLOW_QUEUE" not in jobs["compose"]["env"]
+    assert "-X" not in " ".join(services["celery-worker"]["command"])
+    assert "-Q reports,workflows --pool threads --concurrency 16" in " ".join(services["celery-queues"]["command"])
+
+
+@pytest.mark.parametrize("path", [DEV_COPIER, LOCAL_COPIER, STAGING_COPIER])
+def test_workflow_capacity_question_rejects_negative_capacity_and_the_reserved_queue(path: Path) -> None:
+    question = yaml.safe_load(path.read_text(encoding="utf-8"))["celery_workflow_concurrency"]
+    assert (question["type"], question["default"]) == ("int", 0)
+    for enabled, concurrency, queues, error in (
+        (True, -1, "", "nonnegative"),
+        (True, 2, "workflows,reports", "Remove workflows"),
+        (True, 2, "reports, workflows ,imports", "Remove workflows"),
+        (True, 2, "reports,workflows-preview", ""),
+        (True, 0, "reports,workflows", ""),
+        (False, 2, "reports,workflows", ""),
+    ):
+        variables = {
+            "enable_celery": "true" if enabled else "",
+            "celery_workflow_concurrency": str(concurrency),
+            "celery_queues": queues,
+        }
+        validator = _render_item_loops(question["validator"], variables)
+        message = _render_conditionals(validator, variables).strip()
+        assert error in message if error else not message
 
 
 def test_production_django_serves_two_workers_unless_cpu_count_is_chosen() -> None:
