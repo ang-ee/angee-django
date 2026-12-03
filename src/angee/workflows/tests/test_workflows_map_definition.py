@@ -75,7 +75,7 @@ def row(key, *, status="succeeded", index=0, items=None, output=None):
     """Provide only persisted facts consulted by definition planning/binding."""
     return SimpleNamespace(
         node_key=key, map_index=index, status=status, outcome="error" if status == "failed" else "done",
-        input={"items": items or []}, output=output or {}, waiting_kind="map" if status == "waiting" else "",
+        map_items=items or [], output=output or {}, waiting_kind="map" if status == "waiting" else "",
     )
 
 
@@ -164,25 +164,6 @@ def test_body_has_no_graph_edges_in_the_declaration_schema():
     assert not validator(Definition.model_json_schema()).is_valid(data)
     definition, issues = Definition.check(data)
     assert definition is None and all(issue.blocks_draft for issue in issues)
-
-
-def test_planner_bounds_open_items_and_reuses_map_rank():
-    """Settled items free slots; a waiting item still occupies its admitted slot."""
-    definition, issues = Definition.check(document())
-    assert issues == []
-    parent = row("each", status="waiting", items=[{}, {}, {}, {}])
-    rows = [row("prepare"), parent]
-    planned = definition.ready_nodes(rows, map_concurrency=2)
-    assert [(item.node_key, item.map_index, item.rank) for item in planned] == [
-        ("each.body", 0, 1), ("each.body", 1, 1),
-    ]
-    rows.extend([row("each.body", status="waiting"), row("each.body", index=1)])
-    planned = definition.ready_nodes(rows, map_concurrency=2)
-    assert [(item.node_key, item.map_index) for item in planned] == [("each.body", 2)]
-    rows.extend([row("each.body", index=2), row("each.body", index=3)])
-    rows[2].status = "succeeded"
-    planned = definition.ready_nodes(rows, map_concurrency=2)
-    assert [(item.node_key, item.existing, item.rank) for item in planned] == [("each", True, 1)]
 
 
 def test_body_failure_routing_is_owned_by_the_containing_map():

@@ -2703,10 +2703,12 @@ bridge advisory lock as polling and delivery settlement.
   `isolated_run_cleanup` before connecting them; they must be idempotent.
   The decorator isolates each receiver's database cleanup in a savepoint and logs its
   failure without interrupting the terminal write or other receivers.
-- **`Definition` owns graph policy.** The immutable document owns validation,
-  class resolution, input bindings, readiness, failure routing and result
-  projection. Callers use its methods rather than inspecting node declarations
-  to make their own execution decisions. `WorkflowManager` owns identity,
+- **`WorkflowGraph` owns graph policy.** The deterministic graph owns input
+  bindings, readiness, failure routing and result projection.
+  [`Definition`](../../src/angee/workflows/definition.py) composes
+  [`WorkflowGraph`](../../src/angee/workflows/graph.py) with the registered step
+  contracts and publication validation. Callers use its methods to make
+  execution decisions. `WorkflowManager` owns identity,
   conditional draft saves and numbered publication. Publication resolves each
   `await_run` child's outcome contract under the author's read scope and freezes
   it in the parent document. Execution reads that frozen contract; a child
@@ -2720,31 +2722,33 @@ bridge advisory lock as polling and delivery settlement.
   after the claim commits, outside every transaction. Helpers construct plain
   settlements; each settlement type validates its own values through
   `Step.check` at the body boundary. Retryability, timeouts and stack traces
-  belong to the runner's attempt record, not to consumer settlements.
+  belong to the executor's attempt record.
   A failed IO attempt cannot roll back writes already committed by its body.
 - **`WorkflowRunQuerySet.lock_run` owns the run lock and transaction.** It registers
-  ready-row dispatch on successful commit. The run row owns its state:
+  dispatch of new or changed READY stamps on successful commit. The run row owns its state:
   [`WorkflowRun.advance`](../../src/angee/workflows/models.py) requires that lock,
   settles the attempt, composes `Definition` to plan the graph and writes the
   run's status, each in its own savepoint, so a later planning failure does not
-  discard a successful body write. The runner owns the tick, dispatch and failure
-  classification: [`Runner.advance`](../../src/angee/workflows/runner.py) wraps
-  every advancement, lets lost fences and transient database errors roll back,
-  and hands any other failure to `WorkflowRun.fail_advance` to record. Each tick
-  candidate's transition is a `StepRun` verb (`wake`, `redispatch`, `reap`) that
+  discard a successful body write.
+  [`WorkflowExecutor.advance`](../../src/angee/workflows/execution.py) lets lost
+  fences and transient database errors roll back and hands other failures to
+  `WorkflowRun.fail_advance` to record. Each wait or claim recovery candidate's
+  transition is a `StepRun` verb (`wake`, `reap`) that
   reports whether its run must replan; managers and querysets own row-set verbs
   and act on a locked run only through its verbs (`admit_subject`, `reopen`,
   `interrupt`, `cancel_owned_work`).
 - **Queryset verbs own transitions and companion fields.** `StepRunQuerySet`
   owns `claim`, `settle`, `to_succeeded`, `fail_attempt`, `to_waiting`,
-  `to_ready`, `cancel_open`, `dispatch` and `count_redispatch`;
-  `StepAttemptQuerySet.close` owns attempt closure.
-  Conditional updates check the attempt fence. The runner's periodic tick
-  rechecks due waits, expired claims and stale deliveries under `lock_run`, then delegates to
-  those verbs. The effect marker and heartbeat check the same attempt fence
-  under the step lock used by the reaper. Uncertain non-idempotent effects wait
-  for explicit operator acknowledgement; dispatch exhaustion also waits for an
-  operator and never enters domain error routing.
+  `to_ready` and `cancel_open`. `StepAttemptQuerySet.close` owns attempt closure.
+  Conditional updates check the attempt fence. Lifecycle recovery rechecks
+  waits and expired claims under `lock_run`. The effect marker and heartbeat
+  check the same fence under the step lock used by the reaper. Uncertain
+  non-idempotent effects wait for explicit operator acknowledgement.
+- **The scheduler owns delivery.** [`ANGEE_WORKFLOW_SCHEDULER`](../../src/angee/workflows/scheduling.py)
+  chooses a deployment adapter. The [Celery adapter](../../src/angee/workflows/delivery.py)
+  rechecks overdue deliveries under run and step locks and reserves across
+  workers through the existing StepRun queryset. Replacement sends leave the
+  attempt and domain retry counters untouched.
 - **Recovery and evidence stay with execution owners.** Operator actions call
   the run and step managers; GraphQL exposes execution resources as read-only.
   Failure preserves unfinished siblings; terminal runs suppress delivery and
