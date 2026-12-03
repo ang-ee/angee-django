@@ -27,7 +27,7 @@ export const RecordTimelineDocument = graphql(`
       record_model record_id
       decisions { ...DecisionCardFields }
       runs {
-        id display_name status hold origin subject_model subject_id outcome_label summary failure_reason created_at finished_at stopped_at output can_cancel
+        id display_name status hold origin subject_model subject_id outcome_label outcome_reads_as summary failure_reason created_at finished_at stopped_at output can_cancel
         run_as { display_name }
         version { workflow { display_name } }
         parent_step { id run { id } }
@@ -76,7 +76,7 @@ export const RecordRunStatusDocument = graphql(`
     record_timeline(records: $records, run_limit: 1) {
       records {
         record_model record_id
-        runs { id status }
+        runs { id status outcome_reads_as }
       }
     }
   }
@@ -183,7 +183,7 @@ export const RecordRelatedRunsDocument = graphql(`
     record_timeline(records: $records) {
       records {
         record_model record_id
-        runs { id display_name status summary created_at finished_at version { workflow { display_name } } }
+        runs { id display_name workflow_name status outcome_reads_as summary created_at finished_at }
       }
     }
   }
