@@ -24,6 +24,12 @@ const checklists = defineBaseAddon({
   id: "checklists",
   i18n: { checklists: enChecklistsMessages },
   statusTones: checklistTones,
+  containers: {
+    // A record's checks are one line on its Timeline; the Checks tab of its form lists them.
+    "timeline#kinds": {
+      "checklists.result": { content: { label: "Checks", icon: "circle-check", tone: "info", verb: "", target: { page: true } } },
+    },
+  },
 });
 
 export default checklists;

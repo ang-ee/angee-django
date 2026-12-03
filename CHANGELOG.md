@@ -10,6 +10,15 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.checklists`: **A record's checks are one line on its timeline.** Each
+  recorded result was a line of its own, so one round of twenty checks filled a
+  timeline page and buried what else happened. The line is now the newest
+  result its reader may read: it counts the round's statuses in words and names
+  the checks that need attention, and every earlier result folds under it as a
+  count. A round of one result reads as that result. `ChecklistStatus`'s labels
+  are the words the checklist already shows a reader ("Worth a look", "Doesn't
+  match", "Not settled", "Not checked yet"), so the line and the checklist say
+  the same. The web fragment presents the kind as "Checks".
 - `angee.workflows`, `angee.workflows_checklists`: **A run's Progress lists
   what was done, not its plumbing.** A mapping step whose items are listed is no
   row of its own; it keeps one while it has no items yet or holds an error, a
