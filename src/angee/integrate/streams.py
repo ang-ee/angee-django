@@ -1240,8 +1240,7 @@ def begin_stream_cycle(
             )
             keys, reapply = set(force_apply), {}
             for link in links:
-                parent = link.parent
-                owner = parent if parent is not None else link
+                owner = link.root_link
                 keys.add(owner.external_key)
                 reapply[owner.external_key] = owner.sync_precondition
             if not keys:
