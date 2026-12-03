@@ -32,8 +32,8 @@ from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
 from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.models import AnonymousUser
-from django.core.exceptions import ImproperlyConfigured
-from django.db import close_old_connections, transaction
+from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
+from django.db import close_old_connections, models, transaction
 from django.http import HttpRequest
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import Tool, ToolResult
@@ -57,11 +57,14 @@ from graphql import (
 )
 from pydantic import BaseModel
 from rebac import current_actor, system_context
+from strawberry.schema.schema_converter import GraphQLCoreConverter
 from strawberry.types import get_object_definition
 from strawberry.types.base import StrawberryObjectDefinition
 from strawberry.utils.str_converters import to_camel_case, to_snake_case
+from strawberry_django.fields.field import StrawberryDjangoField
 
-from angee.base.permissions import actor_user_id
+from angee.base.permissions import actor_user_id, declared_rebac_definition
+from angee.graphql.access import assert_no_gated_read_fields
 from angee.graphql.actions import ActionResult
 from angee.graphql.introspection import django_model
 from angee.graphql.schema import GraphQLSchemas
@@ -229,9 +232,10 @@ class GraphQLTool:
     names projected fields to include under each FastMCP result metadata key
     for a single-object query. Tool authors choose what to publish to transports.
     ``source_label`` publishes record references for a model-backed query's
-    returned rows. It names a projected string field and requires projected
-    ``sqid``. The model comes from the schema's Django type, and the references
-    travel in result metadata alongside the regular structured content.
+    returned rows. It names a projected, directly backed Django text field
+    readable by every record reader and requires projected ``sqid``. The model
+    comes from the schema's Django type. References travel in result metadata
+    alongside the regular structured content.
     """
 
     operation: str
@@ -489,10 +493,12 @@ def _record_source(
         raise ImproperlyConfigured(
             f"MCP tool {spec.name!r}: source_label requires a query without explicit source metadata."
         )
-    types = {leaf.key: node.fields[leaf.wire].type for leaf in leaves if not leaf.children and leaf.wire in node.fields}
+    fields = {leaf.key: node.fields[leaf.wire] for leaf in leaves if not leaf.children and leaf.wire in node.fields}
+    sqid_field = fields.get("sqid")
+    label_field = fields.get(label)
     if (
-        get_nullable_type(types.get("sqid")) is not GraphQLID
-        or get_nullable_type(types.get(label)) is not GraphQLString
+        sqid_field is None or get_nullable_type(sqid_field.type) is not GraphQLID
+        or label_field is None or get_nullable_type(label_field.type) is not GraphQLString
     ):
         raise ImproperlyConfigured(f"MCP tool {spec.name!r}: source_label requires projected sqid and a string label.")
     definition = schemas.build(spec.schema).get_type_by_name(node.name)
@@ -504,6 +510,21 @@ def _record_source(
         raise ImproperlyConfigured(
             f"MCP tool {spec.name!r}: source_label requires a Django-backed query result."
         ) from exc
+    source = label_field.extensions.get(GraphQLCoreConverter.DEFINITION_BACKREF)
+    error = f"MCP tool {spec.name!r}: source_label {label!r} must directly read a Django text field."
+    if not isinstance(source, StrawberryDjangoField) or source.base_resolver is not None or source.extensions:
+        raise ImproperlyConfigured(error)
+    try:
+        model_field = model._meta.get_field(source.django_name or source.python_name)
+    except FieldDoesNotExist as exc:
+        raise ImproperlyConfigured(error) from exc
+    if not isinstance(model_field, models.CharField | models.TextField) or not model_field.concrete:
+        raise ImproperlyConfigured(error)
+    assert_no_gated_read_fields(
+        model, (model_field.name,), f"MCP tool {spec.name!r} source_label",
+        "source labels must be readable by every record reader",
+        definition_for=declared_rebac_definition,
+    )
     return model._meta.label, label
 
 
