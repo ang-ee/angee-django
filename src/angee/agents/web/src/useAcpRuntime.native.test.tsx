@@ -831,6 +831,29 @@ test("explicit protocol disagreement fails before opening a socket", async () =>
   expect(agent.opened).toHaveLength(0);
 });
 
+test.each([1, 2] as const)("native v%s settles an accepted failed turn without restoring its prompt", async (version) => {
+  const agent = new FakeAcpAgent(version);
+  const hook = await mount(agent, undefined, version, {}, { sessionBootstrap: { session_id: null } });
+  await send(hook, agent, "Review my records");
+  const failure = "The model stopped at its output limit.";
+  await act(async () => {
+    await agent.chunk("s-1", "A partial answer.");
+    await agent.finish("s-1", "_angee/failed", failure);
+  });
+  const thread = hook.result.current.runtime.thread;
+  await waitFor(() => expect(thread.getState().messages.at(-1)?.metadata.custom.acpTurnFailed).toBe(true));
+  expect(thread.getState().messages).toMatchObject([
+    { role: "user", content: [{ type: "text", text: "Review my records" }], metadata: { custom: { acpDeliveryFailed: false } } },
+    { role: "assistant", status: { type: "incomplete", reason: "error" }, content: [
+      { type: "text", text: "A partial answer." }, { type: "text", text: failure },
+    ] },
+  ]);
+  expect(thread.getState().isRunning).toBe(false);
+  expect(thread.composer.getState().text).toBe("");
+  expect(hook.result.current.error).toBeNull();
+  expect(agent.promptCalls).toBe(1);
+});
+
 test.each([1, 2] as const)("v%s removes or marks a rejected optimistic prompt and restores composer text", async (version) => {
   const agent = new FakeAcpAgent(version); agent.failPrompt = true;
   const hook = await mount(agent);
