@@ -10,6 +10,7 @@ is ready.
 from __future__ import annotations
 
 import logging
+from datetime import timedelta
 from time import monotonic
 from typing import Any
 
@@ -47,7 +48,7 @@ from angee.workflows_checklists import refresh as refresh_module
 from angee.workflows_checklists import steps as checklist_steps
 from angee.workflows_checklists.refresh import ChecklistRunBusy, records_to_refresh, sweep_records
 from angee.workflows_checklists.signals import announce_after_check_run
-from angee.workflows_checklists.steps import UNCHECKED_DETAIL, RunChecklistItem
+from angee.workflows_checklists.steps import UNCHECKED_DETAIL, RecordUncheckedItems, RunChecklistItem
 from angee.workflows_checklists.subjects import (
     REFRESH_TASK,
     SWEEP_TASK,
@@ -378,6 +379,14 @@ def _in_order(monkeypatch: pytest.MonkeyPatch, **watched: tuple[Any, str]) -> li
 
         monkeypatch.setattr(owner, attribute, noted)
     return made
+
+
+def test_the_steps_that_record_wait_briefly_for_the_records_lock_and_try_again() -> None:
+    """Contention on a widely shared lock ends as a retry, and after three as work for the next refresh."""
+
+    for step in (RunChecklistItem, RecordUncheckedItems):
+        assert step.lock_timeout == timedelta(seconds=5) < step.timeout
+        assert (step.retry.max_attempts, step.retry.backoff) == (3, timedelta(seconds=2))
 
 
 def test_an_item_reads_before_it_takes_the_records_lock(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:

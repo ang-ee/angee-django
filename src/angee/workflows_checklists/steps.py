@@ -20,6 +20,15 @@ from angee.workflows.steps import EmptyOutput, RetryPolicy, Settlement, Step
 from angee.workflows_checklists.subjects import ChecklistRunSubject, ItemOutcome
 
 UNCHECKED_DETAIL = "This item could not be checked."
+RECORD_LOCK_TIMEOUT = timedelta(seconds=5)
+"""How long a step that records on a record waits for the record's lock, which its owner may share widely.
+
+The engine applies it to a DATABASE body as ``Step.lock_timeout``: the wait
+then ends as a failure the step may retry, not as a statement that ran into
+its thirty seconds.
+"""
+RECORD_RETRY = RetryPolicy(max_attempts=3, backoff=timedelta(seconds=2))
+"""A step that could not take the lock in time tries twice more, then leaves its work to the next refresh."""
 
 
 class ItemInput(BaseModel):
@@ -69,7 +78,8 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         ItemOutcome.STALE: "Record changed; replaced by a newer check",
     }
     empty_outcomes = Step.empty_outcomes | {ItemOutcome.ADVANCED, ItemOutcome.STALE}
-    retry = RetryPolicy(max_attempts=3, backoff=timedelta(seconds=2))
+    retry = RECORD_RETRY
+    lock_timeout = RECORD_LOCK_TIMEOUT
 
     @classmethod
     def row_label(cls, input: Any, *, subject_model: Any) -> str:
@@ -174,6 +184,8 @@ class RecordUncheckedItems(Step[UncheckedInput, None, None]):
 
     key = "checklist_unchecked"
     label = "Record unchecked items"
+    retry = RECORD_RETRY
+    lock_timeout = RECORD_LOCK_TIMEOUT
 
     @classmethod
     def row_label(cls, input: Any, *, subject_model: Any) -> str:
