@@ -457,6 +457,62 @@ test("an access change refreshes the saved record and releases private permissio
   expect(text(hook)).toContain("Shared answer");
 });
 
+test.each([1, 2] as const)("ACP v%s removes inspection history before replaying a readable session", async (version) => {
+  const agent = new FakeAcpAgent(version);
+  const sessionId = await agent.history("Shared question", "Shared answer");
+  const history = agent.sessions.get(sessionId)!;
+  const tool = { toolCallId: "t1", title: "Inspect ledger", status: "completed" as const };
+  const input = { rawInput: { id: "private-input" }, rawOutput: "Private result" };
+  const thought = { type: "text" as const, text: "Private reasoning" };
+  history.v1History.splice(1, 0,
+    { sessionId, update: { sessionUpdate: "agent_thought_chunk", content: thought } },
+    { sessionId, update: { sessionUpdate: "tool_call", ...tool, ...input } },
+  );
+  history.v2History.splice(2, 0,
+    { sessionId, update: { sessionUpdate: "agent_thought_chunk", messageId: "r1", content: thought } },
+    { sessionId, update: { sessionUpdate: "tool_call_update", ...tool, ...input } },
+  );
+
+  let inspecting = true;
+  let releaseReplay!: () => void;
+  const replay = new Promise<void>((resolve) => { releaseReplay = resolve; });
+  const hook = await mount(agent, sessionId, version, {}, {
+    sessionBootstrap: { session_id: sessionId },
+    sessionAccess: () => ({ status: "IDLE", permissions: inspecting ? ["inspect"] : [] }),
+    mint: async () => { if (!inspecting) await replay; },
+  });
+  const thread = hook.result.current.runtime.thread;
+  expect(JSON.stringify(thread.export())).toContain("Private reasoning");
+  expect(JSON.stringify(thread.export())).toContain("private-input");
+  expect(JSON.stringify(thread.export())).toContain("Private result");
+
+  inspecting = false;
+  history.v1History.splice(1, 2, { sessionId, update: { sessionUpdate: "tool_call", ...tool, title: "Tool" } });
+  history.v2History.splice(2, 2, { sessionId, update: { sessionUpdate: "tool_call_update", ...tool, title: "Tool" } });
+  const oldPeer = [...agent.peers][0]!;
+  await act(async () => {
+    const content = { type: "text" as const, text: "Stale inspected frame" };
+    await Promise.allSettled([
+      agent.notifyAccess(sessionId, "changed"),
+      oldPeer.sendV1?.({ sessionId, update: { sessionUpdate: "agent_thought_chunk", content } }),
+      oldPeer.sendV2?.({ sessionId, update: { sessionUpdate: "agent_thought_chunk", messageId: "late", content } }),
+    ]);
+  });
+  expect(hook.result.current.status).toBe("connecting");
+  expect(thread.getState().messages).toEqual([]);
+  expect(thread.export().messages).toEqual([]);
+
+  releaseReplay();
+  await waitFor(() => expect(hook.result.current.status).toBe("ready"));
+  expect(hook.result.current.sessions.currentId).toBe(sessionId);
+  expect(hook.result.current.canInspect).toBe(false);
+  expect(text(hook)).toContain("Shared answer");
+  const replayed = JSON.stringify(thread.export());
+  expect(replayed).toContain('"toolName":"Tool"');
+  expect(replayed).not.toMatch(/Inspect ledger|Private|private-input|Stale inspected frame|reasoning/);
+  expect(agent.promptCalls).toBe(0);
+});
+
 test("an authoritative endpoint refusal purges the selected session on reconnect", async () => {
   const agent = new FakeAcpAgent(2);
   const sessionId = await agent.history("Shared question", "Shared answer");
