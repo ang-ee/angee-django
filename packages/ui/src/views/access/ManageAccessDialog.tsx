@@ -76,9 +76,13 @@ export interface ManageAccessDialogProps {
   onOpenChange: (open: boolean) => void;
   /** Omit for the Share button; null when opened by an existing action. */
   trigger?: React.ReactElement | null;
+  /** Why the Share button cannot open (`Button.disabledReason`); null is no reason yet, absent none ever. */
+  disabledReason?: React.ReactNode;
   label?: string;
   compact?: boolean;
   targetIds: readonly string[];
+  /** A supplied canonical subject and display label, for direct access writes to one recipient. */
+  recipient?: { subject: string; label: string };
   grantable: readonly DataResourceGrantableRelation[];
   entries: readonly RecordAccessEntry[];
   fetching: boolean;
@@ -112,6 +116,7 @@ export function ManageAccessDialog(props: ManageAccessDialogProps): React.ReactE
       aria-label={t(props.compact ? "access.people" : "access.share")}
       title={props.compact ? undefined : t("access.share")}
       disabled={props.targetIds.length === 0}
+      {...(props.disabledReason === undefined ? {} : { disabledReason: props.disabledReason })}
     >
       <Glyph name="share" />
       {props.compact ? <span>{t("access.people")}{props.peopleLoaded ? ` · ${props.people?.length ?? 0}` : null}</span> : null}
@@ -126,16 +131,17 @@ export function ManageAccessDialog(props: ManageAccessDialogProps): React.ReactE
       onOpenChange={props.onOpenChange}
       {...(trigger ? { trigger } : {})}
       title={t("access.title", { label })}
-      description={props.targetIds.length > 1 ? t("access.directOnly") : undefined}
+      description={props.recipient ? t("access.fixedRecipient", { recipient: props.recipient.label })
+        : props.targetIds.length > 1 ? t("access.directOnly") : undefined}
       size="lg"
     >
-      {props.open ? <AccessContents {...props} /> : null}
+      {props.open ? <AccessContents key={props.recipient?.subject} {...props} /> : null}
     </DialogForm>
   );
 }
 
 function AccessContents({
-  targetIds, grantable, entries, fetching, error, onRetry, onGrant, onRevoke,
+  targetIds, recipient, grantable, entries, fetching, error, onRetry, onGrant, onRevoke,
   people, roles, visibility, directShare, onAddRole, onRemovePerson,
 }: ManageAccessDialogProps): React.ReactElement {
   const t = useUiT();
@@ -143,13 +149,14 @@ function AccessContents({
   const [selectedSubjectTypeKey, setSelectedSubjectTypeKey] = React.useState("");
   const [subject, setSubject] = React.useState("");
   const [pending, setPending] = React.useState(false);
+  const grantSubject = recipient?.subject ?? subject;
   const relation = grantable.find((item) => item.relation === relationName) ?? grantable[0];
   const subjectTypes = relation?.subjects.filter(
     (item): item is DataResourceSubjectType & { resource: string } => Boolean(item.resource),
   ) ?? [];
   const selectedSubjectType = subjectTypes.find((item) => subjectTypeKey(item) === selectedSubjectTypeKey) ?? subjectTypes[0];
   const grantControlsUnavailable = !fetching && !error && grantable.length === 0;
-  const subjectPickerUnavailable = !fetching && !error && Boolean(relation) && subjectTypes.length === 0;
+  const subjectPickerUnavailable = !recipient && !fetching && !error && Boolean(relation) && subjectTypes.length === 0;
   const relationLabelId = React.useId();
   const subjectTypeLabelId = React.useId();
   const rowActions = React.useMemo(() => [defineRowAction<RecordAccessEntry>({
@@ -175,7 +182,7 @@ function AccessContents({
     ...(targetIds.length > 1 ? [{ field: "targetId", header: t("access.record") }] : []),
   ], [t, targetIds.length]);
 
-  if (targetIds.length === 1 && people !== undefined) {
+  if (!recipient && targetIds.length === 1 && people !== undefined) {
     return <ControlBandProvider host={undefined}><PeopleContents
       people={people} roles={roles ?? []} visibility={visibility ?? []}
       grantable={directShare === false ? [] : grantable}
@@ -191,9 +198,9 @@ function AccessContents({
         <Button size="sm" onClick={onRetry}>{t("collection.retry")}</Button>
       ) : undefined} />
       {grantControlsUnavailable ? (
-        <InlineEmpty label={t("access.noCommonPermission")} />
+        <InlineEmpty label={t(recipient ? "access.noRecipientPermission" : "access.noCommonPermission")} />
       ) : <div className="grid gap-3">
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className={recipient ? "grid gap-3" : "grid gap-3 sm:grid-cols-2"}>
             <FieldRoot>
               <FieldLabel id={relationLabelId} nativeLabel={false} render={<span />}>
                 {t("access.relation")}
@@ -202,11 +209,11 @@ function AccessContents({
                 aria-labelledby={relationLabelId}
                 value={relation?.relation ?? ""}
                 disabled={pending || fetching || Boolean(error)}
-                options={grantable.map((item) => ({ value: item.relation, label: item.label ?? item.relation.toLowerCase() }))}
+                options={grantable.map((item) => ({ value: item.relation, label: item.label }))}
                 onValueChange={(value) => { setRelationName(value ?? ""); setSelectedSubjectTypeKey(""); setSubject(""); }}
               />
             </FieldRoot>
-            <FieldRoot>
+            {!recipient ? <FieldRoot>
               <FieldLabel id={subjectTypeLabelId} nativeLabel={false} render={<span />}>
                 {t("access.recipientType")}
               </FieldLabel>
@@ -220,9 +227,9 @@ function AccessContents({
                 }))}
                 onValueChange={(value) => { setSelectedSubjectTypeKey(value ?? ""); setSubject(""); }}
               />
-            </FieldRoot>
+            </FieldRoot> : null}
           </div>
-          {selectedSubjectType ? <SubjectPicker
+          {!recipient && selectedSubjectType ? <SubjectPicker
             key={`${relation?.relation}:${subjectTypeKey(selectedSubjectType)}`}
             resource={selectedSubjectType.resource}
             value={subject}
@@ -233,12 +240,12 @@ function AccessContents({
           {subjectPickerUnavailable ? <InlineEmpty label={t("access.unavailableSubject")} /> : null}
           <Button
             type="button" variant="primary" size="sm"
-            disabled={pending || fetching || Boolean(error) || !subject || !relation || targetIds.length === 0}
+            disabled={pending || fetching || Boolean(error) || !grantSubject || !relation || targetIds.length === 0}
             onClick={async () => {
-              if (!relation || !subject) return;
+              if (!relation || !grantSubject) return;
               setPending(true);
               try {
-                if (await onGrant(relation.relation, subject)) {
+                if (await onGrant(relation.relation, grantSubject)) {
                   setSubject("");
                 }
               } finally {
@@ -250,7 +257,7 @@ function AccessContents({
       {!error ? <RowsListView
         scope="local"
         presentation="embedded"
-        rows={entries}
+        rows={recipient ? entries.filter((entry) => entry.subject === recipient.subject) : entries}
         fetching={fetching}
         columns={columns}
         rowActions={rowActions}
@@ -285,7 +292,7 @@ function PeopleContents({
     ...grantable.flatMap((relation) => relation.subjects.flatMap((subjectType) => subjectType.resource ? [{
       id: `direct:${relation.relation}:${subjectTypeKey(subjectType)}`, kind: "direct" as const,
       relation: relation.relation,
-      label: `${t("access.direct")} · ${relation.label ?? relation.relation.toLowerCase()} · ${titleCase(modelLabelSegment(subjectType.resource))}`,
+      label: `${t("access.direct")} · ${relation.label} · ${titleCase(modelLabelSegment(subjectType.resource))}`,
       resource: subjectType.resource,
     }] : [])),
   ];

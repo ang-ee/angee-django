@@ -16,53 +16,89 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
-from unittest import TestSuite
+from typing import TYPE_CHECKING, Any
+from unittest import TestSuite, TextTestResult
 
-import environ
+if TYPE_CHECKING:
+    import pytest
 
-COMPOSED_TEST_TIMEOUT = 1200
+COMPOSED_TEST_TIMEOUT = 1500
 """Stop a composed-host subprocess that hangs; this is a hang bound, not a time budget.
 
 Every caller that starts ``composed_host.py`` passes this one value. The rule: stay
 above the slowest real CI run times the run-to-run spread of CI runners, and well
-under a CI shard's own 60-minute limit, so a hang ends with the test named instead
-of the job ending with no verdict. Measured on 2026-10-14: the slowest is the
-workflows posts group on PostgreSQL, 187 s on an idle workstation; on CI it took
-467 s in one run and over 600 s in two others, where the bound was then 600 s and
-stopped it. A SQLite CI shard runs project setup in up to 269 s. One shard's time
-varied up to 1.8 times between runs; over 600 s times 1.8 is over 1,080 s.
+under a CI shard's own 60-minute limit, so a hang ends with the profile named instead
+of the job ending with no verdict. One subprocess runs a whole composed profile. The
+workflows posts profile on PostgreSQL took 467 s in one CI run and over 600 s in two
+others (2026-10-14). The messaging posts profile runs its delivery, feed and
+concurrency labels together: 309 s in the PostgreSQL timing map, 1.15 times the
+workflows posts profile's 269 s, so about 700 s on CI. One shard's time varied up to
+1.8 times between runs; 700 s times 1.8 is about 1,260 s.
 """
+
+
+class ComposedTestResult(TextTestResult):
+    """Keep each passing test beside the failures, errors and skips unittest already records."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.passed: list[str] = []
+
+    def addSuccess(self, test: Any) -> None:
+        super().addSuccess(test)
+        self.passed.append(test.id())
+
+    def outcomes(self) -> list[tuple[str, str, str]]:
+        """Return ``(test id, status, detail)`` for every test that reported an outcome."""
+
+        return [
+            *((test_id, "passed", "") for test_id in self.passed),
+            *((test.id(), "skipped", reason) for test, reason in self.skipped),
+            *((test.id(), "failed", detail) for test, detail in (*self.failures, *self.errors)),
+        ]
 
 
 def run_composed_tests(
     tmp_path: Path,
-    test_label: str,
+    subtests: pytest.Subtests,
     *,
     app: str | tuple[str, ...],
-    test_postgresql: bool = False,
+    sqlite: tuple[str, ...] = (),
+    postgresql: tuple[str, ...] = (),
     addon_dirs: tuple[Path, ...] = (),
 ) -> None:
-    """Run a native contract group without sharing pytest's source-model registry."""
+    """Compose and boot one host profile, run its labels once and report each test as a subtest.
 
+    ``app`` names the root apps the profile composes with their dependency closure.
+    pytest's selected database picks the labels: ``postgresql`` runs on the PostgreSQL ``DATABASE_URL``
+    when pytest runs on PostgreSQL, ``sqlite`` on in-memory SQLite otherwise, and a
+    profile with no labels for that database skips. Every test the host ran is one
+    subtest named by its Django test id, so a failure names its behaviour.
+    """
+
+    import pytest
+    from django.db import connection
+
+    labels = postgresql if connection.vendor == "postgresql" else sqlite
+    if not labels:
+        pytest.skip(f"The profile has no composed contracts for {connection.vendor}.")
     root = Path(__file__).resolve().parents[1]
     report = tmp_path / "composed-tests.json"
     env = dict(os.environ)
     env.pop("DJANGO_SETTINGS_MODULE", None)
+    roots = (app,) if isinstance(app, str) else app
     result = subprocess.run(
         [
             sys.executable,
             str(root / "tests/composed_host.py"),
             "--runtime-dir",
             str(tmp_path / "runtime"),
-            *(["--test-postgresql"] if test_postgresql else []),
-            *(argument for name in ((app,) if isinstance(app, str) else app) for argument in ("--app", name)),
+            *(["--test-postgresql"] if connection.vendor == "postgresql" else []),
+            *(argument for name in roots for argument in ("--app", name)),
             *(argument for path in addon_dirs for argument in ("--addon-dir", str(path))),
-            "--no-examples",
             "--action",
             "tests",
-            "--test-label",
-            test_label,
+            *(argument for label in labels for argument in ("--test-label", label)),
             "--output",
             str(report),
         ],
@@ -73,8 +109,21 @@ def run_composed_tests(
         timeout=COMPOSED_TEST_TIMEOUT,
         check=False,
     )
-    assert result.returncode == 0, f"composed tests failed:\n{result.stdout}\n{result.stderr}"
-    assert json.loads(report.read_text())["failures"] == 0
+    if not report.is_file():
+        pytest.fail(f"The composed host stopped before reporting:\n{result.stdout}\n{result.stderr}", pytrace=False)
+    outcome = json.loads(report.read_text())
+    assert outcome["vendor"] == connection.vendor
+    assert outcome["tests"], f"The composed host ran no tests for {labels}."
+    for test_id, status, detail in outcome["tests"]:
+        with subtests.test(msg=test_id):
+            if status == "skipped":
+                # pytest's folded skip summary names one subtest per reason; the id keeps it true.
+                pytest.skip(f"{test_id}: {detail}")
+            if status != "passed":
+                pytest.fail(detail, pytrace=False)
+    # Failed subtests already fail this test; a failing exit without one is unreported.
+    if all(status != "failed" for _, status, _ in outcome["tests"]):
+        assert result.returncode == 0, f"The composed host failed:\n{result.stdout}\n{result.stderr}"
 
 
 def boot(
@@ -92,65 +141,35 @@ def boot(
     source_root = source_root.resolve()
     runtime_dir = runtime_dir.resolve()
     extra_addon_dirs = [path.resolve() for path in extra_addon_dirs]
-    database: dict[str, Any] = {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
-    if test_postgresql:
-        database_url = os.environ.get("DATABASE_URL", "")
-        database = environ.Env.db_url_config(database_url)
-        if database["ENGINE"] != "django.db.backends.postgresql":
-            raise ValueError("--test-postgresql requires a PostgreSQL DATABASE_URL.")
-        # DiscoverRunner creates this secondary database. A composed-host test
-        # can run beside another one on a different xdist worker, so give each
-        # worker its own name just as pytest-django does for the primary database.
-        worker = os.environ.get("PYTEST_XDIST_WORKER")
-        suffix = f"_{worker}" if worker else ""
-        database["TEST"] = {"NAME": f"test_composed_{database['NAME']}{suffix}"}
     # Every framework package is installed in this interpreter. Extra test packages
     # carry their own real dist-info on the explicitly supplied source roots.
     host_root = runtime_dir.parent
     host_root.mkdir(parents=True, exist_ok=True)
     python_paths = [str(host_root), str(source_root), *(str(path) for path in extra_addon_dirs)]
     sys.path[:0] = python_paths
-    for name in tuple(os.environ):
-        if name.startswith(("ANGEE_", "YAMLCONF_")) or name in {
-            "DJANGO_SETTINGS_MODULE", "DJANGO_COMPOSE_MODE", "DATABASE_URL", "SENTRY_DSN",
-        }:
-            os.environ.pop(name)
 
     import django
-    import yaml
     from django_compose.components import installed_components
 
+    from angee.base.testing import host
+
+    database: dict[str, Any] = (
+        host.postgres_database(os.environ.get("DATABASE_URL", ""), host_root)
+        if test_postgresql else {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
+    )
     index = installed_components("angee.addons")
     installed_apps = list(root_apps) if root_apps is not None else sorted(
         name for name in index.providers if include_examples or name.startswith("angee.")
     )
-    settings_module = "composed_test_settings"
-    (host_root / f"{settings_module}.py").write_text(
-        "from angee.base.conf import configure\nconfigure(globals())\n", encoding="utf-8",
-    )
-    (host_root / "settings.yaml").write_text(yaml.safe_dump({
-        "SECRET_KEY": "isolated-composition-check",
-        "COMPOSE_OUTPUT_DIR": str(runtime_dir),
-        "COMPOSE_OUTPUT_MODULE": runtime_dir.name,
-        "INSTALLED_APPS": installed_apps,
-        "DATABASES": {"default": database},
-        "ANGEE_MONEY_REFERENCE_CURRENCY": "USD",
-        "ANGEE_GRAPHQL_ALLOW_INMEMORY_CHANNEL_LAYER": True,
-    }, sort_keys=True), encoding="utf-8")
-    if os.environ.get("PYTHONPATH"):
-        python_paths.append(os.environ["PYTHONPATH"])
-    os.environ["PYTHONPATH"] = os.pathsep.join(python_paths)
-    os.environ["DJANGO_SETTINGS_MODULE"] = settings_module
-    result = subprocess.run(
-        [sys.executable, "-m", "django_compose", "compose"], cwd=host_root,
-        env=dict(os.environ), capture_output=True, text=True, check=False,
-        timeout=COMPOSED_TEST_TIMEOUT,
-    )
-    if result.returncode:
-        raise RuntimeError(f"Native compose failed:\n{result.stdout}\n{result.stderr}")
+    host.write(host_root, installed_apps, database, output_dir=runtime_dir)
+    # This process sets Django up on the host it composes, so it takes the host's environment.
+    host_env = host.host_environ(host_root, {
+        **os.environ, "PYTHONPATH": os.pathsep.join(filter(None, (*python_paths[1:], os.environ.get("PYTHONPATH")))),
+    })
+    os.environ.clear()
+    os.environ.update(host_env)
+    host.compose(host_root, host_env, if_stale=False, timeout=COMPOSED_TEST_TIMEOUT)
     django.setup()
-    if root_apps is None:
-        importlib.import_module("tests.statement_models")
 
 
 def resource_values() -> dict[str, Any]:
@@ -162,7 +181,7 @@ def resource_values() -> dict[str, Any]:
     from django_compose.components import installed_components
 
     from angee.base.addons import is_angee_addon
-    from angee.resources.entries import GRANT_KIND, ResourceEntry, resource_manifest_for
+    from angee.resources.entries import ROW_KIND, ResourceEntry, resource_manifest_for
 
     failures: list[str] = []
     checked_values = 0
@@ -173,7 +192,8 @@ def resource_values() -> dict[str, Any]:
         for tier, declarations in sorted(resource_manifest_for(addon, index=index).items()):
             for declaration in declarations:
                 entry = ResourceEntry.from_declaration(addon, tier, declaration)
-                if entry.kind == GRANT_KIND:
+                # Only row entries carry model values; grants and owner-defined kinds parse their own rows.
+                if entry.kind != ROW_KIND:
                     continue
                 for group in entry.read_groups():
                     try:
@@ -463,13 +483,24 @@ def run(args: argparse.Namespace) -> None:
         from django.conf import settings
         from django.core.management import call_command
         from django.db import connection
+        from django.db.models.signals import post_migrate
         from django.test import TransactionTestCase
         from django.test.runner import DiscoverRunner
 
+        from angee.base.testing.fixtures import disable_autovacuum
+
         class ComposedTestRunner(DiscoverRunner):
-            """Prepare the generated host's schema before Django checks its models."""
+            """Prepare the generated host's schema before Django checks its models; report every outcome."""
+
+            def get_resultclass(self) -> type[ComposedTestResult]:
+                return ComposedTestResult
+
+            def suite_result(self, suite: TestSuite, result: ComposedTestResult, **kwargs: Any) -> int:
+                args.output.write_text(json.dumps({"vendor": connection.vendor, "tests": result.outcomes()}) + "\n")
+                return super().suite_result(suite, result, **kwargs)
 
             def setup_databases(self, **kwargs: Any) -> Any:
+                post_migrate.connect(disable_autovacuum)
                 databases = super().setup_databases(**kwargs)
                 if "default" in kwargs.get("aliases", ()):
                     call_command("rebac", "sync", verbosity=0)
@@ -502,8 +533,7 @@ def run(args: argparse.Namespace) -> None:
                                 # schema its flush emptied, so the principal bootstrap finds it synced
                                 # and only loads the Rule/Seed rows instead of syncing a second time.
                                 if isinstance(test, TransactionTestCase):
-                                    load_statement_sources("parties")
-                                    load_statement_sources("messaging")
+                                    load_statement_sources()
 
                             setattr(test, "setUp", set_up)
 
@@ -519,7 +549,6 @@ def run(args: argparse.Namespace) -> None:
         # mixed sync/migrate ordering leaves generated foreign keys dangling.
         settings.MIGRATION_MODULES = {config.label: None for config in apps.get_app_configs()}
         failures = ComposedTestRunner(verbosity=1, interactive=False).run_tests(args.test_label)
-        args.output.write_text(json.dumps({"failures": failures, "vendor": connection.vendor}) + "\n")
         raise SystemExit(bool(failures))
     if args.action == "state":
         from django.apps import apps

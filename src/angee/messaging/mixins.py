@@ -38,8 +38,12 @@ from angee.base.fields.relations import RetainedGenericRelation
 from angee.base.models.identity import instance_from_public_id
 from angee.base.permissions import actor_user_id
 from angee.base.refs import generic_pointer_model
+from angee.messaging.evidence import authenticated_author_id
 
 if TYPE_CHECKING:
+    from django.contrib.auth.base_user import AbstractBaseUser
+    from django.contrib.auth.models import AnonymousUser
+
     from angee.messaging.managers import MessageQuerySet, ThreadFollowerQuerySet
     from angee.messaging.models import Message, Thread, ThreadAttachment, ThreadFollower
 
@@ -53,21 +57,6 @@ def _actor_user_id(instance: models.Model) -> Any | None:
 
     actor = instance.actor() if isinstance(instance, RebacMixin) else None
     return actor_user_id(actor if actor is not None else current_actor())
-
-
-def _user_subject_ref(*, user: Any = None, user_id: Any = None) -> SubjectRef:
-    """Return the REBAC subject ref for a user instance or a bare user id.
-
-    The user model owns its subject identity, so a bare ``user_id`` is loaded and
-    resolved through :func:`to_subject_ref` rather than assembling an authorization
-    ref by hand.
-    """
-
-    if user is not None:
-        return to_subject_ref(user)
-    if user_id is None:
-        raise ValueError("A user or user_id is required to build a subject reference.")
-    return to_subject_ref(get_user_model()._base_manager.get(pk=user_id))
 
 
 class NotificationPolicy(models.TextChoices):
@@ -233,6 +222,15 @@ class ThreadedModelMixin(models.Model):
     thread_post_access: ClassVar[str] = "write"
     """Record permission required to post a chatter message."""
 
+    thread_moderate_access: ClassVar[str] = "write"
+    """Record permission required to moderate chatter (:meth:`can_moderate`).
+
+    A moderator edits and deletes other people's comments, trashes and restores
+    comments, lists the removed ones and manages another party's follow. A record
+    whose ``write`` reaches people who must not moderate (an assignment that may
+    move the record but not edit it) names a narrower permission.
+    """
+
     thread_broadcasts_changes: ClassVar[bool] = False
     """Whether this host streams its record-attached chatter over ``changes(Thread)``.
 
@@ -348,6 +346,7 @@ class ThreadedModelMixin(models.Model):
         self,
         body: str,
         *,
+        authored_user: Any = None,
         attachments: tuple[models.Model, ...] = (),
         recipient_user_ids: tuple[Any, ...] = (),
         autofollow_recipients: bool = False,
@@ -375,6 +374,7 @@ class ThreadedModelMixin(models.Model):
             subtype_key=subtype_key,
             parent=parent,
             autofollow_author=self.thread_autofollow_author,
+            authored_user=authored_user,
             idempotency_key=idempotency_key,
             idempotency_actor=idempotency_actor,
         )
@@ -431,7 +431,7 @@ class ThreadedModelMixin(models.Model):
             raise PermissionDenied(f"{verb} comments on {self._meta.label} requires moderator access to the record.")
 
     def message_update_content(self, message: Message, *, body: str) -> Message:
-        """Update an authored comment or moderate one as a record writer."""
+        """Update an authored comment or moderate one as a record moderator."""
 
         self._require_thread_message(message)
         if error := message.content_edit_error():
@@ -441,7 +441,7 @@ class ThreadedModelMixin(models.Model):
         )
 
     def message_unlink(self, message: Message) -> Message:
-        """Delete an authored comment or moderate one as a record writer."""
+        """Delete an authored comment or moderate one as a record moderator."""
 
         attachment = self._require_thread_message(message)
         if error := message.delete_error():
@@ -451,7 +451,7 @@ class ThreadedModelMixin(models.Model):
     def message_trash(self, message: Message, *, reason: str = "") -> Message:
         """Move a comment to the trash as a record moderator, recording an optional reason.
 
-        Moderation is the record's write authority (:meth:`can_moderate`); an
+        Moderation is the record's :attr:`thread_moderate_access` (:meth:`can_moderate`); an
         author without it never trashes, even their own comment. The trashed
         comment leaves every chatter read except :meth:`message_removed`.
         """
@@ -562,22 +562,29 @@ class ThreadedModelMixin(models.Model):
         recipient_user_ids: tuple[Any, ...],
         autofollow_recipients: bool,
         autofollow_author: bool,
+        authored_user: Any = None,
         idempotency_key: str | None = None,
         idempotency_actor: SubjectRef | None = None,
     ) -> Message:
         """Post one user-authored chatter message after enforcing this row's post policy.
 
         User posts ride the actor's :attr:`thread_post_access`; the message itself is
-        written by the shared system-write owner (:meth:`message_system_post`), so the
+        written by the shared system-write owner (:meth:`_write_thread_post`), so the
         post gate lives in exactly one place and the automatic-log path can reuse that
         write without it.
         """
 
-        attachment = self.message_thread_attachment(create=False)
-        target = attachment.require_threaded_target() if attachment is not None else self
-        if not target.can_post():
-            raise PermissionDenied(f"Posting on {target._meta.label} requires {target.thread_post_access!r} access.")
-        return self.message_system_post(
+        self.require_post()
+        author_id = None
+        if authored_user is not None:
+            if is_sudo():
+                raise PermissionDenied("Original authorship requires an ordinary user post.")
+            actor = self.actor() if isinstance(self, RebacMixin) else None
+            author_id = authenticated_author_id(
+                authored_user, actor=actor if actor is not None else current_actor(),
+            )
+        return self._write_thread_post(
+            original_author_id=author_id,
             body=body,
             attachments=attachments,
             message_type=message_type,
@@ -615,6 +622,20 @@ class ThreadedModelMixin(models.Model):
         through :meth:`_message_post`, which adds the post gate and autofollow policy.
         """
 
+        return self._write_thread_post(
+            body=body, attachments=attachments, message_type=message_type, subtype_key=subtype_key,
+            parent=parent, recipient_user_ids=recipient_user_ids, autofollow_author=autofollow_author,
+            autofollow_recipients=autofollow_recipients, idempotency_key=idempotency_key,
+            idempotency_actor=idempotency_actor, original_author_id=None,
+        )
+
+    def _write_thread_post(
+        self, *, body: str, attachments: tuple[models.Model, ...], message_type: Message.MessageKind | None,
+        subtype_key: str, parent: Message | None, recipient_user_ids: tuple[Any, ...],
+        autofollow_author: bool, autofollow_recipients: bool, idempotency_key: str | None,
+        idempotency_actor: SubjectRef | None, original_author_id: Any,
+    ) -> Message:
+        """Share the chatter write after the caller established its author or system intent."""
         with transaction.atomic():
             bound_actor = self.actor() if isinstance(self, RebacMixin) else None
             scope_actor = idempotency_actor or bound_actor or current_actor()
@@ -641,6 +662,7 @@ class ThreadedModelMixin(models.Model):
                     autofollow_recipients=autofollow_recipients,
                     idempotency_key=idempotency_key,
                     idempotency_actor=scope_actor,
+                    original_author_id=original_author_id,
                 )
 
     def _system_post_pipeline(
@@ -658,14 +680,16 @@ class ThreadedModelMixin(models.Model):
         autofollow_recipients: bool,
         idempotency_key: str | None,
         idempotency_actor: SubjectRef | None,
+        original_author_id: Any,
     ) -> Message:
         """Run the elevated system-post write; split out for readability only."""
 
         record = attachment.require_threaded_target()
-        return message_model.objects.post_to_thread(
+        return message_model.objects._post_to_thread(
             attachment.thread,
             body=body,
             created_by_id=_actor_user_id(self),
+            original_author_id=original_author_id,
             attachment=attachment,
             record=record,
             attachments=attachments,
@@ -765,7 +789,7 @@ class ThreadedModelMixin(models.Model):
             .sudo(reason="messaging suggested recipients follower suppression")
             .values_list("party__person__user_id", flat=True)
         }
-        current_user_id = getattr(user, "pk", None)
+        current_user_id = user.pk if user is not None else None
         suggestions: list[dict[str, Any]] = []
         seen: set[str] = set()
 
@@ -852,19 +876,37 @@ class ThreadedModelMixin(models.Model):
                         role=apps.get_model("messaging", "ThreadAttachment").AttachmentRole.CHATTER,
                     )
 
-    def can_post(self, user: Any = None) -> bool:
+    def require_post(self, *, actor: Any = None) -> ThreadedModelMixin:
+        """Return the chatter host a post on this row lands with, once the actor may post there.
+
+        The host is resolved through this row's chatter attachment (a merged
+        record's survivor), and its :attr:`thread_post_access` decides, for
+        ``actor`` when given and else for the bound or ambient actor; a refusal
+        raises ``PermissionDenied``. The one post gate of a user's chatter post
+        and of a message composed on the record.
+        """
+
+        attachment = self.message_thread_attachment(create=False)
+        target = attachment.require_threaded_target() if attachment is not None else self
+        if actor is not None and isinstance(target, RebacMixin):
+            target.with_actor(actor)
+        if not target.can_post():
+            raise PermissionDenied(f"Posting on {target._meta.label} requires {target.thread_post_access!r} access.")
+        return target
+
+    def can_post(self, user: AbstractBaseUser | AnonymousUser | None = None) -> bool:
         """Return whether the actor may post or react through the declared permission."""
 
-        if user is not None and getattr(user, "is_authenticated", True) is False:
+        if user is not None and not user.is_authenticated:
             return False
         return self._message_post_allowed()
 
-    def can_moderate(self, user: Any = None) -> bool:
-        """Return whether the actor may moderate comments as a record writer."""
+    def can_moderate(self, user: AbstractBaseUser | AnonymousUser | None = None) -> bool:
+        """Return whether the actor may moderate comments through the declared permission."""
 
-        if user is not None and getattr(user, "is_authenticated", True) is False:
+        if user is not None and not user.is_authenticated:
             return False
-        return self.has_access("write") if isinstance(self, RebacMixin) else True
+        return self.has_access(self.thread_moderate_access) if isinstance(self, RebacMixin) else True
 
     def _message_post_allowed(self) -> bool:
         """Return whether the ambient actor can post to this row."""

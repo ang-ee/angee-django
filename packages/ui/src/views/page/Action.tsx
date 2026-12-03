@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import type { Row } from "@angee/metadata";
-import type { ActionOutcome, ListQueryFieldArgument } from "@angee/refine";
+import type { ActionOutcome, AuthoredMutateOptions, ListQueryFieldArgument } from "@angee/refine";
 import type { CrudFilter } from "@refinedev/core";
 import type { Resolver } from "react-hook-form";
 
@@ -51,6 +51,8 @@ export interface ActionFormContext {
   selectedIds: readonly string[];
   /** Refetch the invoking record without replacing this action's collected draft. */
   refresh?: () => Promise<Row | null>;
+  /** The draft's idempotency key, given to `submit` when the action declares `idempotencyScope`. */
+  idempotencyKey?: string;
 }
 
 /** A descriptor form, including record-specific JSON Schema argument forms. */
@@ -60,9 +62,11 @@ export interface ActionFormDefinition {
   size?: DialogSize;
   defaultValues?: Record<string, unknown>;
   resolver?: Resolver<Record<string, unknown>>;
-  /** All possible fields, including inactive branches, for server issue binding. */
-  fieldNames?: readonly string[];
-  /** Consumer editors rendered inside the same React Hook Form provider. */
+  /**
+   * Consumer editors rendered inside the same React Hook Form provider. The dialog binds a refusal's
+   * reasons to the `fields` it renders; a reason under a name only these editors hold also shows
+   * on its banner.
+   */
   content?: ReactNode;
 }
 
@@ -72,8 +76,9 @@ export type ActionSubmitResult = ActionOutcome | FormSubmitResult<ActionOutcome>
 /**
  * Base shape of one typed action argument: the slice of the `FieldDescriptor`
  * vocabulary an action form actually renders (widget resolution, options,
- * label/placeholder/description) — form-lifecycle fields (`showWhen`, `prefill`,
- * `createOnly`, …) have no meaning for an action arg and are excluded.
+ * label/placeholder/description), and the declared `format` its seed reads —
+ * form-lifecycle fields (`showWhen`, `prefill`, `createOnly`, …) have no meaning
+ * for an action arg and are excluded.
  */
 interface ActionArgBase extends Pick<
   FieldDescriptor,
@@ -81,8 +86,10 @@ interface ActionArgBase extends Pick<
   | "label"
   | "widget"
   | "kind"
+  | "format"
   | "options"
   | "placeholder"
+  | "autoComplete"
   | "description"
   | "currencyField"
   | "statusDisplay"
@@ -99,8 +106,11 @@ export interface ActionScalarArg extends ActionArgBase {
   fromContext?: (context: ActionFormContext) => unknown;
 }
 
-/** A single relation-picker arg naming the target resource its options list. */
-export interface ActionRelationArg extends ActionArgBase {
+/**
+ * A single relation-picker arg naming the target resource its options list. It may decline
+ * the picker's inline edit of the selected record with the descriptor's own `relationEdit: null`.
+ */
+export interface ActionRelationArg extends ActionArgBase, Pick<FieldDescriptor, "relationEdit"> {
   argKind: "relation";
   /** Seed the saved relation from the invoking record when the dialog opens. */
   fromContext?: (context: ActionFormContext) => unknown;
@@ -178,11 +188,25 @@ interface ActionBinding {
    * A `null`/`undefined` outcome — the shape the
    * outcome extractors return when the response carries no envelope — is a
    * form-level failure, so a caller passes it through rather than inventing one.
+   * The surface running it renders a failure itself, so it passes `options` that
+   * turn refine's generic error notification off: hand them to the authored call
+   * (`ActionMutate`'s and `AuthoredMutate`'s last argument), and a transport failure
+   * is reported once.
    */
   submit?: (
     values: Record<string, unknown>,
     context: ActionFormContext,
+    options?: AuthoredMutateOptions,
   ) => ActionSubmitResult | Promise<ActionSubmitResult>;
+  /**
+   * The draft a keyed `submit` writes, named for the record it acts on (`useIdempotencyKeys`): the
+   * action dialog holds one idempotency key for it from its first attempt until an `ok` answer,
+   * gives it to `submit` as `context.idempotencyKey`, and gives the draft up when the person
+   * dismisses the dialog with nothing possibly written. While open, the dialog holds the scope
+   * (`useIdempotencyDraftOwner`). Null when the context names no draft (no record to act on): the
+   * dialog then gives `submit` no key, and a keyed `submit` refuses to send.
+   */
+  idempotencyScope?: (context: ActionFormContext) => string | null;
 }
 
 export interface ActionProps extends ActionBinding {
@@ -198,9 +222,9 @@ export interface ActionProps extends ActionBinding {
   danger?: boolean;
   /** The verb on the collected form's submit button when it differs from the trigger's label ("Run report"). */
   submitLabel?: ReactNode;
-  /** Promote a frequent record verb out of the default Actions menu. */
+  /** Explicit placement wins over `primary` and band filling. Otherwise `primary` uses the toolbar; on a saved record the form's band fills to two buttons with its own visible, unplaced, non-danger verbs in declaration order, counting verbs already on the toolbar. Inside an Actions menu every verb stays in the menu. */
   placement?: "menu" | "toolbar";
-  /** The page's one primary verb: rendered as the primary button when it is on the toolbar and visible. */
+  /** Implies toolbar placement unless explicitly placed in the menu. The first visible toolbar action declaring `primary` gets primary styling (danger verbs keep their danger tone); verbs that fill the band stay secondary. */
   primary?: boolean;
   /** Static confirmation copy, or copy derived from the loaded record; a danger verb's copy takes the danger tone. */
   confirm?: ActionConfirm | ((record: Row) => ActionConfirm);

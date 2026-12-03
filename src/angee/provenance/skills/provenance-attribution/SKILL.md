@@ -20,7 +20,7 @@ for statements. `angee.provenance` owns capture, attribution and serving; an add
 
 | File or module | Owns | Reference |
 |---|---|---|
-| `<addon>/models.py` | `HistoryMixin` composition, captured manager, `history_revert_permission`, `history_relations`, `statements` declaration | `TagManager`, `Tag` in `src/angee/tags/models.py`, `StatementSubject` in `tests/statement_models.py` |
+| `<addon>/models.py` | `HistoryMixin` composition, captured manager, `history_revert_permission`, `owned_relations`, `statements` declaration | `TagManager`, `Tag` in `src/angee/tags/models.py`, `StatementSubject` in `tests/statement_models.py` |
 | `<addon>/pyproject.toml` | `[project].dependencies = [..., "angee-provenance>=3,<4"]` | `src/angee/tags/pyproject.toml` |
 | `src/angee/provenance/contrib/angee/history.py` | `HistoryMixin`, `ModelHistory`, `HistoryDocumentMixin`, `record_history` | docstrings |
 | `src/angee/provenance/contrib/angee/managers.py`, `querysets.py` | `AngeeHistoryManager`, `AngeeHistoryUnscopedManager`, `AngeeHistoryMergeableUnscopedManager`; `AngeeHistoryQuerySet` | docstrings |
@@ -67,8 +67,8 @@ for statements. `angee.provenance` owns capture, attribution and serving; an add
    ```
 
    Without a custom queryset the mixin's defaults already bind `objects` and `_angee_base` (`HistoryMixin` in `contrib/angee/history.py`).
-   Vary only `history_revert_permission` (default `write`) and `history_relations` for owned reverse-FK document parts
-   (`Project.history_relations` in `src/angee/projects/models.py`). **Owner rule:** the mixin owns capture, redaction-safe snapshots, revert
+   Vary only `history_revert_permission` (default `write`) and `owned_relations` for owned reverse-FK document parts
+   (`Project.owned_relations` in `src/angee/projects/models.py`). **Owner rule:** the mixin owns capture, redaction-safe snapshots, revert
    admission and the table inventory; a model names only what varies ([Persistence primitives](../../../../../docs/backend/guidelines.md#persistence-primitives)).
 
 3. **Let migrations follow the swappable storage.** Django's `makemigrations` on the built runtime owns the history tables;
@@ -126,13 +126,17 @@ for statements. `angee.provenance` owns capture, attribution and serving; an add
 
    `Aspect.precedence` orders `SourceKind`s; `link="integrate.RecordLink"` and `sqid_prefix` belong to the subject source's
    declaration, donors contribute aspects only (`StatementRecords.aspects_for` in `statements.py`); `model_name=` when `<Model>Statement` is taken.
+   A mapped foreign-key member keeps the `related_name` it declares, so its target reaches the statements naming it
+   (`StatementRecords.copy_fields`); a member that declares none has no reverse accessor.
    Writes go through `instance.statements.set(...)`. **Owner rule:** [Persistence primitives](../../../../../docs/backend/guidelines.md#persistence-primitives),
    statements paragraphs; [Glossary: Statement](../../../../../docs/glossary.md#backend).
 
 7. **Retain derivation evidence.** An evidence owner declares a `DerivedFrom` child (`DecisionRecord`,
    `src/angee/decisions/models.py`; `ExtractionSource`, `src/angee/extraction/models.py`) and admits sources
    with `readable_records(refs, actors)` (standing read for every participant); frozen values travel as `EvidenceFact`
-   with a `FactAuthority`. **Owner rule:** [Glossary: Derived-from evidence](../../../../../docs/glossary.md#workflows);
+   with a `FactAuthority`. Two references name the same record when their `EvidenceReference.named_record` is equal
+   (the label without case and the public id; a pointer names a part of it), never by comparing whole references.
+   **Owner rule:** [Glossary: Derived-from evidence](../../../../../docs/glossary.md#workflows);
    edges never grant access to their targets.
 
 8. **Serve nothing new.** `history(model, id)` and `revert_changeset` live in provenance's `console` schema, resource metadata
@@ -143,7 +147,7 @@ for statements. `angee.provenance` owns capture, attribution and serving; an add
    (autouse `captured_changeset`); a test that exercises a production boundary is marked `entrypoint_boundaries` and opens
    `changeset(fresh=True)` itself (`pytestmark` in `tests/test_provenance_context.py`). Assert through `row.history.model.objects`,
    `Changeset.objects.touching(record)` and `instance.statements` (`tests/test_history.py`, `tests/test_statement_records.py`).
-   Statement sources need parties' install-tier `Rule` principals (`statement_sources` fixture).
+   Statement sources need the install-tier `Rule` principals, which `angee.provenance.testing.fixtures` loads into the session baseline.
    **Owner rule:** [source-addon test models](../../../../../docs/checks.md#source-addon-test-models).
 
 ## Do not
@@ -179,7 +183,7 @@ statement tables.
 - A queryset update writing only excluded columns records no version; an MTI child save records the child's history only ([Persistence primitives](../../../../../docs/backend/guidelines.md#persistence-primitives), "`HistoryMixin` excludes `GeneratedField`").
 - One changeset row per writing thread and actor: a pool thread needs `copy_context().run` or a `process=True` boundary ([README: Boundaries](../../README.md#boundaries)).
 - Management commands need the server launcher and provenance's `ANGEE_SERVER_COMMAND_CONTEXT` contribution; re-render an obsolete entrypoint ([README: Boundaries](../../README.md#boundaries)).
-- `history_relations` are document parts with their own capture and read gates, not arbitrary references (`HistoryMixin.history_relations` in `contrib/angee/history.py`).
+- `owned_relations` are document parts with their own capture and read gates, not arbitrary references (`PersistenceMixin.owned_relations` in `angee.base.models.persistence`).
 - Revert refuses any later touch of a row and reuses trash for created subjects; without `TrashMixin` retained references block removal ([Persistence primitives](../../../../../docs/backend/guidelines.md#persistence-primitives)).
 - A seed load, merge, revert, MCP tool call or bridge session is a distinct logical write with its own `fresh=True` boundary nested inside the entrypoint's; a write that is not a distinct unit stays under the entrypoint boundary ([README: Boundaries](../../README.md#boundaries) "Separate logical writes").
 

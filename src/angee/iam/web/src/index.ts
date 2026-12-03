@@ -8,28 +8,34 @@ import {
   RenameRecordAction,
   ResetPasswordRecordAction,
   SetActiveRecordActions,
+  SetPasswordRecordAction,
 } from "./account-actions";
+import { ChangePasswordMenuItem } from "./ChangePasswordMenuItem";
 import { ShareListChrome, ShareRecordChrome } from "./ShareAccess";
 import { enIamMessages } from "./i18n";
 import { subjectsWidget } from "./assignment-subject-widget";
 import { USER_LIST_COLUMNS, USER_LIST_PRESETS } from "./users-list";
 
 export {
+  ACCOUNT_ACTION_FIELDS,
+  AccountActionBar,
   offersAccountAction,
   useIssuePasswordAction,
   useRenameAction,
   useResetPasswordAction,
   useSetActiveActions,
-  type UserAccountAction,
+  useSetPasswordAction,
 } from "./account-actions";
 export {
   IamLoginPage,
   IAM_LOGIN_BACKGROUND_IMAGE_URLS,
   type IamLoginPageProps,
 } from "./IamLoginPage";
+export { ShareAccessTarget } from "./ShareAccessTarget";
 export { userDisplayName, type UserDisplayNameInput } from "./identity-labels";
 export { USER_SUBJECT_PREFIX, subjectUserId, userSubject } from "./subjects";
 export { ShareAccessCompact, ShareAccessDialog, ShareAccessRailGroup, useAccessRole, useAccessVisibility,
+  type FixedAccessRecipient,
   useAccessPeople, type AccessRoleContribution, type AccessPeopleState, type AccessPerson, type AccessRoleOwnerProps, type AccessRoleState, type ShareAccessDialogProps } from "./ShareAccess";
 export {
   assignmentSubjectOptions,
@@ -40,6 +46,7 @@ export {
 } from "./assignment-subjects";
 export {
   PrincipalAccessTab,
+  PrincipalGrants,
   usePrincipalAccessRecordTab,
 } from "./PrincipalAccess";
 // The managed people list mounts lazily from `@angee/iam/users` (UsersPage); its columns and presets:
@@ -79,10 +86,14 @@ const iam = defineBaseAddon({
   menus: identityMenu,
   i18n: { iam: enIamMessages },
   containers: {
+    "shell#user-menu": {
+      "iam.change-password": { sequence: 30, content: createElement(ChangePasswordMenuItem) },
+    },
     // A model's access owners register their roles and visibility for the Share panel.
     "iam#access-roles": { models: true },
     "iam#access-visibility": { models: true },
-    // Account verbs on every saved user form, each offered by the row's `account_actions`.
+    // Account actions on every saved user form, each offered by the row's `account_actions`;
+    // another addon adds its own action's child here.
     "iam.User#actions-menu": {
       "iam.set-active": {
         sequence: 5,
@@ -103,6 +114,11 @@ const iam = defineBaseAddon({
         sequence: 8,
         requiredFields: ACCOUNT_ACTION_FIELDS,
         content: createElement(ResetPasswordRecordAction),
+      },
+      "iam.set-password": {
+        sequence: 10,
+        requiredFields: ACCOUNT_ACTION_FIELDS,
+        content: createElement(SetPasswordRecordAction),
       },
     },
     // The users list's columns; other addons add seat columns by sequence.

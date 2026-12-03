@@ -1,4 +1,4 @@
-export { DialogForm, type DialogFormProps } from "./DialogForm";
+export { DialogForm, type DialogFormFooterContext, type DialogFormProps } from "./DialogForm";
 export {
   ComparisonRows,
   type ComparisonRow,
@@ -12,6 +12,11 @@ export {
   type DetailSurfaceEmptyState,
   type DetailSurfaceProps,
 } from "./DetailSurface";
+export {
+  DateTile,
+  dateTileVariants,
+  type DateTileProps,
+} from "./DateTile";
 export {
   DefinitionPair,
   definitionFromTuple,
@@ -90,6 +95,14 @@ export {
   type SettingsShellProps,
   type SurfacePanelProps,
 } from "./SurfacePanel";
+export {
+  TextDiff,
+  compareText,
+  textDiffVariants,
+  type TextChange,
+  type TextComparison,
+  type TextDiffProps,
+} from "./TextDiff";
 export {
   SurfaceHeader,
   surfaceHeaderVariants,

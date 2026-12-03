@@ -28,7 +28,7 @@ export function MountsPage(): React.ReactElement {
         <Column field="mode" />
         <Column field="lifecycle" widget="statusBadge" />
         <Column field="runtime_status" widget="statusBadge" />
-        {IntegrationSyncColumns({ fields: ["sync_stage", "last_sync_completed_at"] })}
+        {IntegrationSyncColumns()}
       </List>
     </ResourceList>
   );

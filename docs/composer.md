@@ -64,7 +64,7 @@ Custom integrations consume `django_compose.components` and
 | Native migration safeguards and retained history | `django_compose.migrations` and native Django migration commands |
 | REBAC projection and additive schema fragments | [`PermissionIntegration`](../src/angee/base/build.py) |
 | Source-local catalogue facts and resource retirement exemptions | [`CatalogueIntegration`](../src/angee/resources/build.py) |
-| Web manifest and Tailwind projection | [`WebIntegration`](../src/angee/web/build.py) |
+| Web manifest, Tailwind sources and standalone-page ingress routes | [`WebIntegration`](../src/angee/web/build.py) |
 | Database readiness and optional app preparation hooks | `django_compose.provision` |
 | URL and ASGI composition, command contexts, HTTP defaults, Uvicorn commands and connection policy | [`angee.server`](../src/angee/server/) |
 | GraphQL schema, SDL and WebSocket policy | [`schema.py`](../src/angee/graphql/schema.py) resolves and validates schema declarations; [`asgi.py`](../src/angee/graphql/asgi.py) validates WebSocket contributions; ready-phase [`SchemaIntegration`](../src/angee/graphql/sdl.py) emits SDL/metadata during compose |
@@ -76,9 +76,12 @@ Custom integrations consume `django_compose.components` and
 The project owns `settings.py` and `settings.yaml`; settings are not generated.
 `angee.base.conf.configure(globals())` uses the calling module's directory as
 its source. `ANGEE_PROJECT_DIR` may select a deployment directory. Source YAML,
-deployment YAML, an explicit `YAMLCONF_CONFFILE`, and native `YAMLCONF_*`
-environment definitions retain their provenance. No ancestor settings search is
-performed. `django-environ` owns typed service URL parsing.
+deployment YAML, the `settings_file` layer `settings.py` may declare
+(`configure(globals(), settings_file=...)`, relative to the deployment
+directory, loaded by every entrypoint and refused when absent), an explicit
+`YAMLCONF_CONFFILE`, and native `YAMLCONF_*` environment definitions retain
+their provenance. No ancestor settings search is performed. `django-environ` owns
+typed service URL parsing.
 
 The compiler owns `COMPOSE_OUTPUT_DIR`, `COMPOSE_OUTPUT_MODULE`, the derived
 `COMPOSE_ROOTS` and `COMPOSE_SNAPSHOT`, and the resulting ordered registry.
@@ -143,6 +146,13 @@ An enabled app may contribute `autoconfig.SETTINGS` and a derived
 operators such as `:append`. Keep contributions typed, deterministic and free
 of model imports. The compiler merges them in enabled dependency order.
 
+An addon's `settings(namespace)` may refuse an authored value only for a setting
+whose value its own runtime contract requires and which it documents as owned.
+It raises Django's `ImproperlyConfigured`, naming the exact edit, and every
+process stops at settings load; it never refuses on an environment or deployment
+fact it cannot own. Each refusal is tested, beside a host that makes the edit and
+starts. Messaging's [mailers](../src/angee/messaging/README.md#mailers) are the case.
+
 An addon contributes its own implementation registry entries and hooks. It does
 not replace project roots or generated-output identity. Each capability owns
 its callable validation and invocation; [`angee.base.hooks`](../src/angee/base/hooks.py)
@@ -176,6 +186,19 @@ and artifact rendering. Register dotted integration classes in
 owns deterministic publication and receipt checking. Serving code consumes
 published results and never imports an addon build adapter.
 
+An integration's output may depend only on inputs the snapshot holds: the
+selected apps, their fingerprinted files (`COMPOSE_FINGERPRINT_GLOBS`) and
+fingerprinted settings. A setting that shapes an integration's output, read
+directly or through the library it renders, is declared beside the integration,
+`"COMPOSE_FINGERPRINT_SETTINGS:append"` in the addon's autoconfig, as
+[`angee.web`](../src/angee/web/autoconfig.py) does for `ANGEE_UI` and
+[`angee.graphql`](../src/angee/graphql/autoconfig.py) for `STRAWBERRY_DJANGO`
+and `ANGEE_GRAPHQL_RESOURCE_FILTERS`. `compose --if-stale` and serving startup verify only the receipt's
+snapshot digest and owned-file bytes, never a re-render: output that follows an
+undeclared input goes stale under `compose --check` while `--if-stale` skips.
+A fingerprinted setting is structural: it is authored configuration and refused
+from the environment.
+
 ### Project migration history
 
 Each project owns ordinary Django migration files in
@@ -183,34 +206,62 @@ Each project owns ordinary Django migration files in
 native `makemigrations` compares the generated model state with the retained
 history. Review and commit schema changes before provisioning.
 
+Hosts that author their own history, `stacks/dev` and `stacks/staging`, run one job
+before provisioning: `manage.py makemigrations --adopt --no-header --wait-db 60`.
+It first [adopts](https://github.com/ang-ee/django-compose/blob/main/docs/migrations.md#adopt-a-database-whose-history-has-no-files) a database whose recorded history its migration files lack:
+a label without files gets its initial migration written as `0001_adopted`, and a
+label whose files are still there, holding only schema operations, keeps them under
+their own names. It builds what those migrations create beside the real tables in a
+transaction it always rolls back, and compares the two through Django's
+introspection. On a match it records the migrations as applied and removes the
+label's old rows; otherwise it stops with each difference and writes and records
+nothing. It then writes every pending migration of the compiler's history
+labels (less history-only and switched-off labels) under the drop guard, without
+prompting: a fresh host's whole history, an installed addon's migrations, including
+those on the models it extends, and model changes. A drop of stored data stops it.
+On dev, review and commit what it wrote; staging's history lives only on its host.
+`stacks/local` carries reviewed history and authors none.
+
 Data upgrades use native `RunPython` or `RunSQL` operations with explicit Django
 dependencies. Use the historical `apps` registry and the schema editor's database
-alias. Addon releases describe required data upgrades; the project authors them
-against its own retained history. Fresh installations need only their applicable
+alias. An addon that needs a data upgrade ships a migration template at
+`src/angee/<addon>/compose_migrations/<app_label>/<name>.py`: typed forward and
+reverse callables and a `Migration` whose operations use them, with a documented
+placeholder dependency list and never `__latest__`. The project copies the module
+into `runtime/<app_label>/migrations/`, replaces the placeholders with its own
+explicit leaves and keeps the bytes; its history stays its own. django-compose 0.1
+has no automatic runtime-migration seam, so hosts copy templates by hand, as the
+release's CHANGELOG entry directs. The addon keeps a template until the
+CHANGELOG's stated upgrade cutoff. Fresh installations need only their applicable
 initialization, not completed upgrades from older deployments.
 
 The django-compose 0.1 migration cutoff removes transition discovery, baseline
 assertions and adoption. Remove `COMPOSE_TRANSITION_SOURCE` from project settings
-and `[tool.angee.migrations.initial_baseline]` from package metadata. Previously
-shipped `compose_migrations/` files are historical upgrade assets, not compiler
-inputs. Before upgrading an existing project, inventory pending data operations
-and author any still required into its native history. Retained materialized
-migrations continue as ordinary Django files; preserve their bytes and required
-Python imports. Do not create empty origins to certify work already represented
-by the project's native history.
+and `[tool.angee.migrations.initial_baseline]` from package metadata. The compiler
+never reads `compose_migrations/`. Before upgrading an existing project, inventory
+pending data operations and author any still required into its native history.
+Retained materialized migrations continue as ordinary Django files; preserve their
+bytes and required Python imports. Do not create empty origins to certify work
+already represented by the project's native history.
 
 `MIGRATION_MODULES` is Django's routing contract. The compiler preserves tracked
 histories, including history-only apps whose source addon has been removed.
 Read-only checks never author missing packages. A disabled migration mapping
 cannot receive authored migrations or a history reset.
 
-The native drop guard refuses autodetected removal of populated storage.
-Declare a reviewed data cutover when retiring data. Resources' retirement policy
+The native drop guard refuses removal of populated storage where `makemigrations`
+autodetects it and where `migrate`, and so `provision`, is about to apply it from the
+project's history. Declare a reviewed data cutover when retiring data: the migration
+that moves or retires the data writes its removal as `IntendedRemoveField` or
+`IntendedDeleteModel` from `django_compose.operations`. Resources' retirement policy
 may exempt only rows proved seeded by the retiring owner through its ledger;
 other rows remain protected. Database aliases and routing remain Django-owned.
 `check_migrations`, `retire_history` and `reset_migration_history` are explicit
 native commands; retirement/reset require their owner-defined applied-history
-and dependency proofs. They are never routine startup repair. Preserve any
+and dependency proofs. They are never routine startup repair. The authoring job's
+`makemigrations --adopt` is the one authoring path that writes recorder rows: only
+for a label whose recorded history its files lack, only after the tables its
+migrations create match the database, and nothing at all when no label needs it. Preserve any
 historical imports still required by live migrations through narrow aliases.
 See [migration policy](backend/guidelines.md#migration-history) and the
 [migration procedure](../.agents/skills/angee-runtime/references/migrations.md).
@@ -242,7 +293,8 @@ An addon ships its own `pyproject.toml` as package data. Common metadata stays i
 - `[tool.angee.graphql]` owns schema/domain declaration overrides.
 - `AppConfig.rebac_schema` owns the permission schema path.
 - Conventional Python modules own executable contributions.
-- `web/package.json` owns web identity and external `angee.codegen` entries.
+- `web/package.json` owns web identity, external `angee.codegen` entries,
+  named `angee.assets` files and standalone `angee.pages`.
 
 Resources are resolved relative to the addon's `resources/` directory. The
 resource owner preserves canonical ledger paths and adoption keys. Removing a
@@ -271,7 +323,8 @@ After Django setup, it serves
 Django's `ASGIHandler` with the `http_mounts` and `lifespans` contributions and
 the `protocols()` mapping of enabled addons' `asgi` modules, rejects mount and
 protocol collisions, and owns async lifespan teardown. GraphQL contributes its Channels
-WebSocket protocol; MCP contributes its HTTP mount and fresh native lifespan.
+WebSocket protocol and a lifespan that warms the console's REBAC read scopes; MCP
+contributes its HTTP mount and fresh native lifespan.
 The rendered `manage.py` calls [`angee.server.management.execute`](../src/angee/server/management/__init__.py),
 which passes a `ManagementUtility` subclass to django-compose's launcher. It
 enters the `ANGEE_SERVER_COMMAND_CONTEXT` factories IAM and provenance contribute

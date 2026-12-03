@@ -29,8 +29,11 @@ conversation. The plan carries the owner map from `angee-design`, one lane per
 independent owner set, the files each lane owns (no file in two lanes), each
 lane's explicit scope (`framework` or `consumer`, as `AGENTS.md` → Repository
 Role distinguishes them), the deletion list, the dependency order between
-lanes, and the checks `docs/checks.md` requires for the composed result. Run
-`plan-reviewer` on the plan before creating lanes when the gate applies.
+lanes, and the affected checks with their execution owners and reusable evidence
+under the [verification policy](../../docs/checks.md#verification-policy). A
+dependency floor or lock change is its own lane and pull request
+([why](../../docs/checks.md#what-ci-actually-runs)). Run `plan-reviewer` on the
+plan before creating lanes when the gate applies.
 
 ## Step 2: create lanes
 
@@ -49,19 +52,17 @@ through Pull instead. Resolve conflicts at the owner named in the plan. Run the
 independent reviewers (`architecture-reviewer`, then `django-reviewer` or
 `react-reviewer` for the affected areas) on the integrated diff. Return each
 finding to the builder that owns the lane, via its lane file, and integrate the
-fix the same way; re-review every consequential fix before accepting it. Then
-run the composed checks per `docs/checks.md` and stack validation through the
-operator per `angee-runtime` against the integrated revision. Never start
-services by hand.
+fix the same way; re-review every consequential fix before accepting it. Assess
+which lane results remain valid and which new interactions need verification.
 
-## Step 4: hand out
+## Step 4: verify and hand out
 
-At integration, assign the operator run (build, migrate, provision, restart per
-`angee-runtime`) and browser or boundary acceptance per `docs/checks.md` and the
-`slice` skill's verification rules, each against the integrated revision on
-`src`. Collect that evidence into the ledger before closing a lane or the
-change. Publish only when requested or already authorized; publication is Push
-in `angee-workspace`, separate from the local hand-off.
+Assign the remaining checks under the verification policy, including operator
+validation through `angee-runtime` and browser or boundary acceptance when the
+changed behavior requires them. Never start services by hand. Collect results
+and carried evidence into the ledger before closing the change. Publish only
+when requested or already authorized; publication is Push in `angee-workspace`,
+separate from the local hand-off.
 
 ## Ledger rule
 

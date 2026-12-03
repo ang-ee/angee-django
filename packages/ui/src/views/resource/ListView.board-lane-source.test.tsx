@@ -1,8 +1,7 @@
 // @vitest-environment happy-dom
 
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
-  ModelMetadataProvider,
   ResourceQuery,
   refineResourceName,
   schemaFieldMetadataFromDataResources,
@@ -11,6 +10,8 @@ import {
 } from "@angee/metadata";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
+import { createUiTestProviders } from "../../testing";
 
 import type { BoardViewProps } from "./BoardView";
 import type { ColumnDescriptor } from "../page";
@@ -38,11 +39,6 @@ const harness = vi.hoisted(() => ({
   },
 }));
 
-vi.mock("../../i18n", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../i18n")>()),
-  useUiT: () => (key: string) => key,
-}));
-
 vi.mock("../../feedback", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../feedback")>()),
   useToast: () => harness.toast,
@@ -51,7 +47,7 @@ vi.mock("../../feedback", async (importOriginal) => ({
 vi.mock("@angee/refine", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@angee/refine")>()),
   useAuthoredQueryBatch: () => new Map(),
-  useAngeeFacets: () => ({ facets: {} }),
+  useAngeeFacets: () => ({ facets: {}, errors: {} }),
   useOperationDocuments: () => ({}),
 }));
 
@@ -106,6 +102,9 @@ vi.mock("./useBulkDelete", () => ({
 
 import { ListView } from "./ListView";
 
+const { Provider, clearClients } = createUiTestProviders({ apiUrl: "test://board-lanes" });
+afterEach(() => { cleanup(); clearClients(); });
+
 beforeEach(() => {
   harness.boardProps = null;
   harness.tableRows = [
@@ -127,8 +126,6 @@ beforeEach(() => {
   harness.refetch.mockReset();
   harness.toast.danger.mockReset();
 });
-
-afterEach(cleanup);
 
 describe("ListView board laneSource", () => {
   test("derives board lanes from the relation source in server order with empty lanes", async () => {
@@ -163,6 +160,9 @@ describe("ListView board laneSource", () => {
     expect(await screen.findByTestId("board-view")).toBeTruthy();
     expect(harness.boardProps?.resourceView.state.groupStack).toEqual([]);
     expect(harness.boardProps?.groups.map((group) => group.key)).toEqual(["stg_new", "stg_qualified", "stg_proposal"]);
+    fireEvent.click(screen.getByRole("button", { name: "Search options" }));
+    expect((await screen.findByLabelText("Active search")).textContent).toContain("Group by: Stage");
+    expect(screen.queryByRole("button", { name: "Remove Stage" })).toBeNull();
   });
 
   test("fails fast when laneSource does not resolve a relation", () => {
@@ -353,6 +353,13 @@ describe("ListView board laneSource", () => {
     await waitFor(() => expect(harness.boardProps).not.toBeNull());
     expect(harness.boardProps?.dragEnabled).toBe(false);
     expect(harness.boardProps?.onCardMove).toBeUndefined();
+
+    // On the update input, but create-only on the model: a stored card's lane is not a person's to change.
+    cleanup();
+    renderLeadBoard({ metadata: leadMetadata({ stageCreateOnly: true }) });
+    await waitFor(() => expect(harness.boardProps).not.toBeNull());
+    expect(harness.boardProps?.dragEnabled).toBe(false);
+    expect(harness.boardProps?.onCardMove).toBeUndefined();
   });
 
   test("requires the declared neighbor input to be writable before enabling drag", async () => {
@@ -439,7 +446,7 @@ describe("ListView board laneSource", () => {
     await waitFor(() => {
       expect(
         harness.boardProps?.groups.find((group) => group.key === "stg_hidden")?.label,
-      ).toBe("list.unknownValue");
+      ).toBe("Unknown");
     });
   });
 
@@ -479,7 +486,7 @@ describe("ListView board laneSource", () => {
       expect(rowIdsByLane().stg_new).toEqual(["led_1"]);
     });
     expect(harness.toast.danger).toHaveBeenCalledWith({
-      title: "board.moveFailed",
+      title: "Could not move card",
       description: "write rejected",
     });
     expect(harness.refetch).toHaveBeenCalledTimes(1);
@@ -499,7 +506,7 @@ function renderLeadBoard(options: {
     : { field: "stage" };
   const metadata = options.metadata ?? leadMetadata();
   return render(
-    <ModelMetadataProvider metadata={metadata}>
+    <Provider metadata={metadata}>
       <ListView<LeadRow>
         resource="crm.Lead"
         columns={options.columns ?? COLUMNS}
@@ -510,7 +517,7 @@ function renderLeadBoard(options: {
         cardActions={options.cardActions}
         scope="local"
       />
-    </ModelMetadataProvider>,
+    </Provider>,
   );
 }
 
@@ -556,11 +563,13 @@ function leadMetadata(
   {
     stageNullable = true,
     stageWritable = true,
+    stageCreateOnly = false,
     orderWritable = true,
     rowModel = "server",
   }: {
     stageNullable?: boolean;
     stageWritable?: boolean;
+    stageCreateOnly?: boolean;
     orderWritable?: boolean;
     rowModel?: "client" | "server";
   } = {},
@@ -595,6 +604,7 @@ function leadMetadata(
           relationObject: true,
           nullable: stageNullable,
           updatable: stageWritable,
+          ...(stageCreateOnly ? { createOnly: true } : {}),
         }),
         field("customer", {
           kind: "relation",
@@ -652,6 +662,7 @@ function field(
     relationObject: boolean;
     nullable: boolean;
     updatable: boolean;
+    createOnly: boolean;
   }> = {},
 ) {
   const kind = overrides.kind ?? "scalar";
@@ -670,6 +681,7 @@ function field(
     nullable: overrides.nullable ?? false,
     creatable: true,
     updatable: overrides.updatable ?? true,
+    ...(overrides.createOnly ? { createOnly: true } : {}),
     requiredOnCreate: false,
   };
 }

@@ -80,6 +80,14 @@ its normal outbox/precondition policy.
 
 ## History surface
 
+For source-retirement decisions, `Changeset.objects.history_written_only_by(record, predicate)`
+in [the changeset queryset](managers.py) checks a created document against a Django
+`Q` predicate on its changesets. It shares the history-row selection used by
+`touching_filter`; missing attribution refuses. The caller supplies its source
+policy and checks every [owned reference part](../base/models/merge_references.py).
+That reference owner also supplies `has_live_references`, with Statement's
+principal/current-state policy declared on [Statement](statements.py).
+
 [`schema.py`](schema.py) owns the read surface in the `console` schema. The
 `history(model, id, limit, offset)` query returns one record's closed changesets newest
 first (`RecordHistoryType { total, entries: [HistoryEntryType!]! }`), resolved through the record's own
@@ -101,8 +109,16 @@ versions of the same row join the entry. A page holds at most 100 changesets.
 
 `revert_changeset(model, id, changeset)` is the `ActionResult` verb behind an
 Activity history entry's Revert: the record's `history_revert_permission` is the one
-admission rule and `Changeset.revert()` restores. Resource metadata marks a model that keeps history with
-`history: true`, the fact [`web/`](web/) uses to read entries.
+admission rule and `Changeset.revert()` restores. It first refuses a changeset whose
+complete write boundary is not the record's, then answers with the verb's own refusals in
+band. An entry's `can_revert` is false for a changeset `ModelHistory.revert_blockers`
+refuses: a later change to a row it wrote (code `later_change`) or an earlier state no
+longer recorded (code `earlier_state_unavailable`). Those refusals name no model or key;
+the verb logs them. The list does not ask the verb's other
+refusals (each row's revert permission, a statement's own write check, a missing retained
+row or MTI parent, restoration order), which the verb still refuses in band. Resource
+metadata marks a model that keeps history with `history: true`, the fact [`web/`](web/)
+uses to read entries.
 
 [`web/`](web/) contributes the `provenance.change` Timeline kind and the history drill-in, visible on every
 saved record whose resource keeps history, and exports `RecordHistoryTimeline`

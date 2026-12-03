@@ -2,6 +2,7 @@ import {
   useAuthoredMutation,
   type AuthoredDocument,
   type AuthoredMutate,
+  type AuthoredMutateOptions,
   type DocumentData,
 } from "@angee/refine";
 import * as React from "react";
@@ -29,15 +30,18 @@ export function usePairingConnect<
 ) {
   const [pairingTarget, setPairingTarget] =
     React.useState<PairingTarget | null>(null);
+  // A pairing connect may carry a token or a phone number: keep its variables out of the mutation cache.
   const [mutate, connectState] = useAuthoredMutation(mutation, {
     invalidateModels: [CHANNEL_MODEL],
+    transient: true,
   });
   const connect = React.useCallback(
     async (
       variables?: Parameters<AuthoredMutate<TDocument>>[0],
       nextStep?: PairingNextStep,
+      options?: AuthoredMutateOptions,
     ) => {
-      const data = await mutate(variables);
+      const data = await mutate(variables, options);
       const result = data?.[resultField] as PairingMutationResult;
       const id = result?.id;
       if (id) {

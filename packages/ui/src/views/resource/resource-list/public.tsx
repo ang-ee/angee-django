@@ -58,8 +58,8 @@ export interface ResourceListCalendarSpec {
     start: Date,
     end: Date | null,
   ) => void | Promise<unknown>;
-  /** Map a selected range to the create form's seed values (quick-create). */
-  createDefaults?: (start: Date, end: Date) => Record<string, unknown>;
+  /** Map a selected range, whole days when `allDay`, to the create form's seed values (quick-create). */
+  createDefaults?: (start: Date, end: Date, allDay: boolean) => Record<string, unknown>;
 }
 
 export interface RecordSmartButtonDescriptor {
@@ -122,7 +122,7 @@ export interface ResourceListProps<TRow extends Row = Row> {
    * create, and close navigation. Do not mix with controlled record props.
    */
   routed?: boolean;
-  /** Where the form shows: beside/below the list (`"inline"`) or in a modal. */
+  /** Where the open record shows: in place of the list (`"inline"`, the default), beside it (`"split"`) or in a drawer. */
   placement?: ResourceRecordPlacement;
   /** Render a saved record with domain-owned content instead of the resource form. */
   renderRecord?: (context: ResourceRecordRenderContext) => React.ReactNode;
@@ -133,6 +133,7 @@ export interface ResourceListProps<TRow extends Row = Row> {
   /** List options forwarded to `ListView`. */
   presentation?: ListViewProps<TRow>["presentation"];
   chrome?: ListViewProps<TRow>["chrome"];
+  relatedModels?: ListViewProps<TRow>["relatedModels"];
   baseFilter?: ListViewProps<TRow>["baseFilter"];
   /** Initial editable filter for a new view; route state and saved views remain authoritative thereafter. */
   defaultFilter?: ResourceViewFilter;
@@ -155,8 +156,12 @@ export interface ResourceListProps<TRow extends Row = Row> {
   /** Declared board lanes for a relation group field; empty lanes render too. */
   laneSource?: BoardLaneSource;
   boardCard?: BoardCardSpec;
+  /** The gallery kind's declared default card fields. */
+  gallery?: ListViewProps<TRow>["gallery"];
+  /** One card renderer for the board and gallery kinds. */
+  renderCard?: ListViewProps<TRow>["renderCard"];
   fields?: ListViewProps<TRow>["fields"];
-  /** List component used for the collection surface. Defaults to the lean flat list. */
+  /** List component used for the collection surface. Defaults to `ListView`. */
   list?: ListComponent<TRow>;
   /** Form options forwarded to `FormView`. */
   returning?: FormViewProps["returning"];
@@ -191,6 +196,8 @@ export interface ResourceListProps<TRow extends Row = Row> {
    * forwarded to the list. The owning-level alternative to a `ControlBand` sibling. */
   toolbarActions?: ListViewProps<TRow>["toolbarActions"];
   cardActions?: ListViewProps<TRow>["cardActions"];
+  /** Card frame forwarded to the board and gallery kinds. */
+  cardFrame?: ListViewProps<TRow>["cardFrame"];
   emptyContent?: ListViewProps<TRow>["emptyContent"];
   className?: string;
 }

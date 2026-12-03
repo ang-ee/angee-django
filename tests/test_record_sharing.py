@@ -7,31 +7,25 @@ from typing import Any, cast
 
 import pytest
 from django.core.exceptions import ValidationError
+from django.utils import translation
+from django.utils.translation import gettext_noop
 from rebac import PermissionDenied, SubjectRef, actor_context, system_context, to_subject_ref
-from rebac.resources import model_for_resource_type
+from rebac.resources import model_for_resource_type, model_resource_type
 from rebac.schema.parser import parse_zed
 
 from angee.agents.models import Agent as AbstractAgent
 from angee.base.models import base as base_models
 from angee.base.models.identity import public_id_for
+from angee.base.permissions import RecordGrant
 from angee.graphql import sharing
 from angee.graphql.data import metadata
 from angee.graphql.sharing import RecordAccessType
 from angee.projects.models import Task
+from angee.projects.testing.fixtures import record_access_target as record_access_target
 from angee.projects.testing.models import Project
 from angee.storage.models import Drive
 from angee.workflows.models import Workflow
-from tests.conftest import create_user
-
-
-@pytest.fixture
-def record_access_target(composed_tables: None) -> tuple[Project, Any, Any]:
-    """Provide a real owner-backed resource with no actor pinned to its instance."""
-
-    owner, outsider = create_user("access-owner"), create_user("access-outsider")
-    with actor_context(owner):
-        project = Project.objects.create(title="Access contract")
-    return Project._base_manager.get(pk=project.pk), owner, outsider
+from angee.workflows.testing.models import Workflow as ConcreteWorkflow
 
 
 def test_require_access_binds_ambient_actor_until_explicitly_rebound(
@@ -113,12 +107,59 @@ def test_group_access_projects_canonical_subject_identity() -> None:
 def test_share_declarations() -> None:
     """Each model advertises only its declared, permission-gated sharing relations."""
 
-    assert AbstractAgent.get_rebac_grantable() == {"reader": "share", "editor": "share", "caller": "share_call"}
+    assert AbstractAgent.get_rebac_grantable() == {
+        "reader": "share", "editor": "share", "caller": "share_call", "instantiator": "share_instantiate",
+    }
     assert Task.get_rebac_grantable() == {"reader": "share", "editor": "share"}
     assert Drive.get_rebac_grantable() == {"editor": "share", "viewer": "share"}
     assert Workflow.get_rebac_grantable() == {
         "editor": "write", "viewer": "write", "starter": "write", "operator": "write",
     }
+
+
+def test_share_labels_are_declared_beside_the_grant(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A label is its declared source-language message; an unlabelled relation is named after itself."""
+
+    monkeypatch.setattr(Drive, "rebac_grantable", {
+        "viewer": "share",
+        "free_busy": "share",
+        "editor": RecordGrant("share", gettext_noop("Delete")),
+        # The composer renders a RecordGrant into the concrete model as this literal pair.
+        "reviewer": ("share", "Reviewer"),
+    })
+
+    assert Drive.get_rebac_grantable() == dict.fromkeys(("viewer", "free_busy", "editor", "reviewer"), "share")
+    with translation.override("fr"):
+        assert translation.gettext("Delete") == "Supprimer"
+        # The label is never translated, so metadata emitted under any active language is the same.
+        assert [Drive.record_access_label(relation) for relation in ("viewer", "free_busy", "editor", "reviewer")] == [
+            "Viewer", "Free busy", "Delete", "Reviewer",
+        ]
+    with pytest.raises(ValueError, match="does not declare grantable relation 'owner'"):
+        Drive.record_access_label("owner")
+
+
+def test_resource_metadata_carries_each_grant_relations_label(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Share reads the label from the resource metadata, which takes it from the model's declaration."""
+
+    definition = parse_zed(
+        "definition storage/drive {\n"
+        "    relation viewer: auth/user\n"
+        "    relation editor: auth/user\n"
+        "    permission share = viewer + editor\n"
+        "}\n"
+    ).get_definition("storage/drive")
+    monkeypatch.setattr(metadata, "declared_rebac_definition", lambda model: definition)
+    monkeypatch.setattr(Drive, "rebac_grantable", {
+        "viewer": "share", "editor": RecordGrant("share", gettext_noop("Can edit")),
+    })
+
+    with translation.override("fr"):
+        grantable = metadata._grantable_relations(Drive, {})
+
+    assert [(item.relation, item.label, item.permission) for item in grantable] == [
+        ("editor", "Can edit", "share"), ("viewer", "Viewer", "share"),
+    ]
 
 
 @pytest.mark.parametrize("relation,selectable", [("member", True), ("owner", False)])
@@ -196,24 +237,22 @@ def test_relation_options_require_authority_on_every_selected_record(monkeypatch
 
     target = SimpleNamespace(validate_record_access_target=lambda: None)
 
-    class ShareModel:
-        @classmethod
-        def get_rebac_grantable(cls) -> dict[str, str]:
-            return {"viewer": "share", "editor": "admin"}
-
     def authorize(_info: Any, _model: Any, target_id: str, permission: str) -> Any:
-        if target_id == "limited" and permission == "admin":
+        if target_id == "limited":
             raise ValidationError("denied")
         return target
 
-    monkeypatch.setattr(sharing, "_shareable_model", lambda _type: ShareModel)
     monkeypatch.setattr(sharing, "authorized_permission_target", authorize)
+    workflows = model_resource_type(ConcreteWorkflow)  # every relation is granted on ``write``
+    query = sharing.RecordAccessQuery()
 
-    options = sharing.RecordAccessQuery().record_access_options(None, "test/record", ["full", "limited"])
-
-    assert [(option.relation, option.permission) for option in options] == [("viewer", "share")]
+    assert [option.relation for option in query.record_access_options(None, workflows, ["full"])] == [
+        "editor", "viewer", "starter", "operator",
+    ]
+    with pytest.raises(ValidationError):  # no relation is authorized on every selected record
+        query.record_access_options(None, workflows, ["full", "limited"])
     with pytest.raises(ValueError, match="at least one"):
-        sharing.RecordAccessQuery().record_access_options(None, "test/record", [])
+        query.record_access_options(None, workflows, [])
 
 
 @pytest.mark.parametrize(

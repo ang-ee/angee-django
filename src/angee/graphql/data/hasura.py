@@ -9,24 +9,24 @@ import operator
 import types as _types
 from collections.abc import Awaitable, Callable, Hashable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from functools import cache, partial, reduce
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import strawberry
 import strawberry_django
 from asgiref.sync import sync_to_async
-from django.conf import settings
 from django.core.exceptions import BadRequest, FieldDoesNotExist, ImproperlyConfigured, ValidationError
 from django.db import models, transaction
 from django.db.models.expressions import BaseExpression, Combinable, CombinedExpression
 from django.db.models.fields.reverse_related import ForeignObjectRel
 from django.db.models.functions import Cast, Concat
 from django.db.models.lookups import Exact, In
-from django.utils.module_loading import import_string
 from rebac import PermissionDenied, RebacMixin
 from rebac.graphql.strawberry_django import optimize
 from rebac.managers import RebacQuerySet
 from strawberry.extensions import FieldExtension
+from strawberry.permission import BasePermission, PermissionExtension
 from strawberry.types import get_object_definition
 from strawberry_django.fields.types import field_type_map
 from strawberry_django.mutations import resolvers as mutation_resolvers
@@ -55,7 +55,8 @@ from strawberry_django_hasura import (
 from strawberry_django_hasura.filtering import filter_queryset, where_to_q
 from strawberry_django_hasura.inputs import comparison_for_python_type
 
-from angee.base.hooks import resolve_hooks
+from angee.base.fields import create_only_selectors
+from angee.base.hooks import resolve_hook, resolve_hooks
 from angee.base.identity import public_data_id_field
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instance_from_public_id, instances_from_public_ids, public_id_for
@@ -63,8 +64,9 @@ from angee.base.models.inputs import InputExtensionsMixin
 from angee.base.models.locks import OptimisticLockMixin, RowLockMixin
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.trash import ARCHIVE_FLAG_FIELD, TRASH_FLAG_FIELD, ArchiveMixin, TrashMixin
 from angee.base.pagination import MAX_PAGE_SIZE, valid_page_size
-from angee.base.permissions import declared_rebac_definition, relation_read_queryset
+from angee.base.permissions import declared_rebac_definition, relation_read_queryset, require_save_allowed
 from angee.base.querysets import AngeeQuerySet, row_lock_paths
 from angee.graphql.access import assert_no_gated_read_fields
 from angee.graphql.constants import PUBLIC_ID_FIELD_NAME
@@ -96,8 +98,9 @@ from angee.graphql.data.resource_fields import (
     final_required_input_wire_fields,
     final_resource_fields,
 )
-from angee.graphql.deletion import delete_by_public_id
+from angee.graphql.deletion import DeletePreview, attach_delete_preview_metadata, delete_by_public_id
 from angee.graphql.ids import PublicID, require_instance_for_id
+from angee.graphql.impl import ImplChoice, repair_impl_choices, require_impl_choices_admitted
 from angee.graphql.introspection import (
     FieldPathError,
     django_model,
@@ -200,13 +203,31 @@ class _MutationResultExtension(FieldExtension):
         return await sync_to_async(self.refetch)(row, info)
 
 
+CreationClaim = Callable[[], Any]
+"""An idempotency adapter's claim, asked at the creation's decision point: the row it replays, or ``None``.
+
+The adapter fingerprints the request's input as sent, so a backend that fills or
+changes values before it inserts still matches its retry.
+"""
+
+
+class _DeletePreviewBackend(WriteBackend, Protocol):
+    """Angee's preview extension to the native authorized-write contract."""
+
+    def delete_preview(self, info: strawberry.Info, pk: str, *, confirm: bool) -> DeletePreview: ...
+
+
 class AngeeHasuraWriteBackend:
     """Authorized write backend for Angee Hasura resources.
 
     ``strawberry-django-hasura`` owns the Hasura mutation envelope. This class
     owns the Angee write semantics inside that envelope: Django validation,
     REBAC row-scoped write targets, model save/delete signals, and returning a
-    deleted instance in Hasura's ``delete_<res>_by_pk`` shape.
+    deleted instance in Hasura's ``delete_<res>_by_pk`` shape. An insert is
+    decided on the verdict its save would reach before the row is validated;
+    an update, a save and a delete decide the target row's own permission
+    first, while per-field ``write__`` gates still run inside ``save()``, after
+    validation.
 
     Values for input-extension fields that are not model fields never reach
     strawberry-django, which would ignore them: each write persists the row,
@@ -242,6 +263,25 @@ class AngeeHasuraWriteBackend:
 
         return write_queryset(self.model)
 
+    def authorize_update(self, info: strawberry.Info, pk: str) -> Any:
+        """The update's own decision on ``pk`` before it writes, without the row lock: the row in this
+        backend's write scope (not found otherwise), then the row's own write permission.
+
+        The update makes the same decision under the lock; a surface that must answer exactly as the
+        update would, before writing anything, asks this. A subclass that adds to the update's decision
+        adds to this, and its update calls it.
+        """
+
+        del info
+        return self._write_permitted(require_instance_for_id(self.model, pk, queryset=self.write_target_queryset()), pk)
+
+    def _write_permitted(self, instance: Any, pk: str) -> Any:
+        """Refuse ``instance`` unless the actor may write it, in the update's words."""
+
+        if isinstance(instance, RebacMixin) and not instance.has_access("write"):
+            raise PermissionDenied(f"Denied: cannot write {self.model._meta.label} {pk!r}")
+        return instance
+
     def _locked_write_target(self, pk: str, values: Mapping[str, Any]) -> Any:
         """Delegate lock order to the model, then recheck this surface's write scope."""
 
@@ -252,31 +292,52 @@ class AngeeHasuraWriteBackend:
             instance = require_instance_for_id(self.model, pk, queryset=targets)
         else:
             instance = require_instance_for_id(
-                self.model, pk, queryset=targets.select_for_update(of=row_lock_paths(self.model)),
+                self.model,
+                pk,
+                queryset=targets.select_for_update(of=row_lock_paths(self.model)),
             )
-        if isinstance(instance, RebacMixin) and not instance.has_access("write"):
-            raise PermissionDenied(f"Denied: cannot write {self.model._meta.label} {pk!r}")
-        return instance
+        return self._write_permitted(instance, pk)
 
-    def create(self, info: strawberry.Info, data: dict[str, Any]) -> Any:
-        """Create one row through this backend's native insertion contract."""
+    def create(self, info: strawberry.Info, data: dict[str, Any], *, claim: CreationClaim | None = None) -> Any:
+        """Create one row through this backend's native insertion contract; ``claim`` as :meth:`insert` takes it."""
 
-        return self.insert(info, data)
+        if claim is None:
+            return self.insert(info, data)
+        return self.insert(info, data, claim=claim)
 
-    def insert(self, info: strawberry.Info, data: dict[str, Any]) -> Any:
-        """Insert one row, its declared nested child lines and input extensions atomically."""
+    def insert(self, info: strawberry.Info, data: dict[str, Any], *, claim: CreationClaim | None = None) -> Any:
+        """Insert one row, its declared nested child lines and input extensions atomically.
+
+        The row's create is decided first (:meth:`_create_row`); its lines are
+        decoded only then. ``claim`` is an idempotency adapter's: the row's
+        decision point asks it, before anything is written, and a row it
+        returns is the earlier creation, replayed as it is. A subclass whose
+        ``insert`` decides by itself asks ``claim`` at its own decision point.
+        Only a keyed insert passes ``claim``: an ``insert`` or ``_create_row``
+        override that does not take it still serves a keyless insert.
+        """
 
         data, extensions = self._split_input(data)
         line_rows = self._pop_line_rows(data) if self.lines is not None else None
+        replayed = False
+
+        def ask() -> Any:
+            nonlocal replayed
+            assert claim is not None
+            replay = claim()
+            replayed = replay is not None
+            return replay
+
         with transaction.atomic():
-            instance = self._create_row(info, data)
+            instance = self._create_row(info, data) if claim is None else self._create_row(info, data, claim=ask)
+            if replayed:
+                return instance
             if self.lines is not None and line_rows is not None:
-                lines = self._prepare_line_rows(line_rows)
                 # The caller's creation admitted this row and the lines created with it, even when
                 # the caller may not write the row afterwards: name that admission explicitly.
                 instance.replace_lines(
                     self.lines.field,
-                    lines,
+                    self._prepare_line_rows(line_rows),
                     position_field=self.lines.position_field,
                     replace=False,
                     permission="create",
@@ -284,17 +345,6 @@ class AngeeHasuraWriteBackend:
             if extensions:
                 instance.apply_input_extensions(**extensions)
         return instance
-
-    def creation_values(self, data: dict[str, Any]) -> dict[str, Any]:
-        """Return decoded creation values, including input extensions and child lines."""
-
-        data, extensions = self._split_input(data)
-        line_rows = self._pop_line_rows(data) if self.lines is not None else None
-        content = {
-            "object": {**self._decode_public_id_fields(data), **extensions},
-            "lines": self._prepare_line_rows(line_rows) if line_rows is not None else None,
-        }
-        return content
 
     def save(
         self,
@@ -322,6 +372,7 @@ class AngeeHasuraWriteBackend:
 
         if self.lines is None:
             raise ImproperlyConfigured(f"{self.model._meta.label} resource declares no editable lines.")
+        self.require_selectors_admitted(info, patch)
         with transaction.atomic():
             patch, extensions = self._split_input(patch)
             decoded = self._decode_public_id_fields(patch)
@@ -343,14 +394,53 @@ class AngeeHasuraWriteBackend:
                 instance.apply_input_extensions(**extensions)
             return instance
 
-    def _create_row(self, info: strawberry.Info, data: dict[str, Any]) -> Any:
-        """Create one row through strawberry-django's resolver and native manager."""
+    def _create_row(self, info: strawberry.Info, data: dict[str, Any], *, claim: CreationClaim | None = None) -> Any:
+        """Create one row from its write input: decode its public ids once, decide its create, then write it.
 
-        decoded_data = self._decode_public_id_fields(data)
+        ``claim`` is asked once the create is decided, before the row is
+        validated or written; a row it returns is returned instead. A factory
+        backend overrides this hook: its factory decides as it writes, so it
+        asks ``claim`` first, before calling it.
+        """
+
+        values = self._decode_public_id_fields(data)
+        self._require_create(info, values)
+        if claim is not None and (replay := claim()) is not None:
+            return replay
+        return self._create_decided(info, values)
+
+    def _require_create(self, info: strawberry.Info, values: dict[str, Any]) -> None:
+        """Decide the create of decoded ``values`` before anything validates them.
+
+        strawberry-django's resolver validates (``full_clean``) before the
+        manager's ``insert`` reaches REBAC's create gate in ``save()``, so the
+        create is decided first: the resolver's own preparation (which resolves
+        what the backend did not decode and sets many-to-many values aside)
+        gives the values the manager would build the row from, and that row is
+        rehearsed through its save
+        (:func:`~angee.base.permissions.require_save_allowed`), which sees what
+        the save sets (an owner, a scope, a user it defaults). A caller the gate
+        refuses gets the save's refusal before any field validator,
+        ``clean()``, uniqueness or constraint check runs. The rule's limit:
+        validation a model performs in its own ``save()``, before the save
+        gate, runs before the decision.
+        """
+
+        _prepared, prepared, _m2m = mutation_resolvers.prepare_create_update(
+            info=info,
+            instance=self.model(),
+            data=values,
+            key_attr=PUBLIC_ID_FIELD_NAME,
+        )
+        require_save_allowed(self.model(**prepared))
+
+    def _create_decided(self, info: strawberry.Info, values: dict[str, Any]) -> Any:
+        """Validate and persist decided ``values`` through strawberry-django's resolver and the native manager."""
+
         return mutation_resolvers.create(
             info,
             self.model,
-            decoded_data,
+            values,
             key_attr=PUBLIC_ID_FIELD_NAME,
             full_clean=True,
         )
@@ -405,10 +495,37 @@ class AngeeHasuraWriteBackend:
             prepared.append((str(public_id) if public_id else None, values))
         return prepared
 
+    def require_selectors_admitted(self, info: strawberry.Info, data: Mapping[str, Any]) -> None:
+        """Refuse a write naming a create-only selector of this model unless the create flow admits the actor.
+
+        An update that names one chooses an implementation, as its repair read does, so it asks the same
+        admission (:func:`~angee.graphql.impl.require_impl_choices_admitted`, the one owner) before the
+        update's own decision on the row: the resource's ``write_permission_classes`` (asked before the
+        resolver), the admission, then ``authorize_update`` and the model's save. A write naming none asks
+        nothing more. Code-level saves are not affected: a worker or a sync job has no request and no actor
+        to admit, and the model's own rules on the selector stand.
+        """
+
+        for name in create_only_selectors(self.model):
+            if name in data:
+                require_impl_choices_admitted(info, self.model, name)
+
     def update(
         self, info: strawberry.Info, pk: str, data: dict[str, Any], *, expected_revision: int | None = None
     ) -> Any:
-        """Patch one public-id-addressed row through the write queryset, then its input extensions."""
+        """Patch one public-id-addressed row: the selectors it names admitted first, then :meth:`_update_admitted`."""
+
+        self.require_selectors_admitted(info, data)
+        return self._update_admitted(info, pk, data, expected_revision=expected_revision)
+
+    def _update_admitted(
+        self, info: strawberry.Info, pk: str, data: dict[str, Any], *, expected_revision: int | None = None
+    ) -> Any:
+        """Patch an admitted update through the write queryset, then its input extensions.
+
+        A subclass adding to the update's own decision on the row overrides this, so the selectors' admission
+        stays first.
+        """
 
         with transaction.atomic():
             data, extensions = self._split_input(data)
@@ -432,17 +549,25 @@ class AngeeHasuraWriteBackend:
             full_clean=True,
         )
 
-    def delete(self, info: strawberry.Info, pk: str) -> Any | None:
-        """Delete one public-id-addressed row and return the deleted instance."""
+    def delete_preview(self, info: strawberry.Info, pk: str, *, confirm: bool) -> DeletePreview:
+        """Preview or confirm deletion through this backend's write target scope.
+
+        Custom deletion belongs here so the preview root and the native Hasura
+        delete share the same policy and destructive work.
+        """
 
         del info
-
-        preview = delete_by_public_id(
+        return delete_by_public_id(
             self.model,
             str(pk),
-            confirm=True,
+            confirm=confirm,
             queryset=self.write_target_queryset(),
         )
+
+    def delete(self, info: strawberry.Info, pk: str) -> Any | None:
+        """Confirm deletion and return the deleted instance, raising on blockers."""
+
+        preview = self.delete_preview(info, pk, confirm=True)
         preview.require_no_blockers()
         return preview.deleted_instance
 
@@ -477,7 +602,7 @@ class AngeeHasuraWriteBackend:
             except FieldDoesNotExist:
                 field = None
             try:
-                if getattr(field, "many_to_many", False):
+                if field is not None and field.many_to_many:
                     out[key] = (
                         [_write_public_instance(related_model, item) for item in value] if value is not None else None
                     )
@@ -507,6 +632,7 @@ def _choices_wire_value(owner_model: type[models.Model], name: str, value: Any) 
         field = owner_model._meta.get_field(name)
     except FieldDoesNotExist:
         return value
+    # django-choices-field declares choices_enum only on its enum-backed fields.
     enum = getattr(field, "choices_enum", None)
     if enum is None:
         return value
@@ -615,8 +741,11 @@ class _RelationFilterExtension(FieldExtension):
     """
 
     def __init__(
-        self, decoders: Mapping[str, Callable[[Any], Any]], source: Callable[..., Any],
-        filter_type: type, aliases: Mapping[str, str],
+        self,
+        decoders: Mapping[str, Callable[[Any], Any]],
+        source: Callable[..., Any],
+        filter_type: type,
+        aliases: Mapping[str, str],
     ) -> None:
         self.decoders = {name: decoder for name, decoder in decoders.items() if isinstance(decoder, _RelationIDDecoder)}
         self.source = source
@@ -625,14 +754,16 @@ class _RelationFilterExtension(FieldExtension):
         self.keys = {alias: path for path, alias in aliases.items()}
         self.resolved = {alias for alias, path in self.keys.items() if alias in self.decoders and "__" not in path}
         self.negation = next(
-            field.python_name for field in get_object_definition(filter_type, strict=True).fields
+            field.python_name
+            for field in get_object_definition(filter_type, strict=True).fields
             if field.graphql_name == "_not"
         )
         # An internal dataclass adapts field names only, plus each relation's raw
         # key path. The public input and native Hasura's boolean/operator
         # translation remain unchanged.
         self.aliased_type = dataclasses.make_dataclass(
-            "RelationFilter", [
+            "RelationFilter",
+            [
                 *((aliases.get(field.name, field.name), Any) for field in dataclasses.fields(filter_type)),
                 *((path, Any, dataclasses.field(default=strawberry.UNSET)) for path in aliases),
             ],
@@ -644,7 +775,11 @@ class _RelationFilterExtension(FieldExtension):
         return next_(source, info, **kwargs)
 
     async def resolve_async(
-        self, next_: Callable[..., Awaitable[Any]], source: Any, info: strawberry.Info, **kwargs: Any,
+        self,
+        next_: Callable[..., Awaitable[Any]],
+        source: Any,
+        info: strawberry.Info,
+        **kwargs: Any,
     ) -> Any:
         kwargs["where"] = await sync_to_async(self.prepare)(info, kwargs.get("where"))
         return await next_(source, info, **kwargs)
@@ -666,12 +801,14 @@ class _RelationFilterExtension(FieldExtension):
             if not dataclasses.is_dataclass(value) or isinstance(value, type):
                 return value
             if not isinstance(value, self.filter_type):
-                return dataclasses.replace(value, **{
-                    field.name: adapt(getattr(value, field.name), negated) for field in dataclasses.fields(value)
-                })
+                return dataclasses.replace(
+                    value,
+                    **{field.name: adapt(getattr(value, field.name), negated) for field in dataclasses.fields(value)},
+                )
             fields = {
                 self.aliases.get(field.name, field.name): adapt(
-                    getattr(value, field.name), negated or field.name == self.negation,
+                    getattr(value, field.name),
+                    negated or field.name == self.negation,
                 )
                 for field in dataclasses.fields(value)
             }
@@ -691,20 +828,27 @@ class _RelationFilterExtension(FieldExtension):
             for name, items in comparisons.items():
                 operands = [
                     (item, field.name, getattr(item, field.name))
-                    for item in items for field in dataclasses.fields(item)
+                    for item in items
+                    for field in dataclasses.fields(item)
                     if field.name != "is_null" and getattr(item, field.name) not in (None, strawberry.UNSET)
                 ]
                 values = {
-                    str(value) for _, _, operand in operands
+                    str(value)
+                    for _, _, operand in operands
                     for value in (operand if isinstance(operand, list) else [operand])
                 }
                 resolved = self.decoders[name].resolve(values, reading) if values else {}
                 missing = _DecodedRelationID(_UnresolvedRelationID())
                 for item, attribute, operand in operands:
-                    setattr(item, attribute, (
-                        [resolved.get(str(value), missing) for value in operand]
-                        if isinstance(operand, list) else resolved.get(str(operand), missing)
-                    ))
+                    setattr(
+                        item,
+                        attribute,
+                        (
+                            [resolved.get(str(value), missing) for value in operand]
+                            if isinstance(operand, list)
+                            else resolved.get(str(operand), missing)
+                        ),
+                    )
         for adapted, alias, item in positive:
             match, whole = _key_match(item)
             setattr(adapted, self.keys[alias], match)
@@ -726,7 +870,8 @@ def _key_match(comparison: Any) -> tuple[Any, bool]:
 
     operators = {field.name: getattr(comparison, field.name) for field in dataclasses.fields(comparison)}
     identity = {
-        name for name in ("eq", "in_")
+        name
+        for name in ("eq", "in_")
         if name in operators and operators[name] is not None and operators[name] is not strawberry.UNSET
     }
     if not identity:
@@ -762,6 +907,7 @@ def _relation_filter_decoders(
         related = field.related_model
         if public_data_id_field(related) is None:
             continue
+        # Django to-one fields expose target_field; to-many relations do not.
         target = getattr(field, "target_field", None)
         if target is not None and not target.primary_key and name not in decoders:
             raise ImproperlyConfigured(
@@ -785,7 +931,7 @@ def _public_id_field_models(
             field = model._meta.get_field(name)
         except FieldDoesNotExist as error:
             raise ImproperlyConfigured(f"{model._meta.label} public id field {name!r} does not exist.") from error
-        related_model = getattr(field, "related_model", None)
+        related_model = field.related_model
         if not isinstance(related_model, type) or not issubclass(related_model, models.Model):
             raise ImproperlyConfigured(f"{model._meta.label} public id field {name!r} must be a relation.")
         related[name] = related_model
@@ -991,14 +1137,19 @@ def _declared_aliases(
                         f"{model._meta.label} sortable alias {name!r} must compose F, Value, Func or arithmetic."
                     )
             assert_no_gated_read_fields(
-                model, paths, f"sortable alias {name!r}", "field-gated reads cannot be query axes",
+                model,
+                paths,
+                f"sortable alias {name!r}",
+                "field-gated reads cannot be query axes",
                 definition_for=declared_rebac_definition,
             )
             expression = models.ExpressionWrapper(
-                expression, output_field=expression.resolve_expression(model._default_manager.all().query).output_field,
+                expression,
+                output_field=expression.resolve_expression(model._default_manager.all().query).output_field,
             )
             aliases[name] = SortAlias(
-                f"_angee_sort_{name}", partial(_sortable_alias_expression, expression, tuple(sorted(paths))),
+                f"_angee_sort_{name}",
+                partial(_sortable_alias_expression, expression, tuple(sorted(paths))),
             )
             filters[name] = (expression, tuple(sorted(paths)))
     return aliases, filters
@@ -1035,7 +1186,9 @@ def _declared_filter_expressions(
 
 
 def _check_filter_expression_names(
-    model: type[models.Model], names: Iterable[str], existing_filters: set[str],
+    model: type[models.Model],
+    names: Iterable[str],
+    existing_filters: set[str],
 ) -> None:
     """Keep computed filters additive to model fields, resource filters and Hasura combinators."""
 
@@ -1073,7 +1226,8 @@ def with_filter_aliases[M: models.Model](queryset: models.QuerySet[M]) -> models
         if name in queryset.query.annotations:
             continue
         projected[name] = _scalar_alias_expression(
-            queryset, _sortable_alias_expression(expression, paths, None, queryset),
+            queryset,
+            _sortable_alias_expression(expression, paths, None, queryset),
         )
     return queryset.alias(**projected) if projected else queryset
 
@@ -1123,6 +1277,7 @@ def _relation_group_key_encoders(
 
     encoders: dict[str, Callable[[Any], Any]] = {}
     for path, field in _relation_axis_fields(model, paths).items():
+        # Django to-one fields expose target_field; to-many relations do not.
         target = getattr(field, "target_field", None)
         if target is not None and not target.primary_key:
             raise ImproperlyConfigured(
@@ -1144,15 +1299,28 @@ class _FilterInputExtension(FieldExtension):
     def __init__(self, base: type, donor: type | None, aliases: Mapping[str, str]) -> None:
         self.base = base
         self.aliases = aliases
-        self.combined = base if donor is None else dataclasses.make_dataclass(
-            f"{base.__name__}WithExpressions", [], bases=(base, donor), kw_only=True,
+        self.combined = (
+            base
+            if donor is None
+            else dataclasses.make_dataclass(
+                f"{base.__name__}WithExpressions",
+                [],
+                bases=(base, donor),
+                kw_only=True,
+            )
         )
-        self.mapped = dataclasses.make_dataclass(
-            f"{base.__name__}Columns",
-            [(aliases.get(field.name, field.name), Any, dataclasses.field(default=strawberry.UNSET))
-             for field in dataclasses.fields(self.combined)],
-            kw_only=True,
-        ) if aliases else self.combined
+        self.mapped = (
+            dataclasses.make_dataclass(
+                f"{base.__name__}Columns",
+                [
+                    (aliases.get(field.name, field.name), Any, dataclasses.field(default=strawberry.UNSET))
+                    for field in dataclasses.fields(self.combined)
+                ],
+                kw_only=True,
+            )
+            if aliases
+            else self.combined
+        )
 
     def map_arguments(self, kwargs: dict[str, Any]) -> dict[str, Any]:
         return {key: self._value(value) for key, value in kwargs.items()}
@@ -1165,17 +1333,21 @@ class _FilterInputExtension(FieldExtension):
 
     def _value(self, value: Any) -> Any:
         if isinstance(value, self.base):
-            return self.mapped(**{
-                self.aliases.get(field.name, field.name): self._value(getattr(value, field.name, strawberry.UNSET))
-                for field in dataclasses.fields(self.combined)
-            })
+            return self.mapped(
+                **{
+                    self.aliases.get(field.name, field.name): self._value(getattr(value, field.name, strawberry.UNSET))
+                    for field in dataclasses.fields(self.combined)
+                }
+            )
         if isinstance(value, list):
             return [self._value(item) for item in value]
         return value
 
 
 def _resource_filter_annotation(
-    source: Callable[[strawberry.Info], models.QuerySet[Any]], expression: Any, info: strawberry.Info,
+    source: Callable[[strawberry.Info], models.QuerySet[Any]],
+    expression: Any,
+    info: strawberry.Info,
 ) -> Any:
     """Resolve a contributed scalar for the actor loading the resource node."""
     queryset = source(info)
@@ -1183,7 +1355,9 @@ def _resource_filter_annotation(
 
 
 def row_annotations(
-    row: models.Model, annotations: Mapping[str, Any], queryset: models.QuerySet[Any],
+    row: models.Model,
+    annotations: Mapping[str, Any],
+    queryset: models.QuerySet[Any],
 ) -> dict[str, Any]:
     """Return each named annotation for ``row``: the optimizer's value, else one read for this row.
 
@@ -1201,7 +1375,10 @@ def row_annotations(
 
 
 def _resource_filter_value(
-    name: str, source: Callable[[strawberry.Info], models.QuerySet[Any]], expression: Any, output: Any,
+    name: str,
+    source: Callable[[strawberry.Info], models.QuerySet[Any]],
+    expression: Any,
+    output: Any,
 ) -> Callable[..., Any]:
     """Resolve a contributed scalar from the optimizer's annotation, or read it for one row.
 
@@ -1221,7 +1398,9 @@ def _resource_filter_value(
 
 
 def _resource_filter_projection(
-    node: type, model: type[models.Model], expressions: tuple[tuple[str, Any], ...],
+    node: type,
+    model: type[models.Model],
+    expressions: tuple[tuple[str, Any], ...],
     source: Callable[[strawberry.Info], models.QuerySet[Any]],
 ) -> type:
     """Native type extensions expose contributed filters as readable badge values."""
@@ -1304,12 +1483,17 @@ def _group_bucket_drills(
         if axis is None:
             raise ValueError(f"{model._meta.label} has no group axis {path!r}.")
         if axis.kind != "relation" and any(
-            other != path and path.startswith(f"{other}__") and getattr(axes.get(other), "kind", None) == "relation"
+            other != path and path.startswith(f"{other}__") and other in axes and axes[other].kind == "relation"
             for other in selected
         ):
             continue
-        drill = axis.drill if granularity is None else next(
-            (item.drill for item in axis.extractions if item.name == granularity.value), None,
+        drill = (
+            axis.drill
+            if granularity is None
+            else next(
+                (item.drill for item in axis.extractions if item.name == granularity.value),
+                None,
+            )
         )
         if drill is None:
             raise ValueError(f"{model._meta.label} group axis {path!r} has no drill, so its groups carry no rows.")
@@ -1334,7 +1518,9 @@ class _GroupPartition:
 
 
 def _group_partition(
-    model: type[models.Model], drills: Sequence[DataQueryDrill], keys: Sequence[Any],
+    model: type[models.Model],
+    drills: Sequence[DataQueryDrill],
+    keys: Sequence[Any],
 ) -> _GroupPartition:
     """Select every bucket of the groups page by its drills over the list read's redacted values."""
 
@@ -1353,7 +1539,9 @@ def _group_partition(
 
 
 def _drill_partition(
-    model: type[models.Model], drill: DataQueryDrill, keys: Sequence[Any],
+    model: type[models.Model],
+    drill: DataQueryDrill,
+    keys: Sequence[Any],
 ) -> tuple[models.Q, BaseExpression | models.F, BaseExpression | models.F, list[Any]]:
     """One drill's predicate over every group, its partition and key expressions, and each group's value."""
 
@@ -1368,7 +1556,8 @@ def _drill_partition(
             span = getattr(key, cast(str, drill.range_key))
             start, end = span.from_, span.to
             if isinstance(field, models.DateField) and not isinstance(field, models.DateTimeField):
-                start, end = start.date(), end.date()
+                # A date-only column compares dates; a span may already carry them.
+                start, end = (value.date() if isinstance(value, datetime) else value for value in (start, end))
             if (start, end) not in spans:
                 spans.append((start, end))
             values.append(spans.index((start, end)))
@@ -1390,7 +1579,8 @@ def _drill_partition(
         # A missing key and a JSON null are one bucket, so both rank as SQL null; the
         # key itself is read through the native key transform, which decodes either as None.
         partition: BaseExpression | models.F = models.Case(
-            models.When(missing, then=models.Value(None)), default=expression,
+            models.When(missing, then=models.Value(None)),
+            default=expression,
         )
     elif drill.kind == "identity":
         # A relation compares its redacted key alias, as relation filters and groups do.
@@ -1466,7 +1656,8 @@ def _first_rows_per_group(
         raise ImproperlyConfigured(f"{queryset.model._meta.label} group rows need an Angee queryset.")
     model = queryset.model
     ordering = cast(
-        list[str | models.Expression | models.F], [*queryset.query.order_by] or [*model._meta.ordering],
+        list[str | models.Expression | models.F],
+        [*queryset.query.order_by] or [*model._meta.ordering],
     )
     if not any(_orders_by_pk(model, term) for term in ordering):
         ordering.append("pk")
@@ -1476,11 +1667,7 @@ def _first_rows_per_group(
         .first_per_group(*partition.partitions, order_by=ordering, limit=limit)
         .values("pk")
     )
-    kept = (
-        queryset.filter(pk__in=ranked)
-        .annotate(**partition.keys)
-        .order_by(*ordering)
-    )
+    kept = queryset.filter(pk__in=ranked).annotate(**partition.keys).order_by(*ordering)
     pages: list[list[Any]] = [[] for _ in range(groups)]
     for row in optimize_selection(kept, info):
         group = partition.index.get(tuple(_bucket_value(getattr(row, name)) for name in names))
@@ -1489,14 +1676,27 @@ def _first_rows_per_group(
     return pages
 
 
+def _with_create_only_selectors(model: type[models.Model], declared: Sequence[str] | None) -> list[str] | None:
+    """The update allowlist ``declared``, joined by the model's create-only selectors it lacks.
+
+    A create-only selector (:func:`angee.base.fields.create_only_selectors`) changes only when its
+    model's save allows it (a repair), so the update input always carries it and the model decides.
+    No allowlist (``None``) already means every editable column, the selectors among them.
+    """
+
+    if declared is None:
+        return None
+    named = list(declared)
+    return [*named, *(name for name in create_only_selectors(model) if name not in named)]
+
+
 def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative builder.
     node: type,
     *,
     model: type[models.Model],
     name: str | None = None,
     filterable: Sequence[str],
-    filter_expressions: Mapping[str, BaseExpression | Callable[[models.QuerySet[Any]], BaseExpression]]
-    | None = None,
+    filter_expressions: Mapping[str, BaseExpression | Callable[[models.QuerySet[Any]], BaseExpression]] | None = None,
     record_ref_filters: tuple[str, str] | None = None,
     record_ref_requires_read: bool = False,
     sortable: Sequence[str],
@@ -1515,6 +1715,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     get_queryset: Callable[[strawberry.Info], models.QuerySet[Any]] | None = None,
     get_aggregate_queryset: Callable[[strawberry.Info], models.QuerySet[Any]] | None = None,
     write_backend: WriteBackend | None = None,
+    write_permission_classes: Sequence[type[BasePermission]] = (),
     id_decode: Callable[[Any], Any] | None = None,
     id_column: str = "pk",
     model_label: str | None = None,
@@ -1540,6 +1741,27 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     ``public_id_fields``. Those fields supply the native input/filter decoders;
     explicit ``field_id_decode`` entries override their scalar conversion.
 
+    An update input always carries the model's create-only implementation selectors
+    (:func:`_with_create_only_selectors`); the model's save refuses a change to one except
+    while its stored key is not registered, and the resource metadata publishes them.
+
+    ``write_permission_classes`` are the resource's own admission of a write, beside the row's:
+    Strawberry permission classes the insert, update and save roots ask before their write backend
+    (an administrator-only resource names IAM's ``ADMIN_PERMISSION_CLASSES``).
+
+    A resource with an update root over a model with a create-only implementation selector also
+    generates ``<res>_repair_choices(id, field)``, its repair read (:func:`_attach_repair_choices`).
+
+    ``delete=True`` also generates ``<res>_delete(id, confirm=False)`` and its
+    delete-preview metadata. The active write backend must implement
+    ``delete_preview``; an override of ``delete`` must define it as well, keeping
+    both roots on the same deletion policy.
+
+    Models composing ``TrashMixin`` or ``ArchiveMixin`` contribute their flag
+    through a native node type extension when it is not already declared.
+    The archive flag is also filterable. These read capabilities do not change
+    the resource's explicit write fields; field-gated automatic reads fail closed.
+
     ``lines=HasuraLines(field="lines", model=...)`` (F6) declares an editable
     child-lines relation: the insert surface rides the upstream nested-insert
     shape (``insert_<res>_one(object: {..., lines: {data: [...]}})``) and an
@@ -1559,9 +1781,10 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
 
     ``record_representation`` selects the readable String field generic record
     and relation surfaces use as their human label after final GraphQL naming.
-    ``record_search_fields`` declares the readable filterable String fields relation
-    pickers search together; resources that omit it retain the standard single
-    representation-field search.
+    ``record_search_fields`` declares readable filterable String paths for list
+    search and relation pickers. Nested to-one paths use the resource's native
+    filter names and emit canonical query paths. Resources that omit it retain
+    the standard single representation-field search.
     ``context_fields`` declares the readable fields whose native widgets render
     the compact record-header facts line.
 
@@ -1589,6 +1812,23 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     boolean combinators.
     """
 
+    node_definition = get_object_definition(node, strict=True)
+    node_fields = {field.python_name for field in node_definition.fields}
+    lifecycle_fields = [
+        name
+        for mixin, name in ((TrashMixin, TRASH_FLAG_FIELD), (ArchiveMixin, ARCHIVE_FLAG_FIELD))
+        if issubclass(model, mixin) and name not in node_fields
+    ]
+    assert_no_gated_read_fields(
+        model,
+        lifecycle_fields,
+        "hasura_model_resource lifecycle fields",
+        "automatic lifecycle projections cannot expose field-gated reads",
+        definition_for=declared_rebac_definition,
+    )
+    if issubclass(model, ArchiveMixin):
+        filterable = tuple(dict.fromkeys((*filterable, ARCHIVE_FLAG_FIELD)))
+
     model_aliases, model_filter_aliases = _declared_aliases(cast(Hashable, model))
     expressions = dict(filter_expressions or {})
     contributed_filters: dict[str, Any] = {}
@@ -1615,27 +1855,42 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
         if model_name == id_name or set(record_ref_filters) & claimed:
             raise ImproperlyConfigured("Record-reference filter names must be distinct and unclaimed.")
         reference = model.record_ref_field()
-        expressions.update({
-            model_name: Concat(
-                f"{reference.ct_field}__app_label", models.Value("."), f"{reference.ct_field}__model",
-                output_field=models.CharField(),
-            ),
-            id_name: Cast(reference.fk_field, output_field=models.CharField()),
-        })
+        expressions.update(
+            {
+                model_name: Concat(
+                    f"{reference.ct_field}__app_label",
+                    models.Value("."),
+                    f"{reference.ct_field}__model",
+                    output_field=models.CharField(),
+                ),
+                id_name: Cast(reference.fk_field, output_field=models.CharField()),
+            }
+        )
         field_id_decode = {
-            **(field_id_decode or {}), model_name: str.lower, id_name: model.record_public_id_operand,
+            **(field_id_decode or {}),
+            model_name: str.lower,
+            id_name: model.record_public_id_operand,
         }
     container_scopes = set(declared_hasura_resource_fields(model, "hasura_container_scope_fields"))
     # Caller-owned computed filters name themselves in filterable; extension
     # declarations must not replace any filter the resource already owns.
     _check_filter_expression_names(
-        model, expressions,
+        model,
+        expressions,
         (set(filterable) | container_scopes) - set(filter_expressions or {}) - set(record_ref_filters or ()),
     )
-    filterable = tuple(dict.fromkeys((
-        *filterable, *contributed_filters, *sorted(container_scopes), *model_filter_aliases,
-        *declared_expressions, *(record_ref_filters or ()),
-    )))
+    filterable = tuple(
+        dict.fromkeys(
+            (
+                *filterable,
+                *contributed_filters,
+                *sorted(container_scopes),
+                *model_filter_aliases,
+                *declared_expressions,
+                *(record_ref_filters or ()),
+            )
+        )
+    )
     if collisions := model_aliases.keys() & (sortable_aliases or {}).keys():
         raise ImproperlyConfigured(f"{model._meta.label} declares duplicate sortable aliases: {sorted(collisions)}.")
     sortable = tuple(dict.fromkeys((*sortable, *model_aliases)))
@@ -1663,10 +1918,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     )
     for path in sorted(container_scopes):
         field = require_field_for_path(model, path)
-        if (
-            "__" not in path or field.is_relation
-            or path in {*sortable, *active_groupable, *aggregatable}
-        ):
+        if "__" not in path or field.is_relation or path in {*sortable, *active_groupable, *aggregatable}:
             raise ImproperlyConfigured(
                 f"{model._meta.label}.{path}: container scope keys must be filter-only related scalars."
             )
@@ -1700,7 +1952,8 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             if record_ref_requires_read and name in (record_ref_filters or ()):
                 expression = models.Case(
                     models.When(_angee_record_readable=True, then=expression),
-                    default=models.Value(None), output_field=expression.output_field,
+                    default=models.Value(None),
+                    output_field=expression.output_field,
                 )
             aliases[name] = expression
         return queryset.alias(**aliases) if aliases else queryset
@@ -1727,15 +1980,17 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
         }
     resource_write_backend = active_write_backend
     insert_arguments = None
-    adapter_path = getattr(settings, "ANGEE_GRAPHQL_WRITE_BACKEND_ADAPTER", "")
-    if insert and adapter_path:
-        resource_write_backend, insert_arguments = import_string(adapter_path)(model, active_write_backend)
+    write_adapter = resolve_hook("ANGEE_GRAPHQL_WRITE_BACKEND_ADAPTER") if insert else None
+    if write_adapter is not None:
+        resource_write_backend, insert_arguments = write_adapter(model, active_write_backend)
+    if update:
+        updatable = _with_create_only_selectors(model, updatable if updatable is not None else writable)
     declared_writable = [seq for seq in (writable, insertable, updatable) if seq is not None]
     _check_writable_relations_decoded(
         model,
         writable=[name for seq in declared_writable for name in seq] if declared_writable else None,
         id_column=id_column,
-        declared={*(field_id_decode or {}), *getattr(active_write_backend, "public_id_fields", {})},
+        declared=field_id_decode or {},
         surface=f"resource {resource_name!r}",
     )
     if lines is not None:
@@ -1764,8 +2019,11 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     relation_filter_aliases = {path: _relation_axis_alias(path) for path in _relation_axis_fields(model, filterable)}
     field_id_decode = {
         **(field_id_decode or {}),
-        **{alias: field_id_decode[path] for path, alias in relation_filter_aliases.items()
-           if field_id_decode is not None and path in field_id_decode},
+        **{
+            alias: field_id_decode[path]
+            for path, alias in relation_filter_aliases.items()
+            if field_id_decode is not None and path in field_id_decode
+        },
     }
     active_json_paths = dict(json_paths or {})
     filter_lookups = resource_filter_lookups(model, model_filters)
@@ -1788,20 +2046,31 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             if len(drills) > 1:
                 raise BadRequest("Group rows carry one group axis; group by one field to page its rows.")
             predicate = where_to_q(
-                batch.where, id_column=id_column, id_decode=id_decode,
-                field_decoders=field_id_decode, lookups=filter_lookups,
+                batch.where,
+                id_column=id_column,
+                id_decode=id_decode,
+                field_decoders=field_id_decode,
+                lookups=filter_lookups,
             )
             queryset = filter_queryset(read_queryset(batch.info), predicate, prepare_queryset=prepare_filters)
             order_by = batch.arguments.get("order_by")
             queryset = prepare_sort_aliases(
-                queryset, order_by, info=batch.info, id_column=id_column, sortable_aliases=sortable_aliases,
+                queryset,
+                order_by,
+                info=batch.info,
+                id_column=id_column,
+                sortable_aliases=sortable_aliases,
             )
             queryset = apply_ordering(queryset, order_by, id_column=id_column, sortable_aliases=sortable_aliases)
             partition = _group_partition(model, drills, [group.key for group in batch.groups])
             # A drill through a declared filter expression reads that expression's alias.
             queryset = prepare_filters(queryset, partition.predicate)
             return _first_rows_per_group(
-                queryset, partition, groups=len(batch.groups), info=batch.info, limit=limit,
+                queryset,
+                partition,
+                groups=len(batch.groups),
+                info=batch.info,
+                limit=limit,
             )
 
         group_fields = {"rows": group_rows_field(node, group_rows)}
@@ -1838,10 +2107,26 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
         id_decode=id_decode,
         id_column=id_column,
     )
+    if update and create_only_selectors(model):
+        resource = _attach_repair_choices(
+            resource, model=model, write_backend=active_write_backend,
+            write_permission_classes=tuple(write_permission_classes),
+        )
+    if lifecycle_fields:
+        resource.types.append(
+            strawberry_django.type(model, name=node_definition.name, extend=True, fields=lifecycle_fields)(
+                type(f"{node_definition.name}ResourceLifecycle", (), {}),
+            )
+        )
     if contributed_filters:
-        resource.types.append(_resource_filter_projection(
-            node, model, tuple(contributed_filters.items()), source_read_queryset,
-        ))
+        resource.types.append(
+            _resource_filter_projection(
+                node,
+                model,
+                tuple(contributed_filters.items()),
+                source_read_queryset,
+            )
+        )
     if relation_sort_aliases:
         assert resource.order_by_type is not None
         wire_names = {alias: path for path, alias in relation_sort_aliases.items()}
@@ -1863,15 +2148,21 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
         non_null_filter_fields = tuple(
             key for key in (*(filter_expressions or {}), *declared_expressions) if not output_fields[key].null
         )
-        donor = type(f"{filter_name}Expressions", (), {
-            "__annotations__": {
-                key: comparison_for_python_type(
-                    field_type_map[type(output_field)], public_id=key in (field_id_decode or {}),
-                ) | None
-                for key, output_field in output_fields.items()
+        donor = type(
+            f"{filter_name}Expressions",
+            (),
+            {
+                "__annotations__": {
+                    key: comparison_for_python_type(
+                        field_type_map[type(output_field)],
+                        public_id=key in (field_id_decode or {}),
+                    )
+                    | None
+                    for key, output_field in output_fields.items()
+                },
+                **{key: strawberry.field(name=key, default=strawberry.UNSET) for key in expressions},
             },
-            **{key: strawberry.field(name=key, default=strawberry.UNSET) for key in expressions},
-        })
+        )
         donor = strawberry.input(donor, name=filter_name, extend=True)
         resource.types.append(donor)
         adapter = _FilterInputExtension(resource.filter_type, donor, {})
@@ -1886,17 +2177,35 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
         for graphql_field in get_object_definition(resource.query, strict=True).fields:
             if any(argument.python_name == "where" for argument in graphql_field.arguments):
                 graphql_field.extensions.append(
-                    relation_filter if graphql_field.graphql_name == resource.list_root else _RelationFilterExtension(
-                        field_id_decode, source_aggregate, filter_type, relation_filter_aliases,
+                    relation_filter
+                    if graphql_field.graphql_name == resource.list_root
+                    else _RelationFilterExtension(
+                        field_id_decode,
+                        source_aggregate,
+                        filter_type,
+                        relation_filter_aliases,
                     )
                 )
     if lines is not None:
         resource = _attach_lines_save(resource, node=node, lines=lines, write_backend=active_write_backend)
+    if delete:
+        resource = _attach_delete_preview(
+            resource,
+            node=node,
+            model=model,
+            write_backend=active_write_backend,
+            model_label=model_label,
+            public_id_field=public_id_field,
+        )
     result_roots = {resource.insert_one_root, resource.update_by_pk_root}
     if lines is not None:
         result_roots.add(f"{resource.name}_save")
     for graphql_field in get_object_definition(resource.mutation, strict=True).fields:
         if graphql_field.python_name in result_roots:
+            if write_permission_classes:
+                graphql_field.extensions.insert(0, PermissionExtension(
+                    permissions=[permission() for permission in write_permission_classes],
+                ))
             graphql_field.extensions.append(_MutationResultExtension(read_queryset))
 
     def compile_filter(where: Any) -> Callable[[Any], Any]:
@@ -1904,21 +2213,28 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
         if adapter is not None:
             where = adapter.map_arguments({"where": where})["where"]
         predicate = where_to_q(
-            where, id_column=id_column, id_decode=id_decode,
+            where,
+            id_column=id_column,
+            id_decode=id_decode,
             # Validate operators now; related identities require the executing
             # queryset's actor and are resolved afresh when the filter is used.
             field_decoders={
-                name: decoder for name, decoder in field_id_decode.items()
+                name: decoder
+                for name, decoder in field_id_decode.items()
                 if not isinstance(decoder, _RelationIDDecoder)
-            }, lookups=filter_lookups,
+            },
+            lookups=filter_lookups,
         )
 
         def apply(queryset: models.QuerySet[Any]) -> models.QuerySet[Any]:
             active = predicate
             if relation_filter is not None:
                 active = where_to_q(
-                    relation_filter.prepare_queryset(queryset, where), id_column=id_column, id_decode=id_decode,
-                    field_decoders=field_id_decode, lookups=filter_lookups,
+                    relation_filter.prepare_queryset(queryset, where),
+                    id_column=id_column,
+                    id_decode=id_decode,
+                    field_decoders=field_id_decode,
+                    lookups=filter_lookups,
                 )
             return filter_queryset(prepare_queryset(queryset), active, prepare_queryset=prepare_filters)
 
@@ -1953,9 +2269,9 @@ def _is_writable_relation(field: Any) -> bool:
 
     if not isinstance(field, models.Field):
         return False  # a reverse accessor is never a client-settable column
-    if not (is_to_one_relation(field) or getattr(field, "many_to_many", False)):
+    if not (is_to_one_relation(field) or field.many_to_many):
         return False
-    return bool(getattr(field, "many_to_many", False) or getattr(field, "editable", False))
+    return bool(field.many_to_many or field.editable)
 
 
 def _check_writable_relations_decoded(
@@ -2027,6 +2343,103 @@ def _nested_inserts(lines: HasuraLines) -> list[NestedInsert]:
     ]
 
 
+def _attach_repair_choices(
+    resource: HasuraResource,
+    *,
+    model: type[models.Model],
+    write_backend: WriteBackend,
+    write_permission_classes: tuple[type[BasePermission], ...],
+) -> HasuraResource:
+    """Generate ``<res>_repair_choices(id, field)``, the resource's repair read, beside its update.
+
+    What choosing each implementation of one of the model's create-only selectors sets on the record
+    ``id`` (the config each carries over), gated as :func:`angee.graphql.impl.repair_impl_choices` says:
+    the create flow's admission, this resource's ``write_permission_classes``, then its write backend's
+    ``authorize_update``. It rides the resource's query type, so a schema exposes it where it takes the
+    resource; composition refuses one that would expose it without the update root.
+    """
+
+    authorize_update = getattr(write_backend, "authorize_update", None)
+    if not callable(authorize_update):
+        raise ImproperlyConfigured(
+            f"{model._meta.label} has a create-only selector and an update root, so its resource generates "
+            f"a repair read: {type(write_backend).__name__} must implement authorize_update(info, pk)."
+        )
+    root = f"{resource.name}_repair_choices"
+
+    def resolve_repair_choices(self: Any, info: strawberry.Info, id: PublicID, field: str) -> list[ImplChoice]:
+        return repair_impl_choices(
+            info, model, field, str(id),
+            write_permission_classes=write_permission_classes, authorize_update=authorize_update,
+        )
+
+    holder = strawberry.type(
+        type(
+            f"{resource.name}__repair_choices_query",
+            (),
+            {root: strawberry.field(resolver=resolve_repair_choices, name=root, description=(
+                "What choosing each implementation of this resource's create-only selector `field` sets on the "
+                "record `id` (a repair): the config each carries over. Read by an actor the create flow's "
+                "choices read admits who may update that record."
+            ))},
+        )
+    )
+    name = get_object_definition(resource.query, strict=True).name
+    query = strawberry.type(type(f"{resource.name}__query", (resource.query, holder), {}), name=name)
+    return dataclasses.replace(resource, query=query)
+
+
+def _attach_delete_preview(
+    resource: HasuraResource,
+    *,
+    node: type,
+    model: type[models.Model],
+    write_backend: WriteBackend,
+    model_label: str | None,
+    public_id_field: str,
+) -> HasuraResource:
+    """Attach the preview root to the backend that owns this resource's delete."""
+
+    # This is the Angee extension of the native WriteBackend contract. Validate
+    # the effective methods through the MRO, including inherited custom deletes.
+    fix = (
+        f"{model._meta.label} declares delete=True with {type(write_backend).__name__}; "
+        "implement delete_preview(info, pk, *, confirm) on the write backend and "
+        "make delete compose it, or declare delete=False."
+    )
+    if not callable(getattr(write_backend, "delete_preview", None)):
+        raise ImproperlyConfigured(fix)
+    for backend_class in type(write_backend).__mro__:
+        if "delete_preview" in vars(backend_class):
+            break
+        if "delete" in vars(backend_class):
+            raise ImproperlyConfigured(f"{fix} Its delete override has no matching delete_preview.")
+
+    delete_preview = cast(_DeletePreviewBackend, write_backend).delete_preview
+    delete_root = f"{resource.name}_delete"
+
+    def resolve_delete(self: Any, info: strawberry.Info, id: PublicID, confirm: bool | None = False) -> DeletePreview:
+        return delete_preview(info, str(id), confirm=confirm is True)
+
+    holder = strawberry.type(
+        type(
+            f"{resource.name}__delete_preview_mutation",
+            (),
+            {delete_root: strawberry.mutation(resolver=resolve_delete, name=delete_root)},
+        )
+    )
+    mutation = strawberry.type(type(f"{resource.name}__mutation", (resource.mutation, holder), {}))
+    attach_delete_preview_metadata(
+        mutation,
+        model=model,
+        node=node,
+        field=delete_root,
+        model_label=model_label,
+        public_id_field=public_id_field,
+    )
+    return dataclasses.replace(resource, mutation=mutation)
+
+
 def _attach_lines_save(
     resource: HasuraResource,
     *,
@@ -2047,10 +2460,10 @@ def _attach_lines_save(
     line_input = resource.nested_input_types.get(lines.field)
     if line_input is None:
         raise ImproperlyConfigured(f"{res} declares lines but built no nested line input.")
-    if not callable(getattr(write_backend, "save", None)):
+    if not isinstance(write_backend, AngeeHasuraWriteBackend):
         raise ImproperlyConfigured(
             f"{res} declares lines but its write_backend {type(write_backend).__name__} is not "
-            "lines-aware (it must expose save(info, pk, patch, lines))."
+            "lines-aware (it must extend AngeeHasuraWriteBackend)."
         )
     patch_type = resource.set_input_type
     if patch_type is None:
@@ -2071,16 +2484,26 @@ def _attach_lines_save(
         return save(info, pk, patch, lines)
 
     def resolve_revisioned_save(
-        self: Any, info: strawberry.Info, pk: PublicID, patch: Any = None, lines: Any = None,
+        self: Any,
+        info: strawberry.Info,
+        pk: PublicID,
+        patch: Any = None,
+        lines: Any = None,
         expected_revision: int | None = None,
     ) -> Any:
         return save(info, pk, patch, lines, expected_revision=expected_revision)
 
     resolver = resolve_revisioned_save if revisioned else resolve_save
-    resolver.__annotations__.update({
-        "self": Any, "info": strawberry.Info, "pk": PublicID,
-        "patch": patch_type | None, "lines": _types.GenericAlias(list, (line_input,)) | None, "return": node,
-    })
+    resolver.__annotations__.update(
+        {
+            "self": Any,
+            "info": strawberry.Info,
+            "pk": PublicID,
+            "patch": patch_type | None,
+            "lines": _types.GenericAlias(list, (line_input,)) | None,
+            "return": node,
+        }
+    )
     if revisioned:
         resolver.__annotations__["expected_revision"] = int | None
 
@@ -2201,10 +2624,10 @@ def _line_lock_field(lines: HasuraLines, schema: Any) -> str | None:
     wire_name = resource_wire_field_name(lines.node, "locked_fields")
     node_name = resource_type_name(lines.node)
     node_type = schema.get_type(node_name) if node_name is not None else None
+    # graphql-core exposes fields only on object, interface, and input-object types.
     if wire_name is None or node_type is None or wire_name not in getattr(node_type, "fields", {}):
         raise ImproperlyConfigured(
-            f"editable lines {lines.model._meta.label}.{lines.field} lock rows; "
-            "their node must project locked_fields."
+            f"editable lines {lines.model._meta.label}.{lines.field} lock rows; their node must project locked_fields."
         )
     return wire_name
 
@@ -2468,7 +2891,7 @@ def _hasura_aggregate_measures(
     measures: list[DataAggregateMeasureMetadata] = []
     for path in aggregatable:
         field = _require_group_field(model, path)
-        if getattr(field, "primary_key", False):
+        if isinstance(field, models.Field) and field.primary_key:
             continue
         for op in _measure_ops_for_field(field):
             measures.append(DataAggregateMeasureMetadata(op=op, field=path, input=path))

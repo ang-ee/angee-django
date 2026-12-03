@@ -12,8 +12,8 @@ from rebac import RelationshipTuple, actor_context, system_context, to_object_re
 from rebac.roles import grant as grant_role
 
 from angee.base.models.identity import public_id_of
+from angee.jobs.testing import capture_task_sends
 from angee.workflows.testing.drivers import (
-    capture_tasks,
     decide,
     deliver_decision_wakes,
     load_workflow,
@@ -35,7 +35,7 @@ class PartyWorkflowTests(TransactionTestCase):
 
     def setUp(self):
         """Create independent run actor and reviewer, intercepting transport only."""
-        self.sent = self.enterContext(capture_tasks())
+        self.sent = self.enterContext(capture_task_sends())
         call_command("rebac", "sync", verbosity=0)
         with system_context(reason="party review participants"):
             self.admin = get_user_model().objects.create_user(username="party-review-admin")
@@ -190,8 +190,9 @@ class PartyWorkflowTests(TransactionTestCase):
 
     def test_unreadable_current_evidence_is_not_disclosed_to_assignee(self):
         party = self.party()
-        with actor_context(self.other):
-            Address.objects.create(party=party, street="Private address")
+        # An address another writer of the party added: its creator reads it, the reviewing owner does not.
+        with system_context(reason="party review unreadable address"):
+            Address.objects.create(party=party, street="Private address", created_by=self.other)
         run = self.run_identity(party)
         self.assertEqual(run.status, "failed")
         self.assertFalse(self.decisions(run))
@@ -307,7 +308,7 @@ class PartyWorkflowTests(TransactionTestCase):
             ledger.load_xref(f"angee.workflows_parties.{key}", model=Party, actor=self.admin, allow_non_dev=True)
             for key in ("identity_sample", "duplicate_left", "duplicate_right")
         )
-        for key in ("duplicate_left_handle", "duplicate_right_handle"):
+        for key in ("duplicate_left_phone", "duplicate_right_phone"):
             ledger.load_xref(f"angee.workflows_parties.{key}", model=Handle, actor=self.admin, allow_non_dev=True)
         self.assertEqual(sample.display_name, "Directory sample")
         with actor_context(self.admin):
@@ -317,11 +318,11 @@ class PartyWorkflowTests(TransactionTestCase):
         self.assertEqual([(pair.left.pk, pair.right.pk) for pair in candidates], [(left.pk, right.pk)])
 
     def same_as_pair(self, prefix):
-        """Distinct native handles normalize to the same comparison identity."""
+        """Two handles, aliases of one Gmail mailbox, share their person-matching key."""
         left, right = self.party(f"{prefix} left"), self.party(f"{prefix} right")
         with actor_context(self.reviewer):
-            Handle.objects.create(platform="email", value=f"{prefix}@example.test", party=left)
-            Handle.objects.create(platform="email", value=f"{prefix.upper()}@example.test", party=right)
+            Handle.objects.create(platform="email", value=f"{prefix}.pair@gmail.com", party=left)
+            Handle.objects.create(platform="email", value=f"{prefix}pair@gmail.com", party=right)
         with system_context(reason="test same-as rule"):
             Party.objects.reconcile_same_as()
         return left, right

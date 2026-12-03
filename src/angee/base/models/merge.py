@@ -15,7 +15,11 @@ much as Django's ``on_delete`` decides what a delete does to such rows:
 
 A row that names a record in a form no reference reads (a resource ledger's
 public id), or work that retiring the record would cancel (an unfinished workflow
-run), is its addon's to refuse, through ``ANGEE_MERGE_GUARDS``.
+run), is its addon's to refuse, through ``ANGEE_MERGE_GUARDS``: each guard is
+called with every merged record and returns its refusal's reason, or ``None``. A
+merge refusal's reason reaches the person and any log or response that carries
+it, so it names the record by its public id or as "this record", never by its
+name or another field of personal data.
 
 A move re-keys the pointing column. Where the survivor already holds an equal
 row under the reference's identity (the pointing model's ``merge_identity``, an
@@ -29,7 +33,11 @@ retiring the record would drop them, and no merge moves them yet.
 
 Every merge shares one system fold, :meth:`MergeableMixin._fold`: its refusals, the
 moves (and the identity copies they drop) as named system work, and the merge
-changeset. :meth:`MergeableMixin.merge` calls it once it has authorized the
+changeset. While its moves run, :func:`merge_maintenance` is true, for a user's
+merge and a system fold alike: a model whose rows refuse ordinary writes by a rule
+of their own (a calendar source's replicas) reads it to admit the merge's moves,
+collapses and drops, which re-point identity and edit nothing.
+:meth:`MergeableMixin.merge` calls it once it has authorized the
 actor, whose own delete retires each merged record; under an actor REBAC only
 deletes and recreates an edge, which would cost a row its identity. A model's own
 system verb that folds a duplicate has no actor to authorize and calls it directly.
@@ -37,8 +45,9 @@ system verb that folds a duplicate has no actor to authorize and calls it direct
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
-from contextlib import ExitStack
+from collections.abc import Iterable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from typing import Any, ClassVar, Self, cast
 
 from django.core.exceptions import ValidationError
@@ -50,8 +59,8 @@ from rebac.actors import is_sudo
 from angee.base.hooks import resolve_hooks
 from angee.base.managers import MergeableUnscopedManager
 from angee.base.models.base import AngeeModel
-from angee.base.models.identity import instances_from_public_ids
-from angee.base.models.merge_references import MergePolicy, named_in_relationships, references
+from angee.base.models.identity import instances_from_public_ids, public_id_of
+from angee.base.models.merge_references import MergePolicy, Reference, named_in_relationships, references
 from angee.base.models.trash import TrashMixin
 from angee.base.permissions import instance_actor
 from angee.base.signals import pre_merge
@@ -61,6 +70,30 @@ MERGE_REASON = "merge"
 
 MERGE_LIMIT = 100
 """The most records one merge folds into its survivor."""
+
+_MAINTENANCE: ContextVar[bool] = ContextVar("angee_merge_maintenance", default=False)
+
+
+def merge_maintenance() -> bool:
+    """Whether a merge's own maintenance runs now: its moves, and the collapses and drops they make.
+
+    A merge re-points identity; it edits nothing. A model whose rows refuse
+    ordinary writes by a rule of its own (a calendar source's replicas, which only
+    their source writes) admits this maintenance by reading it. Only
+    :meth:`MergeableMixin._fold` sets it, around its moves, for a user's merge and a
+    system fold alike.
+    """
+
+    return _MAINTENANCE.get()
+
+
+@contextmanager
+def _maintaining() -> Iterator[None]:
+    token = _MAINTENANCE.set(True)
+    try:
+        yield
+    finally:
+        _MAINTENANCE.reset(token)
 
 class MergeableMixin(AngeeModel):
     """Merge records of this model into a survivor through one template.
@@ -253,11 +286,8 @@ class MergeableMixin(AngeeModel):
             pre_merge.send(sender=model, survivor=survivor, join=join, contexts=contexts)
             self.validate_merge(merged)
             self.merge_fields(merged, **options)
-            moving = [
-                reference for reference in references(cast(Any, model))
-                if self.merge_moves_references and reference.policy == MergePolicy.MOVE
-            ]
-            with system_context(reason=MERGE_REASON):
+            moving = model.moved_references()
+            with system_context(reason=MERGE_REASON), _maintaining():
                 # Redirects are identity, even when a container keeps its members.
                 # Tracked updates make flattening reversible with this same merge.
                 model._base_manager.filter(
@@ -268,12 +298,30 @@ class MergeableMixin(AngeeModel):
                         pointing = reference.rows(record)
                         if isinstance(survivor, reference.model) and pointing.filter(pk=survivor.pk).exists():
                             raise ValidationError(
-                                f"{survivor} refers to {record} through {reference.label}; change that first."
+                                f"The record that is kept refers to {public_id_of(record)} through {reference.label}; "
+                                "change that first."
                             )
                         if pointing.exists():
                             reference.move(pointing, survivor=survivor)
             for record in merged:
                 self.retire_merged(record)
+
+    @classmethod
+    def moved_references(cls) -> tuple[Reference, ...]:
+        """Return the references a fold of this model re-points at the survivor.
+
+        The one list the fold moves and the history contract checks
+        (``angee.E053``): every ``MOVE`` reference, unless the model keeps
+        references on the retired record (:attr:`merge_moves_references`).
+        """
+
+        if not cls.merge_moves_references:
+            return ()
+        # Owners can re-project a moved fact; generic moves handle references still pointing at the retired record.
+        return tuple(sorted(
+            (reference for reference in references(cast(Any, cls)) if reference.policy == MergePolicy.MOVE),
+            key=lambda reference: (reference.merge_contract is None, reference.model._meta.label, reference.name),
+        ))
 
     @classmethod
     def lock_merge_records(cls, records: Sequence[Self]) -> None:
@@ -303,7 +351,9 @@ class MergeableMixin(AngeeModel):
             guards = resolve_hooks("ANGEE_MERGE_GUARDS")
             for record in merged:
                 if not retained and named_in_relationships(record):
-                    raise ValidationError(f"{record} is shared or named in access rules; remove that first.")
+                    raise ValidationError(
+                        f"This record ({public_id_of(record)}) is shared or named in access rules; remove that first."
+                    )
                 for guard in guards:
                     if refusal := guard(record):
                         raise ValidationError(refusal)
@@ -327,11 +377,13 @@ class MergeableMixin(AngeeModel):
         rows = type(merged)._base_manager.all()
         locked = merged.lock_for_delete(queryset=rows)
         if locked is None:
-            raise ValidationError(f"{merged} no longer exists.")
+            raise ValidationError(f"This record ({public_id_of(merged)}) no longer exists.")
         try:
             locked.with_actor(instance_actor(merged)).delete()
         except (ProtectedError, RestrictedError) as error:
-            raise ValidationError(f"{merged} is still referred to and cannot be removed.") from error
+            raise ValidationError(
+                f"This record ({public_id_of(merged)}) is still referred to and cannot be removed."
+            ) from error
 
 
 def reference_blockers(model: type[models.Model]) -> tuple[tuple[Q, str], ...]:

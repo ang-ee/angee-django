@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
 import type { DataResourceQuery, QueryFilter } from "@angee/metadata";
+import type { AuthoredMutateOptions } from "@angee/refine";
 import type { ResourceListSnapshot } from "../views/resource/resource-view-surface";
 import * as v from "valibot";
 
@@ -72,10 +73,10 @@ const WidgetDataSpecSchema = v.variant("shape", [
   v.strictObject({ shape: v.literal("resourceView"), preset: v.pipe(v.string(), v.minLength(1)) }),
   v.strictObject({
     shape: v.literal("none"),
-    binding: v.strictObject({
+    binding: v.optional(v.strictObject({
       dashboardKey: v.pipe(v.string(), v.minLength(1)),
       widgetId: v.pipe(v.string(), v.minLength(1)),
-    }),
+    })),
   }),
 ]);
 
@@ -151,6 +152,12 @@ export const WidgetSpecSchema = v.pipe(v.strictObject({
 }), v.rawCheck(({ dataset, addIssue }) => {
   if (!dataset.typed) return;
   const widget = dataset.value;
+  if (widget.kind === "authored" && (widget.data.shape !== "none" || !widget.data.binding)) {
+    addIssue({
+      message: "Authored widgets require a binding and no data source.",
+      path: [{ type: "object", origin: "value", input: widget, key: "data", value: widget.data }],
+    });
+  }
   if (widget.data.shape === "resourceView" && (
     typeof widget.options.fullViewRoute !== "string" || !widget.options.fullViewRoute.trim()
   )) {
@@ -228,6 +235,8 @@ export interface DashboardDefinition {
   revision: string;
   /** Display the declared layout without offering layout edits. */
   editable?: boolean;
+  /** Fill the page body with the sole, unarchived widget of a locked declaration. Defaults to a grid. */
+  presentation?: "page" | "grid";
   columns?: number;
   resource?: string;
   widgets: readonly WidgetSpec[];
@@ -301,12 +310,19 @@ export interface DashboardSummary {
   capabilities: DashboardCapabilities;
 }
 
+/**
+ * A dashboard's store operations. A write takes the caller's `AuthoredMutateOptions` for its
+ * authored call, so a surface that renders the failure itself (`MutationDialog`) raises no toast besides.
+ */
 export interface DashboardStoreBinding {
   state: DashboardLoadState;
   reload: () => Promise<void>;
-  save: (command: DashboardSaveCommand) => Promise<DashboardSaveResult>;
+  save: (command: DashboardSaveCommand, options?: AuthoredMutateOptions) => Promise<DashboardSaveResult>;
   reset: (target: DashboardTarget, persistedId: string, expectedRevision: number) => Promise<void>;
-  createPersonal: (input: { name: string; description?: string; idempotencyKey: string }) => Promise<DashboardSaveResult>;
+  createPersonal: (
+    input: { name: string; description?: string; idempotencyKey: string },
+    options?: AuthoredMutateOptions,
+  ) => Promise<DashboardSaveResult>;
   duplicate: (target: DashboardTarget, input: { name: string; idempotencyKey: string; snapshot: DashboardSnapshot }) => Promise<DashboardSaveResult>;
 }
 
@@ -315,7 +331,7 @@ export interface DashboardCatalogueBinding {
   loading: boolean;
   error: Error | null;
   refresh: () => void;
-  createPersonal: (input: { name: string; description?: string; idempotencyKey: string }) => Promise<DashboardSaveResult>;
+  createPersonal: DashboardStoreBinding["createPersonal"];
 }
 
 export interface DashboardStore {
@@ -351,6 +367,8 @@ export interface DashboardPageScope {
 export interface DashboardWidgetRenderProps {
   spec: WidgetSpec;
   data: DashboardWidgetData;
+  /** Defaults to embedded. Only a page widget owns route and shell pane state. */
+  presentation?: "page" | "embedded";
   authored?: ReactNode;
   titleId?: string;
   onCountChange?: (count: number | null) => void;
@@ -368,6 +386,8 @@ export interface DashboardWidgetKind {
   defaultSize: { w: number; h: number };
   minSize: { w: number; h: number };
   Component: ComponentType<DashboardWidgetRenderProps>;
+  /** Catalogue section for a source-free, independently mountable widget. */
+  pickerSection?: string;
   replaces?: string;
 }
 
@@ -376,6 +396,41 @@ export interface DashboardRegistry {
   resourceDefaults: Readonly<Record<string, string>>;
   widgetKinds: Readonly<Record<string, DashboardWidgetKind>>;
   store: DashboardStore | null;
+}
+
+/**
+ * Resolve the code declaration for an addon or resource dashboard.
+ * @kind null
+ * @reason Runtime lookup of declarations.
+ */
+export function dashboardDefinitionForTarget(registry: DashboardRegistry, target: DashboardTarget): DashboardDefinition | undefined {
+  if (target.scope === "addon") return registry.definitions[target.key];
+  if (target.scope === "resource") {
+    const key = registry.resourceDefaults[target.key];
+    return key ? registry.definitions[key] : undefined;
+  }
+  return undefined;
+}
+
+/**
+ * Validate and materialize the baseline used at composition and by direct dashboard hosts.
+ * @kind null
+ * @reason Codec and transport infrastructure: validates and translates declarations.
+ */
+export function dashboardDefinitionSnapshot(definition: DashboardDefinition): DashboardSnapshot {
+  if (definition.presentation === "page" && (
+    definition.editable !== false || definition.widgets.length !== 1 || definition.widgets[0]?.isArchived
+  )) {
+    throw new Error(`Page dashboard "${definition.key}" must be locked and declare exactly one unarchived widget.`);
+  }
+  return parseDashboardSnapshot({
+    schemaVersion: DASHBOARD_SCHEMA_VERSION,
+    columns: definition.columns ?? 12,
+    widgets: definition.widgets.map((widget) => ({
+      ...widget,
+      definitionRef: widget.definitionRef ?? widget.id,
+    })),
+  });
 }
 
 /**

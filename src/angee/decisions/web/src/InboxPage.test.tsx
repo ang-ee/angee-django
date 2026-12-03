@@ -5,7 +5,7 @@ import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet
 import { AppRuntimeProvider, baseIcons, defaultWidgets, ModalsHost, ToastProvider } from "@angee/ui";
 import { createRouteHref, routeSearchString } from "@angee/ui/runtime";
 import { createUiTestProviders } from "@angee/ui/testing";
-import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 
 import { InboxPage } from "./InboxPage";
 import decisions from "./index";
@@ -15,7 +15,6 @@ const { Provider, clearClients } = createUiTestProviders({
   apiUrl: "test://decisions-inbox",
   queryClientConfig: { defaultOptions: { queries: { retry: false, staleTime: Infinity } } },
 });
-beforeAll(() => { Element.prototype.getAnimations ??= () => []; });
 afterEach(() => { cleanup(); clearClients(); });
 
 function fixture(initialEntry = "/decisions", authenticated = true) {
@@ -55,6 +54,7 @@ test("queries the open inbox and links the loaded decision", async () => {
   });
   expect(screen.getByRole("link", { name: "Open Review" }).getAttribute("href")).toMatch(/^\/decisions\/decision-1\?recordNav=/);
   expect(screen.queryByRole("button", { name: /New Decision/ })).toBeNull();
+  expect(screen.queryByRole("checkbox", { name: /Select/ })).toBeNull();
 });
 
 test("the native filter box edits personal predicates and preserves unrelated search", async () => {

@@ -14,7 +14,7 @@ from rebac.resources import model_for_resource_type, model_resource_type
 from strawberry_django_hasura import HasuraResource
 
 from angee.base.fields import ImplClassField
-from angee.base.lineage import concrete_child_models
+from angee.base.lineage import concrete_child_models, nearest_lineage_model
 from angee.base.models.base import AngeeModel
 from angee.base.models.merge import MergeableMixin
 from angee.base.models.refs import RecordRefMixin, record_edges_by_target
@@ -196,6 +196,13 @@ def finalize_data_resources(
             create_name = exposed(mutation, native_resource.insert_one_root, mutation_fields)
             update_name = exposed(mutation, native_resource.update_by_pk_root, mutation_fields)
             delete_name = exposed(mutation, native_resource.delete_by_pk_root, mutation_fields)
+            # The resource's repair read rides its query type; it reads only beside the update it guards.
+            repair_choices_name = exposed(query, f"{native_resource.name}_repair_choices", query_fields)
+            if repair_choices_name is not None and update_name is None:
+                raise ImproperlyConfigured(
+                    f"{model_label}: this schema exposes {repair_choices_name} without the resource's update root; "
+                    "a repair read is only where its update is (take the resource's mutation into the same schema)."
+                )
             save_name = _merge_description_values(
                 model_label, contributions, "roots", data_contract.DataResourceRoots
             ).save_name
@@ -211,6 +218,7 @@ def finalize_data_resources(
                 update_name=update_name,
                 save_name=save_name,
                 delete_name=delete_name,
+                repair_choices_name=repair_choices_name,
             )
             native_type_names = data_contract.DataResourceTypeNames(
                 query=resource_type_name(query),
@@ -298,10 +306,12 @@ def finalize_data_resources(
         )
         finalized.append(metadata)
     resources_by_model = {item.model: item for item in finalized if item.model is not None}
+    feeds = {model: item.roots.changes_name for model, item in resources_by_model.items() if item.roots.changes_name}
     edges_by_target = record_edges_by_target(definition_for=declared_rebac_definition)
     return tuple(
         dataclasses.replace(
             item,
+            roots=_change_feed_roots(item, feeds),
             grantable=_grantable_relations(item.model, resources_by_model),
             concrete_kinds=_concrete_kinds(item.model, resources_by_model),
             record_edges=_record_edges(item.model, edges_by_target),
@@ -623,7 +633,6 @@ def _finalize_data_resource(
         graphql_schema=graphql_schema,
         input_name=type_names.filter,
         declared=record_search_fields,
-        fields=active_fields,
         query=query,
     )
     active_context_fields = _validated_context_fields(
@@ -710,6 +719,22 @@ def _mutation_arguments(
     )
 
 
+def _change_feed_roots(
+    item: data_contract.DataResourceMetadata,
+    feeds: Mapping[type[models.Model], str],
+) -> data_contract.DataResourceRoots:
+    """Point a resource without a change feed of its own at its nearest MTI ancestor's.
+
+    The child's rows share that ancestor's primary key and public id, and its
+    writes publish there as the ancestor's rows (``angee.graphql.publishing``).
+    """
+
+    if item.model is None or item.roots.changes_name is not None:
+        return item.roots
+    feed = nearest_lineage_model(item.model, feeds)
+    return item.roots if feed is None else dataclasses.replace(item.roots, changes_name=feeds[feed])
+
+
 def _concrete_kinds(
     model: type[models.Model] | None,
     resources_by_model: dict[type[models.Model], data_contract.DataResourceMetadata],
@@ -782,6 +807,7 @@ def _grantable_relations(
                         if subject_resource is not None
                         and subject_model is not None
                         and subject_resource.subject_field is not None
+                        # django-zed-rebac extends Options with optional subject relation metadata.
                         and (getattr(subject_model._meta, "rebac_subject_relation", "") or "")
                         == (allowed.relation or "")
                         else None
@@ -791,6 +817,7 @@ def _grantable_relations(
         result.append(
             data_contract.GrantableRelationMetadata(
                 relation=relation_name,
+                label=model.record_access_label(relation_name),
                 permission=permission,
                 subjects=tuple(subjects),
             )
@@ -816,13 +843,14 @@ def _projected_public_id_field(
         return mapped
 
     node = graphql_schema.get_type(node_name)
+    # graphql-core exposes interfaces on object/interface types, not every named type.
     interfaces = getattr(node, "interfaces", ())
     identity_fields = tuple(
         name
         for interface in interfaces
-        if getattr(interface, "name", None) == "Node"
+        if interface.name == "Node"
         for name, graphql_field in interface.fields.items()
-        if getattr(get_named_type(graphql_field.type), "name", None) == "ID"
+        if get_named_type(graphql_field.type).name == "ID"
     )
     if len(identity_fields) == 1 and any(field.name == identity_fields[0] and field.readable for field in fields):
         return identity_fields[0]
@@ -949,10 +977,9 @@ def _validated_record_search_fields(
     graphql_schema: GraphQLSchema,
     input_name: str | None,
     declared: tuple[str, ...],
-    fields: tuple[data_contract.DataResourceFieldMetadata, ...],
     query: data_contract.DataResourceQuery,
 ) -> tuple[str, ...]:
-    """Return final readable String fields supporting case-insensitive search."""
+    """Return canonical readable String paths supporting case-insensitive search."""
 
     if not declared:
         return ()
@@ -961,16 +988,21 @@ def _validated_record_search_fields(
         raise ImproperlyConfigured(
             f"resource metadata for {model_label} declares record_search_fields outside its filter input."
         )
-    projected = _require_unique(model_label, "final search field", projected)
-    by_name = {field.name: field for field in fields}
+    by_input = {
+        key: (name, field)
+        for name, field in query.fields.items()
+        if field.filter is not None
+        for key in (name, field.filter.field)
+    }
+    canonical = []
     for name in projected:
-        field = by_name.get(name)
-        query_field = query.fields.get(name)
+        path, query_field = by_input.get(name, (name, None))
         filter_spec = query_field.filter if query_field is not None else None
         if (
-            field is None
-            or not _is_display_scalar(field)
-            or not field.readable
+            query_field is None
+            or query_field.kind != "scalar"
+            or query_field.scalar != "String"
+            or query_field.row is None
             or filter_spec is None
             or "iContains" not in filter_spec.operators
         ):
@@ -978,7 +1010,8 @@ def _validated_record_search_fields(
                 f"resource metadata for {model_label} declares search field {name!r}, "
                 "which is not a readable, filterable String with iContains."
             )
-    return projected
+        canonical.append(path)
+    return _require_unique(model_label, "final search field", tuple(canonical))
 
 
 def relation_group_by_fields(
@@ -1008,7 +1041,7 @@ def relation_group_by_fields(
             continue
         if not is_to_one_relation(relation):
             continue
-        related_model = getattr(relation, "related_model", None)
+        related_model = relation.related_model
         if not isinstance(related_model, type) or not issubclass(related_model, models.Model):
             continue
         related_model = cast(type[models.Model], related_model)
@@ -1077,6 +1110,7 @@ def _default_sort(
             # DB detail — NULL placement — the metadata does not need; expose the
             # axis name and direction it wraps.
             expression = term.expression
+            # Django expressions such as F have names; other expression types do not.
             name = getattr(expression, "name", None)
             if not isinstance(name, str):
                 raise ImproperlyConfigured(

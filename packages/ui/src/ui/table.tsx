@@ -39,12 +39,21 @@ export const tableVariants = tv({
         cell: "h-8 px-2 py-1.5 text-2xs",
       },
     },
+    /** Read-only text that wraps: headings and cells as tall as their lines, top-aligned, alike. */
+    wrap: {
+      true: {
+        head: "h-auto py-1.5 align-top whitespace-normal break-words",
+        cell: "h-auto py-1.5 align-top whitespace-normal break-words",
+      },
+      false: "",
+    },
   },
   defaultVariants: {
     interactive: false,
     selected: false,
     sticky: false,
     density: "comfortable",
+    wrap: false,
   },
 });
 
@@ -146,7 +155,7 @@ export const TableRow = React.forwardRef<HTMLTableRowElement, TableRowProps>(
 TableRow.displayName = "TableRow";
 
 export type TableHeadProps = React.ThHTMLAttributes<HTMLTableCellElement> &
-  Pick<TableRecipeProps, "sticky"> & {
+  Pick<TableRecipeProps, "sticky" | "wrap"> & {
     className?: string;
   };
 
@@ -156,16 +165,17 @@ export type TableHeadProps = React.ThHTMLAttributes<HTMLTableCellElement> &
 export const TableHead = React.forwardRef<
   HTMLTableCellElement,
   TableHeadProps
->(function TableHead({ className, sticky = false, scope = "col", ...props }, ref) {
+>(function TableHead({ className, sticky = false, wrap = false, scope = "col", ...props }, ref) {
   const density = React.useContext(TableDensityContext);
-  const styles = tableVariants({ sticky, density });
+  const styles = tableVariants({ sticky, density, wrap });
   return <th ref={ref} scope={scope} className={styles.head({ className })} {...props} />;
 });
 TableHead.displayName = "TableHead";
 
-export type TableCellProps = React.TdHTMLAttributes<HTMLTableCellElement> & {
-  className?: string;
-};
+export type TableCellProps = React.TdHTMLAttributes<HTMLTableCellElement> &
+  Pick<TableRecipeProps, "wrap"> & {
+    className?: string;
+  };
 
 /**
  * @owner Table
@@ -173,9 +183,9 @@ export type TableCellProps = React.TdHTMLAttributes<HTMLTableCellElement> & {
 export const TableCell = React.forwardRef<
   HTMLTableCellElement,
   TableCellProps
->(function TableCell({ className, ...props }, ref) {
+>(function TableCell({ className, wrap = false, ...props }, ref) {
   const density = React.useContext(TableDensityContext);
-  const styles = tableVariants({ density });
+  const styles = tableVariants({ density, wrap });
   return <td ref={ref} className={styles.cell({ className })} {...props} />;
 });
 TableCell.displayName = "TableCell";

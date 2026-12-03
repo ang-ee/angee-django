@@ -35,9 +35,9 @@ class RetainedEvidence(AppendOnlyModel, AuditMixin, models.Model):
         db_table = "test_append_only_evidence"
 
 
-def test_append_only_base_manager_and_instance_writes_are_guarded(transactional_db: Any) -> None:
+def test_append_only_base_manager_and_instance_writes_are_guarded(db: Any) -> None:
     """The declared base manager keeps ordinary writes closed."""
-    del transactional_db
+    del db
     with system_context(reason="test append-only base manager"):
         row = RetainedEvidence.objects.create(name="retained")
         assert isinstance(RetainedEvidence._base_manager.get_queryset(), AppendOnlyBaseQuerySet)
@@ -64,12 +64,12 @@ def test_audit_foreign_keys_declare_serializable_materialized_nullification() ->
 
 
 def test_append_only_rejects_collection_mutation_and_collector_nullifies_audit_fks(
-    composed_tables: None,
+    db: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The audit FK policy bypasses a queryset whose update path stays closed."""
 
-    del composed_tables
+    del db
     with pytest.raises(ValidationError, match="contenttypes.ContentType rows cannot be edited"):
         AppendOnlyQuerySet(model=ContentType).update(created_by=None)
     actor = create_user("append-only-auditor")
@@ -134,11 +134,29 @@ def test_owner_writes_preserve_downstream_queryset_guards(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(AngeeQuerySet, "update", deny)
     monkeypatch.setattr(AngeeQuerySet, "bulk_create", deny)
+    monkeypatch.setattr(AngeeQuerySet, "delete", deny)
     queryset = RetainedEvidence.objects.filter(pk=1)
     with pytest.raises(PermissionDenied, match="downstream write guard"):
         queryset.owner_update(name="changed")
     with pytest.raises(PermissionDenied, match="downstream write guard"):
         queryset.owner_bulk_create([RetainedEvidence(name="new")])
+    with pytest.raises(PermissionDenied, match="downstream write guard"):
+        queryset.owner_delete()
+
+
+def test_owner_delete_runs_the_native_delete_and_admits_only_its_own_raw_path(db: Any) -> None:
+    """The collector may take the raw path for the owner's own rows; a direct raw delete stays refused."""
+
+    del db
+    with system_context(reason="test append-only owner delete"):
+        kept, deleted = RetainedEvidence.objects.create(name="kept"), RetainedEvidence.objects.create(name="deleted")
+        with pytest.raises(ValidationError):
+            RetainedEvidence._base_manager.filter(pk=kept.pk)._raw_delete(RetainedEvidence._base_manager.db)
+        total, by_model = RetainedEvidence._base_manager.filter(pk=deleted.pk).owner_delete()
+        assert (total, by_model) == (1, {"base.RetainedEvidence": 1})
+        assert list(RetainedEvidence._base_manager.values_list("name", flat=True)) == ["kept"]
+        with pytest.raises(ValidationError):
+            RetainedEvidence._base_manager.filter(pk=kept.pk)._raw_delete(RetainedEvidence._base_manager.db)
 
 
 def test_closed_owner_update_preserves_downstream_independent_guard() -> None:

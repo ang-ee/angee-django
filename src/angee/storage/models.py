@@ -31,7 +31,7 @@ import posixpath
 import re
 import secrets
 from collections import OrderedDict
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from datetime import datetime
 from io import Reader
 from pathlib import Path
@@ -50,7 +50,7 @@ from django.core.exceptions import (
 )
 from django.core.files.base import ContentFile
 from django.core.files.base import File as DjangoFile
-from django.db import IntegrityError, models, transaction
+from django.db import IntegrityError, models, router, transaction
 from django.db.models import ProtectedError, Q
 from django.db.models.signals import post_save
 from django.urls import reverse
@@ -61,15 +61,14 @@ from rebac import (
     GenericTarget,
     NoActorResolvedError,
     PermissionDenied,
-    SubjectRef,
     current_actor,
     generic_target,
     require_permission,
     system_context,
     to_object_ref,
     to_subject_ref,
-    user_subject_type,
 )
+from rebac.actors import current_sudo_reason
 from rebac.backends import backend as rebac_backend
 from rebac.field_backing import resolve_field_backing
 from rebac.resources import model_resource_type
@@ -86,15 +85,15 @@ from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQue
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.roles import role_anchor
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet, TrashMixin, TrashQuerySet
-from angee.base.permissions import DirectRecordAccess, actor_user_id
-from angee.base.querysets import row_lock_paths
+from angee.base.permissions import DirectRecordAccess, actor_user_id, user_subject_ref
+from angee.base.querysets import row_lock_queryset
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager, AngeeHistoryUnscopedManager
-from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
+from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
 from angee.resources.mixins import ResourceLoadMixin
 from angee.storage import exceptions
 from angee.storage.backends import DOWNLOAD_URL_TTL_SECONDS, StorageBackend
-from angee.storage.signals import file_finalized
+from angee.storage.signals import file_content_replacing, file_finalized
 from angee.storage.uploads import (
     DOWNLOAD_TOKEN_MAX_AGE,
     DOWNLOAD_TOKEN_SALT,
@@ -104,6 +103,7 @@ from angee.storage.uploads import (
     UPLOAD_TOKEN_SALT,
     BodyTooLarge,
     CappedReader,
+    DownloadTokenSigner,
     attachment_extension,
     detect_mime,
     require_image,
@@ -122,7 +122,12 @@ _OBJECT_KEY_LEAF_MAX_BYTES = 240
 
 
 class FileVisibility(models.TextChoices):
-    """Whether file access inherits its containers or its attached records."""
+    """Whether file access inherits its containers or its attached records.
+
+    An inherited file reaches its drive's, folder's and owner's users; a published
+    record file reaches only its attached records' users, its direct viewers and
+    admins, whoever owns it.
+    """
 
     INHERITED = "inherited", "Inherited"
     RECORD = "record", "Record"
@@ -210,11 +215,21 @@ class Backend(AuditMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         return {key: expand(item) for key, item in dict(self.backend_config or {}).items()}
 
     @property
+    def writable(self) -> bool:
+        """Whether new objects may be stored here: the selected ``StorageBackend`` class's ``writable``.
+
+        Read from the class, so answering builds no backend instance.
+        """
+
+        return bool(self.get_backend_class_impl().writable)
+
+    @property
     def storage(self) -> StorageBackend:
         """Return the resolved backend instance, cached per row, implementation and config.
 
         The cache key includes the resolved config, so rotating an env-backed
         credential takes effect on the next lookup without a worker restart.
+        The instance carries this row's identity (``StorageBackend.backend_row``).
         """
 
         config = self.resolved_config()
@@ -225,6 +240,8 @@ class Backend(AuditMixin, ArchiveMixin, AngeeDataModel, concrete=True):
             self._storage_cache[key] = cached
             return cached
         instance = backend_class(backend_config=config)
+        # The cache outlives this row instance: hand the backend the row's identity only.
+        instance.backend_row = cast("Backend", type(self).from_db(self._state.db, [self._meta.pk.attname], [self.pk]))
         self._storage_cache[key] = instance
         while len(self._storage_cache) > _STORAGE_CACHE_MAX_SIZE:
             self._storage_cache.popitem(last=False)
@@ -303,7 +320,7 @@ class DriveManager[DriveT: Drive](_DriveManagerBase[DriveT]):
         """
 
         slug = str(settings.ANGEE_STORAGE_IMAGE_DRIVE)
-        everyone = DirectRecordAccess(relation="viewer", subject=SubjectRef.of(user_subject_type(), "*"))
+        everyone = DirectRecordAccess(relation="viewer", subject=user_subject_ref(user_id="*"))
         with system_context(reason="storage.drive.image_drive"):
             drive = self.model.system_queryset().filter(slug=slug).first()
             if drive is None:
@@ -696,11 +713,58 @@ class MimeType(ResourceLoadMixin, AngeeDataModel, concrete=True):
         return self.mime_type
 
 
-class FileQuerySet[FileT: File](TrashQuerySet[FileT], OwnerQuerySet[FileT], AngeeHistoryQuerySet[FileT]):
+_EXTERNAL_FILE_CONTENT_WRITE = "storage.file.index_external"
+_READY_CONTENT_FIELDS = {
+    "content_hash": "content_hash", "size_bytes": "size_bytes", "storage_path": "storage_path",
+    "drive": "drive_id", "drive_id": "drive_id", "upload_state": "upload_state",
+}
+
+
+class _ReadyFileContentWrites[RowT: File](models.QuerySet[RowT]):
+    """Keep finalized byte identity stable on both File collections."""
+
+    def update(self, **kwargs: Any) -> int:
+        if _READY_CONTENT_FIELDS.keys().isdisjoint(kwargs):
+            return super().update(**kwargs)
+        with transaction.atomic(using=self.db):
+            locked = list(
+                self.select_for_update(of=("self",)).order_by("pk").values_list("pk", "upload_state")
+            )
+            if any(state == UploadState.READY for _, state in locked):
+                raise ValidationError("Ready file content identity is immutable.")
+            selection = self.filter(pk__in=[key for key, _ in locked])
+            return super(_ReadyFileContentWrites, selection).update(**kwargs)
+
+    def bulk_create(
+        self,
+        objs: Iterable[RowT],
+        batch_size: int | None = None,
+        ignore_conflicts: bool = False,
+        update_conflicts: bool = False,
+        update_fields: Iterable[str] | None = None,
+        unique_fields: Iterable[str] | None = None,
+    ) -> list[RowT]:
+        update_fields = tuple(update_fields) if update_fields is not None else None
+        unique_fields = tuple(unique_fields) if unique_fields is not None else None
+        if update_conflicts and not _READY_CONTENT_FIELDS.keys().isdisjoint(update_fields or ()):
+            raise ValidationError("Replace draft content through file finalization.")
+        return super().bulk_create(objs, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields)
+
+
+class FileUnscopedQuerySet[FileT: File](_ReadyFileContentWrites[FileT], AngeeHistoryUnscopedQuerySet[FileT]):
+    """Django's native File base manager also preserves finalized byte identity."""
+
+
+_FileUnscopedManager = AngeeHistoryUnscopedManager.from_queryset(FileUnscopedQuerySet)
+
+
+class FileQuerySet[FileT: File](
+    _ReadyFileContentWrites[FileT], TrashQuerySet[FileT], OwnerQuerySet[FileT], AngeeHistoryQuerySet[FileT],
+):
     """REBAC-scoped reads for file rows; ``trashed()`` backs the Trash smart folder."""
 
     def trash_missing_external(self, drive: Any, present_paths: Collection[str]) -> int:
-        """Soft-trash this selection's live rows in ``drive`` whose external path vanished."""
+        """Soft-trash this selection's live rows in ``drive`` whose backend key the external source no longer lists."""
 
         present = {str(path) for path in present_paths}
         with system_context(reason="storage.file.trash_missing_external"):
@@ -1043,19 +1107,21 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         existing_pk: Any = None,
         owner_id: Any = None,
     ) -> FileT:
-        """Upsert one externally-owned object by its drive-relative path.
+        """Upsert one externally-owned object by its backend key (``storage_path``).
 
         External bytes are already present, so this path creates READY rows
-        directly. Path is the identity; the drive's content-hash uniqueness
-        remains authoritative and reports a second path with identical bytes
-        as :class:`~angee.storage.exceptions.ExternalDuplicate`.
+        directly. The backend key is the identity: a drive-relative path for a
+        folder, or a stable source id; the row's folder and filename place it.
+        The drive's content-hash uniqueness remains authoritative and reports a
+        second key with identical bytes as
+        :class:`~angee.storage.exceptions.ExternalDuplicate`.
         """
 
         path = str(storage_path).strip()
         if not path:
             raise exceptions.UploadError("storage_path is required")
         digest = _normalized_hash(content_hash)
-        with system_context(reason="storage.file.index_external"), transaction.atomic():
+        with system_context(reason=_EXTERNAL_FILE_CONTENT_WRITE), transaction.atomic():
             mime = self._cached_mime_row(mime_type, cache=mime_cache)
             row = None
             if existing_pk is not None:
@@ -1301,7 +1367,9 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
 class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """A stored asset, deduplicated per drive by content hash.
 
-    ``owner`` grants access; ``created_by`` retains upload attribution.
+    ``owner`` grants access to an inherited file; a record-visibility file takes
+    its access from its attached records instead (:class:`FileVisibility`).
+    ``created_by`` retains upload attribution.
     ``delete()`` moves the file to the trash; :meth:`purge` is the real delete.
     """
 
@@ -1351,7 +1419,7 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
     )
 
     objects = FileManager()
-    unscoped_objects = AngeeHistoryUnscopedManager()
+    unscoped_objects = _FileUnscopedManager()
 
     class Meta:
         """Django model options for files."""
@@ -1372,6 +1440,28 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
         """Return the display title or original filename."""
 
         return self.title or self.filename
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        submitted = kwargs.get("update_fields")
+        fields = sorted({_READY_CONTENT_FIELDS[key] for key in (
+            _READY_CONTENT_FIELDS if submitted is None else submitted
+        ) if key in _READY_CONTENT_FIELDS})
+        fields = [name for name in fields if name in self.__dict__]
+        if self._state.adding or not fields:
+            super().save(*args, **kwargs)
+            return
+        using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=using):
+            current = type(self)._base_manager.using(using).lock_if_supported(no_key=True).filter(
+                pk=self.pk,
+            ).values(*sorted(set(fields).union({"upload_state"}))).first()
+            if current is not None and current["upload_state"] == UploadState.READY and any(
+                current[name] != getattr(self, name) for name in fields
+            ):
+                if current_sudo_reason() != _EXTERNAL_FILE_CONTENT_WRITE:
+                    raise ValidationError("Ready file content identity is immutable.")
+                file_content_replacing.send(sender=type(self), instance=self, using=using)
+            super().save(*args, **kwargs)
 
     def clean(self) -> None:
         """Reject placement in a smart folder or a folder outside this drive."""
@@ -1411,10 +1501,9 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
         if actor is None:
             raise PermissionDenied("File visibility requires an acting user.")
         with transaction.atomic():
-            locked = type(self).system_queryset(lock=("self",)).select_related("drive").get(pk=self.pk)
-            resource = locked.drive if visibility == FileVisibility.INHERITED else locked
-            permission = "share" if visibility == FileVisibility.INHERITED else "write"
-            if not resource.with_actor(actor).has_access(permission):
+            locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
+            permission = "inherit_visibility" if visibility == FileVisibility.INHERITED else "write"
+            if not locked.with_actor(actor).has_access(permission):
                 raise PermissionDenied("You cannot change file visibility.")
             if locked.visibility != visibility:
                 locked.visibility = visibility
@@ -1479,7 +1568,8 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
             if owner_id is None or str(locked.owner_id or "") == str(owner_id):
                 return
             user = get_user_model().objects.get(pk=owner_id)
-            locked.grant_record_access("viewer", user)
+            # The dedup decision is the authority; the ambient actor need not hold `share` on another owner's row.
+            locked.system_grant_record_access("viewer", user)
 
     @property
     def storage(self) -> StorageBackend:
@@ -1503,18 +1593,16 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
     def local_path(self) -> Path | None:
         """Return this file's real on-disk path when its backend exposes one.
 
-        Reference-mode mounts store rows at real filesystem paths (a
-        ``FileSystemStorage`` rooted at the mount folder), which lets a mount
-        extractor open the bytes in place; object-store backends have no local
-        path and return ``None``. This owns the backend probe so no caller
+        A reference mount of a local folder stores rows at backend keys that
+        are real filesystem paths (a ``FileSystemStorage`` rooted at the mount
+        folder), which lets a mount extractor open the bytes in place; backends
+        whose keys name no local file (object stores, remote sources) return
+        ``None``. This owns the backend probe so no caller
         reaches into the storage shape from outside.
         """
 
-        path_fn = getattr(self.storage, "path", None)
-        if path_fn is None:
-            return None
         try:
-            return Path(path_fn(self.storage_path))
+            return Path(self.storage.path(self.storage_path))
         except NotImplementedError, ValueError:
             return None
 
@@ -1537,14 +1625,16 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
         ``NoActorResolvedError``. The claim uses the actor's public identity.
         The token remains a bearer capability; download lookup re-checks that
         actor's ``read`` permission on every request. Expiry rides on the
-        signature (``DOWNLOAD_TOKEN_MAX_AGE``).
+        signature (``DOWNLOAD_TOKEN_MAX_AGE``). Five-minute window alignment
+        keeps repeated reads identical, with 600–900 seconds of validity from
+        issue; ``for_download_token`` still owns expiry and read authorization.
         """
 
         subject = current_actor() if actor is None else to_subject_ref(actor)
         if subject is None:
             raise NoActorResolvedError("an actor is required to issue a download token")
-        return signing.dumps(
-            {"file": str(self.sqid), "actor": str(public_subject_ref(subject))}, salt=DOWNLOAD_TOKEN_SALT
+        return DownloadTokenSigner(salt=DOWNLOAD_TOKEN_SALT).sign_object(
+            {"file": str(self.sqid), "actor": str(public_subject_ref(subject))},
         )
 
     def download_url(self, request: Any | None = None) -> str:
@@ -1552,11 +1642,12 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
 
         The filename rides in the path (so the browser saves under it and the URL
         reads cleanly); the signed ``token`` identifies the row and the ambient
-        actor whose read permission is re-checked. Built absolute against
+        actor whose read permission is re-checked. The content digest versions
+        the browser cache independently of credential rotation. Built absolute against
         ``request`` when one is given, otherwise root-relative.
         """
 
-        query = urlencode({"token": self.issue_download_token()})
+        query = urlencode({"token": self.issue_download_token(), "version": self.content_hash})
         path = f"{reverse('storage_download', args=[self.filename])}?{query}"
         return request.build_absolute_uri(path) if request is not None else path
 
@@ -1763,7 +1854,7 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
         relies on its single-writer serialization instead.
         """
 
-        nonce = getattr(self, "_upload_nonce", None)
+        nonce = self._upload_nonce
         with system_context(reason="storage.upload.consume_token"), transaction.atomic():
             locked = type(self)._base_manager.select_for_update().filter(pk=self.pk).first()
             if locked is None:
@@ -1993,7 +2084,7 @@ class FileAttachmentManager[AttachmentT: FileAttachment](_FileAttachmentManagerB
         target_model = target.content_type.model_class()
         if target_model is None:
             raise ValueError("File attachment target model is unavailable.")
-        target_model._base_manager.select_for_update(of=row_lock_paths(target_model)).get(pk=target.object_id)
+        row_lock_queryset(target_model).get(pk=target.object_id)
 
     def _attach(self, file: Any, target: GenericTarget, *, label: str = "") -> AttachmentT:
         """Get or insert one edge under the ambient actor, after its verb locked the target.

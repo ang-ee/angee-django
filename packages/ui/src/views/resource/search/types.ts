@@ -18,11 +18,16 @@ export interface SearchFacet {
   field: string;
   label: ReactNode;
   options: readonly SearchFacetOption[];
+  /** Why this facet's options could not be read; shown above the options it still holds. */
+  error?: string;
   source: "relation" | "scalar" | "declared";
   /** Preserve an authored Facet's grouping opt-out or alternate group axis. */
   group?: GroupSpec | false;
   /** Query-resolved target and bucket factory for values beyond the facet page. */
   relation?: RelationFieldInfo;
+  /** Related-record fields grouping a relation facet's options (`FacetProps`). */
+  optionGroupField?: string;
+  optionGroupOrderField?: string;
   optionForValue?: (value: string, label?: ReactNode) => SearchFacetOption | undefined;
 }
 
@@ -36,6 +41,12 @@ export interface SearchCatalog {
   groups: readonly ResourceToolbarGroupOption[];
   curatedGroups: readonly ResourceToolbarGroupOption[];
   favorites: readonly ResourceViewFavorite[];
+  /**
+   * Whether the list can list only a level's repeated values: its group read applies
+   * `GroupSpec.repeated` and the level's axis can at the level's granularity
+   * (`GroupAxis.repeatable`). Absent where the list never can.
+   */
+  repeatable?: (level: GroupSpec) => boolean;
 }
 
 export type SearchActiveItem =

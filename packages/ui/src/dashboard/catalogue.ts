@@ -9,7 +9,7 @@ import type {
 export interface DashboardWidgetCatalogueEntry {
   id: string;
   section: string;
-  resource: string;
+  resource?: string;
   title: string;
   kind: string;
   kindLabel: string;
@@ -53,9 +53,16 @@ export function buildDashboardWidgetCatalogue(
     seen.add(resource.modelLabel);
     return entriesForResource(resource, kinds);
   });
+  for (const kind of Object.values(registry.widgetKinds)) {
+    if (kind.shape !== "none" || kind.id === "authored" || !kind.pickerSection) continue;
+    entries.push({
+      id: `kind:${kind.id}`, section: kind.pickerSection, title: kind.label, kind: kind.id,
+      kindLabel: kind.label, data: { shape: kind.shape }, size: kind.defaultSize,
+    });
+  }
   return entries.sort((left, right) => {
-    const leftPreferred = left.resource === preferredResource ? 0 : 1;
-    const rightPreferred = right.resource === preferredResource ? 0 : 1;
+    const leftPreferred = preferredResource !== undefined && left.resource === preferredResource ? 0 : 1;
+    const rightPreferred = preferredResource !== undefined && right.resource === preferredResource ? 0 : 1;
     return leftPreferred - rightPreferred
       || left.section.localeCompare(right.section)
       || left.title.localeCompare(right.title)

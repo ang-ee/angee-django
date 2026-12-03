@@ -7,12 +7,14 @@ import { useBoardLaneState } from "../resource-view-board-lanes";
 import { modelRowId } from "../resource-view-codecs";
 import { useResourceViewPresentationSurfaceFromTable } from "./presentation";
 import { listResultFromTable, useResourceRowsSnapshot, useResourceViewQueryFacts, useResourceViewTableState, useSettledPageClamp } from "./table-state";
-import type { ResourceViewSurface, UseResourceViewSurfaceProps } from "./types";
+import type { ResourceViewSurface, SurfaceMatching, UseResourceViewSurfaceProps } from "./types";
 import { useCollectionQueryBatch } from "../collection-source";
 import { EMPTY_ARRAY } from "./types";
 export function useResourceViewSurface<TRow extends Row = Row>({
   source,
+  relatedModels,
   columns,
+  selectVisibleColumns,
   fields,
   filter,
   order,
@@ -22,6 +24,7 @@ export function useResourceViewSurface<TRow extends Row = Row>({
   laneSource,
   enabled = true,
   onListStateChange,
+  selectAllMatching = false,
 }: UseResourceViewSurfaceProps<TRow>): ResourceViewSurface<TRow> {
   const { requestedFields, mergedFilter, sortOrder } =
     useResourceViewQueryFacts({
@@ -33,6 +36,7 @@ export function useResourceViewSurface<TRow extends Row = Row>({
       modelMetadata,
       laneSource,
       groupStack,
+      selectVisibleColumns,
     });
   const rowGroupStack = groupStack ?? resourceView.state.groupStack;
   const [expanded, setExpanded] = React.useState<ExpandedState>({});
@@ -55,6 +59,7 @@ export function useResourceViewSurface<TRow extends Row = Row>({
     pagination: paginationState,
     sorting: sortingState,
     grouping,
+    meta,
     rowSelection,
     handlePaginationChange,
     handleSortingChange,
@@ -70,6 +75,7 @@ export function useResourceViewSurface<TRow extends Row = Row>({
       pageSize: paginationState.pageSize,
     },
     fields: requestedFields,
+    relatedModels,
     enabled: active && !source,
   });
   const sourceRequests = React.useMemo(
@@ -122,6 +128,7 @@ export function useResourceViewSurface<TRow extends Row = Row>({
     manualSorting: true,
     manualFiltering: true,
     enableMultiSort: false,
+    meta,
     getCoreRowModel: getCoreRowModel(),
     state: {
       columnVisibility: effectiveColumnVisibility,
@@ -186,6 +193,14 @@ export function useResourceViewSurface<TRow extends Row = Row>({
     groupStack,
     boardLaneState,
   });
+  // The rows read counts its records; its `where` is what "Select all N" selects.
+  const where = selectAllMatching && !source ? listQuery.where : undefined;
+  const selects = React.useMemo<SurfaceMatching["selects"] | undefined>(
+    () => where ? { unit: "records", read: { where } } : undefined, [where]);
+  const matching = React.useMemo<SurfaceMatching | undefined>(() => selects ? {
+    selects, total, loaded: presentation.pageIds,
+    more: total !== undefined && total > presentation.pageIds.length,
+  } : undefined, [selects, total, presentation.pageIds]);
 
   return {
     kind: "flat",
@@ -195,6 +210,7 @@ export function useResourceViewSurface<TRow extends Row = Row>({
     requestedFields,
     mergedFilter,
     sortOrder,
+    ...(matching ? { matching } : {}),
     ...presentation,
   };
 }

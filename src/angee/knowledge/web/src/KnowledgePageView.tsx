@@ -1,9 +1,11 @@
-import { useModelMetadata } from "@angee/metadata";
+import type { ComponentType, ReactNode } from "react";
 import { useAuthoredQuery } from "@angee/refine";
 import {
-  Action, Button, EmptyState, ErrorBanner, Field, Form, RecordPager, Skeleton, SkeletonStatus, SkeletonText,
-  WikilinkProvider, errorMessage, useRouteHref, useTrashActions, useUiT, type RecordNavigation,
+  Button, EmptyState, ErrorBanner, Field, Form, RecordPager, Skeleton, SkeletonStatus, SkeletonText,
+  WikilinkProvider, errorMessage, useRouteHref, useUiT, type RecordNavigation,
 } from "@angee/ui";
+import { useContainer } from "@angee/ui/runtime";
+
 import { KnowledgePage, PAGE_MODEL, PAGE_READ_MODELS } from "./data/documents";
 import { usePageSubmit } from "./data/use-page-submit";
 import { useKnowledgeT } from "./i18n";
@@ -14,15 +16,28 @@ export interface KnowledgePageViewProps {
   navigation?: RecordNavigation | null;
 }
 
+export interface KnowledgePageContentProps {
+  pageId: string;
+  render: (presentation?: {
+    beforeBody?: ReactNode;
+    renderChildren?: (branch: { page: string; vault: string }) => ReactNode;
+  }) => ReactNode;
+}
+
+declare module "@angee/ui/runtime" {
+  interface ContainerKinds {
+    "page-content": ComponentType<KnowledgePageContentProps>;
+  }
+}
+
 /** A Knowledge page declares fields; Form owns its toolbar and edit lifecycle. */
 export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps) {
   const t = useKnowledgeT();
   const uiT = useUiT();
   const href = useRouteHref();
   const query = useAuthoredQuery(KnowledgePage, { id: pageId }, { models: PAGE_READ_MODELS });
-  const resource = useModelMetadata(PAGE_MODEL)?.resource;
-  const actions = useTrashActions(resource);
   const submit = usePageSubmit();
+  const content = useContainer<ComponentType<KnowledgePageContentProps>>("knowledge#page-content", { models: [PAGE_MODEL] });
   const readError = query.error ? <ErrorBanner
     description={errorMessage(query.error, t("page.loadError"))}
     actions={<Button variant="secondary" size="sm" disabled={query.isFetching}
@@ -36,25 +51,32 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
     if (readError) return readError;
     return <EmptyState fill icon="note" title={t("page.notFoundTitle")} description={t("page.notFoundDescription")} />;
   }
-  return <WikilinkProvider resolve={(title) => {
-    const pageTitle = title.split("#", 1)[0]!.trim();
-    const target = detail.wikilinks.find((link) => link.title === pageTitle)?.page;
-    return target ? { broken: false, href: href("knowledge.page", { id: target }) } : { broken: true };
+  if (content.length > 1) throw new Error("Multiple Knowledge page content presentations.");
+  const Content = !detail.is_trashed ? content[0]?.content : undefined;
+  const render: KnowledgePageContentProps["render"] = (presentation) => <WikilinkProvider resolve={(title, fragment) => {
+    const target = detail.wikilinks.find((link) => link.title === title)?.page;
+    if (!target) return { broken: true };
+    const pageHref = href("knowledge.page", { id: target });
+    const anchor = fragment ? `#${encodeURIComponent(fragment)}` : "";
+    return { broken: false, href: pageHref + anchor };
   }}>
     {readError}
     <Form key={pageId} resource={PAGE_MODEL} id={pageId} headerDensity="compact"
       acknowledgedSource={{ record: detail,
-        values: { title: detail.title, body: detail.markdown?.body ?? "", is_trashed: detail.is_trashed },
+        values: { title: detail.title, body: detail.markdown?.body ?? "" },
         reload: async () => (await query.refetch()).data?.pages_by_pk ?? null }}
       submit={detail.markdown ? submit : undefined}
       eyebrow={[detail.vault_label, ...detail.ancestors.map((page) => page.title)].filter(Boolean).join(" / ")}
       toolbar={navigation ? <RecordPager navigation={navigation} /> : undefined}
-      recordExtras={() => !detail.is_trashed && (detail.kind === "folder" || detail.has_children)
-        ? <PageChildren page={detail.id} vault={detail.vault} /> : null}>
+      beforeBody={presentation?.beforeBody}
+      recordExtras={() => {
+        if (detail.is_trashed || (detail.kind !== "folder" && !detail.has_children)) return null;
+        const branch = { page: detail.id, vault: detail.vault };
+        return presentation?.renderChildren ? presentation.renderChildren(branch) : <PageChildren {...branch} />;
+      }}>
       <Field name="title" title label={t("editor.titleLabel")} />
-      <Field name="is_trashed" hidden readOnly />
       {detail.markdown ? <Field name="body" body="document" widget="markdown.editor" /> : null}
-      {actions.map((action) => <Action key={action.id} {...action} />)}
     </Form>
   </WikilinkProvider>;
+  return Content ? <Content key={pageId} pageId={pageId} render={render} /> : render();
 }

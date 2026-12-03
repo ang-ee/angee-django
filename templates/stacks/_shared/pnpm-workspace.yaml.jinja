@@ -1,0 +1,31 @@
+# This project's JS workspace, owned by the stack root: the web package's
+# `@angee/*: workspace:*` deps resolve against the framework packages in the local
+# `workspaces/src/angee` slot and the addon fragments in source, so Vite serves
+# and builds live framework JS. The `deps` job runs `pnpm install --frozen-lockfile`
+# here (source://app). Never `pnpm install` inside a slot — a private install forks
+# dependency identities for every linked framework package.
+packages:
+  - "{{ web_path }}"
+  - "src/*/*/web"
+  - "workspaces/src/angee/packages/*"
+  - "workspaces/src/angee/src/angee/*/web"
+{% if addons_profile == "full" %}
+  - "workspaces/src/angee-messaging-bridges/src/angee/*/web"
+  - "workspaces/src/angee/examples/src/*/*/web"
+  - "workspaces/src/angee/examples/e2e"
+{% endif %}
+{% if include_arp %}
+  - "workspaces/src/angee-arp/src/arp/*/web"
+{% endif %}
+{% for repository in repositories %}
+  - "workspaces/src/{{ repository.name }}/src/*/*/web"
+{% if dev_tools %}{# A consumer's e2e package (docs/frontend/e2e.md) is a development tool: only the dev wrapper sets dev_tools. #}  - "workspaces/src/{{ repository.name }}/e2e"
+{% endif %}{% endfor %}
+{% for repository in extra_sources %}
+  - "workspaces/src/{{ repository.name }}/src/*/*/web"
+{% endfor %}
+allowBuilds:
+  esbuild: true
+  "@tailwindcss/oxide": true
+
+globalPnpmfile: workspaces/src/angee/packages/scripts/pnpm-policy.cjs

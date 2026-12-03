@@ -9,7 +9,8 @@ from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from angee.agents.models import InferenceModelUnavailable
+from angee.agents.backends import InferenceDiagnostic
+from angee.agents.models import InferenceModelUnavailable, inference_model_field
 from angee.base.implementations import resolve_impl_class
 from angee.extraction.acquisition import (
     ExtractionConfig,
@@ -137,7 +138,7 @@ class RecognizePageInput(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     page: PageCarrier
-    model_id: str | None = None
+    model_id: str | None = inference_model_field(ExtractionRole.RECOGNITION)
 
 
 class RecognizePageStep(_IOStep, Step[RecognizePageInput, RecognitionOutput, InferenceConfig]):
@@ -151,13 +152,16 @@ class RecognizePageStep(_IOStep, Step[RecognizePageInput, RecognitionOutput, Inf
         """Validate access and retain typed text bound to the requested page."""
         value = ctx.input
         file = ctx.load(apps.get_model("storage.File"), value.page.image_file_id)
-        model = _model(ctx, value.model_id, ExtractionRole.RECOGNITION)
+        model = apps.get_model("agents.InferenceModel").objects.choose(
+            ctx.actor, ExtractionRole.RECOGNITION, model=value.model_id, catalogue_default=False,
+        )
         ctx.heartbeat()
         ctx.begin_effect()
         try:
             response = recognize_page(value.page, file, model, config=ctx.config.request)
         except TransientInferenceError as error:
-            raise Retryable(str(error)) from None
+            diagnostic = error.diagnostic or InferenceDiagnostic.TEMPORARY_FAILURE
+            raise Retryable(diagnostic.message, reader_reason=diagnostic.message) from None
         part = text_part(
             value.page.source_position,
             value.page.page_position,
@@ -180,8 +184,8 @@ class ProcessEvidenceInput(BaseModel):
     recognition: list[MapItem[RecognitionOutput]]
     target_model: str
     target_id: str
-    model_id: str | None = None
-    recognition_model_id: str | None = None
+    model_id: str | None = inference_model_field(ExtractionRole.MAPPING)
+    recognition_model_id: str | None = inference_model_field(ExtractionRole.RECOGNITION)
     identity_mapping: dict[str, str] = Field(default_factory=dict)
     retired_identities: dict[str, str] = Field(default_factory=dict)
 
@@ -304,9 +308,10 @@ class ProcessEvidenceStep(_IOStep, Step[ProcessEvidenceInput, ProcessEvidenceOut
         if result.parts != parts:
             raise ValidationError("The selected profile changed the prepared evidence carriers.")
         if holds:
-            result = replace(
-                result, provider_metadata={**(result.provider_metadata or {}), "unresolved_reasons": holds}
-            )
+            metadata = result.provider_metadata or {}
+            reasons = list(dict.fromkeys([*metadata.get("unresolved_reasons", ()), *holds]))
+            result = replace(result, provider_metadata={**metadata, "unresolved_reasons": reasons})
+        inference_models = apps.get_model("agents.InferenceModel").objects
         evidence = model.objects.retain_result(
             sources=sources,
             pages=value.prepared.pages,
@@ -317,8 +322,12 @@ class ProcessEvidenceStep(_IOStep, Step[ProcessEvidenceInput, ProcessEvidenceOut
             profile=ctx.config.profile,
             profile_config=profile_config,
             schema=ctx.config.schema_,
-            model=_model(ctx, value.model_id, ExtractionRole.MAPPING),
-            recognition_model=_model(ctx, value.recognition_model_id, ExtractionRole.RECOGNITION),
+            model=inference_models.choose(
+                ctx.actor, ExtractionRole.MAPPING, model=value.model_id, catalogue_default=False,
+            ),
+            recognition_model=inference_models.choose(
+                ctx.actor, ExtractionRole.RECOGNITION, model=value.recognition_model_id, catalogue_default=False,
+            ),
             request_key=ctx.idempotency_key,
             failure=failure,
             error_code="source_hold" if holds else None,
@@ -339,7 +348,7 @@ class InferEvidenceInput(BaseModel):
     base_extraction_id: str
     base_revision: int = Field(ge=1)
     allow_inference: bool = True
-    model_id: str | None = None
+    model_id: str | None = inference_model_field(ExtractionRole.MAPPING)
     target_model: str
     target_id: str
     identity_mapping: dict[str, str] = Field(default_factory=dict)
@@ -351,6 +360,22 @@ class InferEvidenceOutput(ProcessEvidenceOutput):
 
     superseded_by: str | None = None
     inference_failure: dict[str, str] | None = None
+
+    @classmethod
+    def from_extraction(cls, extraction: Any) -> InferEvidenceOutput:
+        """Project the same retained reason on the first result and on replay."""
+        outcome = extraction.outcome
+        diagnostics = extraction.diagnostics
+        failure = None
+        if diagnostics:
+            diagnostic = diagnostics[0]
+            failure = {"stage": diagnostic.stage, "code": diagnostic.code.value, "reason": diagnostic.message}
+        elif outcome.get("stage"):
+            failure = {"stage": outcome["stage"], "code": outcome["code"]}
+        return cls(
+            **ProcessEvidenceOutput.from_extraction(extraction).model_dump(),
+            inference_failure=failure,
+        )
 
 
 class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, InferenceConfig]):
@@ -376,17 +401,16 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
             raise ValidationError("The inference base revision changed.")
         target = ctx.load(apps.get_model(value.target_model), value.target_id)
         base.require_target(target)
-        reused = model.objects.reused_inference(base, ctx.idempotency_key, actor=ctx.actor)
+        reused = model.objects.reused_inference(
+            base, ctx.idempotency_key, actor=ctx.actor,
+            correspondence=bool(value.identity_mapping or value.retired_identities),
+        )
         if reused is not None:
             outcome = "correspondence_required" if reused.awaiting_correspondence else (
                 "inference_failed" if reused.outcome["kind"] == ExtractionStatus.FAILED else "inferred"
             )
             return ctx.done(
-                InferEvidenceOutput(
-                    **ProcessEvidenceOutput.from_extraction(reused).model_dump(),
-                    inference_failure={"stage": reused.outcome["stage"], "code": reused.outcome["code"]}
-                    if reused.outcome.get("stage") else None,
-                ),
+                InferEvidenceOutput.from_extraction(reused),
                 outcome=outcome,
             )
         current = model.objects.inference_current_head(base, actor=ctx.actor)
@@ -424,10 +448,14 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
                     "stage": "inference", "code": "model_unavailable", "reason": "Select an inference model.",
                 },
             ), outcome="inference_failed")
+        inference_models = apps.get_model("agents.InferenceModel").objects
         try:
-            inference_model = _model(ctx, selected_model_id, ExtractionRole.MAPPING)
-            recognition_model = _model(
-                ctx, str(base.recognition_model.sqid) if base.recognition_model_id else "", ExtractionRole.RECOGNITION
+            inference_model = inference_models.choose(
+                ctx.actor, ExtractionRole.MAPPING, model=selected_model_id, catalogue_default=False,
+            )
+            recognition_model = inference_models.choose(
+                ctx.actor, ExtractionRole.RECOGNITION, catalogue_default=False,
+                model=str(base.recognition_model.sqid) if base.recognition_model_id else None,
             )
         except (PermissionDenied, InferenceModelUnavailable) as error:
             return ctx.done(InferEvidenceOutput(
@@ -450,9 +478,14 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
         else:
             try:
                 ctx.heartbeat()
+                profile = base.get_profile_impl()()
+                instructions = profile.mapping_instructions(config=base.profile_config)
                 ctx.begin_effect()
-                mapped = map_parts(parts, base.schema, inference_model, config=ctx.config.request)
-                result = base.get_profile_impl()().normalize_inference_candidate(
+                mapped = map_parts(
+                    parts, base.schema, inference_model, config=ctx.config.request,
+                    instructions=instructions,
+                )
+                result = profile.normalize_inference_candidate(
                     sources,
                     parts,
                     base.schema,
@@ -463,7 +496,8 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
                     recognition_used=ExtractionRole.RECOGNITION in base.used_model_roles,
                 )
             except TransientInferenceError as error:
-                raise Retryable(str(error)) from None
+                diagnostic = error.diagnostic or InferenceDiagnostic.TEMPORARY_FAILURE
+                raise Retryable(diagnostic.message, reader_reason=diagnostic.message) from None
             except PipelineError as error:
                 failure = error
                 result = Result(base.result, parts, dict(base.claims), provider_metadata=dict(base.stage_provenance))
@@ -503,17 +537,6 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
         if evidence.outcome["kind"] != ExtractionStatus.SUCCEEDED and not evidence.awaiting_correspondence:
             outcome = "inference_failed"
         return ctx.done(
-            InferEvidenceOutput(
-                **ProcessEvidenceOutput.from_extraction(evidence).model_dump(),
-                inference_failure={"stage": failure.stage, "code": failure.code} if failure else None,
-            ),
+            InferEvidenceOutput.from_extraction(evidence),
             outcome=outcome,
         )
-
-
-def _model(ctx: Any, public_id: str | None, role: ExtractionRole) -> Any:
-    if not public_id:
-        return None
-    model = ctx.load(apps.get_model("agents.InferenceModel"), public_id)
-    model.require_usable(ctx.actor, role, uses=role.accepted_model_uses)
-    return model

@@ -5,7 +5,7 @@ import { themes } from "@angee/theme-angee/themes";
 import { ResourceQuery } from "@angee/metadata";
 import type { TypedDocumentNode } from "@angee/refine";
 import { gql } from "@angee/ui/lib/gql";
-import { jsonResponse, storySchema, testDataResource, testQueryAxis, testQueryField, testResourceQuery } from "../runtime-fixtures";
+import { storySchema, testDataResource, testQueryAxis, testQueryField, testResourceQuery } from "../runtime-fixtures";
 
 const noop = () => undefined;
 const formSpec = { type: "object", properties: { title: { type: "string", label: "Title" } } };
@@ -31,17 +31,14 @@ const resource = testDataResource("notes.Note", {
     }) },
   }),
 });
-const schemas = storySchema(async () => jsonResponse({ data: {
-  note: record,
-  notes: [record],
-  notes_aggregate: { aggregate: { count: 1 } },
-  libraryPage: { rows: [{ ...record, parent: null, expandable: false }], total: 1 },
-  action_selection_limit: 100,
-  impl_choices: choices,
-} }));
-const publicSchema = schemas.public;
-if (!publicSchema) throw new Error("The library fixture requires its public schema.");
-publicSchema.metadata = { angee: { resources: [resource] } };
+const schemas = storySchema({
+  note: () => record,
+  notes: () => [record],
+  notes_aggregate: () => ({ aggregate: { count: 1 } }),
+  libraryPage: () => ({ rows: [{ ...record, parent: null, expandable: false }], total: 1 }),
+  action_selection_limit: () => 100,
+  impl_choices: () => choices,
+}, { resources: [resource] });
 const source = { record, values: record };
 const containers = U.containersFromChildren(U.FORM_CONTAINERS, {
   "notes.Note#rail": { "library.properties": { content:
@@ -197,8 +194,6 @@ function HookValues() {
   const descriptors = U.useFormSpecFields(formSpec);
   const [ids] = U.useListIdentities(2);
   const routeRecord = U.useRouteRecordId();
-  const actions = U.useTrashActions(resource);
-  const rowActions = U.useTrashRowActions(resource);
   const [, outcome] = U.useActionOutcomeMutation("library_action");
   const [, result] = U.useActionResultMutation("library_action");
   const [, action] = U.useRecordActionMutation("library_action");
@@ -213,8 +208,7 @@ function HookValues() {
       ["Implementation category", category("local") || "Loading"],
       ["Config fields", config.fields.length], ["Prefill", String(prefill("local")?.title ?? "")],
       ["Form descriptors", descriptors.length], ["Stable row identities", ids.current.length],
-      ["Route record", routeRecord ?? "Collection route"], ["Trash actions", actions.length],
-      ["Trash row actions", rowActions.length],
+      ["Route record", routeRecord ?? "Collection route"],
       ["Action bindings", [action, chromeMutation, chromeOutcome, outcome, result].some(state => state.fetching) ? "Pending" : "Ready"],
     ]} />
     <U.Button onClick={() => void run({ record, values: {}, refresh: () => setReviewed(true),

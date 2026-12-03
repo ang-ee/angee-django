@@ -14,14 +14,16 @@ from typing import Any, cast
 import strawberry
 import strawberry_django
 from django.apps import apps
-from django.db.models import Exists, OuterRef, Prefetch
+from django.db.models import Exists, OuterRef, Prefetch, prefetch_related_objects
 from rebac.graphql.strawberry_django import optimize
 from strawberry import auto
 from strawberry_django.fields.field import StrawberryDjangoField
 from strawberry_django.queryset import run_type_get_queryset
 
 from angee.base.identity import public_subject_ref
+from angee.base.lineage import concrete_child_accessor, concrete_child_models
 from angee.graphql.actions import ActionResult, action_guard, authorized_action_target, session_user
+from angee.graphql.capabilities import permissions_field
 from angee.graphql.data.hasura import (
     AngeeHasuraWriteBackend,
     declared_hasura_resource_fields,
@@ -35,7 +37,8 @@ from angee.graphql.subscriptions import changes
 from angee.iam.audit import AuthoredRefMixin
 from angee.iam.identity import user_public_id
 from angee.integrate.schema import BridgeTypeMixin
-from angee.parties.managers import DisplayAvatarPrefetches
+from angee.parties.managers import DisplayAvatarPrefetches, DuplicateMergeOutcome
+from angee.parties.models import Circle as CircleModel
 from angee.parties.models import Party as PartyModel
 from angee.parties.models import RelationshipKind as RelationshipKindModel
 from angee.storage.schema import FileType
@@ -54,6 +57,7 @@ CircleMember = apps.get_model("parties", "CircleMember")
 SameAsStatement = Party.same_as.model.statements.model
 RelationshipKind = apps.get_model("parties", "RelationshipKind")
 strawberry.enum(cast(Any, RelationshipKind.PartyKind))
+strawberry.enum(DuplicateMergeOutcome)
 Relationship = apps.get_model("parties", "Relationship")
 
 _PARTY_EXTENSION_UPDATE_FIELDS = declared_hasura_resource_fields(Party, "hasura_updatable_fields")
@@ -78,6 +82,10 @@ _ORGANIZATION_EXTENSION_WRITE_FIELDS = tuple(
 _ORGANIZATION_EXTENSION_PUBLIC_ID_FIELDS = tuple(
     name for name in _ORGANIZATION_EXTENSION_WRITE_FIELDS if Organization._meta.get_field(name).is_relation
 )
+
+# What a person's and an organization's record form reads: `write` (editable), `delete` (Trash and
+# Restore), `share` (Share) and `merge_away` ("Merge into…").
+_PARTY_PERMISSIONS = ("delete", "merge_away", "share", "write")
 
 
 def _display_avatar_prefetch(name: str) -> Callable[[strawberry.Info], Prefetch]:
@@ -167,9 +175,12 @@ class PersonType(PartyType):
     additional_name: auto
     family_name: auto
     name_suffix: auto
-    nickname: str | None
+    nickname: auto
     birthday: auto
     anniversary: auto
+    languages: auto
+    occupation: auto
+    permissions = permissions_field(_PARTY_PERMISSIONS)
 
     @strawberry_django.field(only=["id"])
     def circle_names(self) -> list[str]:
@@ -190,6 +201,7 @@ class OrganizationType(PartyType):
 
     legal_name: auto
     domain: auto
+    permissions = permissions_field(_PARTY_PERMISSIONS)
 
 
 @strawberry_django.type(Handle)
@@ -210,6 +222,12 @@ class HandleType(AngeeNode):
 
     party: PartyType | None = actor_scoped_to_one("party")
     avatar: FileType | None = actor_scoped_to_one("avatar")
+    merged_into: HandleType | None = actor_scoped_to_one("merged_into")
+    """The readable survivor this handle merged into, which carries the party link.
+
+    A handle merge keeps messages and recipients on the merged handle, so a
+    sender reads its party identity here and its envelope on itself.
+    """
 
     @strawberry_django.field(only=["controller_id"])
     def controller(self) -> strawberry.ID | None:
@@ -313,7 +331,6 @@ class ContactFolderType(AngeeNode):
 
     name: auto
     directory: "DirectoryType | None"
-    source_href: auto
     created_at: auto
     updated_at: auto
 
@@ -342,7 +359,7 @@ class CircleType(AngeeNode):
     def member_count(self) -> int:
         """Return the manager-annotated distinct subtree member count."""
 
-        return int(getattr(self, "_member_count", 0))
+        return cast(CircleModel, self).member_count()
 
 
 @strawberry_django.type(CircleMember)
@@ -397,9 +414,106 @@ class PartyRelationshipType(AngeeNode):
 class SameAsPairType:
     """Two actor-visible parties sharing one deterministic normalized handle."""
 
+    id: strawberry.ID
+    """The pair's public id: the next page of the review list continues after it (``after``)."""
     left: PartyType
     right: PartyType
     normalized_value: str
+
+
+@strawberry.type
+class SelectionDuplicateSetsType:
+    """The duplicate sets among selected records: each set's member ids, and how many were left out."""
+
+    sets: list[list[strawberry.ID]]
+    left_out: int
+    explicit: bool
+    """No pair was found among three to ten selected records: the selection is one set, as selected."""
+
+
+@strawberry.type
+class SameAsPairCountsType:
+    """How many pairs the reader may review, and how many of those are certain."""
+
+    pairs: int
+    certain: int
+    capped: bool
+    """The count stopped at its cap: there are more pairs than ``pairs``, and possibly more certain ones."""
+
+
+@strawberry.type
+class CertainSameAsPairType:
+    """A same-person pair one confirm would merge now: the two, the address linking them, and the older survivor."""
+
+    id: strawberry.ID
+    """The pair's public id: the next batch continues after it (``after``)."""
+    left: PartyType
+    right: PartyType
+    normalized_value: str
+    survivor: PartyType
+
+
+@strawberry.type
+class MergeFieldValuesType:
+    """A merge field whose values differ across a set's members: each member's value, and what the survivor shows."""
+
+    field: str
+    values: list[str | None]
+    shown: str | None
+
+
+@strawberry.type
+class DuplicateSetPreviewType:
+    """A set of records a person says are one, as the batch merge would merge it now.
+
+    ``members`` come oldest first, each with what tells it apart (its statements'
+    handles and sources, its dates); the first survives. Only a set that merges
+    lists ``disagreements``, and only fields the reader may read on every member.
+    """
+
+    members: list[PartyType]
+    survivor: PartyType | None
+    outcome: DuplicateMergeOutcome | None
+    reason: str
+    digest: str
+    """For a set that merges, the keyed digest of what the dialog shows of it: send it back to ``merge_duplicates``."""
+    disagreements: list[MergeFieldValuesType]
+    """Fields the members state at least two different values for: what a person must look at."""
+    fills: list[MergeFieldValuesType]
+    """Fields exactly one value is stated for, the rest empty: the merge gives the survivor that value."""
+    grouping: list[MergeFieldValuesType]
+    """For each field the set was grouped by that is a text merge field, its members' values, differing or not."""
+
+
+@strawberry.type
+class DuplicateSetOutcomeType:
+    """What one confirmed set of records came to: merged into ``survivor``, or left, and why."""
+
+    members: list[strawberry.ID]
+    outcome: DuplicateMergeOutcome
+    survivor: PartyType | None
+    reason: str
+
+
+def _prefetch_member_facts(members: list[Any], actor: Any) -> None:
+    """Load what the duplicate dialog shows of every member in one batch: kind, statements, avatars.
+
+    The members reach the schema in a plain list, outside the optimizer, so these
+    prefetches stand in for its hints: the MTI children ``concrete_kind`` reads,
+    and the reader's handle statements, each statement's handle read through
+    ``actor`` so ``actor_scoped_to_one`` reuses it. A member's addresses are its
+    statements' handles: every holder is the projection of one (the
+    ``stored_holder`` rule states a bare one), so ``handles`` adds no address.
+    """
+
+    files = apps.get_model("storage", "File").objects.with_actor(actor)
+    prefetch_related_objects(
+        members,
+        *(concrete_child_accessor(Party, child) for child in concrete_child_models(Party)),
+        # The preview read these already to digest them; Django skips a fetched ``to_attr``.
+        Party.objects.readable_statements_prefetch(actor),
+        *Party.objects.display_avatar_prefetches(actor, avatars=files),
+    )
 
 
 @strawberry.enum
@@ -429,19 +543,85 @@ class PartiesReviewQuery:
     """Bounded read surfaces for party search and human review queues."""
 
     @strawberry.field
-    def same_as_pairs(self, limit: int = 50) -> list[SameAsPairType]:
-        """Return resolved identity statements awaiting a survivor choice."""
+    def same_as_pairs(self, limit: int = 50, after: strawberry.ID | None = None) -> list[SameAsPairType]:
+        """Return the pairs awaiting a survivor choice, in review order: at most ``limit`` after the pair ``after``."""
 
         return cast(
             "list[SameAsPairType]",
-            Party.objects.all().same_as_pairs(limit=limit),
+            Party.objects.all().same_as_pairs(limit=limit, after=after),
         )
+
+    @strawberry.field
+    def certain_same_as_pairs(
+        self, info: strawberry.Info, limit: int = 50, after: strawberry.ID | None = None,
+    ) -> list[CertainSameAsPairType]:
+        """Return the certain pairs awaiting the signed-in person's review after the pair ``after``, at most 50."""
+
+        return cast(
+            "list[CertainSameAsPairType]",
+            Party.objects.certain_same_as_pairs(actor=session_user(info), limit=limit, after=after),
+        )
+
+    @strawberry.field
+    def selection_duplicate_sets(self, info: strawberry.Info, ids: list[strawberry.ID]) -> SelectionDuplicateSetsType:
+        """Return the duplicate sets among records selected on an ungrouped list, under the signed-in reader."""
+
+        found = Party.objects.selection_duplicate_sets(actor=session_user(info), ids=[str(pk) for pk in ids])
+        return SelectionDuplicateSetsType(
+            sets=[[strawberry.ID(pk) for pk in members] for members in found.sets],
+            left_out=found.left_out,
+            explicit=found.explicit,
+        )
+
+    @strawberry.field
+    def same_as_pair_counts(self, info: strawberry.Info) -> SameAsPairCountsType:
+        """Return how many pairs the signed-in person may review, and how many of those are certain."""
+
+        counts = Party.objects.same_as_review_counts(actor=session_user(info))
+        return SameAsPairCountsType(pairs=counts.pairs, certain=counts.certain, capped=counts.capped)
+
+    @strawberry.field
+    def duplicate_set_previews(
+        self,
+        info: strawberry.Info,
+        sets: list[list[strawberry.ID]],
+        certain: bool = False,
+        groupings: list[list[str]] | None = None,
+    ) -> list[DuplicateSetPreviewType]:
+        """Return each set of records as the batch merge would merge it now, with what tells its members apart.
+
+        ``groupings`` names, per set, the fields a list grouped it by (names only, never values).
+        """
+
+        actor = session_user(info)
+        previews = Party.objects.preview_duplicates(
+            actor=actor, sets=[[str(pk) for pk in ids] for ids in sets], certain=certain, groupings=groupings,
+        )
+        _prefetch_member_facts([member for preview in previews for member in preview.members], actor)
+        return cast("list[DuplicateSetPreviewType]", previews)
 
     @strawberry.field
     def search_parties(self, query: str, limit: int = 20) -> list[PersonType]:
         """Return actor-visible people whose display name contains ``query``."""
 
         return cast("list[PersonType]", Person.objects.search_display_name(query, limit=limit))
+
+    @strawberry.field
+    def party_record(self, id: str) -> PartyType | None:
+        """Return the live party a party id names now: itself, or the survivor its merge folded it into.
+
+        The record roots read canonical parties only, so a merged-away id resolves
+        here: the id's row is read in the actor's scope, its redirect is identity
+        (``canonical_ids``), and the survivor is read in the actor's canonical scope.
+        """
+
+        party = Party.objects.all().from_public_id(id)
+        if party is None:
+            return None
+        survivor = Party.canonical_ids((party.pk,)).get(party.pk)
+        if survivor is None:
+            return None
+        return cast("PartyType | None", Party.objects.canonical().filter(pk=survivor).first())
 
     @strawberry.field
     def people_workbench(
@@ -563,6 +743,29 @@ class PartiesIdentityMutation:
         )
 
     @strawberry.mutation
+    def merge_duplicates(
+        self,
+        info: strawberry.Info,
+        sets: list[list[strawberry.ID]],
+        digests: list[str],
+        certain: bool = False,
+        groupings: list[list[str]] | None = None,
+    ) -> list[DuplicateSetOutcomeType]:
+        """Merge each confirmed set into its oldest member as the signed-in person; return every outcome.
+
+        ``digests`` are the sets' ``digest`` from ``duplicate_set_previews``, one per set, judged with the
+        same ``groupings``: a set whose shown facts changed since is refused, to be looked at again.
+        """
+
+        return cast(
+            "list[DuplicateSetOutcomeType]",
+            Party.objects.merge_duplicates(
+                actor=session_user(info), sets=[[str(pk) for pk in ids] for ids in sets], certain=certain,
+                digests=digests, groupings=groupings,
+            ),
+        )
+
+    @strawberry.mutation
     def dismiss_same_as(self, a_id: strawberry.ID, b_id: strawberry.ID) -> SameAsStatementType:
         """Persist the durable keep-separate decision for two writable parties."""
 
@@ -570,7 +773,7 @@ class PartiesIdentityMutation:
         party_b = Party.objects.all().from_public_id(str(b_id))
         if party_a is None or party_b is None:
             raise ValueError("party not found")
-        return cast(SameAsStatementType, Party.same_as.for_pair(party_a, party_b).dismiss(aspect="same_as"))
+        return cast(SameAsStatementType, Party.same_as.for_pair(party_a, party_b).dismiss_statement(aspect="same_as"))
 
 
 
@@ -608,6 +811,8 @@ _PARTY_RESOURCE = hasura_model_resource(
     insert=False,
     updatable=["display_name", "notes", *_PARTY_EXTENSION_UPDATE_FIELDS],
     write_backend=AngeeHasuraWriteBackend(Party, public_id_fields=_PARTY_EXTENSION_PUBLIC_ID_FIELDS),
+    # Canonical parties only: a merged-away or trashed party is no row, count, group or candidate.
+    get_queryset=lambda info: Party.objects.canonical(),
 )
 _PERSON_RESOURCE = hasura_model_resource(
     PersonType,
@@ -638,6 +843,9 @@ _PERSON_RESOURCE = hasura_model_resource(
     groupable=list(
         dict.fromkeys(
             [
+                "display_name",
+                "given_name",
+                "family_name",
                 "created_at",
                 *declared_hasura_resource_fields(Person, "hasura_groupable_fields"),
             ]
@@ -654,6 +862,8 @@ _PERSON_RESOURCE = hasura_model_resource(
         "nickname",
         "birthday",
         "anniversary",
+        "languages",
+        "occupation",
         *_PERSON_EXTENSION_INSERT_FIELDS,
     ],
     updatable=[
@@ -667,6 +877,8 @@ _PERSON_RESOURCE = hasura_model_resource(
         "nickname",
         "birthday",
         "anniversary",
+        "languages",
+        "occupation",
         *_PERSON_EXTENSION_UPDATE_FIELDS,
     ],
     delete=False,
@@ -674,7 +886,7 @@ _PERSON_RESOURCE = hasura_model_resource(
         Person,
         public_id_fields=_PERSON_EXTENSION_PUBLIC_ID_FIELDS,
     ),
-    get_queryset=lambda info: Person.objects.all().with_circle_names(),
+    get_queryset=lambda info: Person.objects.canonical().with_circle_names(),
 )
 _ORGANIZATION_RESOURCE = hasura_model_resource(
     OrganizationType,
@@ -705,6 +917,8 @@ _ORGANIZATION_RESOURCE = hasura_model_resource(
     groupable=list(
         dict.fromkeys(
             [
+                "display_name",
+                "legal_name",
                 "domain",
                 "created_at",
                 *declared_hasura_resource_fields(Organization, "hasura_groupable_fields"),
@@ -730,6 +944,7 @@ _ORGANIZATION_RESOURCE = hasura_model_resource(
         Organization,
         public_id_fields=_ORGANIZATION_EXTENSION_PUBLIC_ID_FIELDS,
     ),
+    get_queryset=lambda info: Organization.objects.canonical(),
 )
 _HANDLE_RESOURCE = hasura_model_resource(
     HandleType,
@@ -760,7 +975,8 @@ _ADDRESS_RESOURCE = hasura_model_resource(
     AddressType,
     model=Address,
     name="addresses",
-    filterable=["id", "party", "label", "created_at"],
+    filterable=["id", "street", "city", "region", "postal_code", "party", "label", "created_at"],
+    record_search_fields=("label", "street", "city", "region", "postal_code"),
     sortable=["party", "label", "is_primary", "created_at", "updated_at"],
     aggregatable=["id"],
     insertable=[
@@ -808,6 +1024,7 @@ _PARTY_STATEMENT_RESOURCE = hasura_model_resource(
         "created_at",
         "to_review",
     ],
+    record_search_fields=("asserted_by",),
     filter_expressions={
         "to_review": Exists(Party.statements.to_review().filter(pk=OuterRef("pk"))),
     },
@@ -874,7 +1091,8 @@ _RELATIONSHIP_RESOURCE = hasura_model_resource(
     PartyRelationshipType,
     model=Relationship,
     name="party_relationships",
-    filterable=["id", "party", "other_party", "kind", "started_at", "ended_at", "created_at"],
+    filterable=["id", "title", "other_name", "party", "other_party", "kind", "started_at", "ended_at", "created_at"],
+    record_search_fields=("title", "other_name"),
     sortable=["kind", "started_at", "created_at"],
     aggregatable=["id"],
     groupable=["kind", "kind__name"],
@@ -892,8 +1110,8 @@ _CONTACT_FOLDER_RESOURCE = hasura_model_resource(
     ContactFolderType,
     model=Folder,
     name="contact_folders",
-    filterable=["id", "directory", "name", "source_href", "updated_at"],
-    sortable=["directory", "name", "source_href", "created_at", "updated_at"],
+    filterable=["id", "directory", "name", "updated_at"],
+    sortable=["directory", "name", "created_at", "updated_at"],
     aggregatable=["id"],
     insert=False,
     update=False,
@@ -1001,6 +1219,10 @@ _PARTIES_SCHEMA_BUCKET = {
         CircleMemberType,
         SameAsStatementType,
         SameAsPairType,
+        CertainSameAsPairType,
+        MergeFieldValuesType,
+        DuplicateSetPreviewType,
+        DuplicateSetOutcomeType,
         PeopleWorkbenchScope,
         PeopleWorkbenchType,
         RelationshipKindType,

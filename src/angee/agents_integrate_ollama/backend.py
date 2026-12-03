@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 from urllib.parse import urlsplit
 
 import httpx2
+from pydantic_ai.embeddings import EmbeddingSettings
+from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
 from pydantic_ai.settings import ModelSettings
 from typesafe_sdk import RetryPolicy, TypeSafeClient, TypeSafeError
 from typesafe_sdk.constants import DEFAULT_TIMEOUT
@@ -17,11 +19,27 @@ from angee.agents.sdk_backends import SDKInferenceBackend
 from angee.agents_integrate_openai.backend import OpenAIInferenceBackend
 
 if TYPE_CHECKING:
-    from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
+    from pydantic_ai.embeddings import EmbeddingResult, EmbedInputType
     from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.ollama import OllamaProvider
     from typesafe_sdk import Content, Question, SystemOneResponse
 
 logger = logging.getLogger(__name__)
+
+
+class _TaskPrefixedEmbeddingModel(OpenAIEmbeddingModel):
+    """Apply the deployed text contract through the native input role."""
+
+    def __init__(self, handle: str, *, provider: OllamaProvider, prefixes: Mapping[EmbedInputType, str]) -> None:
+        super().__init__(handle, provider=provider)
+        self._task_prefixes = prefixes
+
+    async def embed(
+        self, inputs: str | Sequence[str], *, input_type: EmbedInputType, settings: EmbeddingSettings | None = None,
+    ) -> EmbeddingResult:
+        batch = [inputs] if isinstance(inputs, str) else inputs
+        prefix = self._task_prefixes[input_type]
+        return await super().embed([prefix + text for text in batch], input_type=input_type, settings=settings)
 
 
 class OllamaInferenceBackend(OpenAIInferenceBackend):
@@ -269,15 +287,26 @@ class OllamaInferenceBackend(OpenAIInferenceBackend):
                 follow_redirects=False,
             ),
         ) as client:
-            return client.system_one(state=state, questions=questions, model=self._provider_model(handle))
+            return client.system_one(state=state, questions=questions, model=self.native_model_handle(handle))
+
+    @staticmethod
+    def _native_embedding_task_prefixes(handle: str) -> dict[EmbedInputType, str]:
+        if handle.partition(":")[0] == "nomic-embed-text":
+            return {"document": "search_document: ", "query": "search_query: "}
+        return {}
+
+    def embedding_task_prefixes(self, handle: str) -> dict[EmbedInputType, str]:
+        return self._native_embedding_task_prefixes(self.native_model_handle(handle))
 
     def _build_embedding_model(self, handle: str, client: Any) -> OpenAIEmbeddingModel:
         """Use Ollama's native provider identity over its OpenAI-compatible embeddings API."""
 
-        from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
         from pydantic_ai.providers.ollama import OllamaProvider
 
-        return OpenAIEmbeddingModel(handle, provider=OllamaProvider(openai_client=client))
+        provider = OllamaProvider(openai_client=client)
+        if prefixes := self._native_embedding_task_prefixes(handle):
+            return _TaskPrefixedEmbeddingModel(handle, provider=provider, prefixes=prefixes)
+        return OpenAIEmbeddingModel(handle, provider=provider)
 
     def _build_model(self, handle: str, client: Any) -> OpenAIChatModel:
         """Bind the native Ollama provider and extend its profile with the schema-in-instructions envelope."""

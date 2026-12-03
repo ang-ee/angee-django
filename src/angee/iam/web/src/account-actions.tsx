@@ -1,9 +1,11 @@
 import * as React from "react";
 import type { ActionFieldName } from "@angee/gql/console/actions";
+import type { ActionFieldName as PublicActionFieldName } from "@angee/gql/public/actions";
 import type { Row } from "@angee/metadata";
 import { useAuthoredMutation } from "@angee/refine";
 import {
   RecordActionBar,
+  invalidFormSubmit,
   useActionOutcomeMutation,
   useActionResultMutation,
   useRecordAction,
@@ -15,24 +17,93 @@ import {
 
 import { IamIssueUserPassword, IamResetUserPassword } from "./documents";
 import { useIamT } from "./i18n";
+import { USER_MODEL } from "./users-list";
 
-const USER_MODEL = "iam.User";
+/**
+ * IAM's own account actions, each named by its Zed permission on `auth/user` (`UserAccountAction` in
+ * `angee.iam.models`). The wire spells them so whatever the composed enum's type is named, which differs by
+ * host; a misspelt property does not compile.
+ */
+const IAM_ACCOUNT_ACTIONS = {
+  setActive: "set_active",
+  rename: "rename",
+  resetPassword: "reset_password",
+  issuePassword: "issue_password",
+  setPassword: "set_password",
+} as const;
 
-/** Account verbs the server projects per user row, spelled as their Zed permissions. */
-export type UserAccountAction = "set_active" | "rename" | "reset_password" | "issue_password";
-
-/** Fields every account verb reads from the open user record. */
+/** Fields every account action reads from the open user record. */
 export const ACCOUNT_ACTION_FIELDS = ["account_actions", "revision", "username"] as const;
 
-/** Whether the row's server projection offers `action`; the client never derives eligibility itself. */
-export function offersAccountAction(record: Row, action: UserAccountAction): boolean {
+/**
+ * Whether the row's server projection offers account action `action`, named by its Zed permission
+ * (`issue_password`, or an action another addon contributes); the client never derives eligibility itself.
+ */
+export function offersAccountAction(record: Row, action: string): boolean {
   const offered = record.account_actions;
-  return Array.isArray(offered) && offered.some((value) => String(value).toLowerCase() === action);
+  return Array.isArray(offered) && offered.includes(action);
 }
 
 /** The revision the open record was read at, sent so a stale account write is refused. */
 function expectedRevision(record: Row | null): number {
   return Number(record?.revision);
+}
+
+/** The typed new-password pair and its local confirmation rule, shared by both password forms. */
+function newPasswordForm(name: "password" | "new_password", t: ReturnType<typeof useIamT>) {
+  const args: readonly ActionArg[] = [
+    { name, label: t("password.new"), widget: "password", autoComplete: "new-password" },
+    { name: "confirmation", label: t("password.confirm"), widget: "password", autoComplete: "new-password" },
+  ];
+  return {
+    args,
+    validate: (values: Record<string, unknown>) => values[name] === values.confirmation ? undefined
+      : invalidFormSubmit({ fieldErrors: { confirmation: [t("password.mismatch")] }, formErrors: [] }),
+  };
+}
+
+/** Change the signed-in user's password; confirmation remains solely in the shared action form. */
+export function useChangePasswordAction(): ActionDescriptor {
+  const t = useIamT();
+  const passwordForm = newPasswordForm("new_password", t);
+  const [changePassword] = useActionOutcomeMutation<PublicActionFieldName>("change_password", {
+    dataProviderName: "public", idArgument: null, transient: true, errorNotification: false,
+  });
+  return {
+    id: "change-password", label: t("password.change"),
+    args: [
+      { name: "current_password", label: t("password.current"), widget: "password", autoComplete: "current-password" },
+      ...passwordForm.args,
+    ],
+    submit: async (values) => {
+      const invalid = passwordForm.validate(values);
+      if (invalid) return invalid;
+      return changePassword("", {
+        current_password: values.current_password, new_password: values.new_password,
+      });
+    },
+  };
+}
+
+/** Set a chosen password through the account action, including its observed revision. */
+export function useSetPasswordAction(): ActionDescriptor {
+  const t = useIamT();
+  const passwordForm = newPasswordForm("password", t);
+  const [setPassword] = useActionOutcomeMutation<ActionFieldName>("set_user_password", {
+    transient: true, errorNotification: false, invalidateModels: [USER_MODEL],
+  });
+  return {
+    id: "set-password", label: t("users.setPassword"), danger: true,
+    args: passwordForm.args,
+    visibleWhen: (record) => offersAccountAction(record, IAM_ACCOUNT_ACTIONS.setPassword),
+    submit: async (values, context) => {
+      const invalid = passwordForm.validate(values);
+      if (invalid) return invalid;
+      return setPassword(String(context.record?.id ?? ""), {
+        password: String(values.password ?? ""), expected_revision: expectedRevision(context.record),
+      });
+    },
+  };
 }
 
 interface SignInDetails {
@@ -73,7 +144,7 @@ export function useIssuePasswordAction(): ActionDescriptor {
   return {
     id: "give-access", label: t("users.giveAccess"), run,
     confirm: { title: t("users.giveAccess.confirmTitle"), body: t("users.giveAccess.confirmBody") },
-    visibleWhen: (record) => offersAccountAction(record, "issue_password"),
+    visibleWhen: (record) => offersAccountAction(record, IAM_ACCOUNT_ACTIONS.issuePassword),
   };
 }
 
@@ -89,7 +160,7 @@ export function useResetPasswordAction(): ActionDescriptor {
   return {
     id: "reset-access", label: t("users.resetAccess"), run, danger: true,
     confirm: { title: t("users.resetAccess.confirmTitle"), body: t("users.resetAccess.confirmBody"), danger: true },
-    visibleWhen: (record) => offersAccountAction(record, "reset_password"),
+    visibleWhen: (record) => offersAccountAction(record, IAM_ACCOUNT_ACTIONS.resetPassword),
   };
 }
 
@@ -105,12 +176,12 @@ export function useSetActiveActions(): readonly ActionDescriptor[] {
     {
       id: "deactivate", label: t("users.deactivate"), danger: true, run: deactivate,
       confirm: { title: t("users.deactivate.confirmTitle"), body: t("users.deactivate.confirmBody"), danger: true },
-      visibleWhen: (record: Row) => record.is_active === true && offersAccountAction(record, "set_active"),
+      visibleWhen: (record: Row) => record.is_active === true && offersAccountAction(record, IAM_ACCOUNT_ACTIONS.setActive),
     },
     {
       id: "reactivate", label: t("users.reactivate"), run: reactivate,
       confirm: { title: t("users.reactivate.confirmTitle"), body: t("users.reactivate.confirmBody") },
-      visibleWhen: (record: Row) => record.is_active === false && offersAccountAction(record, "set_active"),
+      visibleWhen: (record: Row) => record.is_active === false && offersAccountAction(record, IAM_ACCOUNT_ACTIONS.setActive),
     },
   ];
 }
@@ -125,23 +196,24 @@ export function useRenameAction(): ActionDescriptor {
     { name: "last_name", label: t("users.rename.lastName"), optional: true,
       fromContext: ({ record }) => record?.last_name ?? "" },
   ], [t]);
-  const submit = React.useCallback<NonNullable<ActionDescriptor["submit"]>>(async (values, context) => {
+  const submit = React.useCallback<NonNullable<ActionDescriptor["submit"]>>(async (values, context, options) => {
     const id = typeof context.record?.id === "string" ? context.record.id : "";
     const outcome = await rename(id, {
       first_name: typeof values.first_name === "string" ? values.first_name : "",
       last_name: typeof values.last_name === "string" ? values.last_name : "",
       confirmed: true,
       expected_revision: expectedRevision(context.record),
-    });
+    }, options);
     return outcome ?? { ok: false, message: t("users.rename.error") };
   }, [rename, t]);
   return {
     id: "rename", label: t("users.rename"), args, submit,
-    visibleWhen: (record) => offersAccountAction(record, "rename"),
+    visibleWhen: (record) => offersAccountAction(record, IAM_ACCOUNT_ACTIONS.rename),
   };
 }
 
-function AccountActionBar({ actions }: { actions: readonly ActionDescriptor[] }): React.ReactElement | null {
+/** An `iam.User#actions-menu` child's bar: `actions` on the open account record, for IAM's and contributed actions. */
+export function AccountActionBar({ actions }: { actions: readonly ActionDescriptor[] }): React.ReactElement | null {
   const { record } = useRecordChromeContext();
   return record ? <RecordActionBar record={record} actions={actions} /> : null;
 }
@@ -167,5 +239,11 @@ export function IssuePasswordRecordAction(): React.ReactElement | null {
 /** `iam.User#actions-menu` child: reset the open account's password. */
 export function ResetPasswordRecordAction(): React.ReactElement | null {
   const action = useResetPasswordAction();
+  return <AccountActionBar actions={[action]} />;
+}
+
+/** `iam.User#actions-menu` child: set a chosen password through the set_user_password account action. */
+export function SetPasswordRecordAction(): React.ReactElement | null {
+  const action = useSetPasswordAction();
   return <AccountActionBar actions={[action]} />;
 }

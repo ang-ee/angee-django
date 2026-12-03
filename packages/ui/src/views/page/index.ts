@@ -247,6 +247,7 @@ function actionDescriptor(props: ActionProps): ActionDescriptor {
     ...(props.disabled !== undefined ? { disabled: props.disabled } : {}),
     ...(props.disabledReason !== undefined ? { disabledReason: props.disabledReason } : {}),
     ...(props.danger !== undefined ? { danger: props.danger } : {}),
+    ...(props.submitLabel !== undefined ? { submitLabel: props.submitLabel } : {}),
     ...(props.placement !== undefined ? { placement: props.placement } : {}),
     ...(props.primary !== undefined ? { primary: props.primary } : {}),
     ...(props.permission !== undefined ? { permission: props.permission } : {}),
@@ -256,6 +257,7 @@ function actionDescriptor(props: ActionProps): ActionDescriptor {
     ...(props.run !== undefined ? { run: props.run } : {}),
     ...(props.args !== undefined ? { args: props.args } : {}),
     ...(props.submit !== undefined ? { submit: props.submit } : {}),
+    ...(props.idempotencyScope !== undefined ? { idempotencyScope: props.idempotencyScope } : {}),
     ...(props.visibleWhen !== undefined
       ? { visibleWhen: props.visibleWhen }
       : {}),

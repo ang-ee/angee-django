@@ -1,10 +1,12 @@
 export { refineFieldsFromPaths } from "./selections";
 export { ServerConnection, ServerUnavailableError, type ServerConnectionStatus } from "./server-connection";
+export { failedWriteOutcome, type FailedWriteOutcome } from "./write-outcome";
 export {
   groupRowsDocument,
   listQueryMeta,
   type GroupRowsTarget,
   type ListQueryFieldArgument,
+  type ListOrderBy,
   type ListQueryFieldBinding,
   type ListQueryTarget,
 } from "./list-query";
@@ -28,6 +30,7 @@ export {
   type GroupDocumentMap,
   type OperationDocumentKind,
   type OperationDocumentsBySchema,
+  type RepairChoicesDocumentMap,
   type SaveDocumentMap,
   type SchemaOperationDocuments,
 } from "./operation-documents";
@@ -89,12 +92,14 @@ export {
   useAuthoredQueryBatch,
   useSetAuthoredQueryData,
   useInvalidateAuthoredModels,
+  AuthoredEnvelopeError,
   errorFromAuthoredEnvelope,
   authoredOperationData,
   authoredQueryKey,
   authoredQueryOptions,
   type AuthoredDocument,
   type AuthoredMutate,
+  type AuthoredMutateOptions,
   type AuthoredMutationEnvelope,
   type AuthoredMutationOptions,
   type AuthoredOperationOptions,
@@ -102,6 +107,11 @@ export {
   type AuthoredQueryBatchScope,
   type AuthoredVariables,
 } from "./dialect/authored-hooks";
+export {
+  useDerivedBatch,
+  useReportRefusedReads,
+  type QueryBatchEntry,
+} from "./dialect/query-batch";
 export {
   requestAuthoredData,
   sharedAuthoredMeta,
@@ -120,6 +130,7 @@ export {
 } from "./dialect/wire";
 export {
   AGGREGATE_MEASURE_OPERATORS,
+  actionOutcomeReasons,
   MAX_PAGE_SIZE,
   actionRequest,
   aggregateRequest,
@@ -152,6 +163,7 @@ export {
   type DeletePreviewVariables,
   type FacetRequestSpec,
   type GroupByRequestOptions,
+  type GroupByVariables,
   type GroupRowsRequest,
   type GroupByResult,
   type GroupDimension,

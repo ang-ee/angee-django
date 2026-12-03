@@ -3,26 +3,38 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
+from importlib import import_module
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
 
 import pytest
+import yaml
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
 from django.db import OperationalError, models
+from django.utils.translation import gettext_lazy, gettext_noop
 from django_compose.components import enabled_apps
 from django_compose.declarations import model_declaration
 from django_compose.model_composition import ModelComposition
 from django_compose.models import Composable
 from django_compose.rendering import render_models
+from django_compose.serving import GENERATED_SENTINEL
+from graphql import concat_ast, specified_rules, validate
 
 from angee.base.build import PermissionIntegration, composed_grants
 from angee.base.models.base import AngeeModel
 from angee.base.models.roles import role_anchor
+from angee.base.permissions import RecordGrant
+from angee.base.testing.host import render_project_entrypoint
+from angee.base.testing.packages import write_addon_distribution
+from angee.graphql.schema import GraphQLSchemas
+from angee.graphql.testing.documents import authored_documents
 from angee.web.build import WebRuntime
-from tests.conftest import make_addon
+from tests.conftest import addon_schema, make_addon
 
 
 class FirstRenderPlanMetaThing(AngeeModel, concrete=True):
@@ -104,7 +116,7 @@ def test_runtime_composes_additive_grants_without_parent_authority(monkeypatch) 
         {"tests": (parent, child)}, {"tests.grantparent": (donor,)}, model_owners={donor: module.__name__},
     )
 
-    assert composed_grants(composition, parent) == {"viewer": "share", "reviewer": "write"}
+    assert composed_grants(composition, parent) == {"viewer": RecordGrant("share"), "reviewer": RecordGrant("write")}
     assert composed_grants(composition, child) == {}
     rendered = render_models(composition, "tests", declarations={
         model: model_declaration(composition, model, (PermissionIntegration(),))
@@ -134,7 +146,56 @@ def test_runtime_rejects_conflicting_donor_grant_authority(monkeypatch) -> None:
         model_declaration(composition, source, (PermissionIntegration(),))
 
 
-@pytest.mark.parametrize("invalid", [None, [], {"": "write"}, {"reviewer": 42}])
+def test_runtime_composes_each_donors_grant_labels_as_untranslated_messages(monkeypatch) -> None:
+    """Each addon labels the relations it declares; the concrete model keeps the messages, not a translation."""
+
+    module = ModuleType("tests.grant_labels")
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    source = _source_model(module, "LabelledGrants", "tests", concrete=True, rebac_grantable={
+        "reader": "share", "reviewer": RecordGrant("admin", gettext_noop("Reviewer")),
+    })
+    donor = _source_model(module, "LabelledDonor", "tests", extends="tests.LabelledGrants", rebac_grantable={
+        "editor": RecordGrant("share", gettext_noop("Can edit")),
+    })
+    composition = ModelComposition(
+        {"tests": (source,)}, {"tests.labelledgrants": (donor,)}, model_owners={donor: module.__name__},
+    )
+
+    assert composed_grants(composition, source) == {
+        "reader": RecordGrant("share"),
+        "reviewer": RecordGrant("admin", "Reviewer"),
+        "editor": RecordGrant("share", "Can edit"),
+    }
+    rendered = render_models(composition, "tests", declarations={
+        model: model_declaration(composition, model, (PermissionIntegration(),))
+        for model in composition.ordered_models
+    })
+    assert ("rebac_grantable = {'editor': ('share', 'Can edit'), 'reader': 'share', "
+            "'reviewer': ('admin', 'Reviewer')}") in rendered
+
+
+def test_runtime_rejects_a_donor_relabelling_another_owners_grant(monkeypatch) -> None:
+    """A relation keeps the one label its declaring addons agree on."""
+
+    module = ModuleType("tests.grant_relabel")
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    source = _source_model(module, "RelabelSource", "tests", concrete=True, rebac_grantable={
+        "reviewer": RecordGrant("admin", gettext_noop("Reviewer")),
+    })
+    donor = _source_model(module, "RelabelDonor", "tests", extends="tests.RelabelSource", rebac_grantable={
+        "reviewer": RecordGrant("admin", gettext_noop("Checker")),
+    })
+    composition = ModelComposition(
+        {"tests": (source,)}, {"tests.relabelsource": (donor,)}, model_owners={donor: module.__name__},
+    )
+    with pytest.raises(ImproperlyConfigured, match="conflicting rebac_grantable"):
+        model_declaration(composition, source, (PermissionIntegration(),))
+
+
+@pytest.mark.parametrize("invalid", [
+    None, [], {"": "write"}, {"reviewer": 42}, {"reviewer": ("write",)}, {"reviewer": ("write", "")},
+    {"reviewer": ("write", gettext_lazy("Reviewer"))}, {"reviewer": ("write", "Reviewer", "extra")},
+])
 def test_runtime_validates_donor_grants_with_model_owner(invalid: Any, monkeypatch) -> None:
     """Malformed addon declarations retain the model's configuration error contract."""
 
@@ -212,22 +273,94 @@ def test_nexus_aggregation_dependencies_reach_web_runtime() -> None:
     assert {"angee.messaging", "angee.parties", "angee.spaces", "angee.posts"} <= set(nexus["dependsOn"])
 
 
-def test_oidc_web_documents_follow_the_enabled_backend_addon() -> None:
-    """An IAM-only host never scans operations belonging to the optional OIDC schema."""
+def _codegen_document_files(schema_name: str) -> tuple[str, ...]:
+    """Return the files host codegen reads ``schema_name``'s documents from (``documentFiles``, web-codegen.mjs)."""
+
+    return ("documents.public.ts",) if schema_name == "public" else ("documents.ts", f"documents.{schema_name}.ts")
+
+
+_CODEGEN_RULES = tuple(
+    rule
+    for rule in specified_rules
+    if not rule.__name__.startswith(("NoUnusedFragments", "NoUnusedVariables", "KnownDirectives"))
+)
+"""graphql-codegen's document rules: all specified rules but three, so a fragment another package spreads validates."""
+
+
+def _web_addons() -> list[str]:
+    """Return every installed addon that ships a web package."""
+
+    return sorted(entry["app"] for entry in _web_runtime(apps.get_app_configs()).manifest["addonPackages"])
+
+
+@pytest.mark.parametrize("root", _web_addons())
+def test_authored_documents_validate_against_the_root_closure(root: str) -> None:
+    """A host enabling ``root`` alone validates every authored document against its own schemas.
+
+    Host codegen (``generateWebRuntime``) validates the documents of every enabled
+    web package, found anywhere under its source root, as one document per schema,
+    and a validation error fails the frontend build. A document naming a type only
+    a dependent addon brings into the schema fails every host without that addon,
+    as integrate's ``ConnectWithAccountFields`` would on a host composing no
+    implementer of the interface, were integrate's ``types`` bucket not to register it.
+    """
+
+    closure = enabled_apps((root,), group="angee.addons")
+    configs = {config.name: config for config in closure.app_configs}
+    sources = [
+        Path(configs[entry["app"]].path) / "web" / entry["sourceRoot"]
+        for entry in _web_runtime(closure.app_configs).manifest["addonPackages"]
+    ]
+    schemas = GraphQLSchemas(closure.app_configs)
+    for name in schemas.names():
+        paths = sorted(
+            path for source in sources for file in _codegen_document_files(name) for path in source.rglob(file)
+        )
+        if not paths:
+            continue
+        errors = validate(schemas.graphql_schema(name), concat_ast(authored_documents(*paths)), _CODEGEN_RULES)
+        assert [str(error) for error in errors] == [], name
+
+
+@pytest.mark.parametrize(("app", "package", "requires"), [
+    ("angee.iam_integrate_oidc", "@angee/iam-integrate-oidc", {"angee.iam", "angee.integrate", "angee.parties"}),
+    ("angee.iam_messaging", "@angee/iam-messaging", {"angee.iam"}),
+])
+def test_optional_sign_in_web_documents_follow_their_backend_addon(app: str, package: str, requires: set[str]) -> None:
+    """An IAM-only host never scans operations belonging to an optional sign-in addon's schema.
+
+    IAM's public schema has no operation of its own that those addons' pages
+    send; each addon's public operations validate only against IAM's schema
+    with that addon's contributions.
+    """
 
     iam_configs = enabled_apps(("angee.iam",), group="angee.addons").app_configs
-    oidc_configs = enabled_apps(("angee.iam_integrate_oidc",), group="angee.addons").app_configs
+    addon_configs = enabled_apps((app,), group="angee.addons").app_configs
     iam_manifest = _web_runtime(iam_configs).manifest
-    oidc_manifest = _web_runtime(oidc_configs).manifest
+    addon_manifest = _web_runtime(addon_configs).manifest
 
-    assert "@angee/iam-integrate-oidc" not in {entry["package"] for entry in iam_manifest["addonPackages"]}
-    oidc = next(entry for entry in oidc_manifest["addonPackages"] if entry["app"] == "angee.iam_integrate_oidc")
-    assert oidc["package"] == "@angee/iam-integrate-oidc"
-    assert {"angee.iam", "angee.integrate", "angee.parties"} <= set(oidc["dependsOn"])
-    iam_config = next(config for config in iam_configs if config.name == "angee.iam")
-    assert not (Path(iam_config.path) / "web/src/documents.public.ts").exists()
-    oidc_config = next(config for config in oidc_configs if config.name == "angee.iam_integrate_oidc")
-    assert (Path(oidc_config.path) / "web/src/documents.public.ts").is_file()
+    assert package not in {entry["package"] for entry in iam_manifest["addonPackages"]}
+    entry = next(entry for entry in addon_manifest["addonPackages"] if entry["app"] == app)
+    assert entry["package"] == package
+    assert requires <= set(entry["dependsOn"])
+    addon_config = next(config for config in addon_configs if config.name == app)
+    iam_schemas = import_module("angee.iam.schema").schemas
+    iam_public = addon_schema(iam_schemas, "public")._schema
+    composed_public = addon_schema(iam_schemas, "public", import_module(f"{app}.schema").schemas)._schema
+    operations = authored_documents(Path(addon_config.path) / "web" / "src" / "documents.public.ts")
+    assert operations
+    assert all(validate(iam_public, operation) for operation in operations)
+    assert [validate(composed_public, operation) for operation in operations] == [[]] * len(operations)
+
+
+def test_iam_alone_serves_no_sign_in_link() -> None:
+    """The sign-in link's redemption and issue action leave IAM's schemas with the link."""
+
+    iam_schemas = import_module("angee.iam.schema").schemas
+    public = addon_schema(iam_schemas, "public")._schema
+    console = addon_schema(iam_schemas, "console")._schema
+    assert "redeem_sign_in_link" not in public.mutation_type.fields
+    assert not {"redeem_sign_in_link", "issue_user_sign_in_link"} & set(console.mutation_type.fields)
 
 
 def test_web_runtime_carries_the_deployment_ui_layer() -> None:
@@ -264,6 +397,160 @@ def test_web_runtime_transports_shell_values_for_the_shared_js_validator() -> No
     ]["shell"]["apps"]["ap"]["railExpanded"] is False
     with pytest.raises(ImproperlyConfigured, match="only JSON values"):
         _web_runtime((addon,), ui={"shell": {"not_json": object()}})
+
+
+class _TemplateHost:
+    """A subprocess host running the project template's launcher and settings bootstrap.
+
+    ``angee.base.conf.configure`` reads the host's ``settings.yaml`` and, through
+    ``ANGEE_PROJECT_DIR``, the overlay in ``project_dir``, as a stack loads them.
+    """
+
+    def __init__(self, root: Path, *installed_apps: str, project_dir: Path | None = None) -> None:
+        source = Path(__file__).resolve().parents[1]
+        root.mkdir()
+        (root / "settings.py").write_text(render_project_entrypoint(source, "settings.py"))
+        (root / "manage.py").write_text(
+            render_project_entrypoint(source, "manage.py", project_name="compose-probe"),
+        )
+        self.root = root
+        self.authored = {
+            "SECRET_KEY": "compose-probe",
+            "COMPOSE_OUTPUT_DIR": str(root / "runtime"),
+            "COMPOSE_OUTPUT_MODULE": "runtime",
+            "INSTALLED_APPS": list(installed_apps),
+            "DATABASES": {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}},
+        }
+        self.environment = {
+            key: value
+            for key, value in os.environ.items()
+            if not key.startswith(("ANGEE_", "COMPOSE_", "YAMLCONF_", "SENTRY_"))
+            and key not in {"DJANGO_SETTINGS_MODULE", "DJANGO_COMPOSE_MODE", "DATABASE_URL", "PYTHONPATH"}
+        }
+        self.environment["ANGEE_PROJECT_DIR"] = str(project_dir or root)
+
+    def write_settings(self, **values: Any) -> None:
+        """Author the host's ``settings.yaml``: the compiler inputs plus ``values``."""
+
+        (self.root / "settings.yaml").write_text(yaml.safe_dump({**self.authored, **values}))
+
+    def compose(self, *arguments: str) -> str:
+        """Run ``manage.py compose`` and return its output."""
+
+        result = subprocess.run(
+            [sys.executable, str(self.root / "manage.py"), "compose", *arguments],
+            cwd=self.root, env=self.environment, capture_output=True, text=True, timeout=120, check=False,
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        return result.stdout
+
+
+@pytest.mark.parametrize("overlay", ["host", "deployment"])
+def test_if_stale_recomposes_when_only_the_deployment_ui_layer_changes(tmp_path: Path, overlay: str) -> None:
+    """``ANGEE_UI`` is a snapshot input, so ``compose --if-stale`` sees a settings-file change alone.
+
+    ``ANGEE_UI`` sits in the host's own ``settings.yaml`` (a process stack's
+    ``ANGEE_PROJECT_DIR``) or in a deployment directory's overlay.
+    """
+
+    deployment = tmp_path / "deployment"
+    host = _TemplateHost(tmp_path / "host", "angee.web", project_dir=deployment if overlay == "deployment" else None)
+
+    def deploy(hosts: dict[str, str]) -> None:
+        ui = {"ANGEE_UI": {"shell": {"apps": {"payables": {"rail": ["accounting"]}}, "hosts": hosts}}}
+        if overlay == "host":
+            host.write_settings(**ui)
+        else:
+            host.write_settings()
+            deployment.mkdir(exist_ok=True)
+            (deployment / "settings.yaml").write_text(yaml.safe_dump(ui))
+
+    def deployed_hosts() -> dict[str, str]:
+        manifest = json.loads((host.root / "runtime/web/manifest.json").read_text())
+        return cast(dict[str, str], manifest["deployment"]["shell"]["hosts"])
+
+    deploy({"old.example.test": "payables"})
+    assert "Composition generated." in host.compose()
+    assert "Composition is current." in host.compose("--if-stale")
+
+    deploy({"new.example.test": "payables"})
+    assert "Composition generated." in host.compose("--if-stale")
+    assert deployed_hosts() == {"new.example.test": "payables"}
+    assert "Composition is current." in host.compose("--check")
+
+
+def test_if_stale_tracks_asset_declarations_but_not_image_bytes(tmp_path: Path) -> None:
+    host = _TemplateHost(tmp_path / "host", "site_probe")
+    addon = host.root / "site_probe"
+    addon.mkdir()
+    (addon / "__init__.py").touch()
+    write_addon_distribution(addon, "site_probe", depends_on=("angee.web",))
+    web = addon / "web"
+    web.mkdir()
+    package = {"name": "@example/site", "angee": {"assets": {"site.image": "./preview.png"}}}
+    (web / "package.json").write_text(json.dumps(package))
+    (web / "preview.png").write_bytes(b"first image")
+    host.write_settings()
+    assert "Composition generated." in host.compose()
+    assert "Composition is current." in host.compose("--if-stale")
+    (web / "preview.png").write_bytes(b"changed image")
+    assert "Composition is current." in host.compose("--if-stale")
+    package["angee"]["assets"]["site.image"] = "./replacement.png"
+    (web / "package.json").write_text(json.dumps(package))
+    assert "Composition generated." in host.compose("--if-stale")
+    manifest = json.loads((host.root / "runtime/web/manifest.json").read_text())
+    entry = next(entry for entry in manifest["addonPackages"] if entry["app"] == "site_probe")
+    assert entry["assets"] == {"site.image": "./replacement.png"}
+    assert "Composition is current." in host.compose("--check")
+
+
+def test_compose_publishes_the_page_ingress_snippet_and_follows_page_declarations(tmp_path: Path) -> None:
+    """``runtime/web/pages.caddy`` is a published artifact: importable without pages, recomposed with one."""
+
+    host = _TemplateHost(tmp_path / "host", "site_probe")
+    addon = host.root / "site_probe"
+    addon.mkdir()
+    (addon / "__init__.py").touch()
+    write_addon_distribution(addon, "site_probe", depends_on=("angee.web",))
+    (addon / "web/src").mkdir(parents=True)
+    (addon / "web/src/form.html").write_text("<!doctype html>")
+    package: dict[str, Any] = {"name": "@example/site"}
+    (addon / "web/package.json").write_text(json.dumps(package))
+    host.write_settings()
+    assert "Composition generated." in host.compose()
+    snippet = host.root / "runtime/web/pages.caddy"
+    assert snippet.read_text() == f"{GENERATED_SENTINEL}\n"
+    package["angee"] = {
+        "pages": {"site.form": {"entry": "./src/form.html", "paths": ["/forms/w/*"], "accept": "text/html"}},
+    }
+    (addon / "web/package.json").write_text(json.dumps(package))
+    assert "Composition generated." in host.compose("--if-stale")
+    assert "rewrite * /site.form.html" in snippet.read_text()
+    manifest = json.loads((host.root / "runtime/web/manifest.json").read_text())
+    entry = next(entry for entry in manifest["addonPackages"] if entry["app"] == "site_probe")
+    assert entry["pages"] == package["angee"]["pages"]
+    assert "Composition is current." in host.compose("--check")
+
+
+@pytest.mark.parametrize(
+    ("setting", "override"),
+    [
+        ("STRAWBERRY_DJANGO", {"TYPE_DESCRIPTION_FROM_MODEL_DOCSTRING": True}),
+        ("ANGEE_GRAPHQL_RESOURCE_FILTERS", ["host_filters.resource_filters"]),
+    ],
+)
+def test_if_stale_recomposes_when_only_a_schema_setting_changes(tmp_path: Path, setting: str, override: Any) -> None:
+    """GraphQL declares the settings its SDL follows, so a host override alone recomposes."""
+
+    host = _TemplateHost(tmp_path / "host", "angee.tags")
+    (host.root / "host_filters.py").write_text("def resource_filters(model):\n    return {}\n")
+    host.write_settings()
+    assert "Composition generated." in host.compose()
+    assert "Composition is current." in host.compose("--if-stale")
+
+    host.write_settings(**{setting: override})
+    assert "Composition generated." in host.compose("--if-stale")
+    assert "Composition is current." in host.compose("--if-stale")
 
 
 def test_web_runtime_projects_external_codegen_entries() -> None:
@@ -466,6 +753,8 @@ def test_database_pool_follows_authored_settings_and_native_environment(tmp_path
     database = _configured_namespace(tmp_path)["DATABASES"]["default"]
     assert database["OPTIONS"]["pool"] == {"min_size": 0, "max_size": 3, "timeout": 7.0}
     assert "CONN_MAX_AGE" not in database and "CONN_HEALTH_CHECKS" not in database
+    monkeypatch.setenv("DATABASE_URL", "postgis://user:password@localhost:5432/db")
+    assert _configured_namespace(tmp_path)["DATABASES"]["default"]["OPTIONS"]["pool"]["max_size"] == 3
     monkeypatch.setenv("DATABASE_URL", "postgres://user:password@localhost:5432/db?conn_max_age=600")
     with pytest.raises(ImproperlyConfigured, match="ANGEE_DB_POOL.*DATABASE_URL CONN_MAX_AGE"):
         _configured_namespace(tmp_path)
@@ -482,6 +771,116 @@ def test_database_pool_follows_authored_settings_and_native_environment(tmp_path
         "DATABASES"]["default"]["OPTIONS"]["pool"]["max_size"] == 4
     explicit = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": str(tmp_path / "app.sqlite3")}}
     assert _configured_namespace(tmp_path, DATABASES=explicit)["DATABASES"] == explicit
+
+
+# DATABASE_URL inputs whose parse ANGEE_DB_PREPARED_STATEMENTS must leave alone while it is unset.
+DATABASE_URLS = (
+    "postgres://u:p@h:5432/db",
+    "postgresql://u:p@h:5432/db",
+    "pgsql://u:p@h:5432/db",
+    "postgis://u:p@h:5432/db",
+    "postgres://u:p@h:5432/db?conn_max_age=600",
+    "postgres://u:p@h:5432/db?sslmode=require",
+    "postgres://u:p@h:5432/db?options=-c%20statement_timeout%3D5000",
+    *(f"postgres://u:p@h:5432/db?server_side_binding={value}" for value in ("true", "True", "1", "0", "false", "")),
+    *(f"postgres://u:p@h:5432/db?prepare_threshold={value}" for value in ("0", "1", "5", "-1", "007", "None", "")),
+    "postgres://u:p@h:5432/db?server_side_binding=true&prepare_threshold=5",
+    "sqlite:////tmp/app.sqlite3?server_side_binding=true",
+    "mysql://u:p@h:3306/db?server_side_binding=true",
+)
+
+
+def _deployed_urls(monkeypatch, url: str, **environment: str) -> dict[str, Any]:
+    import environ
+
+    from angee.base.conf import _deployment_urls
+
+    monkeypatch.setenv("DATABASE_URL", url)
+    for name in ("ANGEE_DB_PREPARED_STATEMENTS", "ANGEE_DB_POOL"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    namespace: dict[str, Any] = {}
+    _deployment_urls(namespace, environ.Env())
+    return namespace
+
+
+@pytest.mark.parametrize("unset", [{}, {"ANGEE_DB_PREPARED_STATEMENTS": "false"}], ids=["unset", "false"])
+def test_prepared_statements_off_leave_every_database_url_as_django_environ_parses_it(monkeypatch, unset):
+    """Off, every URL builds the database django-environ parses, with JIT off on PostgreSQL (``disable_jit``).
+
+    ``repr`` compares types too: ``1`` and ``True`` are equal under ``==``.
+    """
+
+    import environ
+
+    from angee.base.conf import disable_jit
+
+    for url in DATABASE_URLS:
+        expected = environ.Env.db_url_config(url)
+        disable_jit(expected)
+        namespace = _deployed_urls(monkeypatch, url, **unset)
+        assert repr(namespace) == repr({"DATABASES": {"default": expected}}), url
+
+
+def test_prepared_statements_follow_authored_settings_and_native_environment(tmp_path, monkeypatch):
+    monkeypatch.setenv("DJANGO_COMPOSE_MODE", "write")
+    monkeypatch.setenv("DATABASE_URL", "postgres://user:password@localhost:5432/db")
+    monkeypatch.delenv("ANGEE_DB_PREPARED_STATEMENTS", raising=False)
+    assert repr(_configured_namespace(tmp_path)["DATABASES"]["default"]["OPTIONS"]) == repr({"options": "-c jit=off"})
+    monkeypatch.setenv("ANGEE_DB_PREPARED_STATEMENTS", "true")
+    assert repr(_configured_namespace(tmp_path)["DATABASES"]["default"]["OPTIONS"]) == repr(
+        {"options": "-c jit=off", "server_side_binding": True, "prepare_threshold": 1}
+    )
+    monkeypatch.delenv("ANGEE_DB_PREPARED_STATEMENTS")
+    authored = _configured_namespace(tmp_path, ANGEE_DB_PREPARED_STATEMENTS=True)
+    assert authored["DATABASES"]["default"]["OPTIONS"]["server_side_binding"] is True
+    assert _configured_namespace(tmp_path, ANGEE_DB_PREPARED_STATEMENTS="false")[
+        "DATABASES"]["default"]["OPTIONS"] == {"options": "-c jit=off"}
+
+
+@pytest.mark.parametrize(
+    ("url", "named"),
+    [
+        ("postgres://u:p@h/db?server_side_binding=true", "server_side_binding"),
+        ("postgres://u:p@h/db?server_side_binding=false", "server_side_binding"),
+        ("postgres://u:p@h/db?prepare_threshold=1", "prepare_threshold"),
+        ("postgres://u:p@h/db?server_side_binding=1&prepare_threshold=0", "server_side_binding or prepare_threshold"),
+    ],
+)
+def test_prepared_statements_refuse_a_database_url_that_names_their_options(monkeypatch, url, named):
+    refusal = f"ANGEE_DB_PREPARED_STATEMENTS cannot be used with DATABASE_URL {named}$"
+    with pytest.raises(ImproperlyConfigured, match=refusal):
+        _deployed_urls(monkeypatch, url, ANGEE_DB_PREPARED_STATEMENTS="true")
+
+
+def test_prepared_statements_apply_where_the_pool_applies(monkeypatch):
+    """The setting applies where ``ANGEE_DB_POOL`` applies: a PostgreSQL ``DATABASE_URL``, PostGIS included. A
+    project's own ``DATABASES`` and other URL schemes are left alone, while a URL naming the setting's options
+    still fails."""
+
+    import environ
+
+    from angee.base.conf import _deployment_urls
+
+    on = {"ANGEE_DB_PREPARED_STATEMENTS": "true"}
+    for url in ("sqlite:////tmp/app.sqlite3?server_side_binding=true", "mysql://u:p@h:3306/db"):
+        expected = {"DATABASES": {"default": environ.Env.db_url_config(url)}}
+        assert repr(_deployed_urls(monkeypatch, url, **on)) == repr(expected), url
+    postgis = _deployed_urls(monkeypatch, "postgis://u:p@h/db", **on)["DATABASES"]["default"]
+    assert repr(postgis["OPTIONS"]) == repr(
+        {"options": "-c jit=off", "server_side_binding": True, "prepare_threshold": 1}
+    )
+    explicit = {"default": {"ENGINE": "django.db.backends.postgresql", "NAME": "x", "OPTIONS": {}}}
+
+    monkeypatch.setenv("DATABASE_URL", "postgres://u:p@h/db")
+    monkeypatch.setenv("ANGEE_DB_PREPARED_STATEMENTS", "true")
+    namespace = {"DATABASES": explicit}
+    _deployment_urls(namespace, environ.Env())
+    assert namespace["DATABASES"] is explicit and explicit["default"]["OPTIONS"] == {}
+    monkeypatch.setenv("DATABASE_URL", "postgres://u:p@h/db?prepare_threshold=1")
+    with pytest.raises(ImproperlyConfigured, match="ANGEE_DB_PREPARED_STATEMENTS"):
+        _deployment_urls({"DATABASES": explicit}, environ.Env())
 
 
 @pytest.fixture

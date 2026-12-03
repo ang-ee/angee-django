@@ -1,0 +1,9 @@
+// @rebac_package: storage_suite
+// @rebac_schema_revision: 1
+
+definition storage/file_attachment {
+    relation drive: storage/drive // rebac:field=target
+    relation mti_parent: mtidemo/parent // rebac:field=target
+
+    permission target_write = drive->write + mti_parent->write
+}

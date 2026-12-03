@@ -38,7 +38,7 @@ test("route components accept optional props and retain native lazy preloading",
 describe("resourcePageRoutes", () => {
   test("authors the list and nested record route with console defaults", () => {
     expect(
-      resourcePageRoutes("notes", "/notes", Page, "notes.Note", { menu: "notes" }),
+      resourcePageRoutes("notes", "/notes", Page, "notes.Note", { menu: "notes", title: "All notes" }),
     ).toEqual([
       {
         name: "notes",
@@ -47,6 +47,7 @@ describe("resourcePageRoutes", () => {
         component: Page,
         resource: "notes.Note",
         menu: "notes",
+        title: "All notes",
       },
       {
         name: "notes.record",
@@ -96,6 +97,32 @@ describe("expectValidBaseAddon", () => {
     const addon = defineBaseAddon({
       id: "notes",
       routes: [{ name: "record", path: "/notes/$id", component: Page }],
+    });
+
+    expect(() => expectValidBaseAddon(addon)).toThrow(/has no parent/);
+  });
+
+  test("accepts a standalone parameterized page with a menu anchor", () => {
+    const addon = defineBaseAddon({
+      id: "boards",
+      routes: [
+        { name: "boards.home", path: "/boards", component: Page },
+        { name: "boards.lookup", path: "/board-lookup/$kind/$key", component: Page, menu: "boards" },
+      ],
+      menus: { boards: { label: "Boards", route: "boards.home" } },
+    });
+
+    expect(() => expectValidBaseAddon(addon)).not.toThrow();
+  });
+
+  test.each([
+    { resource: "notes.Note" },
+    { recordModel: "notes.Note" },
+    { recordMatch: { field: "kind", equals: "note" } },
+  ])("requires a parent for an explicit record route with %j", (intent) => {
+    const addon = defineBaseAddon({
+      id: "notes",
+      routes: [{ name: "record", path: "/notes/$id", component: Page, menu: "notes", ...intent }],
     });
 
     expect(() => expectValidBaseAddon(addon)).toThrow(/has no parent/);

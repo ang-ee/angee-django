@@ -1,16 +1,38 @@
 # Notion connections
 
 Install `angee.knowledge_integrate_notion` in the project's `INSTALLED_APPS`.
-Open **Integrations → Notion**, create a connection, and create or select an
-**API token** credential in its credential picker. Credentials are encrypted and
-managed by `angee.integrate`; the Notion addon stores no token of its own.
+Open **Integrations → Notion**, create a connection, save it and choose
+**Connect**: Notion's sign-in page opens, you pick the workspace pages to share,
+and Notion returns to the connection with its OAuth credential attached. Connect
+uses the `notion` OAuth registration this addon installs. The deployment
+supplies a Notion [public integration](https://developers.notion.com/docs/authorization)'s
+client id and secret once, on **Integrations → OAuth providers → Notion** or
+through `ANGEE_INTEGRATE_OAUTH_CLIENTS`, and registers
+`<console origin>/integrate/oauth/callback` as its redirect URI. Connect stays
+hidden until that registration has a client id; Notion's exchange also needs
+the secret. Integrate keeps one Notion grant per user: a user's later Connect
+attaches that grant instead of opening Notion again, so share further pages with
+the integration in Notion rather than connecting a second time.
 
-Save the connection and use the inherited **Resume** and **Test connection**
-actions. Credential attachment and Resume validate the token through Notion's
+An internal integration's **API token** remains an alternative: create or select
+it in the credential picker instead. Credentials are encrypted and managed by
+`angee.integrate`; the Notion addon stores no token of its own.
+
+Use the inherited **Resume** and **Test connection** actions on a saved
+connection. Credential attachment and Resume validate the token through Notion's
 [`GET /v1/users/me`](https://developers.notion.com/reference/get-self) endpoint
-using the integration owner's discovery lifecycle and HTTP transport. Give an
-internal Notion connection read-content capability and access to the pages that
-will be imported.
+using the integration owner's discovery lifecycle and HTTP transport. That
+answer is the token's bot user, which names its workspace (`bot.workspace_id`).
+The connection keeps the workspace its first discovery read: a token or grant of
+another workspace fails discovery with "This connection belongs to another
+Notion workspace; create a separate connection.", and its imported pages, cursor
+and links stay as they were. An answer that names no workspace is refused. A
+connection discovered before it kept a workspace is checked against the
+workspace its Notion account was authorized for, which Notion's OAuth token
+answer names and Connect keeps on the account. Only a connection with no such
+account, one made with an API token, trusts the workspace its next discovery
+reads, and records it. Give an internal Notion connection read-content
+capability and access to the pages that will be imported.
 
 Use **Sync now** to import the pages shared with that token into the connection's
 private Knowledge vault. Connected, discovered bridges also use Integrate's
@@ -19,7 +41,9 @@ status, and the Streams panel for record-level issues and retries.
 
 The bridge combines Notion search with data-source queries, imports database rows
 as pages and data sources as folders, and attaches hierarchy after the identities
-exist. Knowledge owns page creation, permissions, body history, hashing and
+exist. Knowledge shows the Notion database schema and its paged child rows on the
+existing data-source page. A row page shows its Notion properties beside its
+Markdown, including properties that are absent from the current source schema. Knowledge owns page creation, permissions, body history, hashing and
 backlinks. Integrate owns resumable cursors, source identity, retries and conflict
 resolution; rerunning the sync updates the same pages.
 
@@ -34,14 +58,30 @@ source observation, and remapping follows the same local-edit conflict policy.
 Content comes from Notion's native
 [Markdown export](https://developers.notion.com/reference/retrieve-page-markdown).
 The addon translates Notion's enhanced tags into ordinary Markdown for the shared
-Knowledge renderer: references and media become links, toggles and columns become
-readable sections, and tables become pipe tables. Colors and layout are omitted;
-the original export is retained on the source observation. Code remains literal.
-Embed placeholders in otherwise complete exports become labeled links back to
-the Notion block; the bridge does not claim to reproduce the embedded content.
-Incomplete exports and inaccessible pages are quarantined without replacing an
-existing body. Database properties remain in the retained source observation;
-this bridge does not turn them into Knowledge fields or copy remote media files.
+Knowledge renderer: references, media, embeds and link previews become links
+(labelled by their kind when Notion exports no caption), toggles, columns and
+meeting notes become readable sections, and tables become pipe tables. The
+tab-indented children of toggle headings stay content, not code. Colors and
+layout are omitted; the original export is retained on the source observation.
+Fenced code remains literal. Embed placeholders in otherwise complete exports
+become labeled links back to the Notion block; the bridge does not claim to
+reproduce the embedded content. Media links keep Notion's own URL, so a
+Notion-hosted file link expires as Notion's signed URLs do.
+When Notion omits blocks from an export, the bridge follows the listed block
+IDs within a bounded request and size budget. It places retrievable subtrees
+only at their matching Markdown placeholders. A first import with remaining
+omissions shows an incomplete-import notice and links to Notion, and its
+source link retains a retryable issue. Incomplete refreshes preserve existing
+bodies. Once Notion can return a complete document, the bridge applies it
+through the usual local-edit conflict checks.
+
+The database and row views use the last successfully applied source evidence.
+A retained snapshot may be marked stale when a later revision is pending or
+failed. Readers need access to both the Knowledge page and its source record.
+The view shows unavailable or truncated values explicitly. Property views use
+retained evidence, never fetch Notion on open, and show Notion-hosted files by
+name because their download URLs expire. Knowledge edits and Markdown retain
+their usual history and conflict checks.
 
 This is a pull-only connection. Local edits become explicit conflicts; **Keep
 remote** applies a fresh Notion read through the shared conflict action. No
@@ -61,3 +101,57 @@ provide a page-sharing ACL to mirror. Access to imported pages follows the
 private vault's native Knowledge permissions; source access does not grant
 other Angee users access. Retained source observations preserve any author IDs
 returned by Notion without provisioning local accounts or inventing grants.
+
+## Map data sources to native models
+
+**Data source mappings** on the Notion connection form accepts one binding per
+Notion data-source UUID. Use the data source ID from the API, and use each
+property's opaque ID rather than its display name. A renamed Notion column
+keeps its binding. The destination addon supplies the registered mapping key,
+the names of its input slots, and its translator configuration.
+
+```json
+[
+  {
+    "data_source_id": "1b05a3ea-5dd6-437e-a203-80f09d381019",
+    "mapping": "example_mapping",
+    "field_map": {"title": "title", "description": "%3Fabc"},
+    "translator_config": {},
+    "sequence": 100,
+    "enabled": true
+  }
+]
+```
+
+Lower sequence numbers run first. Put the data sources that other records
+reference before the records that reference them. The sequence and destination
+mapping are fixed for an existing source partition. Field bindings and
+translator settings can be updated and replay using the same native record
+links. If a sync is running, retry the mapping change after it finishes. Set
+`enabled` to false or remove the binding to withdraw that mapping's source
+assertions. The native model and its local assertions are retained.
+When a link is pinned or held by a conflict, resolve the hold to complete
+withdrawal. Reenable the matching binding to resume imports into those same records.
+
+Mapped streams check the selected data source's property IDs on the first run
+and whenever the binding changes. They query the data source directly and retain
+only selected values, including option IDs and relation UUIDs, for the
+destination translator. A present null differs from a missing property.
+Bind an input slot to `$body` only when it needs Notion's Markdown export.
+An incomplete or inaccessible export blocks that mapped row only when the
+binding uses it. A bounded reference pass over the current inventory resolves
+forward references using the retained observations.
+
+Notion read failures cannot establish absence. A confirmed move or trash
+withdraws that source record's assertions. The native absence threshold applies
+to rows missing from complete, nonempty inventories. An empty inventory checks
+retained page identities directly, withdrawing confirmed moves or trash and
+reporting unresolved access or contradictory inventory. Each mapped link retains
+its Notion page identity and source URL. Knowledge has its own pages stream and
+continues to import the shared pages independently of these bindings.
+
+Enable `bind_knowledge` on a mapping to attach its source page to the mapped
+record as a related Knowledge page. The page must belong to this connection,
+have text or live children, and be editable by the connection owner along with
+the mapped record. The binding references the existing Knowledge page, and
+existing bindings stay in place when a mapping is disabled.

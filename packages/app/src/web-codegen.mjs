@@ -4,6 +4,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
@@ -35,7 +36,7 @@ import {
   serializableThemeMetadata,
 } from "@angee/ui/theme-runtime";
 
-import { assertShellSettings } from "@angee/app/shell-runtime";
+import { assertShellSettings, shellSiteHead } from "@angee/app/shell-runtime";
 
 const AGGREGATE_MEASURE_OPERATORS = ["sum", "avg", "min", "max"];
 const DELETE_PREVIEW_SELECTION =
@@ -47,6 +48,7 @@ const DELETE_PREVIEW_SELECTION =
 const SCALARS = {
   DateTime: "string",
   Date: "string",
+  Time: "string",
   BigInt: "string",
   Decimal: "string",
   JSON: "@angee/ui#JsonValue",
@@ -70,6 +72,8 @@ export async function generateWebRuntime({
   const manifest = readManifest(runtimeDir);
   assertShellSettings(manifest.deployment?.shell ?? {});
   const addonSources = addonSourceDirectories(runtimeDir, webRoot, manifest, inputs);
+  const head = resolveSiteAssets(manifest, addonSources, inputs);
+  const pages = resolvePages(manifest, addonSources, inputs);
   const externalEntries = Array.isArray(manifest.codegen) ? manifest.codegen : [];
   const djangoSchemas = schemaNamesFor(runtimeDir);
   const documentRoots = documentRootsFor(webRoot, manifest, addonSources);
@@ -101,7 +105,97 @@ export async function generateWebRuntime({
   }
   emitThemeArtifacts(runtimeDir, installedThemes, inputs);
   emitAppModule(runtimeDir, manifest, djangoSchemas, addonSources, installedThemes);
-  return { inputs: inputs.snapshot(), themes: installedThemes.definitions };
+  return {
+    inputs: inputs.snapshot(), themes: installedThemes.definitions, pages,
+    ...(pages.length > 0 ? { pageCsp: pagePolicy(manifest) } : {}),
+    ...(head ? { head } : {}),
+  };
+}
+
+/**
+ * Resolve each standalone page the manifest carries (an addon's `web/package.json`
+ * `angee.pages`, admitted by the composer) to its canonical entry inside the
+ * declaring package and to the pattern a request's `Accept` header must match,
+ * in id order. A page is a document of its own, built beside the app's as `<id>.html`.
+ */
+function resolvePages(manifest, addonSources, inputs) {
+  const pages = [];
+  for (const pkg of Array.isArray(manifest.addonPackages) ? manifest.addonPackages : []) {
+    for (const [id, page] of Object.entries(pkg.pages ?? {})) {
+      const where = `${pkg.package} page ${JSON.stringify(id)}`;
+      const source = addonSources.get(pkg.package);
+      if (!source) throw new Error(`${where} is declared by a package this build has no source for.`);
+      const { root } = source;
+      const entry = path.resolve(root, page.entry);
+      inputs.file(entry);
+      const file = packageFile(root, entry);
+      if (!file) throw new Error(`${where} must name an existing file inside its package: ${entry}`);
+      // Vite addresses the document by this path in a URL and in an attribute.
+      if (/[#?"]/.test(file)) throw new Error(`${where} must not contain "#", "?" or a quote in its path: ${file}`);
+      // The composer owns the rule and publishes it once, for this build and for the ingress.
+      const acceptPattern = manifest.pageAccept?.[page.accept];
+      if (typeof acceptPattern !== "string") {
+        throw new Error(`${where} is asked for as ${JSON.stringify(page.accept)}, which the manifest's pageAccept has no pattern for.`);
+      }
+      pages.push({ id, package: pkg.package, file, paths: page.paths, acceptPattern });
+    }
+  }
+  return pages.sort((left, right) => left.id.localeCompare(right.id));
+}
+
+/**
+ * The content security policy every page is served under. The composer owns it
+ * and publishes it once, for the ingress and for this build. A manifest that
+ * declares a page without it would leave the page with no policy in development
+ * and in preview, and nothing to say so: that is refused here.
+ */
+function pagePolicy(manifest) {
+  if (typeof manifest.pageCsp === "string" && manifest.pageCsp.trim()) return manifest.pageCsp;
+  throw new Error("The web manifest declares standalone pages but publishes no pageCsp, the content security policy they are served under. Compose the web runtime again with a composer that publishes it.");
+}
+
+/** Resolve only the deployment's selected assets, within their owning package. */
+function resolveSiteAssets(manifest, addonSources, inputs) {
+  const head = shellSiteHead(manifest.deployment?.shell ?? {});
+  if (!head?.site) return head;
+  const assets = new Map((manifest.addonPackages ?? []).flatMap((pkg) =>
+    Object.entries(pkg.assets ?? {}).map(([name, file]) => [name, { file, package: pkg.package }]),
+  ));
+  for (const [slot, extensions] of Object.entries({
+    icon: [".svg", ".png", ".ico"], touchIcon: [".png"], image: [".png", ".jpg", ".jpeg"],
+  })) {
+    const name = head.site[slot];
+    if (name === undefined) continue;
+    const asset = assets.get(name);
+    const where = `ANGEE_UI.shell.site.${slot}`;
+    if (!asset) {
+      throw new Error(`${where} names unknown asset ${JSON.stringify(name)}; declared assets: ${[...assets.keys()].sort().join(", ") || "(none)"}.`);
+    }
+    const root = addonSources.get(asset.package).root;
+    const file = path.resolve(root, asset.file);
+    inputs.file(file);
+    const canonical = packageFile(root, file);
+    if (!canonical) {
+      throw new Error(`${where} asset ${JSON.stringify(name)} must be a regular file inside package ${asset.package}: ${file}`);
+    }
+    if (!extensions.includes(path.extname(canonical).toLowerCase())) {
+      throw new Error(`${where} asset ${JSON.stringify(name)} must use ${extensions.join(", ")}: ${canonical}`);
+    }
+    // Vite's dev file route cannot serve these: encodeURI keeps them and its decodeURI never restores their escapes.
+    if (/[#?]/.test(canonical)) {
+      throw new Error(`${where} asset ${JSON.stringify(name)} must not contain "#" or "?" in its path: ${canonical}`);
+    }
+    head.site[slot] = canonical;
+  }
+  return head;
+}
+
+/** The canonical regular file `target` names inside the canonical package root, else undefined. */
+function packageFile(packageRoot, target) {
+  if (!existsSync(target) || !statSync(target).isFile()) return undefined;
+  const file = realpathSync(target);
+  const relative = path.relative(realpathSync(packageRoot), file);
+  return path.isAbsolute(relative) || relative === ".." || relative.startsWith(`..${path.sep}`) ? undefined : file;
 }
 
 function importThemeModule(entry) {
@@ -264,15 +358,20 @@ function emitAppModule(runtimeDir, manifest, schemaNames, addonSources, installe
     "// Generated composed web runtime - do not edit by hand.",
     "// Vite dev/build regenerates this file; `manage.py compose` emits the manifest it reads.",
     "",
-    [...addonImports, ...themeImports, ...schemaImports].join("\n"),
+    // The runtime resolves `@angee/ui` types as its generated GraphQL modules do.
+    ['import type { ThemeDefinition } from "@angee/ui/theme-runtime";', ...addonImports, ...themeImports, ...schemaImports].join("\n"),
     "",
     `export const composedAddons = [${addonValues}] as const;`,
-    `export const composedThemeDefinitions = [${installedThemes.packages.map((_pkg, index) => `...canonicalThemes${index}`).join(", ")}].sort((left, right) => left.id.localeCompare(right.id));`,
-    // Only an addon package contributes themes; the deployment layer never does.
-    `const contributedThemeDefinitions = [${addonPackages.map((_pkg, index) => `addon${index}`).join(", ")}].flatMap((addon) => (addon.themes ?? []).map((entry) => "definition" in entry ? entry.definition : entry)).sort((left, right) => left.id.localeCompare(right.id));`,
-    "if (contributedThemeDefinitions.length !== composedThemeDefinitions.length || contributedThemeDefinitions.some((definition, index) => definition !== composedThemeDefinitions[index])) {",
-    "  throw new Error(\"Composed theme contributions must reference their package's canonical ./themes definitions in id order.\");",
-    "}",
+    // The list names its element type, which no spread supplies when no theme package is installed.
+    `export const composedThemeDefinitions = Array.of<ThemeDefinition<unknown>>(${installedThemes.packages.map((_pkg, index) => `...canonicalThemes${index}`).join(", ")}).sort((left, right) => left.id.localeCompare(right.id));`,
+    // Only an addon package contributes themes; the deployment layer never does. Every
+    // theme package is an addon package, so with none there is nothing to check.
+    ...(addonPackages.length === 0 ? [] : [
+      `const contributedThemeDefinitions = [${addonPackages.map((_pkg, index) => `addon${index}`).join(", ")}].flatMap((addon) => (addon.themes ?? []).map((entry) => "definition" in entry ? entry.definition : entry)).sort((left, right) => left.id.localeCompare(right.id));`,
+      "if (contributedThemeDefinitions.length !== composedThemeDefinitions.length || contributedThemeDefinitions.some((definition, index) => definition !== composedThemeDefinitions[index])) {",
+      "  throw new Error(\"Composed theme contributions must reference their package's canonical ./themes definitions in id order.\");",
+      "}",
+    ]),
     "",
     "async function fetchSchemaMetadata(url: string): Promise<unknown> {",
     "  const response = await fetch(url);",
@@ -331,7 +430,7 @@ async function loadInstalledThemes(addonSources, loadThemeModule, inputs) {
     if (!exported) continue;
     const entry = path.resolve(packageRoot, exported);
     inputs.file(entry);
-    if (!entry.startsWith(`${packageRoot}${path.sep}`) || !existsSync(entry)) {
+    if (!packageFile(packageRoot, entry)) {
       throw new Error(`${packageName} exports ./themes from an invalid or missing path: ${exported}`);
     }
     const sources = collectHeadlessSources(entry, packageRoot, new Set(), inputs);
@@ -365,7 +464,7 @@ function emitThemeArtifacts(runtimeDir, installedThemes, inputs) {
       for (const stylesheet of definition.stylesheets ?? []) {
         const absolute = path.resolve(path.dirname(pkg.entry), stylesheet);
         inputs.file(absolute);
-        if (!absolute.startsWith(`${pkg.packageRoot}${path.sep}`) || !existsSync(absolute)) {
+        if (!packageFile(pkg.packageRoot, absolute)) {
           throw new Error(`Theme ${definition.id} references missing stylesheet ${stylesheet}.`);
         }
         fingerprintSources.set(
@@ -422,7 +521,7 @@ function collectHeadlessSources(entry, packageRoot, seen, inputs) {
   const absolute = path.resolve(entry);
   inputs.file(absolute);
   if (seen.has(absolute)) return seen;
-  if (!absolute.startsWith(`${packageRoot}${path.sep}`) || !existsSync(absolute)) {
+  if (!packageFile(packageRoot, absolute)) {
     throw new Error(`Headless theme source escapes its package or is missing: ${absolute}`);
   }
   seen.add(absolute);
@@ -438,10 +537,30 @@ function collectHeadlessSources(entry, packageRoot, seen, inputs) {
   return seen;
 }
 
-function stylesheetAssets(source, stylesheet, packageRoot, themeId, inputs) {
+/**
+ * Refuse what a theme stylesheet may not do: import another stylesheet (the definition lists them),
+ * or set an elevation. An elevation is a definition token the theme contract checks, since a
+ * `shadow-*` utility composes it with the focus ring and a value outside the contract's bounds voids
+ * the ring. The check reads the text, comments and strings included: `--elevation-` and a colon
+ * (with only whitespace or comments between them), `@property --elevation-`, or a backslash anywhere,
+ * which is how an escaped name is spelled and which no theme stylesheet needs. A
+ * `var(--elevation-…)` read stays allowed.
+ */
+export function assertThemeStylesheet(source, stylesheet, themeId) {
   if (/@import\s/i.test(source)) {
     throw new Error(`Theme ${themeId} stylesheet ${stylesheet} must declare additional stylesheets through the theme definition.`);
   }
+  const elevation = /(--elevation-[\w-]*)(?:\s|\/\*[\s\S]*?\*\/)*:/.exec(source) ?? /@property\s+(--elevation-[\w-]*)/i.exec(source);
+  if (elevation) {
+    throw new Error(`Theme ${themeId} stylesheet ${stylesheet} declares ${elevation[1]} (refused wherever it appears, a comment included); a theme sets its elevations in its definition, where the theme contract checks them.`);
+  }
+  if (source.includes("\\")) {
+    throw new Error(`Theme ${themeId} stylesheet ${stylesheet} holds a backslash; a theme stylesheet spells its names plainly, with no escapes.`);
+  }
+}
+
+function stylesheetAssets(source, stylesheet, packageRoot, themeId, inputs) {
+  assertThemeStylesheet(source, stylesheet, themeId);
   const assets = [];
   const urls = /url\(\s*(["']?)([^"')]+)\1\s*\)/gi;
   for (const match of source.matchAll(urls)) {
@@ -452,7 +571,7 @@ function stylesheetAssets(source, stylesheet, packageRoot, themeId, inputs) {
     }
     const asset = path.resolve(path.dirname(stylesheet), reference.split(/[?#]/, 1)[0]);
     inputs.file(asset);
-    if (!asset.startsWith(`${packageRoot}${path.sep}`) || !existsSync(asset)) {
+    if (!packageFile(packageRoot, asset)) {
       throw new Error(`Theme ${themeId} stylesheet asset escapes its package or is missing: ${reference}.`);
     }
     assets.push(asset);
@@ -535,6 +654,7 @@ function buildOperationDocuments(name, runtimeDir) {
   const names = actions.map((action) => action.name);
   const aggregateResources = aggregateFields(index.resources);
   const deletePreviewResources = deletePreviewFields(index.resources);
+  const repairChoicesResources = repairChoicesFields(index.resources);
   const groupResources = groupFields(index.resources);
   const saveResources = saveFields(index);
   const union = names.length > 0 ? names.map((n) => JSON.stringify(n)).join(" | ") : "never";
@@ -543,6 +663,9 @@ function buildOperationDocuments(name, runtimeDir) {
     : "never";
   const deletePreviewUnion = deletePreviewResources.length > 0
     ? deletePreviewResources.map((resource) => JSON.stringify(resource.modelLabel)).join(" | ")
+    : "never";
+  const repairChoicesUnion = repairChoicesResources.length > 0
+    ? repairChoicesResources.map((resource) => JSON.stringify(resource.modelLabel)).join(" | ")
     : "never";
   const groupUnion = groupResources.length > 0
     ? groupResources.map((resource) => JSON.stringify(resource.modelLabel)).join(" | ")
@@ -574,6 +697,14 @@ function buildOperationDocuments(name, runtimeDir) {
     );
     return `  ${JSON.stringify(resource.modelLabel)}: ${ast} as DeletePreviewDocument,`;
   });
+  const repairChoicesDocuments = repairChoicesResources.map((resource) => {
+    const ast = JSON.stringify(
+      validatedDocument(schema, repairChoicesDocument(resource.repairChoicesRoot), resource.repairChoicesRoot),
+      null,
+      2,
+    );
+    return `  ${JSON.stringify(resource.modelLabel)}: ${ast} as RepairChoicesDocument,`;
+  });
   const groupDocuments = groupResources.map((resource) => {
     const ast = JSON.stringify(validatedDocument(schema, groupDocument(resource), resource.groupsRoot), null, 2);
     return `  ${JSON.stringify(resource.modelLabel)}: ${ast} as GroupDocument,`;
@@ -587,7 +718,7 @@ function buildOperationDocuments(name, runtimeDir) {
     "// From the web host: `pnpm --config.verify-deps-before-run=false exec angee-web-codegen --runtime ../runtime --web-root .`.",
     "//",
     "// Eligible ActionResult mutation fields, plus authored",
-    "// aggregate, group, delete-preview, and save operation documents.",
+    "// aggregate, group, delete-preview, repair-choices and save operation documents.",
     "",
     "import type { TypedDocumentNode } from \"@graphql-typed-document-node/core\";",
     "",
@@ -669,6 +800,31 @@ function buildOperationDocuments(name, runtimeDir) {
     ...deletePreviewDocuments,
     "};",
     "",
+    `export type RepairChoicesResource = ${repairChoicesUnion};`,
+    "",
+    "export interface RepairChoicesVariables {",
+    "  id: string;",
+    "  field: string;",
+    "}",
+    "",
+    "export interface RepairChoice {",
+    "  key: string;",
+    "  category: string;",
+    "  defaults: unknown;",
+    "  config_schema: unknown | null;",
+    "}",
+    "",
+    "export type RepairChoicesDocument = TypedDocumentNode<",
+    "  Record<string, RepairChoice[]>,",
+    "  RepairChoicesVariables",
+    ">;",
+    "",
+    "export const repairChoicesDocuments: {",
+    "  readonly [Resource in RepairChoicesResource]: RepairChoicesDocument;",
+    "} = {",
+    ...repairChoicesDocuments,
+    "};",
+    "",
     `export type GroupResource = ${groupUnion};`,
     "",
     "export interface GroupVariables {",
@@ -717,6 +873,7 @@ function buildOperationDocuments(name, runtimeDir) {
     "  aggregates: aggregateDocuments,",
     "  deletePreviews: deletePreviewDocuments,",
     "  groups: groupDocuments,",
+    "  repairChoices: repairChoicesDocuments,",
     "  saves: saveDocuments,",
     "};",
     "",
@@ -728,6 +885,7 @@ function buildOperationDocuments(name, runtimeDir) {
       `${names.length} action(s), ` +
       `${aggregateResources.length} aggregate query(ies), ` +
       `${deletePreviewResources.length} delete-preview mutation(s), ` +
+      `${repairChoicesResources.length} repair-choices query(ies), ` +
       `${groupResources.length} group query(ies), ` +
       `${saveResources.length} save mutation(s)`,
   );
@@ -779,6 +937,23 @@ function deletePreviewFields(resources) {
         return [];
       }
       return [{ modelLabel, deletePreviewRoot }];
+    })
+    .sort((left, right) => left.modelLabel.localeCompare(right.modelLabel));
+}
+
+function repairChoicesFields(resources) {
+  return resources
+    .flatMap((resource) => {
+      const modelLabel = resource?.modelLabel;
+      const repairChoicesRoot = resource?.roots?.repairChoices;
+      if (
+        typeof modelLabel !== "string" ||
+        typeof repairChoicesRoot !== "string" ||
+        repairChoicesRoot === ""
+      ) {
+        return [];
+      }
+      return [{ modelLabel, repairChoicesRoot }];
     })
     .sort((left, right) => left.modelLabel.localeCompare(right.modelLabel));
 }
@@ -1023,6 +1198,17 @@ function deletePreviewDocument(root) {
   return parse(
     `mutation ${actionOperationName(root)}($id: ID!, $confirm: Boolean) { ` +
       `${root}(id: $id, confirm: $confirm) { ${DELETE_PREVIEW_SELECTION} } }`,
+    { noLocation: true },
+  );
+}
+
+// The repair read's selection: per choice, what choosing it sets on the record (`defaults`).
+const REPAIR_CHOICES_SELECTION = "key category defaults config_schema";
+
+function repairChoicesDocument(root) {
+  return parse(
+    `query ${actionOperationName(assertGraphQLName(root))}($id: ID!, $field: String!) { ` +
+      `${root}(id: $id, field: $field) { ${REPAIR_CHOICES_SELECTION} } }`,
     { noLocation: true },
   );
 }

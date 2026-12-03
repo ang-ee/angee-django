@@ -36,7 +36,9 @@ package or stack profile. Addon-local declarations belong to `angee-addon`.
 3. Declare root apps in `INSTALLED_APPS`. Requirements activate their required
    addon providers; foreign Django app edges come from `AppConfig.requires_apps`.
    Keep `COMPOSE_OUTPUT_DIR` and `COMPOSE_OUTPUT_MODULE` authored and importable.
-4. The rendered `settings.py` calls `angee.base.conf.configure(globals())`.
+4. The rendered `settings.py` calls `angee.base.conf.configure(globals())`, with
+   `settings_file=` when the host declares a product's settings layer, so every
+   entrypoint loads it after `settings.yaml`.
    `manage.py` selects that authored settings module and calls the native launcher.
    Addon `autoconfig` contributes settings, not a second project bootstrap.
 5. Deployment URLs and secrets belong in the stack's environment or explicit
@@ -67,5 +69,8 @@ when editing existing project declarations.
 
 `ANGEE_DB_POOL` is for production Django workers; database URLs with
 `CONN_MAX_AGE` conflict with native pooling. Celery and management jobs retain
-short-lived connections. The shared Python runtime include owns the process
-`.venv` or Docker shared `data/.venv-linux` selector.
+short-lived connections. `ANGEE_DB_PREPARED_STATEMENTS` belongs beside the pool on
+web workers only; when it pays, what it costs and where it must stay off are in
+[prepared statements](../../../docs/stack.md#prepared-statements).
+The shared Python runtime include owns the process `.venv` or Docker shared
+`data/.venv-linux` selector.

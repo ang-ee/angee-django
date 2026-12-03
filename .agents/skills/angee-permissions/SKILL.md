@@ -11,7 +11,7 @@ description: "Declares and wires REBAC permissions for an Angee addon: permissio
 - "Let `<consumer>` reviewers see another addon's records" / "extend `messaging/thread` read".
 - "Make the record shareable" / "add a `reader` grant" / "gate the `salary` field".
 - "Access depends on a column" / "only when `visibility = record`" / "public rows".
-- "`rebac.E009`", "permission denied after a zed change", "write a test that proves alice sees it and bob does not".
+- "`rebac.E009`", "`rebac.W016`", "permission denied after a zed change", "write a test that proves alice sees it and bob does not".
 
 ## Owners
 
@@ -31,9 +31,9 @@ description: "Declares and wires REBAC permissions for an Angee addon: permissio
 | `src/angee/base/apps.py` | REBAC synchronization contribution to upstream provisioning | `BaseConfig.compose_provision`; explicit `ANGEE_REBAC_FORCE_OVERWRITE` setting |
 
 Parsing, sync, point checks, actor-scoped querysets and gated-field projection are
-`django-zed-rebac` (`docs/stack.md#backend`); `composed_tables`
-(`src/angee/base/testing/fixtures.py`) and `composed_permissions`
-(`src/angee/base/testing/permissions.py`) sync it into the test database.
+`django-zed-rebac` (`docs/stack.md#backend`); the test session's `django_db_setup`
+(`src/angee/base/testing/fixtures.py`) binds the merged inputs and syncs them once
+into the test database, and each test requesting `db` rolls back over it.
 
 ## Reuse first
 
@@ -43,7 +43,7 @@ Parsing, sync, point checks, actor-scoped querysets and gated-field projection a
 - Owner column: compose `angee.base.models.ownership.OwnerMixin`, back `owner` with `rebac:field=owner`, declare `transfer` and `write__owner = transfer` (notes). `angee.E045` rejects any other `owner` relation; `angee.E022/E027` reject a missing gate.
 - Row-dependent sharing: `rebac:field={"path":…,"filters":{…}}` (notes extends `storage/file`), `rebac:const={"target_id":"shared","filters":{…}}` + `shared_reader = authenticated` (money/rate, dashboards).
 - Live user facts: `rebac:attribute={"field":…,"value":…}` on `iam/kind`; compose `iam/kind:person#active_member`, never a copy.
-- Edge seams other addons already own: `tags/tag_assignment`, `storage/file_attachment`, `knowledge/record_binding`, `messaging/thread_attachment`, `projects/task`, `decisions/decision` — each declares `target_*`/`subject_*` arms for you to union into (notes extends file).
+- Edge seams other addons already own: `tags/tag_assignment`, `storage/file_attachment`, `knowledge/record_binding`, `messaging/thread_attachment`, `projects/task` — each declares `target_*`/`subject_*` arms for you to union into (notes extends file); `decisions/decision` declares `owner_eligible`, `owner_managed` and `read_granted` (`src/angee/decisions/permissions.zed`).
 - Native API: `.with_actor(user)`, `.as_user(user)`, `.with_action(perm)`, `.for_write()`, `.readable(field)`, `.sudo(reason=…)`, `.system_context(reason=…)` (rebac `RebacQuerySet` in `managers.py`), `has_access` (rebac `mixins.py`), `check_new` (rebac `preflight.py`); Angee adds `AngeeModel.require_access` (`base.py`) and `rebac_grantable` + `angee.graphql.sharing` for shares.
 
 ## Steps
@@ -93,7 +93,7 @@ Parsing, sync, point checks, actor-scoped querysets and gated-field projection a
    ```zed
    // a related row admits only under a column condition (notes → storage/file)
    relation note_record: notes/note // rebac:field={"path":"attachments__note","filters":{"visibility":"record"}}
-   permission read = note_record->read
+   permission read_granted = note_record->read
 
    // the row's own columns admit everyone signed in (money/rate, dashboards)
    relation shared: money/rate // rebac:const={"target_id":"shared","filters":{"context_object_id":""}}
@@ -121,10 +121,10 @@ Parsing, sync, point checks, actor-scoped querysets and gated-field projection a
        permission chatter_read = note_record->read   // a record's own chatter; read_granted takes grants for any conversation
    }
    ```
-   If your role must be elevated → union it into `iam/protected#member`; if it manages people → union into `auth/user#list`/account verbs (`tests/extcontrib/permissions.extends.zed`). If the model composes `TaggedModel` → declare the `target`-backed relation on `tags/tag_assignment` or `tags.E002` (`TagAssignment.check` in `src/angee/tags/models.py`) fails startup. Collisions (reused relation or newly introduced permission names), unknown targets, and native-invalid references raise `SchemaExtensionError` (`build.py`).
+   If your role must be elevated → union it into `iam/protected#member`; if it manages people → union into `auth/user#list` and IAM's own account actions (`tests/extcontrib/permissions.extends.zed`); an action another addon contributes (`issue_sign_in_link`) is that addon's declaration, which no other fragment can extend yet. If the model composes `TaggedModel` → declare the `target`-backed relation on `tags/tag_assignment` or `tags.E002` (`TagAssignment.check` in `src/angee/tags/models.py`) fails startup. Collisions (reused relation or newly introduced permission names), unknown targets, and native-invalid references raise `SchemaExtensionError` (`build.py`).
    **Owner rule:** the target addon owns the seam, the contributor owns its vocabulary and revision (`docs/backend/guidelines.md#rebac`, "A consumer addon contributes…", "the contribution is revisioned by the contributing addon"). The composer emits the merged `runtime/permissions/<package>.zed` (`docs/composer.md#flow`); do not hand-edit or commit it.
 
-5. **Declare direct sharing and field gates on the model.** `rebac_grantable` maps a stored (unbacked) relation to the permission that manages it; `angee.E015-E017` (`AngeeModel._check_rebac_grantable` in `base.py`) validate it against the effective definition. Field gates are `read__<field>` / `write__<field>` permissions in the zed (`write__<field>` is enforced on update only; keep protected creation values out of insert inputs).
+5. **Declare direct sharing and field gates on the model.** `rebac_grantable` maps a stored (unbacked) relation to the permission that manages it, or to a `RecordGrant(permission, gettext_noop("Label"))` that also names it in Share (`RecordGrant` in `src/angee/base/permissions.py`; unlabelled relations are named after themselves); `angee.E015-E017` (`AngeeModel._check_rebac_grantable` in `base.py`) validate it against the effective definition. Field gates are `read__<field>` / `write__<field>` permissions in the zed (`write__<field>` is enforced on update only; keep protected creation values out of insert inputs).
    - Gates in the owning zed: any permission. Gates in a fragment: only on a concrete column *your* package's donor (`extends` model) contributes to that target; `_id` attnames, base and many-to-many fields are refused and a second package cannot extend your gate (`_merge_definition` in `build.py`).
    - A materialized MTI child inherits no `rebac_grantable` from its concrete parent (`composed_grants` in `build.py`); declare the child's own surface or it has none.
    - Gated fields project as `None` under the default `REBAC_FIELD_READ_MODE="redact"` (`SETTINGS` in `src/angee/base/autoconfig.py`); they are never filterable or sortable. Filter on `queryset.readable(field)` (as `UserQuerySet.search_users` in `src/angee/iam/models.py` does); write targets load with `.for_write()`.
@@ -133,19 +133,20 @@ Parsing, sync, point checks, actor-scoped querysets and gated-field projection a
 6. **Delegate from resolvers and verbs.** Resolve the target through the exact permission and let the owner act:
    ```python
    target = authorized_permission_target(info, model, target_id, "delete",
-                                         narrow=lambda rows: rows.trash_targets())
+                                         shape=lambda rows: rows.trash_targets())
    target.trash(reason=reason)                     # trash_target in src/angee/graphql/trash.py
    ```
    - Instance verbs: `self.require_access("write")`; unsaved rows: native `create` on `insert()`, or `candidate_relationships(instance, action).allows(subject, action)` (`permissions.py`) for a preflight on a row that is not the stored one.
+   - Factories and verbs that validate a row before saving it decide that save first, so a refused caller runs none of its validators (`docs/backend/guidelines.md#rebac`). Which pre-check: `require_access("create")` or `rebac.check_new` when the create gate reads only the candidate's own fields; `require_save_allowed(instance)` (`permissions.py`, REBAC's `check_save` rehearsal) when it reads what `save()` sets. The rule's limit: validation a model performs in its own `save()`, before the save gate, runs before the decision, so a model that needs the guarantee validates in `clean()`.
    - Framework-internal writes: `with system_context(reason="<owner>.<verb>")` only for named system work (`RetainedReferenceQuerySet.update` in `audit.py` for delete retention, `OwnerMixin.transfer_ownership` in `ownership.py` for transfer validation). `system_grant_record_access` requires that scope (`base.py`).
    - Two-phase destructive verbs check the public permission, then run the destructive work elevated, and test the deny branch.
    **Owner rule:** the resolver's budget is input, context, dispatch, result; the access decision lives in the zed and the model (`docs/guidelines.md#keep-policy-above-detail`, `docs/backend/guidelines.md#graphql-actor-and-write-contracts`). Cross-owner orchestration inside the verb is legitimate under `docs/guidelines.md#put-behavior-on-the-owning-object`; a second decision is not.
 
-7. **Sync the stored schema.** `rebac sync` parses every effective `permissions.zed` (the merged file for extended packages) and persists it into the `Schema*` tables; the system checks compare models with *that stored* schema, so they gate every `rebac` subcommand (`docs/backend/guidelines.md#rebac`, "`rebac sync` persists the zed into DB `Schema*` tables"). Three distinct operations:
+7. **Sync the stored schema.** `rebac sync` parses every effective `permissions.zed` (the merged file for extended packages) and persists it into the `Schema*` tables; the system checks compare models with *that stored* schema and gate every `rebac` subcommand (`docs/backend/guidelines.md#rebac`, "`rebac sync` persists the zed into DB `Schema*` tables"). Three distinct operations:
    - Ordinary sync after a zed edit on a running stack: `rebac sync` (`docs/checks.md#composition-and-schema`), then restart Django through the operator (`docs/howto/getstarted.md#restart-the-running-stack`). `rebac sync --check` is the drift gate; `rebac check` validates without writing.
-   - Retirement of removed definitions, packages or backings: provision's sync step runs `--skip-checks sync --prune-stale --yes` after `migrate` and before `check` (`BaseConfig.compose_provision` in `src/angee/base/apps.py`, `docs/backend/guidelines.md#rebac`, "Native `rebac --skip-checks sync --prune-stale --yes` retires removed package-managed declarations"). Run the same shape, in that order, when a type was renamed or removed.
+   - Retirement of removed definitions, packages or backings: provision's sync step runs `--skip-checks sync --prune-stale --yes` after `migrate` and before `check` (`BaseConfig.compose_provision` in `src/angee/base/apps.py`, `docs/backend/guidelines.md#rebac`, "Native `rebac --skip-checks sync --prune-stale --yes` retires removed package-managed declarations"). When a type was renamed or removed, run the same order by hand: `migrate`, then `rebac sync --prune-stale --yes`, then `check`.
    - Deliberate overwrite: `--force-overwrite` (explicit `ANGEE_REBAC_FORCE_OVERWRITE` setting) replaces locally managed live policy. Use it only when that replacement is the decision (`docs/backend/guidelines.md#rebac`, "`--force-overwrite` remains a separate explicit choice"); it is not part of an ordinary sync.
-   If `rebac.E009` names a backing you just renamed, removed or added → the stored schema, not the source, is stale, and the check blocks the very sync that would fix it: run the retirement shape above with `--skip-checks` (`migrate --skip-checks` first when migrations are pending), then `check`. `rebac.E009` is the library's backing check (`check_field_backed_relations` in `rebac/checks.py`); a role or anchor type it cannot resolve needs its `role_anchor` (`roles.py`).
+   `rebac.W016` names backed relations an earlier sync stored that the installed apps no longer declare as stored (a backing you renamed, removed or changed): until the sync runs, the checks judge what the apps declare in their place, so `migrate` and the retirement order above run without `--skip-checks`, and the warning clears once the sync has written them. `check --fail-level WARNING` fails on it until then, so run that check after the sync. The deferral covers only a relation whose managed record names that row and still holds what the sync wrote; a relation an administrator edited is checked as it is stored and stays `rebac.E009`. `rebac.E009` is the library's backing check (`check_field_backed_relations` in `rebac/checks.py`): a backing that does not fit the models, or a policy filter that names a database-generated column, raised on what the apps declare while W016 holds; a role or anchor type it cannot resolve needs its `role_anchor` (`roles.py`).
 
    **Owner rule:** sync, prune and overwrite are the library's command options; Angee adds only the merged-file emission and path wiring (the `build.py` module docstring) and provision's step order (`BaseConfig.compose_provision`).
 
@@ -157,7 +158,7 @@ Parsing, sync, point checks, actor-scoped querysets and gated-field projection a
        self.assertIsNone(bob_view.is_starred)            # read__is_starred = owner
        self.assertEqual(list(Note.objects.as_user(self.carol).filter(pk=self.welcome.pk)), [])
    ```
-   Composed host (`NotesAuthorizationTests` in `examples/src/example/notes/tests/test_rebac.py`): `TransactionTestCase`, `call_command("rebac", "sync")` in `setUp`, seed through `resources load`. Source-addon tests (`tests/test_scopedemo.py`): request `composed_tables` or `composed_permissions` (merges fragments, syncs with `--force-overwrite` into the disposable test database) and `backend().check_access(subject=…, action=…, resource=to_object_ref(row))`. Field-backed and const-backed reach leaves no tuples: assert `active_relationship_model().objects.filter(resource_type=…)` is empty when that is the design.
+   Composed host (`NotesAuthorizationTests` in `examples/src/example/notes/tests/test_rebac.py`): `TransactionTestCase`, `call_command("rebac", "sync")` in `setUp`, seed through `resources load`. Source-addon tests (`tests/test_scopedemo.py`): request `db` (the session baseline has merged every fragment and synced it with `--force-overwrite` into the disposable test database) and `backend().check_access(subject=…, action=…, resource=to_object_ref(row))`. Field-backed and const-backed reach leaves no tuples: assert `active_relationship_model().objects.filter(resource_type=…)` is empty when that is the design.
    **Owner rule:** tests exercise the composed runtime model and the schema the fixtures sync (`docs/checks.md#source-addon-test-models`); a test-local schema is justified only where no addon owns the definition, as `tests/scopedemo/permissions.zed` does.
 
 ## Do not
@@ -165,7 +166,7 @@ Parsing, sync, point checks, actor-scoped querysets and gated-field projection a
 - Caveated subjects or `with` contexts in any zed → `angee.E024` (`check_rebac_caveats` in `src/angee/base/checks.py`); use step 3.
 - A Python provider, `visible_to`, `is_superuser` branch or queryset filter as authorization → `docs/backend/guidelines.md#rebac` ("Visibility and access are REBAC-native, always").
 - Editing a framework addon's `permissions.zed` to name your role → `docs/backend/guidelines.md#rebac` ("A consumer addon contributes…"); use `permissions.extends.zed`.
-- A fragment that declares a new non-gate permission → `_merge_definition` (`build.py`) raises. A `read` arm on a definition that owns `read_granted` bypasses its withholding → `docs/backend/guidelines.md#rebac` ("Permission fragments widen `read_granted`"); union there. On `messaging/thread` a record's chatter arm goes to `chatter_read`, which the inbox's `read_inbox` skips; `messaging.E003` (`check_derived_reads` in `src/angee/messaging/checks.py`, a seal through `check_sealed_permissions` in `src/angee/base/checks.py`) refuses an arm on a thread or message `read` or `read_inbox`.
+- A fragment permission that reuses a name another contributor declared → `_merge_definition` (`build.py`) raises: a fragment declares a capability permission once, and only the owner's own permissions take other fragments' arms. A `read` arm on a definition that owns `read_granted` bypasses its withholding → `docs/backend/guidelines.md#rebac` ("Permission fragments widen `read_granted`"); union there. On `messaging/thread` a record's chatter arm goes to `chatter_read`, which the inbox's `read_inbox` skips; `messaging.E003` (`check_messaging_seals` in `src/angee/messaging/checks.py`, a seal through `check_sealed_permissions` in `src/angee/base/checks.py`) refuses an arm on a thread or message `read` or `read_inbox`, or on a permission `SEALED` keeps closed to fragments because it applies the system channel's seal or `& read` (fragments widen `integrate/integration` instead; the thread's `write` is the known open one, and widening `read_granted` reaches system threads too, `src/angee/messaging/README.md#system-mail`), and `storage.E001` (`check_derived_permissions` in `src/angee/storage/checks.py`) one on `storage/file` `read`, `write` or `share`.
 - `#effective_member` inside a relation's allowed subjects → invalid schema; store the role and arrow (`docs/backend/guidelines.md#rebac`, "Relations constrain stored subjects").
 - Mirroring a column into tuples, or a remote backend → `docs/stack.md#backend` (local backend only).
 - A private share mutation, Django group M2M, or `auth.Permission` sync → `docs/backend/guidelines.md#rebac` ("Declare direct sharing once"; "Membership has one store").
@@ -176,16 +177,15 @@ Parsing, sync, point checks, actor-scoped querysets and gated-field projection a
 
 ## Verify
 
-Validator: the addon's focused test module plus the system checks; the loop is `.agents/skills/slice/SKILL.md`.
+Select checks for the changed permission boundary under the [verification policy](../../../docs/checks.md#verification-policy).
 
-- In a jj lane (no host, database or JS install): the focused Python tests, `tests/test_permission_composition.py`, `tests/test_layering.py`, lint and types on touched files, all under `docs/checks.md#python-and-composition-contracts`. Per-actor assertions run here because `composed_tables`/`composed_permissions` sync REBAC into the SQLite test database (`docs/checks.md#source-addon-test-models`).
-- Only on integrated `src`: composition drift, `check` (`angee.E015-E017`, `E022`, `E024`, `E027`, `E045`, `rebac.E009`, `tags.E002`), the stack sync and the composed example suite under `docs/checks.md#composition-and-schema`; the live page under `docs/checks.md#browser-verification`; CI scope under `docs/checks.md#what-ci-actually-runs`.
+- Commands and roots: [Python contracts](../../../docs/checks.md#python-and-composition-contracts), [composition and schema](../../../docs/checks.md#composition-and-schema), [browser verification](../../../docs/checks.md#browser-verification). Per-actor tests use the owning host's synchronized REBAC baseline; relevant system checks are `angee.E015-E017`, `E022`, `E024`, `E027`, `E045`, `rebac.E009`, `rebac.W016` and `tags.E002`.
 - Done means: the test module proves read/write/deny for at least owner, grantee and outsider; `check` is clean; a grant through the share surface appears in `direct_record_access()`; a backed relation leaves no stored tuples.
 - False greens: a green unit suite with a live "loaded N rows outside actor scope" failure (`docs/backend/guidelines.md#rebac`, "Never `select_related` a REBAC-guarded relation into an actor-scoped queryset"); admin-only tests that hide a leaked system scope ("User-requested reads and writes retain their actor scope").
 
 ## Pitfalls
 
-- The stored schema gates every `rebac` subcommand and `check`; after a rename or retirement `rebac.E009` describes the store, not the source (`docs/backend/guidelines.md#rebac`, "`rebac sync` persists the zed into DB `Schema*` tables"; step 7).
+- After a rename or retirement, until `rebac sync` runs, `rebac.W016` lists what the store still holds as the previous sync wrote it, and the checks judge the source in its place; reads that reach those relations raise `SchemaError`, and `check --fail-level WARNING` fails, until then (`docs/backend/guidelines.md#rebac`, "`rebac sync` persists the zed into DB `Schema*` tables"; step 7).
 - `role_anchor` wrapped in a helper captures the helper's module and the composer fails at emission on the mis-capture; call it at module level or pass `module=__name__` (`src/angee/base/models/roles.py`).
 - A const-backed role target without its own `definition` + anchor makes a non-member check raise instead of deny (`docs/backend/guidelines.md#rebac`, "Const-backing").
 - SQLite's `REBAC_DEPTH_LIMIT` of 8 silently drops rows inherited through deeper hierarchies (`docs/backend/guidelines.md#rebac`, "`REBAC_DEPTH_LIMIT` bounds compiled SQL nesting"; `SETTINGS` in `src/angee/base/autoconfig.py`).

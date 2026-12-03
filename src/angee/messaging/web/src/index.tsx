@@ -1,10 +1,11 @@
 export { messageFeedRows, messageFeedWindow, messageFeedRevalidation } from "./message-feed";
 import { defineBaseAddon, resourcePageRoutes } from "@angee/app";
 import { lazyRouteComponent } from "@tanstack/react-router";
-import { Inbox, Mail, MessagesSquare, Send } from "lucide-react";
+import { Inbox, Mail, MessagesSquare, Reply, Send } from "lucide-react";
 
 import { AccessFollowers } from "./AccessFollowers";
 import { enMessagingMessages } from "./i18n";
+import { messagingPreviews } from "./previews";
 import { channelForm } from "./ChannelForm";
 import { messageForm } from "./MessageForm";
 import { MessagingOverviewContribution } from "./MessagingOverviewContribution";
@@ -17,11 +18,11 @@ import { THREAD_ATTACHMENT_MODEL, THREAD_CHATTER_EDGE } from "./documents";
 
 export { CHANNEL_MODEL } from "./documents";
 export { RecordChatterPane, type RecordChatterPaneProps } from "./RecordChatterPane";
-export { PublicWebform, type PublicWebformProps } from "./PublicWebform";
 export {
   defineChannelBridgeAddon,
   defineChannelPollBridgeAddon,
   type ChannelBridgeAddonOptions,
+  type ChannelConnectAction,
   type ChannelPollBridgeAddonOptions,
   type ChannelRecordAction,
 } from "./channel-bridge-addon";
@@ -59,8 +60,11 @@ export {
 export {
   ThreadTranscript,
   type ThreadTranscriptProps,
+  type ThreadTranscriptReply,
   type TranscriptOrder,
 } from "./ThreadTranscript";
+// A new email from the channels the viewer may send on; a host renders it in its header.
+export { NewMessageAction, type NewMessageActionProps } from "./NewMessageAction";
 // A message read like an email: the summary row every message list renders and
 // the reader a message's record composes (Messages, Nexus).
 export {
@@ -74,6 +78,14 @@ export {
 export { MessageReader, type MessageReaderProps } from "./MessageReader";
 export type { MessageReaderData } from "./documents";
 
+/**
+ * The tones of a message's delivery status, scoped to the message's `status` field: an app that
+ * shows messages declares them in its `vocabulary` (messaging's own below; Nexus for its inbox).
+ * A draft is waiting, not a problem, so it is neutral (the shared word reads amber, as Uncertain
+ * does); Failed keeps the shared danger.
+ */
+export const MESSAGE_STATUS_TONES = { DRAFT: "neutral", QUEUED: "info", SENT: "success", UNCERTAIN: "warning" } as const;
+
 export interface MessagingAddonOptions {
   /** Composer shortcut for this app's Activity comment source. */
   submitKey?: NonNullable<RecordThreadConversationProps["submitKey"]>;
@@ -83,18 +95,6 @@ export interface MessagingAddonOptions {
 export const defineMessagingAddon = ({ submitKey = "enter" }: MessagingAddonOptions = {}) => defineBaseAddon({
   id: "messaging",
   routes: [
-    {
-      name: "messaging.publicWebforms",
-      path: "/public/forms",
-      layout: "public",
-    },
-    {
-      name: "messaging.publicWebform",
-      path: "/public/forms/$slug",
-      parent: "messaging.publicWebforms",
-      layout: "public",
-      component: lazyRouteComponent(() => import("./PublicWebformPage"), "PublicWebformPage"),
-    },
     ...resourcePageRoutes("messaging.messages", "/messaging/messages", lazyRouteComponent(() => import("./MessagesPage"), "MessagesPage"), "messaging.Message"),
     ...resourcePageRoutes("messaging.threads", "/messaging/threads", lazyRouteComponent(() => import("./ThreadsPage"), "ThreadsPage"), "messaging.Thread"),
     ...resourcePageRoutes("messaging.channels", "/messaging/channels", lazyRouteComponent(() => import("./ChannelsPage"), "ChannelsPage"), "messaging.Channel"),
@@ -106,11 +106,15 @@ export const defineMessagingAddon = ({ submitKey = "enter" }: MessagingAddonOpti
     "messaging.threads": { parent: "messaging", label: "Threads", route: "messaging.threads", icon: "threads", sequence: 20 },
     "messaging.channels": { parent: "messaging", label: "Channels", route: "messaging.channels", icon: "channel", group: "platform" },
   },
-  icons: { inbox: Inbox, threads: MessagesSquare, send: Send, channel: Mail },
+  icons: { inbox: Inbox, threads: MessagesSquare, send: Send, reply: Reply, channel: Mail },
   i18n: { messaging: enMessagingMessages },
   // Channel pairing states on the composed status vocabulary: the overview and lists share them.
   statusTones: { paired: "success", logged_out: "danger", duplicate_account: "danger", awaiting_scan: "info", awaiting_password: "warning" },
+  // A message's delivery status, scoped to its field: the words are generic, so no global claim.
+  vocabulary: [{ app: "messaging", resources: { "messaging.Message": { fields: { status: { tones: MESSAGE_STATUS_TONES } } } } }],
   forms: { "messaging.Channel": channelForm, "messaging.Message": messageForm },
+  // An email file (message/rfc822) previews as its message in `PreviewPane`.
+  previews: messagingPreviews,
   containers: {
     "iam#access-roles": {
       "messaging.followers": { content: { kind: "people", render: AccessFollowers } },

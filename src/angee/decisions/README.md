@@ -8,7 +8,7 @@ verdict with who stopped it; no verdict is the sole open-state rule.
 
 `Decision.objects.ask(DecisionRequest(...), actor=actor)` admits one question.
 Requests declare `kind`, saved `records`, `proposal`, and optional `assignees`,
-`requester` and `context`. Assignees default to `()` and requester to `None`.
+`requester`, `context`, `due_at` and `remind_after`. Assignees default to `()` and requester to `None`.
 When supplied, assignees must be active and at least one must be permitted to
 answer. The composed `act` permission governs answers, including an owning
 addon's `owner_eligible` contribution. Without such a contribution or named
@@ -17,8 +17,66 @@ one participant and standing read access to concerns and context references for
 the asking actor, requester and assignees. It creates no grants. Concern links
 use canonical model identities. An owning addon may declare
 `RetainedGenericRelation("decisions.DecisionRecord", related_query_name=...)` on the
-canonical concerned model and contribute typed `owner_eligible` and `read` arms
+canonical concerned model and contribute typed `owner_eligible` and `read_granted` arms
 through that query path. Deleting the source preserves these retained links.
+`decisions/decision#read_granted` is the assignees, the requester and administrators,
+and `read` derives from it. A consumer whose outside audience reads the question asked
+of them, such as a represented party's admitted user, unions that arm into
+`read_granted` from its own `permissions.extends.zed`; it reaches the question and its
+concern links and nothing else; the answer's referenced records still show only to
+their own readers.
+
+An admitted question sends `decision_asked` inside the ask's transaction, after
+decisions' own system work: receivers hold only the caller's authority, a receiver
+error rolls the admission back, and a refused ask sends nothing. A supersede asks its
+replacement inside its own `decisions.supersede` system context, so that replacement's
+receivers run elevated; a receiver reads under an authority it names, never the
+ambient one. A receiver with an external effect schedules it after commit.
+`Decision.objects.deciders()` maps each question to the active people it can be put
+to, in primary-key order: those who may both answer (`act`) and read it, service
+users and inactive accounts left out. `Decision.objects.put_to(person)` is the same
+rule read from the person's side: the open questions that can be put to them. A
+person is among a question's deciders exactly when the question is put to them.
+Neither has the "assigned to me or unassigned" clause `waiting_on` has, so an
+administrator is a decider of a question assigned to others. `deciders` makes two
+reverse lookups a question; `put_to` a few statements whatever the number of
+questions. `Decision.objects.administrators()` and `for_administrator(person)` are
+one more rule read from both sides: the platform administrators among a question's
+deciders, so an administrator is never put a question they cannot answer (an owner's
+`owner_managed` takes the administrator arm's `act` away).
+`decision.concern_labels(reader)` is the labels of the concerned records `reader`
+reads, and `decision.requester_name(reader)` the requester's name as `reader` reads
+that user; the console's `concerns_label` and a message sent to a person both read
+them for that person. `decision.context_for(reader)` is the question's context as
+`reader` is shown it, never the stored one whole: a reference whose record `reader`
+may not read is left out, its stored label with it, and so is a fact whose evidence
+names one, and a reference or evidence naming a model the deployment no longer has.
+Nothing else is left out: a fact with an empty value stays, since a widget reads its
+`row`. The reason and the facts with no evidence are the question's own statements,
+so the caller reads the row in `reader`'s scope, as GraphQL and the mails do.
+GraphQL's `context` field is `context_for` of the request's user; a list reads every
+row's context in one batch (`Decision.contexts_prefetch`), as `concerns_label` reads
+every row's labels (`Decision.concern_records_prefetch`). A list a caller reads
+itself, as the record timeline and the mails do, takes both through
+`Decision.reader_prefetches(reader)`; a mail adds the requester's name
+(`Decision.requester_names_prefetch`). `decision.facts_for(reader)`
+is its facts that have a value, in stored order, as the card shows them; the
+caller slices, as with `concern_labels`. A fact's `row` is its widget's context and
+names no record. `decision.readable_answered_for(reader)` and
+`readable_answer_evidence(reader)` likewise leave out a reference to a dropped model.
+`fact.as_text()` is the one text form of a
+fact's value: a plain value as the card writes it without a widget (object keys by
+`title_case`, the card's `titleCase`; an absent value as `EMPTY_VALUE`, "—", the
+card's placeholder), a widget fact's bare value, and a table, which the card draws as
+a table, as its own line: its rows joined by `;`, their cells by ` · `.
+`fact.text_rows()` is a table's rows with each cell in that form; only a table has
+rows. `fact.authority_word` is the word that marks a value that is not the source's
+("correction", "unverified"), one per `FactAuthority` member; the card says the same
+words. It is a gettext string and no catalog ships, so it reads in English until a
+deployment provides one.
+`decision.get_absolute_url()` is the question's console path,
+`/decisions/<public id>`: the [web fragment's](web/README.md) record route, which a
+link sent outside the app joins to the public origin.
 
 `DecisionProposal` is the Pydantic contract for the stored JSON:
 
@@ -35,7 +93,7 @@ among the concerns. Field names must be editable scalar fields on their canonica
 models or updatable many-to-many fields; to-one sets use readable public identities or null, and many-to-many `set`/`choose` values are lists of readable public ids (empty clears); one-to-many stays refused. Values and field
 editability are validated when asking. Multiple alternatives cannot write the
 same field of the same record. A record action may call only a method named by
-the model's class-level `decision_methods` tuple; the proposal's keyword
+the model's [`DecisionTargetMixin`](mixins.py) `decision_methods` tuple; the proposal's keyword
 `arguments` are bound to the method's signature when the request is validated, so
 a method with required parameters (a strict `cancel(reason)`) is a valid call
 when the proposal names them and refused when it does not. `delete` is
@@ -48,6 +106,53 @@ verdict in authored order, increments the optimistic revision and emits
 Non-workflow askers apply there, so refusal rolls the verdict back. Workflow
 subscribers schedule their wake after commit and apply when the step resumes. The Python revision is optional; the card's
 GraphQL mutation requires its observed revision. Invalid choices write nothing.
+An answer may be given for a represented record of any model, such as a party who
+answered by phone: `decide(..., on_behalf_of=EvidenceReference.of(record),
+evidence=(EvidenceReference.of(file),), note="...")`. The references name a model, a
+public id and an optional pointer, nothing more. Every participant (the answerer,
+requester and active assignees) must read each record, as asking requires of the
+question's context, or the answer is refused; `answered_for` and `answer_evidence` are
+then rebuilt from the resolved records, so no caller-written label is stored.
+`answer_note` keeps the note. `answered_by` stays the actor and `act` still decides; the
+represented record grants nothing. Each malformed argument is refused under its own key.
+GraphQL shows `answered_for` and each `answer_evidence` reference only to a reader who
+may read that record (`provenance.evidence.readable_evidence`), so a later reader of the
+question learns nothing about records it cannot read.
+`decision.withdraw(actor=actor, reason="...")` closes a question with an empty verdict
+in the asking owner's system context and keeps the reason as `withdrawal_reason`.
+Decisions cannot tell askers apart: any named system context counts as the asking
+owner's, for `withdraw` and `supersede` alike.
+`Decision.objects.supersede(decision, request, actor=actor, reason="...")` replaces an
+open question in one transaction, again only in the asking owner's system context: it
+asks `request`, withdraws the old question with the reason and links the replacement as
+`superseded_by`, so one question stays open and a stale answer to the old one meets the
+revision refusal. A question a requesting record retains (`requester_querysets`, a
+workflow step's) belongs to that asker, so supersede refuses it. Escalation is a
+supersede naming the escalation's assignees; no question changes in place.
+`decision.replacement_request(due_at=, remind_after=, assignees=None)` derives that
+request from the stored question (kind, concerned records, proposal, context,
+requester) in the asking owner's system context. The instants are required and never
+copied, so a past reminder is not replayed; escalators never rebuild a request from the
+stored JSON. Decisions runs no due-time sweep: an escalating addon receives
+`decision_reminder_due` and supersedes there.
+
+A request may carry `due_at` and `remind_after`, aware instants the asker supplies;
+decisions does no date arithmetic on them and they stay fixed once asked. Overdue (open,
+with a `due_at` that has passed; an undated question never is) has one owner, derived
+when read: `Decision.objects.overdue()`, the `is_overdue` property, and the resource's
+`is_overdue` output field and filter. Consumers read it rather than compare `due_at`.
+`decision.remind()` stamps `reminded_at` once as decisions' own system work, then sends
+`decision_reminder_due` inside the transaction but outside that elevation, and returns
+whether it did; the revision does not move. Receivers hold no authority from decisions:
+one that delivers the reminder opens its own named system context for the reads it
+needs, and its error rolls back only that question's reminder. The `decisions.remind_due`
+beat task (every minute, expiring after one tick) calls `remind_due(now=, limit=200)`,
+which skips rows another sweep holds and reminds each due open question in its own
+savepoint, so a failing receiver never starves the rest. A question a requesting record
+retains keeps its asker's own timing and is skipped. Delivering a reminder belongs to an
+addon above decisions, after commit. The record timeline shows the
+reminder as a `decisions.reminder` line beside its question's line.
+
 Decisions execute no proposal actions. The asker consumes the answer through the
 records' owners. Free correction means editing the record and then choosing the
 alternative that keeps its current values.
@@ -56,6 +161,19 @@ alternative that keeps its current values.
 The question and answer controls precede compact supporting facts. Facts may
 declare a registered read widget and its sibling row context, so formatting
 stays with the app's widgets rather than the decision renderer.
+A fact may instead be a **table** (`DecisionFact.is_table`): `DecisionFact.columns`
+names its column headings, and its value is a list of rows, each one string, finite
+number, boolean or null per heading; a table names no widget and no widget `row`, and
+the model refuses any other shape, saying why. A plain fact stores no `columns`, so
+contexts stored before tables read unchanged. A table is one fact with one evidence
+list, so a reader is shown it whole or not at all. A table with no rows reads
+`EMPTY_VALUE` under its headings wherever it is shown: the card, the decision mails
+and `as_text`. Its author caps its rows, writes its headings and formats its cells in
+the reader's language: a number reads as given.
+`fact_runs(facts)` is the one rule facts are drawn by, in order: each run of
+consecutive plain facts together, each table alone. The card draws a run as one grid
+and a table under its label, scrolling sideways inside the card; its run grouping is
+the web twin of `fact_runs`.
 Facts describe evidence; proposed fields live only in alternatives' actions.
 The models are `Decision` and `DecisionRecord`.
 

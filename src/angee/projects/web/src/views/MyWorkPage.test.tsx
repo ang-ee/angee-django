@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { RouterContextProvider, createMemoryHistory, createRootRoute, createRouter } from "@tanstack/react-router";
 import { PrimaryPaneTestHost, ShellPageTestProviders } from "@angee/app/testing";
 import { parsePageColumns, type ListProps } from "@angee/ui";
@@ -59,8 +59,6 @@ beforeEach(() => {
   mocks.user = { id: "usr_1" };
 });
 
-afterEach(cleanup);
-
 describe("MyWorkPage", () => {
   test("renders one route-owned task list of the actor's open tasks", () => {
     render(harness());
@@ -75,7 +73,7 @@ describe("MyWorkPage", () => {
     expect(list.scope).toBeUndefined();
     expect(list.presentation).toBeUndefined();
     expect(list.selectable).toBeUndefined();
-    expect(list.baseFilter).toEqual({ assignee: { exact: "usr_1" }, status: { exact: "OPEN" } });
+    expect(list.baseFilter).toEqual({ assignee: { exact: "usr_1" }, status: { exact: "OPEN" }, in_template: { exact: false } });
     expect(list.order).toEqual({ due_date: "ASC", sort_order: "ASC" });
     expect(list.rowActions).toBe(mocks.rowActions);
     expect(list.rowHref?.({ id: "tsk_1" } as TaskActionRow)).toBe("/projects/tasks/tsk_1");

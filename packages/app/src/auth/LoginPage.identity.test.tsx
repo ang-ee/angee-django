@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { render, screen } from "@testing-library/react";
+import { describe, expect, test, vi } from "vitest";
 import { AppRuntimeProvider, containersFromChildren, createAngeeI18nInstance, type AppRuntime } from "@angee/ui/runtime";
 
 import { LOGIN_CONTAINERS, LoginPage, type LoginPageProps } from "./LoginPage";
@@ -19,7 +19,6 @@ vi.mock("@angee/ui/theme", async (importOriginal) => ({
   ThemeLogo: () => <svg data-testid="theme-logo" />,
   useThemeLogoChoice: () => "theme",
 }));
-afterEach(cleanup);
 
 const branded: Partial<AppRuntime> = {
   brand: { name: "Notebook", mark: "notebook-mark" },
@@ -85,5 +84,19 @@ describe("login identity precedence", () => {
     mounted.rerender(page(null));
     expect(screen.queryByRole("button", { name: "Replacement sign-in" })).toBeNull();
     expect(screen.queryByText("or use password")).toBeNull();
+  });
+
+  test("a contributed method that renders nothing hides the password divider", () => {
+    function NoConfiguredProvider(): null {
+      return null;
+    }
+    const runtime = { ...branded, containers: containersFromChildren(LOGIN_CONTAINERS, {
+      "auth.login#method": { "oidc.sso": { content: <NoConfiguredProvider /> } },
+    }) };
+    login({}, runtime);
+    const methods = document.querySelector("[data-login-methods]");
+    expect(methods?.childNodes.length).toBe(0);
+    // The divider's block hides itself through `:has(> [data-login-methods]:empty)`.
+    expect(methods?.parentElement?.className).toContain("[&:has(>[data-login-methods]:empty)]:hidden");
   });
 });

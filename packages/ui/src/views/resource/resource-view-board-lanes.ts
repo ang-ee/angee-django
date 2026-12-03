@@ -1,6 +1,6 @@
 import * as React from "react";
 import {
-  fieldUpdatable,
+  fieldChangeable,
   refineResourceName,
   rowPublicId,
   type ModelFieldMetadata,
@@ -342,6 +342,7 @@ function laneGroup<TRow extends Row>(
 ): RowGroup<TRow> {
   return {
     key: id,
+    identity: id === "" ? null : id,
     label,
     path: [label],
     depth: 0,
@@ -405,14 +406,14 @@ function boardLaneDragEnabled(
   modelMetadata: ModelMetadata | null | undefined,
 ): boolean {
   return laneSource
-    ? fieldUpdatable(modelMetadata, laneSource.field)
+    ? fieldChangeable(modelMetadata, laneSource.field)
       && (
         !laneSource.rankField
-        || fieldUpdatable(modelMetadata, laneSource.rankField)
+        || fieldChangeable(modelMetadata, laneSource.rankField)
       )
       && (
         !laneSource.rankInputField
-        || fieldUpdatable(modelMetadata, laneSource.rankInputField)
+        || fieldChangeable(modelMetadata, laneSource.rankInputField)
       )
     : false;
 }

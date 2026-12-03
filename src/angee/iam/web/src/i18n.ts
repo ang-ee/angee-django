@@ -3,11 +3,19 @@
 // is missing. Components resolve them through `useIamT()` (below), and the
 // manifest contributes this bundle as the `iam` namespace.
 
-import { createNamespaceT } from "@angee/ui";
+import { createNamespaceT } from "@angee/ui/i18n";
 
 export const enIamMessages: Record<string, string> = {
+  "group.removed": "Member removed",
+  "grants.revoke.succeededTitle": "Role revoked",
   // Shared action labels.
   "revoke": "Revoke",
+  "password.change": "Change password",
+  "password.current": "Current password",
+  "password.new": "New password",
+  "password.confirm": "Confirm new password",
+  "password.mismatch": "The passwords do not match.",
+  "users.setPassword": "Set password",
 
   // Typed assignment subjects shared by workflow and approval controls.
   "assignmentSubjects.users": "Users",
@@ -16,7 +24,7 @@ export const enIamMessages: Record<string, string> = {
   "assignmentSubjects.add": "Add reviewer",
   "assignmentSubjects.unavailable": "Reviewer choices could not be loaded.",
 
-  // Users page — form-section labels and account verbs.
+  // Users page — form-section labels and account actions.
   "users.group.profile": "Profile",
   "users.group.access": "Access",
   "users.giveAccess": "Give access",
@@ -104,6 +112,12 @@ export const enIamMessages: Record<string, string> = {
   "group.removeDescription": "Remove {name} from this group? Independent grants will remain.",
   "group.removeError": "Could not remove member.",
   "group.noMembers": "This group has no members.",
+  "shareTarget.chooseTarget": "Grant record access",
+  "shareTarget.shareCurrent": "Share this record",
+  "shareTarget.targetType": "Record type",
+  "shareTarget.targetRecord": "Record",
+  "shareTarget.chooseRecord": "Choose a record",
+  "shareTarget.manageRecord": "Manage record access",
   "principalAccess.tab": "Access",
   "principalAccess.roles": "Roles",
   "principalAccess.grants": "Grants",

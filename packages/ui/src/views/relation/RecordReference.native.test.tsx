@@ -77,7 +77,10 @@ test("uses a supplied label without a record read and follows the exact tab and 
   expect(screen.queryByRole("button")).toBeNull();
 });
 
-test("reference rows batch one bounded label read per model and preserve interleaved order", async () => {
+test.each([
+  ["inline references", RecordReference],
+  ["pane rows", RecordReferenceRow],
+] as const)("%s batch one bounded label read per model and preserve interleaved order", async (_kind, Reference) => {
   const getOne = vi.fn();
   const getList = vi.fn(async ({ resource }: { resource: string }) => ({
     data: resource === "notes" ? [{ id: "note-1", title: "First note" }, { id: "note-2", title: "Second note" }]
@@ -88,7 +91,7 @@ test("reference rows batch one bounded label read per model and preserve interle
     { model: "notes.Note", id: "note-1" }, { model: "notes.Note", id: "note-2" },
   ];
   render(<Provider dataProvider={{ getList, getOne }}><AppRuntimeProvider runtime={runtime}>
-    <ul>{references.map((record, index) => <li key={index}><RecordReferenceRow {...record} references={references} /></li>)}</ul>
+    <ul>{references.map((record, index) => <li key={index}><Reference {...record} references={references} /></li>)}</ul>
   </AppRuntimeProvider></Provider>);
   await screen.findByText("Unrouted record");
   await screen.findByRole("link", { name: "First note" });

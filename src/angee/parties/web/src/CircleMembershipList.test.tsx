@@ -6,7 +6,10 @@ import { beforeEach, describe, expect, test, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   listProps: null as Record<string, unknown> | null,
-  add: vi.fn(),
+  // The authored mutation resolves its data, as the dialog's `mutation` contract requires.
+  add: vi.fn(async () => ({
+    insert_circle_members_one: { id: "membership-2" },
+  })),
 }));
 
 vi.mock("@angee/ui", async (importOriginal) => {
@@ -37,10 +40,6 @@ vi.mock("@angee/ui", async (importOriginal) => {
   useAuthoredResourceMutation: () => [mocks.add, { fetching: false, error: null }],
   };
 });
-
-vi.mock("./i18n", () => ({
-  usePartiesT: () => (key: string) => key,
-}));
 
 import { PersonCirclesList } from "./CircleMembershipList";
 
@@ -76,13 +75,13 @@ describe("CircleMembershipList", () => {
       icon: "trash",
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "circle.membership.addCircle" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add to circle" }));
     fireEvent.click(screen.getByRole("button", { name: "Submit membership" }));
     await waitFor(() =>
       expect(mocks.add).toHaveBeenCalledWith({
         circle: "circle-2",
         party: "person-1",
-      }),
+      }, { errorNotification: false }),
     );
   });
 });

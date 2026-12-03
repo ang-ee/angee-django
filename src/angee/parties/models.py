@@ -2,7 +2,7 @@
 
 Parties are the people and organisations a project keeps track of. A party is
 reached through one or more :class:`Handle` rows (an email address, a phone
-number, a social handle) — the same handle that messaging uses as a participant,
+number, a social handle) — the same handle that messaging uses as a sender or recipient,
 so this addon is the contacts foundation the messaging addon builds on. The link
 between a party and a handle is a confidence-bearing member statement
 so a sync can record an uncertain match as a weak candidate instead of guessing.
@@ -22,14 +22,16 @@ is a typed, directed party↔party edge whose vocabulary
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import replace
-from datetime import timedelta
+import unicodedata
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import asdict, replace
+from datetime import datetime
 from typing import Any, ClassVar, cast
 
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import models, transaction
 from django_compose.models import Composable
 from phonenumbers import (
@@ -40,38 +42,54 @@ from phonenumbers import (
     is_valid_number,
     parse,
 )
-from rebac import PermissionDenied, actor_context, system_context
+from rebac import (
+    ObjectRef,
+    PermissionDenied,
+    SubjectRef,
+    actor_context,
+    backend,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+)
 from rebac.mixins import RebacModelBase
 
+from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part
 from angee.base.fields.implementation import ImplClassField
-from angee.base.fields.relations import RetainedGenericRelation
 from angee.base.fields.state import StateField
 from angee.base.fields.text import ColorField
-from angee.base.lineage import concrete_child, concrete_child_models
+from angee.base.lineage import concrete_child, concrete_child_models, most_derived_concrete
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin
 from angee.base.models.identity import public_id_of
-from angee.base.models.merge import MergeableMixin
+from angee.base.models.locks import ImmutableFieldsMixin
+from angee.base.models.merge import MergeableMixin, merge_maintenance
 from angee.base.models.ownership import OwnerMixin
+from angee.base.models.roles import role_anchor
 from angee.base.models.trash import TrashMixin
-from angee.base.permissions import instance_actor
+from angee.base.permissions import actor_user_id, instance_actor, reader_queryset
 from angee.base.prefetch import prefetched
+from angee.iam.roles import subject_has_role
+from angee.integrate.mixins import LinkedRecordMixin, StatedRecordMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode
-from angee.integrate.states import StreamDefinition, StreamDirection, StreamKind
-from angee.parties.backends import DirectoryBackend, ParsedAddressbook
+from angee.parties.backends import DirectoryBackend
 from angee.parties.connections import ConnectionHandle
-from angee.parties.fields import CountryCodeField
+from angee.parties.fields import CountryCodeField, LanguageCodesField
 from angee.parties.managers import (
     VISIBLE_CIRCLE_MEMBERS,
     CircleManager,
+    DirectoryManager,
     FolderManager,
     HandleManager,
+    OrganizationManager,
     PartyManager,
     PartyStatementQuerySet,
     RelationshipManager,
+    ValueOwned,
 )
 from angee.parties.mixins import MembershipDecisionMixin, PartyAspectMixin, PartyStatementMixin
+from angee.provenance.context import current_changeset
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryMergeableUnscopedManager
 from angee.provenance.statements import (
@@ -85,9 +103,20 @@ from angee.provenance.statements import (
 from angee.resources.mixins import ResourceLoadMixin
 from angee.tags.models import TaggedModel
 
+_HYPHENS_AS_SPACES = str.maketrans(dict.fromkeys("-\u2010\u2011", " "))
+"""Hyphens a name may carry, read as the space they separate words with (``Party.comparable_name``)."""
+
 
 class Party(
-    MergeableMixin, TrashMixin, StatementsMixin, HistoryMixin, TaggedModel, OwnerMixin, AngeeDataModel, concrete=True
+    MergeableMixin,
+    TrashMixin,
+    LinkedRecordMixin,
+    StatementsMixin,
+    HistoryMixin,
+    TaggedModel,
+    OwnerMixin,
+    AngeeDataModel,
+    concrete=True,
 ):
     """A person or organisation the project tracks.
 
@@ -102,22 +131,61 @@ class Party(
 
     _angee_base = AngeeHistoryMergeableUnscopedManager()
 
-    rebac_grantable = {"reader": "write", "identity_reader": "write"}
+    rebac_grantable = {"reader": "share", "identity_reader": "share"}
+
+    owned_relations = ("addresses", "relationships")
 
     sqid_prefix = "pty_"
     history = ModelHistory(inherit=True, excluded_fields=("handle_count",))
     REVIEW_CONFIDENCE: ClassVar[float] = 0.5
+    """The confidence at which a normal handle statement applies; below it, a statement awaits review.
+
+    ``parties/handle#stating_directory`` in permissions.zed repeats it: a test holds the two to one number.
+    """
+    CLAIM_CONFIDENCE: ClassVar[float] = 0.4
+    """The confidence of a source's claim for review on an address someone else holds: below review, never applied."""
 
     def handle_candidates(self, candidates: Sequence[Any]) -> Sequence[Any]:
         return [row for row in candidates if row.confidence >= self.REVIEW_CONFIDENCE]
 
-    def apply_handle(self, *, member: Mapping[str, Any], **kwargs: Any) -> None:
-        # The member carries the handle's key; resolution locks and reloads that row itself.
-        apps.get_model("parties", "Handle")(pk=member["handle"]).resolve()
+    def apply_handle(self, *, member: Mapping[str, Any], statement: Any = None, **kwargs: Any) -> None:
+        """Resolve the handle; a person's stance written now that wins it here needs authority over its address.
 
-    record_links = RetainedGenericRelation(
-        "integrate.RecordLink", content_type_field="target_content_type", object_id_field="target_object_id"
-    )
+        Every route that writes a handle statement for a party ends here, in its
+        resolution: a confirmation (the review queue's accept, an identity
+        review's), taking control of an address (``HandleManager.claim_control``,
+        which states a claim for review instead where this would refuse) and a
+        restored confirmation (a history revert). When the stance this
+        party's handle applies is a person's, written by the operation now
+        running, its author must be able to make this party the holder of the
+        address as it is held before the resolution
+        (``PartyManager.holding_blocker``); if the handle then resolves to this
+        party without that, the whole write is refused. The handle's rows are
+        already locked: every statement write locks its subject's handles first
+        (:meth:`lock_subject`). A merge's own maintenance moves stances, never
+        states them, and is admitted (``merge_maintenance``).
+        """
+
+        handles = apps.get_model("parties", "Handle")
+        refusal = None
+        written = current_changeset()
+        if (
+            statement is not None
+            and statement.source_kind == SourceKind.PERSON
+            and statement.snak == statement.StatementSnak.VALUE
+            and written is not None
+            and statement.changeset_id == written.pk
+            and not merge_maintenance()
+        ):
+            refusal = apps.get_model("parties", "Party").objects.holding_blocker(
+                self, handles._base_manager.get(pk=member["handle"]), author=SubjectRef.parse(statement.asserted_by)
+            )
+        # The member carries the handle's key; resolution locks and reloads that row itself.
+        handle = handles(pk=member["handle"])
+        handle.resolve()
+        if refusal is not None and handle.party_id == self.pk:
+            raise PermissionDenied(refusal)
+
     statements = StatementRecords(
         link="integrate.RecordLink",
         aspects={
@@ -133,7 +201,12 @@ class Party(
                 precedence=cast(tuple[SourceKind, ...], (SourceKind.PERSON, SourceKind.DIRECTORY)),
             ),
             "handle": Aspect(
-                member={"handle": models.ForeignKey("parties.Handle", on_delete=models.PROTECT)},
+                # The reverse name lets a handle reach the directories asserting it (parties/handle). It is
+                # the statement model's own name (``partystatement``), as Django names a subject's reverse,
+                # so every statement arm of the parties schema spells its path the same way.
+                member={
+                    "handle": models.ForeignKey("parties.Handle", on_delete=models.PROTECT, related_name="%(class)s")
+                },
                 precedence=cast(
                     tuple[SourceKind, ...],
                     (
@@ -153,7 +226,8 @@ class Party(
         historical_queryset=PartyStatementQuerySet,
     )
     same_as = PairAspect(link="integrate.RecordLink")
-    MERGED_PERMISSION = "write"
+    MERGED_PERMISSION = "merge_away"
+    """A merge retires the party merged away to the trash: its write, but only a contact admin's of the roles."""
     retains_merged = True
 
     display_name = models.TextField()
@@ -194,6 +268,7 @@ class Party(
         "name_suffix",
         "nickname",
         "birthday",
+        "anniversary",
     )
 
     class Meta:
@@ -224,12 +299,56 @@ class Party(
         owner.lock_identity_rows(party_ids=(self.pk,), handle_ids=handle_ids)
         return super().lock_subject(members)
 
-    def lock_for_merge(self) -> None:
-        """Lock this party's Handles before the shared merge owner locks Parties."""
+    @classmethod
+    def lock_subjects(cls, subjects: Sequence[Any]) -> None:
+        """Lock every one of these parties' Handles, then the parties and statements, in one identity pass.
 
+        A party's Handles are the ones it has a statement on and the ones it holds
+        (a holder written onto its row has no statement). Locking party after party
+        would take a later party's Handles after an earlier party's row, the reverse
+        of the Handle, Party order resolution and the identity verbs keep, so a pair
+        (both endpoints) locks here.
+        """
+
+        cls._lock_identities({row.pk for row in subjects})
+
+    @classmethod
+    def lock_merge_records(cls, records: Sequence[Any]) -> None:
+        """Lock the merge's parties and their same-person partners in one identity pass, before any party row.
+
+        The fold re-keys each merged party's other pairs onto the survivor
+        (``StatementPairManager.merge``), which locks the partner's Handles; taken
+        then, after party rows, they would invert the Handle, Party order, so the
+        partners join this pass, read again under its lock in case a pair committed
+        meanwhile. One top-up closes the set: once the merge's parties are locked
+        no new pair of theirs can start. What it takes late (a partner whose pair,
+        or a Handle a party gained, committed while the first pass waited) is
+        locked after these parties' rows; a deadlock there rolls the merge back,
+        which the batch merge reports as that set's ``stopped``. That is the known
+        limit of one pass.
+        """
+
+        ids = {row.pk for row in records}
+        wanted = ids | cls._same_as_partners(ids)
+        cls._lock_identities(wanted)
+        # Under the lock no new pair of these parties can start (``for_pair`` locks both endpoints first),
+        # but one committed while this pass waited may be missing: read again and top the set up.
+        if missing := cls._same_as_partners(ids) - wanted:
+            cls._lock_identities(wanted | missing)
+
+    @classmethod
+    def _same_as_partners(cls, ids: set[Any]) -> set[Any]:
+        pairs = cls.same_as.model._base_manager.filter(models.Q(left_id__in=ids) | models.Q(right_id__in=ids))
+        return {pk for pair in pairs.untrashed().values_list("left_id", "right_id") for pk in pair}
+
+    @staticmethod
+    def _lock_identities(party_ids: set[Any]) -> None:
         owner = apps.get_model("parties", "Party").objects
-        handle_ids = owner.handle_statements().filter(subject_id=self.pk).values_list("handle_id", flat=True)
-        owner.lock_identity_rows(party_ids=(self.pk,), handle_ids=handle_ids)
+        ids = sorted(party_ids)
+        with system_context(reason="parties.party.lock_identities"):
+            stated = set(owner.handle_statements().filter(subject_id__in=ids).values_list("handle_id", flat=True))
+        held = apps.get_model("parties", "Handle")._base_manager.filter(party_id__in=ids).values_list("pk", flat=True)
+        owner.lock_identity_rows(party_ids=ids, handle_ids={*stated, *held})
 
     def __str__(self) -> str:
         """Return the party's display name for Django displays."""
@@ -253,6 +372,29 @@ class Party(
         if not name or name == self.PLACEHOLDER_NAME:
             return False
         return any(character.isalpha() for character in name)
+
+    def names_an_address(self, handles: Iterable[Any]) -> bool:
+        """Whether ``display_name`` is one of these addresses, read as each one's platform normalizes it.
+
+        A party a source named after its e-mail address carries no name of its
+        own: two such records bear equal names because their addresses are equal.
+        """
+
+        handle_model = apps.get_model("parties", "Handle")
+        return any(
+            handle_model.normalize_value(row.platform, self.display_name) == row.normalized_value for row in handles
+        )
+
+    @property
+    def comparable_name(self) -> str:
+        """``display_name`` as two names compare for being one person's: case, accents and hyphens aside.
+
+        "Zoë Example-Smith" and "zoe example smith" compare equal; whitespace collapses.
+        """
+
+        decomposed = unicodedata.normalize("NFKD", self.display_name or "")
+        letters = "".join(character for character in decomposed if not unicodedata.combining(character))
+        return " ".join(letters.translate(_HYPHENS_AS_SPACES).split()).casefold()
 
     @property
     def concrete_kind(self) -> RelationshipKind.PartyKind | None:
@@ -279,64 +421,102 @@ class Party(
 
     @property
     def merge_scalar_fields(self) -> tuple[str, ...]:
-        """Scalar merge choices this party's native subtype admits; a person adds its name parts and birthday."""
+        """Scalar merge choices this party's native subtype admits; a person adds its name parts and dates."""
 
-        if self.concrete_kind == "person":
-            return self._merge_scalar_fields + self._person_merge_scalar_fields
-        return self._merge_scalar_fields
+        return self.merge_scalar_fields_of(self.concrete_kind)
 
-    def apply_merge_field_overrides(
+    @classmethod
+    def merge_scalar_fields_of(cls, kind: str | None) -> tuple[str, ...]:
+        """The scalar merge choices of a party of ``kind`` (``"person"`` adds its name parts and dates)."""
+
+        if kind == "person":
+            return cls._merge_scalar_fields + cls._person_merge_scalar_fields
+        return cls._merge_scalar_fields
+
+    def merge_values(self, merged: Sequence[Any]) -> dict[str, Any]:
+        """The merge choices that keep every value: ``merged``'s value of each merge scalar this survivor leaves empty.
+
+        Where both records carry a value, the survivor's stands. Passed as
+        ``field_overrides``, each is kept and recorded as the merging person's choice
+        (:meth:`keep_merge_fields`). Read without writing.
+        """
+
+        survivor = most_derived_concrete(self)
+        values: dict[str, Any] = {}
+        for row in merged:
+            other = most_derived_concrete(row)
+            for name in sorted(set(self.merge_scalar_fields).intersection(row.merge_scalar_fields)):
+                if values.get(name, getattr(survivor, name)) in (None, "") and getattr(other, name) not in (None, ""):
+                    values[name] = getattr(other, name)
+        return values
+
+    def keep_merge_fields(
         self,
         source: Party,
         field_overrides: Any,
+        *,
+        fills: Mapping[str, Any] | None = None,
+        confirmed: Collection[str] | None = None,
     ) -> None:
-        """Apply the scalar overrides both merge endpoints admit to the survivor.
+        """Keep this survivor's merge scalars against ``source``: each override, else each fill, else its own value.
 
-        Common human fields live on ``Party``. Person-only name and birthday
-        fields are admitted only when both endpoints materialize a ``Person``
-        child; the child owns coercion and persistence for those columns.
+        Both endpoints must admit an override; a person's name parts and dates are
+        admitted only between people. The fold then moves ``source``'s statements
+        here, where survivorship could select their values, so the merging person
+        confirms the kept values of every aspect an override or a differing value
+        decides: a preferred statement precedes each moved one, at this resolve and
+        every later one. Aspects both records agree on keep resolving over their
+        sources; an override that no person-stated aspect holds saves as an
+        ordinary edit. ``confirmed`` narrows what is recorded as the person's choice
+        to those fields and the overrides (a batch merge confirms only what the
+        person saw); a ``fills`` value outside them (``merge_values``) is written as
+        a plain value, no one's statement, so a source that states the field may
+        still replace it. ``None`` confirms every decided field (the Merge page).
         """
 
-        if field_overrides is None:
-            return
-        if not isinstance(field_overrides, Mapping):
+        overrides = {} if field_overrides is None else field_overrides
+        if not isinstance(overrides, Mapping):
             raise ValidationError({"field_overrides": "Expected an object of field values."})
-
+        filled = {name: value for name, value in (fills or {}).items() if name not in overrides}
         allowed = set(self.merge_scalar_fields).intersection(source.merge_scalar_fields)
-        unknown = set(field_overrides) - allowed
-        if unknown:
+        if unknown := (set(overrides) | set(filled)) - allowed:
             names = ", ".join(sorted(str(name) for name in unknown))
             raise ValidationError({"field_overrides": f"Unsupported merge field(s): {names}."})
-
-        self._apply_merge_scalar_values(field_overrides, self._merge_scalar_fields)
-        if any(name in field_overrides for name in self._person_merge_scalar_fields):
-            person_model = apps.get_model("parties", "Person")
-            person = person_model.objects.filter(pk=self.pk).first()
-            if person is None or not person.has_access("write"):
-                raise PermissionDenied("write access to the surviving person is required")
-            person = person.with_actor(instance_actor(self))
-            person._apply_merge_scalar_values(field_overrides, self._person_merge_scalar_fields)
-
-    def _apply_merge_scalar_values(
-        self,
-        field_overrides: Mapping[Any, Any],
-        field_names: tuple[str, ...],
-    ) -> None:
-        """Coerce and save this row's selected merge fields through Django fields."""
-
-        dirty: list[str] = []
-        for name in field_names:
-            if name not in field_overrides:
-                continue
-            field = cast(models.Field[Any, Any], self._meta.get_field(name))
-            value = field.clean(field_overrides[name], self)
-            if getattr(self, name) != value:
-                setattr(self, name, value)
-                dirty.append(name)
-        if dirty:
-            self.save(update_fields=[*dirty, "updated_at"])
-
-    decision_methods = ("apply_identity",)
+        survivor = most_derived_concrete(self).with_actor(instance_actor(self))
+        other = most_derived_concrete(source)
+        kept = {}
+        for name in sorted(allowed):
+            field = survivor._meta.get_field(name)
+            assert isinstance(field, models.Field)
+            chosen = overrides if name in overrides else filled if name in filled else None
+            kept[name] = field.clean(chosen[name], survivor) if chosen is not None else getattr(survivor, name)
+        decided = {
+            name for name, value in kept.items() if name in overrides or name in filled or value != getattr(other, name)
+        }
+        pinned = set(decided) if confirmed is None else (decided & set(confirmed)) | set(overrides)
+        for manager in survivor.statement_managers():
+            for aspect, declaration in manager.model.statement_aspects.items():
+                if declaration.members or not declaration.admits_person or pinned.isdisjoint(declaration.fields):
+                    continue
+                values = {name: kept[name] if name in kept else getattr(survivor, name) for name in declaration.fields}
+                survivor.confirm_statement(aspect=aspect, values=values)
+                decided.difference_update(declaration.fields)
+                pinned.difference_update(declaration.fields)
+        edits = [name for name in sorted(pinned.intersection(overrides)) if getattr(survivor, name) != kept[name]]
+        for name in edits:
+            setattr(survivor, name, kept[name])
+        if edits:
+            survivor.save(update_fields=[*edits, "updated_at"])
+        plain = {
+            name: kept[name]
+            for name in sorted(decided - pinned)
+            if name in filled and getattr(survivor, name) != kept[name]
+        }
+        if plain:
+            # No one's statement: a plain write, which survivorship keeps until a source states the field.
+            type(survivor)._base_manager.filter(pk=survivor.pk).update(**plain)
+            for name, value in plain.items():
+                setattr(survivor, name, value)
 
     def apply_identity(
         self,
@@ -439,12 +619,11 @@ class Party(
             if all(addresses.identity_key(row) != proposed_key for row in current["addresses"]):
                 return True
         link_id = proposed["handle"]["statement_id"]
-        statement_model = self.statements.model
-        confirmed = (statement_model.StatementRank.PREFERRED, statement_model.StatementSnak.VALUE)
+        confirmed = self.statements.model.CONFIRMED_STANCE
         return bool(
             link_id
             and any(
-                row["id"] == link_id and (row["rank"], row["snak"]) != confirmed
+                row["id"] == link_id and any(row[name] != value for name, value in confirmed.items())
                 for row in current["handles"]
             )
         )
@@ -499,8 +678,7 @@ class Party(
         """
 
         def hint() -> models.Prefetch:
-            parties = type(self).objects.all()
-            return (parties.with_actor(actor) if (actor := self.actor()) else parties).circle_members_prefetch()
+            return reader_queryset(type(self).objects.all(), self.actor()).circle_members_prefetch()
 
         memberships = prefetched(self, VISIBLE_CIRCLE_MEMBERS, hint)
         return list(dict.fromkeys(membership.circle.name for membership in memberships))
@@ -511,43 +689,113 @@ class Party(
         if aspect != "same_as":
             super().apply_pair(aspect=aspect, other=other, statement=statement)
 
+    def backdate_creation(self, at: datetime | None) -> bool:
+        """Move this party's ``created_at`` back to ``at`` when ``at`` is earlier; return whether it moved.
+
+        A party's creation time is the earliest any of its provenance states: its
+        insert, or the time a source gave the record it was minted from
+        (``CreatedAtField``). It moves it afterwards, only earlier, never later
+        and never past now, through the one rule
+        (:meth:`PartyManager.backdate_creation`): the contact ingest calls it when
+        a source with an earlier time lands on an existing party, and a merge when
+        the survivor folds in an older record (:meth:`merge_fields`), so a survivor
+        a person chose takes the earliest time of what it folds in. A tracked
+        update compared in SQL: history records the move, and a party already as
+        old writes nothing, no version and no live event. The stamp only ever
+        moves earlier, so a time no earlier than the one this instance holds
+        cannot move it, and is answered without a query.
+
+        So a batch merge's "oldest" (``PartyManager.merge_duplicates``) is the
+        source-oldest record. No reader of a party's ``created_at`` means "arrived
+        here since" (``CreatedAtField`` names what was searched).
+        """
+
+        if at is None or (self.created_at is not None and at >= self.created_at):
+            return False
+        moved = cast("PartyManager[Party]", apps.get_model("parties", "Party").objects).backdate_creation(self.pk, at)
+        if moved is None:
+            return False
+        self.created_at = moved
+        return True
+
     def validate_merge(self, merged: Sequence[Any]) -> None:
+        """Refuse a pair a person kept apart, and records of different kinds (a person and an organization)."""
+
         super().validate_merge(merged)
+        kind = self.concrete_kind
         for row in merged:
+            if row.concrete_kind != kind:
+                raise ValidationError("Only people, or only organizations, merge together.")
             if self.same_as.kept_separate(self, row):
                 raise ValidationError("These parties have been marked to stay separate.")
+        # The survivor takes every merged record's links: never two live contacts of one pull-only directory.
+        if refusal := apps.get_model("parties", "Party").objects.directory_merge_blocker(self, merged):
+            raise ValidationError(refusal)
 
-    def merge_fields(self, merged: Sequence[Any], *, field_overrides: Any = None, **options: Any) -> None:
+    def merge_fields(
+        self,
+        merged: Sequence[Any],
+        *,
+        field_overrides: Any = None,
+        fill_empty: bool = False,
+        confirmed_fields: Collection[str] | None = None,
+        **options: Any,
+    ) -> None:
+        """Keep the survivor's merge scalars against each merged record and confirm each pair as the actor's.
+
+        ``fill_empty`` keeps a merged record's value of each field this survivor
+        leaves empty (:meth:`merge_values`, read here, under the merge's locks);
+        ``confirmed_fields`` names the fields the merging person saw, the only ones
+        recorded as their choice beside the overrides (:meth:`keep_merge_fields`).
+        The survivor takes the earliest creation time of the records it folds in
+        (:meth:`backdate_creation`), read from the locked rows.
+        """
+
         super().merge_fields(merged, **options)
+        self.backdate_creation(min((row.created_at for row in merged), default=None))
+        fills = self.merge_values(merged) if fill_empty else {}
         for row in merged:
-            self.apply_merge_field_overrides(row, field_overrides)
-            self.same_as.for_pair(self, row).with_actor(instance_actor(self)).confirm(aspect="same_as", values={})
+            self.keep_merge_fields(row, field_overrides, fills=fills, confirmed=confirmed_fields)
+            pair = self.same_as.for_pair(self, row).with_actor(instance_actor(self))
+            pair.confirm_statement(aspect="same_as", values={})
+            # The merge decides the pair, so a directory's proposal of it is moot.
+            apps.get_model("parties", "Party").objects.withdraw_directory_match(self, row)
+
+
+_PERSON_FACT_PRECEDENCE = cast(
+    tuple[SourceKind, ...], (SourceKind.PERSON, SourceKind.SYSTEM_OF_RECORD, SourceKind.DIRECTORY, SourceKind.IMPORT)
+)
+"""Who wins a person's own facts: the person, then a system of record, a directory, an import."""
 
 
 class Person(Composable, metaclass=RebacModelBase, inherits="parties.Party"):
-    """A human party — carries name parts and an optional platform-user link."""
+    """A human party — carries name parts, generic facts and an optional platform-user link.
 
+    ``languages`` and ``occupation`` each have a statement group of their own, so a
+    source stating one never states the other empty and a person editing one holds
+    only that one. No neutral contact carries them (:attr:`MAPPED_ASPECTS`): a
+    source states them through a directory mapping.
+    """
 
     statements = StatementRecords(
         link="integrate.RecordLink",
         aspects={
             "name": Aspect(
                 fields=("name_prefix", "given_name", "additional_name", "family_name", "name_suffix", "nickname"),
-                precedence=cast(
-                    tuple[SourceKind, ...],
-                    (SourceKind.PERSON, SourceKind.SYSTEM_OF_RECORD, SourceKind.DIRECTORY, SourceKind.IMPORT),
-                ),
+                precedence=_PERSON_FACT_PRECEDENCE,
             ),
-            "dates": Aspect(
-                fields=("birthday", "anniversary"),
-                precedence=cast(
-                    tuple[SourceKind, ...],
-                    (SourceKind.PERSON, SourceKind.SYSTEM_OF_RECORD, SourceKind.DIRECTORY, SourceKind.IMPORT),
-                ),
-            ),
+            "dates": Aspect(fields=("birthday", "anniversary"), precedence=_PERSON_FACT_PRECEDENCE),
+            "languages": Aspect(fields=("languages",), precedence=_PERSON_FACT_PRECEDENCE),
+            "occupation": Aspect(fields=("occupation",), precedence=_PERSON_FACT_PRECEDENCE),
         },
         sqid_prefix="pns_",
     )
+    MAPPED_ASPECTS: ClassVar[frozenset[str]] = frozenset({"languages", "occupation"})
+    """The person groups parties declares that no neutral contact carries; a source states them through a mapping.
+
+    The contact ingest states every other group parties declares on a person
+    (:meth:`contact_aspects`), and a ``DirectoryMapping`` may declare these.
+    """
 
     name_prefix = models.TextField(blank=True, default="")
     given_name = models.TextField(blank=True, default="")
@@ -557,6 +805,10 @@ class Person(Composable, metaclass=RebacModelBase, inherits="parties.Party"):
     nickname = models.TextField(blank=True, default="")
     birthday = models.DateField(null=True, blank=True)
     anniversary = models.DateField(null=True, blank=True)
+    languages = LanguageCodesField(default=list, blank=True)
+    """The languages the person uses with us, most preferred first; two with no order known are still two."""
+    occupation = models.TextField(blank=True, default="")
+    """What the person does, in their words or a source's; an employment's title stays on its relationship."""
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL,
         null=True,
@@ -572,10 +824,22 @@ class Person(Composable, metaclass=RebacModelBase, inherits="parties.Party"):
         ordering = ("-updated_at", "display_name", "sqid")
         rebac_resource_type = "parties/person"
 
+    @classmethod
+    def contact_aspects(cls) -> frozenset[str]:
+        """Return the statement groups ``PartyManager.ingest_contact`` states through a contact's link.
+
+        Those parties itself declares on a person, its party's and its own, but
+        :attr:`MAPPED_ASPECTS`, read from parties' declarations rather than the
+        composed tables, so a consumer donor's groups are never among them.
+        """
+
+        # On parties' abstract source models the attribute is still the declaration: StatementRecords keeps it there.
+        declarations = (cast(StatementRecords, Party.statements), cast(StatementRecords, Person.statements))
+        return frozenset(aspect for declaration in declarations for aspect in declaration.aspects) - cls.MAPPED_ASPECTS
+
 
 class Organization(Composable, metaclass=RebacModelBase, inherits="parties.Party"):
     """An organisation party — carries its legal name and primary domain."""
-
 
     statements = StatementRecords(
         link="integrate.RecordLink",
@@ -590,8 +854,17 @@ class Organization(Composable, metaclass=RebacModelBase, inherits="parties.Party
         sqid_prefix="ogs_",
     )
 
+    objects = OrganizationManager()
+
     legal_name = models.TextField(blank=True, default="")
     domain = models.CharField(max_length=255, blank=True, default="", db_index=True)
+    domain_key = models.CharField(max_length=512, blank=True, default="", db_default="", editable=False)
+    """``domain`` in the domain-spelling rule's one spelling (``Handle.normalize_email_domain``); ``""`` if none.
+
+    What :meth:`domain_filter` compares, through its one index (``Meta.indexes``). Written by :meth:`save` from
+    ``domain``, so history versions it beside the domain, as a handle's keys; the provision repair
+    (``OrganizationManager.renormalize_domains``) writes it alone on a row a save did not key.
+    """
 
     class Meta:
         """Django model options for the organization child model."""
@@ -599,22 +872,82 @@ class Organization(Composable, metaclass=RebacModelBase, inherits="parties.Party
         abstract = True
         ordering = ("-updated_at", "display_name", "sqid")
         rebac_resource_type = "parties/organization"
+        indexes = (
+            # One btree for domain_filter's equality: a field's db_index adds a pattern-ops twin and history copies.
+            models.Index(fields=("domain_key",), name="%(app_label)s_org_domain_key"),
+        )
+
+    @classmethod
+    def domain_filter(cls, domain: str) -> models.Q:
+        """The organizations whose domain is ``domain`` in any spelling the domain-spelling rule joins: its letter
+        case, a punycode or Unicode label, and the spellings IDNA 2003 sends as one (``Handle.normalize_email_domain``).
+
+        One indexed comparison of :attr:`domain_key`; an empty ``domain`` names no organization. Several
+        organizations may share a domain.
+        """
+
+        key = Handle.normalize_email_domain(domain)
+        return models.Q(domain_key=key) if key else models.Q(pk__in=[])
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        """Persist the organization with :attr:`domain_key` computed from the domain it stores.
+
+        An insert, a full save, and a partial save naming ``domain`` compute the key from ``domain`` and write it
+        beside it; a history revert restoring the domain keys it again. A partial save naming the key without the
+        domain writes the key of the domain the row stores, read first, never of one changed in memory and not
+        saved. A partial save of other fields leaves the key. The bulk paths write no key: a queryset ``update``
+        of the domain and ``bulk_update`` naming it leave the key as it was until the provision repair keys it
+        (``bulk_create`` cannot insert an organization, a multi-table child).
+        """
+
+        update_fields = kwargs.get("update_fields")
+        if update_fields is None or "domain" in update_fields:
+            self.domain_key = Handle.normalize_email_domain(self.domain)
+            if update_fields is not None and "domain_key" not in update_fields:
+                kwargs["update_fields"] = [*update_fields, "domain_key"]
+        elif "domain_key" in update_fields:
+            stored = type(self)._base_manager.filter(pk=self.pk).values_list("domain", flat=True).first()
+            self.domain_key = Handle.normalize_email_domain(self.domain if stored is None else stored)
+        super().save(*args, **kwargs)
 
 
-class Handle(MergeableMixin, HistoryMixin, TaggedModel, AuditMixin, AngeeDataModel, concrete=True):
+class Handle(
+    ResourceLoadMixin, MergeableMixin, HistoryMixin, TaggedModel, ImmutableFieldsMixin, AuditMixin, AngeeDataModel,
+    concrete=True,
+):
     """A reachable address or handle of a party on one platform.
 
     Keyed on ``(platform, value)`` and, when present, ``(platform, external_id)``
     — those unique constraints are the ingestion-dedup keys that make re-sync
-    idempotent. ``party`` is the resolved identity the Handle manager
-    materialises; it is null until a handle is linked, so a handle synced for an
-    unknown sender is still a valid row. A handle carries tags of its own, apart
-    from its party's (a consumer marks a company's accounts-payable address).
+    idempotent — and a live email handle on its spelling key
+    (:meth:`spelling_key_of`), so any letter case or domain spelling of one
+    address is one live handle. The keys are written once (:attr:`immutable_fields`): a message
+    reads its addresses from its handles when it is sent, so a field write of one
+    would send messages already written somewhere else, and no save of one is
+    admitted, whoever makes it. Only the handle owner's verbs change a key:
+    ``HandleManager.upsert`` when a source's ``external_id`` matched and the
+    address behind it moved, and ``HandleManager.reidentify``. ``party`` is the
+    resolved identity the Handle manager materialises; it is null until a handle
+    is linked, so a handle synced for an unknown sender is still a valid row. A
+    handle carries tags of its own, apart from its party's (a consumer marks a
+    company's accounts-payable address).
     """
+
+    @classmethod
+    def after_resource_load(cls, instances: Iterable[Any], *, tier: str, source: str) -> None:
+        """A seeded row's holder is stated, and one the seed moved or cleared loses its earlier statement.
+
+        ``HandleManager.state_stored_holders`` takes each loaded row's holder as the
+        seed's word, so resolution keeps it.
+        """
+
+        instances = tuple(instances)
+        cast(HandleManager, cls._default_manager).state_stored_holders(instances)
+        super().after_resource_load(instances, tier=tier, source=source)
 
     _angee_base = AngeeHistoryMergeableUnscopedManager()
 
-    rebac_grantable = {"reader": "write"}
+    rebac_grantable = {"reader": "share"}
     retains_merged = True
 
     class Platform(models.TextChoices):
@@ -643,9 +976,22 @@ class Handle(MergeableMixin, HistoryMixin, TaggedModel, AuditMixin, AngeeDataMod
             return cast(Handle.Platform, cls.EMAIL if "@" in (value or "") else cls.OTHER)
 
     sqid_prefix = "hdl_"
+    immutable_fields = ("platform", "value", "external_id")
     platform = StateField(choices_enum=Platform, default=Platform.EMAIL)
     value = models.CharField(max_length=512)
     normalized_value = models.CharField(max_length=512, db_index=True, editable=False)
+    """The person-matching key (:meth:`normalize_value`): what a lookup or a suggestion of a person compares."""
+    normalized_version = models.PositiveSmallIntegerField(default=0, db_index=True, editable=False)
+    """The :attr:`NORMALIZATION_VERSION` the rule had when the keys were computed; 0 before the rule had one.
+
+    Written beside the keys by every write of them (:meth:`save`), never alone.
+    """
+    spelling_key = models.CharField(max_length=512, blank=True, default="", db_default="", editable=False)
+    """What a live email handle is unique by (:meth:`spelling_key_of`), written beside ``normalized_value``.
+
+    ``""`` on every other platform, where ``value`` itself is the address, and on a row stored before the rule had
+    it, until the key repair (``HandleManager.renormalize_handles``) reaches it.
+    """
     external_id = models.CharField(max_length=512, blank=True, default="")
     display_name = models.CharField(max_length=4096, blank=True, default="")
     label = models.CharField(max_length=64, blank=True, default="")
@@ -676,6 +1022,17 @@ class Handle(MergeableMixin, HistoryMixin, TaggedModel, AuditMixin, AngeeDataMod
         on_delete=models.SET_NULL,
         related_name="handles",
     )
+    """The holder: the subject of the winning applied handle statement, written only by :meth:`resolve`.
+
+    A source states the link (``PartyManager.assert_handle``); ``HandleManager.upsert``
+    refuses a holder. A holder written onto the row with no statement behind it
+    (a resource row, an older write) is stated by the ``stored_holder`` rule
+    (``HandleManager.state_stored_holders``) after a resource load and by the
+    ``resolve_stale_owners`` repair that provisioning runs, except a confirmed one
+    or one another party's applied statement contests, which the repair leaves for
+    a person, and a trashed one, left until a restore; until then a resolution of
+    the handle clears it.
+    """
     party_link_confirmed = models.BooleanField(default=False, editable=False)
     """Whether the winning link materialised into ``party`` is human-confirmed."""
 
@@ -710,6 +1067,16 @@ class Handle(MergeableMixin, HistoryMixin, TaggedModel, AuditMixin, AngeeDataMod
                 condition=~models.Q(external_id=""),
                 name="uq_handle_platform_external_id",
             ),
+            # A merged-away row keeps its survivor's key as a redirect; a row the key repair has not reached has none.
+            models.UniqueConstraint(
+                fields=("spelling_key",),
+                condition=models.Q(platform="email", merged_into__isnull=True) & ~models.Q(spelling_key=""),
+                name="uq_handle_spelling_key",
+            ),
+        )
+        indexes = (
+            # A spelling of an address merged away lands on its survivor: the lookup reads merged rows by key too.
+            models.Index(fields=("spelling_key",), condition=models.Q(platform="email"), name="ix_handle_spelling_key"),
         )
 
     def __str__(self) -> str:
@@ -717,36 +1084,131 @@ class Handle(MergeableMixin, HistoryMixin, TaggedModel, AuditMixin, AngeeDataMod
 
         return self.value
 
+    ACCOUNT_PLATFORMS: ClassVar[tuple[str, ...]] = ("email", "phone")
+    """Platforms whose value is itself an account's address: an email address, a phone number."""
+
+    NORMALIZATION_VERSION: ClassVar[int] = 3
+    """The version of the normalization rule; bump it whenever the rule returns something else.
+
+    The rule is :meth:`spelling_key_of`, :meth:`normalize_value` and
+    :meth:`normalize_email_domain`, with what they read from ``angee.base.email_addresses``
+    (the trim and the local part's case). ``spelling_key`` and ``normalized_value`` are
+    stored, so a changed rule leaves stored keys behind. Each row carries the
+    version its keys were computed under (:attr:`normalized_version`), and
+    provisioning saves again the rows whose version is not this one
+    (``HandleManager.renormalize_handles``). A test pins the rule's outputs beside
+    the number, so changing an output without a bump fails.
+    """
+
+    @classmethod
+    def identifies_account(cls, platform: str, external_id: str = "") -> bool:
+        """Whether a handle names one account: an email address, a phone number or a platform id.
+
+        A value on any other platform without a platform id is only a name (a
+        friend an export records by name), which many accounts share.
+        :meth:`identifies_account_filter` is the same rule over stored rows.
+        """
+
+        return bool(external_id) or platform in cls.ACCOUNT_PLATFORMS
+
+    @classmethod
+    def identifies_account_filter(cls, prefix: str = "") -> models.Q:
+        """The handle rows :meth:`identifies_account` admits, through the relation path ``prefix``."""
+
+        return models.Q(**{f"{prefix}platform__in": cls.ACCOUNT_PLATFORMS}) | ~models.Q(**{f"{prefix}external_id": ""})
+
+    @classmethod
+    def spellings_filter(cls, values: Iterable[str]) -> models.Q:
+        """The email handles spelling any of these addresses: each one's row by the value as given, and every row,
+        live or merged away, owning its spelling key (:meth:`spelling_key_of`).
+
+        The email arm of ``HandleManager.find_identities``, which decides which
+        row an address lands on; at most one live row owns a key
+        (``uq_handle_spelling_key``). One arm naming the platform, so the
+        ``(platform, value)`` key's index and the spelling key's serve it.
+        """
+
+        spelled = sorted(set(values))
+        keys = sorted({key for value in spelled if (key := cls.spelling_key_of(cls.Platform.EMAIL, value))})
+        return models.Q(platform=cls.Platform.EMAIL) & (models.Q(value__in=spelled) | models.Q(spelling_key__in=keys))
+
     @classmethod
     def identified_connection(cls, parsed: ConnectionHandle) -> bool:
         """Whether a connection names its account by a real identifier, not by a display name only.
 
-        An email address, a phone number or a platform id identifies one account.
-        An adapter may override that inference with its typed confidence.
+        :meth:`identifies_account` decides, unless the adapter overrides that
+        inference with its typed confidence.
         """
 
         if parsed.confidence is not None:
             return parsed.confidence >= 1.0
-        return bool(parsed.external_id) or parsed.platform in {cls.Platform.EMAIL, cls.Platform.PHONE}
+        return cls.identifies_account(parsed.platform, parsed.external_id)
+
+    @classmethod
+    def spelling_key_of(cls, platform: str, value: str) -> str:
+        """Return what makes two spellings one email handle: the address trimmed of ASCII whitespace only
+        (``angee.base.email_addresses.ADDRESS_WHITESPACE``), its local part in one case
+        (``angee.base.email_addresses.normalize_local_part``) and its domain read by :meth:`normalize_email_domain`;
+        ``""`` on every other platform, where ``value`` itself is the address, and for a value with no ``@``, which
+        is no address and so has no other spelling.
+
+        A non-ASCII space is part of the address it pads, on either side of the ``@``, so a value it pads never keys
+        as the plain address and is a handle of its own. Before the ``@`` it is no address (:meth:`is_email_address`:
+        its name part holds a space). After it, it is one exactly when Django's domain rule reads the space as a
+        letter of the domain (it reads every character from U+00A1 to U+FFFF as one). A provider's alias (a Gmail
+        dot or plus-tag) is an address of its own, which only the person-matching key (:meth:`normalize_value`)
+        groups. A live email handle is unique by it (``uq_handle_spelling_key``). The spelling key, and through it
+        the person-matching key and :meth:`is_spelling_of`, read a local part only through ``normalize_local_part``.
+        The key is stored: changing what this returns means bumping :attr:`NORMALIZATION_VERSION`.
+        """
+
+        if platform != cls.Platform.EMAIL:
+            return ""
+        local, at, domain = (value or "").strip(ADDRESS_WHITESPACE).rpartition("@")
+        return f"{normalize_local_part(local)}@{cls.normalize_email_domain(domain)}" if at else ""
+
+    @classmethod
+    def domain_of(cls, platform: str, value: str) -> str:
+        """Return an email address's domain in the one spelling the domain-spelling rule gives: its spelling key's.
+
+        ``""`` where :meth:`spelling_key_of` gives none: off email, and for a value
+        with no ``@``. What a caller compares an address's domain by, never a split of
+        a stored key of its own.
+        """
+
+        return cls.spelling_key_of(platform, value).rpartition("@")[2]
 
     @classmethod
     def normalize_value(cls, platform: str, value: str) -> str:
-        """Return the persisted comparison value for one platform/value pair.
+        """Return the person-matching key for one platform/value pair: what groups the handles of probably one person.
 
-        Every platform strips surrounding whitespace and lowercases. Email keeps
-        that rule and additionally collapses dots and plus-tags in Gmail local
-        parts for both ``gmail.com`` and ``googlemail.com`` domains. Phone and
+        Every other platform strips surrounding whitespace and lowercases. An email
+        address is its spelling key (:meth:`spelling_key_of`: its local part in one
+        case, its domain in one spelling) and additionally collapses dots and plus-tags in Gmail
+        local parts for both ``gmail.com`` and ``googlemail.com`` domains, so a
+        provider's aliases match one person while each stays a handle of its own.
+        Phone and
         WhatsApp values parse without an assumed region and format as E.164; values
         require a leading country code and must be possible and valid. Anything
         unparseable, invalid, or region-unknown falls back to its digits so
         punctuation still does not fork the same contact point. iMessage carries
         either kind of address, so it routes by value shape — the email rule when
-        the value contains ``@``, the phone rule otherwise.
+        the value contains ``@``, the phone rule otherwise. It is read where a
+        person is looked up or suggested; which handle an address lands on is the
+        spelling key's, but for two sites still open for a ruling, where it picks
+        the handle a provider's alias lands on: a directory adoption's
+        through-handle (``PartyManager._land_handles``) and a claimant's email
+        handle (``PartyManager.claimant_as_system``).
+
+        The key is stored: changing what this returns for any value means
+        bumping :attr:`NORMALIZATION_VERSION`, so provisioning saves the stored
+        keys again.
         """
 
         normalized = (value or "").strip().lower()
         if platform in (cls.Platform.EMAIL, cls.Platform.IMESSAGE) and "@" in normalized:
-            local, _, domain = normalized.rpartition("@")
+            # An address's case and trimming are the spelling key's, from the value as given.
+            local, _, domain = cls.spelling_key_of(cls.Platform.EMAIL, value).rpartition("@")
             if domain in ("gmail.com", "googlemail.com"):
                 local = local.split("+", 1)[0].replace(".", "")
             return f"{local}@{domain}"
@@ -760,29 +1222,234 @@ class Handle(MergeableMixin, HistoryMixin, TaggedModel, AuditMixin, AngeeDataMod
             return "".join(character for character in normalized if character.isdigit())
         return normalized
 
+    @classmethod
+    def is_fallback_key(cls, platform: str, key: str) -> bool:
+        """Whether a person-matching key is the phone rule's fallback, a value's bare digits, not a number it read.
+
+        The phone rule (phone, WhatsApp, an iMessage value with no ``@``) gives an
+        E.164 number, which starts with ``+``; a value it cannot read as a valid
+        number falls back to its digits, which distinct numbers share
+        (``1-800-FLOWERS`` and ``1-800-COLLECT`` are both ``1800``). Such a key
+        still groups handles for a suggestion, and names no one address, so a
+        person's merge never takes it for another spelling (:meth:`validate_merge`).
+        """
+
+        phone_rule = platform in (cls.Platform.PHONE, cls.Platform.WHATSAPP) or (
+            platform == cls.Platform.IMESSAGE and "@" not in key
+        )
+        return phone_rule and not key.startswith("+")
+
+    @staticmethod
+    def normalize_email_domain(domain: str) -> str:
+        """Return the one spelling an email domain compares by: lower-cased, each label as the IDNA codec reads it.
+
+        The domain-spelling rule, wherever parties matches an identity by a domain (accounts
+        and sign-in allowlists compare domains for other intents): a handle's spelling key
+        (:meth:`spelling_key_of`) and person-matching key (:meth:`normalize_value`)
+        and an organization's domain key (``Organization.domain_key``, which
+        ``Organization.domain_filter`` compares), each stored from it, while the
+        domain itself stays as typed. Each label makes the standard library's
+        ``idna`` round trip (IDNA 2003), the codec Django's ``punycode`` writes a
+        domain with to send it: a punycode label reads as Unicode, and Unicode
+        spellings IDNA 2003 sends as one domain are one (NFD and NFC, full-width
+        letters, ``ß`` and ``ss``). A label the codec cannot read or write, such as
+        ``xn--strae-oqa`` (IDNA 2008's ``straße``, a domain of its own), stays as
+        typed. So does a whole name whose spelling would be longer than a domain name
+        can be (:attr:`DOMAIN_NAME_LIMIT`): a label never reads longer than its
+        punycode, so such a name could not be sent as a domain, and a name of
+        ligatures that each read as many letters (U+FDFA reads as 18) would
+        otherwise outgrow the columns its keys are stored in. A domain is trimmed of
+        ASCII whitespace only (``ADDRESS_WHITESPACE``), as an address is: a non-ASCII
+        space at either end stays in its label, which the codec reads as IDNA 2003 does
+        (NFKC makes most such spaces an ASCII space; one it prohibits keeps the label as
+        typed), so a padded domain never keys as the plain one.
+
+        Handle keys are stored from it: changing what this returns means bumping
+        :attr:`NORMALIZATION_VERSION`. An organization's key needs no version: its
+        provision repair compares every row with this rule as it is.
+        """
+
+        name = (domain or "").strip(ADDRESS_WHITESPACE).lower()
+        labels = []
+        for label in name.split("."):
+            try:
+                label = label.encode("idna").decode("idna")
+            except UnicodeError:
+                pass
+            labels.append(label)
+        spelled = ".".join(labels)
+        return name if len(spelled) > Handle.DOMAIN_NAME_LIMIT else spelled
+
+    # Django hard-codes it in django/core/validators.py, URLValidator.__call__ (len(hostname) > 253): RFC 1034 3.1.
+    DOMAIN_NAME_LIMIT: ClassVar[int] = 253
+    """The longest a domain name may be, in characters (RFC 1034 section 3.1), as Django's ``URLValidator`` bounds it.
+
+    255 octets on the wire, less the length byte and the root's trailing dot. :meth:`normalize_email_domain`
+    keeps as typed a name whose spelling would be longer.
+    """
+
+    # Django hard-codes it in django/core/validators.py, EmailValidator.__call__ (len(value) > 320): RFC 3696 section 3.
+    EMAIL_ADDRESS_LIMIT: ClassVar[int] = 320
+    """The longest an email address may be (RFC 3696 section 3): the bound Django's ``EmailValidator`` applies."""
+
+    @classmethod
+    def is_email_address(cls, value: str) -> bool:
+        """Whether ``value`` can be an email address at all, read as :meth:`normalize_value` reads it.
+
+        What cannot be an address is no address; anything else is one, however
+        unusual. Surrounding ASCII whitespace aside (``ADDRESS_WHITESPACE``), the value
+        has exactly one ``@``, a non-empty name part in any script (``jörg@``, ``peña@``) with no
+        whitespace, control or format character (Unicode categories ``Cc`` and
+        ``Cf``: a zero-width space, a direction mark), and a domain that passes
+        the domain rule of Django's ``EmailValidator``, which reads an
+        internationalised domain as typed or in its punycode form. A value
+        longer than an address may be (:attr:`EMAIL_ADDRESS_LIMIT`) or than the
+        ``value`` column holds is none. It says nothing of whether the mailbox
+        exists.
+        """
+
+        column = cls._meta.get_field("value")
+        assert isinstance(column, models.Field) and column.max_length is not None
+        address = (value or "").strip(ADDRESS_WHITESPACE)
+        if not address or len(address) > min(cls.EMAIL_ADDRESS_LIMIT, column.max_length) or address.count("@") != 1:
+            return False
+        name, domain = address.split("@")
+        unseen = any(character.isspace() or unicodedata.category(character) in ("Cc", "Cf") for character in name)
+        if not name or unseen:
+            return False
+        return domain in validate_email.domain_allowlist or bool(validate_email.validate_domain_part(domain))
+
     @staticmethod
     def normalize_display_name(value: str) -> str:
-        """Return the comparison key used by cross-platform display-name pooling."""
+        """Return the display-name pooling key: what cross-platform display-name pooling compares."""
 
         return " ".join((value or "").split()).casefold()
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        """Persist the handle while keeping ``normalized_value`` in lockstep."""
+        """Persist the handle with its keys in lockstep, and never as a second live handle of an email address.
+
+        The keys (``spelling_key``, ``normalized_value``) are computed on an
+        insert, on a full save, and whenever a partial save names ``platform``,
+        ``value`` or a key column; the key columns are then written together with
+        ``normalized_version``, which always says which rule they came from.
+        First, an insert, a keyed save, or a save naming ``merged_into`` (a revert
+        restoring a merged-away row, keyed or not) that would keep this row a live
+        email handle beside the one owning its address's spelling key
+        (:meth:`value_owner`) raises :class:`ValueOwned` on ``value``: nothing is
+        written, the instance's keys are left as they were, a write-once allowance
+        granted for this save is spent as a save spends it, and the caller's
+        transaction stays usable. ``uq_handle_spelling_key`` is the backstop for
+        what that read cannot see (a concurrent insert, ``bulk_create``).
+        """
 
         update_fields = kwargs.get("update_fields")
-        normalization_fields = {"platform", "value", "normalized_value"}
-        if self._state.adding or update_fields is None or normalization_fields.intersection(update_fields):
-            self.normalized_value = self.normalize_value(self.platform, self.value)
-            if update_fields is not None and "normalized_value" not in update_fields:
-                kwargs["update_fields"] = [*update_fields, "normalized_value"]
+        key_fields = ("spelling_key", "normalized_value", "normalized_version")
+        keyed = update_fields is None or {"platform", "value", *key_fields}.intersection(update_fields)
+        if (self._state.adding or keyed or "merged_into" in (update_fields or ())) and (
+            owner := self.value_owner()
+        ) is not None:
+            # The foundation spends an allowance in its own save (ImmutableFieldsMixin), which this refusal precedes.
+            # Debt at angee.base: the mixin offers no public way to spend an allowance on a refused save; this line
+            # switches to it when the mixin has one.
+            self._allowed_immutable_fields = set()
+            raise ValueOwned({"value": ValidationError(
+                "Handle %(owner)s is this address; a second live handle of it is not kept.",
+                code="value_owned",
+                params={"owner": public_id_of(owner)},
+            )})
+        if self._state.adding or keyed:
+            for name, value in self.derived_keys().items():
+                setattr(self, name, value)
+            if update_fields is not None:
+                kwargs["update_fields"] = [*update_fields, *(name for name in key_fields if name not in update_fields)]
         super().save(*args, **kwargs)
 
+    def derived_keys(self) -> dict[str, Any]:
+        """The key columns this row's ``platform`` and ``value`` give under the rule as it is, with its version.
+
+        :meth:`save` writes them together; the key repair (``HandleManager.renormalize_handles``) writes them
+        alone, as they are here.
+        """
+
+        return {
+            "spelling_key": self.spelling_key_of(self.platform, self.value),
+            "normalized_value": self.normalize_value(self.platform, self.value),
+            "normalized_version": self.NORMALIZATION_VERSION,
+        }
+
+    def value_owner(self) -> Handle | None:
+        """Return the other live email handle owning the spelling key of this row's address, or ``None``.
+
+        The key is this row's own, computed from ``value``
+        (:meth:`spelling_key_of`), never read from its stored column, which the
+        key repair may not have reached; the other row is matched by its stored
+        key under ``uq_handle_spelling_key``'s own condition, so at most one
+        answers. It reads nothing off email, for a value that is no address, or
+        for a merged-away row (a redirect keeps its survivor's key). A structural
+        read through the base manager: no REBAC scope, no audit row.
+        :meth:`save` refuses to keep this row live beside it (:class:`ValueOwned`).
+        """
+
+        key = self.spelling_key_of(self.platform, self.value)
+        if not key or self.merged_into_id is not None:
+            return None
+        live = type(self)._base_manager.filter(platform=self.Platform.EMAIL, spelling_key=key, merged_into__isnull=True)
+        return live.exclude(pk=self.pk).order_by("pk").first()
+
+    def is_spelling_of(self, value: str, *, merged: bool = False) -> bool:
+        """Whether ``value`` is this handle's address: its own ``value``, or on email another letter case or domain
+        spelling of it (:meth:`spelling_key_of`, computed from ``value``, never the stored column).
+
+        ``merged`` also answers for every handle merged into this one, at any depth, by one read made only when
+        ``value`` is not this handle's own: a fold re-points the redirects of what it folds at the survivor, so
+        each handle merged into this one names it (``merged_into``), and :meth:`spellings_filter` finds a spelling
+        among them by its value or its stored key.
+        """
+
+        key = self.spelling_key_of(self.platform, value)
+        if value == self.value or bool(key) and key == self.spelling_key_of(self.platform, self.value):
+            return True
+        if not merged or self.pk is None:
+            return False
+        spelled = (self.spellings_filter((value,)) if self.platform == self.Platform.EMAIL
+                   else models.Q(platform=self.platform, value=value))
+        return type(self)._base_manager.filter(spelled, merged_into_id=self.pk).exists()
+
     def validate_merge(self, merged: Sequence[Any]) -> None:
-        """A contact alias keeps its platform and the directory identity lock order."""
+        """A contact alias keeps its platform and the directory identity lock order; a person merges an alias.
+
+        A merge redirects the mail people later address to a merged handle's address to
+        the kept one, and never system mail, which goes exactly to the address its
+        caller gave. So a person's merge (:meth:`~angee.base.models.merge.MergeableMixin.merge`, which
+        binds the kept handle to its actor) admits only another spelling or alias of
+        the kept address, the same person-matching key, unless that actor is a
+        contact administrator: an effective member of ``parties/role:contact_admin``,
+        as platform administrators are. The key is computed from each row's value
+        (:meth:`normalize_value`), never read from the stored column, which the key
+        repair may not have reached, and a phone rule's fallback (a value's bare
+        digits, :meth:`is_fallback_key`) names no one address, so it is never another
+        spelling. Anyone else merges the contacts, which says two addresses reach one
+        person and moves no address. System work (``fold``, as
+        ``HandleManager.reidentify`` folds an ``@lid`` into its number) merges any two
+        handles on one platform.
+        """
 
         super().validate_merge(merged)
         if any(row.platform != self.platform for row in merged):
             raise ValidationError("Only handles on the same platform can be merged.")
+        actor, elevated = self.effective_actor()
+        key = self.normalize_value(self.platform, self.value)
+        spelled = not self.is_fallback_key(self.platform, key) and all(
+            self.normalize_value(row.platform, row.value) == key for row in merged
+        )
+        if (
+            not elevated
+            and not spelled
+            and not subject_has_role(actor, ObjectRef("parties/role", "contact_admin"))
+        ):
+            raise ValidationError(
+                "Only a contact administrator merges two different addresses; merge their contacts instead."
+            )
         apps.get_model("parties", "Party").objects.lock_identity_rows(
             party_ids=(), handle_ids=(self.pk, *(row.pk for row in merged)),
         )
@@ -812,15 +1479,20 @@ class Handle(MergeableMixin, HistoryMixin, TaggedModel, AuditMixin, AngeeDataMod
                 self.set_avatar(row.avatar)
 
     def retire_merged(self, merged: Any) -> None:
-        """Recompute identity projections after shared reference moves, then redirect.
+        """Redirect the merged handle, then recompute both handles' parties after the shared reference moves.
 
-        Resolution carries each handle's resolved party onto its instance, so the
-        redirect's history snapshot records that party.
+        A person's merge writes the redirect as that person (``MergeableMixin.merge``),
+        and a contact administrator writes a handle only through the party it reaches.
+        The moves have taken the merged handle's statements to the kept one, so its
+        resolution clears that party: redirecting first keeps the write the merge
+        authorized. The redirect's history version still names the former party;
+        the resolution that follows records the cleared one, and carries each
+        handle's resolved party onto its instance.
         """
 
+        super().retire_merged(merged)
         merged.resolve()
         self.resolve()
-        super().retire_merged(merged)
 
     def resolve(self) -> None:
         """Materialize the applied, eligible cross-party winner and both parties' handle counts.
@@ -946,6 +1618,51 @@ class AddressManager[AddressT: Address](StatementSubjectManager[AddressT]):
         normalized = self._normalize_components(values)
         return tuple(normalized[field].casefold() for field in self.components)
 
+    def land_addresses(
+        self,
+        party: Any,
+        addresses: Iterable[Any],
+        *,
+        asserted_by: Any,
+        link: Any,
+        created_by_id: Any,
+        replaces: Sequence[Any] = (),
+    ) -> None:
+        """State the addresses ``link`` names for ``party``; withdraw the party's others it or ``replaces`` stated.
+
+        Each parsed address takes its stored form (:meth:`as_stored`) and matches a
+        row of the party by its identity (:meth:`identity_key`), repeated equal
+        addresses included, so a respelled address updates its row and keeps what
+        the source does not carry; an unmatched one is created. ``replaces`` are
+        the links of records a merge at the source folded into ``link``'s. Only
+        those links' statements are withdrawn; rows are never deleted.
+        """
+
+        stored = list(self.model._base_manager.filter(party_id=party.pk).order_by("pk"))
+        landed: list[AddressT] = []
+        for parsed in addresses:
+            values = asdict(self.as_stored(parsed))
+            key = self.identity_key(values)
+            address = next(
+                (
+                    row
+                    for row in stored
+                    if row not in landed
+                    and self.identity_key({name: getattr(row, name) for name in self.components}) == key
+                ),
+                None,
+            )
+            if address is None:
+                address = self.create(party_id=party.pk, created_by_id=created_by_id, **values)
+            address.statements.set(aspect="address", values=values, asserted_by=asserted_by, link=link)
+            landed.append(address)
+        statements = self.model.statements
+        for stating in (link, *replaces):
+            removed = statements.filter(link=stating, subject__party_id=party.pk).exclude(
+                subject_id__in=[row.pk for row in landed]
+            )
+            statements.withdraw(asserted_by, list(removed.values_list("subject_id", flat=True)), link=stating)
+
     def lock_party(self, party_id: Any) -> None:
         """Serialize address writes for one party, including its first address."""
 
@@ -1011,7 +1728,7 @@ class AddressManager[AddressT: Address](StatementSubjectManager[AddressT]):
                 party=party,
                 label=" ".join(label.split()).strip()[:64],
                 is_primary=is_primary,
-                created_by_id=getattr(actor, "pk", None),
+                created_by_id=actor_user_id(actor),
                 **normalized,
             )
             row = self.with_actor(actor).insert(row)
@@ -1078,7 +1795,6 @@ class Address(TrashMixin, PartyAspectMixin, HistoryMixin, AuditMixin, AngeeDataM
     two same-labelled addresses — so a CardDAV mapper keys idempotency on the
     address content, not the label.
     """
-
 
     sqid_prefix = "adr_"
     statements = StatementRecords(
@@ -1152,21 +1868,33 @@ class Address(TrashMixin, PartyAspectMixin, HistoryMixin, AuditMixin, AngeeDataM
         return ", ".join(part for part in (self.street, self.city, self.country) if part)
 
 
-class Folder(OwnerMixin, AngeeDataModel, concrete=True):
+class Folder(StatedRecordMixin, HistoryMixin, OwnerMixin, AngeeDataModel, concrete=True):
     """A group of parties — the local mirror of a synced address book.
 
     The contacts counterpart of storage's ``Drive``/``Folder`` and knowledge's
     ``Vault`` container idea, kept to exactly what sync needs today: the directory
-    it mirrors, the collection ``source_href`` (one folder per ``(directory,
-    source_href)`` makes the folder upsert idempotent). Sync progress belongs to
-    ``integrate.SyncStream``. Owned through its transferable ``owner``, which a
-    sync's insert takes from the directory owner it stamps as ``created_by``;
-    deleting a folder leaves its linked parties. Manual creation and a folder
-    tree (``parent``) are deferred until a create path lands to exercise them.
+    it mirrors and its name. The address book's identity is the
+    ``integrate.RecordLink`` of the directory's ``addressbooks`` stream that targets
+    this folder; that link is the container of the address book's contacts stream.
+    The source states the name through that link, so a person's rename outranks a
+    remote one. Owned through its transferable ``owner``, which a sync's insert
+    takes from the directory owner it stamps as ``created_by``. A folder no source
+    has stated stays an ordinary row (``person_stances_once_stated``). Manual
+    creation and a folder tree (``parent``) are deferred until a create path lands
+    to exercise them.
     """
 
-
     sqid_prefix = "fol_"
+    statements = StatementRecords(
+        link="integrate.RecordLink",
+        aspects={
+            "identity": Aspect(
+                fields=("name",),
+                precedence=cast(tuple[SourceKind, ...], (SourceKind.PERSON, SourceKind.DIRECTORY)),
+            ),
+        },
+        sqid_prefix="fos_",
+    )
     name = models.CharField(max_length=200)
     directory = models.ForeignKey(
         "parties.Directory",
@@ -1175,7 +1903,6 @@ class Folder(OwnerMixin, AngeeDataModel, concrete=True):
         on_delete=models.CASCADE,
         related_name="folders",
     )
-    source_href = models.CharField(max_length=1024, blank=True, default="")
 
     objects = FolderManager()
 
@@ -1185,13 +1912,6 @@ class Folder(OwnerMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("name", "sqid")
         rebac_resource_type = "parties/folder"
-        constraints = (
-            models.UniqueConstraint(
-                fields=("directory", "source_href"),
-                condition=~models.Q(source_href=""),
-                name="uq_folder_directory_source",
-            ),
-        )
 
     def __str__(self) -> str:
         """Return the folder name for Django displays."""
@@ -1216,6 +1936,11 @@ class Circle(HierarchyMixin, OwnerMixin, AngeeDataModel, concrete=True):
     Circles are an organising surface only — they never gate visibility or
     sharing; REBAC stays the one authorization owner.
     """
+
+    def member_count(self) -> int:
+        """Return the count selected by CircleQuerySet.with_member_counts, or zero."""
+
+        return int(self.__dict__.get("_member_count", 0))
 
     sqid_prefix = "cir_"
     hierarchy_scope_fields = ("owner",)
@@ -1245,7 +1970,7 @@ class Circle(HierarchyMixin, OwnerMixin, AngeeDataModel, concrete=True):
         return self.name
 
 
-class CircleMember(MembershipDecisionMixin, AuditMixin, AngeeDataModel, concrete=True):
+class CircleMember(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """A party's reviewable membership of one circle.
 
     Membership is a plain decision row so a suggester (community detection, an
@@ -1576,13 +2301,21 @@ class Directory(Bridge, inherits="integrate.Integration"):
 
     An ``integrate.Integration`` child (so it draws its credential / owner / status
     from the connection substrate) and a ``Bridge`` (so the scheduler and the eager
-    ``syncIntegration`` mutation drive it). ``backend_class`` selects the protocol —
-    ``carddav`` (contributed by ``parties_integrate_carddav``) — and ``config``
-    carries the source URL. The inherited ``Bridge.sync()`` drives the backend
-    streams; the parties managers own the contact projection and ingest path.
+    ``syncIntegration`` mutation drive it). ``backend_class`` selects the protocol
+    (``carddav`` from ``parties_integrate_carddav``), and ``config`` carries what
+    that backend needs to reach its source (CardDAV's server URL). The backend tests
+    the connection (:meth:`test_connection`), refuses a credential it does not use
+    (:meth:`credential_blocker`) and declares which way the contacts sync
+    (``DirectoryBackend.direction``); every vendor connects through
+    ``Directory.objects.connect`` (:class:`DirectoryManager`). The inherited
+    ``Bridge.sync()`` drives the backend streams; the parties managers own the
+    contact projection and ingest path.
     """
 
     integration_create_mode: ClassVar[IntegrationCreateMode | None] = IntegrationCreateMode.CONNECT
+    rebac_grantable = {"contact_reader": "share"}
+
+    objects = DirectoryManager()
 
     @property
     def source_kind(self) -> SourceKind:
@@ -1605,35 +2338,46 @@ class Directory(Bridge, inherits="integrate.Integration"):
         verbose_name_plural = "directories"
         rebac_resource_type = "parties/directory"
 
-    def addressbook_stream(self, book: ParsedAddressbook) -> StreamDefinition:
-        """Mirror a discovered address book as a folder and declare its contacts stream.
-
-        The stream's deletion policy seeds from this directory's per-collection config.
-        """
-
-        apps.get_model("parties", "Folder").objects.sync_addressbook(self, book)
-        policy = {
-            "local_delete": "conflict",
-            "remote_delete": "retain",
-            **self.config.get("streams", {}).get("contacts", {}).get(book.href, {}),
-        }
-        if policy["local_delete"] not in {"conflict", "propagate"} or policy["remote_delete"] not in {
-            "retain",
-            "propagate",
-        }:
-            raise ValueError("Unknown Directory deletion policy.")
-        return StreamDefinition(
-            "contacts",
-            partition=book.href,
-            kind=StreamKind.RECORD_REPLICA,
-            direction=StreamDirection.BIDIRECTIONAL,
-            reconcile_interval=timedelta(days=1),
-            config=policy,
-        )
-
     @property
     def backend(self) -> DirectoryBackend:
         """Return this directory's selected backend, bound to this row."""
 
         backend_class = self.get_backend_class_impl()
         return backend_class(self)
+
+    def test_connection(self) -> str:
+        """Exercise the selected backend's connection (the Integration test contract)."""
+
+        return self.backend.test_connection()
+
+    def grant_owner_contact_read(self) -> bool:
+        """Grant this directory's owner ``contact_reader``, the read of its contacts; return whether it was missing.
+
+        The one writer of that grant, a decision made when the directory is
+        connected: ``Directory.objects.connect`` calls it for the connecting
+        owner, and the provision repair (``DirectoryManager.grant_owner_contact_reads``)
+        for every existing directory. It is system work and idempotent: an owner
+        who already reads the contacts (granted, or through a group) is granted
+        nothing. A transfer does not move it: a person grants a later owner
+        through the record-access surface, and the previous owner keeps the
+        grant until someone removes it. A grant that follows ownership would be
+        written by the transfer's owner, a ``transfer_ownership`` override on
+        the directory calling this for the new owner and revoking the previous
+        one in the transfer's transaction.
+        """
+
+        if self.owner_id is None:
+            return False
+        owner = to_subject_ref(self.owner)
+        with system_context(reason="parties.directory.owner_contact_read"):
+            if backend().check_access(subject=owner, action="contact_read", resource=to_object_ref(self)).allowed:
+                return False
+            self.system_grant_record_access("contact_reader", owner)
+        return True
+
+
+PartiesRole = role_anchor("parties/role")
+"""The ``parties/role`` anchor: ``contact_reader``, ``contact_manager`` and ``contact_admin`` hold on every party
+what a per-record ``reader``, ``editor`` and owner hold on one (``permissions.zed``). See
+:func:`angee.base.models.roles.role_anchor`.
+"""

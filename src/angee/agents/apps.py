@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from django.apps import AppConfig
+from django.core import checks
 
 
 class AgentsConfig(AppConfig):
@@ -16,5 +17,7 @@ class AgentsConfig(AppConfig):
 
         super().ready()
         from angee.agents import signals
+        from angee.agents.checks import check_approved_deployments
 
         signals.connect()
+        checks.register(check_approved_deployments, checks.Tags.compatibility)

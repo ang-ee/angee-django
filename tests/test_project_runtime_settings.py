@@ -71,6 +71,15 @@ def test_environment_cannot_replace_authored_compiler_structure(project: Path, m
     assert Path(namespace["COMPOSE_OUTPUT_DIR"]) == project / "runtime"
 
 
+def test_capability_fingerprinted_setting_cannot_come_from_the_environment(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Web declares ``ANGEE_UI`` a compiler input, so it is authored configuration only."""
+    monkeypatch.setenv("YAMLCONF_ANGEE_UI", "shell")
+    with pytest.raises(ImproperlyConfigured, match="Structural setting ANGEE_UI must not come from the environment"):
+        configure(_namespace(project, INSTALLED_APPS=["angee.web"]))
+
+
 def test_nested_environment_override_does_not_mutate_python_declarations(
     project: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -106,6 +115,44 @@ def test_explicit_final_yaml_preserves_project_root_provenance(project: Path, mo
     assert "SECRET_KEY" not in namespace["ANGEE_PROJECT_YAML_SETTINGS"]
     assert "INSTALLED_APPS" in namespace["ANGEE_PROJECT_YAML_SETTINGS"]
     assert namespace["COMPOSE_ROOTS"] == ()
+
+
+def test_host_declared_settings_file_layers_between_project_yaml_and_explicit_final(
+    project: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The layer a host's settings module declares loads after its YAML, relative to the deployment directory."""
+
+    source = tmp_path_factory.mktemp("source")
+    (project / "settings.yaml").write_text(
+        "SECRET_KEY: project-secret\nDEFAULT_FROM_EMAIL: project@example.com\nSESSION_COOKIE_NAME: project\n"
+    )
+    (project / "deploy").mkdir()
+    (project / "deploy" / "product.yaml").write_text(
+        "DEFAULT_FROM_EMAIL: product@example.com\nSESSION_COOKIE_NAME: product\n"
+    )
+    namespace = {**_namespace(project), "__file__": str(source / "settings.py")}
+    del namespace["SECRET_KEY"]
+    configure(namespace, settings_file="deploy/product.yaml")
+    assert namespace["SECRET_KEY"] == "project-secret"
+    assert (namespace["DEFAULT_FROM_EMAIL"], namespace["SESSION_COOKIE_NAME"]) == ("product@example.com", "product")
+    assert "DEFAULT_FROM_EMAIL" not in namespace["ANGEE_PROJECT_YAML_SETTINGS"]
+
+    # An explicit YAMLCONF_CONFFILE stays the final layer.
+    final = project / "local.yaml"
+    final.write_text("SESSION_COOKIE_NAME: final\n")
+    monkeypatch.setenv("YAMLCONF_CONFFILE", str(final))
+    namespace = {**_namespace(project), "__file__": str(source / "settings.py")}
+    del namespace["SECRET_KEY"]
+    configure(namespace, settings_file="deploy/product.yaml")
+    assert (namespace["DEFAULT_FROM_EMAIL"], namespace["SESSION_COOKIE_NAME"]) == ("product@example.com", "final")
+
+
+def test_a_declared_settings_file_that_is_missing_is_refused(project: Path) -> None:
+    """A typo or an uncut slot never runs an entrypoint without the settings its host declares."""
+
+    (project / "settings.yaml").write_text("SECRET_KEY: project-secret\n")
+    with pytest.raises(ImproperlyConfigured, match="declares settings_file 'deploy/missing.yaml'"):
+        configure(_namespace(project), settings_file="deploy/missing.yaml")
 
 
 def test_yamlconf_environment_keeps_native_jsonenv_types(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:

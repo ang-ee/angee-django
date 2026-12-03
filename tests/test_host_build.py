@@ -8,29 +8,31 @@ import subprocess
 import sys
 from pathlib import Path
 
+from angee.base.testing.host import render_project_entrypoint
+
 ROOT = Path(__file__).resolve().parents[1]
-PROJECT_TEMPLATE = ROOT / "templates/projects/web/template"
 
 
 def test_project_entrypoints_dispatch_to_native_owners() -> None:
     """The authored host delegates configuration and dispatch without a build wrapper."""
 
-    launcher = ast.parse((PROJECT_TEMPLATE / "manage.py.jinja").read_text())
-    settings = ast.parse((PROJECT_TEMPLATE / "settings.py").read_text())
+    launcher = ast.parse(render_project_entrypoint(ROOT, "manage.py", project_name="host-probe"))
+    settings = ast.parse(render_project_entrypoint(ROOT, "settings.py"))
     assert any(isinstance(node, ast.ImportFrom) and node.module == "angee.server.management"
                and [alias.name for alias in node.names] == ["execute"] for node in ast.walk(launcher))
     assert any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "execute"
                for node in ast.walk(launcher))
     assert any(isinstance(node, ast.ImportFrom) and node.module == "angee.base.conf"
+               and [alias.name for alias in node.names] == ["configure"] for node in ast.walk(settings))
+    assert any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "configure"
                for node in ast.walk(settings))
 
 
 def test_first_compose_help_does_not_load_generated_settings(tmp_path: Path) -> None:
     """The actual project launcher can explain compose without importing settings."""
 
-    # The only template expression is inside the docstring, so the source is executable unchanged.
     launcher = tmp_path / "manage.py"
-    launcher.write_text((PROJECT_TEMPLATE / "manage.py.jinja").read_text())
+    launcher.write_text(render_project_entrypoint(ROOT, "manage.py", project_name="host-probe"))
     environment = {**os.environ, "DJANGO_SETTINGS_MODULE": "missing_generated_runtime.settings"}
     environment.pop("DJANGO_COMPOSE_MODE", None)
     result = subprocess.run(

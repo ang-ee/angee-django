@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { AppRuntimeProvider, ToastProvider, createRouteHref, defaultWidgets } from "@angee/ui";
-import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
+import { createUiTestProviders } from "@angee/ui/testing";
+import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { WorkspaceCreateDialog } from "./WorkspaceCreateDialog";
 
@@ -74,6 +75,33 @@ vi.mock("../../data/transport", () => ({
           ],
         },
         {
+          id: "workspaces/review",
+          ref: "workspaces/review",
+          kind: "workspace",
+          name: "review",
+          path: "/templates/workspaces/review",
+          inputs: [
+            {
+              name: "topic",
+              type: "str",
+              required: false,
+              immutable: false,
+              generated: false,
+              default: "triage",
+              question: true,
+            },
+            {
+              name: "draft",
+              type: "bool",
+              required: false,
+              immutable: false,
+              generated: false,
+              default: "yes",
+              question: true,
+            },
+          ],
+        },
+        {
           id: "services/claude-code",
           ref: "services/claude-code",
           kind: "service",
@@ -90,7 +118,6 @@ vi.mock("../../data/transport", () => ({
 
 describe("WorkspaceCreateDialog", () => {
   beforeAll(() => {
-    Element.prototype.getAnimations ??= () => [];
     Object.defineProperty(globalThis, "ResizeObserver", {
       configurable: true,
       value: class ResizeObserver {
@@ -106,8 +133,6 @@ describe("WorkspaceCreateDialog", () => {
     mocks.preflight.mockReset();
     mocks.create.mockReset();
   });
-
-  afterEach(cleanup);
 
   test("lists workspace templates and surfaces preflight failures on template inputs", async () => {
     mocks.preflight.mockResolvedValue({
@@ -143,7 +168,7 @@ describe("WorkspaceCreateDialog", () => {
     expect(mocks.create).not.toHaveBeenCalled();
   });
 
-  test("creates with preflighted answers and navigates to the workspace detail", async () => {
+  test("creates with preflighted answers, both daemon calls quiet, and navigates to the workspace detail", async () => {
     mocks.preflight.mockResolvedValue({
       workspaceCreatePreflight: {
         ok: true,
@@ -170,6 +195,7 @@ describe("WorkspaceCreateDialog", () => {
     await waitFor(() => expect(submit.disabled).toBe(false));
     fireEvent.click(submit);
 
+    // The dialog renders a failure of either call itself, so each runs with refine's toast off.
     await waitFor(() =>
       expect(mocks.preflight).toHaveBeenCalledWith({
         input: {
@@ -179,7 +205,7 @@ describe("WorkspaceCreateDialog", () => {
             { key: "topic", value: "slice-5" },
           ],
         },
-      }),
+      }, { errorNotification: false }),
     );
     expect(mocks.create).toHaveBeenCalledWith({
       object: {
@@ -187,19 +213,86 @@ describe("WorkspaceCreateDialog", () => {
         name: "slice-5",
         inputs: [{ key: "topic", value: "slice-5" }],
       },
-    });
+    }, { errorNotification: false });
     expect(mocks.navigate).toHaveBeenCalledWith({
       to: "/operator/workspaces/slice-5",
     });
   });
+
+  test("a template's preset replaces every input it names, typed ones too, and the dialog submits the seeds", async () => {
+    mocks.preflight.mockResolvedValue({
+      workspaceCreatePreflight: {
+        ok: false,
+        template: "workspaces/review",
+        resolvedTemplate: "workspaces/review",
+        effectiveInputs: [],
+        missingRequired: [],
+        invalidInputs: [],
+      },
+    });
+
+    renderDialog();
+    await chooseTemplate("dev");
+    // Each input of the chosen template takes its initial value, validated as it lands.
+    expect((screen.getByLabelText("topic") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("count") as HTMLInputElement).value).toBe("");
+    expect(await screen.findByText("This field is required.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("topic"), { target: { value: "typed" } });
+    fireEvent.change(screen.getByLabelText("count"), { target: { value: "3" } });
+
+    await chooseTemplate("review");
+    expect((screen.getByLabelText("topic") as HTMLInputElement).value).toBe("triage");
+    expect(screen.getByRole("switch", { name: "draft" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.queryByLabelText("count")).toBeNull();
+
+    await chooseTemplate("dev");
+    expect((screen.getByLabelText("topic") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("count") as HTMLInputElement).value).toBe("");
+    expect(screen.queryByRole("switch", { name: "draft" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("count"), { target: { value: "5" } });
+
+    await chooseTemplate("review");
+    const submit = screen.getByRole("button", { name: "Create workspace" }) as HTMLButtonElement;
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect(mocks.preflight).toHaveBeenCalledWith({
+        input: {
+          template: "workspaces/review",
+          inputs: [
+            { key: "topic", value: "triage" },
+            { key: "draft", value: "true" },
+          ],
+        },
+      }, { errorNotification: false }),
+    );
+    expect(mocks.create).not.toHaveBeenCalled();
+
+    // The chosen template's preset seeds its inputs afresh and only its inputs are submitted: this holds
+    // with and without the dialog unregistering what it hides, and pins the dialog across that change.
+    await chooseTemplate("dev");
+    expect((screen.getByLabelText("count") as HTMLInputElement).value).toBe("");
+    expect(screen.queryByRole("switch", { name: "draft" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("topic"), { target: { value: "dev topic" } });
+    await waitFor(() => expect(submit.disabled).toBe(false));
+    fireEvent.click(submit);
+    await waitFor(() =>
+      expect(mocks.preflight).toHaveBeenLastCalledWith({
+        input: { template: "workspaces/dev", inputs: [{ key: "topic", value: "dev topic" }] },
+      }, { errorNotification: false }),
+    );
+  });
 });
+
+// The app's providers a form dialog renders under: the router and ModalsHost it guards and asks through.
+const { Provider } = createUiTestProviders({ router: true });
 
 function renderDialog(): ReturnType<typeof render> {
   return render(
     <AppRuntimeProvider runtime={{ widgets: defaultWidgets, routeHref: createRouteHref([{ name: "operator.workspaces.detail", path: "/operator/workspaces/$name" }]) }}>
-      <WorkspaceCreateDialog open onOpenChange={vi.fn()} />
+      <ToastProvider><WorkspaceCreateDialog open onOpenChange={vi.fn()} /></ToastProvider>
     </AppRuntimeProvider>,
-    { wrapper: ToastProvider },
+    { wrapper: Provider },
   );
 }
 

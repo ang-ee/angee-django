@@ -57,8 +57,9 @@ Use the conventions of the framework that owns the scoped code. Look hardest for
 
 ## Step 3 — verify, don't assume
 
-Read the actual code and cite `path:line`. Verify every claim firsthand; you may run
-the relevant checks from `docs/checks.md` to ground a finding rather than guess. Prefer a few high-confidence, specific findings over many vague ones. Be
+Read the actual code and cite `path:line`. Independently assess the implementation
+and supplied evidence under the [verification policy](../../docs/checks.md#verification-policy).
+Prefer a few high-confidence, specific findings over many vague ones. Be
 skeptical and do not praise. If a recommendation might misread a framework idiom or a
 deliberate design, flag that uncertainty instead of asserting.
 

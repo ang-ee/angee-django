@@ -1,6 +1,6 @@
 // Additive REBAC extension — contributes to a definition owned by another addon.
 // @rebac_package: extcontrib
-// @rebac_schema_revision: 9
+// @rebac_schema_revision: 11
 
 // `scopedemo/doc` is owned by `tests.scopedemo`; this fragment contributes a
 // `reviewer` relation and unions it into the `read` arm without editing the
@@ -12,76 +12,15 @@ definition scopedemo/doc {
     permission read = reviewer
 }
 
-// The record owns its read gate; source evidence never grants conversation read.
-// The record lends its chatter thread read, which the inbox never lists.
-definition messaging/thread {
-    relation chatter_record: chatterdemo/doc // rebac:field={"path":"attachments__chatterdemo_chatterdoc","filters":{"attachments__role":"chatter"}}
-
-    permission chatter_read = chatter_record->read
-}
-
-// Account actions follow the bound team's live roster. Preview authority stays
-// with IAM's platform-admin rule; this fragment contributes no preview arm.
-// The role manages people: `list` admits it to the whole directory and to every
-// account's restricted fields. `write` reaches only the name fields: IAM's
-// field gates keep identity, credential and authority columns with administrators.
-definition auth/user {
-    relation manager: extcontrib/role // rebac:const=manager
-
-    permission create = manager->effective_member
-    permission list = manager->effective_member
-    permission write = manager->effective_member
-    permission issue_password = manager->effective_member
-    permission reset_password = manager->effective_member
-    permission set_active = manager->effective_member
-    permission rename = manager->effective_member
-}
-
-// The role is elevated: its holders' accounts are protected from account verbs,
-// including other managers'.
-definition iam/protected {
-    relation manager: extcontrib/role // rebac:const=manager
-
-    permission member = manager->effective_member
-}
-
-// Decision access follows the concerned record's live permissions.
+// Decision access follows the concerned record's live permissions. A user a
+// question names in `managed_user` is one its owner manages there: neither the
+// assignee arm nor the administrator arm reaches them for `act`, only an
+// `owner_eligible` arm does, while their read stays.
 definition decisions/decision {
     relation concerned_record: extcontrib/record // rebac:field=records__extcontrib_record
+    relation managed_user: auth/user
 
     permission owner_eligible = concerned_record->write
+    permission owner_managed = managed_user
     permission read = concerned_record->read
-}
-
-// A consumer makes record types attachable and bindable: one relation per type,
-// backed by the edge's GenericForeignKey, over the type's canonical model (an
-// MTI child is reached through its typed parent). Drives, vaults and the MTI
-// demo stand in for product records in the edge tests.
-definition storage/file_attachment {
-    relation drive: storage/drive // rebac:field=target
-    relation mti_parent: mtidemo/parent // rebac:field=target
-
-    permission target_write = drive->write + mti_parent->write
-}
-
-definition knowledge/record_binding {
-    relation record_vault: knowledge/vault // rebac:field=target
-    relation mti_parent: mtidemo/parent // rebac:field=target
-
-    permission target_read = record_vault->read + mti_parent->read
-    permission target_write = record_vault->write + mti_parent->write
-}
-
-// The gated chatter demo record retains source conversations under its writers
-// and takes record tasks under its readers and writers.
-definition messaging/thread_attachment {
-    relation chatter_doc: chatterdemo/doc // rebac:field=target
-
-    permission target_write = chatter_doc->write
-}
-
-definition projects/task {
-    relation subject_chatter_doc: chatterdemo/doc // rebac:field=subject
-    permission subject_read = subject_chatter_doc->read
-    permission subject_write = subject_chatter_doc->write
 }
