@@ -1089,9 +1089,12 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   status and long-text hero placement; a pane's description must not jump above
   the sheet. Addon contributions place occasional settings in panes instead of
   extending the primary sheet indefinitely. Panes come in strip order: the editable lines when no
-  `<Group lines>` places them in the sheet, then the saved-record tabs left after
-  `visibleWhen`, permissions and the record's implementation, then pane groups; all
-  share one id namespace. Two or more panes get one measured strip: excess panes
+  `<Group lines>` places them, then the saved-record tabs left after
+  `visibleWhen`, permissions and the record's implementation, then pane groups in
+  their declared order; all share one id namespace. A form whose lines should not
+  lead declares them as a pane group, `<Group lines pane="lines" label=…>`: the
+  lines are that pane, where it is declared among the pane groups. A `lines`
+  group without `pane` places them in the sheet. Two or more panes get one measured strip: excess panes
   move into More, and the selected pane stays visible when it fits. Reuse
   `useOverflowCount` and native Tabs/DropdownMenu behavior, never a local clipping
   or overflow algorithm. One pane renders without a strip,
@@ -2693,7 +2696,8 @@ choices and help, and `readOnlyWhen` locks a cell on the rows the domain says
 carry no such fact (a section row has no price). `<Group label lines />` places the lines as a section; carried
 by a `<model>#sections` child it narrows like any section, so a product keeps only
 the lines on its route with `only` under `when`, and narrowed away they are gone.
-Undeclared, the lines trail the form. A record with a life of its own (its own verbs, revision,
+With `pane` the group is the lines pane, in its declared place among the form's
+pane groups. Undeclared, the lines trail the form as its first pane. A record with a life of its own (its own verbs, revision,
 pages or references from elsewhere) is an associated record and stays an
 embedded list, however small or ordered it is. Never split one owned collection
 into several lists to protect some of its rows; lock those rows instead. See

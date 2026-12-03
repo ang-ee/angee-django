@@ -45,7 +45,6 @@ import {
   FormViewRecordHeader,
   FormViewSheet,
 } from "./form-view-body";
-import { EDITABLE_LINES_SECTION } from "./form-view-model";
 import type { EditableLineSupplementalColumn, EditableLinesProps } from "./EditableLines";
 import { recordRepresentationValue, titleText } from "./form-view-model";
 import { useRuntimeViewAs } from "../../runtime";
@@ -308,7 +307,7 @@ function FormViewContent({ surface, ...props }: FormViewProps & {
   const paneContent = (pane: FormViewPane): React.ReactNode => {
     if (awaitingRecord || recordTabPending) return null;
     const active = activeRecordTab === pane.id;
-    if (pane.id === EDITABLE_LINES_SECTION) return <FormViewLines surface={surface} {...lineProps} />;
+    if (pane.id === surface.linesPane) return <FormViewLines surface={surface} {...lineProps} />;
     const paneSection = surface.paneSections.find((section) => section.pane === pane.id);
     if (paneSection) return <FormViewPaneGroup surface={surface} section={paneSection} />;
     const tab = recordTabById.get(pane.id);
@@ -330,7 +329,7 @@ function FormViewContent({ surface, ...props }: FormViewProps & {
   const paneRegions = panes.map((pane) => {
     const paneClass = fullBleed(pane) ? "flex min-h-0 flex-1 flex-col overflow-hidden pt-0" : cn(FORM_VIEW_COLUMN_CLASS, "pt-3 pb-12");
     // The lines pane stays mounted so its draft rows and their errors survive switching panes.
-    const keepMounted = pane.id === EDITABLE_LINES_SECTION || recordTabById.get(pane.id)?.keepMounted;
+    const keepMounted = pane.id === surface.linesPane || recordTabById.get(pane.id)?.keepMounted;
     return <Tabs.Panel key={pane.id} value={pane.id} keepMounted={keepMounted} className={paneClass}
       render={tabbed ? undefined : ({ ref, children }) => <div ref={ref} className={paneClass}>{children}</div>}>
       <ControlBandProvider host={undefined}>{renderPane(pane)}</ControlBandProvider>

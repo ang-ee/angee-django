@@ -227,14 +227,18 @@ export interface FormViewSurface
   titleFieldMessages: readonly string[];
   statusField: FieldDescriptor | undefined;
   bodyField: FieldDescriptor | undefined;
-  /** The sheet's sections, always shown; a declared `lines` group holds the editable lines. */
+  /** The sheet's sections, always shown; a declared `lines` group that is no pane holds the editable lines. */
   sections: readonly FormSectionModel[];
-  /** The declared `pane` groups, each filling its own pane beneath the sheet. */
+  /** The declared `pane` groups, each filling its own pane beneath the sheet; a `lines` group among them is the lines pane. */
   paneSections: readonly FormSectionModel[];
   /** The trailing editable lines' pane label. */
   linesLabel: React.ReactNode;
-  /** The lines trail the form as its first pane: none of its sections, admitted or not, declares them. */
-  linesTrailing: boolean;
+  /**
+   * The pane holding the editable lines: the reserved one when they trail the form as its first
+   * pane (none of its sections, admitted or not, declares them), a declared `lines` group's own
+   * `pane` where it is declared, and none while the sheet holds them or the form edits none.
+   */
+  linesPane: string | undefined;
   railGroups: readonly RecordRailGroupProps[];
   subtitleParts: readonly React.ReactNode[];
   declaredActions: readonly RecordActionDescriptor[];
@@ -846,8 +850,10 @@ export function useFormViewSurface({
   // A `pane` group fills its own pane beneath the sheet; every other section is the sheet. A pane with
   // nothing to show is no pane, as the sheet renders nothing for an empty section (`isEmptySection`).
   const sections = React.useMemo(() => shownSections.filter((section) => section.pane === undefined), [shownSections]);
+  // The lines section declares no field and no content of its own: its pane holds the editable lines.
   const paneSections = React.useMemo(
-    () => shownSections.filter((section) => section.pane !== undefined && !isEmptySection(section)),
+    () => shownSections.filter((section) => section.pane !== undefined
+      && (section.key === EDITABLE_LINES_SECTION || !isEmptySection(section))),
     [shownSections],
   );
   const subtitleParts = React.useMemo(
@@ -873,6 +879,8 @@ export function useFormViewSurface({
   );
   const linesLabel = linesTabLabel ?? t("lines.section");
   const linesTrailing = save.linesActive && !linesDeclared;
+  const linesPane = linesTrailing ? EDITABLE_LINES_SECTION
+    : paneSections.find((section) => section.key === EDITABLE_LINES_SECTION)?.pane;
   const visibleDeleteAction =
     readOnly || deleteAction === undefined ||
     !canDeleteRecord(dataResource, save.displayRecord, deleteAction.canDelete) ||
@@ -897,14 +905,19 @@ export function useFormViewSurface({
       }];
     }),
     paneSections.map((section) => section.pane!),
+    linesTrailing ? undefined : linesPane,
   );
   // The record's own fields are the sheet unless a group is declared as a pane; panes beneath it
-  // hold the trailing editable lines first, then its saved-record tabs, then the pane groups'
-  // secondary facts.
+  // hold the trailing editable lines first, then its saved-record tabs, then the pane groups in
+  // their declared order: secondary facts, and the lines where a `lines` group is one of them.
   const panes: readonly FormViewPane[] = [
     ...(linesTrailing ? [{ id: EDITABLE_LINES_SECTION, label: linesLabel }] : []),
     ...recordTabList,
-    ...paneSections.map((section) => ({ id: section.pane!, label: section.label ?? section.pane!, badge: section.badge })),
+    ...paneSections.map((section) => ({
+      id: section.pane!,
+      label: section.label ?? (section.key === EDITABLE_LINES_SECTION ? linesLabel : section.pane!),
+      badge: section.badge,
+    })),
   ];
   // A routed, chosen or default pane that is not visible (dropped by `visibleWhen`, a permission
   // or a create form, or an unknown id) falls back to the first pane without writing it back.
@@ -912,14 +925,14 @@ export function useFormViewSurface({
   const pendingFocusRef = React.useRef<{ path: string; recordTabId?: string } | null>(null);
   const focusPanesRef = useLatestRef({
     paneIds: panes.map((pane) => pane.id),
-    linesPane: linesTrailing,
+    linesPane,
     fieldPanes: new Map(paneSections.flatMap((section) => section.fields.map((field) => [field.name, section.pane!] as const))),
   });
   const [focusRequest, setFocusRequest] = React.useState(0);
   const [requestedFocusPath, setRequestedFocusPath] = React.useState<string | null>(null);
   /**
    * Bring the field at `path` into sight, and move no focus: select the pane that holds it (the
-   * visible pane `options.recordTabId` names, else the trailing lines for a path under the lines
+   * visible pane `options.recordTabId` names, else the lines pane for a path under the lines
    * field, else the pane group declaring it; none for a field the sheet shows), and name it to the
    * sheet's sections (`requestedFocusPath`) so a collapsed one holding it opens. The one owner of
    * which pane holds a field, and the only thing that selects a pane for a refused save; returns the
@@ -931,7 +944,7 @@ export function useFormViewSurface({
       && (path === save.linesField || path.startsWith(`${save.linesField}.`));
     // The sheet always shows; only a field in a pane selects that pane.
     const target = options?.recordTabId && paneIds.includes(options.recordTabId) ? options.recordTabId
-      : linesPane && linePath ? EDITABLE_LINES_SECTION : fieldPanes.get(path);
+      : linesPane !== undefined && linePath ? linesPane : fieldPanes.get(path);
     setRequestedFocusPath(path);
     // A lone pane is the one shown, with no strip: selecting it would only write its id for the caller.
     if (target !== undefined && paneIds.length > 1) setActiveRecordTab(target);
@@ -982,7 +995,7 @@ export function useFormViewSurface({
     sections,
     paneSections,
     linesLabel,
-    linesTrailing,
+    linesPane,
     railGroups: visibleRailGroups,
     subtitleParts,
     declaredActions,
@@ -1029,11 +1042,13 @@ function mergeRecordTabs(
   declared: readonly RecordTabDescriptor[],
   contributed: readonly RecordTabDescriptor[],
   groupPanes: readonly string[],
+  linesGroupPane: string | undefined,
 ): readonly RecordTabDescriptor[] {
   const tabs =
     contributed.length === 0 ? declared : [...declared, ...contributed];
-  // All panes share one id namespace; the lines pane's id stays reserved even when absent.
-  const seen = new Set<string>([EDITABLE_LINES_SECTION]);
+  // All panes share one id namespace. The lines pane's reserved id is no other pane's, even when the
+  // lines are absent; only a `lines` group that is a pane, listed among `groupPanes`, may take it.
+  const seen = new Set<string>(linesGroupPane === EDITABLE_LINES_SECTION ? [] : [EDITABLE_LINES_SECTION]);
   for (const id of [...groupPanes, ...tabs.map((tab) => tab.id)]) {
     if (seen.has(id)) {
       throw new Error(`FormView received duplicate record tab id "${id}".`);
