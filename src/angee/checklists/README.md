@@ -195,11 +195,20 @@ record's results through the survivor's redirect group.
 
 ## Timeline
 
-Recorded results appear on the record's timeline as `checklists.result`. The
-timeline is a chronology: it lists every result its reader may read, each row
-authorized on its own. A result hidden by its evidence is absent there, while an
-older readable result of the same item still appears, unlike the status rule,
-which shows only the latest.
+A record's checks are one line on its timeline, kind `checklists.result`. A round
+is the results recorded at one content token; twenty checks run together would
+otherwise be twenty lines and bury what else happened. The line is the newest
+result its reader may read. It counts the round's statuses in words ("11 passed,
+2 worth a look, 7 not settled") and names the checks that need attention, by
+status, strongest first. A round of one result reads as that result, with its
+detail. Every earlier result, of this round and of earlier ones, folds under the
+line as a count.
+
+Each result is still authorized on its own. A result hidden by its evidence is
+left out of the reader's count, while an older readable result of the same item
+counts in its place, unlike the status rule, which shows only the latest. The
+status words are `ChecklistStatus`'s labels, the same a reader meets on the
+checklist itself.
 
 ## Web
 

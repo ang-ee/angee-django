@@ -9,13 +9,13 @@ from django.db import models
 
 
 class ChecklistStatus(models.TextChoices):
-    """The closed outcome vocabulary of one checklist item."""
+    """The closed outcome vocabulary of one checklist item, each named as a reader meets it."""
 
     PASSED = "passed", "Passed"
-    RISK = "risk", "Risk"
-    CONFLICT = "conflict", "Conflict"
-    UNRESOLVED = "unresolved", "Unresolved"
-    NOT_CHECKED = "not_checked", "Not checked"
+    RISK = "risk", "Worth a look"
+    CONFLICT = "conflict", "Doesn't match"
+    UNRESOLVED = "unresolved", "Not settled"
+    NOT_CHECKED = "not_checked", "Not checked yet"
     NOT_APPLICABLE = "not_applicable", "Not applicable"
 
 

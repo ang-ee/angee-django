@@ -50,13 +50,14 @@ from angee.checklists.managers import (
 from angee.checklists.models import ChecklistMixin
 from angee.checklists.schema import ChecklistNode, ChecklistResultChangeGate, resource_filters
 from angee.checklists.signals import checklist_completed
-from angee.checklists.timeline import ChecklistResultKind
+from angee.checklists.timeline import KIND, ChecklistResultKind
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.graphql.node import AngeeNode
 from angee.graphql.testing.documents import execute_schema, measure_graphql_document, result_data
 from angee.graphql.testing.publishing import capture_broadcasts
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin, create_user
+from angee.timeline.reading import Timeline
 
 ChecklistEvidence = apps.get_model("checklists", "ChecklistEvidence")
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
@@ -862,6 +863,40 @@ def test_a_result_change_reaches_its_records_readers_without_the_result(
             continue
         assert event is not None and event.id == "" and event.changed_values is None
         assert [{"model": ref.model, "id": ref.id} for ref in event.related_records] == [inspection]
+
+
+def test_the_timeline_shows_a_records_checks_as_one_line_for_its_newest_round(world: Any) -> None:
+    def checks(actor: Any) -> tuple[Any, int]:
+        page = Timeline(world.inspection, actor).page()
+        (line,) = [entry for entry in page.entries if entry.kind == KIND]
+        (total,) = [kind.count for kind in page.kinds if kind.id == KIND]
+        assert total == 1
+        return line, sum(child.count for child in line.children if child.kind == KIND)
+
+    _record(world, "owner", "passed")
+    _record(world, "signature", "risk", "Signature smudged.")
+    _record(world, "totals", "conflict", "Totals differ.", evidence=(world.hidden,))
+    _record(world, "marker", "unresolved", "Marker unreadable.")
+    line, folded = checks(world.writer)
+    assert line.title == "1 passed, 1 doesn't match, 1 worth a look, 1 not settled"
+    assert line.detail == "Doesn't match: Totals agree · Worth a look: Signature present · Not settled: Printed marker"
+    assert folded == 3
+
+    # A reader counts what they may read: the auditor cannot read the evidence behind the conflict.
+    line, folded = checks(world.auditor)
+    assert line.title == "1 passed, 1 worth a look, 1 not settled"
+    assert line.detail == "Worth a look: Signature present · Not settled: Printed marker"
+    assert folded == 2
+
+    # A later round is the line; the earlier one folds under it. A round of one result reads as that result.
+    with system_context(reason="tests.checklists.content"):
+        Inspection.objects.filter(pk=world.inspection.pk).update(notes="Revised survey")
+    _record(world, "owner", "passed", "Owner confirmed.")
+    line, folded = checks(world.writer)
+    assert (line.title, line.detail, folded) == ("Owner known: Passed", "Owner confirmed.", 4)
+    _record(world, "totals", "passed")
+    line, folded = checks(world.writer)
+    assert (line.title, line.detail, folded) == ("2 passed", "", 5)
 
 
 def test_the_timeline_is_a_chronology_of_each_readable_result(world: Any) -> None:
