@@ -53,10 +53,12 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
   }
   if (content.length > 1) throw new Error("Multiple Knowledge page content presentations.");
   const Content = !detail.is_trashed ? content[0]?.content : undefined;
-  const render: KnowledgePageContentProps["render"] = (presentation) => <WikilinkProvider resolve={(title) => {
-    const pageTitle = title.split("#", 1)[0]!.trim();
-    const target = detail.wikilinks.find((link) => link.title === pageTitle)?.page;
-    return target ? { broken: false, href: href("knowledge.page", { id: target }) } : { broken: true };
+  const render: KnowledgePageContentProps["render"] = (presentation) => <WikilinkProvider resolve={(title, fragment) => {
+    const target = detail.wikilinks.find((link) => link.title === title)?.page;
+    if (!target) return { broken: true };
+    const pageHref = href("knowledge.page", { id: target });
+    const anchor = fragment ? `#${encodeURIComponent(fragment)}` : "";
+    return { broken: false, href: pageHref + anchor };
   }}>
     {readError}
     <Form key={pageId} resource={PAGE_MODEL} id={pageId} headerDensity="compact"

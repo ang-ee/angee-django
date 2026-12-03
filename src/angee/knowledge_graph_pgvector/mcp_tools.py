@@ -1,4 +1,4 @@
-"""Related-page MCP reads use the same actor-scoped GraphQL operation."""
+"""MCP evidence reads use actor-scoped GraphQL operations."""
 
 from fastmcp import FastMCP
 
@@ -9,6 +9,32 @@ def register(server: FastMCP) -> None:
     register_graphql_tools(
         server,
         [
+            GraphQLTool(
+                operation="search_sources",
+                schema="console",
+                name="search_sources",
+                args=("query",),
+                limit_arg="first",
+                fields=(
+                    (
+                        "hits",
+                        (
+                            "id",
+                            "rank",
+                            "kind",
+                            "text",
+                            "field",
+                            "heading_path",
+                            "start",
+                            "end",
+                            ("citation", ("model", "id", "title")),
+                        ),
+                    ),
+                    "truncated",
+                    ("failures", ("backend", "arm", "message")),
+                ),
+                description="Search current readable source passages by full-text and embedding similarity.",
+            ),
             GraphQLTool(
                 operation="related_pages",
                 name="related_pages",

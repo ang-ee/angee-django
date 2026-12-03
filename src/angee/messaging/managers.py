@@ -83,12 +83,13 @@ from angee.base.querysets import (
     AngeeUnscopedQuerySet,
     MergeableQuerySet,
     MergeableUnscopedQuerySet,
+    query_batch_size,
     row_lock_queryset,
 )
 from angee.base.refs import generic_pointer_model, generic_pointer_target
 from angee.base.search import SEARCH_CONFIG, stamp_search_vector
 from angee.base.serialization import STRINGIFIED_JSON, canonical_json, strip_null_bytes
-from angee.base.signals import mute_changes
+from angee.base.signals import mute_changes, publish_change
 from angee.graphql.actions import ActionResult, ActionSelectionInput, many_actions, validate_action_selection
 from angee.integrate.errors import IntegrationError, doubling_backoff, safe_integration_failure
 from angee.integrate.impl import LiveBridgeImpl
@@ -301,6 +302,12 @@ class ChannelQuerySet[ChannelT: Channel](IntegrationQuerySet[ChannelT]):
         return models.Q(
             backend_class__in=self._outbound_email_backends(backend_class), lifecycle=IntegrationLifecycle.CONNECTED,
         )
+
+    def public_backend_keys(self) -> tuple[str, ...]:
+        """Channel implementations intended for user-visible messages."""
+
+        field = self.model.backend_class.field
+        return tuple(key for key in field.registered_keys() if not field.resolve_class(key).system_only)
 
     def _outbound_email_backends(self, backend_class: str | None) -> list[str]:
         """Configured email implementations people send from, in the channel's declared registry."""
@@ -5631,6 +5638,36 @@ PartUnscopedManager = AngeeUnscopedManager.from_queryset(PartUnscopedQuerySet)
 class PartQuerySet[PartT: Part](_PartContentWrites[PartT], AngeeQuerySet[PartT]):
     """Chainable read scopes for message body parts."""
 
+    BODY_FIELDS = frozenset({"message", "parent", "position", "role", "type", "fragment"})
+
+    def update(self, **fields: Any) -> int:
+        """Publish both parents of each changed Part, including native bulk-update batches."""
+
+        if self.query.is_sliced or self.query.combinator or not (
+            self.BODY_FIELDS.intersection(name.removesuffix("_id") for name in fields)
+        ):
+            return super().update(**fields)
+        limit = query_batch_size(self)
+        stored = self.model._base_manager.using(self.db)
+        message_model = self.model.message.field.related_model
+        assert message_model is not None
+        count = 0
+        with transaction.atomic(using=self.db):
+            eligible = self.scoped_for_aggregate()
+            old = eligible.order_by("pk").select_for_update().values_list("pk", "message_id")
+            for batch in batched(old.iterator(chunk_size=limit), limit):
+                ids, parents = zip(*batch, strict=True)
+                selected = self.filter(pk__in=ids)
+                changed = super(PartQuerySet, selected).update(**fields)
+                count += changed
+                if not changed:
+                    continue
+                messages = set(parents)
+                messages.update(stored.filter(pk__in=ids).values_list("message_id", flat=True))
+                for message in message_model._base_manager.using(self.db).filter(pk__in=messages).order_by("pk"):
+                    publish_change(message, action="update", update_fields=("parts",), broadcast=False)
+        return count
+
     def inbox(self) -> Self:
         """Return the parts of ``MessageQuerySet.inbox`` messages.
 
@@ -5716,6 +5753,69 @@ class PartQuerySet[PartT: Part](_PartContentWrites[PartT], AngeeQuerySet[PartT])
 
 
 _PartManagerBase = AngeeManager.from_queryset(PartQuerySet)
+
+
+class _PlainMessageBody(models.Func):
+    """Depth-first reading order, including orphan components and cycles."""
+
+    output_field = models.TextField()
+    arity = 1
+
+    def __init__(self, message_id: models.Expression, parts_table: str, fragments_table: str) -> None:
+        super().__init__(message_id)
+        self.parts_table = parts_table
+        self.fragments_table = fragments_table
+
+    def as_sql(self, compiler: Any, connection: Any, **extra_context: Any) -> tuple[str, list[Any]]:
+        message, params = compiler.compile(self.source_expressions[0])
+        quote = connection.ops.quote_name
+        parts = quote(self.parts_table)
+        fragments = quote(self.fragments_table)
+        if connection.vendor == "postgresql":
+            rank = "LPAD(CAST(s.rank AS text), 20, '0')"
+            unseen = "STRPOS(t.visited, '/' || CAST(s.id AS text) || '/') = 0"
+        elif connection.vendor == "sqlite":
+            rank = "printf('%%020d', s.rank)"
+            unseen = "INSTR(t.visited, '/' || CAST(s.id AS text) || '/') = 0"
+        else:
+            raise NotSupportedError("The plain message body supports PostgreSQL and SQLite.")
+        content = f"""
+            SELECT f.text, p.path FROM evidence p
+            JOIN siblings s ON s.id = p.id
+            JOIN {fragments} f ON f.id = s.fragment_id
+            WHERE s.role = %s AND s.type = %s
+        """
+        aggregate = (
+            f"SELECT STRING_AGG(text, %s ORDER BY path) FROM ({content}) body"
+            if connection.vendor == "postgresql"
+            else f"SELECT GROUP_CONCAT(text, %s) FROM ({content} ORDER BY p.path) body"
+        )
+        return f"""(
+            WITH RECURSIVE siblings AS (
+                SELECT id, parent_id, fragment_id, role, type,
+                    ROW_NUMBER() OVER (ORDER BY COALESCE(parent_id, -1), position, id) AS rank
+                FROM {parts} WHERE message_id = {message}
+            ), rooted(id, path) AS (
+                SELECT s.id, {rank} FROM siblings s WHERE s.parent_id IS NULL
+                UNION ALL
+                SELECT s.id, t.path || '/' || {rank}
+                FROM siblings s JOIN rooted t ON t.id = s.parent_id
+            ), remaining AS (
+                SELECT s.* FROM siblings s
+                WHERE NOT EXISTS (SELECT 1 FROM rooted WHERE rooted.id = s.id)
+            ), unrooted(id, path, visited) AS (
+                SELECT s.id, {rank}, '/' || CAST(s.id AS text) || '/' FROM remaining s
+                UNION ALL
+                SELECT s.id, t.path || '/' || {rank}, t.visited || CAST(s.id AS text) || '/'
+                FROM remaining s JOIN unrooted t ON t.id = s.parent_id
+                WHERE {unseen}
+            ), evidence AS (
+                SELECT id, path FROM rooted
+                UNION ALL
+                SELECT id, MIN(path) FROM unrooted GROUP BY id
+            )
+            SELECT COALESCE(({aggregate}), '')
+        )""", [*params, PartManager.BODY_SEPARATOR, "body", "text/plain"]
 
 
 class PartManager[PartT: Part](_PartManagerBase[PartT]):
@@ -5807,40 +5907,12 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
             and (fragment := part.fragment) is not None
         )
 
-    def plain_body_sql(self, message_id_sql: str, *, connection: Any) -> tuple[str, list[Any]]:
-        """Project the tree reader's plain body in SQL for a trusted message-id expression.
+    def plain_body_expression(self, message_id: models.Expression) -> models.Expression:
+        """Correlate the canonical plain BODY document with a Message query."""
 
-        Sibling ranks order each depth-first path by (position, pk). Only rooted
-        parts of this message participate, matching reading_order_for_message's
-        treatment of foreign parents and unrooted cycles. SQL consumers supply
-        identifiers/expressions, never user text; the separator is a bound value.
-        The aggregate's own ORDER BY fixes the join order on every backend,
-        which needs Django's aggregate ORDER BY feature (SQLite 3.44+).
-        """
-
-        if not connection.features.supports_aggregate_order_by_clause:
-            raise NotSupportedError("The plain-body projection needs ordered string aggregation.")
-        quote = connection.ops.quote_name
-        parts = quote(self.model._meta.db_table)
-        fragment_model = self.model.fragment.field.related_model
-        assert fragment_model is not None
-        fragments = quote(fragment_model._meta.db_table)
-        rank = "printf('%%020d', sibling_rank)" if connection.vendor == "sqlite" else (
-            "LPAD(CAST(sibling_rank AS text), 20, '0')"
-        )
-        aggregate = (
-            f"SELECT STRING_AGG(f.text, %s ORDER BY t.path) FROM tree t "
-            f"JOIN {fragments} f ON f.id = t.fragment_id WHERE t.role = 'body' AND t.type = 'text/plain'"
-        )
-        return f"""(WITH RECURSIVE siblings AS (
-            SELECT p.*, ROW_NUMBER() OVER (PARTITION BY parent_id ORDER BY position, id) AS sibling_rank
-            FROM {parts} p WHERE message_id = {message_id_sql}
-        ), tree AS (
-            SELECT id, fragment_id, role, type, {rank} AS path FROM siblings WHERE parent_id IS NULL
-            UNION ALL
-            SELECT s.id, s.fragment_id, s.role, s.type, t.path || '/' || {rank}
-            FROM siblings s JOIN tree t ON s.parent_id = t.id
-        ) SELECT COALESCE(({aggregate}), ''))""", [self.BODY_SEPARATOR]
+        fragment = self.model.fragment.field.related_model
+        assert fragment is not None
+        return _PlainMessageBody(message_id, self.model._meta.db_table, fragment._meta.db_table)
 
     def create(self, **fields: Any) -> PartT:
         """Bound source text and discard malformed Content-IDs before writing.
@@ -5868,8 +5940,8 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
     def reading_order_for_message(self, message: Message) -> list[Part]:
         """Return ``message`` parts flattened in depth-first reading order.
 
-        Roots and siblings sort by ``(position, str(sqid))``. Unreachable
-        orphan/cycle components follow in ``(parent_id, position, str(sqid))``
+        Roots and siblings sort by ``(position, pk)``. Unreachable
+        orphan/cycle components follow in ``(parent_id, position, pk)``
         order, visiting each row once. See the manager's read/cache contract.
         """
 
@@ -5879,7 +5951,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
             key=lambda part: (
                 -1 if part.parent_id is None else part.parent_id,
                 part.position,
-                str(part.sqid),
+                part.pk,
             ),
         )
         return self._walk_parts(roots, siblings, seen=set())
@@ -5994,7 +6066,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
             if parent is not None:
                 parent_field.set_cached_value(part, parent)
         for rows in siblings.values():
-            rows.sort(key=lambda part: (part.position, str(part.sqid)))
+            rows.sort(key=lambda part: (part.position, part.pk))
         return by_id, siblings
 
     @staticmethod

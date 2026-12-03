@@ -755,6 +755,7 @@ def test_party_graph_projects_visible_typed_relationships(db: Any) -> None:
     nodes = {node["id"]: node for node in graph["nodes"]}
     assert set(nodes) == {center.sqid, visible.sqid, untracked_target}
     assert nodes[untracked_target]["title"] == "Untracked mentor"
+    assert nodes[untracked_target]["meta"]["record_id"] == untracked.sqid
     edges = {edge["id"]: edge for edge in graph["edges"]}
     assert set(edges) == {tracked.sqid, untracked.sqid}
     assert edges[tracked.sqid]["target"] == visible.sqid

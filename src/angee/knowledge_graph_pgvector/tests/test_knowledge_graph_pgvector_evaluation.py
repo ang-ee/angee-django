@@ -2,25 +2,28 @@
 
 import json
 from io import StringIO
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from django.apps import apps
 from django.core.management import call_command
 from django.core.management.base import CommandError
 from django.db import connection
-from rebac import actor_context
+from rebac import actor_context, system_context
 
 from angee.iam.testing import create_user
 from angee.knowledge.retrieval import MAX_SEARCH_PAGE_SIZE, RetrievalHit, RetrievalResult
 from angee.knowledge.testing import vault_for
 from angee.knowledge_graph_pgvector.evaluation import GoldenSet, RetrievalMetrics, evaluate
 from angee.knowledge_graph_pgvector.retrieval import RETRIEVAL_ARMS, PgvectorRetrievalBackend
-from angee.knowledge_graph_pgvector.tests.support import graph_page
+from angee.knowledge_graph_pgvector.tests.support import rebuild_page
+
+Page = apps.get_model("knowledge", "Page")
+Vault = apps.get_model("knowledge", "Vault")
 
 pytestmark = [
-    pytest.mark.skipif(connection.vendor != "postgresql", reason="Requires PostgreSQL graph retrieval"),
+    pytest.mark.skipif(connection.vendor != "postgresql", reason="Requires PostgreSQL passage retrieval"),
     pytest.mark.django_db(transaction=True),
 ]
 
@@ -34,10 +37,11 @@ def test_metrics_deduplicate_pages_and_separate_recall_at_ten_from_reciprocal_ra
     assert RetrievalMetrics.measure([], {10}) == RetrievalMetrics(0, 0)
 
 
-def test_tiny_golden_fixture_reports_each_arm_and_multi_hop_category(graph_records, monkeypatch):
-    records = graph_records
-    first, _, _ = graph_page(records, "First expected", names=["Alpha"])
-    second, _, _ = graph_page(records, "Second expected", edges=[("Alpha", "Beta")])
+def test_tiny_golden_fixture_reports_each_arm_and_multi_hop_category(passage_records, monkeypatch):
+    records = passage_records
+    with actor_context(records.owner):
+        first = Page.objects.create_in(records.vault, title="First expected")
+        second = Page.objects.create_in(records.vault, title="Second expected")
     first_hit, second_hit = RetrievalHit(page=first, rank=1), RetrievalHit(page=second, rank=1)
     golden = GoldenSet.model_validate(
         {
@@ -55,13 +59,14 @@ def test_tiny_golden_fixture_reports_each_arm_and_multi_hop_category(graph_recor
                 arm: RetrievalResult(hits=([second_hit, first_hit] if arm == "vector" else [first_hit]))
                 for arm in RETRIEVAL_ARMS
             }
-        return {arm: RetrievalResult(hits=hits) for arm, hits in {
-            "vector": [first_hit],
-            "lexical": [],
-            "hybrid": [first_hit],
-            "hybrid+G0": [second_hit, first_hit],
-            "hybrid+G1": [second_hit, first_hit],
-        }.items()}
+        return {
+            arm: RetrievalResult(hits=hits)
+            for arm, hits in {
+                "vector": [first_hit],
+                "lexical": [],
+                "hybrid": [first_hit],
+            }.items()
+        }
 
     monkeypatch.setattr(PgvectorRetrievalBackend, "rankings", classmethod(rankings))
     with actor_context(records.owner):
@@ -71,8 +76,6 @@ def test_tiny_golden_fixture_reports_each_arm_and_multi_hop_category(graph_recor
         "vector": RetrievalMetrics(0.75, 0.75),
         "lexical": RetrievalMetrics(0.5, 0.5),
         "hybrid": RetrievalMetrics(0.75, 1),
-        "hybrid+G0": RetrievalMetrics(1, 1),
-        "hybrid+G1": RetrievalMetrics(1, 1),
     }
     assert result.by_category["multi_hop"]["vector"].recall_at_10 == 0.5
 
@@ -80,20 +83,15 @@ def test_tiny_golden_fixture_reports_each_arm_and_multi_hop_category(graph_recor
 @pytest.mark.parametrize(
     "extension,contents",
     [
-        ("json", '{"cases": [{"query": "Orion", "expected_pages": ["Orion design"], "category": "multi_hop"}]}'),
-        ("yaml", "cases:\n  - query: Orion\n    expected_pages: [Orion design]\n    category: multi_hop\n"),
+        ("json", '{"cases": [{"query": "Orion", "expected_pages": ["Release design"], "category": "multi_hop"}]}'),
+        ("yaml", "cases:\n  - query: Orion\n    expected_pages: [Release design]\n    category: multi_hop\n"),
     ],
 )
-def test_command_reads_json_or_yaml_and_reports_production_graph_rankings(
-    graph_records, monkeypatch, tmp_path, extension, contents
-):
-    records = graph_records
-    graph_page(records, "Orion design", edges=[("Orion", "Lyra")])
-    graph_page(records, "Lyra sensor", edges=[("Lyra", "Atlas")])
-    monkeypatch.setattr(
-        "angee.knowledge_graph_pgvector.retrieval.PgvectorRetrievalBackend.require_database", lambda: None,
-    )
-    monkeypatch.setattr(PgvectorRetrievalBackend, "lexical_arm", classmethod(lambda cls, *args, **kwargs: []))
+def test_command_reports_direct_rankings_from_json_or_yaml(passage_records, tmp_path, extension, contents):
+    records = passage_records
+    with actor_context(records.owner):
+        page = Page.objects.create_in(records.vault, title="Release design", body="Orion instrument revision")
+    rebuild_page(page)
     path = tmp_path / f"golden.{extension}"
     path.write_text(contents)
     output = StringIO()
@@ -108,16 +106,16 @@ def test_command_reads_json_or_yaml_and_reports_production_graph_rankings(
     result = json.loads(output.getvalue())
     assert result["queries"] == 1
     assert set(result["overall"]) == set(RETRIEVAL_ARMS)
-    assert result["overall"]["hybrid"]["recall_at_10"] == 0
-    assert result["overall"]["hybrid+G1"]["recall_at_10"] == 1
-    assert result["by_category"]["multi_hop"]["hybrid+G1"]["mrr"] > 0
+    assert result["overall"]["hybrid"]["recall_at_10"] == 1
+    assert result["by_category"]["multi_hop"]["lexical"]["mrr"] == 1
 
 
 def test_golden_validation_rejects_unreadable_or_ambiguous_expectations_before_provider_calls(
-    graph_records, monkeypatch, tmp_path
+    passage_records, monkeypatch, tmp_path
 ):
-    records = graph_records
-    graph_page(records, "Expected private", names=["Private"])
+    records = passage_records
+    with actor_context(records.owner):
+        Page.objects.create_in(records.vault, title="Expected private")
     golden = GoldenSet.model_validate({"cases": [{"query": "private", "expected_pages": ["Expected private"]}]})
     rankings = Mock(side_effect=AssertionError("Validate expectations before querying providers"))
     monkeypatch.setattr(PgvectorRetrievalBackend, "rankings", rankings)
@@ -135,14 +133,10 @@ def test_golden_validation_rejects_unreadable_or_ambiguous_expectations_before_p
             skip_checks=True,
         )
     other = vault_for(records.owner, name="Duplicate golden titles")
-    graph_page(records, "Expected private", names=["Private"], vault=other)
+    with system_context(reason="test.pgvector.evaluation_second_vault"):
+        Vault.objects.filter(pk=other.pk).update(retrieval_class="pgvector")
+    with actor_context(records.owner):
+        Page.objects.create_in(other, title="Expected private")
     with actor_context(records.owner), pytest.raises(ValueError, match="ambiguous"):
         evaluate(golden, [records.vault, other])
     rankings.assert_not_called()
-
-
-def test_shipped_golden_set_has_factoid_and_multi_hop_examples():
-    path = Path(__file__).resolve().parents[1] / "fixtures/golden.json"
-    golden = GoldenSet.read(path)
-    assert {case.category for case in golden.cases} == {"factoid", "multi_hop"}
-    assert any(len(case.expected_pages) > 1 for case in golden.cases)
