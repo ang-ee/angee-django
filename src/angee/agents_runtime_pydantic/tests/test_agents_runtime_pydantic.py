@@ -46,10 +46,12 @@ from pydantic_ai.toolsets import ApprovalRequiredToolset
 from pydantic_ai.toolsets.function import FunctionToolset
 from rebac import actor_context, current_actor, system_context
 
+from angee.agents.backends import InferenceDiagnostic
 from angee.agents.context import render_view_context
 from angee.agents.models import AgentLifecycle, MCPPlacement, RuntimeStatus, SessionStatus, TurnStatus
 from angee.agents.runtimes import ANTHROPIC_OAUTH_CLIENT_HEADERS, ANTHROPIC_OAUTH_SYSTEM_PREAMBLE
 from angee.agents.tasks import run_session
+from angee.agents.testing.providers import make_provider
 from angee.agents_integrate_anthropic.backend import AnthropicInferenceBackend
 from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
 from angee.agents_integrate_openai.backend import OpenAIInferenceBackend
@@ -854,6 +856,54 @@ def test_unsupported_approval_does_not_poison_native_model_history(
         assert continued.status == TurnStatus.COMPLETED
         assert continued.text == "After"
         assert session.status == SessionStatus.IDLE
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_native_thinking_only_output_limit_uses_safe_diagnostic(
+    monkeypatch: pytest.MonkeyPatch, bounded: bool,
+) -> None:
+    """A length finish with only reasoning settles once with the shared diagnostic."""
+
+    provider = make_provider("output-limit", backend_class="openai", material={"api_key": "private key"})
+    catalogue_model = apps.get_model("agents", "InferenceModel")(provider=provider, handle="gpt-4.1")
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        response = {"id": "completion", "created": 0, "model": "gpt-4.1"}
+        reasoning = {"role": "assistant", "reasoning_content": "Private provider reasoning"}
+        if bounded:
+            return httpx.Response(200, json={
+                **response,
+                "object": "chat.completion",
+                "choices": [{"index": 0, "finish_reason": "length", "message": reasoning}],
+            })
+        chunks = [
+            {**response, "object": "chat.completion.chunk", "choices": [
+                {"index": 0, "delta": reasoning, "finish_reason": None},
+            ]},
+            {**response, "object": "chat.completion.chunk", "choices": [
+                {"index": 0, "delta": {}, "finish_reason": "length"},
+            ]},
+        ]
+        events = "".join(f"data: {json.dumps(chunk)}\n\n" for chunk in chunks)
+        return httpx.Response(200, text=f"{events}data: [DONE]\n\n")
+
+    def client_class(**kwargs: Any) -> AsyncOpenAI:
+        return AsyncOpenAI(**kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)))
+
+    monkeypatch.setattr(OpenAIInferenceBackend, "async_client_class", staticmethod(client_class))
+    with system_context(reason="test selected inference deployment output limit"):
+        inference_model = catalogue_model.bind()
+    outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
+        prompt="Answer.", history=[], deferred=None, instructions="", inference_model=inference_model,
+        catalogue_model=catalogue_model, toolsets=[], limits=_usage_limits(), emit=lambda update: None,
+        deadline=monotonic() + 30, bounded=bounded,
+    )
+    assert outcome.kind == "failed"
+    assert outcome.error == InferenceDiagnostic.OUTPUT_LIMIT.message
+    assert not outcome.replay_state and not outcome.text
+    assert len(requests) == 1
 
 
 @pytest.mark.parametrize("expires", [False, True])
