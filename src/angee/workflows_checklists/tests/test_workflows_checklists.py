@@ -22,10 +22,10 @@ from angee.checklists.models import ChecklistMixin
 from angee.checklists.signals import checklist_completed
 from angee.decisions.contracts import Alternative, DecisionProposal, DecisionRequest
 from angee.timeline.reading import Timeline
-from angee.workflows.timeline import TimelineSelection
 from angee.workflows.runner import runner
 from angee.workflows.states import RunOrigin, RunStatus, StepRunStatus
 from angee.workflows.testing.drivers import decide, deliver_decision_wakes, run_until
+from angee.workflows.timeline import TimelineSelection
 from angee.workflows_checklists import refresh as refresh_module
 from angee.workflows_checklists.refresh import ChecklistRunBusy
 from angee.workflows_checklists.steps import UNCHECKED_DETAIL
