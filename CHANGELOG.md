@@ -31,7 +31,9 @@ live in code docstrings.
   the record beside the view (`useOpenBeside`) and the link still names the
   record's page. `FileBesideControl`, declared under a model's `#chrome`, is a
   header control that opens the record's file and does so by itself on a first
-  visit. `ChatterTabContent` gains `fill` and `width`; `setActiveTab` gains
+  visit. Reference rows in a pane and the Files group's rows open beside the
+  same way; `PaneRow` gains `onClick`, which runs before its link is followed.
+  `ChatterTabContent` gains `fill` and `width`; `setActiveTab` gains
   `search` and `replace`; `CollapsiblePane` gains `size` and `resize`. A
   drill-in that declares `width` keeps a width of its own beside the strip's,
   each remembered in the browser as the person leaves it. The aside re-adopts
