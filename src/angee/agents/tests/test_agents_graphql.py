@@ -1374,7 +1374,7 @@ def test_ready_agent_configuration_projects_held_record_permissions(db: None) ->
     variables = {"id": str(agent.sqid)}
     detail = "query Configure($id: String!) { agents_by_pk(id: $id) { lifecycle model_configured permissions } }"
     owner_access = ["call", "connect", "delete", "provision", "share", "share_call", "transfer", "write"]
-    full_access = sorted([*owner_access, "instantiate", "share_instantiate"])
+    full_access = sorted([*owner_access, "configure_tools", "instantiate", "share_instantiate"])
     for actor, expected in (
         (admin, full_access),
         (owner, owner_access),
@@ -3714,7 +3714,7 @@ def test_chat_surfaces_hide_a_model_handle_the_actor_cannot_read(db: None, setti
 
     settings.ALLOWED_HOSTS = ["localhost"]
     owner = User.objects.create_user(username="agt-private-model-owner")
-    provider = _provider("agt-private-model-provider")
+    provider = _provider("agt-private-model-provider", backend_class="ollama")
     with system_context(reason="test.agents.private_model.seed"):
         model = InferenceModel.objects.create(provider=provider, name="private-runtime-model")
         agent = Agent.objects.create(

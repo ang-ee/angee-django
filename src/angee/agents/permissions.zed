@@ -1,7 +1,7 @@
 // Authorization schema for the agents addon.
 // @rebac_package: agents
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 21
+// @rebac_schema_revision: 22
 
 definition agents/agent {
     relation owner: auth/user // rebac:field=owner
@@ -144,6 +144,7 @@ definition agents/session {
     permission post = (contributor + operate) & active->active_actor
     permission operate = agent->operate & inspect
     permission manage = user & contributor
+    permission configure = manage + operate
     permission close = manage + record_updates + operate
     permission cancel = contributor + execution + operate
     permission share = (manage - closed_user) + (operate - closed_agent->operate)
