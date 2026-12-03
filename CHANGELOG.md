@@ -10,6 +10,15 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.checklists`, `angee.workflows_checklists`: **A list of records
+  reads its checklist details once per page.** The node projection read the
+  page's statuses in one statement, but then resolved each row's cited
+  records and asked each row what its items wait on, a handful of statements
+  per row. Both are now read once for the page, and only when the query
+  selects `items.evidence` or `items.waiting`; a list that shows statuses
+  alone costs the one assessment statement. `ChecklistMixin` gains
+  `checklist_waiting_page(records, actor=...)`, which the bridge answers for
+  a whole page in a flat number of statements.
 - `angee.checklists`: **The status rule checks each result's `read` and no
   longer states part of it itself.** It used to check the record's
   `target_read` once per record and, per result, `NOT EXISTS` over the

@@ -180,6 +180,13 @@ These readers share the rule:
 - `ChecklistNode`, a donor for the type's node. It reads status and latest
   evidence in one statement for the materialized page. An empty page issues
   no assessment statement and its root query carries no assessment expression.
+  What a row shows beside its statuses is read once for the page too, and only
+  when the query selects it: the labels of the records its results cite
+  (`items.evidence`), and what its items wait on (`items.waiting`), which the
+  page asks of `ChecklistMixin.checklist_waiting_page(records, actor=...)`. A
+  model that can read the waits of many records together overrides that
+  classmethod; the default asks each record's `checklist_waiting`. A list that
+  selects statuses alone costs the one assessment statement.
 
 A consumer's gate reads `ChecklistAssessment.blocking_unmet`, for example a
 decision's `validate_verdict`.

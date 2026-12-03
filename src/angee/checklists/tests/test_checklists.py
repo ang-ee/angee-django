@@ -733,23 +733,42 @@ def test_empty_checklist_page_executes_only_the_root_read(world: Any) -> None:
 # (those rows may roll back), so inside the test's own transaction this page cost 15
 # statements where a reading request costs 5.
 @pytest.mark.django_db(transaction=True)
-def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(world: Any) -> None:
-    def page(size: int) -> int:
+def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    waits: list[int] = []
+    waiting_page = Inspection.checklist_waiting_page.__func__
+
+    def counted(cls: Any, records: Any, *, actor: Any) -> Any:
+        waits.append(len(records))
+        return waiting_page(cls, records, actor=actor)
+
+    monkeypatch.setattr(Inspection, "checklist_waiting_page", classmethod(counted))
+
+    def page(size: int, document: str = _DOCUMENT) -> int:
         with system_context(reason="tests.checklists.page"):
             for index in range(size - Inspection.objects.count()):
                 extra = Inspection.objects.create(name=f"Crane {index}", notes="")
                 _grant(extra, "writer", world.writer)
                 with actor_context(world.writer):
-                    extra.checklist_record("owner", "passed")
-        read = measure_graphql_document(_schema(), _DOCUMENT, {}, actor=world.writer)
+                    extra.checklist_record("owner", "passed", evidence=(world.report,))
+        read = measure_graphql_document(_schema(), document, {}, actor=world.writer)
         assert len(read.data["inspections"]) == size
         return read.statements
 
-    _record(world, "owner", "passed")
+    _record(world, "owner", "passed", evidence=(world.report,))
     measure_graphql_document(_schema(), _DOCUMENT, {}, actor=world.writer)
     bare = measure_graphql_document(_schema(), "query { inspections { name } }", {}, actor=world.writer)
-    # One assessment statement carries the page's status and latest readable evidence.
-    assert page(1) == page(25) == bare.statements + 1
+    waits.clear()
+    # One assessment statement carries the page's statuses; the records its results cite are read once for the
+    # page, and what its items wait on is asked once for the page, not once per row.
+    one, many = page(1), page(25)
+    assert one == many and one > bare.statements + 1
+    assert waits == [1, 25]
+    # A list that shows statuses alone reads neither the cited records nor the waits.
+    statuses = "query { inspections { name checklist { status groups { key status } items { status } } } }"
+    assert page(25, statuses) == bare.statements + 1
+    assert waits == [1, 25]
 
 
 def test_the_timeline_lists_results_as_their_reader_reads_them(world: Any) -> None:
