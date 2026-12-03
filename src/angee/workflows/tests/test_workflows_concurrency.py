@@ -26,6 +26,7 @@ from angee.iam.testing import create_user
 from angee.jobs.enqueue import celery_app
 from angee.knowledge.testing import vault_for
 from angee.workflows import tasks as workflow_tasks
+from angee.workflows.celery import CeleryScheduler
 from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.definition import Definition
 from angee.workflows.managers import StepAttemptQuerySet, StepRunQuerySet, WorkflowRunQuerySet
@@ -360,9 +361,12 @@ def test_t16_redispatch_and_settlement_follow_both_lock_orders(execution, regist
                 assert pool.submit(in_connection, runner.execute, step_run.pk).result(timeout=5) is False
         finally:
             release.set()
-        assert first.result(timeout=10)
+        assert first.result(timeout=10) == (1 if first_holder == "worker" else 0)
     if first_holder == "tick":
-        assert sent[-1][1]["kwargs"]["step_run_id"] == step_run.pk
+        # The hand-back replaced the scan's stamp. Only the lock release sends it.
+        assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
+            step_run.pk, step_run.pk,
+        ]
         assert runner.execute(step_run.pk)
     assert runner.redispatch() == 0
     assert row(run).status == StepRunStatus.SUCCEEDED and row(run).dispatches == 0
@@ -600,39 +604,66 @@ def test_t19_database_result_error_preserves_final_body(execution, register_step
     assert Workflow.system_queryset().get(pk=workflow.pk).name == "Retained final write"
 
 
-def test_commit_dispatch_skips_a_ready_row_locked_by_another_claim(execution):
-    """A commit-time send never waits for another holder's step-row transaction."""
+def test_commit_dispatch_skips_a_locked_row_and_reserves_its_stamp_once(execution):
+    """The adapter neither waits for a row lock nor reserves the same stamp twice."""
     actor, sent = execution
     workflow = load_workflow(document("entry"), key="dispatch_locked_row", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step_run = row(run)
+    with system_context(reason="test unreserved delivery"):
+        StepRun.objects.filter(pk=step_run.pk).update(dispatches=0)
     sent.clear()
     locked, release = Event(), Event()
 
     def claim_lock():
-        with transaction.atomic(), system_context(reason="test.concurrent_claim"):
+        with transaction.atomic(), system_context(reason="test concurrent claim"):
             StepRun.objects.filter(pk=step_run.pk).lock_if_supported().get()
             locked.set()
             assert release.wait(10)
 
     def dispatch():
-        with WorkflowRun.objects.lock_run(run.pk):
-            pass
+        CeleryScheduler().dispatch(((step_run.pk, step_run.dispatched_at),))
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         claimant = pool.submit(in_connection, claim_lock)
         assert locked.wait(5)
         try:
-            sender = pool.submit(in_connection, dispatch)
-            sender.result(timeout=5)
+            pool.submit(in_connection, dispatch).result(timeout=5)
             assert sent == []
-            assert row(run).dispatched_at == step_run.dispatched_at
         finally:
             release.set()
         claimant.result(timeout=5)
+
+    dispatch()
     dispatch()
     assert len(sent) == 1
-    assert row(run).dispatched_at > step_run.dispatched_at
+    retained = row(run)
+    assert (retained.dispatched_at, retained.dispatches) == (step_run.dispatched_at, 1)
+
+
+def test_recovery_cannot_change_stamps_under_another_run_lock(execution):
+    """An overdue row is only sent by a sweep that can lock its run."""
+    actor, sent = execution
+    workflow = load_workflow(document("entry"), key="sweep_and_scope", actor=actor)
+    held_run = WorkflowRun.objects.start(workflow, actor=actor)
+    free_run = WorkflowRun.objects.start(workflow, actor=actor)
+    held_row, free_row = row(held_run), row(free_run)
+    with system_context(reason="test old deliveries"):
+        StepRun.objects.filter(pk=held_row.pk).update(dispatched_at=Now() - timedelta(minutes=3))
+        StepRun.objects.filter(pk=free_row.pk).update(dispatched_at=Now() - timedelta(minutes=2))
+    held_stamp = row(held_run).dispatched_at
+    sent.clear()
+
+    with ThreadPoolExecutor(max_workers=1) as pool, WorkflowRun.objects.lock_run(held_run.pk):
+        assert pool.submit(in_connection, runner.redispatch).result(timeout=5) == 1
+        assert row(held_run).dispatched_at == held_stamp
+    assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [free_row.pk]
+
+    assert runner.redispatch() == 1
+    assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
+        free_row.pk, held_row.pk,
+    ]
+    assert runner.redispatch() == 0
 
 
 class WorkerDied(BaseException):
@@ -732,27 +763,40 @@ def test_t4_marked_transient_failure_requires_acknowledged_redelivery(execution,
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
 
 
-def test_t5_broker_failure_keeps_a_durable_ready_row(execution, monkeypatch, caplog):
-    """An enqueue failure commits admission and tick delivers its retained outbox row."""
+def test_one_broker_failure_preserves_other_callbacks_and_recovers(execution, monkeypatch, caplog):
+    """A broker error on one committed branch leaves its sibling's send intact."""
     actor, sent = execution
-    workflow = load_workflow(document("entry"), key="broker_recovery", actor=actor)
+    workflow = load_workflow(
+        {"nodes": {"entry": {"step": "echo", "next": {"done": ["left", "right"]}},
+                   "left": {"step": "echo"}, "right": {"step": "echo"}}},
+        key="broker_recovery", actor=actor,
+    )
+    run = WorkflowRun.objects.start(workflow, actor=actor)
+    sent.clear()
+    capture = celery_app.send_task
+    failed = []
 
-    def unavailable(*args, **kwargs):
-        raise RuntimeError("Broker unavailable")
+    def fail_first(name, **payload):
+        if not failed:
+            failed.append(payload["kwargs"]["step_run_id"])
+            raise RuntimeError("Broker unavailable")
+        return capture(name, **payload)
 
     with monkeypatch.context() as patch:
-        patch.setattr(celery_app, "send_task", unavailable)
-        WorkflowRun.objects.start(workflow, actor=actor)
+        patch.setattr(celery_app, "send_task", fail_first)
+        assert runner.execute(row(run).pk)
     assert "Broker unavailable" in caplog.text
-    run = WorkflowRun.system_queryset().get(version__workflow=workflow)
-    step_run = row(run)
-    assert step_run.status == StepRunStatus.READY and step_run.attempt == 0
+    left, right = row(run, "left"), row(run, "right")
+    assert failed == [left.pk]
+    assert (left.status, left.attempt, left.dispatches) == (StepRunStatus.READY, 0, 1)
+    assert [payload["kwargs"]["step_run_id"] for _, payload in sent] == [right.pk]
+
     with system_context(reason="test missed broker delivery"):
-        StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - timedelta(seconds=61))
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        assert pool.submit(in_connection, runner.redispatch).result(timeout=10) == 1
-        assert sent[-1][1]["kwargs"]["step_run_id"] == step_run.pk
-        assert pool.submit(in_connection, runner.execute, step_run.pk).result(timeout=10)
+        StepRun.objects.filter(pk=left.pk).update(dispatched_at=Now() - timedelta(seconds=61))
+    assert runner.redispatch() == 1
+    assert [payload["kwargs"]["step_run_id"] for _, payload in sent] == [right.pk, left.pk]
+    assert runner.execute(right.pk)
+    assert runner.execute(left.pk)
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
 
 

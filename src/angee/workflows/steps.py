@@ -19,7 +19,7 @@ from angee.base.implementations import ImplBase, check_impl_registry, resolve_im
 from angee.base.serialization import strip_null_bytes
 from angee.base.validators import check_schema, get_type_adapter, validate, validate_value, validator
 from angee.decisions.contracts import DecisionRequest
-from angee.jobs.timeouts import TASK_SETTLEMENT_RESERVE_SECONDS, task_time_budget
+from angee.workflows.scheduling import ExecutionLimits, get_scheduler
 from angee.workflows.states import (
     DONE_OUTCOME,
     ERROR_OUTCOME,
@@ -277,7 +277,7 @@ class Step[I, O, C](ImplBase):
     Changing mode without declaring timeout selects that mode's default: 30
     seconds for DATABASE, five minutes for IO. Subclasses retain custom limits
     while inheriting the same mode. IO deadlines must remain strictly below the
-    worker's soft and hard limits minus the jobs owner's settlement reserve.
+    selected scheduler's IO budget.
     """
     retry: ClassVar[RetryPolicy] = RetryPolicy()
     effect_idempotent: ClassVar[bool] = False
@@ -302,6 +302,15 @@ class Step[I, O, C](ImplBase):
                         setattr(cls, name, None if model is type(None) else model)
                 if cls.config_model is not None and not issubclass(cls.config_model, BaseModel):
                     raise TypeError("A step config must be a Pydantic model or None.")
+
+    @classmethod
+    def validate_execution_timeout(cls, limits: ExecutionLimits | None = None) -> None:
+        """Require an IO declaration to fit the invocation or deployment budget."""
+        if cls.mode == StepMode.IO:
+            if limits is None:
+                limits = get_scheduler().execution_limits()
+            if cls.timeout >= limits.io_budget:
+                raise ImproperlyConfigured("An IO timeout must be shorter than the scheduler's IO budget.")
 
     @classmethod
     @cache
@@ -384,7 +393,7 @@ class Step[I, O, C](ImplBase):
         raise NotImplementedError
 
 
-def resolve_step(key: str) -> type[Step[Any, Any, Any]]:
+def resolve_step(key: str, *, validate_deployment: bool = True) -> type[Step[Any, Any, Any]]:
     """Resolve one trusted registry key without maintaining a second registry."""
     step = resolve_impl_class(Step, key)
     if step.subject is not None:
@@ -394,11 +403,8 @@ def resolve_step(key: str) -> type[Step[Any, Any, Any]]:
             raise ImproperlyConfigured(f"Unknown step subject model {step.subject!r}.") from error
     if not timedelta(milliseconds=1) <= step.timeout <= timedelta(seconds=900):
         raise ImproperlyConfigured("A step timeout must be at least 1 millisecond and at most 900 seconds.")
-    if step.mode == StepMode.IO and step.timeout >= task_time_budget():
-        raise ImproperlyConfigured(
-            f"An IO timeout must leave more than {TASK_SETTLEMENT_RESERVE_SECONDS} seconds "
-            "below the worker's soft and hard time limits."
-        )
+    if validate_deployment:
+        step.validate_execution_timeout()
     return step
 
 
