@@ -142,6 +142,7 @@ class Permit(ChecklistRunSubject, DecisionTargetMixin, Filing):
 
     checklist_workflow_key = "permit-checklist"
     decision_methods = ("assign",)
+    decision_guards = {"assign": "check_assign"}
 
     holder = models.CharField(max_length=100, blank=True, default="")
     reviewer = models.ForeignKey(
@@ -185,9 +186,14 @@ class Permit(ChecklistRunSubject, DecisionTargetMixin, Filing):
             )),
         )
 
-    def assign(self, holder: str) -> None:
-        """Name the holder, which takes a right of its own beyond writing the permit."""
+    def check_assign(self, holder: str) -> None:
+        """Refuse a caller without the right to name the holder, which writing the permit does not give."""
+        del holder
         if not self.with_actor(current_actor()).has_access("assign"):
-            raise PermissionDenied("Naming a permit's holder takes the right to assign it.")
+            raise PermissionDenied("You may not name this permit's holder.")
+
+    def assign(self, holder: str) -> None:
+        """Name the holder; the guard decides here as it does when an answer is tested."""
+        self.check_assign(holder)
         self.holder = holder
         self.save(update_fields=["holder"])

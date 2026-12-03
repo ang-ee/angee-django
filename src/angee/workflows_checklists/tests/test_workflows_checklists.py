@@ -931,6 +931,15 @@ def _outside(world: Any, *, reads: bool, **fields: Any) -> Any:
     return survey
 
 
+def _revoke(record: Any, relation: str, holder: Any) -> None:
+    """Take a relation on ``record`` away from the user or workflow that held it."""
+    target, subject = to_object_ref(record), to_subject_ref(holder).object
+    delete_relationships(RelationshipFilter(
+        resource_type=target.resource_type, resource_id=target.resource_id, relation=relation,
+        subject_type=subject.resource_type, subject_id=subject.resource_id,
+    ))
+
+
 def _said(caplog: pytest.LogCaptureFixture) -> list[str]:
     """What the addon logged, which is never a traceback here."""
     assert all(record.exc_info is None for record in caplog.records)
@@ -981,11 +990,7 @@ def test_a_changed_record_that_left_its_users_reach_has_its_open_run_ended(world
     _execute(world, survey)
     asked = _open_question(survey)
 
-    record, workflow = to_object_ref(survey), to_subject_ref(world.workflow).object
-    delete_relationships(RelationshipFilter(
-        resource_type=record.resource_type, resource_id=record.resource_id, relation="checker",
-        subject_type=workflow.resource_type, subject_id=workflow.resource_id,
-    ))
+    _revoke(survey, "checker", world.workflow)
     _revise(survey, title="Harbour survey, second edition")
     _refresh(world, survey)
     asked.refresh_from_db()
@@ -1034,24 +1039,55 @@ def test_a_late_answer_about_a_record_that_extends_another_table_is_refused_when
         decide(decision, actor=world.admin, chosen=["assign"])
 
 
-def test_a_method_that_refuses_the_person_who_answered_leaves_its_item_unchecked(world: Any) -> None:
+def _permit_reviewer(world: Any, *relations: str) -> tuple[Any, Any]:
+    """A person the holder question is put to, who may write the permit, and their permit."""
     with system_context(reason="tests.workflows_checklists.permit_reviewer"):
         reviewer = get_user_model().objects.create_user(username="permit-reviewer")
     permit = world.permit(reviewer=reviewer)
-    write_relationships([RelationshipTuple(to_object_ref(permit.filing_ptr), "writer", to_subject_ref(reviewer))])
+    write_relationships([
+        RelationshipTuple(to_object_ref(permit.filing_ptr), relation, to_subject_ref(reviewer))
+        for relation in ("writer", *relations)
+    ])
+    return reviewer, permit
+
+
+def test_an_answer_whose_method_refuses_its_giver_is_refused_when_given_and_stays_open(world: Any) -> None:
+    reviewer, permit = _permit_reviewer(world)
     _refresh(world, permit)
     _execute(world, permit)
     decision = _open_question(permit)
 
-    # Asked with the method's declaration and signature only: what the method itself requires of its
-    # caller is not known when the answer is given, so the answer is taken.
-    _answer_as(world, permit, reviewer, "assign")
+    # The method's own guard is asked as the person answering, and its sentence is theirs to read.
+    with pytest.raises(ValidationError, match="You may not name this permit's holder"):
+        decide(decision, actor=reviewer, chosen=["assign"])
     decision.refresh_from_db()
-    assert not decision.is_open and decision.verdict == ["assign"]
-    # Applying it as that person is refused by the method. Nothing was written, the item failed and
-    # the collecting step recorded it; the answer is spent and the question is not asked again.
+    permit.refresh_from_db()
+    assert decision.is_open and decision.answered_by_id is None and permit.holder == ""
+
+    # Nothing was spent: the same question takes the answer of someone who holds the right.
+    write_relationships([RelationshipTuple(to_object_ref(permit.filing_ptr), "assigner", to_subject_ref(reviewer))])
+    _answer_as(world, permit, reviewer, "assign")
+    permit.refresh_from_db()
+    assert permit.holder == "Harbour Board"
+
+
+def test_a_right_lost_between_an_answer_and_its_application_leaves_the_item_unchecked(world: Any) -> None:
+    reviewer, permit = _permit_reviewer(world, "assigner")
+    _refresh(world, permit)
+    _execute(world, permit)
+    decision = _open_question(permit)
+    with world.committing(execute=True):
+        decide(decision, actor=reviewer, chosen=["assign"])
+    _revoke(permit.filing_ptr, "assigner", reviewer)
+    _wake(world, permit, decision)
+
+    # The answer was taken. Applying it as that person is refused by the guard before the method
+    # runs: nothing was written, the item failed and the collecting step recorded it. The answer is
+    # spent and the question is not asked again.
+    decision.refresh_from_db()
     permit.refresh_from_db()
     (run,) = _runs(permit)
+    assert not decision.is_open and decision.verdict == ["assign"]
     assert permit.holder == "" and (run.status, run.outcome) == (RunStatus.SUCCEEDED, "failed")
     assert _results(permit, "holder")[-1] == ("unresolved", UNCHECKED_DETAIL)
     for _ in range(2):

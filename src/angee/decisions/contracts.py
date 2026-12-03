@@ -23,7 +23,7 @@ from pydantic import (
     ValidationInfo,
     model_validator,
 )
-from rebac import RebacMixin
+from rebac import RebacMixin, actor_context
 from rebac.schema.walker import field_gated_actions
 
 from angee.base.fields.state import StateField
@@ -231,6 +231,24 @@ class RecordActions(BaseModel):
         if target._meta.abstract or generic_pointer_model(target) is not canonical:
             raise ValueError("The action model must share the concerned record's canonical identity.")
         return target
+
+    def guard(self, record: models.Model, *, actor: Any) -> None:
+        """Ask the called method's declared guard whether ``actor`` may call it with these arguments.
+
+        The guard runs as ``actor`` and only reads. Its refusal, a
+        ``PermissionDenied`` or ``ValidationError`` carrying a sentence written
+        for that person, is raised as it is. An action that calls no method, or
+        a method that declares no guard, asks nothing. Asking a question tests
+        nobody: the caller that knows who will carry the action out asks here,
+        on the record :meth:`resolve` admitted, before the act.
+        """
+        if self.record is None or not isinstance(record, DecisionTargetMixin):
+            return
+        name = record.decision_guards.get(self.record.call)
+        if name is None:
+            return
+        with actor_context(actor):
+            getattr(record, name)(**self.record.arguments)
 
     def resolve(
         self,

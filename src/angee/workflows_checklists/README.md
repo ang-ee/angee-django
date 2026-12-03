@@ -109,14 +109,20 @@ what the answer changes. An answer that changes a record or a gated field its
 giver may not write, or names a related record they cannot read, is refused
 when it is given.
 
-An action that calls one of the record's declared methods is tested by the
-method's declaration and signature, and by write on the record. What the
-method itself requires of its caller is not known when the answer is given.
-If the method refuses that person when the answer is applied, nothing is
-written, the item fails and is recorded as not checkable, and the answer is
-spent: the question is not asked again until the record changes. A right that
-must be refused when the answer is given belongs in the record's write or in
-a gated field.
+An action that calls one of the record's declared methods is tested by write
+on the record and by the method's guard, where it declares one in
+`DecisionTargetMixin.decision_guards`. The guard is asked as the person
+answering, with the call's own arguments, and its refusal is the answer's: the
+person reads the guard's sentence, the question stays open and nothing is
+spent. So a right that is not on the record itself, on the record an argument
+names say, is refused when the answer is given. Asking tests nobody, so the
+check workflow's user needs no such right to offer the alternative.
+
+What only the method itself tests is not known when the answer is given, and a
+right can be lost between a given answer and its application. Then the answer
+is taken and applying it is refused: nothing is written, the item fails and is
+recorded as not checkable, and the answer is spent, so the question is not
+asked again until the record changes.
 
 On a record that keeps statements, an applied answer is that person's statement
 of every field it set, changed or not, and cites the decision; see

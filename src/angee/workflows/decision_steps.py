@@ -61,6 +61,8 @@ def apply_proposals(decision: Any, *, actor: Any, ctx: Any = None) -> str:
                                              values=(decision.verdict_values or {}).get(identity))
                 except ValueError as error:
                     raise ValidationError(str(error)) from error
+                # Before this action writes: the called method's own guard, as the one applying.
+                actions.guard(record, actor=actor)
                 relations = {}
                 updated = []
                 for name, value in values.items():

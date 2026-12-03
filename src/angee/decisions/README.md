@@ -101,6 +101,31 @@ a method with required parameters (a strict `cancel(reason)`) is a valid call
 when the proposal names them and refused when it does not. `delete` is
 never permitted. JSON null values are retained.
 
+A declared method says what its caller needs through a guard beside it:
+
+```python
+class Inspection(DecisionTargetMixin, AngeeDataModel, concrete=True):
+    decision_methods = ("hand_over",)
+    decision_guards = {"hand_over": "check_hand_over"}
+
+    def check_hand_over(self, station):       # reads only; runs as the caller
+        if not ...:
+            raise PermissionDenied("You may not hand inspections over to that station.")
+
+    def hand_over(self, station):
+        self.check_hand_over(station)         # the same rule guards the act
+        ...
+```
+
+A guard takes its method's own arguments, only reads, and refuses by raising
+`PermissionDenied` or `ValidationError` with a sentence written for the person,
+so it can test a right on the record an argument names. `RecordActions.guard(record, actor=actor)`
+asks it as `actor` without doing the act. Asking a question tests nobody;
+whoever applies an action asks first, and an asker that applies as the person
+who answered asks when the answer is given. `decisions.E001` to `E003` reject a
+guard of an undeclared method, a guard that is no method, and one whose
+parameters differ from its method's.
+
 `decision.decide(actor=actor, chosen=keys, revision=revision)`
 validates distinct offered keys and the single/multiple choice rule, stores the
 verdict in authored order, increments the optimistic revision and emits

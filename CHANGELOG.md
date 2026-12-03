@@ -10,6 +10,17 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.decisions`, `angee.workflows`, `angee.workflows_checklists`: **A
+  declared decision method can say what its caller needs.** A model names a
+  guard for a method in `DecisionTargetMixin.decision_guards`: a method with
+  the same arguments that only reads, runs as the caller and refuses by
+  raising with a sentence written for that person. `RecordActions.guard`
+  asks it without doing the act; `apply_proposals` asks it before it writes
+  anything, and the checklist bridge asks it when an answer is given, as the
+  person answering. A checklist answer whose method would refuse that person
+  is now refused with the guard's sentence and its question stays open,
+  where it used to be taken, spent and left its item not checkable. Asking a
+  question tests nobody. `decisions.E001` to `E003` check the declarations.
 - `angee.workflows_checklists`, `angee.workflows`: **A check question about a
   record that extends another model's table can be answered.** The test made
   when an answer is given read the run's generic subject, which for such a
