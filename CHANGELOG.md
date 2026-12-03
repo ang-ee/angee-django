@@ -10,6 +10,17 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`, `angee.workflows_checklists`: **A check that only ran
+  out of attempts is run again, not recorded.** A checklist item whose step
+  timed out or could not take a lock three times was collected as a failed
+  item like any other, recorded as "This item could not be checked." at the
+  record's token, and never tried again. A step that fails for good on a
+  failure it may retry now says so on its row (`StepRun.failed_transiently`)
+  and a map passes it on (`MapItem.transient`). `checklist_unchecked`
+  records nothing for such an item, so the next refresh of the record runs
+  it again, and the starter's limit of runs still ends one that never gets
+  through. A failed step's stored output gains `"transient": true` in that
+  case only.
 - `angee.checklists`: **The status rule checks each result's `read` and no
   longer states part of it itself.** It used to check the record's
   `target_read` once per record and, per result, `NOT EXISTS` over the

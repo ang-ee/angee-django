@@ -211,6 +211,33 @@ def test_routed_body_failure_keeps_typed_partial_results(execution, map_steps, r
     assert "output" not in run.output[1]
 
 
+def test_a_failed_item_says_when_it_only_ran_out_of_attempts(execution, map_steps, register_step):
+    """A failure the step may retry that ran out of attempts is transient; one the body states is not."""
+    actor, _sent = execution
+
+    class Flaky(MapEcho):
+        key = "map_flaky"
+        retry = RetryPolicy(max_attempts=1)
+
+        def run(self, ctx):
+            if ctx.map_index == 1:
+                raise Retryable("The record is locked.")
+            return ctx.fail("Item unavailable.") if ctx.map_index == 2 else ctx.done(ctx.input)
+
+    register_step(Flaky)
+    run, mapped = start_map(actor, [{"value": index} for index in range(3)], body=Flaky.key, routed=True)
+    run_until(run)
+    mapped.refresh_from_db()
+    assert run.status == "succeeded" and mapped.outcome == "failed"
+    items = TypeAdapter(list[MapItem[dict[str, int]]]).validate_python(run.output)
+    assert [item.outcome for item in items] == ["done", "error", "error"]
+    assert [item.transient is True for item in items] == [False, True, False]
+    assert ["transient" in item for item in run.output] == [False, True, False]
+    assert [row.failed_transiently for row in body_rows(run)] == [False, True, False]
+    with pytest.raises(PydanticValidationError):
+        MapItem[dict[str, int]].model_validate({"index": 0, "outcome": "done", "output": {}, "transient": True})
+
+
 def test_map_collection_keeps_attempt_diagnostics_out_of_reader_output(execution, map_steps, register_step):
     actor, _sent = execution
 

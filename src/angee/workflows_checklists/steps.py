@@ -147,6 +147,12 @@ class RecordUncheckedItems(Step[UncheckedInput, None, None]):
     Route the map's ``failed`` outcome here. A map whose failure is routed
     collects it and lets its other items go on; this step turns each collected
     failure into a recorded result, so the checklist can still complete.
+
+    An item that only ran out of attempts on a failure its step may retry
+    (``MapItem.transient``: a timeout, a lock it could not take) is left
+    without a result. That says nothing about the item, so the next refresh of
+    the record runs it again, until the starter's limit of runs records it as
+    not checkable.
     """
 
     key = "checklist_unchecked"
@@ -157,15 +163,21 @@ class RecordUncheckedItems(Step[UncheckedInput, None, None]):
         """Name the row by what it did: how many checks it was handed that could not be completed."""
         del subject_model
         results = input.get("results") if isinstance(input, dict) else None
-        failed = sum(isinstance(result, dict) and result.get("outcome") == ERROR_OUTCOME for result in results or ())
-        if not failed:
-            return ""
-        return "1 check could not be completed" if failed == 1 else f"{failed} checks could not be completed"
+        errors = [result for result in results or () if isinstance(result, dict)
+                  and result.get("outcome") == ERROR_OUTCOME]
+        again = sum(result.get("transient") is True for result in errors)
+        failed = len(errors) - again
+        said = []
+        if failed:
+            said.append("1 check could not be completed" if failed == 1 else f"{failed} checks could not be completed")
+        if again:
+            said.append("1 check will be tried again" if again == 1 else f"{again} checks will be tried again")
+        return "; ".join(said)
 
     def run(self, ctx: Any) -> Settlement:
         record = checked_record(ctx)
         for item, result in zip(ctx.input.items, ctx.input.results, strict=True):
-            if result.outcome != ERROR_OUTCOME:
+            if result.outcome != ERROR_OUTCOME or result.transient is True:
                 continue
             try:
                 recorded = record.checklist_record(

@@ -244,6 +244,12 @@ label only while the reader retains access to that target.
 Retention prunes a cited run only after its continuations and reprocesses are
 pruned. An admitted record event survives pruning of its run, and retained events
 protect their trigger; the purge preview blocks deleting that trigger.
+A step that fails for good keeps its reader-facing error on its row. When
+the failure was one the step may retry (a `Retryable`, a timeout, a lock it
+could not take, a deadlock) and its attempts ran out, the row also says so
+(`StepRun.failed_transiently`), and a map hands that on to its consumer as
+`MapItem.transient`: the same work run again later may succeed, where any
+other failure says something about the work.
 IO bodies run after their claim commits, without a transaction. Their result is
 fenced by the attempt counter and deadline. IO timeouts leave a settlement window
 below the worker's soft and hard limits; [`Step`](steps.py) owns those bounds.

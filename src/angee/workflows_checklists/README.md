@@ -75,6 +75,13 @@ not be checked" for it. Unrouted, a failing item fails the whole run. To a
 reader of the run the checks are its rows: the map is no row of its own, and
 the collecting step's row reads what it did, "3 checks could not be completed".
 
+An item that only ran out of attempts on a failure its step may retry, a
+timeout or a lock it could not take, is no finding. The map marks it
+(`MapItem.transient`) and `checklist_unchecked` records nothing for it, so
+the item has no result and the next refresh of the record runs it again; the
+scheduled sweep does within a minute. Its row reads "1 check will be tried
+again". The limit of runs below still ends an item that never gets through.
+
 ## One principal
 
 Every run of a record's checklist acts as its check workflow's own service

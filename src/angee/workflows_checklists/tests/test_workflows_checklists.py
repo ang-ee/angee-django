@@ -38,13 +38,14 @@ from angee.decisions.contracts import Alternative, DecisionProposal, DecisionReq
 from angee.timeline.reading import Timeline
 from angee.workflows.runner import runner
 from angee.workflows.states import RunOrigin, RunStatus, StepRunStatus
+from angee.workflows.steps import Retryable, RetryPolicy
 from angee.workflows.testing.drivers import decide, deliver_decision_wakes, run_until
 from angee.workflows.timeline import TimelineSelection
 from angee.workflows_checklists import autoconfig
 from angee.workflows_checklists import refresh as refresh_module
 from angee.workflows_checklists.refresh import ChecklistRunBusy, records_to_refresh, sweep_records
 from angee.workflows_checklists.signals import announce_after_check_run
-from angee.workflows_checklists.steps import UNCHECKED_DETAIL
+from angee.workflows_checklists.steps import UNCHECKED_DETAIL, RunChecklistItem
 from angee.workflows_checklists.subjects import (
     REFRESH_TASK,
     SWEEP_TASK,
@@ -361,6 +362,57 @@ def test_a_failing_item_is_recorded_as_unchecked_and_does_not_stop_the_others(wo
     _refresh(world, survey)
     _execute(world, survey)
     assert _results(survey, "title")[-1] == ("passed", "Title present.")
+
+
+def _at_work(monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+    """Make the title rule fail as a lock or a timeout does, on a step that has no attempts left."""
+    monkeypatch.setattr(RunChecklistItem, "retry", RetryPolicy(max_attempts=1))
+    finding = Survey.checklist_finding
+    busy = [True]
+
+    def at_work(self: Any, key: str, *, actor: Any) -> Any:
+        if key == "title" and busy[0]:
+            raise Retryable("The record is locked.")
+        return finding(self, key, actor=actor)
+
+    monkeypatch.setattr(Survey, "checklist_finding", at_work)
+    return busy
+
+
+def test_an_item_that_only_ran_out_of_attempts_has_no_result_and_is_run_again(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lock it could not take says nothing about the item: nothing is recorded, and the next refresh runs it."""
+
+    busy = _at_work(monkeypatch)
+    survey = world.survey(owner_name="Harbour Board")
+    _refresh(world, survey)
+    _execute(world, survey)
+    (run,) = _runs(survey)
+    assert (run.status, run.outcome) == (RunStatus.SUCCEEDED, "failed")
+    assert [item.get("transient") for item in run.output] == [True, None]
+    assert _results(survey, "title") == [] and _results(survey, "owner") == [("passed", "Owner on file.")]
+    assert StepRun.system_queryset().get(run=run, node_key="unchecked").label == "1 check will be tried again"
+
+    busy[0] = False
+    _refresh(world, survey)
+    _execute(world, survey)
+    _first, second = _runs(survey)
+    assert [item["key"] for item in second.input["items"]] == ["title"]
+    assert _results(survey, "title") == [("passed", "Title present.")]
+
+
+def test_an_item_that_keeps_running_out_of_attempts_is_recorded_at_the_cap(
+    world: Any, monkeypatch: pytest.MonkeyPatch, settings: Any,
+) -> None:
+    settings.ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS = 3
+    _at_work(monkeypatch)
+    survey = world.survey(owner_name="Harbour Board")
+    for _ in range(6):
+        _refresh(world, survey)
+        _execute(world, survey)
+    assert len(_runs(survey)) == 3
+    assert _results(survey, "title") == [("unresolved", UNCHECKED_DETAIL)]
 
 
 def test_a_resolution_that_never_converges_is_left_out_at_the_cap(world: Any, settings: Any) -> None:

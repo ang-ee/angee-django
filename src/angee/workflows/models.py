@@ -1183,6 +1183,17 @@ class StepRun(AngeeDataModel, concrete=True):
             return self.output["error"]
         return None
 
+    @property
+    def failed_transiently(self) -> bool:
+        """Whether this row failed by running out of attempts on a failure its step may retry.
+
+        A timeout, a lock it could not take or a deadlock, each time: the same
+        work run again later may succeed. Any other failure says something
+        about the work itself.
+        """
+        return (self.status == StepRunStatus.FAILED and isinstance(self.output, dict)
+                and self.output.get("transient") is True)
+
     @classmethod
     def failure_reason_expression(cls) -> models.Case:
         """Read a failed row's retained error without selecting its payload."""

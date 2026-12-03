@@ -1317,7 +1317,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         return [{
             "index": row.map_index, "outcome": row.outcome,
             **(
-                {"error": row.failure_reason or ""}
+                {"error": row.failure_reason or "", **({"transient": True} if row.failed_transiently else {})}
                 if row.status == StepRunStatus.FAILED else {"output": row.output}
             ),
         } for row in rows]
@@ -1455,9 +1455,11 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
                 until=Now() + step_run.step.retry.delay_for(retries), state=step_run.state, retries=retries,
             )
         error_field = apps.get_model("workflows", "StepAttempt")._meta.get_field("error")
+        # A failure the step may retry that ran out of attempts says so: running it again later may succeed.
+        transient = {"transient": True} if attempt.retryable else {}
         return self.update(
-            **self._cleared_wait(), status=StepRunStatus.FAILED,
-            outcome=ERROR_OUTCOME, output={"error": error_field.get_prep_value(error)}, retries=retries,
+            **self._cleared_wait(), status=StepRunStatus.FAILED, outcome=ERROR_OUTCOME,
+            output={"error": error_field.get_prep_value(error), **transient}, retries=retries,
         )
 
     def to_waiting(
