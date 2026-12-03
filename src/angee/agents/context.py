@@ -113,7 +113,9 @@ def _view_access_status(
     resource = view.get("type")
     kind = view.get("kind")
     model = model_for_resource_type(resource) if isinstance(resource, str) else None
-    if not isinstance(resource, str) or model is None or not stores_rows(model) or kind not in _VIEW_KINDS:
+    if not isinstance(resource, str) or model is None or not stores_rows(model):
+        return status.UNAVAILABLE
+    if kind not in _VIEW_KINDS and kind != "dashboard":
         return status.UNAVAILABLE
 
     sqid, sqids = view.get("sqid"), view.get("sqids")
@@ -121,6 +123,8 @@ def _view_access_status(
         if sqids is not None or not _is_view_id(sqid):
             return status.UNAVAILABLE
         ids = (sqid,)
+    elif kind == "dashboard" and sqids:
+        return status.UNAVAILABLE
     elif sqid is not None or (
         sqids is not None
         and (not isinstance(sqids, list) or len(sqids) > _MAX_VIEW_IDS or not all(map(_is_view_id, sqids)))
