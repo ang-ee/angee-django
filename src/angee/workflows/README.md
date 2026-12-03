@@ -230,7 +230,7 @@ budget selected for that attempt. Publication and claims check the step's
 declared IO timeout against the scheduler's budget.
 
 `ANGEE_WORKFLOW_SCHEDULER` selects a [scheduler](scheduling.py) for the
-deployment. The default [Celery adapter](celery.py) uses the shared jobs
+deployment. The default [Celery adapter](delivery.py) uses the shared jobs
 settlement reserve and contributes the 15-second beat tick. The tick wakes
 due waits, reaps expired claims, admits and drains trigger occurrences, and
 prunes retained runs and occurrences. The Celery adapter also sweeps overdue

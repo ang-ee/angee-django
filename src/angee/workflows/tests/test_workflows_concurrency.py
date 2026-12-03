@@ -26,9 +26,9 @@ from angee.iam.testing import create_user
 from angee.jobs.enqueue import celery_app
 from angee.knowledge.testing import vault_for
 from angee.workflows import tasks as workflow_tasks
-from angee.workflows.celery import CeleryScheduler
 from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.definition import Definition
+from angee.workflows.delivery import CeleryScheduler
 from angee.workflows.managers import StepAttemptQuerySet, StepRunQuerySet, WorkflowRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.states import RunStatus, StepRunStatus
