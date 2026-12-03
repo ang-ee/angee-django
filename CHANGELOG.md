@@ -27,6 +27,28 @@ live in code docstrings.
   text, a checklist refresh's largest statement is less than half its size
   and a trigger admission's statements are a third smaller in total, for a
   few more small reads.
+- `angee.workflows`: **A ready step is sent once, not again at every commit
+  of its run.** Every release of a run's lock sent every ready row of that
+  run, whether or not a copy was already queued, because a copy that finds
+  its run at work elsewhere is dropped and relied on that re-send. A map of
+  many items was therefore sent whole each time one item settled, and a
+  slow queue filled with copies that found nothing to do: thousands of
+  tasks for a few hundred steps, with every other task waiting behind them.
+  A lock scope now notes its runs' ready rows as it takes the lock and
+  sends, at commit, only the rows it made ready and the ones whose copy is
+  older than the recovery interval. A copy that finds its run at work hands
+  its delivery back on the row (`StepRunQuerySet.return_delivery`) and looks
+  once more, so the holder's commit sends that row again. The tick's
+  recovery and its allowance are unchanged.
+- `angee.checklists`, `angee.workflows_checklists`: **A list of records
+  reads its checklist details once per page.** The node projection read the
+  page's statuses in one statement, but then resolved each row's cited
+  records and asked each row what its items wait on, a handful of statements
+  per row. Both are now read once for the page, and only when the query
+  selects `items.evidence` or `items.waiting`; a list that shows statuses
+  alone costs the one assessment statement. `ChecklistMixin` gains
+  `checklist_waiting_page(records, actor=...)`, which the bridge answers for
+  a whole page in a flat number of statements.
 - `angee.checklists`: **The status rule checks each result's `read` and no
   longer states part of it itself.** It used to check the record's
   `target_read` once per record and, per result, `NOT EXISTS` over the

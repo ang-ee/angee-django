@@ -254,6 +254,13 @@ As for every receiver of that signal, its effect is idempotent by content.
 Nothing is read when a run ends while no subject model's completion has a
 receiver.
 
+A list of records shows which of their items wait on a question through
+`checklist_waiting_page(records, actor=...)`, which the base asks once per
+page: the open check runs, their waiting rows, the questions the reader may
+read with the people each is put to, and the ones the reader may answer are
+each read once, however many records are listed. `checklist_waiting` on one
+record is the same read for that record.
+
 ## Limits
 
 - **At most `ANGEE_WORKFLOW_MAP_CONCURRENCY` items of one run are unfinished at

@@ -248,6 +248,14 @@ IO bodies run after their claim commits, without a transaction. Their result is
 fenced by the attempt counter and deadline. IO timeouts leave a settlement window
 below the worker's soft and hard limits; [`Step`](steps.py) owns those bounds.
 Heartbeats retain that reserve against the current attempt's absolute lifetime.
+A ready row has at most one copy in the queue from ordinary work. Whoever holds
+a run's lock sends, when it commits, the rows it made ready, and no row an
+earlier holder already sent. A copy that finds its run at work elsewhere does
+not wait: it is used up, hands its delivery back on the row, and the run's
+holder sends the row again when it commits. A holder also refreshes a copy
+older than the 60 s recovery interval, which spends none of the row's
+allowance. So a run of many ready rows, a map's items say, is not sent whole
+again each time one of them settles.
 The shared-worker tick wakes due waits, reaps
 expired claims and redispatches undelivered ready rows. A ready row whose copy is
 older than the 60 s recovery interval gets a replacement, which consumes one of

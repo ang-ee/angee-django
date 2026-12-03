@@ -10,7 +10,7 @@ stored lowercase values on every surface, filters included.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
@@ -22,6 +22,7 @@ from django.apps import apps
 from django.db import models
 from rebac import ObjectRef, current_actor
 from rebac.field_visibility import check_field_access
+from strawberry.types.nodes import SelectedField
 
 from angee.base.models.identity import public_id_for
 from angee.base.permissions import require_rebac_queryset
@@ -37,7 +38,6 @@ from angee.checklists.models import ChecklistMixin
 from angee.graphql.access import ChangeReadGate
 from angee.graphql.events import ChangeEvent, ChangePayload
 from angee.graphql.subscriptions import changes
-from angee.provenance.evidence import readable_evidence_records
 
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
 
@@ -117,12 +117,34 @@ def _waiting(wait: ChecklistWait | None) -> ChecklistWaitingType | None:
     )
 
 
-def _project(assessed: ChecklistAssessment, waiting: Mapping[str, ChecklistWait]) -> ChecklistType:
-    reader = current_actor()
-    cited = [ref for item in assessed.items for ref in item.evidence]
-    labels = {
-        (ref.model.lower(), ref.id): str(record) for ref, record in readable_evidence_records(cited, reader)
-    } if cited else {}
+def _selects(info: strawberry.Info, *path: str) -> bool:
+    """Whether the query selects ``path`` below the field being resolved, looking through fragments."""
+
+    def below(selections: Iterable[Any], names: tuple[str, ...]) -> bool:
+        if not names:
+            return True
+        for selection in selections:
+            if not isinstance(selection, SelectedField):
+                if below(selection.selections, names):
+                    return True
+            elif selection.name == names[0] and below(selection.selections, names[1:]):
+                return True
+        return False
+
+    return any(below(field.selections, path) for field in info.selected_fields)
+
+
+def _project(record: ChecklistMixin, *, evidence: bool, waiting: bool) -> ChecklistType:
+    """Project a row's checklist; its cited records and its waits are read only when the query shows them."""
+
+    assessed: ChecklistAssessment = record._checklist_projection()
+    cited = record._checklist_cited(assessed) if evidence else {}
+    waits: Mapping[str, ChecklistWait] = record._checklist_waits() if waiting else {}
+
+    def label(model: str, public_id: str) -> str:
+        found = cited.get((model.lower(), public_id))
+        return "" if found is None else str(found)
+
     return ChecklistType(
         status=assessed.status,
         detail=assessed.detail,
@@ -150,10 +172,10 @@ def _project(assessed: ChecklistAssessment, waiting: Mapping[str, ChecklistWait]
                 stale=item.stale,
                 recorded_at=item.recorded_at,
                 evidence=[
-                    ChecklistEvidenceType(model=ref.model, id=ref.id, label=labels.get((ref.model.lower(), ref.id), ""))
+                    ChecklistEvidenceType(model=ref.model, id=ref.id, label=label(ref.model, ref.id))
                     for ref in item.evidence
                 ],
-                waiting=_waiting(waiting.get(item.key)),
+                waiting=_waiting(waits.get(item.key)),
             )
             for item in assessed.items
         ],
@@ -202,11 +224,13 @@ class ChecklistNode:
     """
 
     @strawberry_django.field(prefetch_related=[_assessment_prefetch])
-    def checklist(self) -> ChecklistType:
+    def checklist(self, info: strawberry.Info) -> ChecklistType:
         """Return the row's checklist: its summary, categories and items, as the reader sees them."""
 
-        record = cast(ChecklistMixin, self)
-        return _project(record._checklist_projection(), record.checklist_waiting(actor=current_actor()))
+        return _project(
+            cast(ChecklistMixin, self),
+            evidence=_selects(info, "items", "evidence"), waiting=_selects(info, "items", "waiting"),
+        )
 
 
 def resource_filters(model: type[models.Model]) -> dict[str, Any]:

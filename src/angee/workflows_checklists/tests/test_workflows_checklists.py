@@ -799,6 +799,29 @@ def test_a_record_says_which_checks_wait_on_a_question_as_each_reader_may_know(w
     assert survey.checklist_waiting(actor=reviewer) == {}
 
 
+def test_a_page_of_records_reads_its_waiting_questions_in_a_flat_statement_budget(world: Any) -> None:
+    """A list asks once for the rows it shows: runs, waiting rows, readable questions, answerable ones."""
+
+    def waiting(count: int) -> tuple[int, dict[Any, dict[str, Any]]]:
+        surveys = [world.survey(title=f"Survey {index}") for index in range(count)]
+        for survey in surveys:
+            _refresh(world, survey)
+            _execute(world, survey)
+        with CaptureQueriesContext(connection) as queries:
+            waits = Survey.checklist_waiting_page(surveys, actor=world.admin)
+        assert {pk: set(keys) for pk, keys in waits.items()} == {survey.pk: {"owner"} for survey in surveys}
+        assert all(wait.mine and wait.record == _open_question(survey)
+                   for survey in surveys for wait in waits[survey.pk].values())
+        return len(queries), waits
+
+    one, _ = waiting(1)
+    many, _ = waiting(6)
+    assert one == many
+    with CaptureQueriesContext(connection) as none:
+        assert Survey.checklist_waiting_page([], actor=world.admin) == {}
+    assert len(none) == 0
+
+
 # Sweeps: every record of a model whose checklist is out of date, and no other.
 
 

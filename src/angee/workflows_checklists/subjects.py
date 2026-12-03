@@ -7,10 +7,11 @@ nothing from the workflow engine, so a product's models may import it.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
-from functools import partial
+from functools import partial, reduce
 from inspect import getattr_static
-from operator import attrgetter
+from operator import attrgetter, or_
 from typing import Any, ClassVar, cast
 
 from django.apps import apps
@@ -84,7 +85,7 @@ class ChecklistRunSubject:
         with actor_context(actor):
             return bool(cast(Any, self).checklist_revision() == revision)
 
-    def checklist_waiting(self, *, actor: Any) -> dict[str, ChecklistWait]:
+    def checklist_waiting(self, *, actor: Any) -> Mapping[str, ChecklistWait]:
         """Each item whose row in this record's open check run waits on a question, as ``actor`` may know it.
 
         A reader who may read the question gets it to open and the people it is
@@ -92,31 +93,52 @@ class ChecklistRunSubject:
         it learns only that the item waits on an answer.
         """
 
-        record = cast(Any, self)
-        runs = apps.get_model("workflows", "WorkflowRun").system_queryset().for_subject(record).filter(
-            version__workflow__key=self.checklist_workflow_key, parent_step__isnull=True, finished_at__isnull=True,
+        return type(self).checklist_waiting_page([self], actor=actor)[cast(Any, self).pk]
+
+    @classmethod
+    def checklist_waiting_page(cls, records: Sequence[Any], *, actor: Any) -> dict[Any, dict[str, ChecklistWait]]:
+        """:meth:`checklist_waiting` for every one of ``records``, by primary key, in a handful of statements.
+
+        The open check runs, their waiting rows, the questions ``actor`` may read
+        with the people each is put to, and the ones ``actor`` may answer are
+        each read once, however many records are listed.
+        """
+
+        waits: dict[Any, dict[str, ChecklistWait]] = {record.pk: {} for record in records}
+        if not records:
+            return waits
+        run_model = apps.get_model("workflows", "WorkflowRun")
+        runs = run_model.system_queryset().filter(
+            reduce(or_, (run_model.record_filter(record) for record in records)),
+            version__workflow__key=cls.checklist_workflow_key, parent_step__isnull=True, finished_at__isnull=True,
         )
         rows = apps.get_model("workflows", "StepRun").system_queryset().filter(
             run__in=runs, status="waiting", decision__isnull=False,
-        ).order_by("pk").values_list("input", "decision_id")
-        asked = {
-            item["key"]: decision_id for item, decision_id in rows
-            if isinstance(item, dict) and isinstance(item.get("key"), str)
-        }
+        ).order_by("pk").values_list("run__subject_object_id", "input", "decision_id")
+        by_subject = {str(record.pk): record.pk for record in records}
+        asked: dict[Any, dict[str, Any]] = {}
+        for subject, item, decision_id in rows:
+            if isinstance(item, dict) and isinstance(item.get("key"), str) and str(subject) in by_subject:
+                asked.setdefault(by_subject[str(subject)], {})[item["key"]] = decision_id
         if not asked:
-            return {}
-        questions = apps.get_model("decisions", "Decision").objects.with_actor(actor).filter(
-            pk__in=asked.values(),
-        ).prefetch_related("assignees")
-        readable = {question.pk: question for question in questions}
-        waits = {}
-        for key, decision_id in asked.items():
-            question = readable.get(decision_id)
-            waits[key] = ChecklistWait() if question is None else ChecklistWait(
-                record=question,
-                people=tuple(str(person) for person in question.assignees.all()),
-                mine=bool(question.is_open and question.with_actor(actor).has_access("act")),
-            )
+            return waits
+        questions = apps.get_model("decisions", "Decision").objects.with_actor(actor)
+        readable = {
+            question.pk: question for question in questions.filter(
+                pk__in={decision_id for keys in asked.values() for decision_id in keys.values()},
+            ).prefetch_related("assignees")
+        }
+        answerable = set(
+            questions.with_action("act").open().filter(pk__in=readable).values_list("pk", flat=True),
+        ) if readable else set()
+        for pk, keys in asked.items():
+            for key, decision_id in keys.items():
+                question = readable.get(decision_id)
+                waits[pk][key] = ChecklistWait() if question is None else ChecklistWait(
+                    record=question,
+                    people=tuple(str(person) for person in question.assignees.all()),
+                    mine=decision_id in answerable,
+                )
         return waits
 
     def refresh_checklist(self) -> None:
