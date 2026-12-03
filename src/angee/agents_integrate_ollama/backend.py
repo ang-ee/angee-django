@@ -296,7 +296,7 @@ class OllamaInferenceBackend(OpenAIInferenceBackend):
         return {}
 
     def embedding_task_prefixes(self, handle: str) -> dict[EmbedInputType, str]:
-        return self._native_embedding_task_prefixes(self._provider_model(handle))
+        return self._native_embedding_task_prefixes(self.native_model_handle(handle))
 
     def _build_embedding_model(self, handle: str, client: Any) -> OpenAIEmbeddingModel:
         """Use Ollama's native provider identity over its OpenAI-compatible embeddings API."""
