@@ -11,7 +11,7 @@ from django.db import connection, transaction
 from django.utils import timezone
 from rebac import actor_context, system_context
 
-from angee.agents.backends import TransientInferenceError
+from angee.agents.backends import InferenceDiagnostic, TransientInferenceError
 from angee.base.signals import mute_changes
 from angee.integrate.testing.records import make_integration
 from angee.knowledge.testing import vault_for
@@ -202,7 +202,7 @@ def test_embedding_retry_uses_persisted_deadline_and_original_delivery(
             index_retry_at=now,
         )
     sdk_timeout = TimeoutError("SDK request timed out")
-    failure = TransientInferenceError("provider timeout")
+    failure = TransientInferenceError("provider timeout", diagnostic=InferenceDiagnostic.TEMPORARY_FAILURE)
     failure.__cause__ = sdk_timeout
     monkeypatch.setattr(InferenceModel, "embed", Mock(side_effect=failure))
     publish = Mock()
@@ -229,6 +229,7 @@ def test_embedding_retry_uses_persisted_deadline_and_original_delivery(
     if attempts == retries == 0:
         assert isinstance(raised.value, Retry)
         assert isinstance(raised.value.exc, IndexRetry)
+        assert raised.value.exc.diagnostic is InferenceDiagnostic.TEMPORARY_FAILURE
         assert raised.value.exc.retry_at == page.index_retry_at
         publish.assert_called_once()
         assert publish.call_args.args[0] == args
