@@ -10,6 +10,27 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows_checklists` (new), `angee.checklists`, `angee.decisions`, `angee.base`: **A record's
+  checklist items can run in one workflow run per content token.** A model
+  composes `ChecklistRunSubject`, names its check workflow and implements
+  `checklist_finding` (declared on `ChecklistMixin`), with `checklist_resolve`
+  and `checklist_question_basis` for items that settle themselves or ask a
+  person. The workflow is the engine's `map` over the items with the
+  `checklist_item` step as its body, and `checklist_unchecked` routed from the
+  map's `failed` outcome; the run reports every item's outcome. Each finding is
+  recorded against the token its run was started for through
+  `checklist_record(..., revision=)`, which locks the record through its lock
+  owner (`angee.base.models.persistence.lock_subject_of`), compares and raises
+  `StaleChecklistRevision`. An answer is applied as the person who gave it, and
+  refused when given if it changes a record that person may not write
+  (`Decision.action_record` names the record a chosen action changes).
+  `record.refresh_checklist()` starts a run for the items without a current
+  result, unless one is open for the current token, and cancels a run still
+  open at another one; refreshes of one record run one at a time. The checklist
+  owner sends `checklist_completed`
+  after commit when every declared item's latest result is at the current
+  token. No workflow ships with the addon; each record type declares its own
+  and grants its principal reach on its records.
 - `angee.base`, `angee.graphql`, `@angee/metadata`, `@angee/app`, `@angee/ui`: **A share
   relation is labelled beside its grant.** A `rebac_grantable` value may be a
   `RecordGrant(permission, gettext_noop("Label"))` (`angee.base.permissions`); a bare

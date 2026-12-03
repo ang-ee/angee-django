@@ -514,17 +514,7 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
                         for identity, actions in alternative.actions.items():
                             if identity not in validated:
                                 continue
-                            link = links.get(identity)
-                            reference = link.record if link is not None else None
-                            if reference is None:
-                                raise ValueError("The record for a chosen action is missing or inaccessible.")
-                            record = (
-                                require_rebac_queryset(actions.target_model(reference), actor=answering)
-                                .for_write()
-                                .get(pk=reference.pk)
-                            )
-                            assert isinstance(record, AngeeModel)
-                            record.require_access("write", answering)
+                            record = row.action_record(links.get(identity), actions, actor=answering)
                             with actor_context(answering):
                                 actions.resolve(record, context={"actor": answering}, values=validated[identity])
                 except (ValueError, ObjectDoesNotExist) as error:
@@ -601,6 +591,24 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
 
     def validate_verdict(self, chosen: tuple[Any, ...], *, actor: Any) -> None:
         """Allow composed policy to refuse an answer before its verdict is retained."""
+
+    def action_record(self, link: Any, actions: Any, *, actor: Any) -> AngeeModel:
+        """Return the record one chosen action changes, which ``actor`` must be able to write.
+
+        ``link`` is this decision's concern link for the action's record, as the
+        actor reads it, or ``None``. Raises ``ValueError`` when the record is
+        missing or hidden from the actor, its ``DoesNotExist`` when the actor
+        cannot select it for a write, and ``PermissionDenied`` when they may
+        not write it.
+        """
+
+        reference = link.record if link is not None else None
+        if reference is None:
+            raise ValueError("The record for a chosen action is missing or inaccessible.")
+        record = require_rebac_queryset(actions.target_model(reference), actor=actor).for_write().get(pk=reference.pk)
+        assert isinstance(record, AngeeModel)
+        record.require_access("write", actor)
+        return record
 
 
 class DecisionRecord(DerivedFrom, concrete=True):

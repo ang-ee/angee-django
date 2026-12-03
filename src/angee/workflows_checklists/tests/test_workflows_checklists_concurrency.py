@@ -1,0 +1,272 @@
+"""PostgreSQL races of a record's checklist run, each worker on its own connection.
+
+Refreshes of one record run one at a time, a run at an earlier token is
+cancelled only when neither it nor its question is in someone's hands, and an
+answer is tested and applied under the record's lock. SQLite takes no row
+locks, so only PostgreSQL can show these.
+"""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, local
+from time import monotonic, sleep
+from typing import Any
+
+import pytest
+from django.apps import apps
+from django.db import close_old_connections, connection, connections, transaction
+from rebac import system_context
+
+from angee.base.models.locks import StaleRevisionError
+from angee.workflows.states import RunStatus
+from angee.workflows.testing.drivers import decide, deliver_decision_wakes, run_until
+from angee.workflows_checklists.refresh import ChecklistRunBusy
+from angee.workflows_checklists.tasks import refresh
+from angee.workflows_checklists.testing.models import Survey
+
+Decision = apps.get_model("decisions", "Decision")
+WorkflowRun = apps.get_model("workflows", "WorkflowRun")
+
+pytestmark = [
+    pytest.mark.django_db(transaction=True),
+    pytest.mark.skipif(connection.vendor != "postgresql", reason="Real PostgreSQL row locks are required."),
+]
+
+
+def in_connection(fn: Any, *args: Any) -> Any:
+    """Run a worker on its own connection and close it even after a failed assertion."""
+    close_old_connections()
+    try:
+        return fn(*args)
+    finally:
+        connections.close_all()
+
+
+def _runs(survey: Any) -> list[Any]:
+    return list(WorkflowRun.system_queryset().for_subject(survey).order_by("pk"))
+
+
+def _waiting_on_its_question(survey: Any) -> tuple[Any, Any]:
+    """Start the survey's run and execute it until its owner item waits on a person."""
+    refresh(Survey._meta.label, survey.pk)
+    (run,) = _runs(survey)
+    run_until(run)
+    with system_context(reason="tests.workflows_checklists.question"):
+        return run, Decision.objects.open_for(survey).get()
+
+
+def _waits_for_an_advisory_lock() -> bool:
+    """Whether some session of this database is waiting for an advisory lock right now."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+            " AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))"
+        )
+        return bool(cursor.fetchone()[0])
+
+
+def test_a_second_refresh_of_a_record_waits_for_the_first(world: Any) -> None:
+    survey = world.survey()
+    reading, release = Event(), Event()
+    order: list[str] = []
+    runs_table = f'FROM "{WorkflowRun._meta.db_table}"'
+
+    def first() -> None:
+        reads = 0
+
+        def pause(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+            # Hold this refresh between its two reads of the record's runs.
+            nonlocal reads
+            if runs_table in sql:
+                reads += 1
+                if reads == 2:
+                    reading.set()
+                    assert release.wait(20)
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(pause):
+            refresh(Survey._meta.label, survey.pk)
+
+    def second() -> None:
+        def note(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+            if runs_table in sql and "second reads the runs" not in order:
+                order.append("second reads the runs")
+            return execute(sql, params, many, context)
+
+        assert reading.wait(15)
+        with connection.execute_wrapper(note):
+            refresh(Survey._meta.label, survey.pk)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        ahead = pool.submit(in_connection, first)
+        behind = pool.submit(in_connection, second)
+        assert reading.wait(15)
+        deadline = monotonic() + 15
+        while not _waits_for_an_advisory_lock() and monotonic() < deadline:
+            sleep(0.05)
+        # The second refresh is queued on the record's refresh lock, and has read nothing.
+        assert _waits_for_an_advisory_lock() and order == []
+        order.append("first let go")
+        release.set()
+        ahead.result(timeout=30)
+        behind.result(timeout=30)
+    assert order == ["first let go", "second reads the runs"]
+    assert len(_runs(survey)) == 1
+
+
+def test_a_refresh_leaves_a_run_whose_lock_is_held_and_a_later_one_ends_it(world: Any) -> None:
+    survey = world.survey()
+    waiting, decision = _waiting_on_its_question(survey)
+    with system_context(reason="tests.workflows_checklists.revise"):
+        Survey.objects.filter(pk=survey.pk).update(title="Harbour survey, second edition")
+    held, release = Event(), Event()
+
+    def hold() -> None:
+        # What a step at work looks like to anyone else: the run's lock is taken.
+        with transaction.atomic(), WorkflowRun.objects.lock_run(waiting.pk):
+            held.set()
+            assert release.wait(20)
+
+    def start() -> None:
+        assert held.wait(15)
+        refresh(Survey._meta.label, survey.pk)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        holding = pool.submit(in_connection, hold)
+        starting = pool.submit(in_connection, start)
+        # The task raises without waiting for the lock, which is what makes its worker try again.
+        with pytest.raises(ChecklistRunBusy):
+            starting.result(timeout=30)
+        assert not release.is_set()
+        release.set()
+        holding.result(timeout=20)
+    first, second = _runs(survey)
+    assert first.pk == waiting.pk and first.status == RunStatus.WAITING
+    assert second.input["items"][0]["revision"] != first.input["items"][0]["revision"]
+
+    refresh(Survey._meta.label, survey.pk)
+    first.refresh_from_db()
+    decision.refresh_from_db()
+    assert first.status == RunStatus.CANCELED
+    assert not decision.is_open and decision.verdict == []
+    assert len(_runs(survey)) == 2
+
+
+def _a_question_asked_on_a_basis_then_another_change(world: Any) -> tuple[Any, Any, Any]:
+    """A run waiting on a question that outlives the change of content that follows."""
+    survey = world.survey(basis_note="first reading")
+    run, decision = _waiting_on_its_question(survey)
+    with system_context(reason="tests.workflows_checklists.revise"):
+        Survey.objects.filter(pk=survey.pk).update(title="Harbour survey, second edition")
+    return survey, run, decision
+
+
+def test_an_answer_given_while_its_run_is_being_cancelled_is_refused(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    survey, run, decision = _a_question_asked_on_a_basis_then_another_change(world)
+    cancelling, release = Event(), Event()
+    pausing = local()
+    manager = type(WorkflowRun.objects)
+    cancel = manager.cancel
+
+    def cancel_after_a_pause(self: Any, *args: Any, **kwargs: Any) -> Any:
+        # The refresh has decided to cancel and holds what it locked to decide.
+        if getattr(pausing, "on", False):
+            cancelling.set()
+            assert release.wait(20)
+        return cancel(self, *args, **kwargs)
+
+    monkeypatch.setattr(manager, "cancel", cancel_after_a_pause)
+
+    def start() -> None:
+        pausing.on = True
+        refresh(Survey._meta.label, survey.pk)
+
+    def answer() -> None:
+        assert cancelling.wait(15)
+        decide(decision, actor=world.admin, chosen=["harbour"])
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        starting = pool.submit(in_connection, start)
+        answering = pool.submit(in_connection, answer)
+        assert cancelling.wait(15)
+        with pytest.raises(TimeoutError):
+            answering.result(timeout=1)
+        release.set()
+        starting.result(timeout=30)
+        # The question was withdrawn under the person: their copy of it is out of date.
+        with pytest.raises(StaleRevisionError):
+            answering.result(timeout=30)
+    run.refresh_from_db()
+    decision.refresh_from_db()
+    survey.refresh_from_db()
+    assert run.status == RunStatus.CANCELED
+    assert not decision.is_open and decision.verdict == []
+    assert survey.owner_name == ""
+
+
+def test_a_refresh_leaves_a_run_whose_question_is_being_answered(world: Any) -> None:
+    survey, run, decision = _a_question_asked_on_a_basis_then_another_change(world)
+    held, release = Event(), Event()
+
+    def hold() -> None:
+        # What an answer being given looks like to anyone else: the question's row is locked.
+        with transaction.atomic(), system_context(reason="tests.workflows_checklists.answering"):
+            Decision.objects.filter(pk=decision.pk).lock_if_supported().get()
+            held.set()
+            assert release.wait(20)
+
+    def start() -> None:
+        assert held.wait(15)
+        refresh(Survey._meta.label, survey.pk)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        holding = pool.submit(in_connection, hold)
+        starting = pool.submit(in_connection, start)
+        with pytest.raises(ChecklistRunBusy):
+            starting.result(timeout=30)
+        assert not release.is_set()
+        release.set()
+        holding.result(timeout=20)
+    run.refresh_from_db()
+    decision.refresh_from_db()
+    assert run.status == RunStatus.WAITING and decision.is_open
+
+
+def test_no_edit_lands_between_testing_an_answer_and_applying_it(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    survey = world.survey()
+    run, decision = _waiting_on_its_question(survey)
+    decide(decision, actor=world.admin, chosen=["harbour"])
+    tested, release = Event(), Event()
+    stands = Survey.checklist_question_stands
+
+    def stands_then_pauses(self: Any, key: str, **facts: Any) -> bool:
+        answer = stands(self, key, **facts)
+        tested.set()
+        assert release.wait(20)
+        return answer
+
+    monkeypatch.setattr(Survey, "checklist_question_stands", stands_then_pauses)
+
+    def resume() -> None:
+        deliver_decision_wakes(world.sent, decision.pk)
+        run_until(run)
+
+    def edit() -> None:
+        assert tested.wait(15)
+        with system_context(reason="tests.workflows_checklists.concurrent_edit"):
+            Survey.objects.filter(pk=survey.pk).update(title="Edited meanwhile")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        resuming = pool.submit(in_connection, resume)
+        editing = pool.submit(in_connection, edit)
+        assert tested.wait(20)
+        with pytest.raises(TimeoutError):
+            editing.result(timeout=1)
+        release.set()
+        resuming.result(timeout=30)
+        editing.result(timeout=20)
+    survey.refresh_from_db()
+    assert (survey.owner_name, survey.title) == ("Harbour Board", "Edited meanwhile")

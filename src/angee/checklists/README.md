@@ -87,6 +87,33 @@ siblings are preserved. Compose source and reference inputs, including query
 membership or absence, into the record's revision. Readers can identify a
 readable current evaluation with `assessment.complete and not assessment.stale`.
 
+To evaluate items one at a time, implement `checklist_finding(key, actor=)` on
+the model: the rule of one item, reading stored facts only. Record its finding
+against the token it was evaluated at:
+
+```python
+token = inspection.checklist_revision()
+finding = inspection.checklist_finding("owner", actor=actor)
+inspection.checklist_record(finding.key, finding.status, finding.detail, evidence=finding.evidence, revision=token)
+```
+
+With `revision`, the recorder takes the record lock, compares the canonical
+token and appends, so the rule itself needs no lock; a changed token raises
+`StaleChecklistRevision` and records nothing.
+
+## Completion
+
+A checklist is complete when every declared item's latest result is stamped
+with the record's current token. Each recording tests that once it holds the
+record's row lock and, when it holds, sends `checklist_completed`
+(`angee.checklists.signals`) after commit with `model_label`, `object_id` and
+`revision`. It is a fact of the record, not of a reader. The signal is sent at
+least once and may repeat, so a receiver is idempotent by content and reads
+current state under its own authority. `ChecklistResult.objects.announce_completion(record)`
+makes the same test under the same lock on request, for a caller recovering an
+announcement that may have been lost. Nothing is read when no receiver listens
+for the record's model.
+
 Deleting an evidence record deletes every result it supports, even one with
 other links: the result's read depended on all of them, so it must not become
 readable to more people. Its item reads `not_checked` again. Deleting the
