@@ -41,7 +41,6 @@ export const enWorkflowsMessages = {
   "timeline.user": "a user",
   "timeline.waitingFor": "Waiting for {name}",
   "timeline.optional": "May also: {labels}",
-  "timeline.mappedStep": "{label} · {index}",
   "timeline.retry": "Retry",
   "timeline.stoppedDetail": "The run ended and its open decisions were withdrawn. The record stays as it is, to finish by hand.",
 

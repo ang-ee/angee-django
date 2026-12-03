@@ -110,8 +110,7 @@ function RunDecisionsGroup({ context, label }: { context: ChatterViewContext; la
             title={step.decision.kind_label}
             detail={step.decision.is_open ? t("related.open") : step.decision.verdict_label}
             meta={<AbsoluteTime value={step.decision.answered_at ?? step.decision.created_at} display="date" />}
-            sub={[step.is_mapped ? t("timeline.mappedStep", { label: step.node_label, index: step.map_index + 1 }) : step.node_label,
-              step.decision.answered_by?.display_name].filter(Boolean).join(" · ")}
+            sub={[step.label, step.decision.answered_by?.display_name].filter(Boolean).join(" · ")}
             href={routeHref.maybe("decisions.inbox.record", { id: step.decision.id })} />
         </li>)}</PaneRows>}
   </li></>;
@@ -192,7 +191,7 @@ function DecisionRunGroup({ context, label }: { context: ChatterViewContext; lab
       : !query.data ? <PaneRowsSkeleton loadingLabel={t("related.loading")} rowCount={1} />
         : <PaneRows>{steps.map((step) => <li key={step.id}>
           <PaneRow icon="workflow" title={step.run.version?.workflow?.display_name ?? step.run.display_name}
-            detail={step.is_mapped ? t("timeline.mappedStep", { label: step.node_label, index: step.map_index + 1 }) : step.node_label}
+            detail={step.label}
             meta={<StatusBadge value={step.status} options={statuses} display="dot" />}
             href={recordHref(RUN_MODEL, step.run.id)} />
         </li>)}</PaneRows>}
