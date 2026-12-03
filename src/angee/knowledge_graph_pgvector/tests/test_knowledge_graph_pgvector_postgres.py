@@ -147,7 +147,7 @@ def test_native_embedding_backend_indexes_and_searches_without_embed_monkeypatch
         records.model.save(update_fields=["provider"])
     assert PassageEmbedding.objects.embed_page(records.page.pk) == 2
     with actor_context(records.owner):
-        first = _execute_sync(GraphQLSchemas.from_discovery().build("public"), """query {
+        first = _execute_sync(lambda: GraphQLSchemas.from_discovery().build("public"), """query {
           search_passages(query: "Alpha") { hits { page { id title } } failures { message } }
         }""", {})
         second = Vault.objects.search_passages("Alpha")
