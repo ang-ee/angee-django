@@ -19,6 +19,7 @@ import { defaultWidgets, type WidgetDefinition, type WidgetRenderProps } from ".
 import { CLIENT_LINE_KEY, duplicateLineRow, emptyLineRow, lineDiffConfig } from "./editable-lines";
 import { EditableLines } from "./EditableLines";
 import type { RecordTabDescriptor } from "./form-view-surface";
+import { EDITABLE_LINES_SECTION } from "./form-view-model";
 import { FORM_CONTAINERS, FormView } from "./FormView";
 import { readNextSave } from "./next-save.test-support";
 import { acknowledgeFormSubmit, useFormViewSave, type FormSubmit, type FormViewSaveSurface } from "./use-form-view-save";
@@ -250,6 +251,38 @@ test("a declared lines group renders the lines in its place, titled by the group
   } });
   expect(screen.getByRole("heading", { name: "Order lines" })).toBeTruthy();
   expect(screen.queryByRole("heading", { name: "Unused trailing label" })).toBeNull();
+  expect(screen.getAllByDisplayValue("Alpha")).toHaveLength(1);
+});
+
+test("a lines group declared as a pane is the lines pane where it is declared, after the saved-record tabs", async () => {
+  await fixture({ publicView: true, formProps: {
+    linesTabLabel: "Unused trailing label",
+    recordTabs: [{ id: "evidence", label: "Evidence", render: ({ focusField }) =>
+      <button type="button" onClick={() => focusField("lines.0.label")}>Reveal first line</button> }],
+    groups: [
+      { label: "Notes", pane: "notes", fields: [], actions: [], content: <p>Notes content</p> },
+      { label: "Order lines", lines: true, pane: "order-lines", fields: [], actions: [] },
+    ],
+  } });
+  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Evidence", "Notes", "Order lines"]);
+  // The first pane opens; the lines no longer lead the strip.
+  expect(screen.getByRole("tab", { name: "Evidence" }).getAttribute("aria-selected")).toBe("true");
+  // One copy of the lines: kept mounted in their pane, and none in the sheet.
+  expect(screen.getAllByDisplayValue("Alpha")).toHaveLength(1);
+  expect(screen.queryByRole("heading", { name: "Order lines" })).toBeNull();
+  // Field reveal selects the declared pane and focuses the line's control.
+  fireEvent.click(await screen.findByRole("button", { name: "Reveal first line" }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByDisplayValue("Alpha")));
+  expect(screen.getByRole("tab", { name: "Order lines" }).getAttribute("aria-selected")).toBe("true");
+});
+
+test("a lone lines pane group is headed without a strip, by the lines label when it has none, and may take the reserved id", async () => {
+  await fixture({ publicView: true, formProps: {
+    linesTabLabel: "Stages",
+    groups: [{ lines: true, pane: EDITABLE_LINES_SECTION, fields: [], actions: [] }],
+  } });
+  expect(screen.queryByRole("tablist")).toBeNull();
+  expect(screen.getByRole("heading", { name: "Stages" })).toBeTruthy();
   expect(screen.getAllByDisplayValue("Alpha")).toHaveLength(1);
 });
 

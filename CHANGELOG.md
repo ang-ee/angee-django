@@ -10,6 +10,12 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `@angee/ui`: **A form places its lines tab.** A `lines` group may also be a
+  pane: `<Group lines pane="lines" label=…>` makes the editable lines that pane,
+  in the group's declared place among the form's pane groups, after the
+  saved-record tabs. A form that declares no lines group keeps them as its
+  first pane. The form surface reports the lines pane's id as `linesPane` in
+  place of `linesTrailing`.
 - `@angee/ui`, `angee.storage`: **A file opens beside the record.** Every
   record view has a File drill-in in its context aside, showing one file in the
   storage preview on the page the address names. A drill-in whose `target` sets
