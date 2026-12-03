@@ -10,6 +10,19 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`: **A ready step is sent once, not again at every commit
+  of its run.** Every release of a run's lock sent every ready row of that
+  run, whether or not a copy was already queued, because a copy that finds
+  its run at work elsewhere is dropped and relied on that re-send. A map of
+  many items was therefore sent whole each time one item settled, and a
+  slow queue filled with copies that found nothing to do: thousands of
+  tasks for a few hundred steps, with every other task waiting behind them.
+  A lock scope now notes its runs' ready rows as it takes the lock and
+  sends, at commit, only the rows it made ready and the ones whose copy is
+  older than the recovery interval. A copy that finds its run at work hands
+  its delivery back on the row (`StepRunQuerySet.return_delivery`) and looks
+  once more, so the holder's commit sends that row again. The tick's
+  recovery and its allowance are unchanged.
 - `angee.checklists`: **The status rule checks each result's `read` and no
   longer states part of it itself.** It used to check the record's
   `target_read` once per record and, per result, `NOT EXISTS` over the

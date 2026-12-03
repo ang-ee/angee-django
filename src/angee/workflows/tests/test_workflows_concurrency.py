@@ -605,6 +605,9 @@ def test_commit_dispatch_skips_a_ready_row_locked_by_another_claim(execution):
     actor, sent = execution
     workflow = load_workflow(document("entry"), key="dispatch_locked_row", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
+    # Its first copy is old enough to count as lost, so a scope that passes by would send another.
+    with system_context(reason="test.dispatch_locked_row"):
+        StepRun.objects.filter(run=run).update(dispatched_at=Now() - timedelta(seconds=61))
     step_run = row(run)
     sent.clear()
     locked, release = Event(), Event()
