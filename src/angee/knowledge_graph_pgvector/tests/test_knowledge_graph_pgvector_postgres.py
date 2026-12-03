@@ -235,7 +235,7 @@ def test_native_embedding_backend_indexes_and_searches_without_embed_monkeypatch
     assert PassageEmbedding.objects.embed_source(source) == 2
     with actor_context(records.owner):
         first = _execute_sync(
-            GraphQLSchemas.from_discovery().build("public"),
+            lambda: GraphQLSchemas.from_discovery().build("public"),
             """query {
           search_passages(query: "Alpha") { hits { page { id title } } failures { message } }
         }""",

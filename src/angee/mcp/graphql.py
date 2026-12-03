@@ -23,8 +23,10 @@ Boundary conventions (the agent surface differs from the GraphQL wire):
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -57,8 +59,9 @@ from graphql import (
 )
 from pydantic import BaseModel
 from rebac import current_actor, system_context
+from strawberry import Schema
 from strawberry.schema.schema_converter import GraphQLCoreConverter
-from strawberry.types import get_object_definition
+from strawberry.types import ExecutionResult, get_object_definition
 from strawberry.types.base import StrawberryObjectDefinition
 from strawberry.utils.str_converters import to_camel_case, to_snake_case
 from strawberry_django.fields.field import StrawberryDjangoField
@@ -109,21 +112,23 @@ async def execute_under_actor(schema: str, document: str, variables: dict[str, A
     its own scopes and pins every queryset to that actor. A synthetic Django request
     carries that same user through the shared GraphQL session and action gates.
 
-    Runs ``execute_sync`` in a thread: it matches the sync Django GraphQL view the browser
-    uses, and the crud delete resolver does sync ORM that isn't async-safe. ``sync_to_async``
-    (thread-sensitive) copies the ambient actor ContextVar into the sync thread.
+    Schema construction and execution run in the same synchronous thread. A cold schema
+    can import addons that use the ORM, and resolvers can use the ORM like the sync Django
+    GraphQL view. Thread-sensitive ``sync_to_async`` carries the ambient actor to that thread.
     """
 
-    built = GraphQLSchemas.from_discovery().build(schema)
-    result = await sync_to_async(_execute_sync)(built, document, variables)
+    build_schema = partial(GraphQLSchemas.from_discovery().build, schema)
+    result = await sync_to_async(_execute_sync)(build_schema, document, variables)
     return dict(result.data or {})
 
 
-def _execute_sync(built: Any, document: str, variables: dict[str, Any] | None) -> Any:
-    """Run the GraphQL operation synchronously, recycling stale DB connections.
+def _execute_sync(
+    build_schema: Callable[[], Schema], document: str, variables: dict[str, Any] | None,
+) -> ExecutionResult:
+    """Resolve the schema and run the operation synchronously, recycling stale DB connections.
 
     The MCP path has no HTTP request lifecycle, so the ``request_started``/``request_finished``
-    signals that close old connections never fire. Bracket the execution with
+    signals that close old connections never fire. Bracket schema construction and execution with
     ``close_old_connections()`` so the long-lived ``sync_to_async`` worker thread honours
     ``CONN_MAX_AGE``/``CONN_HEALTH_CHECKS`` like a request does — otherwise a DB restart or
     idle timeout surfaces as a stale-connection error on the next call instead of a
@@ -138,6 +143,7 @@ def _execute_sync(built: Any, document: str, variables: dict[str, Any] | None) -
 
     close_old_connections()
     try:
+        built = build_schema()
         operation = get_operation_ast(parse(document))
         # Read operations may call approved providers. Mutation owners retain
         # the existing atomic statement boundary and native write semantics.
