@@ -982,6 +982,27 @@ def test_a_page_of_records_reads_its_waiting_questions_in_a_flat_statement_budge
     assert len(none) == 0
 
 
+def test_a_record_says_whether_its_checks_are_running_or_due(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Running while a run is open; pending between runs while an item lacks a result at its token; else nothing."""
+
+    survey, closed = world.survey(owner_name="Harbour Board"), world.survey(basis_note="closed")
+    monkeypatch.setattr(
+        Survey, "checklist_sweep_records", classmethod(lambda cls: cls._base_manager.exclude(basis_note="closed")),
+    )
+    # Nothing recorded yet: a refresh is due for the offered survey, never for the one left out.
+    assert Survey.checklist_in_flight_page([survey, closed]) == {survey.pk: "pending"}
+    _refresh(world, survey)
+    assert survey.checklist_in_flight() == "running"
+    _execute(world, survey)
+    assert survey.checklist_in_flight() is None
+    _revise(survey, title="Harbour survey, second edition")
+    assert survey.checklist_in_flight() == "pending"
+    with CaptureQueriesContext(connection) as queries:
+        Survey.checklist_in_flight_page([survey, closed])
+    # Two reads, whatever the number of records; the system reads leave their audit rows.
+    assert len([query for query in queries if query["sql"].lstrip().upper().startswith("SELECT")]) == 2
+
+
 # Sweeps: every record of a model whose checklist is out of date, and no other.
 
 

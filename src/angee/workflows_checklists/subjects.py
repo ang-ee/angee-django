@@ -17,9 +17,10 @@ from typing import Any, ClassVar, cast
 from django.apps import apps
 from django.core import checks
 from django.db import models, transaction
-from rebac import actor_context
+from rebac import actor_context, system_context
 
 from angee.checklists.contracts import ChecklistWait
+from angee.checklists.managers import checklist_completion
 from angee.checklists.models import ChecklistMixin
 from angee.decisions.contracts import DecisionRequest
 from angee.jobs.enqueue import enqueue_task
@@ -140,6 +141,47 @@ class ChecklistRunSubject:
                     mine=decision_id in answerable,
                 )
         return waits
+
+    def checklist_in_flight(self) -> str | None:
+        """Whether this record's checks are under way: ``running``, ``pending`` or ``None``.
+
+        See :meth:`checklist_in_flight_page`, which this asks for the one record.
+        """
+
+        return type(self).checklist_in_flight_page([self]).get(cast(Any, self).pk)
+
+    @classmethod
+    def checklist_in_flight_page(cls, records: Sequence[Any]) -> dict[Any, str]:
+        """For each of ``records`` whose checks are under way, by primary key: ``running`` or ``pending``.
+
+        ``running`` while a check run of the record is open. ``pending`` when none
+        is, the record is offered (:meth:`checklist_sweep_records`) and a declared
+        item has no result at its current token: a refresh is due, and the
+        scheduled sweep starts it within a minute. So a reader is told the checks
+        are being run between one run and the next, not that they are unsettled.
+        Read as the system, in two statements whatever the number of records: it
+        is no reader's fact which run is open.
+        """
+
+        if not records:
+            return {}
+        run_model = apps.get_model("workflows", "WorkflowRun")
+        by_subject = {str(record.pk): record.pk for record in records}
+        opened = run_model.system_queryset().filter(
+            reduce(or_, (run_model.record_filter(record) for record in records)),
+            version__workflow__key=cls.checklist_workflow_key, parent_step__isnull=True, finished_at__isnull=True,
+        ).values_list("subject_object_id", flat=True)
+        under_way = {by_subject[str(subject)]: "running" for subject in opened if str(subject) in by_subject}
+        rest = [record.pk for record in records if record.pk not in under_way]
+        if rest:
+            offered = cls.checklist_sweep_records().filter(pk__in=rest)
+            with system_context(reason="workflows_checklists.in_flight"):
+                for pk, completion in offered.annotate(_completion=checklist_completion(offered)).values_list(
+                    "pk", "_completion",
+                ):
+                    if completion and completion.get("revision") and not completion.get("complete"):
+                        under_way[pk] = "pending"
+        return under_way
 
     def refresh_checklist(self) -> None:
         """Ask for this record's checklist to be run at its current content token.

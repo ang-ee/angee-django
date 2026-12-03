@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows_checklists`: **A record says whether its checks are under
+  way.** `ChecklistRunSubject.checklist_in_flight()` and, for a page,
+  `checklist_in_flight_page(records)` answer `running` while a check run is
+  open, `pending` when none is but the record is offered and an item has no
+  result at its token (the scheduled sweep starts that run within a
+  minute), and nothing otherwise. A page costs two reads. Between one run
+  and the next a reader is told the checks are being run, not that they are
+  unsettled.
 - `angee.decisions`, `angee.workflows`, `angee.workflows_checklists`: **An
   unchanged open question survives a new check run.** When a record's token
   moved, the bridge cancelled its run, which withdrew the open question, and
