@@ -2,11 +2,11 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { ShellPageTestProviders } from "@angee/app/testing";
-import { createRouteHref, defaultWidgets } from "@angee/ui";
+import { FieldValue, createRouteHref, defaultWidgets } from "@angee/ui";
 import { createUiTestProviders } from "@angee/ui/testing";
 import { testDataResource } from "@angee/metadata/testing";
 
-import { contextRecords, DecisionContext as DecisionContextView, FactValue, parseDecisionContext } from "./DecisionContext";
+import { contextRecords, DecisionContext as DecisionContextView, parseDecisionContext } from "./DecisionContext";
 
 /** The card checks a stored context once and passes the result; these tests check each one as it renders. */
 function DecisionContext({ context, ...props }: { context: unknown; reasonOnly?: boolean; representedRecords?: readonly string[] }) {
@@ -32,7 +32,7 @@ afterEach(() => { cleanup(); clearClients(); });
 
 describe("decision context", () => {
   test("a proposed relation retains its readable reference label", () => {
-    render(<Provider><ShellPageTestProviders runtime={runtime}><FactValue value="nte_related" relationModel="notes.Note"
+    render(<Provider><ShellPageTestProviders runtime={runtime}><FieldValue value="nte_related" relationModel="notes.Note"
       label="Related note" tab="details" search={{ query: "passage" }} /></ShellPageTestProviders></Provider>);
     expect(screen.getByRole("link", { name: "Related note" }).getAttribute("href")).toBe("/notes/nte_related?recordTab=details&query=passage");
     expect(screen.queryByText("nte_related")).toBeNull();

@@ -3,11 +3,11 @@ import * as v from "valibot";
 import { useAuthoredQuery, useSetAuthoredQueryData } from "@angee/refine";
 import { holdsPermission, useSchemaFieldMetadata, modelMetadataForLabel } from "@angee/metadata";
 import {
-  Button, Card, Checkbox, ErrorBanner, FieldDescriptorControl, JsonValueSchema, MetaGrid, RadioGroup, RecordReference,
+  Button, Card, Checkbox, ErrorBanner, FieldDescriptorControl, FieldValue, JsonValueSchema, MetaGrid, RadioGroup, RecordReference,
   RelativeTime, StatusIcon, cn, radioGroupVariants, textRoleVariants,
   actionFormSubmitResult, formSubmitError, titleCase, useAuthoredResourceMutation, useRevealedRecordField,
 } from "@angee/ui";
-import { contextRecords, DecisionContext, FactValue, parseDecisionContext } from "./DecisionContext";
+import { contextRecords, DecisionContext, parseDecisionContext } from "./DecisionContext";
 import { DECISION_MODELS, DecideDocument, DecisionDocument, type Decision } from "./documents.console";
 import { useDecisionsT } from "./i18n";
 import { ProposalSchema, VerdictValuesSchema } from "./proposal";
@@ -111,11 +111,10 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
       label={reference?.label || undefined} tab={reference?.tab} search={reference?.search} /> : null;
   };
   const fieldValue = (id: string, field: string, value: v.InferOutput<typeof JsonValueSchema>, model?: string) => {
-    const facts = modelMetadataForLabel(metadata, model ?? decision.records.find((record) => record.record_id === id)?.record_model ?? "")?.fields[field];
     const reference = references.find((reference) => reference.id === value);
-    return <FactValue value={value} relationModel={facts?.relationModelLabel ?? reference?.model} label={reference?.label}
-      tab={reference?.tab} search={reference?.search} options={facts?.values}
-      widget={facts?.widget} row={context.success ? context.output.facts.find((fact) => Object.keys(fact.row).length)?.row : undefined}
+    return <FieldValue model={model ?? decision.records.find((record) => record.record_id === id)?.record_model ?? undefined} field={field} value={value}
+      relationModel={reference?.model} label={reference?.label} tab={reference?.tab} search={reference?.search}
+      row={context.success ? context.output.facts.find((fact) => Object.keys(fact.row).length)?.row : undefined}
       emptyLabel={t("decision.none")} />;
   };
   if (!open) {

@@ -1,7 +1,7 @@
 import type { ActionFieldName } from "@angee/gql/console/actions";
 import { useAuthoredQuery } from "@angee/refine";
 import { useModelMetadata } from "@angee/metadata";
-import { Chip, Code, CodeBlock, ComparisonRows, EmptyState, ErrorBanner, PaneRow, PaneRows, PaneRowsSkeleton, PaneToolbar, RecordActionBar, RecordReference, ResourcePaneFooter, SectionEyebrow, formatDateTime, formatJson, optionToken, useActionResultMutation, useChatter, useContainer, useStatusTone, type ActionDescriptor, type ComparisonRow, type StatusIconTone } from "@angee/ui";
+import { Chip, Code, CodeBlock, ComparisonRows, EmptyState, ErrorBanner, FieldValue, PaneRow, PaneRows, PaneRowsSkeleton, PaneToolbar, RecordActionBar, RecordReference, ResourcePaneFooter, SectionEyebrow, formatDateTime, optionToken, useActionResultMutation, useChatter, useContainer, useStatusTone, type ActionDescriptor, type ComparisonRow, type JsonValue, type StatusIconTone } from "@angee/ui";
 import { useEffect, useMemo, useRef, useState, createElement, type ComponentType, type ReactElement, type ReactNode } from "react";
 
 import {
@@ -303,22 +303,20 @@ function FieldName({ model, field }: { model: string; field: string }): ReactEle
   return label ? <span className="font-medium text-fg">{label}</span> : <Code>{field}</Code>;
 }
 
-/** A stated value as a reader reads it: a referenced record by its label, a scalar as itself, nothing as a dash. */
-function statedValue(value: unknown, t: ProvenanceT): string {
-  if (value === null || value === undefined || value === "") return t("history.empty");
-  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
-  if (typeof value === "object" && "label" in value && typeof value.label === "string" && value.label) return value.label;
-  return formatJson(value, { compact: true });
-}
-
-/** The fields one statement states, each by its label and value; the aspect's name only when it states none. */
+/**
+ * The fields one statement states, each by its label and its value as the record's form reads it
+ * (`FieldValue`); the values stated together are each other's row, so an amount reads with its
+ * currency. The aspect's name stands alone when the statement states no field.
+ */
 function StatedValues({ model, values, fallback, t }: {
   model: string; values: unknown; fallback: string; t: ProvenanceT;
 }): ReactElement {
-  const entries = values && typeof values === "object" && !Array.isArray(values) ? Object.entries(values) : [];
+  const row = values && typeof values === "object" && !Array.isArray(values) ? values as Record<string, JsonValue> : {};
+  const entries = Object.entries(row);
   if (!entries.length) return <FieldName model={model} field={fallback} />;
   return <>{entries.map(([field, value], index) => <span key={field}>{index ? "; " : ""}
-    <FieldName model={model} field={field} />{": "}{statedValue(value, t)}</span>)}</>;
+    <FieldName model={model} field={field} />{": "}
+    <FieldValue model={model} field={field} value={value} row={row} emptyLabel={t("history.empty")} /></span>)}</>;
 }
 
 function StatementVersions({ statements, record, t }: {
