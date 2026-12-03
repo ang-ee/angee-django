@@ -19,7 +19,7 @@ from angee.workflows.states import DONE_OUTCOME, NoteTone, RunRelation
 from angee.workflows.steps import Ask, Done, Fail, NextPage, Step, StepMode, Wait
 
 if TYPE_CHECKING:
-    from angee.workflows.runner import Runner
+    from angee.workflows.execution import WorkflowExecutor
 
 
 @dataclass
@@ -37,7 +37,8 @@ class StepContext:
     config: Any
     actor: Any
     now: datetime
-    runner: Runner = field(repr=False)
+    runner: WorkflowExecutor = field(repr=False)
+    _io_deadline_cap: datetime | None = field(default=None, repr=False, kw_only=True)
     pending_records: list[models.Model] = field(default_factory=list, init=False, repr=False)
     pending_notes: list[dict[str, str]] = field(default_factory=list, init=False, repr=False)
 
@@ -158,7 +159,7 @@ class StepContext:
     def heartbeat(self) -> None:
         """Extend this IO attempt's deadline through the fenced transition owner."""
         self._require_mode(StepMode.IO)
-        self.runner.heartbeat(self.step_run)
+        self.runner.heartbeat(self.step_run, until=self._io_deadline_cap)
 
     def raise_if_canceled(self) -> None:
         """Stop cooperative IO work when cancellation or a newer attempt won."""
