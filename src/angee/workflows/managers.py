@@ -57,6 +57,7 @@ from angee.workflows.definition import (
     DefinitionInvalid,
     Issue,
     SourcedWorkflowExtension,
+    keep_operator_config,
 )
 from angee.workflows.runner import runner
 from angee.workflows.signals import notify_run_state_after_commit
@@ -455,7 +456,11 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
             issues.extend(resolution_issues)
             if definition is None or any(issue.blocks_draft for issue in issues):
                 raise DefinitionInvalid(issues)
-            values = {"draft": draft, "draft_revision": F("draft_revision") + 1, "updated_at": Now()}
+            # Whoever saves the draft has it before them; a notice of what a declaration replaced has been met.
+            values = {
+                "draft": draft, "draft_revision": F("draft_revision") + 1, "updated_at": Now(),
+                "declaration_notice": "",
+            }
             if layout is not None:
                 values["layout"] = layout
             changed = self.filter(pk=workflow.pk, draft_revision=expected_revision).update(**values)
@@ -534,7 +539,14 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         actor: Any = None,
         extensions: Sequence[SourcedWorkflowExtension] | None = (),
     ) -> Any:
-        """Install a resource document through the same draft and publish verbs."""
+        """Install a declared document through the same draft and publish verbs.
+
+        A step's configuration that an operator set since the declaration was
+        last installed is kept (:func:`~angee.workflows.definition.keep_operator_config`).
+        What a changed declaration replaces is logged and kept as the workflow's
+        ``declaration_notice`` until a draft is next saved. A kept value the
+        document no longer validates with gives way to the declaration as written.
+        """
 
         with transaction.atomic(), actor_context(actor) if actor is not None else nullcontext():
             workflow = self.save_identity(
@@ -544,22 +556,40 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                 subject_model=subject_model,
                 actor=actor,
             )
-            saved = self.save_draft(
-                workflow,
-                draft=draft,
-                expected_revision=workflow.draft_revision,
-                layout=layout,
-                actor=actor,
-            )
-            if publish:
-                self.publish(
+            notice = workflow.declaration_notice
+
+            def install(document: Any) -> None:
+                saved = self.save_draft(
                     workflow,
-                    expected_revision=saved.revision,
+                    draft=document,
+                    expected_revision=workflow.draft_revision,
+                    layout=layout,
                     actor=actor,
-                    extensions=extensions,
                 )
-            elif extensions:
-                Definition.model_validate(draft).with_extensions(extensions)
+                if publish:
+                    self.publish(
+                        workflow,
+                        expected_revision=saved.revision,
+                        actor=actor,
+                        extensions=extensions,
+                    )
+                elif extensions:
+                    Definition.model_validate(document).with_extensions(extensions)
+
+            merged = keep_operator_config(draft, stored=workflow.draft, base=workflow.declared_draft)
+            try:
+                with transaction.atomic():
+                    install(merged.document)
+            except DefinitionInvalid:
+                if not merged.kept:
+                    raise
+                merged = merged.as_declared(draft)
+                install(draft)
+            if merged.replaced:
+                notice = merged.notice
+                logger.warning("Workflow %s: %s", key, notice)
+            with system_context(reason="workflows.install_definition declaration"):
+                self.filter(pk=workflow.pk).update(declared_draft=draft, declaration_notice=notice)
             workflow.refresh_from_db()
             return workflow
 

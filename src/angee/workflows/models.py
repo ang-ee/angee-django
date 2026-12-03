@@ -218,8 +218,17 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
     )
 
     publication_hold = models.UUIDField(null=True, editable=False)
+    declared_draft = models.JSONField(default=dict, blank=True, editable=False)
+    """The draft a declaration installed last; empty for a workflow no declaration installed.
 
-    history = ModelHistory(inherit=True, excluded_fields=("publication_hold",))
+    ``WorkflowManager.install_definition`` writes it and compares the next
+    declaration with it, so the configuration an operator set on a step
+    since then is told apart from what the declaration said.
+    """
+    declaration_notice = DiagnosticTextField(blank=True, default="", editable=False)
+    """Which configuration an operator set that a re-applied declaration replaced, until a draft is saved."""
+
+    history = ModelHistory(inherit=True, excluded_fields=("publication_hold", "declared_draft", "declaration_notice"))
     objects = WorkflowManager()
     unscoped_objects = WorkflowUnscopedManager()
 
