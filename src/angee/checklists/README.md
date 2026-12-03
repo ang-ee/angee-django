@@ -168,6 +168,11 @@ These readers share the rule:
   counts in one grouped statement. Every scope returns each declared category
   with its label, in declared order.
 - `ChecklistResultManager.assess`, for one record.
+- `checklist_completion(rows)`, for a caller that selects the records still to
+  check: each record's token and whether every declared item has a result at
+  it, as one JSON object, without categories or retired keys. It is the
+  completion test as one statement over many records. A system caller reads it
+  under a named system context, whoever could read the results.
 - `ChecklistNode`, a donor for the type's node. It reads status and latest
   evidence in one statement for the materialized page. An empty page issues
   no assessment statement and its root query carries no assessment expression.

@@ -1,4 +1,4 @@
-"""Refusal, when an answer is given, of a checklist item's answer that could not be applied."""
+"""The bridge's own rows: the mark that a model's records are due a sweep, and the refusal of a late answer."""
 
 from __future__ import annotations
 
@@ -6,10 +6,66 @@ from typing import Any
 
 from django.apps import apps
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
+from django.db import models
 from django_compose.models import Composable
 from rebac import actor_context, system_context
 
+from angee.base.fields import ModelLabelField
+from angee.base.managers import AngeeManager
+from angee.base.models.base import AngeeModel
 from angee.workflows_checklists.steps import RunChecklistItem
+
+
+class ChecklistSweepManager[SweepT: ChecklistSweep](AngeeManager[SweepT]):
+    """Owns the one mark per subject model.
+
+    Not a GraphQL surface: the rows are internal bookkeeping, written whoever
+    the ambient actor is.
+    """
+
+    def request(self, model: type[models.Model]) -> bool:
+        """Mark ``model``'s records due a sweep; true when this call set the mark.
+
+        Only the caller that set it sends the sweep's task. A mark found set
+        was set for a sweep that has not begun, and a sweep clears it before it
+        reads, so that sweep also sees what this caller committed.
+        """
+
+        rows = self.model._base_manager.filter(model_label=model._meta.label)
+        due = rows.values_list("due", flat=True).first()
+        if due is None:
+            return bool(rows.get_or_create(model_label=model._meta.label, defaults={"due": True})[1])
+        return not due and bool(rows.filter(due=False).update(due=True))
+
+    def take(self, model: type[models.Model]) -> bool:
+        """Clear ``model``'s mark as a sweep begins; true when its records were due."""
+
+        return bool(self.model._base_manager.filter(model_label=model._meta.label, due=True).update(due=False))
+
+
+class ChecklistSweep(AngeeModel, concrete=True):
+    """Whether one subject model's records are due a sweep.
+
+    Internal to the bridge: no sqid, no GraphQL surface, no REBAC resource
+    type. It makes a burst of requests one sweep: the first request sets the
+    mark and sends the task, the rest find it set, and the sweep clears it
+    before it selects, so every request made until then is covered by it.
+    """
+
+    model_label = ModelLabelField(max_length=200, unique=True)
+    due = models.BooleanField(default=False)
+
+    objects = ChecklistSweepManager()
+
+    class Meta:
+        """Django model options for a sweep mark."""
+
+        abstract = True
+
+    def __str__(self) -> str:
+        """Return a readable label for Django displays."""
+
+        return f"{self.model_label}: {'due' if self.due else 'swept'}"
 
 
 class StandingChecklistQuestion(Composable, extends="decisions.Decision"):

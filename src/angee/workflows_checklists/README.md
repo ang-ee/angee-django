@@ -3,8 +3,9 @@
 Runs a record's declared checklist items together in one workflow run per
 content token. The record owns every rule and the workflow engine does the
 running: its map runs each item, collects a failed one and reports every item's
-outcome on the run. This addon ships two steps, a record-side base and a small
-starter. It ships no workflow: each record type declares its own.
+outcome on the run. This addon ships two steps, a record-side base, a small
+starter and the sweep that finds the records to start it for. It ships no
+workflow: each record type declares its own.
 
 ## Opt a record in
 
@@ -103,7 +104,8 @@ something its content token covers changes, including a change the record's own
 checklist run made. It sends one task after the caller's commit and returns at
 once. Refreshes of one record run one at a time; on SQLite that holds within
 one process only, and the run's request key alone makes a repeated start a
-replay. The task:
+replay. A record with no run to end and none to start is found so in one
+statement, before any lock is taken. Otherwise the task:
 
 1. cancels every run of the record still open at another token, whatever it is
    doing, which withdraws its questions;
@@ -122,9 +124,54 @@ applied yet. The task then fails and its worker tries it again after 5, 15 and
 45 seconds; the last falls after an item step's time limit.
 
 A resolution must converge: called again on unchanged facts it writes nothing.
-An item that ended `advanced` in `ANGEE_WORKFLOW_CHECKLIST_MAX_ADVANCES` runs
-(default 10) started since its latest result is recorded as not checkable and
-left out until its record changes. Runs that were cancelled count.
+An item that `ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS` runs (default 10) started
+since its latest result have left without one is recorded as not checkable and
+left out until its record changes. Two kinds of run count: one in which the
+item ended `advanced`, and one that ended at the record's unchanged token, say
+because it failed as a whole or a person cancelled it. Runs that were cancelled
+count. A run cancelled because the record changed does not: its token is no
+longer the record's.
+
+## Sweep a model's records
+
+A content token often reads rows other tables keep: a related party, a rate, a
+policy row. Whoever changes one of those cannot say which records it concerns,
+and the token already says it. Call the class-level request instead:
+
+```python
+Inspection.refresh_checklists()   # something a token may cover changed
+```
+
+After the caller's commit, one sweep reads every record's current token in one
+statement and takes the records a refresh would act on: those with a run open
+at another token, and those with no run open at their token and an item without
+a result at it. It refreshes only those, one after another, as
+`refresh_checklist()` would. An observer of a table the token reads is that one
+call; it keeps no map from the table to the records.
+
+A burst of requests is one sweep. The first request sets a mark for the model
+(`ChecklistSweep`, one internal row per model) and sends the task; the others
+find the mark set. The sweep clears the mark before it selects, so everything
+committed until then is covered by it, and the first request after that sends
+one more task. Sweeps of one model run one at a time; a second waits its turn.
+A sweep stops at the worker's time budget and asks for another, which selects
+afresh.
+
+Narrow the records a sweep considers with `checklist_sweep_records()`, by a
+condition on the record's own columns. The default is every record that is not
+merged into another:
+
+```python
+@classmethod
+def checklist_sweep_records(cls):
+    return cls._base_manager.exclude(state="closed")
+```
+
+The same sweep runs for every subject model once a minute
+(`workflows_checklists.sweep_all` on the beat schedule), whether or not one was
+asked for. It is the recovery of a refresh or a sweep whose task was lost, and
+of a record left behind by a busy run. A mark whose task could not be sent
+stays set, and requests send nothing more, until this sweep takes it.
 
 ## What an item does in its run
 
@@ -162,10 +209,25 @@ ended `done` is finished; the run's output lists each item's outcome.
   `advanced` or `stale` while the token is again the run's own, the second is
   checked again only after the run ends and the record is refreshed.
 - **A run that stays busy through every attempt, about a minute, is left**
-  until the record's next refresh. Its question, if it has no basis, refuses
-  answers meanwhile.
-- **A lost task is not recovered here.** The record's owner calls
-  `refresh_checklist()` again from its own recovery.
+  until the next sweep takes its record again. Its question, if it has no
+  basis, refuses answers meanwhile.
+- **A sweep refreshes; it does not announce.** A record already complete at its
+  token is not taken, so a `checklist_completed` announcement that was lost is
+  not repeated by it. A receiver whose effect may be lost selects the records
+  it should have acted on and calls
+  `ChecklistResult.objects.announce_completion(record)` for each.
+- **A sweep costs one statement over the records its model offers,** each with
+  its token. A model with many closed records narrows
+  `checklist_sweep_records()`.
+- **A record whose check workflow cannot start is taken by every sweep.** The
+  failure is logged each time and the other records go on.
+- **A sweep reads a record's own runs.** A run left open on a record merged
+  into another is ended when the survivor is next refreshed by
+  `refresh_checklist()`, which the merge's writer calls; a sweep does not find
+  it.
+- **On SQLite two processes may sweep one model at once.** Each refresh is
+  still one at a time per record within a process, and a repeated start is a
+  replay.
 - **Recording holds the record's own lock** until the recording's transaction
   ends, a step's included. For an Angee model that also holds back inserts of
   rows that refer to the record.
