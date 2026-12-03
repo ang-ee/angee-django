@@ -1,6 +1,6 @@
 // One assistant-ui runtime over the SDK native v1 and v2 ACP clients.
 import * as React from "react";
-import { createMessageQueue, SimpleImageAttachmentAdapter, useExternalStoreRuntime, type AppendMessage, type CompleteAttachment } from "@assistant-ui/react";
+import { createMessageQueue, SimpleImageAttachmentAdapter, useExternalStoreRuntime, type AppendMessage, type CompleteAttachment, type ThreadMessage } from "@assistant-ui/react";
 import type { AvailableCommand, ContentBlock, McpServer, PromptCapabilities, RequestPermissionResponse, SessionConfigOption } from "@agentclientprotocol/sdk";
 import { holdsPermission, refineResourceName, useModelMetadata, type Row } from "@angee/metadata";
 import { useOne, type BaseRecord } from "@refinedev/core";
@@ -781,7 +781,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   // prompt acceptance; the ACP session owns queued turns after that point.
   const threadId = binding?.threadId ?? options.knownSessionId ?? `draft-${agentId}`;
   const messageRepository = React.useMemo(() => convertLog(messages, running), [messages, running]);
-  const runtime = useExternalStoreRuntime({
+  const runtime = useExternalStoreRuntime<ThreadMessage>({
     isRunning: running,
     isDisabled: !ready || sessionChanging, isSendDisabled: !canPost || operationPending,
     isLoading: status === "connecting" && activeSessionId !== null,
