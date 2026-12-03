@@ -22,6 +22,7 @@ from django.db import models, router, transaction
 from django.db.models import Exists, F, OuterRef, Q
 from django.db.models.query import ModelIterable
 from django.utils import timezone
+from django.utils.translation import gettext as _
 from rebac import (
     PermissionDenied,
     RebacMixin,
@@ -720,6 +721,29 @@ class SourceKind(models.TextChoices):
     DOCUMENT = "document", "Document"
     EXTRACTION = "extraction", "Extraction"
     RULE = "rule", "Rule"
+
+
+def origin_words(source_kind: str, name: str = "") -> str:
+    """Say where a stated value came from, for a reader: the kind of its source, with its name when they may know it.
+
+    The one wording every surface uses for a statement's source: a field's mark,
+    a history row, a mail. A person "set" a value whether they changed it or
+    kept it. A value read by a machine is not confirmed until a person or a
+    rule states it.
+    """
+
+    named, bare = {
+        SourceKind.PERSON: (_("Set by %(name)s"), _("Set by a person")),
+        SourceKind.RULE: (_("By rule: %(name)s"), _("Set by a rule")),
+        SourceKind.SYSTEM_OF_RECORD: (_("From %(name)s"), _("From the system of record")),
+        SourceKind.DIRECTORY: (_("From %(name)s"), _("From a directory")),
+        SourceKind.NETWORK: (_("From %(name)s"), _("From the network")),
+        SourceKind.IMPORT: (_("Imported from %(name)s"), _("Imported")),
+        SourceKind.SEED: (_("Installed data"), _("Installed data")),
+        SourceKind.DOCUMENT: (_("From the document"), _("From the document")),
+        SourceKind.EXTRACTION: (_("Read automatically, not confirmed"), _("Read automatically, not confirmed")),
+    }[SourceKind(source_kind)]
+    return str(named % {"name": name} if name else bare)
 
 
 class StatementSourceMixin(models.Model):

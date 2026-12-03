@@ -33,7 +33,7 @@ export const RecordHistoryDocument = graphql(`
         can_revert
         changes { model id field old new }
         statements {
-          id aspect asserted_by source_kind snak rank status applied confidence history_type values
+          id aspect asserted_by source_kind snak rank status applied confidence history_type values origin
           source { model id label pointer }
           evidence { model id label pointer }
         }
@@ -53,6 +53,7 @@ export const FieldProvenanceDocument = graphql(`
       field
       authority
       origin
+      cited { model id label }
       changeset_id
     }
   }
