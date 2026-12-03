@@ -8036,6 +8036,15 @@
   },
   {
     "package": "@angee/ui",
+    "name": "useBesideOpener",
+    "source": "packages/ui/src/communication/chatter-context.tsx",
+    "kind": "surface",
+    "owner": "@angee/ui:Chatter",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "useBreadcrumbCollectionLink",
     "source": "packages/ui/src/chrome/Breadcrumb.tsx",
     "kind": "region",

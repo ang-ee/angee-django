@@ -2371,6 +2371,9 @@ only the open record's. Where a view's aside offers one, a plain click on a
 to that model opens it there with the reference's own detail keys
 (`useOpenBeside`), and the view stays. The link still names the record's page,
 which a modified click, a copied link and a reference inside a dialog follow.
+A host that opens a record on another gesture calls `useBesideOpener` and shows
+the record its own way when it returns `false`: the Message form's reader opens
+an attachment in the File drill-in that way, and inline where none is offered.
 A `RecordReferenceRow` in a pane does the same through `PaneRow`'s `onClick`,
 which runs before the row's link is followed. Run and History do not take
 references: they show the open record's own runs and changes.

@@ -31,7 +31,9 @@ import {
 } from "../runtime";
 import { Chatter, useChatterPresentation } from "./Chatter";
 import { CHATTER_CONTAINERS } from "./chatter-containers";
-import { ChatterProvider, useChatter, useChatterContent, useOpenBeside, type ChatterContent } from "./chatter-context";
+import {
+  ChatterProvider, useBesideOpener, useChatter, useChatterContent, useOpenBeside, type ChatterContent,
+} from "./chatter-context";
 
 const NOTE_RECORD: ChatterRoute = { name: "notes.record", path: "/records/$id", viewType: "notes/note", modelLabel: "notes.Note", recordParam: "id" };
 const NOTE_LIST: ChatterRoute = { name: "notes.all", path: "/records", viewType: "notes/note", modelLabel: "notes.Note" };
@@ -346,7 +348,30 @@ function FileReference({ search }: { search?: Readonly<Record<string, string | n
   return openBeside ? <button type="button" onClick={openBeside}>Evidence</button> : <span>Leaves the page</span>;
 }
 
+/** A host that opens a file on its own gesture (an attachment chip), and shows it itself when the view cannot. */
+function AttachmentChip(): React.ReactElement {
+  const openBeside = useBesideOpener();
+  const [inline, setInline] = React.useState(false);
+  return <>
+    <button type="button" onClick={() => { if (!openBeside("files.file", "fil_1")) setInline(true); }}>invoice.pdf</button>
+    {inline ? <span>Shown inline</span> : null}
+  </>;
+}
+
 describe("a drill-in that takes references", () => {
+  test("a host opens a referenced record beside the view on its own gesture, or learns it cannot", async () => {
+    const router = renderChatter({ containers: aside(FILE_DRILL_IN) }, { children: <AttachmentChip /> });
+    fireEvent.click(await screen.findByRole("button", { name: "invoice.pdf" }));
+    expect(await screen.findByText("File fil_1")).toBeTruthy();
+    expect(router.state.location.search).toMatchObject({ chatterTab: "files.file", chatterTarget: "fil_1" });
+    expect(screen.queryByText("Shown inline")).toBeNull();
+    cleanup();
+
+    renderChatter({ containers: aside() }, { children: <AttachmentChip /> });
+    fireEvent.click(await screen.findByRole("button", { name: "invoice.pdf" }));
+    expect(await screen.findByText("Shown inline")).toBeTruthy();
+  });
+
   test("a reference to its model opens beside the view, with the reference's own detail keys", async () => {
     const router = renderChatter({ containers: aside(FILE_DRILL_IN) }, { children: <FileReference search={{ filePage: "fil_1:2" }} /> });
     fireEvent.click(await screen.findByRole("button", { name: "Evidence" }));

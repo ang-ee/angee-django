@@ -7,7 +7,7 @@ import { AccessFollowers } from "./AccessFollowers";
 import { enMessagingMessages } from "./i18n";
 import { messagingPreviews } from "./previews";
 import { channelForm } from "./ChannelForm";
-import { messageForm } from "./MessageForm";
+import { messageForm, messageSections } from "./MessageForm";
 import { MessagingOverviewContribution } from "./MessagingOverviewContribution";
 import type { RecordThreadConversationProps } from "./RecordThreadConversation";
 import { RecordChatterPane } from "./RecordChatterPane";
@@ -143,6 +143,8 @@ export const defineMessagingAddon = ({ submitKey = "enter" }: MessagingAddonOpti
         render: (context, selection) => <RecordChatterPane key={selection?.target} context={context} selection={selection} submitKey={submitKey} />,
       } },
     },
+    // The Message form's own sections, named so an app can hide one under its condition.
+    "messaging.Message#sections": messageSections,
     // Follow is a record-header control; what to be told about sits behind the Discussion's overflow.
     "form#chrome": {
       "messaging.follow": { sequence: 30, content: <FollowRecordChrome /> },

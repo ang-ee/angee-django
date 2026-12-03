@@ -19,6 +19,7 @@ export {
   CHATTER_FROM_SEARCH_KEY,
   useChatter,
   useChatterContent,
+  useBesideOpener,
   useOpenBeside,
   type ChatterContent,
   type ChatterContextValue,

@@ -10,6 +10,23 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`: **A record's timeline keeps a line per subject of a
+  workflow.** Finished runs folded under the newest run of their workflow, so a
+  mail read as two sources by one workflow showed one line, and its text's "No
+  invoice found" hid its attachment's "found the bill". A finished run now folds
+  under the newest run of its workflow on the same subject; subjectless runs
+  still share one line.
+- `@angee/messaging`, `@angee/ui`: **The Message form's sections are named and
+  an attachment opens in the file panel.** The status, the tags, the reader, the
+  Content pane and the Envelope pane are children of `messaging.Message#sections`
+  (`messaging.status`, `messaging.tags`, `messaging.reader`, `messaging.content`,
+  `messaging.envelope`; `messageSections`), so an app hides one under its
+  condition as it adds its own; `messageRecordTabs` is gone with the Messages
+  page's second copy of the Content tab. The reader opens an attachment where the
+  page opens a file it references, through the new `useBesideOpener` (the
+  chatter owner `useOpenBeside` now composes): the record's 45% File drill-in,
+  else inline beside the body as before. **Consumer action:** a test or story
+  that renders the Message form composes `messageSections` into its containers.
 - `angee.resources`, `angee.workflows`, `angee.base.testing`, stack templates:
   **Declarations are refused before a load, without the database.** A workflow
   that its install refused (a map fed an untyped list; a step key no addon
