@@ -88,6 +88,7 @@ def test_console_resource_metadata_declares_message_surface() -> None:
         "sender_name",
         "thread_title",
         "has_open_decisions",
+        "waits_on_me",
         "platform",
         "created_at",
         "id",
