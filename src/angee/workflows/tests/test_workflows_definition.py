@@ -14,7 +14,7 @@ from angee.base.validators import validator
 from angee.workflows.bindings import SourceBinding
 from angee.workflows.definition import Definition
 from angee.workflows.states import ERROR_OUTCOME, WaitingKind
-from angee.workflows.steps import Step, Wait, resolve_step
+from angee.workflows.steps import Step, StepMode, Wait, resolve_step
 
 Workflow = apps.get_model("workflows", "Workflow")
 
@@ -184,9 +184,9 @@ def test_definition_resolves_each_node_once_across_contract_consumers(monkeypatc
     """Graph validation, admission and schemas share the definition's resolved classes."""
     resolved = []
 
-    def resolve(key):
+    def resolve(key, **options):
         resolved.append(key)
-        return resolve_step(key)
+        return resolve_step(key, **options)
 
     monkeypatch.setattr("angee.workflows.definition.resolve_step", resolve)
     definition = graph({"start": {"next": {"done": "finish"}}, "finish": {}}, [{"from": "finish"}])
@@ -631,6 +631,24 @@ def test_resolve_step_rejects_timeouts_that_would_disable_postgresql_limit(regis
 
     register_step(OneMillisecond)
     assert resolve_step("echo") is OneMillisecond
+
+
+def test_publication_validates_execution_timeout_after_step_resolution(register_step, settings):
+    """Caching the registered class leaves deployment validation at publication."""
+
+    class SlowIO(Echo):
+        mode = StepMode.IO
+        timeout = timedelta(seconds=30)
+
+    register_step(SlowIO)
+    settings.CELERY_TASK_SOFT_TIME_LIMIT = 45
+    settings.CELERY_TASK_TIME_LIMIT = 60
+    definition = graph({"start": {}})
+
+    assert definition.step("start") is SlowIO
+    (issue,) = definition.issues()
+    assert (issue.node, issue.path, issue.code) == ("start", ["nodes", "start", "step"], "unknown_step")
+    assert "timeout" in issue.message.lower()
 
 
 def test_source_fallback_ignores_failed_sources():
