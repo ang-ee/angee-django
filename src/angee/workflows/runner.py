@@ -84,7 +84,21 @@ class Runner:
             run.fail_advance(step_run, settlement, replace(self._failure(failure), retryable=False))
 
     def execute(self, step_run_id: int) -> bool:
-        """Claim once; DATABASE bodies share the claim transaction, IO bodies do not."""
+        """Claim once; DATABASE bodies share the claim transaction, IO bodies do not.
+
+        A copy that finds its run at work elsewhere is used up without running.
+        It hands its delivery back, so the run's holder sends the row again when
+        it commits, and looks once more: a holder that committed before the row
+        said so has already made its sends.
+        """
+        executed = self._execute(step_run_id)
+        if executed is None:
+            self.step_model.objects.filter(pk=step_run_id).return_delivery()
+            executed = self._execute(step_run_id)
+        return bool(executed)
+
+    def _execute(self, step_run_id: int) -> bool | None:
+        """Execute one ready row; ``None`` when its run is at work elsewhere."""
         run_id = self.step_model.system_queryset().filter(
             pk=step_run_id, status=StepRunStatus.READY,
         ).values_list("run_id", flat=True).first()
@@ -93,7 +107,7 @@ class Runner:
         try:
             with self.run_model.objects.select_related("version", "run_as").lock_run(run_id, skip_locked=True) as run:
                 if run is None:
-                    return False
+                    return None
                 with system_context(reason="workflows.execute.claim"):
                     step_run = self.step_model.objects.filter(pk=step_run_id).lock_if_supported(no_key=True).get()
                     step_run.run = run

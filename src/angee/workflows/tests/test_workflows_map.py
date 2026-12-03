@@ -1,5 +1,6 @@
 """Map bodies use the ordinary planner, settlements, recovery and read resources."""
 
+from collections import Counter
 from datetime import timedelta
 
 import pytest
@@ -70,6 +71,25 @@ def start_map(actor, items, **kwargs):
 def body_rows(run):
     """Read body identities in the declared item order."""
     return StepRun.system_queryset().filter(run=run, node_key="items.body").order_by("map_index")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_map_sends_each_step_row_once_however_many_items_settle(execution, map_steps, settings):
+    """Each settled item sends what it made ready; its ready siblings already have their copy.
+
+    The map's own row is ready twice, to plan and to collect, and is sent once for each.
+    """
+    actor, sent = execution
+    settings.ANGEE_WORKFLOW_MAP_CONCURRENCY = 4
+    workflow = load_workflow(map_document(), key="map_sends_once", actor=actor)
+    run = start_run(workflow, actor=actor, input={"items": list(range(9))})
+    run_until(run)
+    rows = StepRun.system_queryset().filter(run=run)
+    assert rows.filter(node_key="items.body").count() == 9 and not rows.exclude(status="succeeded").exists()
+    copies = Counter(envelope["kwargs"]["step_run_id"] for name, envelope in sent if name == "workflows.execute")
+    assert set(copies) == set(rows.values_list("pk", flat=True))
+    assert copies.pop(rows.get(node_key="items").pk) == 2
+    assert set(copies.values()) == {1}, copies
 
 
 def test_step_change_concerns_deduplicate_run_evidence_without_loading_the_run(execution, register_step):

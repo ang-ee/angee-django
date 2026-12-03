@@ -19,7 +19,21 @@ from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import IntegrityError, OperationalError, connection, connections, transaction
-from django.db.models import NOT_PROVIDED, Count, Exists, F, Max, Model, OuterRef, Q, QuerySet, Sum, Value
+from django.db.models import (
+    NOT_PROVIDED,
+    BooleanField,
+    Count,
+    Exists,
+    ExpressionWrapper,
+    F,
+    Max,
+    Model,
+    OuterRef,
+    Q,
+    QuerySet,
+    Sum,
+    Value,
+)
 from django.db.models.deletion import ProtectedError, RestrictedError
 from django.db.models.functions import Concat, Least, Now
 from django_cte import CTE, with_cte
@@ -89,9 +103,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 DISPATCH_RECOVERY_SECONDS = 60
 """Database-clock delivery age after which the tick admits a replacement copy."""
+DELIVERY_RETURN_WAIT = timedelta(milliseconds=100)
+"""How long a used-up copy waits for its row's lock to hand its delivery back."""
 PRUNE_BATCH_LIMIT = 25
 """Prune examines at most 25 roots per tick; blocked roots retry after one day."""
-_held_runs: ContextVar[set[int] | None] = ContextVar("workflows_held_runs", default=None)
+_held_runs: ContextVar[dict[int, dict[int, datetime]] | None] = ContextVar("workflows_held_runs", default=None)
+"""The runs the outermost lock scope holds, each with its ready rows' delivery stamps as the scope found them."""
 _BLOCK_ACTION: TypeAdapter[NodeKey] = TypeAdapter(NodeKey)
 
 
@@ -738,12 +755,16 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
 
         Register at context exit. Robust callbacks log delivery failures without
         suppressing later publications from enclosing parent/child transactions;
-        the tick recovers the durable ready rows.
+        the tick recovers the durable ready rows. The scope notes each run's ready
+        rows as it takes the lock, so its dispatch sends what it made ready and
+        not again what an earlier scope already sent
+        (:meth:`StepRunQuerySet.dispatch`). A run's step rows are written only
+        under its lock, so the note is exact.
         """
         held = _held_runs.get()
         outermost = held is None
         if held is None:
-            held = set()
+            held = {}
             token = _held_runs.set(held)
         else:
             token = None
@@ -754,15 +775,21 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
                     database_timeout(timeout, setting="lock_timeout") if timeout is not None else nullcontext()
                 ), (transaction.atomic() if timeout is not None else nullcontext()):
                     run = self.filter(pk=run_id).lock_if_supported(no_key=True, skip_locked=skip_locked).first()
-                if run is not None:
-                    held.add(run.pk)
+                if run is not None and run.pk not in held:
+                    steps = apps.get_model("workflows", "StepRun")._base_manager
+                    held[run.pk] = dict(
+                        steps.filter(run_id=run.pk, status=StepRunStatus.READY).values_list("pk", "dispatched_at"),
+                    )
                 try:
                     yield run
                 finally:
                     if outermost and held:
                         ids = sorted(held)
+                        delivered = {pk: stamp for rows in held.values() for pk, stamp in rows.items()}
                         transaction.on_commit(
-                            lambda: apps.get_model("workflows", "StepRun").objects.filter(run_id__in=ids).dispatch(),
+                            lambda: apps.get_model("workflows", "StepRun").objects.filter(
+                                run_id__in=ids,
+                            ).dispatch(delivered),
                             robust=True,
                         )
         except BaseException:
@@ -1298,8 +1325,19 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         """Clear the companion columns shared by every non-waiting transition."""
         return {"waiting_kind": None, "wait_reason": "", "wake_at": None, "deadline_at": None, "updated_at": Now()}
 
-    def dispatch(self) -> None:
-        """Send ready rows; each copy stays executable while its step may still wait for it.
+    def dispatch(self, delivered: Mapping[int, datetime] | None = None) -> None:
+        """Send the ready rows that have no live copy; a copy stays executable while its step may still wait for it.
+
+        ``delivered`` holds the delivery stamps a lock scope found on its runs'
+        ready rows (:meth:`WorkflowRunQuerySet.lock_run`). A row still ready under
+        the stamp the scope found was sent by whoever made it ready; a row that is
+        new, or whose stamp changed, the scope made ready itself, and it is sent
+        under the stamp that made it ready. A scope that merely passes by sends a
+        row again only once its copy is older than one recovery interval, with a
+        fresh stamp: that refreshes a backlogged copy without spending the tick's
+        allowance, and keeps a run of many ready rows from being sent whole at
+        every step that settles. Without ``delivered`` every ready row is sent
+        with a fresh stamp.
 
         Replacement admission (``undispatched``) recovers a lost copy after one
         recovery interval, but an earlier copy keeps its place in the FIFO queue:
@@ -1307,15 +1345,46 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         recovery interval, which covers the tick period and a worker clock running
         ahead of the database ``dispatched_at``. The claim fences the overlap.
         """
-        lifetime = timedelta(seconds=DISPATCH_RECOVERY_SECONDS * (settings.ANGEE_WORKFLOW_MAX_DISPATCHES + 1))
+        recovery = timedelta(seconds=DISPATCH_RECOVERY_SECONDS)
+        lifetime = recovery * (settings.ANGEE_WORKFLOW_MAX_DISPATCHES + 1)
         with transaction.atomic(), system_context(reason="workflows.dispatch"):
             ready = self.filter(status=StepRunStatus.READY).exclude(run__status__in=RunStatus.terminal_values())
-            selected = ready.order_by("pk").lock_if_supported(no_key=True, skip_locked=True)
-            selected_ids = list(selected.values_list("pk", flat=True))
-            ready.filter(pk__in=selected_ids).update(dispatched_at=Now(), updated_at=Now())
-            deliveries = ready.filter(pk__in=selected_ids).order_by("pk").values_list("pk", "dispatched_at")
+            selected = ready.order_by("pk").lock_if_supported(no_key=True, skip_locked=True).annotate(
+                _overdue=ExpressionWrapper(Q(dispatched_at__lte=Now() - recovery), output_field=BooleanField()),
+            )
+            stale: list[int] = []
+            made_ready: list[int] = []
+            for pk, stamp, overdue in selected.values_list("pk", "dispatched_at", "_overdue"):
+                if overdue or delivered is None:
+                    stale.append(pk)
+                elif delivered.get(pk) != stamp:
+                    made_ready.append(pk)
+            if stale:
+                ready.filter(pk__in=stale).update(dispatched_at=Now(), updated_at=Now())
+            deliveries = ready.filter(pk__in=[*stale, *made_ready]).order_by("pk").values_list("pk", "dispatched_at")
             for pk, dispatched_at in deliveries:
                 enqueue_task("workflows.execute", kwargs={"step_run_id": pk}, expires=dispatched_at + lifetime)
+
+    def return_delivery(self) -> int:
+        """Say that a ready row's copy was used up without running it, so the next dispatch sends another.
+
+        A copy that finds its run at work elsewhere does not wait for it. It
+        back-dates the row's delivery by one recovery interval: whoever holds the
+        run sends the row again when it commits (:meth:`dispatch`), and the tick
+        would otherwise. It waits :data:`DELIVERY_RETURN_WAIT` for the row, which
+        outlasts a dispatch that is looking at it; a row held longer is being
+        claimed and needs no other copy.
+        """
+        overdue = Now() - timedelta(seconds=DISPATCH_RECOVERY_SECONDS)
+        try:
+            with transaction.atomic(), system_context(reason="workflows.return_delivery"), database_timeout(
+                DELIVERY_RETURN_WAIT, setting="lock_timeout",
+            ):
+                return self.filter(status=StepRunStatus.READY).update(dispatched_at=overdue)
+        except OperationalError as error:
+            if sqlstate(error) != "55P03":
+                raise
+            return 0
 
     def count_redispatch(self) -> int:
         """Count a tick redelivery without changing status or publishing a change."""
