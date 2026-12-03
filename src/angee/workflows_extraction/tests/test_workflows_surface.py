@@ -66,7 +66,7 @@ EXPECTED_VERBS = {
     "workflows.TriggerEvent.queryset": "pending",
     "workflows.Workflow.manager": (
         "acquire_publication_hold authoring_outcomes install_definition publish published_step_config "
-        "release_publication_hold save_draft save_identity"
+        "release_publication_hold save_draft save_identity verify_publication_hold"
     ),
     "workflows.Workflow.queryset": "bulk_create update",
     "workflows.WorkflowRun.manager": (

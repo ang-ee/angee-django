@@ -83,9 +83,9 @@ with register_steps(BoundaryStep):
     with system_context(reason='test execution boundary'):
         run.refresh_from_db()
 
-assert run.status == RunStatus.SUCCEEDED and run.output == {'value': 42}
-assert FakeScheduler.deliveries == [('execute', (step.pk,)), ('wake_run', (run.pk,))]
 attempt = apps.get_model('workflows', 'StepAttempt').system_queryset().get(step_run=step)
+assert run.status == RunStatus.SUCCEEDED and run.output == {'value': 42}, (run.status, run.error, attempt.error)
+assert FakeScheduler.deliveries == [('execute', (step.pk,)), ('wake_run', (run.pk,))]
 assert attempt.effect_started_at is not None and attempt.result == 'succeeded'
 """
     result = subprocess.run(
