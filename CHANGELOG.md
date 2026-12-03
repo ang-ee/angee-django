@@ -10,6 +10,12 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `@angee/checklists`: **The record's checks say "Loading checks…" or
+  "Nothing has been checked yet.", never both.** The section showed the
+  empty text whenever it had no checklist, also while the first read was in
+  flight. It now loads while the checklist is unread or being read, and says
+  nothing was checked only once a read found none; a failed read shows its
+  error alone.
 - `angee.checklists`, `angee.workflows_checklists`: **A list of records
   reads its checklist details once per page.** The node projection read the
   page's statuses in one statement, but then resolved each row's cited
