@@ -45,6 +45,7 @@ django.setup()
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from rebac import system_context
+from angee.provenance.context import changeset
 from angee.workflows.execution import executor
 from angee.workflows.scheduling import ExecutionLimits
 from angee.workflows.states import RunStatus
@@ -70,8 +71,9 @@ class BoundaryStep(Echo):
 with system_context(reason='test execution boundary'):
     actor = get_user_model().objects.get(pk=int(sys.argv[2]))
 with register_steps(BoundaryStep):
-    workflow = load_workflow(document('entry'), key='no_worker_imports', actor=actor)
-    run = start_run(workflow, actor=actor, input={'value': 42})
+    with changeset(fresh=True):
+        workflow = load_workflow(document('entry'), key='no_worker_imports', actor=actor)
+        run = start_run(workflow, actor=actor, input={'value': 42})
     step = apps.get_model('workflows', 'StepRun').system_queryset().get(run=run)
     assert FakeScheduler.deliveries == [('execute', (step.pk,))]
     # A changed deployment budget would refuse this IO step on re-resolution.
