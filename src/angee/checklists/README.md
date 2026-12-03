@@ -148,6 +148,12 @@ latest result shows nothing, never an older readable one.
   replacement has a readable result against the current token. Historical result
   rows and evidence links remain available under their read permissions.
 
+A record can be closed, by `checklist_closed_expression()` over its own
+columns (default: none is): its results are then history, read as they were
+recorded rather than against its token, and its assessment says `closed`. A
+record decided on its checks keeps them after its token moves. The checklist
+bridge closes the records its model no longer offers for checking.
+
 `passed` means exactly that: every current item has a readable result recorded
 against the current content. It does not wait for whichever process records the
 results to finish. A consumer that needs "the process is done" gates on that

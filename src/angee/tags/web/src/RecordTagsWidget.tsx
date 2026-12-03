@@ -52,7 +52,8 @@ function categoryFromRow(row: Row | null | undefined): Category | null {
  * maximum is its description (`aria-describedby`). At a maximum of one, a new pick
  * replaces the held tag, untagging
  * before tagging. Otherwise the server judges the maximum and its refusal reaches
- * the error toast.
+ * the error toast. A reader who cannot tag (the read widget, no write, a view-as
+ * preview) sees only the categories that hold a tag, and nothing when none does.
  */
 function RecordTagsWidget({ readOnly }: WidgetRenderProps): React.ReactElement | null {
   const context = useRecordChromeContext();
@@ -99,6 +100,8 @@ function RecordTagsWidget({ readOnly }: WidgetRenderProps): React.ReactElement |
     ]));
   }, [filedQuery.rows]);
   const disabled = readOnly || context.actionsBlocked || !holdsPermission(record, "write") || preview.viewAs || preview.pending || busy.busy;
+  // Who cannot tag has no use for an empty picker: only what the record holds is shown to them.
+  const viewing = Boolean(readOnly || !holdsPermission(record, "write") || preview.viewAs);
   // Place pickers once the reads settle, so they never regroup; a failed read leaves its tags uncategorised.
   const settled = !categoryList.list.fetching && !(filing && filedQuery.list.fetching);
   if (!recordId || !type || !relation) return null;
@@ -111,8 +114,9 @@ function RecordTagsWidget({ readOnly }: WidgetRenderProps): React.ReactElement |
   const held = (group: string): readonly unknown[] =>
     tags.filter((value) => (known.get(relationValueId(value))?.id ?? "") === group);
   const groups = [...categories.values()]
-    .filter((category) => !category.archived || held(category.id).length > 0)
+    .filter((category) => viewing ? held(category.id).length > 0 : !category.archived || held(category.id).length > 0)
     .sort((left, right) => left.position - right.position || left.name.localeCompare(right.name));
+  const other = !viewing || held("").length > 0;
 
   const change = async (group: Category | null, next: readonly unknown[]): Promise<void> => {
     // One change at a time: a second edit computes its diff from the record the first one settles.
@@ -148,13 +152,14 @@ function RecordTagsWidget({ readOnly }: WidgetRenderProps): React.ReactElement |
       {group?.maximum != null ? <FieldDescription>{t("record.maximum", { count: group.maximum })}</FieldDescription> : null}
     </FieldRoot>
   );
-  if (!groups.length) return settled ? picker(null, t("record.label")) : null;
+  if (viewing && settled && !tags.length) return null;
+  if (!groups.length) return settled && other ? picker(null, t("record.label")) : null;
   return (
     <div role="group" aria-labelledby={labelId} className="flex flex-col gap-3">
       <SectionEyebrow as="span" id={labelId}>{t("record.label")}</SectionEyebrow>
       {settled || known.size ? <>
         {groups.map((group) => picker(group, t("record.categoryLabel", { name: group.name })))}
-        {picker(null, t("record.other"))}
+        {other ? picker(null, t("record.other")) : null}
       </> : null}
     </div>
   );

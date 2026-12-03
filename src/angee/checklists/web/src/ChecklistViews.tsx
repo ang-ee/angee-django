@@ -33,7 +33,7 @@ export function checklistToneKey(status: string): string { return `checklist-${s
 
 /** The selection a list column or record read needs from a node's `checklist`. */
 export const CHECKLIST_FIELDS: readonly string[] = [
-  ...["status", "detail", "complete", "stale", "recorded_at"].map((field) => `checklist.${field}`),
+  ...["status", "detail", "complete", "stale", "closed", "recorded_at"].map((field) => `checklist.${field}`),
   ...["key", "label", "status", "detail", "item_keys"].map((field) => `checklist.groups.${field}`),
   ...["key", "label", "category", "blocking", "status", "detail", "stale", "recorded_at",
     "evidence.model", "evidence.id", "evidence.label",
@@ -115,6 +115,7 @@ export function checklistFromRow(row: Row | null | undefined): ChecklistFields |
     || !("detail" in value) || typeof value.detail !== "string"
     || !("complete" in value) || typeof value.complete !== "boolean"
     || !("stale" in value) || typeof value.stale !== "boolean"
+    || !("closed" in value) || typeof value.closed !== "boolean"
     || !("recorded_at" in value) || (value.recorded_at !== null && typeof value.recorded_at !== "string")
     || !("groups" in value) || !Array.isArray(value.groups) || !value.groups.every(isGroup)
     || !("items" in value) || !Array.isArray(value.items) || !value.items.every(isItem)) return null;
@@ -235,8 +236,9 @@ export function ChecklistSection({ checklist, isFetching = false, error = null, 
   return <div className="space-y-4">
     {error ? <ErrorBanner description={error} /> : null}
     {loading ? <LoadingPanel loadingLabel={t("loading")} /> : null}
-    <Alert tone={checklist?.stale ? "warning" : "info"} title={t(checklist?.stale ? "changed" : "title")}>
-      {checklist?.stale ? t("changedHelp") : help ?? t("help")}
+    <Alert tone={checklist?.stale ? "warning" : "info"}
+      title={t(checklist?.closed ? "closed" : checklist?.stale ? "changed" : "title")}>
+      {checklist?.closed ? t("closedHelp") : checklist?.stale ? t("changedHelp") : help ?? t("help")}
     </Alert>
     {checklist ? <>
       <div className="flex flex-wrap items-center gap-3">

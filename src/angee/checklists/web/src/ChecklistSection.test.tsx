@@ -37,7 +37,7 @@ test("a failed read shows its error, without loading or saying nothing was check
 test("the folded count says passed and not applicable checks apart", () => {
   const item = { category: null, blocking: false, detail: "", stale: false, recorded_at: null, evidence: [], waiting: null };
   const checklist = {
-    status: "passed", detail: "", complete: true, stale: false, recorded_at: null, groups: [],
+    status: "passed", detail: "", complete: true, stale: false, closed: false, recorded_at: null, groups: [],
     items: [
       { ...item, key: "a", label: "A", status: "passed" }, { ...item, key: "b", label: "B", status: "passed" },
       { ...item, key: "c", label: "C", status: "not_applicable" },

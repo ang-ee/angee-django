@@ -579,8 +579,14 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
             except DatabaseError:
                 logger.exception("Workflow run cleanup left the transaction unusable; its cleanup was rolled back.")
             decisions = apps.get_model("decisions", "Decision").objects
+            # A question a step of another open run took over is that run's now: it stays open.
+            held_elsewhere = apps.get_model("workflows", "StepRun")._base_manager.filter(
+                status=StepRunStatus.WAITING, decision_id=models.OuterRef("pk"),
+            ).exclude(run_id=self.pk)
             with system_context(reason="workflows.terminal.withdraw"):
-                for decision in decisions.filter(requesting_steps__run=self).open().order_by("pk"):
+                for decision in decisions.filter(requesting_steps__run=self).open().exclude(
+                    models.Exists(held_elsewhere),
+                ).distinct().order_by("pk"):
                     decision.withdraw(actor=actor or self.run_as)
             if (subject := self._lock_run_subject(required=False)) is not None:
                 subject.settle_run(runs.get(pk=self.pk), status)

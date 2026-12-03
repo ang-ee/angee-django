@@ -10,6 +10,45 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.checklists`, `angee.workflows_checklists`, `@angee/checklists`: **A
+  closed record keeps the checks it was decided on.** A posted bill's token
+  moves on posting and the record is no longer checked, so every check read
+  "This changed after it was checked … Not settled" for ever.
+  `ChecklistMixin.checklist_closed_expression()` (default: no record is
+  closed) marks a record whose results are history: the status rule reads
+  them as recorded, not against its token, and the assessment and the
+  GraphQL type say `closed`. The bridge defines it for its subjects as "not in
+  `checklist_sweep_records()`", so a record its model no longer offers keeps
+  its last results. The record section says "The checks it was decided on".
+  **Consumer action:** a typed `ChecklistFields` fixture, and a row's
+  `checklist` read by `checklistFromRow`, carries `closed`.
+- `angee.tags`: **A reader who cannot tag sees only the tag categories that
+  hold a tag.** The record tags widget showed every category's picker, empty
+  ones included, also read-only, so a record shown to a reader opened on a
+  block of empty headings. Without the right to tag (the read widget, no
+  write, a view-as preview) it shows the categories that hold a tag, the
+  uncategorised tags if any, and nothing when the record holds none.
+- `angee.workflows_checklists`: **A record says whether its checks are under
+  way.** `ChecklistRunSubject.checklist_in_flight()` and, for a page,
+  `checklist_in_flight_page(records)` answer `running` while a check run is
+  open, `pending` when none is but the record is offered and an item has no
+  result at its token (the scheduled sweep starts that run within a
+  minute), and nothing otherwise. A page costs two reads. Between one run
+  and the next a reader is told the checks are being run, not that they are
+  unsettled.
+- `angee.decisions`, `angee.workflows`, `angee.workflows_checklists`: **An
+  unchanged open question survives a new check run.** When a record's token
+  moved, the bridge cancelled its run, which withdrew the open question, and
+  the next run asked the same question again: the person lost the question
+  they had open and got a new mail for it. `Decision.asks_the_same(request)`
+  says whether an open question asks exactly what a request would; a step can
+  take over an open question another step waits on (`ctx.ask(...,
+  adopt=decision)`), and a run that ends no longer withdraws a question a
+  step of another open run waits on. The bridge keeps an earlier run that
+  waits on a question while a run at the current token is open or starting;
+  that run's item takes the question over when it is unchanged, or withdraws
+  it once when it asks something else or nothing, and the earlier run is then
+  cancelled. Only the newest run waiting on a question applies its answer.
 - `angee.workflows`: **A workflow can say a result is not a plain success.**
   A result entry of the declaration takes `reads_as`: `success` (the
   default), `neutral` when nothing came of the run, `attention` when it ended
