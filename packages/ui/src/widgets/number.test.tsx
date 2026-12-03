@@ -27,6 +27,18 @@ test("number reads preserve ungrouped integer, decimal, and negative spellings",
   expect(screen.getByText("-2.5")).toBeTruthy();
 });
 
+test("number edits show values ungrouped, as reads do", () => {
+  setHumanDateLocale("en-US");
+  const IntegerEdit = integerWidget.edit!;
+  const FloatEdit = floatWidget.edit!;
+  render(<>
+    <IntegerEdit value={3143} field={{ name: "port", label: "Port" }} />
+    <FloatEdit value={12345.5} field={{ name: "rate", label: "Rate" }} />
+  </>);
+  expect((screen.getByRole("textbox", { name: "Port" }) as HTMLInputElement).value).toBe("3143");
+  expect((screen.getByRole("textbox", { name: "Rate" }) as HTMLInputElement).value).toBe("12345.5");
+});
+
 test("a cleared decimal stays editable and publishes blank form state", () => {
   const FloatEdit = floatWidget.edit!;
   function Harness() {
