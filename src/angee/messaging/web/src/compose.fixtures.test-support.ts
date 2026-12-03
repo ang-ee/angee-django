@@ -7,12 +7,14 @@ import {
   type GraphQLWireOperation,
   type GraphQLWireRequest,
 } from "@angee/storybook/testing";
+import { composeAddons } from "@angee/app";
 import { baseIcons, createRouteHref, defaultWidgets, type AppRuntime } from "@angee/ui";
 
 import type { ComposeData } from "./compose";
 import { CHANNEL_MODEL, type ThreadTranscriptDocument } from "./documents";
 import recordedFixtures from "./compose.fixtures.recorded.json";
 import messaging from "./index";
+import { messageSections } from "./MessageForm";
 
 /**
  * The composer's workshop and test fixture, over refine's GraphQL wire fake.
@@ -292,7 +294,14 @@ export function composerFixture({ seat: initial = "ana", onRequest, onCall }: Co
 /** The addon's route hrefs, from its own routes. */
 export const COMPOSER_ROUTE_HREF = createRouteHref(messaging.routes ?? []);
 
-/** The runtime a story or a test mounts for one seat: messaging's routes, glyphs and the shared widgets; `preview`, the seat seen by another. */
+/** The framework's containers with messaging's own Message sections, composed as the app composes them. */
+const COMPOSER_CONTAINERS = composeAddons(
+  [{ id: messaging.id, containers: { "messaging.Message#sections": messageSections } }],
+  { canonicalModelLabel: (model) => model },
+).containers;
+
+/** The runtime a story or a test mounts for one seat: messaging's routes, glyphs, form sections and the shared
+ *  widgets; `preview`, the seat seen by another. */
 export function composerRuntime(seat: ComposerSeat = "ana", preview = false): Partial<AppRuntime> {
   const user = { id: `usr_${seat}`, name: seat, permitted: [] };
   return {
@@ -302,6 +311,7 @@ export function composerRuntime(seat: ComposerSeat = "ana", preview = false): Pa
       [CHANNEL_MODEL]: { collection: "messaging.channels", record: { name: "messaging.channels.record", param: "id" } },
     },
     widgets: defaultWidgets,
+    containers: COMPOSER_CONTAINERS,
     icons: { ...baseIcons, ...messaging.icons },
     auth: {
       status: "authenticated",

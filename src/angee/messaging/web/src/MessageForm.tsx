@@ -10,7 +10,7 @@ import {
 } from "@angee/ui";
 import { useAuthoredQuery } from "@angee/refine";
 
-import { useMessagingT } from "./i18n";
+import { enMessagingMessages, useMessagingT } from "./i18n";
 import { MessageReaderDocument, type PartListRow } from "./documents";
 import { MessageReader } from "./MessageReader";
 
@@ -160,6 +160,9 @@ function MessageTags(): React.ReactElement | null {
   return RecordTags ? <RecordTags readOnly={formReadOnly} /> : null;
 }
 
+/** A section label in messaging's words, with its English for a runtime that has not loaded them. */
+const label = (key: keyof typeof enMessagingMessages) => ({ namespace: "messaging", key, fallback: enMessagingMessages[key] });
+
 /**
  * The Message form's own sections, each a named child of `messaging.Message#sections`
  * beside the ones other addons contribute, so an app hides any of them under its
@@ -172,18 +175,18 @@ export const messageSections: Readonly<Record<string, ContainerChild<React.React
   "messaging.reader": { sequence: 21, content: <Group savedOnly content={<MessageRecordReader />} /> },
   "messaging.content": {
     sequence: 30,
-    content: <Tab id="content" label={{ namespace: "messaging", key: "messages.tabContent" }}><MessageParts /></Tab>,
+    content: <Tab id="content" label={label("messages.tabContent")}><MessageParts /></Tab>,
   },
   // The reader shows the sender and date; the envelope keeps the transport facts, the wire id among them.
   "messaging.envelope": {
     sequence: 40,
-    content: <Group label={{ namespace: "messaging", key: "messages.groupEnvelope" }} columns={2} pane="envelope">
+    content: <Group label={label("messages.groupEnvelope")} columns={2} pane="envelope">
       <Field name="platform" readOnly />
       <Field name="direction" readOnly />
       {/* Why delivery last failed reads only for those who may act on it (send_held), as Retry does. */}
-      <Field name="delivery_error" label={{ namespace: "messaging", key: "messages.deliveryError" }} readOnly
+      <Field name="delivery_error" label={label("messages.deliveryError")} readOnly
         widget="textarea" showWhen={(record) => typeof record.delivery_error === "string"} />
-      <Field name="delivery_attempts" label={{ namespace: "messaging", key: "messages.deliveryAttempts" }} readOnly
+      <Field name="delivery_attempts" label={label("messages.deliveryAttempts")} readOnly
         showWhen={(record) => typeof record.delivery_attempts === "number" && record.delivery_attempts > 0} />
     </Group>,
   },
