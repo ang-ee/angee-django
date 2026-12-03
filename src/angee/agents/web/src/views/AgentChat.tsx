@@ -518,9 +518,8 @@ const AssistantText: TextMessagePartComponent = ({ text }) => (
   </Streamdown>
 );
 
-const AssistantReasoning: ReasoningMessagePartComponent = ({ text }) => (
-  <MessageReasoningFrame>{text}</MessageReasoningFrame>
-);
+const AssistantReasoning: ReasoningMessagePartComponent = ({ text }) =>
+  text.trim() ? <MessageReasoningFrame>{text}</MessageReasoningFrame> : null;
 
 const ToolPart: ToolCallMessagePartComponent<{ status: string; input: unknown; sources: unknown }, unknown> = ({ toolName, args, result, isError }) => {
   const t = useAgentsT();

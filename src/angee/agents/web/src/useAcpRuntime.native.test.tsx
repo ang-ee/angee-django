@@ -501,6 +501,18 @@ test.each([
   expect(JSON.stringify(thread.export())).toContain("private-input");
   expect(JSON.stringify(thread.export())).toContain("Private result");
 
+  const inspected = thread.export();
+  const hiddenBranch = {
+    parentId: inspected.messages[0]!.message.id,
+    message: {
+      ...inspected.messages.at(-1)!.message,
+      id: "hidden-inspection",
+      content: [{ type: "text" as const, text: "Private hidden branch" }],
+    },
+  };
+  act(() => thread.import({ ...inspected, messages: [...inspected.messages, hiddenBranch] }));
+  expect(JSON.stringify(thread.export())).toContain("Private hidden branch");
+
   const oldPeer = [...agent.peers][0]!;
   if (reason === "disconnect") {
     await act(async () => oldPeer.disconnect(1006));
@@ -846,6 +858,40 @@ test("a v1 context render racing reconnect is retained and visibly reported inst
   await waitFor(() => expect(hook.result.current.error).toBe("Your message was not sent. Try again when the agent is connected."));
   expect(agent.promptCalls).toBe(0);
   expect(hook.result.current.runtime.thread.composer.getState().text).toBe("Retain this");
+});
+
+test("an Inspect change keeps the unsent native v1 composer draft while context is rendering", async () => {
+  const agent = new FakeAcpAgent(1);
+  const sessionId = await agent.history("Original question", "Original answer");
+  let inspecting = true;
+  let release!: (value: string) => void;
+  const context = new Promise<string>((resolve) => { release = resolve; });
+  const renderPrompt = vi.fn(() => context);
+  const hook = await mount(agent, sessionId, 1, {}, {
+    sessionBootstrap: { session_id: sessionId },
+    sessionAccess: () => ({ status: "IDLE", permissions: inspecting ? ["inspect", "post"] : ["post"] }),
+    renderPrompt,
+  });
+  await waitFor(() => expect(hook.result.current.canPost).toBe(true));
+  const composer = hook.result.current.runtime.thread.composer;
+  act(() => {
+    composer.setText("Retain this draft");
+    composer.send();
+  });
+  await waitFor(() => expect(renderPrompt).toHaveBeenCalledOnce());
+  expect(composer.getState().text).toBe("");
+
+  inspecting = false;
+  await act(async () => { await agent.notifyAccess(sessionId, "changed"); });
+  await waitFor(() => expect(hook.result.current.canPost).toBe(true));
+  expect(hook.result.current.canInspect).toBe(false);
+  await act(async () => { release(""); });
+  expect(agent.promptCalls).toBe(0);
+  expect(composer.getState().text).toBe("Retain this draft");
+  expect(hook.result.current.error).toBe("Your message was not sent. Try again when the agent is connected.");
+  expect(hook.result.current.runtime.thread.getState().messages.find((message) =>
+    message.role === "user" && message.metadata.custom.acpDeliveryFailed === true,
+  )?.content).toEqual([{ type: "text", text: "Retain this draft" }]);
 });
 
 test.each(["load", "resume", "none"] as const)("v1 refresh stays ready and keeps its transcript with %s restoration", async (restoration) => {

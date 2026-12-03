@@ -10,7 +10,7 @@ import { useLatestRef, useRuntimeViewAs } from "@angee/ui";
 import type { DocumentType } from "@angee/gql/console";
 
 import { ACP_META_NAMESPACE, configSelectChoices, connectAcp, isAcpResourceNotFound, isSessionToolOption, selectSessionModel, sessionModelOption, type AcpClient, type AcpNotification, type AcpPermissionRequest } from "./acp-client";
-import { convertMessage, foldIntoLog, reconcileUserMessage, settleLog, type ChatMessage, type ChatPart } from "./acp-log";
+import { convertLog, foldIntoLog, reconcileUserMessage, settleLog, type ChatMessage, type ChatPart } from "./acp-log";
 import { DEFAULT_CWD, emptySession, foldIntoSession, sessionAccessChange, type AcpSession, type AcpSessionCreation, type AcpSessionNavigation } from "./acp-session";
 import { openAcpTransport, type AcpTransport } from "./acp-transport";
 import { AGENT_SESSION_MODEL, AgentChatEndpointMutation, AgentChatEndpointSchema, RenderAgentPrompt, agentChatViewInput, type AgentChatEndpoint, type AgentChatView, type McpServerConfig } from "./documents";
@@ -185,7 +185,6 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const endpointRef = React.useRef<AgentChatEndpoint | null>(null);
   const sessionRef = React.useRef(emptySession);
   const bindingRef = React.useRef<SessionBinding | null>(null);
-  const runtimeRef = React.useRef<AcpRuntime["runtime"] | null>(null);
   const operationRef = React.useRef<SessionOperation | null>(null);
   const optionsRef = useLatestRef(options);
   const pendingPermissions = React.useRef(new Map<number, { version: 1 | 2; resolve: (answer: RequestPermissionResponse) => void }>());
@@ -244,26 +243,21 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     sessionRef.current = emptySession;
     setSession(emptySession);
   }, []);
-  const clearTranscript = React.useCallback((retained: ChatMessage[] = []) => {
-    setMessages(retained);
-    // The native repository keeps previously seen branches after an adapter update.
-    runtimeRef.current?.thread.import({ messages: [] });
-  }, [setMessages]);
   const unloadNativeTranscript = React.useCallback((binding: SessionBinding) => {
     const log = messagesRef.current;
     for (const { id, sentContext } of log) {
       if (sentContext) (binding.replayContext ??= new Map()).set(id, sentContext);
     }
-    clearTranscript(log.filter((message) => message.deliveryFailed));
-  }, [clearTranscript]);
+    setMessages(log.filter((message) => message.deliveryFailed));
+  }, [setMessages]);
   const bindSession = React.useCallback((binding: SessionBinding) => {
     bindingRef.current = binding;
     setActiveSessionId(binding.sessionId);
-    clearTranscript();
+    setMessages([]);
     setRecordOverride(null);
     resetSession();
     dismissPermissions();
-  }, [clearTranscript, dismissPermissions, resetSession, setRecordOverride]);
+  }, [dismissPermissions, resetSession, setMessages, setRecordOverride]);
   const beginOperation = React.useCallback((kind: SessionOperationKind): SessionOperation | undefined => {
     const connection = connectionRef.current;
     const binding = bindingRef.current;
@@ -370,16 +364,14 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       const delay = Math.min(1000 * 2 ** retry++, MAX_RECONNECT_MS);
       reconnectTimer = setTimeout(() => void connect(), delay);
     };
-    const connect = async ({ silent = false, accessChanged = false } = {}): Promise<void> => {
+    const connect = async ({ silent = false } = {}): Promise<void> => {
       if (readOnlyRef.current || optionsRef.current.agentId !== agentId) return;
-      ++generation;
-      tearDown(!accessChanged);
-      if (accessChanged) bindSession({ ...bindingRef.current!, replayContext: undefined });
-      const currentGeneration = generation;
       const binding = bindingRef.current!;
-      if (!accessChanged && endpointRef.current?.session_bootstrap && binding.sessionId) {
-        unloadNativeTranscript(binding);
-      }
+      setError(binding.unavailableId ? t("sessions.selectionUnavailable") : null);
+      ++generation;
+      tearDown(true);
+      const currentGeneration = generation;
+      if (endpointRef.current?.session_bootstrap && binding.sessionId) unloadNativeTranscript(binding);
       const current = () => active && generation === currentGeneration && !readOnlyRef.current
         && optionsRef.current.agentId === agentId;
       const stopForDenial = (mayRemint = false) => {
@@ -400,9 +392,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       if (!silent) {
         setStatus("connecting");
         setClient(null);
-        if (!accessChanged) resetSession();
+        resetSession();
       }
-      setError(binding.unavailableId ? t("sessions.selectionUnavailable") : null);
       try {
         const data = await mintEndpoint({ id: agentId });
         if (!current()) return;
@@ -455,7 +446,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
                 replayLog = null;
                 // The server projects for the new grant. Drop the old log and
                 // generation before accepting any more transport callbacks.
-                void connect({ accessChanged: true });
+                void connect();
                 return;
               }
             } else {
@@ -596,8 +587,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     const userText = textOf(message);
     const restoreComposer = () => {
       const binding = bindingRef.current;
-      const composer = runtimeRef.current?.thread.composer;
-      if (!composer) return;
+      const composer = runtimeRef.current.thread.composer;
       if (!composer.getState().text) composer.setText(userText);
       for (const attachment of message.attachments ?? []) {
         if (!composer.getState().attachments.some((item) => item.id === attachment.id)) {
@@ -790,18 +780,19 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   // Keep the local draft id and queue through first send. V2 releases the queue on
   // prompt acceptance; the ACP session owns queued turns after that point.
   const threadId = binding?.threadId ?? options.knownSessionId ?? `draft-${agentId}`;
+  const messageRepository = React.useMemo(() => convertLog(messages, running), [messages, running]);
   const runtime = useExternalStoreRuntime({
     isRunning: running,
     isDisabled: !ready || sessionChanging, isSendDisabled: !canPost || operationPending,
     isLoading: status === "connecting" && activeSessionId !== null,
-    messages, onNew: append, onCancel, convertMessage, adapters: { attachments: attachmentAdapter,
+    messageRepository, onNew: append, onCancel, adapters: { attachments: attachmentAdapter,
       threadList: { threadId, threads: [{ id: threadId,
         remoteId: activeSessionId ?? undefined, status: "regular" }],
       },
     },
     queue: client?.protocolVersion === 2 ? queue.adapter : undefined,
   });
-  runtimeRef.current = runtime;
+  const runtimeRef = useLatestRef(runtime);
   const loadMore = React.useCallback(() => {
     const query = queryRef.current;
     if (readOnlyRef.current || operationRef.current || !query.hasNextPage || query.isFetching) return;

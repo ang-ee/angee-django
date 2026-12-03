@@ -421,6 +421,7 @@ test("keeps one progress indicator with the foreground tool during a queued turn
   await waitFor(() => expect(send.disabled).toBe(false));
   fireEvent.click(send);
   await waitFor(() => expect(agent.sessions.get("s-1")?.state).toBe("running"));
+  expect(screen.queryByText("Thinking", { selector: "summary" })).toBeNull();
   await act(async () => {
     await agent.update("s-1", {
       sessionUpdate: "tool_call_update", toolCallId: "find", title: "Find notes", status: "in_progress",
@@ -434,8 +435,9 @@ test("keeps one progress indicator with the foreground tool during a queued turn
   fireEvent.click(send);
   await waitFor(() => expect(agent.promptCalls).toBe(2));
   expect(screen.getAllByText("Agent is thinking…")).toHaveLength(1);
-  await act(async () => { await agent.finish("s-1"); await agent.finish("s-1"); });
+  await act(async () => { await agent.finish("s-1"); await agent.finish("s-1", "cancelled"); });
   await waitFor(() => expect(screen.queryByText("Agent is thinking…")).toBeNull());
+  expect(screen.queryByText("Thinking", { selector: "summary" })).toBeNull();
 });
 
 test("renders expandable activity, published sources and safe Markdown in live and restored chat", async () => {
