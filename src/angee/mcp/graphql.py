@@ -109,12 +109,12 @@ async def execute_under_actor(schema: str, document: str, variables: dict[str, A
     its own scopes and pins every queryset to that actor. A synthetic Django request
     carries that same user through the shared GraphQL session and action gates.
 
-    Runs ``execute_sync`` in a thread: it matches the sync Django GraphQL view the browser
-    uses, and the crud delete resolver does sync ORM that isn't async-safe. ``sync_to_async``
-    (thread-sensitive) copies the ambient actor ContextVar into the sync thread.
+    Schema construction and execution run in the same synchronous thread. A cold schema
+    can import addons that use the ORM, and resolvers can use the ORM like the sync Django
+    GraphQL view. Thread-sensitive ``sync_to_async`` carries the ambient actor to that thread.
     """
 
-    built = GraphQLSchemas.from_discovery().build(schema)
+    built = await sync_to_async(GraphQLSchemas.from_discovery().build)(schema)
     result = await sync_to_async(_execute_sync)(built, document, variables)
     return dict(result.data or {})
 

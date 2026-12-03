@@ -628,14 +628,26 @@ def test_mcp_reads_conceal_gated_fields_rows_totals_and_group_keys(
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("mutation", [False, True])
-def test_mcp_only_mutations_hold_an_outer_transaction(mutation):
-    seen = []
+def test_mcp_cold_schema_can_use_orm_and_only_mutations_hold_an_outer_transaction(
+    mutation: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, bool]] = []
 
     def execute(document, **kwargs):
-        seen.append(connection.in_atomic_block)
+        seen.append(("execute", connection.in_atomic_block))
         return SimpleNamespace(data={"operation": True}, errors=None)
 
+    def build(bucket: str) -> SimpleNamespace:
+        assert bucket == "public"
+        # Simulate a cold schema import that touches Django's synchronous database API.
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+        seen.append(("build", connection.in_atomic_block))
+        return SimpleNamespace(execute_sync=execute)
+
+    schemas = SimpleNamespace(build=build)
+    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
     document = "mutation { operation }" if mutation else "query { operation }"
-    result = mcp_graphql._execute_sync(SimpleNamespace(execute_sync=execute), document, {})
-    assert result.data == {"operation": True}
-    assert seen == [mutation]
+    result = async_to_sync(execute_under_actor)("public", document)
+    assert result == {"operation": True}
+    assert seen == [("build", False), ("execute", mutation)]
