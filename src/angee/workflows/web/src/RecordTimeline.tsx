@@ -11,7 +11,13 @@ import { useRunCancelActions } from "./run-cancel";
 import { joinStepRuns } from "./run-graph";
 
 export interface TimelineRecord { model: string; id: string }
-export interface RecordTimelineProps { record: TimelineRecord | readonly TimelineRecord[]; /** Show this run alone (the drill-in's target). */ runId?: string }
+export interface RecordTimelineProps {
+  record: TimelineRecord | readonly TimelineRecord[];
+  /** Show this run alone (the drill-in's target). */
+  runId?: string;
+  /** Leave the pane toolbar out: the host page already names the run and carries its verbs. */
+  bare?: boolean;
+}
 export type TimelineSelection = DocumentType<typeof RecordTimelineDocument>["record_timeline"];
 export type TimelineData = TimelineSelection["records"];
 export type TimelineDecision = TimelineData[number]["decisions"][number];
@@ -23,9 +29,10 @@ const EMPTY_TIMELINE: TimelineData = [];
 const runSteps = (run: TimelineRun) => run.graph_step_runs.flatMap((step) => [step, ...step.map_steps]);
 
 /** One input: a record or a selection. The contributing surface chooses placement. */
-export function RecordTimeline({ record, runId }: RecordTimelineProps): ReactElement {
+export function RecordTimeline({ record, runId, bare = false }: RecordTimelineProps): ReactElement {
   const t = useWorkflowsT();
-  const query = useRecordTimelineQuery(record);
+  // The opened run is asked for by id: it may be older than the record's newest runs.
+  const query = useRecordTimelineQuery(record, true, 20, runId);
   const records = query.data?.record_timeline?.records ?? EMPTY_TIMELINE;
   const data = useMemo(
     () => runId ? records.map((entry) => ({ ...entry, runs: entry.runs.filter((run) => run.id === runId), decisions: [] })) : records,
@@ -33,12 +40,12 @@ export function RecordTimeline({ record, runId }: RecordTimelineProps): ReactEle
   );
   if (query.isLoading) return <LoadingPanel />;
   if (query.error) return <ErrorBanner description={t("timeline.unavailable")} />;
-  return <RecordTimelineView data={data} openCount={query.data?.record_timeline?.open_decision_count ?? 0} set={Array.isArray(record)} drillIn={Boolean(runId)} />;
+  return <RecordTimelineView data={data} openCount={query.data?.record_timeline?.open_decision_count ?? 0} set={Array.isArray(record)} drillIn={Boolean(runId)} bare={bare} />;
 }
 
-export function useRecordTimelineQuery(record: RecordTimelineProps["record"], enabled = true, runLimit = 20) {
+export function useRecordTimelineQuery(record: RecordTimelineProps["record"], enabled = true, runLimit = 20, run?: string) {
   const records = useMemo(() => Array.isArray(record) ? record : [record as TimelineRecord], [record]);
-  return useAuthoredQuery(RecordTimelineDocument, { records, runLimit }, {
+  return useAuthoredQuery(RecordTimelineDocument, { records, runLimit, run: run ?? null }, {
     models: [...RUN_MODELS, "decisions.Decision", "decisions.DecisionRecord"],
     records, relatedModels: [...RUN_MODELS, "decisions.Decision"], enabled: enabled && records.length > 0 && records.every((item) => Boolean(item.id)),
   });
@@ -62,8 +69,8 @@ export function RecordTimelineDecisionCard({ decision, recordId, compact = false
 /** Presentation over the same generated read, used by stories and interaction tests.
  *  As the aside's run drill-in (`drillIn`) the host names the pane, so the run's
  *  status and verbs ride the pane toolbar instead of a header of their own. */
-export function RecordTimelineView({ data, openCount, set = false, drillIn = false }: {
-  data: TimelineData; openCount: number; set?: boolean; drillIn?: boolean;
+export function RecordTimelineView({ data, openCount, set = false, drillIn = false, bare = false }: {
+  data: TimelineData; openCount: number; set?: boolean; drillIn?: boolean; bare?: boolean;
 }): ReactElement {
   const t = useWorkflowsT();
   const [grouping, setGrouping] = useState<"record" | "question">("record");
@@ -127,11 +134,12 @@ export function RecordTimelineView({ data, openCount, set = false, drillIn = fal
   const inRuns = new Set(runs.flatMap((run) => runSteps(run).flatMap((step) => step.decision ? [step.decision.id] : [])));
   if (drillIn) {
     return <div className="flex min-h-0 flex-1 flex-col">
-      {single ? <PaneToolbar
+      {bare ? null : single ? <PaneToolbar
         scope={<RunStatus run={single} compact />}
         actions={<>{link("workflows.WorkflowRun", single.id, t("timeline.openRun"))}{single.can_cancel ? cancelRun(single) : null}</>}
       /> : <PaneToolbar />}
       <div className="grid min-w-0 gap-4 p-3">
+        {single?.summary ? <p className={textRoleVariants({ role: "meta" })}>{single.summary}</p> : null}
         {single?.status && optionToken(single.status) === "failed" && single.failure_reason ? <Alert tone="danger">{single.failure_reason}</Alert> : null}
         {runs.map((run) => <section key={run.id} className="grid min-w-0 gap-3" aria-label={run.display_name}>
           <RunSteps run={run} recordId={entry?.record_id ?? ""}
@@ -253,7 +261,7 @@ function RunSteps({ run, recordId, card, link, retry }: {
     for (const mapped of step?.map_steps ?? []) {
       const status = optionToken(mapped.status);
       items.push({ id: mapped.id, state: stepState(status),
-        title: t("timeline.mappedStep", { label: mapped.node_label, index: mapped.map_index + 1 }), outcome: mapped.outcome_label, timestamp: mapped.updated_at,
+        title: mapped.label, outcome: mapped.outcome_label, timestamp: mapped.updated_at,
         tone: ["ready", "running", "waiting", "succeeded", "failed", "canceled", "skipped"].includes(status) ? resolveTone(status) : "neutral", children: details(mapped) });
     }
   };

@@ -212,10 +212,15 @@ RECORD_RUN_LIMIT = 20
 class TimelineSelection:
     """Read and group a record selection's runs, open decisions and attention."""
 
-    def __init__(self, records: Sequence[models.Model], actor: Any, *, run_limit: int = RECORD_RUN_LIMIT) -> None:
+    def __init__(
+        self, records: Sequence[models.Model], actor: Any, *, run_limit: int = RECORD_RUN_LIMIT,
+        run: models.Model | None = None,
+    ) -> None:
         self.records = records
         self.actor = actor
         self.run_limit = clamp_page_size(run_limit)
+        self.run = run
+        """A run to list with the first record whatever its age: the one a reader opened."""
         self.targets = tuple(dict.fromkeys(generic_target(record) for record in records))
 
     @cached_property
@@ -227,7 +232,10 @@ class TimelineSelection:
         """
 
         runs = apps.get_model("workflows", "WorkflowRun").objects.with_actor(self.actor)
-        return runs.about(self.records, limit=self.run_limit).order_by("-created_at", "-pk").only(
+        selected = runs.about(self.records, limit=self.run_limit)
+        if self.run is not None:
+            selected = runs.filter(models.Q(pk__in=selected.order_by().values("pk")) | models.Q(pk=self.run.pk))
+        return selected.order_by("-created_at", "-pk").only(
             "subject_content_type_id", "subject_object_id",
         ).annotate(_parent_run_id=models.F("parent_step__run_id")).prefetch_related("records")
 
@@ -252,7 +260,8 @@ class TimelineSelection:
                 "records", queryset=with_record_reference_access(links),
             ), *decisions.model.reader_prefetches(self.actor))
         by_run = {run.pk: run for run in runs}
-        for target in self.targets:
+        named = by_run.get(self.run.pk) if self.run is not None else None
+        for position, target in enumerate(self.targets):
             identity = (target.content_type.pk, target.object_id)
             selected = {run.pk for run in runs if (
                 (run.subject_content_type_id, run.subject_object_id) == identity
@@ -264,9 +273,12 @@ class TimelineSelection:
                     if run.pk in selected:
                         break
                     selected.add(run.pk)
+            listed = [run for run in runs if run.pk in selected][:self.run_limit]
+            if named is not None and position == 0 and named not in listed:
+                listed.append(named)
             yield (
                 target,
-                list(reversed([run for run in runs if run.pk in selected][:self.run_limit])),
+                list(reversed(listed)),
                 [decision for decision in questions if any(
                     (link.content_type_id, link.object_id) == identity for link in decision.records.all())],
             )

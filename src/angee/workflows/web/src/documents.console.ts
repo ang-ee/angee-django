@@ -20,14 +20,14 @@ export const StepDecisionDocument = graphql(`
 `);
 
 export const RecordTimelineDocument = graphql(`
-  query RecordTimeline($records: [TimelineRecordInput!]!, $runLimit: Int = 20) {
-    record_timeline(records: $records, run_limit: $runLimit) {
+  query RecordTimeline($records: [TimelineRecordInput!]!, $runLimit: Int = 20, $run: String) {
+    record_timeline(records: $records, run_limit: $runLimit, run: $run) {
       open_decision_count
       records {
       record_model record_id
       decisions { ...DecisionCardFields }
       runs {
-        id display_name status hold origin subject_model subject_id outcome_label failure_reason created_at finished_at stopped_at output can_cancel
+        id display_name status hold origin subject_model subject_id outcome_label summary failure_reason created_at finished_at stopped_at output can_cancel
         run_as { display_name }
         version { workflow { display_name } }
         parent_step { id run { id } }
@@ -48,7 +48,7 @@ export const RecordTimelineDocument = graphql(`
           records { id label operation record_model record_id }
           decision { ...DecisionCardFields }
           map_steps {
-            id node_label map_index status hold outcome_label failure_reason wait_reason notes { tone message }
+            id label node_label map_index status hold outcome_label failure_reason wait_reason notes { tone message }
             can_retry requires_duplicate_acknowledgement updated_at
             awaited_run { id display_name status }
             child_runs { id display_name status }
@@ -183,7 +183,7 @@ export const RecordRelatedRunsDocument = graphql(`
     record_timeline(records: $records) {
       records {
         record_model record_id
-        runs { id display_name status outcome_label created_at finished_at version { workflow { display_name } } }
+        runs { id display_name status summary created_at finished_at version { workflow { display_name } } }
       }
     }
   }

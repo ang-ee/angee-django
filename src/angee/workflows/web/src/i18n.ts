@@ -96,6 +96,8 @@ export const enWorkflowsMessages = {
   "origin.askedIn": "Asked in",
   "run.result": "Result",
   "run.graph": "Graph",
+  "run.progress": "Progress",
+  "run.technical": "Technical details",
   "run.graphLoading": "Loading run graph…",
   "run.graphLoadFailed": "Could not load the run graph.",
   "run.graphUnavailable": "Run graph unavailable.",
