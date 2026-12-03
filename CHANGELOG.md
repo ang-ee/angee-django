@@ -10,6 +10,12 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.tags`: **A reader who cannot tag sees only the tag categories that
+  hold a tag.** The record tags widget showed every category's picker, empty
+  ones included, also read-only, so a record shown to a reader opened on a
+  block of empty headings. Without the right to tag (the read widget, no
+  write, a view-as preview) it shows the categories that hold a tag, the
+  uncategorised tags if any, and nothing when the record holds none.
 - `angee.workflows_checklists`: **A record says whether its checks are under
   way.** `ChecklistRunSubject.checklist_in_flight()` and, for a page,
   `checklist_in_flight_page(records)` answer `running` while a check run is
