@@ -161,7 +161,7 @@ export const RunRelatedDocument = graphql(`
       step_run { id node_label }
     }
     steprun(where: { run: { _eq: $run }, decision: { _is_null: false } }, order_by: [{ rank: asc }, { map_index: asc }]) {
-      id node_label map_index is_mapped status
+      id label status
       decision { id kind_label is_open verdict_label created_at answered_at answered_by { display_name } }
     }
   }
@@ -171,7 +171,7 @@ export const RunRelatedDocument = graphql(`
 export const DecisionStepsDocument = graphql(`
   query DecisionSteps($decision: String!) {
     steprun(where: { decision: { _eq: $decision } }, order_by: [{ rank: asc }, { map_index: asc }]) {
-      id node_label map_index is_mapped status
+      id label status
       run { id display_name version { workflow { display_name } } }
     }
   }

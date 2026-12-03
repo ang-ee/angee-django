@@ -32,7 +32,7 @@ test("answers inline with the observed revision and refreshes the stepper", asyn
   const requests: GraphQLWireRequest[] = [];
   render(<TimelineStory onRequest={(request) => requests.push(request)} />);
   fireEvent.click(await screen.findByRole("radio", { name: /Use proposed name/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   await screen.findByText("Plan complete");
   expect(requests.find(({ fields }) => fields.includes("decide"))?.variables).toMatchObject({
     id: "dcn_review", revision: 3, chosen: ["accept"],
@@ -103,7 +103,7 @@ test("answering refreshes the concerned form without a socket", async () => {
   const requests: GraphQLWireRequest[] = [];
   render(<TimelineStory onRequest={(request) => requests.push(request)} />);
   fireEvent.click(await screen.findByRole("radio", { name: /Use proposed name/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   await waitFor(() => expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value,
     JSON.stringify(requests.map(({ query }) => query.slice(0, 100)))).toBe("Reviewed notes"));
 });

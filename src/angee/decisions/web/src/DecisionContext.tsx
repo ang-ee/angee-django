@@ -66,7 +66,8 @@ export function DecisionContext({ context, reasonOnly = false, representedRecord
 }): ReactElement | null {
   const t = useDecisionsT();
   if (!context.success) return reasonOnly ? <ErrorBanner description={t("context.invalid")} /> : null;
-  if (reasonOnly) return context.output.reason ? <p className={`${textRoleVariants({ role: "caption" })} mt-1`}>{context.output.reason}</p> : null;
+  // Why the question is asked is the first thing its reader needs: body text, not a caption.
+  if (reasonOnly) return context.output.reason ? <p className={`${textRoleVariants({ role: "value" })} mt-1`}>{context.output.reason}</p> : null;
   const facts = context.output.facts.filter((fact) => fact.value !== null && fact.value !== "");
   const references = context.output.references.filter((reference) => !representedRecords.includes(reference.id));
   if (!facts.length && !references.length) return null;

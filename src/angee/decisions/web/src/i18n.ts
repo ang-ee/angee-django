@@ -14,6 +14,8 @@ export const enDecisionsMessages = {
   "decision.alternatives": "Alternatives, choose one",
   "decision.editOnForm": "Edit on form",
   "decision.mayAnswer": "May answer: {names}",
+  "decision.waitingOn": "Waiting for {names}",
+  "decision.cannotAnswer": "You cannot answer this question.",
 
   "inbox.scope": "Decisions",
   "inbox.assigned": "Assigned to me",
@@ -25,7 +27,7 @@ export const enDecisionsMessages = {
   "inbox.empty": "No decisions in this view.",
   "decision.invalidProposal": "This proposal is invalid.",
   "decision.unconfirmed": "Unconfirmed",
-  "decision.submit": "Confirm",
+  "decision.submit": "Answer",
   "decision.conflict": "This decision has changed. Reload the page to review the current question.",
   "decision.unavailable": "This decision is unavailable.",
   "decision.eyebrow": "Decision",
