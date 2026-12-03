@@ -660,3 +660,21 @@ test("the access panel starts a native conversation before the first prompt", as
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Data access" })).toBeNull());
   await waitFor(() => expect(document.activeElement).toBe(trigger));
 });
+
+test("operator ACP keeps its current-view attachment without offering native data access", async () => {
+  const renderPrompt = vi.fn(async () => "Operator view context");
+  const { Provider, agent } = native(new FakeAcpAgent(1), { renderPrompt, sessionBootstrap: null });
+  render(<Provider><AgentChat agentId="agt-1" view={props.view} /></Provider>);
+  const input = await screen.findByPlaceholderText("Message the agent…");
+  expect(screen.getByText("Current view")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Data access" })).toBeNull();
+  fireEvent.change(input, { target: { value: "Check my current view" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send" }));
+  await waitFor(() => expect(agent.prompts).toHaveLength(1));
+  expect(renderPrompt).toHaveBeenCalledOnce();
+
+  expect(screen.queryByText("Start a conversation to check the agent’s access.")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Conversation options" }));
+  await screen.findByRole("menuitem", { name: "Session settings" });
+  expect(screen.queryByRole("menuitem", { name: "Data access" })).toBeNull();
+});

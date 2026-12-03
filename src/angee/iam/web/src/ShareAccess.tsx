@@ -288,11 +288,12 @@ function BoundShareAccess({ resource, targetIds, recipient, record, label: suppl
   // The reader roster is a sharer's read: a reader who cannot share the record does not ask for it.
   const maySeeReaders = !resource.grantable?.length
     || (record != null && resource.grantable.some((relation) => holdsPermission(record, relation.permission)));
-  const readers = useAuthoredQuery(RecordReadersDocument, {
+  const readers = useAuthoredQuery(RecordReadersDocument, recipient ? undefined : {
     targetType: resource.resourceType ?? "",
     targetId: stableTargetIds[0] ?? "",
   }, { enabled: !recipient && stableTargetIds.length === 1 && maySeeReaders,
     dataProviderName: "console", models: [resource.modelLabel], errorNotification: false });
+  const readerRoster = recipient ? undefined : readers;
   const options = React.useMemo(() => ({
     idArgument: null,
     dataProviderName: "console",
@@ -336,14 +337,15 @@ function BoundShareAccess({ resource, targetIds, recipient, record, label: suppl
     })),
     [query.data?.record_access, resource.grantable],
   );
+  const readerRows = readerRoster?.data?.record_readers;
   const people = React.useMemo<readonly AccessPerson[] | undefined>(() => {
-    if (stableTargetIds.length !== 1) return undefined;
+    if (recipient || stableTargetIds.length !== 1) return undefined;
     const roleBySubject = new Map<string, AccessPerson>();
     for (const person of rolePeople) roleBySubject.set(person.subject, {
       ...roleBySubject.get(person.subject), ...person,
     });
     const directBySubject = new Map(entries.map((entry) => [entry.subject, entry]));
-    return (readers.data?.record_readers ?? []).map((reader) => {
+    return (readerRows ?? []).map((reader) => {
       const role = roleBySubject.get(reader.subject);
       const direct = directBySubject.get(reader.subject);
       return {
@@ -355,7 +357,7 @@ function BoundShareAccess({ resource, targetIds, recipient, record, label: suppl
         roleId: role?.roleId, seatId: role?.seatId,
       };
     });
-  }, [entries, readers.data?.record_readers, rolePeople, stableTargetIds.length, t]);
+  }, [entries, readerRows, recipient, rolePeople, stableTargetIds.length, t]);
   const availableRelations = React.useMemo(() => {
     const allowed = new Map(
       (query.data?.record_access_options ?? []).map((option) => [option.relation, option.permission]),
@@ -393,15 +395,15 @@ function BoundShareAccess({ resource, targetIds, recipient, record, label: suppl
     grantable={availableRelations}
     entries={entries}
     people={people}
-    peopleLoaded={readers.data?.record_readers !== undefined}
+    peopleLoaded={readerRows !== undefined}
     roles={roles}
     visibility={visibility}
     directShare
     onAddRole={onAddRole}
     onRemovePerson={onRemovePerson}
-    fetching={query.isFetching || readers.isFetching || contributorStates.some((state) => state.fetching)}
-    error={query.error ?? readers.error ?? contributorStates.find((state) => state.error)?.error ?? null}
-    onRetry={() => { retry(); if (!recipient) void readers.refetch(); contributorStates.forEach((state) => state.onRetry?.()); }}
+    fetching={query.isFetching || readerRoster?.isFetching || contributorStates.some((state) => state.fetching)}
+    error={query.error ?? readerRoster?.error ?? contributorStates.find((state) => state.error)?.error ?? null}
+    onRetry={() => { retry(); void readerRoster?.refetch(); contributorStates.forEach((state) => state.onRetry?.()); }}
     onGrant={grantAccess}
     onRevoke={revokeAccess}
     />

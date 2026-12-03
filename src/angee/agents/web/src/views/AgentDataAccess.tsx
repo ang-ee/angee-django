@@ -29,7 +29,8 @@ function useSessionDataAccess(sessionId: string | null, view?: AgentChatView, gr
     enabled: Boolean(sessionId && (diagnosticView || grantOffset !== undefined)),
     dataProviderName: "console",
     errorNotification: false,
-    keepPreviousData: false,
+    // Only inventory changes offset, and its observer is keyed to one exact session.
+    keepPreviousData: grantOffset !== undefined,
     models: viewModel ? [...ACCESS_MODELS, viewModel] : ACCESS_MODELS,
   });
   return { diagnosticView, query };
@@ -150,6 +151,7 @@ function SessionGrantInventory({ sessionId, agentLabel, view, currentViewAvailab
     subject: access.subject, label: agentLabel, type: access.subject_type, relation: access.subject_relation,
   } : undefined;
   const next = access?.next_grant_offset;
+  const loading = query.isFetching || query.isPlaceholderData;
   return <>
     {recipient ? <ShareAccessTarget key={JSON.stringify([view?.type, view?.sqid, recipient.subject])}
       recipient={recipient} current={currentViewAvailable && view?.kind === "record" && view.sqid
@@ -157,20 +159,24 @@ function SessionGrantInventory({ sessionId, agentLabel, view, currentViewAvailab
     <section className="grid gap-2">
       <div className="flex items-center justify-between gap-2">
         <SectionHeading label={t("access.inventory")} />
-        <Button type="button" variant="ghost" size="sm" disabled={query.isFetching} onClick={refresh}>{t("access.refresh")}</Button>
+        <Button type="button" variant="ghost" size="sm" disabled={loading} onClick={refresh}>{t("access.refresh")}</Button>
       </div>
-      {query.isFetching || !access ? <LoadingPanel loadingLabel={t("access.checking")} />
+      {loading || !access ? <LoadingPanel loadingLabel={t("access.checking")} />
         : access.grants == null ? <InlineEmpty label={t("access.inventoryUnavailable")} />
         : <>
           <p className="text-sm text-fg-muted">{t("access.inventoryDescription")}</p>
           <PrincipalGrants grants={access.grants} fetching={false} recordLabels emptyContent={t("access.noVisibleGrants")} />
         </>}
-      {!query.isFetching && (offsets.length > 1 || next != null) ? <div className="flex justify-end gap-2">
-        <Button type="button" variant="secondary" size="sm" disabled={offsets.length === 1}
-          onClick={() => setOffsets((previous) => previous.slice(0, -1))}>{t("access.previousGrants")}</Button>
-        <Button type="button" variant="secondary" size="sm" disabled={next == null}
-          onClick={() => { if (next != null) setOffsets((previous) => [...previous, next]); }}>{t("access.nextGrants")}</Button>
-      </div> : null}
+      {offsets.length > 1 || next != null || query.isPlaceholderData ? (
+        <div className="flex justify-end gap-2" aria-busy={loading}>
+          <Button type="button" variant="secondary" size="sm" focusableWhenDisabled
+            disabled={loading || offsets.length === 1}
+            onClick={() => setOffsets((previous) => previous.slice(0, -1))}>{t("access.previousGrants")}</Button>
+          <Button type="button" variant="secondary" size="sm" focusableWhenDisabled
+            disabled={loading || next == null}
+            onClick={() => { if (next != null) setOffsets((previous) => [...previous, next]); }}>{t("access.nextGrants")}</Button>
+        </div>
+      ) : null}
     </section>
   </>;
 }

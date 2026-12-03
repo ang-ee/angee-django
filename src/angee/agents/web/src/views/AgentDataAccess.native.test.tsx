@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { operationDocuments } from "@angee/gql/console/actions";
 import { testDataResource } from "@angee/metadata/testing";
 import { OperationDocumentsProvider } from "@angee/refine";
@@ -37,7 +37,7 @@ test("native Share refreshes the current-view and inventory reads after a fixed-
   const writes: Record<string, unknown>[] = [];
   let granted = false;
   const provider: RefineTestDataProvider = {
-    getOne: async () => ({ data: { id: "nte_1", title: "Meeting notes" } }),
+    getList: async () => ({ data: [{ id: "nte_1", title: "Meeting notes" }], total: 1 }),
     custom: async ({ meta }) => {
       const variables = meta?.gqlVariables;
       if (!variables) throw new Error("Expected GraphQL variables in the access request.");
@@ -88,4 +88,50 @@ test("native Share refreshes the current-view and inventory reads after a fixed-
   await panel.findByText("No direct or group grants are visible to you.");
   expect(writes).toHaveLength(2);
   expect(writes[1]).toEqual(writes[0]);
+});
+
+test("paging grant evidence preserves the pending grant target and paging focus", async () => {
+  const selected = { id: "nte_picked", title: "Chosen notes" };
+  let resolveNext!: () => void;
+  const nextPage = new Promise<void>((resolve) => { resolveNext = resolve; });
+  const provider: RefineTestDataProvider = {
+    getList: async () => ({ data: [selected], total: 1 }),
+    getOne: async () => ({ data: selected }),
+    custom: async ({ meta }) => {
+      const variables = meta?.gqlVariables;
+      if (meta?.gqlQuery !== AgentSessionAccessDocument || !variables) throw new Error("Expected session access query.");
+      const next = variables.grantOffset === 50;
+      if (next) await nextPage;
+      return { data: { agent_session_access: {
+        subject, subject_type: "auth/user", subject_relation: "", current_view: "DENIED",
+        grants: [], next_grant_offset: next ? null : 50,
+      } } };
+    },
+  };
+  render(<Provider dataProvider={provider}><OpenDataAccess view={record} /></Provider>);
+  const panel = within(await screen.findByRole("dialog", { name: "Data access" }));
+
+  const choose = (option: HTMLElement) => {
+    fireEvent.pointerDown(option, { pointerType: "mouse" });
+    fireEvent.click(option);
+  };
+  fireEvent.click(await panel.findByRole("combobox", { name: "Record type" }));
+  choose(await screen.findByRole("option", { name: "Note" }));
+  fireEvent.click(await panel.findByRole("combobox", { name: "Record" }));
+  choose(await screen.findByRole("option", { name: selected.title }));
+  const manage = await panel.findByRole("button", { name: "Manage record access" });
+
+  const next = await panel.findByRole("button", { name: "Next grants" });
+  next.focus();
+  fireEvent.click(next);
+  await waitFor(() => expect(next.getAttribute("aria-disabled")).toBe("true"));
+  expect(panel.getByRole("button", { name: "Next grants" })).toBe(next);
+  expect(panel.getByRole("button", { name: "Manage record access" })).toBe(manage);
+  expect(document.activeElement).toBe(next);
+
+  await act(async () => { resolveNext(); await nextPage; });
+  await waitFor(() => expect(panel.getByRole("button", { name: "Previous grants" }).getAttribute("aria-disabled")).not.toBe("true"));
+  expect(document.activeElement).toBe(next);
+  expect(panel.getByRole("button", { name: "Manage record access" })).toBe(manage);
+  expect(panel.getByRole("combobox", { name: "Record" }).textContent).toContain(selected.title);
 });
