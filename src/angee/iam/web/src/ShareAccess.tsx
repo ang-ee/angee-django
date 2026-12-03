@@ -193,7 +193,7 @@ function supportsAccessRecipient(resource: DataResourceMetadata, recipient: Fixe
 }
 
 /** Resolve declared Share owners, including resources reached through a listed model alias. */
-export function useShareTargets(recipient: FixedAccessRecipient): readonly DataResourceMetadata[] {
+export function useShareTargets(recipient: FixedAccessRecipient, currentType?: string) {
   const metadata = useSchemaFieldMetadata();
   return React.useMemo(() => {
     const models = new Map<string, DataResourceMetadata>();
@@ -202,8 +202,12 @@ export function useShareTargets(recipient: FixedAccessRecipient): readonly DataR
       const resource = modelMetadataForLabel(metadata, label)?.resource;
       if (resource && supportsAccessRecipient(resource, recipient)) models.set(label, resource);
     }
-    return [...models.values()];
-  }, [metadata, recipient]);
+    const current = currentType ? metadata.resources.find((resource) => resource.resourceType === currentType) : undefined;
+    return {
+      shareable: [...models.values()],
+      currentModel: current && models.get(shareModelLabel(metadata, current.modelLabel)),
+    };
+  }, [metadata, recipient, currentType]);
 }
 
 export interface ShareAccessDialogProps extends Pick<ManageAccessDialogProps, "open" | "onOpenChange" | "trigger" | "compact" | "disabledReason"> {
