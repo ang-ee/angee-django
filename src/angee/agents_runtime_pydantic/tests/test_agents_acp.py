@@ -1373,6 +1373,10 @@ def test_inspector_receives_native_activity_live_and_on_replay(
             "rawOutput": {"answer": "private output"},
             "_meta": {PUBLIC_SOURCES_META: {"references": source_links}, "unpublished": "private metadata"},
         })
+        emit({
+            "sessionUpdate": "tool_call", "toolCallId": "legacy-lookup", "title": None,
+            "status": "failed",
+        })
         emit(_chunk("New insight", thought=True))
         emit(_chunk("Re"))
         emit(_chunk("ply"))
@@ -1425,7 +1429,8 @@ def test_inspector_receives_native_activity_live_and_on_replay(
 
         delivered = activity(live)
         tools = [update for update in delivered if update["sessionUpdate"].startswith("tool_")]
-        assert [update["status"] for update in tools] == ["pending", "completed"]
+        assert [update["status"] for update in tools] == ["pending", "completed", "failed"]
+        assert tools[2]["title"] == "Tool"
         assert tools[0]["title"] == "Lookup"
         assert tools[0]["rawInput"] == {"key": "private input"}
         assert tools[1]["rawOutput"] == {"answer": "private output"}
@@ -2027,22 +2032,25 @@ def test_requests_revalidate_cookie_and_active_user(chat: Any, version: int, inv
 
 @pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize("via_group", [False, True], ids=["direct", "group"])
-def test_idle_permission_changes_only_invalidate_the_affected_attachment(
+def test_idle_permission_changes_refresh_access_without_replaying_unchanged_inspection(
     chat: Any, runner: FakeRunner, version: int, via_group: bool,
 ) -> None:
     agent, owner, application, _ = chat
     participant = get_user_model().objects.create_user(username="idle-session-participant")
     first = AgentSession.objects.start(agent, user=owner, context={})
     second = AgentSession.objects.start(agent, user=owner, context={})
-    group = None
+    group = unrelated_group = None
     member = str(to_subject_ref(participant))
     if via_group:
         with actor_context(create_platform_admin("idle-session-group-admin")):
             group = Group.objects.create(name="Idle session readers")
             group.add_member(member)
+            unrelated_group = Group.objects.create(name="Unrelated session group")
     first.grant_record_access("reader", group if group is not None else participant)
     first.grant_record_access("contributor", participant)
     second.grant_record_access("reader", participant)
+    with system_context(reason="tests.acp.unchanged_inspection"):
+        second.system_grant_record_access("inspector", participant)
     cookie = _cookie(participant)
 
     def revoke_contribution(*, rollback: bool = False) -> None:
@@ -2062,13 +2070,21 @@ def test_idle_permission_changes_only_invalidate_the_affected_attachment(
         await peer.connect()
         await peer.resume(str(first.sqid), replay=False)
         await peer.resume(str(second.sqid), replay=False)
+        if unrelated_group is not None:
+            previous = len(peer.notifications)
+            await database_sync_to_async(unrelated_group.add_member)(member)
+            for _ in range(2):
+                await peer.receive()
+            refreshed = peer.notifications[previous:]
+            assert {note["sessionId"] for note in refreshed} == {str(first.sqid), str(second.sqid)}
+            assert all(note["update"] == {"sessionUpdate": "session_info_update"} for note in refreshed)
         await database_sync_to_async(revoke_contribution)(rollback=True)
         assert await peer.socket.receive_nothing(timeout=0.15)
         await database_sync_to_async(revoke_contribution)()
         await peer.receive()
         assert peer.notifications[-1] == {
             "sessionId": str(first.sqid),
-            "update": {"sessionUpdate": "session_info_update", "_meta": {"angee": {"access": "changed"}}},
+            "update": {"sessionUpdate": "session_info_update"},
         }
         denied = await peer.response(await peer.prompt(str(first.sqid), "Requires contribution"))
         assert denied["error"]["data"] == {"code": "PERMISSION_DENIED"}
