@@ -234,7 +234,7 @@ export function SessionRailItem({
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="truncate">{children}</span>
             {handle ? (
-              <span className={textRoleVariants({ role: "caption", truncate: true })} title={handle}>{handle}</span>
+              <span className={textRoleVariants({ role: "caption", truncate: true })} title={typeof handle === "string" ? handle : undefined}>{handle}</span>
             ) : null}
           </span>
         </>
