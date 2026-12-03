@@ -37,6 +37,7 @@ from tests.checklistdemo.models import CraneInspection, Inspection, Notice, Repo
 from tests.mtidemo.models import MtiParent
 
 from angee.base.permissions import bind_rebac_schema
+from angee.checklists import managers as checklist_managers
 from angee.checklists.contracts import Checklist, ChecklistCategory, ChecklistFinding, ChecklistItem, ChecklistStatus
 from angee.checklists.managers import (
     ChecklistStatuses,
@@ -765,8 +766,13 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
     one, many = page(1), page(25)
     assert one == many and one > bare.statements + 1
     assert waits == [1, 25]
-    # A list that shows statuses alone reads neither the cited records nor the waits.
-    statuses = "query { inspections { name checklist { status groups { key status } items { status } } } }"
+    # A list that shows statuses reads neither the cited records nor the waits, also when it names what each
+    # item cites: a citation's model and id come from the assessment, and only its label reads the record.
+    statuses = """
+        query { inspections { name checklist {
+          status groups { key status } items { status evidence { model id } }
+        } } }
+    """
     assert page(25, statuses) == bare.statements + 1
     assert waits == [1, 25]
 
@@ -1082,6 +1088,26 @@ def test_statuses_show_what_the_effective_read_admits_under_an_override(
     finally:
         override.delete()
     assert statuses() == {"writer": {"owner", "signature"}, "reader": {"signature"}}
+
+
+def test_a_recording_checks_its_evidence_before_it_takes_the_records_lock(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lock may be wider than the record, so everything that only reads comes first."""
+
+    made: list[str] = []
+    for name in ("readable_records", "lock_subject_of"):
+        original = getattr(checklist_managers, name)
+
+        def noted(*args: Any, _name: str = name, _original: Any = original, **kwargs: Any) -> Any:
+            made.append(_name)
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(checklist_managers, name, noted)
+    with actor_context(world.writer):
+        token = world.inspection.checklist_revision()
+        world.inspection.checklist_record("owner", "passed", evidence=(world.report,), revision=token)
+    assert made == ["readable_records", "lock_subject_of"]
 
 
 def test_edges_with_a_teardown_never_block_their_targets_deletion(db: None) -> None:

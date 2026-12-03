@@ -22,6 +22,7 @@ from angee.base.models.locks import StaleRevisionError
 from angee.workflows.states import RunStatus
 from angee.workflows.testing.drivers import decide, deliver_decision_wakes, run_until
 from angee.workflows_checklists.refresh import ChecklistRunBusy
+from angee.workflows_checklists.steps import RunChecklistItem
 from angee.workflows_checklists.tasks import refresh
 from angee.workflows_checklists.testing.models import Survey
 
@@ -241,19 +242,20 @@ def test_a_refresh_leaves_a_run_whose_question_is_being_answered(world: Any) -> 
 
 
 def test_no_edit_lands_between_testing_an_answer_and_applying_it(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The answer is tested before the lock; from the comparison under the lock to the write, no edit lands."""
     survey = world.survey()
     run, decision = _waiting_on_its_question(survey)
     decide(decision, actor=world.admin, chosen=["harbour"])
     tested, release = Event(), Event()
-    stands = Survey.checklist_question_stands
+    apply = RunChecklistItem.apply
 
-    def stands_then_pauses(self: Any, key: str, **facts: Any) -> bool:
-        answer = stands(self, key, **facts)
+    def pauses_then_applies(self: Any, ctx: Any, answered: Any) -> str:
+        # The record's lock is held here: the token was compared under it and the write follows.
         tested.set()
         assert release.wait(20)
-        return answer
+        return str(apply(self, ctx, answered))
 
-    monkeypatch.setattr(Survey, "checklist_question_stands", stands_then_pauses)
+    monkeypatch.setattr(RunChecklistItem, "apply", pauses_then_applies)
 
     def resume() -> None:
         deliver_decision_wakes(world.sent, decision.pk)

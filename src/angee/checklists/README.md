@@ -99,7 +99,9 @@ inspection.checklist_record(finding.key, finding.status, finding.detail, evidenc
 
 With `revision`, the recorder takes the record lock, compares the canonical
 token and appends, so the rule itself needs no lock; a changed token raises
-`StaleChecklistRevision` and records nothing.
+`StaleChecklistRevision` and records nothing. What only reads comes before the
+lock, which may be wider than the record: that the finding is declared and
+that the recording actor may read each evidence record.
 
 `ChecklistResult.objects.can_record(record)` says whether the ambient actor
 may read the record's token and record on it, without doing either. A caller
@@ -182,7 +184,8 @@ These readers share the rule:
   no assessment statement and its root query carries no assessment expression.
   What a row shows beside its statuses is read once for the page too, and only
   when the query selects it: the labels of the records its results cite
-  (`items.evidence`), and what its items wait on (`items.waiting`), which the
+  (`items.evidence.label`; a citation's model and id come with the
+  assessment), and what its items wait on (`items.waiting`), which the
   page asks of `ChecklistMixin.checklist_waiting_page(records, actor=...)`. A
   model that can read the waits of many records together overrides that
   classmethod; the default asks each record's `checklist_waiting`. A list that
@@ -226,8 +229,10 @@ checklist itself.
 `@angee/checklists` registers the `checklist-<status>` tones and exports the
 `ChecklistFields` fragment, the record section, the status, categories and
 items columns and the legend. Each column selects and reads only the part of
-the row's `checklist` it renders, so a list asks for no item's evidence or
-waits; the record section selects the whole of it (`CHECKLIST_FIELDS`). The
+the row's `checklist` it renders and checks, so a list asks for no item's
+waits and for no evidence label; the items column still reads each item
+whole and counts nothing for a row with a malformed one. The record section
+selects the whole checklist (`CHECKLIST_FIELDS`). The
 categories column shows the server's groups in order, with their
 labels. A list refreshes when its results change by naming
 `checklists.ChecklistResult` among its `relatedModels`.
