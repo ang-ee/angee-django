@@ -24,7 +24,12 @@ class ExecutionLimits:
 
 
 class WorkflowScheduler(Protocol):
-    """Deliver committed workflow identifiers and recover missing deliveries."""
+    """Deliver committed workflow identifiers and recover missing deliveries.
+
+    Caller transactions can invoke wake and cancel methods before they commit.
+    Implementations defer those sends with robust after-commit callbacks.
+    The run lock calls dispatch after commit.
+    """
 
     def execution_limits(self) -> ExecutionLimits: ...
 
