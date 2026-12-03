@@ -136,7 +136,7 @@ function AgentChatContent({
   const ready = !readOnly && status === "ready";
   const canEdit = canPost && !sessionChanging;
   const nativeSessionId = rowPublicId(sessionRecord);
-  const dataAccessVisible = active && !readOnly;
+  const dataAccessVisible = active && !readOnly && sessions.native;
   const accessSessionId = dataAccessVisible ? runtimeState.dataAccessSessionId : null;
   const currentViewAccess = useCurrentViewAccess(accessSessionId, dataAccessVisible ? view : undefined,
     runtimeState.dataAccessSessionPending);
