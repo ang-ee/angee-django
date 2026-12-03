@@ -1674,16 +1674,28 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   [ACP runtime](../../src/angee/agents/web/src/useAcpRuntime.ts), selecting the
   SDK version from its endpoint.
 - **Agent sessions are URL selections, created on intent.** The
-  [sessions page](../../src/angee/agents/web/src/views/AgentSessionsPage.tsx)
-  owns `?session=` through route search; the ACP runtime restores known/newest
-  sessions and creates on first send or New session. Native Query pages own the list.
+  [routed chat](../../src/angee/agents/web/src/views/RoutedAgentChat.tsx)
+  owns `?session=` and the primary pane for the sessions page and page chat widget.
+  The first session restores, starts, or opens from history by replacing the
+  empty selection. Later New and history selections push a location. At bind
+  time an explicit session or draft takes precedence over the native endpoint's
+  latest open session. External runtimes can discover their newest session through ACP.
+  Reconnect preserves the binding.
+  If restore reports the session is unavailable, the runtime leaves a usable draft
+  and the routed chat marks that history entry as a draft while clearing the
+  stale selection by replacement. Back and Forward restore the draft. Ordinary
+  visits to the bare menu destination keep a mounted conversation. A pending
+  creation only writes to the history entry where it began.
+  Native Query pages own the list, with the history observer active only for the
+  visible routed chat. The app's pending and active View As states pause ACP transport.
 - **ACP view context follows the protocol owner.** The
   [runtime](../../src/angee/agents/web/src/useAcpRuntime.ts) derives Current view
   attachment from the session's sent prompts: first/changed views attach automatically,
   sending consumes the badge, and users can remove or reattach it. Replayed history
   without a known normalized envelope starts unsent. V2 sends context on session
   creation and attached prompts for server rendering; v1 retains its rendered carrier.
-  Native assistant-ui thread/message identities follow ACP session/message ids.
+  General chats omit the view and use neither carrier. Native assistant-ui
+  thread/message identities follow ACP session/message ids.
 - **Relation widgets follow the SDL field kind** — a nested object FK
   (`kind:"relation"`) auto-wires to a creatable `many2one` picker; a to-one FK a
   node projects as a bare `ID` scalar auto-wires too, but as a scalar-id relation:

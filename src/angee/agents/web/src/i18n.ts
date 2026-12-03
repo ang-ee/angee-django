@@ -19,11 +19,20 @@ export const enAgentsMessages: Record<string, string> = {
     "The agent isn't running yet — provision it to start chatting.",
   "agent.setupAssistant": "Set up your assistant",
 
+  "home.greeting": "What do you want to do, {name}?",
+  "home.greetingAnonymous": "What do you want to do?",
+  "home.intro": "I'm {name}, your chief of staff. Let's make progress on what matters to you.",
+  "home.setup": "Choose a model and provision Angee to start a conversation.",
+  "home.unavailable": "Your assistant isn't available yet. Ask your administrator to set up Angee and give you chat access.",
+  "home.configure": "Set up Angee",
+  "home.loadFailed": "Could not load your assistant.",
+
   // AgentChat — the live ACP chat surface (header, composer, settings cog).
   "chat.title": "Agent",
   "chat.resolving": "Connecting to your agent…",
   "chat.empty": "Ask the agent about what you're looking at — it has the notes tools.",
   "chat.placeholder": "Message the agent…",
+  "chat.namedPlaceholder": "Message {name}…",
   "chat.send": "Send",
   "chat.stop": "Stop",
   "chat.copy": "Copy",
@@ -76,6 +85,7 @@ export const enAgentsMessages: Record<string, string> = {
   "sessions.loadMore": "Load more sessions",
   "sessions.live": "Live session",
   "sessions.untitled": "Untitled session",
+  "sessions.selectionUnavailable": "This session is unavailable.",
   "sessions.unavailable": "This agent does not support session history.",
   "sessions.listFailed": "Could not load this agent's sessions.",
   "sessions.retry": "Retry",

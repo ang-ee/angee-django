@@ -68,8 +68,8 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
          mcp_servers: [agents.mcp_angee]
    ```
 
-   `pyproject.toml` lists the file with `depends_on` on the vendor model file and `agents:resources/demo/020_agents.mcpserver.yaml`
-   (`notes/pyproject.toml`); `AgentResource` syncs the built-in tool catalogue before tool selections resolve (`resources.py`).
+   `pyproject.toml` lists the file with `depends_on` on the vendor model file and `agents:demo/020_agents.mcpserver.yaml`
+   (`notes/pyproject.toml`); `AgentResource` syncs the built-in tool catalogue before tool selections resolve (`resources/__init__.py`).
    **Owner rule:** row mechanics belong to `angee-resources`; an agent installed without an owner waits for an administrator
    transfer (`Agent` docstring).
 
@@ -138,7 +138,7 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 - Calling a tool body with the agent's bearer around the grant check: `ToolGrantAccess` per call (`toolsets.py`; `mcp_verifier.py` docstring).
 - An agent-local FastMCP server or tool table: the addon `mcp_tools.py` registrar (`tool_registrar` in `src/angee/mcp/server.py`).
 - Running a turn inside `transaction.atomic` or retrying a crashed turn: `run_next_turn` refuses, no delivery reclaims (`run_next_turn` and the `sessions.py` module docstring).
-- Creating agents with `Agent.objects.create` in seeds or commands: a resource row (`AgentResource`, `resources.py`).
+- Creating agents with `Agent.objects.create` in seeds or commands: a resource row (`AgentResource`, `resources/__init__.py`).
 - A caveated subject in the agents zed: `angee.E024` (`check_rebac_caveats` in `src/angee/base/checks.py`); field-backed conditional relations.
 
 ## Verify
@@ -160,7 +160,7 @@ credential is set; a `FakeRunner` turn settles `completed` with every captured a
 - The agent YAML must use the nested `_meta`/`rows` form: the flat form's reserved `model` key collides with `Agent.model` (`095_agents.agent.yaml` header).
 - Deleting an agent requires teardown and stopped turns on every collector path; deleting its owner only clears `owner` (`models.py` docstring).
 - A configured `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS` fails closed for a role it does not name or a deployment no entry matches, and a malformed one fails `agents.E001` at startup (`InferenceDeploymentApproval` in `constants.py`).
-- A runtime without `session_runner_class` uses the operator transport, which requires an administrator to chat (`AgentRuntime.chat_requires_admin` in `runtimes.py`).
+- Chat requires an active session user and the agent's `call` permission. The operator transport also requires platform-admin membership (`AgentRuntime.allows_chat_for` in `runtimes.py`).
 - OAuth credentials are runtime-specific: a runtime lists its `supported_credential_kinds` and refuses the rest up front (`AgentRuntime.supports_credential` in `runtimes.py`).
 - `inference_credential` overrides the provider chain only when set; provisioning is refused while the credential carries no secret (`095_agents.agent.yaml` header).
 
@@ -175,7 +175,7 @@ credential is set; a `FakeRunner` turn settles `completed` with every captured a
 
 <!--
 Docs: docs/glossary.md #backend (Backend class, Implementation, Agent entries); docs/backend/guidelines.md #rules (implementation-registry bullets), #direct-record-access; docs/stack.md #backend (pydantic-ai, anthropic, FastMCP rows); docs/checks.md #source-addon-test-models, #browser-verification; AGENTS.md.
-Code: src/angee/agents/{pyproject.toml, autoconfig.py, apps.py, models.py, runtimes.py, backends.py, sdk_backends.py, runners.py, sessions.py, tasks.py, protocol.py, acp_server.py, grants.py, mcp_verifier.py, provisioning.py (def list + docstring), resources.py, context.py (def list), permissions.zed, signals.py, testing/models.py, testing/drivers.py (def list)}; src/angee/agents_runtime_pydantic/{pyproject.toml, autoconfig.py, runtime.py, toolsets.py}; src/angee/agents_integrate_anthropic/{autoconfig.py, backend.py}; src/angee/workflows_agents/steps.py; src/angee/mcp/server.py; src/angee/iam/models.py (ServiceUserMixin); examples/src/example/notes/{pyproject.toml, resources/demo/095_agents.agent.yaml, mcp_tools.py}; tests/{test_agents.py, test_agents_runtime_pydantic.py, test_agents_acp.py, test_agent_sessions.py, test_agent_tooling.py}.
-Doc gaps: src/angee/agents has no README; the Agent/runtime/backend contracts are documented only in docstrings and the stack rows. Tool authoring is owned by the mcp-tools guide (src/angee/mcp/skills/mcp-tools/SKILL.md), linked by path only.
+Code: src/angee/agents/{pyproject.toml, autoconfig.py, apps.py, models.py, runtimes.py, backends.py, sdk_backends.py, runners.py, sessions.py, tasks.py, protocol.py, acp_server.py, grants.py, mcp_verifier.py, provisioning.py (def list + docstring), resources/__init__.py, context.py (def list), permissions.zed, signals.py, testing/models.py, testing/drivers.py (def list)}; src/angee/agents_runtime_pydantic/{pyproject.toml, autoconfig.py, runtime.py, toolsets.py}; src/angee/agents_integrate_anthropic/{autoconfig.py, backend.py}; src/angee/workflows_agents/steps.py; src/angee/mcp/server.py; src/angee/iam/models.py (ServiceUserMixin); examples/src/example/notes/{pyproject.toml, resources/demo/095_agents.agent.yaml, mcp_tools.py}; tests/{test_agents.py, test_agents_runtime_pydantic.py, test_agents_acp.py, test_agent_sessions.py, test_agent_tooling.py}.
+Setup and chat entry are documented in src/angee/agents/README.md. Tool authoring is owned by src/angee/mcp/skills/mcp-tools/SKILL.md.
 Mismatches: none found between docstrings and the cited code.
 -->

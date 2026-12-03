@@ -205,7 +205,7 @@ class AgentType(AngeeNode):
     conflict_name: auto
     expects_service: bool = strawberry_django.field(only=["runtime_class"])
     runs_in_process: bool = strawberry_django.field(only=["runtime_class"])
-    can_chat: bool = strawberry_django.field(only=["runtime_status", "runtime_class", "service"])
+    can_chat: bool = strawberry_django.field(only=["is_template", "runtime_status", "runtime_class", "service"])
     can_provision: bool = strawberry_django.field(
         only=["lifecycle", "runtime_status", "workspace", "conflict_kind", "conflict_name"]
     )
@@ -256,6 +256,13 @@ class AgentTurnType(AngeeNode):
 
 
 @strawberry.type
+class AgentSessionBootstrap:
+    """The signed-in caller's latest open native session, if any."""
+
+    session_id: PublicID | None
+
+
+@strawberry.type
 class AgentChatEndpoint:
     """Browser-reachable chat endpoint for a running agent.
 
@@ -274,6 +281,10 @@ class AgentChatEndpoint:
     protocol_version: int = strawberry.field(
         description="the ACP protocol version the endpoint speaks; the client must know it before it connects",
     )
+    session_bootstrap: AgentSessionBootstrap | None = strawberry.field(
+        default=None,
+        description="Present for native session startup. Container sessions use ACP discovery.",
+    )
 
 
 @strawberry.type
@@ -286,6 +297,16 @@ class AgentChatTarget:
     model_handle: str
     runs_in_process: bool
     session_id: PublicID | None = None
+
+
+@strawberry.type
+class AgentHomeTarget:
+    """Only the home assistant's chat identity and authorized setup affordance."""
+
+    agent_id: PublicID
+    agent_name: str
+    can_chat: bool
+    can_configure: bool
 
 
 _AGENT_RESOURCE = hasura_model_resource(
@@ -525,6 +546,20 @@ class AgentSessionQuery:
     """Authenticated agent session queries for chat surfaces."""
 
     @strawberry.field
+    def home_agent(self, info: strawberry.Info) -> AgentHomeTarget | None:
+        """Resolve Angee without exposing its instructions, tools or credentials."""
+
+        user = session_user(info)
+        agent = Agent.objects.home_for_user(user)
+        if agent is None:
+            return None
+        can_chat = agent.has_access("call") and agent.supports_chat_for(user)
+        return AgentHomeTarget(
+            agent_id=PublicID(str(agent.sqid)), agent_name=agent.name,
+            can_chat=can_chat, can_configure=agent.has_access("write"),
+        )
+
+    @strawberry.field
     def resolve_session_for_view(self, view: JSON) -> AgentChatTarget | None:
         """Return the actor's current chat agent and open in-process session.
 
@@ -575,7 +610,7 @@ class AgentChatEndpointPermission(BasePermission):
 
     def has_permission(self, source: Any, info: strawberry.Info, **kwargs: Any) -> bool:
         agent = authorized_permission_target(info, Agent, kwargs["id"], "call")
-        return not agent.runtime_backend.chat_requires_admin or PlatformAdminPermission().has_permission(source, info)
+        return agent.runtime_backend.allows_chat_for(session_user(info))
 
 
 def _provisioning_result(verb: Callable[[Any], str], id: PublicID, *, reason: str) -> ActionResult:
@@ -621,7 +656,16 @@ class AgentActionMutation:
         """Format the endpoint selected by the agent's runtime."""
 
         agent = authorized_permission_target(info, Agent, id, "call")
-        return AgentChatEndpoint(**agent.runtime_backend.chat_endpoint(agent, get_request(info)))
+        endpoint = agent.runtime_backend.chat_endpoint(agent, get_request(info))
+        if (bootstrap := endpoint.get("session_bootstrap")) is not None:
+            session_id = bootstrap["session_id"]
+            endpoint = {
+                **endpoint,
+                "session_bootstrap": AgentSessionBootstrap(
+                    session_id=PublicID(session_id) if session_id is not None else None,
+                ),
+            }
+        return AgentChatEndpoint(**endpoint)
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
     def render_agent_prompt(self, id: PublicID, view: JSON) -> str:

@@ -55,7 +55,7 @@ from rebac.mixins import RebacModelBase
 
 from angee.agents.backends import InferenceBackend, TransientInferenceError
 from angee.agents.constants import BUILTIN_MCP_ANGEE as BUILTIN_MCP_ANGEE
-from angee.agents.constants import InferenceDeploymentApproval
+from angee.agents.constants import HOME_AGENT_XREF, InferenceDeploymentApproval
 from angee.agents.grants import sync_resource_reader_grants
 from angee.agents.reader_role import sync_resource_reader_role
 from angee.agents.resources import AgentResource
@@ -75,6 +75,7 @@ from angee.base.permissions import actor_user_id, instance_actor, require_rebac_
 from angee.base.refs import RecordRef
 from angee.base.validators import get_type_adapter
 from angee.iam.models import ServiceUserMixin
+from angee.iam.permissions import is_authenticated
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.models import IntegrationCreateMode
 from angee.integrate_vcs.registry import VcsOutput, VcsOutputManager
@@ -85,6 +86,7 @@ from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
 from angee.resources.mixins import ResourceLoadMixin
+from angee.resources.widgets import resolve_ledger_xref
 
 if TYPE_CHECKING:
     from typesafe_sdk import Content, Question, SystemOneResponse
@@ -1347,6 +1349,23 @@ class MCPTool(AuditMixin, AngeeDataModel, concrete=True):
 class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
     """Own the current actor's chat-agent selection."""
 
+    def home_for_user(self, user: Any) -> AgentT | None:
+        """Return the installed home assistant only to its callers or editors.
+
+        Resource identity survives renaming and configuration edits. A specialist
+        never becomes the home assistant merely because it was updated recently.
+        """
+
+        if not is_authenticated(user) or not user.is_active:
+            return None
+        for action in ("call", "write"):
+            agent = resolve_ledger_xref(
+                HOME_AGENT_XREF, model=self.model, queryset=self.with_actor(user).with_action(action),
+            )
+            if agent is not None:
+                return agent
+        return None
+
     def chat_for_actor(self) -> AgentT | None:
         """Return the user's most recently updated callable agent, if any."""
 
@@ -1609,7 +1628,15 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
     def can_chat(self) -> bool:
         """Whether the running agent has an in-process runtime or a rendered service."""
 
-        return self.runtime_status == RuntimeStatus.RUNNING and (self.runs_in_process or bool(self.service))
+        return (
+            not self.is_template and self.runtime_status == RuntimeStatus.RUNNING
+            and (self.runs_in_process or bool(self.service))
+        )
+
+    def supports_chat_for(self, user: Any) -> bool:
+        """Runtime readiness for this user; the caller still checks ``call`` access."""
+
+        return self.can_chat and self.runtime_backend.allows_chat_for(user)
 
     def chat_blocker(self) -> str | None:
         """Return the single refusal for in-process chat availability."""
@@ -2354,7 +2381,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
     """Create conversations under the caller's native REBAC create gate."""
 
     def current_for_agent(self, agent: Any) -> SessionT | None:
-        """Return this actor's latest open session for an in-process agent."""
+        """Select the identity of this actor's latest open in-process session."""
 
         user_id = actor_user_id(current_actor())
         if user_id is None or not agent.runs_in_process:
@@ -2364,6 +2391,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
                 self.filter(agent=agent, user_id=user_id)
                 .exclude(status=SessionStatus.CLOSED)
                 .order_by("-updated_at", "-pk")
+                .only("pk")
                 .first()
             )
 

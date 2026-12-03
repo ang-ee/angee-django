@@ -45,12 +45,15 @@ export class FakeAcpAgent {
   startWork = true;
   failPrompt = false;
   repeatCursor = false;
+  imageSupported = false;
+  beforeModelChange?: () => Promise<void>;
+  private session = 0;
   private turn = 0;
 
   constructor(readonly version: 1 | 2, readonly capabilities = { list: true, load: true, resume: false }) {}
 
   create(title = "New conversation", cwd = "/workspace"): string {
-    const id = `s-${this.sessions.size + 1}`;
+    const id = `s-${++this.session}`;
     this.sessions.set(id, { id, title, cwd, v1History: [], v2History: [], state: "idle", messageIds: [], updatedAt: "2026-10-02T12:00:00Z" });
     return id;
   }
@@ -69,16 +72,29 @@ export class FakeAcpAgent {
       const connection = v2.agent({ name: "test-agent" })
         .onRequest(v2.methods.agent.initialize, ({ params }) => {
           this.initialized.push(params.protocolVersion);
-          return { protocolVersion: 2, info: { name: "test-agent", version: "1" }, capabilities: { session: {} } };
+          return { protocolVersion: 2, info: { name: "test-agent", version: "1" }, capabilities: { session: this.imageSupported ? { prompt: { image: {} } } : {} } };
         })
         .onRequest(v2.methods.agent.session.new, ({ params }) => {
           this.created.push(params);
-          const sessionId = this.create(); peer.sessionId = sessionId; return { sessionId };
+          const sessionId = this.create();
+          peer.sessionId = sessionId;
+          return {
+            sessionId,
+            configOptions: this.beforeModelChange ? [{
+              type: "select", configId: "model", category: "model", name: "Model", currentValue: "default",
+              options: [{ value: "alternate", name: "Alternate" }],
+            }] : undefined,
+          };
+        })
+        .onRequest(v2.methods.agent.session.setConfigOption, async () => {
+          await this.beforeModelChange?.();
+          return { configOptions: [] };
         })
         .onRequest(v2.methods.agent.session.resume, async ({ params, client }) => {
           this.restored.push({ method: "session/resume", sessionId: params.sessionId, replayFrom: params.replayFrom });
-          peer.sessionId = params.sessionId;
-          const session = this.get(params.sessionId);
+          const session = this.sessions.get(params.sessionId);
+          if (!session) throw v2.RequestError.resourceNotFound(params.sessionId);
+          peer.sessionId = session.id;
           if (params.replayFrom?.type === "start") {
             for (const note of session.v2History) await client.notify(v2.methods.client.session.update, note);
           }
@@ -124,7 +140,9 @@ export class FakeAcpAgent {
       const restore = async (sessionId: string, client: v1.AgentContext, method: string) => {
         peer.sessionId = sessionId;
         this.restored.push({ method, sessionId });
-        if (method === "session/load") for (const note of this.get(sessionId).v1History) await client.notify(v1.methods.client.session.update, note);
+        const session = this.sessions.get(sessionId);
+        if (!session) throw v1.RequestError.resourceNotFound(sessionId);
+        if (method === "session/load") for (const note of session.v1History) await client.notify(v1.methods.client.session.update, note);
         return {};
       };
       const connection = v1.agent({ name: "test-agent" })
@@ -132,6 +150,7 @@ export class FakeAcpAgent {
           this.initialized.push(params.protocolVersion);
           return { protocolVersion: 1, agentCapabilities: {
             loadSession: this.capabilities.load,
+          promptCapabilities: { image: this.imageSupported },
             sessionCapabilities: { ...(this.capabilities.list ? { list: {} } : {}), ...(this.capabilities.resume ? { resume: {} } : {}) },
           } };
         })

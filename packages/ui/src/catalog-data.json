@@ -5963,6 +5963,24 @@
   },
   {
     "package": "@angee/ui",
+    "name": "dashboardDefinitionForTarget",
+    "source": "packages/ui/src/dashboard/headless.ts",
+    "kind": null,
+    "reason": "Runtime lookup of declarations.",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
+    "name": "dashboardDefinitionSnapshot",
+    "source": "packages/ui/src/dashboard/headless.ts",
+    "kind": null,
+    "reason": "Codec and transport infrastructure: validates and translates declarations.",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "dashboardRectFits",
     "source": "packages/ui/src/dashboard/layout.ts",
     "kind": null,

@@ -410,6 +410,7 @@ source = { editable = "src/angee/agents" }
 dependencies = [
     { name = "agent-client-protocol" },
     { name = "angee-base" },
+    { name = "angee-dashboards" },
     { name = "angee-graphql" },
     { name = "angee-iam" },
     { name = "angee-integrate" },
@@ -430,6 +431,7 @@ dependencies = [
 requires-dist = [
     { name = "agent-client-protocol", specifier = "==1.0.0rc2" },
     { name = "angee-base", editable = "src/angee/base" },
+    { name = "angee-dashboards", editable = "src/angee/dashboards" },
     { name = "angee-graphql", editable = "src/angee/graphql" },
     { name = "angee-iam", editable = "src/angee/iam" },
     { name = "angee-integrate", editable = "src/angee/integrate" },

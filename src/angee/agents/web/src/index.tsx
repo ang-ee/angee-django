@@ -4,6 +4,7 @@ import { useActiveChatterView } from "@angee/ui";
 import { lazyRouteComponent } from "@tanstack/react-router";
 import { Box, Cpu, GitBranch, LayoutTemplate, Server, Sparkles, Wrench } from "lucide-react";
 
+import { angeeDashboard, angeeWidget } from "./dashboard";
 import { enAgentsMessages } from "./i18n";
 import { AgentChatterPane } from "./views/AgentChatterPane";
 import { inferenceProviderForm } from "./views/InferenceProviderForm";
@@ -29,7 +30,11 @@ const agentsRoutes: readonly BaseAddonRoute[] = [
 // The addon owns a domain Agents root and a separate AI Settings category. Their
 // leaves retain the same routes; only their menu ownership changes.
 const agentsMenu: MenuDeclarations = {
-  [AGENTS_ID]: { label: "Agents", icon: "agent" },
+  [AGENTS_ID]: { label: "Agents", icon: "agent", sequence: 0 },
+  [angeeDashboard.key]: {
+    label: angeeDashboard.title, icon: "agent", parent: AGENTS_ID, sequence: 0,
+    route: "dashboards.addon", params: { key: angeeDashboard.key },
+  },
   "agents.menu.agents": { label: "Agents", icon: "agent", parent: AGENTS_ID },
   "agents.agents": { label: "Agents", icon: "agent", route: "agents.agents", parent: "agents.menu.agents" },
   "agents.templates": { label: "Templates", icon: "agent-template", route: "agents.templates", parent: "agents.menu.agents" },
@@ -51,6 +56,8 @@ export { AgentChatterPane };
 const agents = defineBaseAddon({
   id: AGENTS_ID,
   routes: agentsRoutes,
+  dashboards: [angeeDashboard],
+  dashboardWidgetKinds: [angeeWidget],
   menus: agentsMenu,
   i18n: { agents: enAgentsMessages },
   forms: { "agents.InferenceProvider": inferenceProviderForm },

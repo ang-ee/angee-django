@@ -19,6 +19,7 @@ export const AgentChatEndpointMutation = graphql(`
       mcp_servers
       model_handle
       protocol_version
+      session_bootstrap { session_id }
     }
   }
 `);
@@ -44,6 +45,7 @@ export const AgentChatEndpointSchema = v.object({
   mcp_servers: v.record(v.string(), McpServerConfigSchema),
   model_handle: v.string(),
   protocol_version: v.union([v.literal(1), v.literal(2)]),
+  session_bootstrap: v.nullable(v.object({ session_id: v.nullable(v.string()) })),
 });
 
 export type AgentChatEndpoint = v.InferOutput<typeof AgentChatEndpointSchema>;
@@ -96,6 +98,17 @@ export function agentChatViewInput(view: AgentChatView): JsonObject {
     ...(params === undefined ? {} : { params }),
   };
 }
+
+export const HomeAgent = graphql(`
+  query HomeAgent {
+    home_agent {
+      agent_id
+      agent_name
+      can_chat
+      can_configure
+    }
+  }
+`);
 
 // Resolve which agent serves the user's current view (the side chatter). Returns the
 // agent identity only — the client then mints its chat endpoint with `agent_chat_endpoint`;
