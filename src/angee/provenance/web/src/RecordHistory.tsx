@@ -1,7 +1,7 @@
 import type { ActionFieldName } from "@angee/gql/console/actions";
 import { useAuthoredQuery } from "@angee/refine";
 import { useModelMetadata } from "@angee/metadata";
-import { Chip, Code, CodeBlock, ComparisonRows, EmptyState, ErrorBanner, FieldValue, PaneRow, PaneRows, PaneRowsSkeleton, PaneToolbar, RecordActionBar, RecordReference, ResourcePaneFooter, SectionEyebrow, formatDateTime, optionToken, useActionResultMutation, useChatter, useContainer, useStatusTone, type ActionDescriptor, type ComparisonRow, type JsonValue, type StatusIconTone } from "@angee/ui";
+import { Chip, Code, ComparisonRows, EmptyState, ErrorBanner, FieldValue, PaneRow, PaneRows, PaneRowsSkeleton, PaneToolbar, RecordActionBar, RecordReference, ResourcePaneFooter, SectionEyebrow, formatDateTime, optionToken, useActionResultMutation, useChatter, useContainer, useStatusTone, type ActionDescriptor, type ComparisonRow, type JsonValue, type StatusIconTone } from "@angee/ui";
 import { useEffect, useMemo, useRef, useState, createElement, type ComponentType, type ReactElement, type ReactNode } from "react";
 
 import {
@@ -10,7 +10,7 @@ import {
   type HistoryStatement,
   type RecordHistory,
 } from "./documents.console";
-import { historyValue, statementVerb } from "./history-entries";
+import { statementVerb } from "./history-entries";
 import { useProvenanceT, type ProvenanceT } from "./i18n";
 
 /** Changesets per page; the server caps a page at 100. */
@@ -233,11 +233,13 @@ function HistoryRow({ entry, record, open, focused, onToggle, onRevert, revertin
   );
 }
 
-function HistoryValueCell({ value, t }: { value: unknown; t: ProvenanceT }): ReactElement {
-  const rendered = historyValue(value);
-  if (rendered.kind === "empty") return <span className="text-fg-subtle">{t("history.empty")}</span>;
-  if (rendered.kind === "json") return <CodeBlock>{rendered.text}</CodeBlock>;
-  return <span className="[overflow-wrap:anywhere]">{rendered.text}</span>;
+/** One side of a change, as the record's form reads that field (`FieldValue`). */
+function HistoryValueCell({ model, field, value, row, t }: {
+  model: string; field: string; value: unknown; row: Record<string, JsonValue>; t: ProvenanceT;
+}): ReactElement {
+  return <span className="[overflow-wrap:anywhere]">
+    <FieldValue model={model} field={field} value={(value ?? null) as JsonValue} row={row} emptyLabel={t("history.empty")} />
+  </span>;
 }
 
 /** Field deltas, statement versions, merge facts and the Revert verb, under the opened row. */
@@ -248,6 +250,9 @@ function EntryDetails({ entry, record, onRevert, reverting, t }: {
   reverting: boolean;
   t: ProvenanceT;
 }): ReactElement | null {
+  // The values one record changed together are each other's row, so an amount reads with its currency.
+  const side = (model: string, id: string, which: "old" | "new"): Record<string, JsonValue> => Object.fromEntries(
+    entry.changes.filter((other) => other.model === model && other.id === id).map((other) => [other.field, (other[which] ?? null) as JsonValue]));
   const rows: ComparisonRow[] = entry.changes.map((change) => ({
     key: `${change.model}:${change.id}:${change.field}`,
     label: (
@@ -258,8 +263,8 @@ function EntryDetails({ entry, record, onRevert, reverting, t }: {
       </span>
     ),
     cells: {
-      before: <HistoryValueCell value={change.old} t={t} />,
-      after: <HistoryValueCell value={change.new} t={t} />,
+      before: <HistoryValueCell model={change.model} field={change.field} value={change.old} row={side(change.model, change.id, "old")} t={t} />,
+      after: <HistoryValueCell model={change.model} field={change.field} value={change.new} row={side(change.model, change.id, "new")} t={t} />,
     },
     changed: true,
   }));
