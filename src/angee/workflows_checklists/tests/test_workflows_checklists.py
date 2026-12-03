@@ -982,6 +982,23 @@ def test_a_page_of_records_reads_its_waiting_questions_in_a_flat_statement_budge
     assert len(none) == 0
 
 
+def test_a_record_its_model_no_longer_offers_keeps_the_checks_it_was_decided_on(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    survey = world.survey(owner_name="Harbour Board")
+    _refresh(world, survey)
+    _execute(world, survey)
+    monkeypatch.setattr(
+        Survey, "checklist_sweep_records", classmethod(lambda cls: cls._base_manager.exclude(basis_note="closed")),
+    )
+    # Left out of the checks (posted, say), its token moves: its last results stay as recorded.
+    _revise(survey, basis_note="closed", title="Harbour survey, decided")
+    with actor_context(world.admin):
+        decided = Survey.objects.get(pk=survey.pk).checklist_assessment()
+    assert decided.closed and not decided.stale
+    assert {item.key: item.status for item in decided.items} == {"title": "passed", "owner": "passed"}
+
+
 # Sweeps: every record of a model whose checklist is out of date, and no other.
 
 

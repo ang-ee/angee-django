@@ -29,6 +29,8 @@ export const enChecklistsMessages: Record<string, string> = {
   "help": "What was checked. Anything that needs someone is listed first.",
   "changed": "This changed after it was checked",
   "changedHelp": "Checks that passed before the change no longer count until it is checked again.",
+  "closed": "The checks it was decided on",
+  "closedHelp": "These checks are kept as they were recorded; it is no longer checked again.",
   "incomplete": "Not all checked yet",
   "stale": "Out of date",
   "noResults": "Nothing has been checked yet.",

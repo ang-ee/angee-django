@@ -240,6 +240,7 @@ class _InputColumn(models.Expression):
 _INPUT = "checklist_input"
 _ITEMS = "checklist_items"
 _REVISION = "_checklist_revision"
+_CLOSED = "_checklist_closed"
 
 type Selection = (
     Literal["status", "vector", "projection", "next_blocking", "completion"] | tuple[Literal["category"], str]
@@ -275,8 +276,11 @@ class ChecklistStatuses(models.Func):
         revision = model.checklist_revision_expression()
         if revision is None:
             revision = models.Value("", output_field=models.CharField())
+        closed = model.checklist_closed_expression()
+        if closed is None:
+            closed = models.Value(False, output_field=models.BooleanField())
         read = self._current if select == "completion" else self._item
-        sources: list[Any] = [revision, *(read(item.key) for item in self.items)]
+        sources: list[Any] = [revision, closed, *(read(item.key) for item in self.items)]
         if self.retired:
             sources.append(self._retired_status())
         output: models.Field = (
@@ -308,10 +312,14 @@ class ChecklistStatuses(models.Func):
         return models.Q(_ReadGate(self.actor))
 
     def _fresh(self) -> models.Q:
-        """Recorded against the record's current token; a NULL token is never current."""
+        """Recorded against the record's current token, or kept as recorded on a closed record.
+
+        A NULL token is never current.
+        """
 
         token = _InputColumn(_INPUT, _REVISION, models.CharField())
-        return models.Q(Exact(models.F("revision"), token)) & models.Q(IsNull(token, False))
+        current = models.Q(Exact(models.F("revision"), token)) & models.Q(IsNull(token, False))
+        return current | models.Q(_InputColumn(_INPUT, _CLOSED, models.BooleanField()))
 
     def _value(self, status: models.Expression | models.F, stale: bool) -> models.Expression | models.F:
         if not self.projection:
@@ -478,6 +486,8 @@ class ChecklistStatuses(models.Func):
         if self.select == "status":
             return summary
         fields: dict[str, Any] = {"status": summary}
+        if self.select == "projection":
+            fields["closed"] = _InputColumn(_ITEMS, _CLOSED, models.BooleanField())
         if categories := self._categories(items):
             fields["categories"] = JSONObject(**categories)
         if self.select == "projection" and self.items:
@@ -502,8 +512,9 @@ class ChecklistStatuses(models.Func):
 
     def _compiled(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
         quote = connection.ops.quote_name
-        revision, *sources = self.get_source_expressions()
+        revision, closed, *sources = self.get_source_expressions()
         revision_sql, revision_params = compiler.compile(revision)
+        closed_sql, closed_params = compiler.compile(closed)
         names = [f"i{index}" for index in range(len(self.items))]
         if self.retired:
             names.append("r")
@@ -516,12 +527,16 @@ class ChecklistStatuses(models.Func):
         if self.select == "completion":
             # The caller compares the token it reads here, so it is never computed a second time.
             columns = ", ".join(filter(None, (columns, f"{quote(_INPUT)}.{quote(_REVISION)}")))
+        if self.select == "projection":
+            columns = ", ".join(filter(None, (columns, f"{quote(_INPUT)}.{quote(_CLOSED)}")))
         sql = (
             f"(SELECT {output_sql} FROM (SELECT {columns or 'NULL AS ' + quote('_')} FROM "
-            f"(SELECT {revision_sql} AS {quote(_REVISION)}{keep}) "
+            f"(SELECT {revision_sql} AS {quote(_REVISION)}, {closed_sql} AS {quote(_CLOSED)}{keep}) "
             f"AS {quote(_INPUT)}{keep}) AS {quote(_ITEMS)})"
         )
-        params = (*output_params, *(param for _sql, params in compiled for param in params), *revision_params)
+        params = (
+            *output_params, *(param for _sql, params in compiled for param in params), *revision_params, *closed_params,
+        )
         return sql, params
 
 
@@ -572,8 +587,10 @@ class ChecklistAssessment:
     """A record's checklist as its reader sees it: summary, categories and items.
 
     ``complete`` means every declared item has a readable result; ``stale``
-    that a readable current result predates the record's content. Items list
-    the declared items in order, then retired keys whose result needs attention.
+    that a readable current result predates the record's content. ``closed``
+    that the record's checklist is closed: its results are read as recorded.
+    Items list the declared items in order, then retired keys whose result
+    needs attention.
     """
 
     status: str
@@ -582,6 +599,7 @@ class ChecklistAssessment:
     stale: bool
     groups: tuple[ChecklistGroupAssessment, ...]
     items: tuple[ChecklistItemAssessment, ...]
+    closed: bool = False
 
     @property
     def recorded_at(self) -> datetime | None:
@@ -684,6 +702,7 @@ def assessment(
         stale=any(item.stale for item in declared),
         groups=groups,
         items=tuple(items),
+        closed=bool(statuses.get("closed")),
     )
 
 

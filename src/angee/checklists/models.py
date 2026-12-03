@@ -141,6 +141,18 @@ class ChecklistMixin(models.Model):
 
         return None
 
+    @classmethod
+    def checklist_closed_expression(cls) -> models.Expression | None:
+        """Return whether a record's checklist is closed, as an SQL boolean over its own rows, or ``None``.
+
+        A closed record's results are history: they read as they were recorded,
+        not compared with its content token, so a record decided on its checks
+        keeps them after a change of its token. ``None``, the default, closes
+        no record.
+        """
+
+        return None
+
     def checklist_finding(self, key: str, *, actor: Any) -> ChecklistFinding:
         """Return the finding for one declared item, from this record's stored facts.
 
