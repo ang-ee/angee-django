@@ -42,6 +42,7 @@ from angee.checklists.managers import (
     ChecklistStatuses,
     StaleChecklistRevision,
     checklist_category_status,
+    checklist_completion,
     checklist_next_blocking,
     checklist_status,
     read_decomposes,
@@ -375,6 +376,47 @@ def test_a_content_change_makes_passes_unresolved_and_keeps_risks(world: Any) ->
     assert items["totals"].stale and items["totals"].detail == "Rounding differs."
     _record(world, "totals", "passed")
     assert _assert_parity(world, world.writer).status == "unresolved"
+
+
+def test_completion_reads_the_token_and_whether_every_declared_item_has_a_result_at_it(world: Any) -> None:
+    def completion(rows: Any) -> tuple[str | None, bool]:
+        rows = rows.filter(pk=world.inspection.pk)
+        read = rows.annotate(completion=checklist_completion(rows)).values_list("completion", flat=True).get()
+        return read["revision"], bool(read["complete"])
+
+    def as_system() -> tuple[str | None, bool]:
+        with system_context(reason="tests.checklists.completion"):
+            return completion(Inspection._base_manager.all())
+
+    with actor_context(world.writer):
+        first = world.inspection.checklist_revision()
+    assert as_system() == (first, False)
+    for key in ("owner", "signature", "marker"):
+        _record(world, key, "passed")
+    assert as_system() == (first, False)
+    # A finding that needs attention is a result too: the item was checked at this token.
+    _record(world, "totals", "risk", "Rounding differs.", evidence=(world.hidden,))
+    assert as_system() == (first, True)
+    # A reader counts only the results they may read; the auditor cannot read the evidence of one.
+    assert completion(Inspection.objects.with_actor(world.auditor)) == (first, False)
+
+    with system_context(reason="tests.checklists.content"):
+        Inspection.objects.filter(pk=world.inspection.pk).update(notes="Revised survey")
+    with actor_context(world.writer):
+        second = world.inspection.checklist_revision()
+    assert second != first and as_system() == (second, False)
+    for key in ("owner", "signature", "totals", "marker"):
+        _record(world, key, "passed")
+    assert as_system() == (second, True)
+
+
+def test_completion_of_a_model_without_items_or_token_is_vacuous(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(Inspection, "checklist", classmethod(lambda cls: Checklist()))
+    monkeypatch.setattr(Inspection, "checklist_revision_expression", classmethod(lambda cls: None))
+    rows = Inspection._base_manager.filter(pk=world.inspection.pk)
+    with system_context(reason="tests.checklists.completion"):
+        read = rows.annotate(completion=checklist_completion(rows)).values_list("completion", flat=True).get()
+    assert (read["revision"], bool(read["complete"])) == ("", True)
 
 
 def test_categories_take_the_strongest_status_and_all_not_applicable_reads_not_applicable(world: Any) -> None:

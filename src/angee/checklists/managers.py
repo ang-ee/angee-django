@@ -311,7 +311,9 @@ _ITEMS = "checklist_items"
 _REVISION = "_checklist_revision"
 _READABLE = "_checklist_readable"
 
-type Selection = Literal["status", "vector", "projection", "next_blocking"] | tuple[Literal["category"], str]
+type Selection = (
+    Literal["status", "vector", "projection", "next_blocking", "completion"] | tuple[Literal["category"], str]
+)
 
 
 class ChecklistStatuses(models.Func):
@@ -323,8 +325,10 @@ class ChecklistStatuses(models.Func):
     ``select`` names the output: ``"status"`` (the record's summary),
     ``("category", key)``, ``"next_blocking"`` (the first blocking item that has
     not passed, or ``NULL``), ``"vector"`` (summary and categories as JSON, for
-    counts) or ``"projection"`` (also each item's status and staleness, for the
-    record projection).
+    counts), ``"projection"`` (also each item's status and staleness, for the
+    record projection) or ``"completion"`` (the record's content token and whether
+    every declared item's latest result is stamped with it, as JSON, for a caller
+    that selects the records still to check).
     """
 
     def __init__(self, model: type[models.Model], *, actor: Any, select: Selection) -> None:
@@ -341,12 +345,13 @@ class ChecklistStatuses(models.Func):
         revision = model.checklist_revision_expression()
         if revision is None:
             revision = models.Value("", output_field=models.CharField())
-        sources: list[Any] = [revision, self._record_readable(), *(self._item(item.key) for item in self.items)]
+        read = self._current if select == "completion" else self._item
+        sources: list[Any] = [revision, self._record_readable(), *(read(item.key) for item in self.items)]
         if self.retired:
             sources.append(self._retired_status())
         output: models.Field = (
             models.JSONField()
-            if select in ("vector", "projection")
+            if select in ("vector", "projection", "completion")
             else models.CharField(null=select == "next_blocking")
         )
         super().__init__(*sources, output_field=output)
@@ -411,17 +416,16 @@ class ChecklistStatuses(models.Func):
         latest = self._results(record).filter(key=key).annotate(_item=value).order_by(*LATEST_ORDER)
         return models.Subquery(latest.values("_item")[:1])
 
-    def _replacement_is_current(self, key: str) -> models.Q:
-        latest = self._latest_item(
-            key,
-            models.Case(
-                models.When(self._shown() & self._fresh(), then=models.Value(True)),
-                default=models.Value(False),
-                output_field=models.BooleanField(),
-            ),
-            record="object_id",
+    def _current(self, key: str, *, record: str = "pk") -> models.Expression:
+        """Whether the item's latest row is readable and stamped with the record's current token."""
+
+        current = models.Case(
+            models.When(self._shown() & self._fresh(), then=models.Value(True)),
+            default=models.Value(False),
+            output_field=models.BooleanField(),
         )
-        return models.Q(Coalesce(latest, models.Value(False), output_field=models.BooleanField()))
+        latest = self._latest_item(key, current, record=record)
+        return Coalesce(latest, models.Value(False), output_field=models.BooleanField())
 
     def _retired_status(self) -> models.Subquery:
         """The strongest attention status among the readable latest results of retired keys."""
@@ -444,7 +448,7 @@ class ChecklistStatuses(models.Func):
         )
         for key, replacements in sorted(self.checklist.supersessions.items()):
             if replacements:
-                complete = reduce(and_, (self._replacement_is_current(item) for item in replacements))
+                complete = reduce(and_, (models.Q(self._current(item, record="object_id")) for item in replacements))
                 alerting = alerting.exclude(models.Q(key=key) & complete)
         return models.Subquery(alerting.values("status")[:1], output_field=models.CharField(null=True))
 
@@ -518,7 +522,22 @@ class ChecklistStatuses(models.Func):
             for category in self.checklist.categories
         }
 
+    def _completion(self) -> models.Expression:
+        """The record's token and whether no declared item lacks a result stamped with it."""
+
+        complete: models.Expression = models.Value(True, output_field=models.BooleanField())
+        if self.items:
+            columns = (_InputColumn(_ITEMS, f"i{index}", models.BooleanField()) for index in range(len(self.items)))
+            complete = models.Case(
+                models.When(reduce(and_, map(models.Q, columns)), then=models.Value(True)),
+                default=models.Value(False),
+                output_field=models.BooleanField(),
+            )
+        return JSONObject(revision=_InputColumn(_ITEMS, _REVISION, models.CharField(null=True)), complete=complete)
+
     def _output(self) -> models.Expression:
+        if self.select == "completion":
+            return self._completion()
         items, retired, stale = self._columns()
         if isinstance(self.select, tuple):
             return self._category(items)
@@ -572,6 +591,9 @@ class ChecklistStatuses(models.Func):
         # repeats the record's token, its read and every item read per reference.
         keep = " OFFSET 0" if connection.vendor == "postgresql" else ""
         columns = ", ".join(f"{sql} AS {quote(name)}" for (sql, _params), name in zip(compiled, names, strict=True))
+        if self.select == "completion":
+            # The caller compares the token it reads here, so it is never computed a second time.
+            columns = ", ".join(filter(None, (columns, f"{quote(_INPUT)}.{quote(_REVISION)}")))
         sql = (
             f"(SELECT {output_sql} FROM (SELECT {columns or 'NULL AS ' + quote('_')} FROM "
             f"(SELECT {revision_sql} AS {quote(_REVISION)}, {readable_sql} AS {quote(_READABLE)}{keep}) "
@@ -1095,6 +1117,22 @@ def checklist_next_blocking(rows: models.QuerySet[Any]) -> models.Expression:
     """The first blocking item that has not passed, or ``NULL``: records still blocked filter on it."""
 
     return ChecklistStatuses.for_rows(rows, "next_blocking")
+
+
+def checklist_completion(rows: models.QuerySet[Any]) -> models.Expression:
+    """Each record's content token and whether every declared item has a result at it.
+
+    One JSON object per row, ``{"revision": ..., "complete": ...}``: the test
+    :meth:`ChecklistResultManager.announce_completion` makes for one record, as one
+    statement over many, with each record's token computed once. A ``NULL`` token
+    has no result stamped with it; a model that declares no token reads the empty
+    string. A checklist without items is complete, where the announcement has
+    nothing to announce. A reader's queryset counts the results that reader may
+    read; a caller deciding what to evaluate reads under a named system context,
+    whoever could read the results.
+    """
+
+    return ChecklistStatuses.for_rows(rows, "completion")
 
 
 class ChecklistEvidenceQuerySet(AppendOnlyQuerySet[Any], AngeeQuerySet[Any]):

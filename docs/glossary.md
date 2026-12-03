@@ -545,6 +545,12 @@ check workflow, may resolve an item or ask a person about it, and asks for a
 run with `refresh_checklist()`. The run is a map over the items that have no
 current result; a run still open at another token is cancelled first.
 
+**Checklist sweep** — one pass over a subject model's records that refreshes
+only those whose checklist is out of date: a run open at another token, or no
+run open and an item without a result at the current one. A caller that
+changed something a token may cover asks for it with the class-level
+`refresh_checklists()`; requests made before a sweep begins share it.
+
 **Item outcome** — how one item ended in its run: `done` (its last act recorded
 a result at its own token), `advanced` (the token moved while it resolved or
 applied an answer) or `stale` (the token had already moved, or its question no

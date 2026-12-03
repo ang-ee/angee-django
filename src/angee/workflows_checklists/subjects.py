@@ -8,11 +8,14 @@ nothing from the workflow engine, so a product's models may import it.
 from __future__ import annotations
 
 from enum import StrEnum
+from functools import partial
 from inspect import getattr_static
+from operator import attrgetter
 from typing import Any, ClassVar, cast
 
 from django.apps import apps
 from django.core import checks
+from django.db import models, transaction
 from rebac import actor_context
 
 from angee.checklists.contracts import ChecklistWait
@@ -21,6 +24,7 @@ from angee.decisions.contracts import DecisionRequest
 from angee.jobs.enqueue import enqueue_task
 
 REFRESH_TASK = "workflows_checklists.refresh"
+SWEEP_TASK = "workflows_checklists.sweep"
 
 
 class ItemOutcome(StrEnum):
@@ -128,15 +132,65 @@ class ChecklistRunSubject:
         record = cast(Any, self)
         enqueue_task(REFRESH_TASK, kwargs={"model_label": record._meta.label, "object_id": record.pk}, robust=True)
 
+    @classmethod
+    def refresh_checklists(cls) -> None:
+        """Ask for every record of this model whose checklist is out of date to be refreshed.
+
+        Call it when something a content token may cover changed and the caller
+        cannot say for which records: a row another table keeps, that the token
+        reads. Once the caller's transaction has committed, one sweep finds the
+        records whose token moved and refreshes only those. Calls made before
+        that sweep begins share it, so a burst of them costs one sweep and at
+        most one more. The writer that knows its record still calls
+        :meth:`refresh_checklist`.
+        """
+
+        transaction.on_commit(partial(request_sweep, cast(Any, cls)), robust=True)
+
+    @classmethod
+    def checklist_sweep_records(cls) -> models.QuerySet[Any]:
+        """Return the records a sweep considers: every record, unless the model narrows it.
+
+        Leave out the records whose checklist must not run again, closed ones
+        say, by a condition on the record's own columns. The sweep reads the
+        result as the system, so return it unscoped, as the default does. The
+        default leaves out a record merged into another.
+        """
+
+        return cast(Any, cls)._base_manager.canonical()
+
+
+def checklist_run_subjects() -> list[type[models.Model]]:
+    """Every installed model that runs its checklist as workflow steps, by label."""
+
+    subjects = (
+        model for model in apps.get_models() if issubclass(model, ChecklistRunSubject) and not model._meta.proxy
+    )
+    return sorted(subjects, key=attrgetter("_meta.label"))
+
+
+def request_sweep(model: type[models.Model], *, recover_within: float | None = None) -> None:
+    """Mark ``model``'s records due a sweep and send its task if this call marked them.
+
+    A mark already set means a task was sent that has not begun its sweep, and
+    that sweep will see what this caller committed. The scheduled recovery
+    passes ``recover_within``: it sends a task even then, in case the first was
+    lost, and that second task lapses after so many seconds. The task that
+    stands behind a mark never lapses.
+    """
+
+    marked = apps.get_model("workflows_checklists", "ChecklistSweep").objects.request(model)
+    if marked or recover_within is not None:
+        expires = None if marked else recover_within
+        enqueue_task(SWEEP_TASK, kwargs={"model_label": model._meta.label}, expires=expires, robust=True)
+
 
 def check_checklist_run_subjects(**kwargs: Any) -> list[checks.CheckMessage]:
     """Reject a model that opts in without a checklist, an item rule or a workflow key."""
 
     del kwargs
     errors: list[checks.CheckMessage] = []
-    for model in apps.get_models():
-        if not issubclass(model, ChecklistRunSubject):
-            continue
+    for model in checklist_run_subjects():
         if not issubclass(model, ChecklistMixin):
             errors.append(checks.Error(
                 f"{model._meta.label} must compose ChecklistMixin.", obj=model, id="workflows_checklists.E001",

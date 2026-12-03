@@ -10,6 +10,29 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows_checklists`, `angee.checklists`: **A model's out-of-date
+  checklists are found by one sweep.** A caller that changed a row a content
+  token reads, and cannot say for which records, calls the class-level
+  `Model.refresh_checklists()`. After its commit one sweep reads every record's
+  token in one statement and refreshes only the records with a run open at
+  another token, or with no run open and an item without a result at the
+  current one. Requests made before a sweep begins share it (`ChecklistSweep`,
+  one internal row per subject model); sweeps of one model run one at a time
+  and stop at the worker's time budget. `checklist_sweep_records()` narrows the
+  records a sweep considers. The same sweep runs for every subject model once a
+  minute (`workflows_checklists.sweep_all`), which replaces a record owner's
+  own recovery of a lost refresh. `refresh_record` returns after one statement
+  when it has no run to end or start. Because the scheduled sweep starts runs
+  unasked, an item that runs keep leaving without a result at an unchanged
+  token (a run that fails as a whole, or is cancelled by hand) is recorded as
+  not checkable at the cap that already bounded `advanced` items;
+  `ANGEE_WORKFLOW_CHECKLIST_MAX_ADVANCES` is now
+  `ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS`. The checklist owner gains
+  `checklist_completion(rows)`: each record's token and whether every declared
+  item has a result at it, the token computed once per record. **Upgrade:** a
+  host authors the migration that creates `workflows_checklists.ChecklistSweep`;
+  an observer that refreshed every record on a change calls
+  `refresh_checklists()` instead, and a recovery task that did the same goes.
 - `angee.workflows`: **A record's Runs keep the current ones in sight.** The
   Links tab's Runs group lists the newest run of each workflow and any run
   still going; finished runs a newer one replaced fold under "N earlier runs",

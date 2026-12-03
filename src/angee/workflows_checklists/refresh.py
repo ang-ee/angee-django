@@ -2,26 +2,33 @@
 
 The workflow itself does the work: its map runs each item, collects a failed
 one and reports every item's outcome on the run. This module only decides
-whether a run is needed, which items it carries, and which earlier run to end.
+whether a run is needed, which items it carries, and which earlier run to end,
+for one record or, in a sweep, for every record of a model that needs it.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from hashlib import sha256
+from time import monotonic
 from typing import Any
 
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
-from rebac import actor_context
+from django.db import models, transaction
+from django.db.models.fields.json import KT
+from django.db.models.functions import JSONObject
+from rebac import actor_context, system_context
 
-from angee.base.locks import record_lock_key, task_lock
+from angee.base.expressions import JSONArraySubquery
+from angee.base.locks import LockKey, record_lock_key, task_lock
+from angee.base.models.merge import MergeableMixin
+from angee.base.refs import generic_pointer_model
 from angee.checklists.contracts import ChecklistStatus
-from angee.checklists.managers import StaleChecklistRevision
+from angee.checklists.managers import StaleChecklistRevision, checklist_completion
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows_checklists.steps import UNCHECKED_DETAIL, RunChecklistItem
@@ -36,15 +43,88 @@ class ChecklistRunBusy(Exception):
     """A run at an earlier content token could not be ended yet; the refresh is worth repeating."""
 
 
+def records_to_refresh(rows: models.QuerySet[Any]) -> list[Any]:
+    """Return the keys of the records in ``rows`` whose checklist a refresh would act on, in one statement.
+
+    A record is taken when a run of its checklist is open at another content
+    token, or when no run is open at its token and a declared item has no
+    result at it. The token and the items are read through the checklist
+    owner's own rule, the token once per record; the open runs carry the token
+    they were started with. It reads as the system: the token is no reader's
+    fact, and neither is which run is open. Only a record's own runs are read,
+    not those of a record merged into it.
+    """
+
+    model = rows.model
+    target = generic_pointer_model(model)
+    opened = apps.get_model("workflows", "WorkflowRun")._base_manager.filter(
+        subject_content_type__app_label=target._meta.app_label,
+        subject_content_type__model=target._meta.model_name,
+        subject_object_id=models.OuterRef("pk"),
+        version__workflow__key=model.checklist_workflow_key,
+        parent_step__isnull=True,
+    ).exclude(status__in=RunStatus.terminal_values())
+    with system_context(reason="workflows_checklists.records_to_refresh"):
+        read = rows.order_by().annotate(
+            _completion=checklist_completion(rows),
+            _opened=JSONArraySubquery(opened.values(_item=JSONObject(revision=KT("input__items__0__revision")))),
+        ).values_list("pk", "_completion", "_opened")
+        return [pk for pk, completion, runs in read if _acts(completion, [run["revision"] for run in runs])]
+
+
+def _acts(completion: Mapping[str, Any], opened: Sequence[str | None]) -> bool:
+    """Whether a refresh has a run to end or to start, from the record's token and its open runs' tokens."""
+    token = completion["revision"]
+    if not token:
+        return False
+    return any(other != token for other in opened) or (token not in opened and not completion["complete"])
+
+
+def sweep_records(model: type[Any], *, until: float) -> bool:
+    """Refresh every record of ``model`` whose checklist is out of date; false while another sweep of it runs.
+
+    The mark that asked for the sweep is cleared before the records are
+    selected, so whatever is committed from then on belongs to the next sweep;
+    a sweep that finds no mark returns at once, because the sweep that cleared
+    it began after this one was asked for. The records are refreshed here, one
+    after another: sent as one task each, a record still waiting for its
+    worker would be sent again by every sweep that follows. One record's
+    failure is logged and the others go on, and a record whose earlier run is
+    still at work is taken again by the next sweep. At ``until``, a
+    :func:`time.monotonic` instant, the sweep stops and asks for another.
+    """
+
+    with task_lock(LockKey("workflows_checklists", ("sweep", model._meta.label_lower))) as acquired:
+        if not acquired:
+            return False
+        if not apps.get_model("workflows_checklists", "ChecklistSweep").objects.take(model):
+            return True
+        for pk in records_to_refresh(model.checklist_sweep_records()):
+            if monotonic() >= until:
+                model.refresh_checklists()
+                break
+            record = model._base_manager.filter(pk=pk).first()
+            if record is None:
+                continue
+            try:
+                refresh_record(record)
+            except ChecklistRunBusy:
+                continue
+            except Exception:
+                logger.exception("Could not refresh the checklist of %s %s.", model._meta.label, pk)
+    return True
+
+
 def refresh_record(record: ChecklistRunSubject) -> None:
     """Leave one run open at the record's current token, for the items without a current result.
 
-    Refreshes of one record run one at a time. A run still open at another
-    token is cancelled first, whatever it is doing, which withdraws its
-    questions; one that is busy, or holds an answer its step has not applied
-    yet, is left alone and :class:`ChecklistRunBusy` is raised once the rest is
-    done, so the task tries again. Everything acts as the check workflow's
-    principal.
+    A record with no run to end or start is found so in one statement, before
+    any lock is taken. Refreshes of one record run one at a time. A run still
+    open at another token is cancelled first, whatever it is doing, which
+    withdraws its questions; one that is busy, or holds an answer its step has
+    not applied yet, is left alone and :class:`ChecklistRunBusy` is raised once
+    the rest is done, so the task tries again. Everything acts as the check
+    workflow's principal.
 
     Call it outside a transaction, as the task does. The lock that orders
     refreshes is the database session's, which a caller's failed transaction
@@ -53,8 +133,12 @@ def refresh_record(record: ChecklistRunSubject) -> None:
     """
 
     checked: Any = record
-    with task_lock(record_lock_key(checked._meta.label_lower, checked.pk, "checklist"), blocking=True):
-        left = _refresh(checked)
+    left: list[int] = []
+    # A survivor also ends the runs of the records merged into it, which the selection does not read.
+    merges = issubclass(generic_pointer_model(type(checked)), MergeableMixin)
+    if merges or records_to_refresh(type(checked)._base_manager.filter(pk=checked.pk)):
+        with task_lock(record_lock_key(checked._meta.label_lower, checked.pk, "checklist"), blocking=True):
+            left = _refresh(checked)
     # After the lock is released: the product's receivers run when this commits.
     apps.get_model("checklists", "ChecklistResult").objects.announce_completion(checked)
     if left:
@@ -76,7 +160,7 @@ def _refresh(record: Any) -> list[int]:
     history = runs.system_queryset().for_subject(record).filter(
         version__workflow=workflow, parent_step__isnull=True,
     )
-    cap = settings.ANGEE_WORKFLOW_CHECKLIST_MAX_ADVANCES
+    cap = settings.ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS
     # Read before the open runs: a run this refresh then misses was started with the key it would use.
     recent = list(history.order_by("-pk")[: cap * 2 + 1])
     opened = list(history.exclude(status__in=RunStatus.terminal_values()).order_by("pk"))
@@ -85,12 +169,16 @@ def _refresh(record: Any) -> list[int]:
     if not current:
         latest = results.objects.latest_results(record)
         waiting = [key for key in type(record).checklist().keys if key not in latest or latest[key].revision != token]
-        advanced = _advanced(recent) if waiting else []
+        # No run is open at this token, so a run started at it ended and left its waiting items without a result.
+        spent = [
+            *(_advanced(recent) if waiting else ()),
+            *((key, run.created_at) for run in recent if _run_token(run) == token for key in _run_keys(run)),
+        ]
         keys = []
         for key in waiting:
             since = latest[key].created_at if key in latest else None
-            if sum(item == key and (since is None or started > since) for item, started in advanced) >= cap:
-                # Its resolution never converges: every run moved the record again.
+            if sum(item == key and (since is None or started > since) for item, started in spent) >= cap:
+                # It never converges: every run moved the record again, or ended without checking it.
                 _record_unchecked(record, key, token, principal)
             else:
                 keys.append(key)
@@ -104,6 +192,11 @@ def _run_token(run: Any) -> str | None:
     items = run.input.get("items") or [{}]
     token: str | None = items[0].get("revision")
     return token
+
+
+def _run_keys(run: Any) -> set[str]:
+    """The items :func:`_start` gave a run."""
+    return {item["key"] for item in run.input.get("items") or [] if "key" in item}
 
 
 def _advanced(runs: Sequence[Any]) -> list[tuple[str, datetime]]:

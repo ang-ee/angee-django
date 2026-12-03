@@ -1,15 +1,23 @@
-"""Identifier-only task entrypoint for refreshing one record's checklist run."""
+"""Identifier-only task entrypoints for refreshing one record's checklist run, or a model's."""
+
+from time import monotonic
 
 from celery import Task, shared_task
 from django.apps import apps
 
-from angee.workflows_checklists.refresh import ChecklistRunBusy, refresh_record
+from angee.jobs.timeouts import task_time_budget
+from angee.workflows_checklists.refresh import ChecklistRunBusy, refresh_record, sweep_records
 from angee.workflows_checklists.steps import RunChecklistItem
-from angee.workflows_checklists.subjects import REFRESH_TASK
+from angee.workflows_checklists.subjects import REFRESH_TASK, SWEEP_TASK, checklist_run_subjects, request_sweep
 
 ITEM_TIME_LIMIT = int(RunChecklistItem.timeout.total_seconds())
 BUSY_RETRY_COUNTDOWNS = (ITEM_TIME_LIMIT // 6, ITEM_TIME_LIMIT // 2, ITEM_TIME_LIMIT * 3 // 2)
 """Seconds before each retry of a refresh that left a busy run; the last falls after an item step's time limit."""
+SWEEP_ALL_TASK = "workflows_checklists.sweep_all"
+SWEEP_ALL_SECONDS = 60
+"""The period of the scheduled sweep, as the addon's beat entry declares it."""
+SWEEP_WAIT_SECONDS = 5
+"""Seconds before a sweep that found another at work looks again."""
 
 
 @shared_task(
@@ -30,3 +38,27 @@ def refresh(self: Task, model_label: str, object_id: int) -> None:
     except ChecklistRunBusy as busy:
         countdown = BUSY_RETRY_COUNTDOWNS[min(self.request.retries, len(BUSY_RETRY_COUNTDOWNS) - 1)]
         raise self.retry(exc=busy, countdown=countdown) from busy
+
+
+@shared_task(name=SWEEP_TASK, bind=True, max_retries=None)
+def sweep(self: Task, model_label: str) -> None:
+    """Refresh the records of one model whose checklist is out of date, one sweep of it at a time.
+
+    A sweep that finds another at work waits its turn: the one at work selected
+    its records before this one was asked for.
+    """
+    if not sweep_records(apps.get_model(model_label), until=monotonic() + task_time_budget().total_seconds()):
+        raise self.retry(countdown=SWEEP_WAIT_SECONDS)
+
+
+@shared_task(name=SWEEP_ALL_TASK)
+def sweep_all(timestamp: int | None = None) -> None:
+    """Ask for a sweep of every model that runs its checklist as steps, whether or not one was asked for.
+
+    The recovery of a refresh or a sweep whose task was lost. A task sent
+    behind a mark already set lapses with the tick, so a saturated worker
+    gathers no backlog.
+    """
+    del timestamp
+    for model in checklist_run_subjects():
+        request_sweep(model, recover_within=SWEEP_ALL_SECONDS)

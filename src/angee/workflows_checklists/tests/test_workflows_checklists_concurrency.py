@@ -25,6 +25,7 @@ from angee.workflows_checklists.refresh import ChecklistRunBusy
 from angee.workflows_checklists.tasks import refresh
 from angee.workflows_checklists.testing.models import Survey
 
+ChecklistSweep = apps.get_model("workflows_checklists", "ChecklistSweep")
 Decision = apps.get_model("decisions", "Decision")
 WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 
@@ -270,3 +271,18 @@ def test_no_edit_lands_between_testing_an_answer_and_applying_it(world: Any, mon
         editing.result(timeout=20)
     survey.refresh_from_db()
     assert (survey.owner_name, survey.title) == ("Harbour Board", "Edited meanwhile")
+
+
+def test_requests_made_at_once_mark_a_sweep_due_once(db: None) -> None:
+    del db
+
+    def at_once(count: int) -> list[bool]:
+        with ThreadPoolExecutor(max_workers=count) as pool:
+            asked = [pool.submit(in_connection, ChecklistSweep.objects.request, Survey) for _ in range(count)]
+            return [request.result(timeout=30) for request in asked]
+
+    # The first burst races to create the model's row, the second to set its mark.
+    assert at_once(6).count(True) == 1
+    assert ChecklistSweep.objects.take(Survey) and not ChecklistSweep.objects.take(Survey)
+    assert at_once(6).count(True) == 1
+    assert ChecklistSweep._base_manager.filter(model_label=Survey._meta.label, due=True).count() == 1
