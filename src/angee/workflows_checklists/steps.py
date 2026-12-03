@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import logging
 from datetime import timedelta
+from functools import partial
 from typing import Any
 
+from django.apps import apps
 from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.db.models import Exists, OuterRef
 from pydantic import BaseModel, ConfigDict, Field
+from rebac import system_context
 
 from angee.base.models.identity import public_id_of
 from angee.base.models.persistence import lock_subject_of
@@ -15,9 +21,11 @@ from angee.checklists.managers import StaleChecklistRevision
 from angee.checklists.models import ChecklistMixin
 from angee.workflows.decision_steps import DecisionStep, apply_proposals
 from angee.workflows.maps import MapItem
-from angee.workflows.states import ERROR_OUTCOME
+from angee.workflows.states import ERROR_OUTCOME, RunStatus, StepRunStatus
 from angee.workflows.steps import EmptyOutput, RetryPolicy, Settlement, Step
 from angee.workflows_checklists.subjects import ChecklistRunSubject, ItemOutcome
+
+logger = logging.getLogger(__name__)
 
 UNCHECKED_DETAIL = "This item could not be checked."
 RECORD_LOCK_TIMEOUT = timedelta(seconds=5)
@@ -52,6 +60,58 @@ def checked_record(ctx: Any) -> Any:
     if not isinstance(record, ChecklistRunSubject) or not isinstance(record, ChecklistMixin):
         raise ValidationError("A checklist item runs about a record that composes ChecklistRunSubject.")
     return record
+
+
+def held_question(ctx: Any) -> Any:
+    """The open question an earlier, still open run of this record's check waits on for this item, or ``None``.
+
+    Its step row is returned, with its decision loaded. Read as the system: which
+    run holds a question is no reader's fact.
+    """
+    steps = apps.get_model("workflows", "StepRun")
+    runs = apps.get_model("workflows", "WorkflowRun")
+    earlier = runs.system_queryset().filter(
+        subject_content_type_id=ctx.run.subject_content_type_id, subject_object_id=ctx.run.subject_object_id,
+        version__workflow_id=ctx.run.version.workflow_id, parent_step__isnull=True, pk__lt=ctx.run.pk,
+    ).exclude(status__in=RunStatus.terminal_values())
+    return steps.system_queryset().filter(
+        run__in=earlier, node_key=ctx.step_run.node_key, status=StepRunStatus.WAITING,
+        decision__isnull=False, decision__verdict__isnull=True, input__key=ctx.input.key,
+    ).select_related("decision").order_by("-pk").first()
+
+
+def newer_holder(step_run: Any) -> bool:
+    """Whether a step of a newer run waits on the question ``step_run`` asked: that run took it over."""
+    return bool(apps.get_model("workflows", "StepRun").system_queryset().filter(
+        decision_id=step_run.decision_id, status=StepRunStatus.WAITING, run_id__gt=step_run.run_id,
+    ).exists())
+
+
+def holds_own_question(run_id: int) -> bool:
+    """Whether a run waits on an open question no step of another run has taken over."""
+    steps = apps.get_model("workflows", "StepRun")
+    taken = steps._base_manager.filter(
+        status=StepRunStatus.WAITING, decision_id=OuterRef("decision_id"),
+    ).exclude(run_id=run_id)
+    return bool(steps._base_manager.filter(
+        run_id=run_id, status=StepRunStatus.WAITING, decision__isnull=False, decision__verdict__isnull=True,
+    ).exclude(Exists(taken)).exists())
+
+
+def end_earlier_run(run_id: int, actor: Any) -> None:
+    """Cancel an earlier run of a record's check once every question it waits on was taken over or withdrawn.
+
+    Its cancellation withdraws nothing a newer run took over. A run still at work
+    or still holding a question of its own is left to the next refresh.
+    """
+    runs = apps.get_model("workflows", "WorkflowRun")
+    run = runs.system_queryset().filter(pk=run_id).exclude(status__in=RunStatus.terminal_values()).first()
+    if run is None or holds_own_question(run_id):
+        return
+    try:
+        runs.objects.cancel(run, actor=actor)
+    except ValidationError:
+        logger.info("Checklist run %s is at work; the next refresh ends it.", run_id)
 
 
 class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
@@ -106,7 +166,19 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         # Read what the question is asked on before recording takes the record's lock.
         basis = None if request is None else record.checklist_question_basis(ctx.input.key, actor=ctx.actor)
         recorded = self._record_finding(ctx, record)
-        if request is None or recorded.outcome != ItemOutcome.DONE:
+        if recorded.outcome != ItemOutcome.DONE:
+            # The record moved again: the run for its new token decides about an earlier question.
+            return recorded
+        earlier = held_question(ctx)
+        if earlier is not None and request is not None and earlier.decision.asks_the_same(request):
+            # The same question is already open: its people keep it, and nothing is asked or mailed again.
+            transaction.on_commit(partial(end_earlier_run, earlier.run_id, ctx.actor), robust=True)
+            return ctx.ask(request, state={"basis": basis}, adopt=earlier.decision)
+        if earlier is not None:
+            # Asked differently now, or no longer asked: the earlier question is withdrawn once.
+            with system_context(reason="workflows_checklists.replace_question"):
+                earlier.decision.withdraw(actor=ctx.actor, reason="The check asks again.")
+        if request is None:
             return recorded
         return ctx.ask(request, state={"basis": basis})
 
@@ -120,6 +192,9 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         """
         decision = ctx.step_run.decision.with_actor(ctx.actor)
         withdrawn = not decision.is_open and decision.verdict == []
+        if newer_holder(ctx.step_run):
+            # A newer run of the record's check took this question over; that run applies its answer.
+            return ctx.done(outcome=ItemOutcome.STALE)
         question = {"revision": ctx.input.revision, "basis": ctx.state.get("basis"), "actor": ctx.actor}
         tested_at = record.checklist_revision()
         if withdrawn or not record.checklist_question_stands(ctx.input.key, **question):
