@@ -31,6 +31,7 @@ import { useAgentsT } from "../i18n";
 import { AgentChooser } from "./AgentChooser";
 import { SlashCommandComposer } from "./slash-commands";
 import { AgentPermission } from "./AgentPermission";
+import { AgentDataAccessAction, AgentDataAccessDialog, CurrentViewAccessHint, useCurrentViewAccess } from "./AgentDataAccess";
 import { ToolResultLinks } from "./ToolResultLinks";
 import { AGENT_SESSION_MODEL, type AgentChatView, type AgentRosterItem, type McpServerConfig } from "../documents";
 
@@ -71,6 +72,10 @@ export interface AgentChatProps {
  * The sessions page and record chat use a static label.
  */
 export function AgentChat(props: AgentChatProps): React.ReactElement {
+  return <AgentChatRuntime key={props.agentId} {...props} />;
+}
+
+function AgentChatRuntime(props: AgentChatProps): React.ReactElement {
   const runtimeState = useAcpRuntime({ agentId: props.agentId, view: props.view, knownSessionId: props.sessionId, knownSessionCwd: props.sessionCwd,
     protocolVersion: props.protocolVersion, showSessions: props.renderSessionNavigation !== undefined,
     onSessionCreated: props.onSessionCreated });
@@ -131,6 +136,35 @@ function AgentChatContent({
   const ready = !readOnly && status === "ready";
   const canEdit = canPost && !sessionChanging;
   const nativeSessionId = rowPublicId(sessionRecord);
+  const dataAccessVisible = active && !readOnly;
+  const accessSessionId = dataAccessVisible ? runtimeState.dataAccessSessionId : null;
+  const currentViewAccess = useCurrentViewAccess(accessSessionId, dataAccessVisible ? view : undefined,
+    runtimeState.dataAccessSessionPending);
+  const accessHintRef = React.useRef<HTMLButtonElement>(null);
+  const accessedFromHint = React.useRef(false);
+  const [accessDialog, setAccessDialog] = React.useState<{
+    sessionId: string | null; starting?: object; awaitingSelection?: boolean; startFailed?: boolean;
+  } | null>(null);
+  const accessSessionMatches = accessDialog?.sessionId === accessSessionId;
+  const accessOpen = dataAccessVisible && accessDialog !== null
+    && (accessSessionMatches || accessDialog.starting != null
+      || (accessDialog.awaitingSelection === true && runtimeState.dataAccessSessionPending));
+  const openAccess = (fromHint = false) => {
+    accessedFromHint.current = fromHint;
+    setAccessDialog({ sessionId: accessSessionId });
+  };
+  if (accessDialog && !accessOpen) setAccessDialog(null);
+  else if (accessDialog?.awaitingSelection && accessSessionMatches) {
+    setAccessDialog({ ...accessDialog, awaitingSelection: false });
+  }
+  const startAccessSession = sessions.native && sessions.canCreate && sessions.ready && sessions.currentId === null ? () => {
+    const starting = {};
+    setAccessDialog((current) => current && { ...current, starting, startFailed: false });
+    void sessions.create().then((id) => setAccessDialog((current) => current?.starting === starting
+      ? { ...current, starting: undefined, sessionId: id, awaitingSelection: id !== null, startFailed: id === null }
+      : current));
+  } : undefined;
+  const accessAgentLabel = agentName ?? agents?.find((agent) => agent.agent_id === agentId)?.agent_name ?? agentLabel ?? t("chat.title");
   const statusLabel = readOnly ? uiT("viewAs.readOnly") : t(`chat.status.${status}`);
   const composerPlaceholder = ready ? (canPost ? placeholder : t("chat.readOnlySession")) : statusLabel;
   const composerRef = React.useRef<HTMLTextAreaElement>(null);
@@ -193,6 +227,15 @@ function AgentChatContent({
             {nativeSessionId && canClose ? (
               <CloseSessionAction sessionId={nativeSessionId} disabled={operationPending} onClosed={sessions.refresh} />
             ) : null}
+            {dataAccessVisible ? <>
+              <AgentDataAccessAction onOpen={() => openAccess()} />
+              <AgentDataAccessDialog open={accessOpen}
+                onOpenChange={(open) => { if (open) openAccess(); else setAccessDialog(null); }}
+                sessionId={accessSessionMatches ? accessSessionId : null}
+                agentLabel={accessAgentLabel} view={view} current={currentViewAccess}
+                onStart={operationPending ? undefined : startAccessSession} startFailed={accessDialog?.startFailed}
+                finalFocus={accessedFromHint.current ? accessHintRef : undefined} />
+            </> : null}
             {active ? <SessionSettingsAction
               modelHandle={effectiveModelHandle}
               view={canInspect ? view : undefined}
@@ -277,6 +320,8 @@ function AgentChatContent({
                 </>
               }
             />
+            {dataAccessVisible && view ? <CurrentViewAccessHint view={view}
+              status={currentViewAccess.status} buttonRef={accessHintRef} onOpen={() => openAccess(true)} /> : null}
           </ComposerPrimitive.Root>
         </SlashCommandComposer>
       </ThreadPrimitive.Root>
@@ -667,15 +712,19 @@ function sameToolOption(left: AcpBooleanOption, right: AcpBooleanOption): boolea
 
 /** The visible inspector is keyed to one permitted view and session. */
 function ContextPreview({ label, renderContext }: { label: string; renderContext: () => Promise<string> }): React.ReactElement {
-  const [context, setContext] = React.useState("");
+  const t = useAgentsT();
+  const [result, setResult] = React.useState<{ content: string } | { failed: true } | null>(null);
   React.useEffect(() => {
     let active = true;
-    void renderContext().then((text) => {
-      if (active) setContext(text);
+    void renderContext().then((content) => {
+      if (active) setResult({ content });
+    }, () => {
+      if (active) setResult({ failed: true });
     });
     return () => {
       active = false;
     };
   }, [renderContext]);
-  return <ContextBlock label={label}>{context || "—"}</ContextBlock>;
+  if (result && "failed" in result) return <ErrorBanner description={t("chat.contextFailed")} />;
+  return <ContextBlock label={label}>{result ? result.content || t("chat.contextEmpty") : t("chat.contextLoading")}</ContextBlock>;
 }

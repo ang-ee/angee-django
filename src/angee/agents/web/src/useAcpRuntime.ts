@@ -5,7 +5,7 @@ import type { AvailableCommand, ContentBlock, McpServer, PromptCapabilities, Req
 import { holdsPermission, refineResourceName, useModelMetadata, type Row } from "@angee/metadata";
 import { useOne, type BaseRecord } from "@refinedev/core";
 import * as v from "valibot";
-import { failedWriteOutcome, invalidateAuthoredQueries, refineFieldsFromPaths, stableKey, useActiveDataProviderName, useAuthoredMutation, useInfiniteQuery, useQueryClient, type DocumentVariables } from "@angee/refine";
+import { failedWriteOutcome, invalidateAuthoredQueries, refineFieldsFromPaths, stableKey, useActiveDataProviderName, useAuthoredMutation, useInfiniteQuery, useQueryClient, type AuthoredMutate } from "@angee/refine";
 import { useLatestRef, useRuntimeViewAs } from "@angee/ui";
 import type { DocumentType } from "@angee/gql/console";
 
@@ -81,6 +81,9 @@ export interface AcpRuntime {
   attachRecord: () => void;
   clearRecord: () => void;
   contextScope: string | undefined;
+  /** The native session bound to the present selection, including read-only participants. */
+  dataAccessSessionId: string | null;
+  dataAccessSessionPending: boolean;
   renderContext: () => Promise<string>;
   sessions: AcpSessionNavigation;
   permissions: readonly AcpPermission[];
@@ -165,6 +168,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const running = !readOnly && (client?.protocolVersion === 2
     ? session.state !== "idle" || pendingTurn || operationKind === "send" : v1Running);
   const matchesSelection = options.knownSessionId === undefined || options.knownSessionId === activeSessionId;
+  const dataAccessSessionId = nativeSession && !readOnly && matchesSelection && !sessionChanging ? activeSessionId : null;
+  const dataAccessSessionPending = status === "connecting" || sessionChanging || !matchesSelection;
   const canConfigure = ready && nativeSession && openSession && matchesSelection;
   const configBusy = running || sessionStatus === "RUNNING" || sessionStatus === "AWAITING_APPROVAL";
   const actionsRef = useLatestRef({ canStart, canPost, canCancel, canInspect, canConfigure: canConfigure && !configBusy });
@@ -654,7 +659,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
         publishCreated(operation, created, "first-send", null);
       }
       const sessionId = binding.sessionId;
-      const context = connection.protocolVersion === 1 && promptContext ? await fetchSystemContext(renderPrompt, agentId, promptContext) : "";
+      const context = connection.protocolVersion === 1 && promptContext ? await fetchSystemContext(renderPrompt, agentId, promptContext).catch(() => "") : "";
       if (!operationIsCurrent(operation)) return;
       if (connection.protocolVersion === 1) setV1Running(true);
       else setPendingTurn(true);
@@ -722,19 +727,24 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     }
     return true;
   }, [agentId, beginOperation, bindSession, finishOperation]);
-  const newSession = React.useCallback(() => {
-    if (!actionsRef.current.canStart) return;
+  const newSession = React.useCallback(async () => {
+    if (!actionsRef.current.canStart) return null;
     const operation = beginOperation("new");
-    if (!operation) return;
-    void createSession(operation).then((created) => {
-      if (!operationIsCurrent(operation)) return;
+    if (!operation) return null;
+    try {
+      const created = await createSession(operation);
+      if (!operationIsCurrent(operation)) return null;
       const { id } = created;
       bindSession({ agentId, sessionId: id, cwd: DEFAULT_CWD, threadId: id, discover: false });
       setError(null);
       publishCreated(operation, created, "new", operation.binding.sessionId);
-    }).catch(() => {
+      return id;
+    } catch {
       if (operationIsCurrent(operation)) setError(t("chat.responseFailed"));
-    }).finally(() => finishOperation(operation));
+      return null;
+    } finally {
+      finishOperation(operation);
+    }
   }, [actionsRef, agentId, beginOperation, bindSession, createSession, finishOperation, operationIsCurrent, publishCreated, t]);
   const setConfigOption = React.useCallback((sessionId: string, configId: string, value: string | boolean) => {
     if (!actionsRef.current.canConfigure || bindingRef.current?.sessionId !== sessionId) return;
@@ -819,7 +829,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     configOptions: canConfigure ? session.configOptions : [],
     configDisabled: operationPending || configBusy, configError: canConfigure ? configError : null, setConfigOption,
     availableCommands: session.availableCommands, imageSupported, recordAttached,
-    attachRecord, clearRecord, contextScope, renderContext, permissions, answerPermission, sessions,
+    attachRecord, clearRecord, contextScope, dataAccessSessionId, dataAccessSessionPending, renderContext, permissions, answerPermission, sessions,
   };
 }
 
@@ -838,13 +848,11 @@ function parseEndpoint(data: DocumentType<typeof AgentChatEndpointMutation> | un
   return parsed.output;
 }
 async function fetchSystemContext(
-  renderPrompt: (variables: DocumentVariables<typeof RenderAgentPrompt>) => Promise<DocumentType<typeof RenderAgentPrompt> | undefined>,
+  renderPrompt: AuthoredMutate<typeof RenderAgentPrompt>,
   agentId: string, view: ReturnType<typeof agentChatViewInput>,
 ): Promise<string> {
-  try {
-    const data = await renderPrompt({ id: agentId, view });
-    return data?.render_agent_prompt ?? "";
-  } catch { return ""; }
+  const data = await renderPrompt({ id: agentId, view }, { errorNotification: false });
+  return data?.render_agent_prompt ?? "";
 }
 function toMcpServers(servers: Record<string, McpServerConfig>): McpServer[] {
   return Object.entries(servers).map(([name, config]) => ({

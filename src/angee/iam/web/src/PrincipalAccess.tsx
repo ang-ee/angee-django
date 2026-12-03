@@ -5,6 +5,7 @@ import {
   InlineEmpty,
   NavLink,
   RowsListView,
+  RecordReference,
   SectionHeading,
   useRecordChromeContext,
   useResourceRecordHref,
@@ -46,6 +47,37 @@ function RoutedAccessTarget({
   return href
     ? <NavLink href={href} variant="inline">{row.resource}</NavLink>
     : <Code truncate>{row.resource}</Code>;
+}
+
+type PrincipalGrantRow = Pick<
+  IAMPrincipalGrant, "id" | "resource" | "target_id" | "target_model" | "relation" | "source_label" | "direct" | "caveat_name"
+>;
+
+/** Show explicit grant evidence supplied by the caller's authorized read. */
+export function PrincipalGrants({ grants, fetching, recordLabels = false, emptyContent }: {
+  grants: readonly PrincipalGrantRow[];
+  fetching: boolean;
+  recordLabels?: boolean;
+  emptyContent?: React.ReactNode;
+}): React.ReactElement {
+  const t = useIamT();
+  const columns = React.useMemo<readonly ListColumn<PrincipalGrantRow>[]>(() => [
+    {
+      field: "resource",
+      header: t("principalAccess.target"),
+      render: (row) => recordLabels && row.target_model && row.target_id
+        ? <RecordReference model={row.target_model} id={row.target_id} />
+        : <AccessTarget row={row} />,
+    },
+    { field: "relation", header: t("principalAccess.relation") },
+    { field: "source_label", header: t("principalAccess.source"), subline: "source" },
+    { field: "direct", header: t("principalAccess.scope"), render: (row) => t(row.direct ? "principalAccess.direct" : "principalAccess.inherited") },
+    { field: "caveat_name", header: t("principalAccess.condition") },
+  ], [recordLabels, t]);
+  return <RowsListView rows={grants} columns={columns} fetching={fetching} selectable={false} scope="local"
+    presentation={recordLabels ? "embedded" : undefined}
+    pageSize={recordLabels ? Math.max(grants.length, 1) : undefined}
+    emptyContent={emptyContent ?? t("principalAccess.noGrants")} />;
 }
 
 /** Return the one IAM-owned Access tab for any record exposing a principal subject. */
@@ -92,13 +124,6 @@ export function PrincipalAccessTab(): React.ReactElement {
     { field: "source_label", header: t("principalAccess.source"), subline: "source" },
     { field: "direct", header: t("principalAccess.scope"), render: scope },
   ], [scope, t]);
-  const grantColumns = React.useMemo<readonly ListColumn<IAMPrincipalGrant>[]>(() => [
-    { field: "resource", header: t("principalAccess.target"), render: (row) => <AccessTarget row={row} /> },
-    { field: "relation", header: t("principalAccess.relation") },
-    { field: "source_label", header: t("principalAccess.source"), subline: "source" },
-    { field: "direct", header: t("principalAccess.scope"), render: scope },
-    { field: "caveat_name", header: t("principalAccess.condition") },
-  ], [scope, t]);
   const permissionColumns = React.useMemo<readonly ListColumn<IAMPrincipalPermission>[]>(() => [
     { field: "resource", header: t("principalAccess.target"), render: (row) => <AccessTarget row={row} /> },
     { field: "permission", header: t("principalAccess.permission") },
@@ -121,7 +146,7 @@ export function PrincipalAccessTab(): React.ReactElement {
       </section>
       <section className="grid gap-2">
         <SectionHeading label={t("principalAccess.grants")} count={access ? grants.length : undefined} />
-        <RowsListView rows={grants} columns={grantColumns} {...list} emptyContent={t("principalAccess.noGrants")} />
+        <PrincipalGrants grants={grants} fetching={list.fetching} />
       </section>
       <section className="grid gap-2">
         <SectionHeading label={t("principalAccess.permissions")} count={access ? permissions.length : undefined} summary={t("principalAccess.permissionsDescription")} />

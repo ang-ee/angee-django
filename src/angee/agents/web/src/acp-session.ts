@@ -33,7 +33,8 @@ export interface AcpSessionNavigation {
   loadMore: () => void;
   /** Select a saved session or clear the selection to a local draft. */
   select: (id: string | null, cwd?: string) => boolean;
-  create: () => void;
+  /** Return the bound id when creation completes in the current runtime. */
+  create: () => Promise<string | null>;
   refresh: () => void;
 }
 
