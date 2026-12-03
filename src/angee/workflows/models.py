@@ -5,14 +5,15 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, cast
 
 from django.apps import apps
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
-from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
-from django.db import DatabaseError, models, transaction
+from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, PermissionDenied, ValidationError
+from django.db import DatabaseError, models, router, transaction
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Coalesce, Concat, Length, Now, Substr
 from django.db.models.lookups import IsNull
@@ -29,10 +30,11 @@ from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
+from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.permissions import require_rebac_queryset
-from angee.base.prefetch import InstancePrefetch, ReaderMemo
+from angee.base.prefetch import InstancePrefetch, ReaderBatch, ReaderMemo
 from angee.base.querysets import row_lock_paths
 from angee.base.refs import RecordRef
 from angee.base.serialization import strip_null_bytes
@@ -41,21 +43,26 @@ from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.graphql.schema import GraphQLSchemas
 from angee.iam.models import ServiceUserMixin
 from angee.jobs.enqueue import enqueue_task
-from angee.provenance.contrib.angee.history import HistoryMixin
+from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
 from angee.resources.mixins import ResourceLoadMixin
-from angee.workflows.definition import MAP_BODY_SUFFIX, Definition, GraphEdge, GraphNode
+from angee.scheduling.fields import RecurrenceField, TimeZoneField
+from angee.scheduling.recurrence import Recurrence
+from angee.scheduling.zones import validate_zone_name
+from angee.workflows.definition import MAP_BODY_SUFFIX, Definition, GraphEdge, GraphNode, declared_node_key
 from angee.workflows.managers import (
+    PublicationHeld,
     StepAttemptQuerySet,
     StepRecordManager,
     StepRunManager,
     StepWatchManager,
     WorkflowManager,
     WorkflowRunManager,
+    WorkflowUnscopedManager,
 )
 from angee.workflows.resources import TriggerResource, WorkflowDefinitionResource
-from angee.workflows.signals import run_stopping
+from angee.workflows.signals import notify_run_state_after_commit, run_stopping
 from angee.workflows.states import (
     CANCELED_OUTCOME,
     DONE_OUTCOME,
@@ -74,6 +81,7 @@ from angee.workflows.steps import AttemptRecord, Fail, Step
 from angee.workflows.subjects import RunSubject
 from angee.workflows.transactions import isolate_failure
 from angee.workflows.triggers import (
+    SCHEDULE_PAGE_LIMIT,
     TriggerEventManager,
     TriggerGrantTarget,
     TriggerManager,
@@ -118,27 +126,6 @@ class RunGraph:
 logger = logging.getLogger(__name__)
 _READER = ReaderMemo("_workflows_reader_answers")
 """A run row's answers from one reader's batch read (graph, write, open work)."""
-
-
-class _ReaderBatch(InstancePrefetch):
-    """Answer one reader's facts for a whole run list through Django's native instance prefetch.
-
-    The named batch classmethod remembers each listed run's answer for the reader
-    the hint's queryset names; each run's own method then answers from its memo. Only
-    the prefetch's ``to_attr`` marker is attached; a list read without a reader is
-    left to answer per run.
-    """
-
-    def __init__(self, batch: str) -> None:
-        self.batch = batch
-
-    def related(
-        self, instances: list[Any], queryset: models.QuerySet[Any],
-    ) -> tuple[list[Any], Callable[[Any], object], Callable[[Any], object]]:
-        actor = self.reader(queryset)
-        if actor is not None and instances:
-            getattr(type(instances[0]), self.batch)(instances, actor)
-        return [], id, lambda run: run.pk
 
 
 class _PolicyVersions(InstancePrefetch):
@@ -230,12 +217,17 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
         related_name="+",
     )
 
+    publication_hold = models.UUIDField(null=True, editable=False)
+
+    history = ModelHistory(inherit=True, excluded_fields=("publication_hold",))
     objects = WorkflowManager()
+    unscoped_objects = WorkflowUnscopedManager()
 
     class Meta:
         """Django options for the composed workflow identity."""
 
         abstract = True
+        base_manager_name = "unscoped_objects"
         rebac_resource_type = "workflows/workflow"
 
     def validate_subject(self, subject: Any) -> None:
@@ -246,15 +238,35 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
             raise ValidationError("The workflow subject has the wrong model.")
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        """Keep the service principal's name synchronized with its workflow."""
+        """Serialize publication identity edits and keep the service principal name current."""
 
         creating = self._state.adding
         update_fields = kwargs.get("update_fields")
+        if (update_fields is not None and "publication_hold" in update_fields) or (
+            creating and self.publication_hold is not None
+        ):
+            raise PublicationHeld("Use the workflow publication hold owner.")
         name_written = update_fields is None or "name" in update_fields
+        alias = kwargs.get("using") or router.db_for_write(type(self), instance=self)
         previous_name = None
-        if not creating and name_written:
-            previous_name = type(self)._base_manager.filter(pk=self.pk).values_list("name", flat=True).first()
-        with transaction.atomic():
+        with transaction.atomic(using=alias):
+            if self.pk is not None:
+                current = type(self)._base_manager.using(alias).filter(pk=self.pk).select_for_update(
+                    no_key=True,
+                ).values("name", "publication_hold", "published_id", "key", "subject_model").first()
+                if current is not None:
+                    previous_name = current["name"]
+                    self.publication_hold = current["publication_hold"]
+                    if self.publication_hold is not None and any(
+                        getattr(self, attname) != current[attname]
+                        for field, attname in (("published", "published_id"), ("key", "key"),
+                                               ("subject_model", "subject_model"))
+                        if (attname in self.__dict__ if update_fields is None else
+                            field in update_fields or attname in update_fields)
+                    ):
+                        raise PublicationHeld(
+                            "Release the workflow publication hold before changing its identity or version."
+                        )
             super().save(*args, **kwargs)
             if creating or (name_written and previous_name != self.name):
                 self.sync_service_user()
@@ -346,8 +358,8 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
 
     objects = WorkflowRunManager()
 
-    _reader_graphs = _ReaderBatch("graphs_for")
-    _reader_cancel = _ReaderBatch("prepare_cancel")
+    _reader_graphs = ReaderBatch("graphs_for")
+    _reader_cancel = ReaderBatch("prepare_cancel")
     _policy_versions = _PolicyVersions()
 
     def change_related_records(self) -> tuple[RecordRef, ...]:
@@ -358,7 +370,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         """Identify an execution by its workflow and start time."""
         if self.version_id is None:
             return str(self._meta.verbose_name)
-        name = getattr(self, "_workflow_name", None)
+        name = self.__dict__.get("_workflow_name", None)
         if name is None:
             with system_context(reason="workflows.run_label"):
                 name = self.policy_version.workflow.name
@@ -425,6 +437,62 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         ).order_by("rank", "map_index", "pk").only("status", "output")
         return next((reason for row in rows if (reason := row.failure_reason)), None)
 
+    hold_order = ("error", "run", "decision")
+    """Step holds from most to least urgent: an operator's error, another run, then a person."""
+    incident_holds = ("error", "run")
+    """The holds an operator answers: the run console's Incidents view lists them."""
+
+    @property
+    def hold(self) -> str | None:
+        """The run's reader-facing hold: its most urgent step hold in :attr:`hold_order`.
+
+        A run with a replacement (``reprocesses``) holds nothing; the replacement carries it.
+        """
+        if "_hold" in self.__dict__:
+            return self.__dict__["_hold"]
+        return type(self).system_queryset().filter(pk=self.pk).annotate(
+            _hold=self.hold_expression(),
+        ).values_list("_hold", flat=True).get()
+
+    @classmethod
+    def _held_steps(cls, *holds: str) -> Any:
+        """This run's steps holding one of ``holds``, correlated to the outer run row."""
+        step_model = cls._meta.get_field("step_runs").related_model
+        assert step_model is not None and issubclass(step_model, StepRun)
+        return cast(Any, step_model.system_queryset()).filter(run_id=models.OuterRef("pk")).holding(*holds)
+
+    @classmethod
+    def _replaced(cls) -> models.Exists:
+        """Whether a replacement reprocesses the outer run row."""
+        return models.Exists(cls.system_queryset().filter(reprocess_of=models.OuterRef("pk")))
+
+    @classmethod
+    def hold_expression(cls) -> models.Case:
+        """Read each run's most urgent step hold in one correlated expression, for lists.
+
+        Urgency ranks the steps' own status and waiting kind (``StepRun.hold_states``)
+        through :attr:`hold_order`.
+        """
+        step_model = cls._meta.get_field("step_runs").related_model
+        assert step_model is not None and issubclass(step_model, StepRun)
+        urgency = models.Case(*(
+            models.When(status=status, waiting_kind=kind, then=models.Value(cls.hold_order.index(hold)))
+            for (status, kind), hold in step_model.hold_states.items()
+        ), output_field=models.IntegerField())
+        held = cls._held_steps().order_by(urgency, "pk").values("_hold")[:1]
+        return models.Case(
+            models.When(cls._replaced(), then=models.Value(None)),
+            default=models.Subquery(held), output_field=models.CharField(null=True),
+        )
+
+    @classmethod
+    def incident_expression(cls) -> models.ExpressionWrapper:
+        """Whether a run holds on one of :attr:`incident_holds` and has no replacement, as two ``EXISTS`` tests."""
+        return models.ExpressionWrapper(
+            models.Q(models.Exists(cls._held_steps(*cls.incident_holds))) & ~models.Q(cls._replaced()),
+            output_field=models.BooleanField(),
+        )
+
     def _lock_run_subject(self, *, required: bool = True) -> RunSubject | None:
         """Lock this root run's opted-in subject after the caller has locked the run."""
         if self.parent_step_id is not None:
@@ -432,12 +500,19 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         model = self.subject_model_class
         if model is None or not issubclass(model, RunSubject):
             return None
-        subject = model._default_manager.filter(pk=self.subject_object_id).select_for_update(
-            no_key=True, of=row_lock_paths(model),
-        ).first()
-        if subject is None and required:
-            raise ValidationError("The workflow run subject no longer exists.")
-        return cast(RunSubject | None, subject)
+        # Django's ModelBase installs this exception on each concrete model.
+        subject_missing: type[ObjectDoesNotExist] = getattr(model, "DoesNotExist")
+        subjects = model._default_manager.filter(pk=self.subject_object_id)
+        try:
+            if issubclass(model, PersistenceMixin):
+                subject = subjects.get()
+                assert isinstance(subject, PersistenceMixin)
+                return cast(RunSubject, subject.lock_subject())
+            return cast(RunSubject, subjects.select_for_update(no_key=True, of=row_lock_paths(model)).get())
+        except subject_missing:
+            if required:
+                raise ValidationError("The workflow run subject no longer exists.") from None
+            return None
 
     def _write_state(self, *, status: str, outcome: str, output: Any, error: str = "", actor: Any = None) -> None:
         """Write this locked run's state; its first terminal transition releases its owned work.
@@ -445,6 +520,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         Cleanup receivers, open-decision withdrawal and the subject's settlement share the
         terminal write's transaction. Unawaited owned children are canceled after it commits.
         """
+        previous_status = self.status
         runs = type(self).objects
         runs.filter(pk=self.pk).update(
             status=status, outcome=outcome, output=strip_null_bytes(output),
@@ -469,6 +545,10 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
                 transaction.on_commit(lambda: runs.cancel_abandoned(self.pk), robust=True)
             enqueue_task("workflows.wake_run", kwargs={"run_id": self.pk}, robust=True)
         self._publish_update()
+        if status != previous_status:
+            notify_run_state_after_commit(
+                type(self), run_id=self.pk, previous_status=previous_status, status=status, using=self._state.db,
+            )
 
     def _publish_update(self) -> None:
         """Reload this run and publish its change, isolating a publication failure."""
@@ -484,7 +564,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         records: list[Any] | None = None,
         notes: list[dict[str, str]] | None = None,
     ) -> None:
-        """Settle an attempt, plan the graph and write this held run's state.
+        """Settle an attempt, plan the graph and write this locked run's state.
 
         Settlement and planning have their own savepoints, so a bad plan cannot
         poison the transaction that records the failure. A terminal run only keeps
@@ -548,7 +628,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
                 self._write_state(status=status, outcome=outcome, output=output)
 
     def admit_subject(self) -> None:
-        """Lock this held root run's opted-in subject and let it admit the run.
+        """Lock this locked root run's opted-in subject and let it admit the run.
 
         The subject's refusal raises ``ValidationError`` and rolls the caller back.
         """
@@ -556,17 +636,17 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
             subject.admit_run(self)
 
     def reopen(self) -> None:
-        """Clear this held run's terminal facts and readmit its subject; the runner replans it."""
+        """Clear this locked run's terminal facts and readmit its subject; the runner replans it."""
         self.admit_subject()
         self._write_state(status=str(RunStatus.RUNNING), outcome="", output={})
 
     def interrupt(self) -> None:
-        """Settle this held run as interrupted by a process restart and close its open steps."""
+        """Settle this locked run as interrupted by a process restart and close its open steps."""
         self._write_state(status=str(RunStatus.INTERRUPTED), outcome=INTERRUPTED_OUTCOME, output={})
         self.step_runs.cancel_open()
 
     def cancel_owned_work(self, *, actor: Any) -> tuple[bool, int]:
-        """Stop this held run's open work, keeping its terminal facts.
+        """Stop this locked run's open work, keeping its terminal facts.
 
         Return whether the run transitioned to canceled and how many open steps closed.
         """
@@ -815,6 +895,15 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         if self.pk == observer.pk:
             raise ValidationError("A run cannot await itself.")
 
+    def reprocess_plan(self, from_node: str) -> tuple[list[StepRun], list[StepRun]]:
+        """Split this run's step rows for a reprocess from ``from_node`` (``Definition.reprocess_plan``).
+
+        Return the rows the replacement reuses, then the rows outside the node's
+        reach that run again. The rows are read elevated.
+        """
+        rows = self.step_runs.system_context(reason="workflows.reprocess_plan").order_by("rank", "map_index", "pk")
+        return self.policy_version.definition.reprocess_plan(rows, from_node)
+
     def can_reprocess(self, actor: Any) -> bool:
         """Reprocessing needs terminal execution, run write and workflow start access."""
         if not self.is_terminal or not self._write_access(actor):
@@ -859,7 +948,6 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
 
 class WorkflowDecision(Composable, extends="decisions.Decision"):
     """Contribute retained requesting runs to the decision owner's reference seam."""
-
 
     class Meta:
         abstract = True
@@ -1177,6 +1265,42 @@ class StepRun(AngeeDataModel, concrete=True):
             return False
         return self.retry_blocker is None
 
+    @property
+    def starts_reprocess(self) -> bool:
+        """Whether a reprocess can start at this row's node: a declared node that ran."""
+        return not self.is_mapped and self.status != StepRunStatus.SKIPPED
+
+    def can_reprocess_from(self, actor: Any) -> bool:
+        """Whether ``actor`` may reprocess this row's run from its node."""
+        return self.starts_reprocess and self.run.can_reprocess(actor)
+
+    @property
+    def reprocess_reruns(self) -> list[str]:
+        """The labels of the nodes a reprocess from this row's node runs again, in execution order.
+
+        That is the node, every node it reaches, and each node outside its reach whose
+        row is not reused; empty when no reprocess can start here.
+        """
+        if not self.starts_reprocess:
+            return []
+        definition = self.run.policy_version.definition
+        _reused, again = self.run.reprocess_plan(self.node_key)
+        nodes = definition.descendants(self.node_key) | {declared_node_key(row.node_key) for row in again}
+        return [definition.node_label(key) for key in sorted(nodes, key=definition.ranks.__getitem__)]
+
+    @property
+    def reprocess_requires_duplicate_acknowledgement(self) -> bool:
+        """Whether a step outside this node's reach that runs again may already have made an external effect.
+
+        The node and what it reaches run again by the operator's choice; a row outside
+        that reach reruns only because it never settled, so its possible duplicate
+        effect needs the same acknowledgement a retry does.
+        """
+        if not self.starts_reprocess:
+            return False
+        _reused, again = self.run.reprocess_plan(self.node_key)
+        return any(row.requires_duplicate_acknowledgement for row in again)
+
     class Meta:
         """Django options for node identity, fences and tick predicates."""
 
@@ -1348,7 +1472,11 @@ class Trigger(ImplementationChoicesMixin, ResourceLoadMixin, AngeeDataModel, con
 
     An ``extends`` donor implementing ``trigger_input`` or ``check_admission``
     declares ``trigger_sources`` as registered source keys. Admission runs all
-    matching guards and accepts at most one matching input builder.
+    matching guards and accepts at most one matching input builder. A record
+    source names a model and condition and passes its hooks the record; a
+    scheduled source names a recurrence and passes ``record=None`` with the
+    keyword ``occurrence``, the aware instant being admitted, so a digest can bind
+    its window.
     """
 
     resource_class = TriggerResource
@@ -1361,6 +1489,16 @@ class Trigger(ImplementationChoicesMixin, ResourceLoadMixin, AngeeDataModel, con
     granted_targets = models.JSONField(default=list, editable=False)
     """Targets this trigger contributes to the workflow principal's direct tuples."""
     disabled_reason = DiagnosticTextField(blank=True, default="", editable=False)
+    enabled_at = models.DateTimeField(null=True, blank=True, editable=False)
+    """When the current enablement began; a schedule admits no occurrence before it."""
+    recurrence = RecurrenceField()
+    """A schedule's RFC-5545 rule; a blank rule runs once, at its start."""
+    recurrence_start = models.DateTimeField(null=True, blank=True)
+    """A schedule's DTSTART: the rule unrolls from it and takes the parts it omits from it."""
+    recurrence_zone = TimeZoneField()
+    """The IANA zone a schedule's wall-clock rule unrolls in; blank is the project ``TIME_ZONE``."""
+    next_occurrence_at = models.DateTimeField(null=True, blank=True, editable=False)
+    """An enabled schedule's next unrecorded occurrence: the tick's cursor, empty once the rule ends."""
     objects = TriggerManager()
 
     @classmethod
@@ -1393,9 +1531,13 @@ class Trigger(ImplementationChoicesMixin, ResourceLoadMixin, AngeeDataModel, con
 
     @property
     def source_model(self) -> str:
-        """Expose the resolved model's canonical label, retaining unavailable-source configuration."""
+        """Expose the resolved model's canonical label, retaining unavailable-source configuration.
+
+        A schedule has no source model.
+        """
         try:
-            return self.source_class.model(self)._meta.label
+            source = self.source_class
+            return "" if source.scheduled else source.model(self)._meta.label
         except ImproperlyConfigured:
             return self.model_label
 
@@ -1418,22 +1560,38 @@ class Trigger(ImplementationChoicesMixin, ResourceLoadMixin, AngeeDataModel, con
         ).filter(targets).order_by("resource_type", "resource_id", "relation"))
 
     def validate_configuration(self) -> tuple[Any, Any]:
-        """Use the model's final resource input and native filter compiler."""
+        """Use the model's final resource input and native filter compiler.
+
+        A schedule has neither and returns ``(None, None)`` once its recurrence is
+        valid; a record source carries no recurrence.
+        """
         if self.source_class.watch_only:
             raise ValidationError({"source": "Watch-only observations cannot be workflow trigger sources."})
         self._trigger_hooks("trigger_input")
         self._trigger_hooks("check_admission")
+        if self.source_class.scheduled:
+            if self.model_label or self.condition:
+                raise ValidationError("A schedule admits no record; leave its model and condition empty.")
+            if self.recurrence_start is None:
+                raise ValidationError({"recurrence_start": "A schedule needs its start."})
+            validate_zone_name(self.recurrence_zone)
+            Recurrence(self.recurrence).validate()
+            if self.workflow.subject_model:
+                raise ValidationError("A schedule starts runs without a subject; this workflow requires one.")
+            return None, None
+        if self.recurrence or self.recurrence_start is not None or self.recurrence_zone:
+            raise ValidationError({"recurrence": "Only a schedule trigger has a recurrence."})
         model = self.source_class.model(self)
         if self.workflow.subject_model and self.workflow.subject_model != model._meta.label:
             raise ValidationError("The trigger source does not match the workflow subject model.")
         return model, GraphQLSchemas.from_discovery().resource_filter(model, self.condition)
 
-    def trigger_input(self, record: Any) -> dict[str, Any]:
+    def trigger_input(self, record: Any, *, occurrence: datetime | None = None) -> dict[str, Any]:
         """Domain extensions build admitted input; source adapters never do."""
         return {}
 
-    def check_admission(self, record: Any, *, actor: Any) -> None:
-        """Domain extensions may reject this record without disabling the trigger."""
+    def check_admission(self, record: Any, *, actor: Any, occurrence: datetime | None = None) -> None:
+        """Domain extensions may reject this record or occurrence without disabling the trigger."""
 
     def _trigger_hooks(self, name: str) -> list[Any]:
         """Select only source-declared donor hooks in stable order; reject ambiguous input."""
@@ -1452,64 +1610,146 @@ class Trigger(ImplementationChoicesMixin, ResourceLoadMixin, AngeeDataModel, con
             raise ImproperlyConfigured("Multiple trigger_input hooks contribute to this source.")
         return [hook for _, hook in hooks]
 
-    def admission_input(self, record: Any) -> dict[str, Any]:
-        """Build source-specific input from at most one declared domain contributor."""
-        hooks = self._trigger_hooks("trigger_input")
-        return hooks[0](self, record) if hooks else Trigger.trigger_input(self, record)
+    def admission_input(self, record: Any, *, occurrence: datetime | None = None) -> dict[str, Any]:
+        """Build source-specific input from at most one declared domain contributor.
 
-    def admit_record(self, record: Any, *, actor: Any) -> None:
+        Hooks of a record source receive the record; a schedule's receive ``None`` and
+        its ``occurrence``.
+        """
+        hooks = self._trigger_hooks("trigger_input")
+        extra = {} if occurrence is None else {"occurrence": occurrence}
+        return hooks[0](self, record, **extra) if hooks else Trigger.trigger_input(self, record, **extra)
+
+    def admit_record(self, record: Any, *, actor: Any, occurrence: datetime | None = None) -> None:
         """Apply every source-specific domain admission policy."""
         hooks = self._trigger_hooks("check_admission")
+        extra = {} if occurrence is None else {"occurrence": occurrence}
         if hooks:
             for hook in hooks:
-                hook(self, record, actor=actor)
+                hook(self, record, actor=actor, **extra)
         else:
-            Trigger.check_admission(self, record, actor=actor)
+            Trigger.check_admission(self, record, actor=actor, **extra)
+
+    def next_occurrence(self, after: datetime) -> datetime | None:
+        """Return this schedule's first occurrence strictly after ``after``, or ``None`` once the rule ends."""
+        if self.recurrence_start is None:
+            return None
+        return Recurrence(self.recurrence).get_occurrence_after(
+            self.recurrence_start, after, zone=self.recurrence_zone,
+        )
+
+    def due_occurrences(self, until: datetime) -> list[datetime]:
+        """Return the occurrences from the cursor up to and including ``until``, at most one page.
+
+        :attr:`next_occurrence_at` is the first of them; a longer catch-up resumes
+        next tick from the cursor the caller moves past the last one returned.
+        """
+        cursor = self.next_occurrence_at
+        if cursor is None or cursor > until or self.recurrence_start is None:
+            return []
+        following = Recurrence(self.recurrence).occurrences_after(
+            self.recurrence_start, cursor, until, zone=self.recurrence_zone, limit=SCHEDULE_PAGE_LIMIT - 1,
+        )
+        return [cursor, *following]
+
+    def validate_enablement(self, moment: datetime) -> datetime | None:
+        """Refuse a schedule that would never run or could not start its workflow; return its first occurrence.
+
+        A schedule must occur after ``moment``, which refuses a one-off start already
+        past and an ended or never-matching rule, and its workflow must accept the
+        input it would be admitted with. A record source returns ``None``.
+        """
+        if not self.source_class.scheduled:
+            return None
+        first = self.next_occurrence(moment)
+        if first is None:
+            raise ValidationError(
+                "The schedule never occurs after now: its start has passed, its rule has ended, "
+                "or its rule matches no date."
+            )
+        published = self.workflow.published
+        if published is not None:
+            published.definition.validate_input(self.admission_input(None, occurrence=first))
+        return first
+
+    def rule_fields(self) -> tuple[str, ...]:
+        """Name the fields that state this trigger's rule: its record scope and condition, or its schedule.
+
+        Changing one disables an enabled trigger (:meth:`clean`); ``workflow`` is never changed.
+        """
+        return (
+            "condition", "source", "model_label", "recurrence", "recurrence_start", "recurrence_zone",
+            *self.source_class.scope_fields,
+        )
+
+    def changes_rule_of(self, stored: Trigger) -> bool:
+        """Whether this trigger states a rule other than ``stored``'s, the row as committed.
+
+        ``model_label`` is compared as :meth:`clean` stores it, so a caller may ask
+        before cleaning: a resource load keeps the activation of a trigger whose
+        rule it re-applies unchanged.
+        """
+        for name in self.rule_fields():
+            field = self._meta.get_field(name)
+            if not isinstance(field, models.Field):
+                raise ImproperlyConfigured(f"Trigger configuration {name!r} must be a forward field.")
+            value = self._stored_model_label() if name == "model_label" else getattr(self, field.attname)
+            if value != getattr(stored, field.attname):
+                return True
+        return False
+
+    def _stored_model_label(self) -> str:
+        """Return ``model_label`` as it is stored: blank for a fixed source, else Django's canonical label."""
+        return "" if self.source_class.model_label else ModelLabelField.normalize(self.model_label)
 
     def clean(self) -> None:
         """Validate authoring and require disabling before changing an enabled rule."""
         super().clean()
-        self.model_label = "" if self.source_class.model_label else ModelLabelField.normalize(self.model_label)
+        self.model_label = self._stored_model_label()
         self.validate_configuration()
         previous = type(self).system_queryset().filter(pk=self.pk).first() if self.pk else None
+        # Engine-owned activation facts come from the stored row, never from a stale instance.
         self.granted_targets = previous.granted_targets if previous is not None else []
+        self.enabled_at = previous.enabled_at if previous is not None else None
+        self.next_occurrence_at = previous.next_occurrence_at if previous is not None else None
         if previous is not None and self.workflow_id != previous.workflow_id:
             raise ValidationError("A trigger's workflow cannot be changed.")
         if self.enabled and (previous is None or not previous.enabled):
             raise ValidationError("Enable triggers through the manager action.")
-        fields = ("condition", "source", "model_label", *self.source_class.scope_fields)
-        if previous is not None:
-            for name in fields:
-                field = self._meta.get_field(name)
-                if not isinstance(field, models.Field):
-                    raise ImproperlyConfigured(f"Trigger configuration {name!r} must be a forward field.")
-                if getattr(self, field.attname) != getattr(previous, field.attname):
-                    if previous.enabled and self.enabled:
-                        raise ValidationError("Disable the trigger before editing its rule.")
-                    self.disabled_reason = "Trigger configuration changed; enable it again."
-                    break
+        if previous is not None and self.changes_rule_of(previous):
+            if previous.enabled and self.enabled:
+                raise ValidationError("Disable the trigger before editing its rule.")
+            self.disabled_reason = "Trigger configuration changed; enable it again."
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Validate native saves as well as resource writes."""
         with transaction.atomic():
-            if self.pk:
-                type(self).objects.lock_grants(self.workflow_id)
             previous = None
             if not self._state.adding:
-                previous = type(self).system_queryset().filter(pk=self.pk).lock_if_supported(no_key=True).get()
+                previous = type(self).objects.lock_stored(self)
+            elif self.pk:
+                type(self).objects.lock_grants(self.workflow_id)
             self.clean()
             self.workflow.require_access("write", self.actor())
-            if not self.enabled and kwargs.get("update_fields") is not None:
-                kwargs["update_fields"] = {*kwargs["update_fields"], "enabled", "disabled_reason"}
+            if not self.enabled:
+                self.enabled_at = self.next_occurrence_at = None
+                if kwargs.get("update_fields") is not None:
+                    kwargs["update_fields"] = {
+                        *kwargs["update_fields"], "enabled", "disabled_reason", "enabled_at", "next_occurrence_at",
+                    }
             super().save(*args, **kwargs)
+            if previous is not None and previous.enabled and not self.enabled:
+                apps.get_model("workflows", "TriggerEvent").objects.skip_pending_occurrences(self)
             if previous is not None and previous.granted_targets and not self.enabled:
                 type(self).objects.reconcile_grants(self, ())
 
     def __str__(self) -> str:
-        """Identify the source and its model's reader-facing noun."""
+        """Identify the source and its model's reader-facing noun, or a schedule's rule."""
         try:
             source_class = self.source_class
             source = source_class.display_label()
+            if source_class.scheduled:
+                return f"{source}: {self.recurrence}" if self.recurrence else source
             model = source_class.model(self)
         except (ImproperlyConfigured, ValidationError):
             source = str(self.source)
@@ -1524,20 +1764,32 @@ class Trigger(ImplementationChoicesMixin, ResourceLoadMixin, AngeeDataModel, con
 
         abstract = True
         rebac_resource_type = "workflows/trigger"
+        indexes = [models.Index(
+            fields=("next_occurrence_at",), condition=models.Q(enabled=True, next_occurrence_at__isnull=False),
+            name="workflows_trigger_cursor",
+        )]
 
 
 class TriggerEvent(RecordRefMixin, AngeeDataModel, concrete=True):
-    """One retained admission fact per trigger and concrete record reference."""
+    """One retained admission fact per trigger and concrete record reference, or per schedule occurrence.
+
+    An occurrence row names no record. Only the latest due occurrence awaits
+    admission; earlier ones are skipped, never admitted.
+    """
 
     merge_policy = MergePolicy.KEEP
     sqid_prefix = "wfe_"
     trigger = models.ForeignKey("workflows.Trigger", on_delete=models.PROTECT, related_name="events")
-    record_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT)
-    record_object_id = models.PositiveBigIntegerField()
+    record_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, null=True, blank=True)
+    record_object_id = models.PositiveBigIntegerField(null=True, blank=True)
     record = GenericForeignKey("record_content_type", "record_object_id")
+    occurs_at = models.DateTimeField(null=True, blank=True)
+    """The schedule occurrence this row admits; record rows leave it empty."""
     changed_at = models.DateTimeField(db_default=Now())
     evaluated_at = models.DateTimeField(null=True, blank=True)
     admitted_at = models.DateTimeField(null=True, blank=True)
+    skipped_at = models.DateTimeField(null=True, blank=True)
+    """When a later due occurrence superseded this one before admission."""
     rejection = DiagnosticTextField(blank=True, default="")
     objects = TriggerEventManager()
 
@@ -1552,11 +1804,22 @@ class TriggerEvent(RecordRefMixin, AngeeDataModel, concrete=True):
         rebac_resource_type = "workflows/trigger_event"
         constraints = [models.UniqueConstraint(
             fields=("trigger", "record_content_type", "record_object_id"), name="workflows_trigger_record_unique",
+        ), models.UniqueConstraint(
+            fields=("trigger", "occurs_at"), condition=models.Q(occurs_at__isnull=False),
+            name="workflows_trigger_occurrence_unique",
         ), models.CheckConstraint(
             condition=models.Q(admitted_at__isnull=True) | models.Q(evaluated_at__isnull=False),
             name="workflows_event_admission_evaluated",
+        ), models.CheckConstraint(
+            condition=(
+                models.Q(occurs_at__isnull=True, record_content_type__isnull=False, record_object_id__isnull=False,
+                         skipped_at__isnull=True)
+                | (models.Q(occurs_at__isnull=False, record_content_type__isnull=True, record_object_id__isnull=True)
+                   & (models.Q(skipped_at__isnull=True) | models.Q(admitted_at__isnull=True)))
+            ),
+            name="workflows_event_record_or_occurrence",
         )]
         indexes = [models.Index(
-            fields=("changed_at", "id"), condition=models.Q(admitted_at__isnull=True),
+            fields=("changed_at", "id"), condition=models.Q(admitted_at__isnull=True, skipped_at__isnull=True),
             name="workflows_event_pending",
         )]

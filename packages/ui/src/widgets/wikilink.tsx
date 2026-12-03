@@ -15,8 +15,8 @@ export interface WikilinkTarget {
   broken: boolean;
 }
 
-/** Resolve a `[[target]]` to its navigation, supplied by the host. */
-export type WikilinkResolver = (target: string) => WikilinkTarget;
+/** Resolve the title and optional fragment of a native wikilink. */
+export type WikilinkResolver = (target: string, fragment?: string) => WikilinkTarget;
 
 const WikilinkContext = createContext<WikilinkResolver | null>(null);
 

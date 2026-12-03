@@ -19,7 +19,6 @@ from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet, TrashMixin, TrashQuerySet
 from angee.base.permissions import effective_rebac_definition, require_rebac_queryset
-from angee.dashboards.resources import DashboardResource
 from angee.graphql.access import is_gated_read_axis
 from angee.graphql.data.hasura import declared_hasura_resource_fields
 from angee.graphql.introspection import FieldPathError, require_field_for_path
@@ -27,6 +26,7 @@ from angee.provenance.context import changeset, changeset_model, require_changes
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
+from angee.resources.loader import BaselineResource
 from angee.resources.mixins import ResourceLoadMixin
 
 DASHBOARD_SCHEMA_VERSION = 1
@@ -177,21 +177,26 @@ def canonical_dashboard_snapshot(value: Any) -> dict[str, Any]:
         data = raw.get("data")
         if not isinstance(data, dict) or data.get("shape") not in {"value", "series", "rows", "none", "resourceView"}:
             raise ValidationError({"snapshot": f"{path}.data has an invalid shape."})
-        if data["shape"] == "resourceView":
-            if set(data) != {"shape", "preset"} or not isinstance(data.get("preset"), str) or not data["preset"]:
-                raise ValidationError({"snapshot": f"{path}.data requires a resource-view preset."})
-            route = raw["options"].get("fullViewRoute")
-            if not isinstance(route, str) or not route.strip():
-                raise ValidationError({"snapshot": f"{path}.options.fullViewRoute is required."})
-        elif data["shape"] == "none":
+        shape = data["shape"]
+        if raw["kind"] == "authored" or (shape == "none" and "binding" in data):
             binding = data.get("binding")
             if (
-                set(data) != {"shape", "binding"}
+                shape != "none"
+                or set(data) != {"shape", "binding"}
                 or not isinstance(binding, dict)
                 or set(binding) != {"dashboardKey", "widgetId"}
                 or not all(isinstance(binding.get(key), str) and binding[key] for key in ("dashboardKey", "widgetId"))
             ):
                 raise ValidationError({"snapshot": f"{path}.data requires a binding and no source."})
+        elif shape == "none":
+            if set(data) != {"shape"}:
+                raise ValidationError({"snapshot": f"{path}.data accepts only shape for source-free widgets."})
+        elif shape == "resourceView":
+            if set(data) != {"shape", "preset"} or not isinstance(data.get("preset"), str) or not data["preset"]:
+                raise ValidationError({"snapshot": f"{path}.data requires a resource-view preset."})
+            route = raw["options"].get("fullViewRoute")
+            if not isinstance(route, str) or not route.strip():
+                raise ValidationError({"snapshot": f"{path}.options.fullViewRoute is required."})
         elif (
             set(data) != {"shape", "source"}
             or not isinstance(data.get("source"), dict)
@@ -574,13 +579,13 @@ class DashboardManager[DashboardT: Dashboard](_DashboardManagerBase[DashboardT])
         name: str = "",
         description: str = "",
     ) -> DashboardT:
-        canonical = canonical_dashboard_snapshot(snapshot)
-        validate_dashboard_queries(canonical)
         actor = current_actor()
         if actor is None:
             raise PermissionDenied("Dashboard snapshots require an acting user.")
         if scope not in {"personal", "addon", "resource"}:
             raise ValidationError({"scope": "Unknown dashboard scope."})
+        # The caller's widget queries are validated once their write is decided, never before.
+        canonical: dict[str, Any] | None = None
         with transaction.atomic(), system_context(reason="dashboards.save_snapshot"):
             current = None
             if persisted_id is not None:
@@ -612,6 +617,8 @@ class DashboardManager[DashboardT: Dashboard](_DashboardManagerBase[DashboardT])
                 )
                 if current is not None:
                     raise DashboardConflictError(current.revision)
+                canonical = canonical_dashboard_snapshot(snapshot)
+                validate_dashboard_queries(canonical)
                 current = self.model(
                     owner=owner,
                     scope=scope,
@@ -632,6 +639,9 @@ class DashboardManager[DashboardT: Dashboard](_DashboardManagerBase[DashboardT])
                 raise PermissionDenied("Scoped dashboards can only be edited by their owner.")
             if not current.with_actor(actor).has_access("write"):
                 raise PermissionDenied("You cannot edit this dashboard.")
+            if canonical is None:
+                canonical = canonical_dashboard_snapshot(snapshot)
+                validate_dashboard_queries(canonical)
             widget_model = current._meta.get_field("widgets").related_model
             assert widget_model is not None and issubclass(widget_model, DashboardWidget)
             existing_widgets = {
@@ -709,11 +719,11 @@ class Dashboard(
 ):
     """One installed baseline or actor-owned complete dashboard snapshot."""
 
-    resource_class = DashboardResource
+    resource_class = BaselineResource
     immutable_fields = ("is_baseline",)
     sqid_prefix = "dsh_"
     rebac_grantable = {"viewer": "share", "editor": "share"}
-    history_relations = ("widgets",)
+    owned_relations = ("widgets",)
 
     class DashboardScope(models.TextChoices):
         PERSONAL = "personal", "Personal"

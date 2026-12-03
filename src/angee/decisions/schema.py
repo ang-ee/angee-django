@@ -16,7 +16,6 @@ from strawberry.scalars import JSON
 from strawberry_django.auth.utils import get_current_user
 
 from angee.base.pagination import clamp_page_size
-from angee.base.prefetch import prefetched
 from angee.graphql.actions import ActionResult, action_guard, authorized_permission_target
 from angee.graphql.capabilities import permission_expression, permissions_field
 from angee.graphql.data.hasura import (
@@ -40,18 +39,16 @@ from angee.iam.schema import UserType
 Decision = apps.get_model("decisions", "Decision")
 DecisionRecord = apps.get_model("decisions", "DecisionRecord")
 
-_CONCERN_RECORDS = "_decision_concern_records"
-_CONCERN_TARGET = "_decision_concern_target"
-
-
 def _concern_records(info: strawberry.Info) -> models.Prefetch:
-    """Batch readable concern links and their targets once per referenced type."""
+    """The reader's batch of readable concern links and targets (``Decision.concern_records_prefetch``)."""
 
-    actor = get_current_user(info)
-    links = DecisionRecord.objects.with_actor(actor).select_related("content_type").prefetch_related(
-        DecisionRecord.record_targets_prefetch(actor, to_attr=_CONCERN_TARGET),
-    )
-    return models.Prefetch("records", queryset=links, to_attr=_CONCERN_RECORDS)
+    return Decision.concern_records_prefetch(get_current_user(info))
+
+
+def _contexts(info: strawberry.Info) -> models.Prefetch:
+    """The reader's batch of the listed questions' contexts (``Decision.contexts_prefetch``)."""
+
+    return Decision.contexts_prefetch(get_current_user(info))
 
 
 @strawberry_django.type(DecisionRecord)
@@ -75,41 +72,59 @@ class DecisionType(AngeeNode):
     kind_label: str = strawberry_django.field(only=["kind"])
     requester: UserType | None = actor_scoped_to_one("requester")
     assignees: list[UserType] = actor_scoped_to_many("assignees")
-    context: JSON
     proposal: JSON
     records: list[DecisionRecordType] = actor_scoped_to_many("records")
     verdict: JSON | None
     verdict_values: JSON | None
-    verdict_label: str = strawberry_django.field(only=["verdict", "proposal"])
+    verdict_label: str = strawberry_django.field(only=["verdict", "proposal", "superseded_by"])
     answered_by: UserType | None = actor_scoped_to_one("answered_by")
     answered_at: auto
+    answer_note: auto
+    withdrawal_reason: auto
+    superseded_by: DecisionType | None = actor_scoped_to_one("superseded_by")
+    due_at: auto
+    remind_after: auto
+    reminded_at: auto
     revision: auto
     created_at: auto
     updated_at: auto
     display_name: str = strawberry_django.field(resolver=AngeeNode.display_name, only=["kind"])
     is_open: bool = strawberry_django.field(only=["verdict"])
+    is_overdue: bool = strawberry_django.field(only=["verdict", "due_at"])
     permissions = permissions_field(("act",))
+
+    @strawberry_django.field(only=["context"], prefetch_related=[_contexts])
+    def context(self, info: strawberry.Info) -> JSON:
+        """The question's context as this reader is shown it (``Decision.context_for``), never the stored one whole."""
+        return cast(Any, self).context_for(get_current_user(info)).model_dump(mode="json")
+
+    @strawberry_django.field(only=["answered_for"])
+    def answered_for(self, info: strawberry.Info) -> JSON | None:
+        """The record the answer was given for, shown only to a reader of that record."""
+        return cast(Any, self).readable_answered_for(get_current_user(info))
+
+    @strawberry_django.field(only=["answer_evidence"])
+    def answer_evidence(self, info: strawberry.Info) -> list[JSON]:
+        """The answer's evidence references whose records this reader may read."""
+        return cast(Any, self).readable_answer_evidence(get_current_user(info))
 
     @strawberry_django.field(only=["id"], prefetch_related=[_concern_records])
     def concerns_label(self, info: strawberry.Info) -> str:
-        """The readable records this question concerns, by their own labels (a bill number, a supplier).
-
-        Lists batch concern targets by type through their native read scope. A
-        question loaded another way uses the same prefetch for its own concerns.
-        """
-        links = prefetched(cast(Any, self), _CONCERN_RECORDS, lambda: _concern_records(info))
-        return "; ".join(str(target) for link in links if (target := getattr(link, _CONCERN_TARGET)) is not None)
+        """The readable records this question concerns, by their own labels (``Decision.concern_labels``)."""
+        return "; ".join(cast(Any, self).concern_labels(get_current_user(info)))
 
 
 _DECISIONS = hasura_model_resource(
     DecisionType, model=Decision, name="decisions",
-    filterable=["id", "kind", "assignees", "requester", "is_open", "can_act",
+    filterable=["id", "kind", "assignees", "requester", "is_open", "is_overdue", "can_act", "due_at",
                 *declared_hasura_resource_fields(Decision, "hasura_filterable_fields")],
-    sortable=["id", "created_at"], aggregatable=["id"], groupable=["kind"],
+    record_search_fields=("kind",),
+    sortable=["id", "created_at", "due_at"], aggregatable=["id"], groupable=["kind"],
     insert=False, update=False, delete=False,
     field_id_decode={"assignees": public_pk_decoder(Decision._meta.get_field("assignees").related_model)},
     filter_expressions={
         "is_open": Decision.objects.open_expression(),
+        "is_overdue": Decision.objects.overdue_expression(),
         "can_act": partial(permission_expression, name="act"),
     },
 )
@@ -142,10 +157,14 @@ class DecisionMutation:
     @action_guard("Could not decide.", camel_case_keys=False, result_type=DecideResult)
     def decide(
         self, info: strawberry.Info, id: PublicID, chosen: list[str], revision: int, values: JSON | None = None,
+        on_behalf_of: JSON | None = None, evidence: JSON | None = None, note: str = "",
     ) -> DecideResult:
         decision = authorized_permission_target(info, Decision, id, "act")
         actor = get_current_user(info)
-        answered = decision.decide(actor=actor, revision=revision, chosen=chosen, values=values)
+        answered = decision.decide(
+            actor=actor, revision=revision, chosen=chosen, values=values,
+            on_behalf_of=on_behalf_of, evidence=evidence or (), note=note,
+        )
         return DecideResult(ok=True, message="Decision recorded.", id=answered.sqid, decision_row=answered)
 
 

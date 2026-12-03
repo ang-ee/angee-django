@@ -1,4 +1,4 @@
-import { createNamespaceT } from "@angee/ui";
+import { createNamespaceT } from "@angee/ui/i18n";
 
 // English fallback strings for the integrate addon's hard-coded UI copy. The host
 // runtime owns the active translations; these are the defaults used when a key is
@@ -7,13 +7,31 @@ import { createNamespaceT } from "@angee/ui";
 // The addon that owns a vendor owns its connect label; this addon supplies
 // optional generic defaults and the shared authorization dialog copy.
 export const enIntegrateMessages: Record<string, string> = {
+  "credentials.action.replaceSecret": "Replace secret",
+  "credentials.replace.confirmTitle": "Replace this credential's secret?",
+  "credentials.replace.confirmBody": "Attached integrations will use the new material. Cached tokens will be discarded.",
   "connect.action": "Connect",
   "connect.reconnect": "Reconnect",
   "connect.connected": "Connection saved",
   "connect.startError": "Could not start authorization",
+  "connectWithAccount.account": "Account",
+  "connectWithAccount.use": "Use this account",
+  "connectWithAccount.empty": "No connected account can read this source yet.",
+  "connectWithAccount.unconfigured": "This connection isn't configured yet. An administrator must set up its OAuth client.",
+  "connectWithAccount.configure": "Set up OAuth providers",
+  "connectWithAccount.connect": "Connect another account",
+  "connectWithAccount.submit": "Connect",
+  "connectWithAccount.submitting": "Connecting…",
   "connection.retryDiscovery": "Retry discovery",
   "connection.test": "Test connection",
-  "sync.runStage": "Last run",
+  "sync.status": "Sync status",
+  "sync.activity": "Current activity",
+  "sync.observedCount": "Records observed",
+  "sync.currentCount": "Records current",
+  "sync.nextSync": "Next scheduled sync",
+  "sync.runStage": "Run stage",
+  "sync.lastRunItems": "Items in last successful run",
+  "sync.lastCompleted": "Last successful sync",
   "sync.diagnostics": "Diagnostics",
   "streams.source": "Source",
   "streams.problem": "Problem",
@@ -81,6 +99,7 @@ export const enIntegrateMessages: Record<string, string> = {
   "webhooks.filters": "Filters",
   "webhooks.sendTest": "Send test event",
   "webhooks.rotateSecret": "Rotate secret",
+  "webhooks.rotateConfirmBody": "This replaces the signing secret. Update your receivers with the new secret so they can verify future deliveries.",
   "webhooks.rotateFailed": "Could not rotate the signing secret.",
   "webhooks.newSecretTitle": "New signing secret",
   "webhooks.newSecretBody": "Copy this now — it is shown only once.",
@@ -90,6 +109,7 @@ export const enIntegrateMessages: Record<string, string> = {
   // Integrate owns outbound account connection; login copy belongs to its login addon.
   // OAuth providers page — form-section labels and actions.
   "providers.group.client": "Client",
+  "providers.clientCredentialProblem": "Why this client cannot connect",
   "providers.group.endpoints": "Endpoints",
   "providers.group.behavior": "Behavior",
   "providers.group.scopes": "Scopes",
@@ -117,10 +137,18 @@ export const enIntegrateMessages: Record<string, string> = {
   "credentials.create.kind": "Kind",
   "credentials.create.kind.staticToken": "Static token",
   "credentials.create.kind.sshKey": "SSH key",
+  "credentials.create.kind.jwtBearer": "JWT bearer (signing key)",
   "credentials.create.apiToken": "API token",
+  "credentials.create.username": "Username",
+  "credentials.create.password": "Password",
+  "credentials.create.appId": "Application ID",
+  "credentials.create.appSecret": "Application secret",
   "credentials.create.apiTokenPlaceholder": "Paste the static token",
   "credentials.create.privateKey": "Private key",
   "credentials.create.privateKeyPlaceholder": "Paste the private key (PEM)",
+  "credentials.create.keyFile": "Key file",
+  "credentials.create.keyFilePlaceholder":
+    "Paste the provider's JSON key file, such as a Google service-account key",
   "credentials.group.health": "Health",
   "credentials.action.refresh": "Refresh token",
   "credentials.refresh.done": "Token refreshed.",

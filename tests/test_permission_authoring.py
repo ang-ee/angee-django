@@ -7,6 +7,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from angee.base.testing.host import render_project_entrypoint
+
 
 def test_tags_initial_migration_can_be_authored_without_rebac_tables(tmp_path: Path) -> None:
     """Model checks consume the compiled schema while the database is empty."""
@@ -19,10 +21,9 @@ def test_tags_initial_migration_can_be_authored_without_rebac_tables(tmp_path: P
         "COMPOSE_OUTPUT_MODULE: runtime\n"
         "DATABASES:\n  default:\n    ENGINE: django.db.backends.sqlite3\n    NAME: ':memory:'\n",
     )
-    template = source / "templates/projects/web/template"
-    (tmp_path / "settings.py").write_text((template / "settings.py").read_text())
+    (tmp_path / "settings.py").write_text(render_project_entrypoint(source, "settings.py"))
     (tmp_path / "manage.py").write_text(
-        (template / "manage.py.jinja").read_text().replace("{{ project_name }}", "permission-authoring"),
+        render_project_entrypoint(source, "manage.py", project_name="permission-authoring"),
     )
     environment = {
         key: value

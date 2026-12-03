@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { useState } from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { expect, test, vi } from "vitest";
 import { createUiTestProviders } from "../testing";
 import { RelationPicker } from "../views/relation/RelationPicker";
 import { FilterClauseEditor, FilterClauseRow, type FilterClauseDraft, type FilterClauseField } from "./FilterClauseEditor";
@@ -11,7 +11,6 @@ const fields: readonly FilterClauseField[] = [
   { id: "name", label: "Name", type: "text", operators: ["iContains", "exact", "isNull"] },
   { id: "count", field: "item_count", label: "Count", type: "number", operators: ["gte", "exact"] },
 ];
-afterEach(cleanup);
 async function choose(label: string, option: string) {
   fireEvent.click(screen.getByLabelText(label));
   const item = await screen.findByRole("option", { name: option });
@@ -38,6 +37,17 @@ test("submits typed values from the keyboard and preserves zero", async () => {
   fireEvent.keyDown(screen.getByLabelText("Filter value"), { key: "Enter" });
   expect(onSubmit).toHaveBeenCalledWith({ field: "item_count", operator: "exact", value: 0, type: "number" });
   expect((screen.getByLabelText("Filter value") as HTMLInputElement).value).toBe("");
+});
+
+test("a time field edits through the native time control and submits its clock", () => {
+  const onSubmit = vi.fn();
+  render(<FilterClauseEditor fields={[{ id: "starts", label: "Starts", type: "time", scalar: "Time", operators: ["exact", "gte"] }]}
+    onSubmit={onSubmit} />, { wrapper: Provider });
+  const input = screen.getByLabelText<HTMLInputElement>("Filter value");
+  expect(input.type).toBe("time");
+  fireEvent.change(input, { target: { value: "09:30" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  expect(onSubmit).toHaveBeenCalledWith({ field: "starts", operator: "exact", value: "09:30", type: "time" });
 });
 
 test("submits a declared empty selection as an exact blank filter", async () => {

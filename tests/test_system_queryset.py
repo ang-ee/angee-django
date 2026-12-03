@@ -11,14 +11,15 @@ from django.db import connection, models, transaction
 from django.db.models import OuterRef
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
-from rebac import MissingActorError, SubjectRef, system_context
+from rebac import MissingActorError, SubjectRef, actor_context, system_context
 from rebac.managers import TrackedQuerySet
 
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
-from angee.base.permissions import relation_read_queryset, require_rebac_queryset
-from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet
+from angee.base.permissions import reader_queryset, relation_read_queryset, require_rebac_queryset
+from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, row_lock_paths, row_lock_queryset
 from tests.conftest import Drive, File, Integration
+from tests.mtidemo.models import MtiChild
 from tests.tables import model_tables
 
 POSTGRESQL_ONLY = pytest.mark.skipif(
@@ -207,6 +208,25 @@ def test_unscoped_locks_keep_native_base_manager_visibility(system_query_tables:
 
 
 @pytest.mark.django_db(transaction=True)
+def test_a_row_lock_finds_a_row_the_default_manager_hides_and_locks_its_parent_tables(
+    system_query_tables: None,
+) -> None:
+    """``row_lock_queryset`` is the one base-manager row lock: the row and its MTI tables, in either mode."""
+
+    excluded = GuardedSystemQueryThing._base_manager.create(name="excluded", selected=False)
+    with transaction.atomic():
+        assert row_lock_queryset(GuardedSystemQueryThing).get(pk=excluded.pk) == excluded
+        assert not row_lock_queryset(GuardedSystemQueryThing).filter(pk=excluded.pk + 1).exists()
+
+    for no_key in (False, True):
+        query = row_lock_queryset(MtiChild, no_key=no_key).query
+        assert (query.select_for_update, query.select_for_no_key_update, query.select_for_update_of) == (
+            True, no_key, row_lock_paths(MtiChild)
+        )
+    assert len(row_lock_paths(MtiChild)) == 2
+
+
+@pytest.mark.django_db(transaction=True)
 def test_readable_scalar_subquery_infers_fallback_type(system_query_tables: None) -> None:
     """A fallback keeps the selected field type even when its Python value differs."""
 
@@ -274,6 +294,22 @@ def test_an_explicit_none_reader_fails_closed_where_an_omitted_one_reads_ambient
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.usefixtures("system_query_tables")
+def test_optional_reader_pins_an_actor_and_otherwise_uses_ambient_scope() -> None:
+    actor = SubjectRef.of("auth/user", "1")
+    other = SubjectRef.of("auth/user", "2")
+    SystemQueryThing.system_queryset().create(name="private")
+    with system_context(reason="test.reader_queryset"):
+        assert reader_queryset(SystemQueryThing, None).count() == 1
+        assert reader_queryset(SystemQueryThing, actor).actor() == actor
+    with actor_context(other):
+        assert reader_queryset(SystemQueryThing, actor).actor() == actor
+        assert reader_queryset(SystemQueryThing, None).count() == 1
+    with pytest.raises(MissingActorError):
+        reader_queryset(SystemQueryThing, None).count()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.usefixtures("system_query_tables")
 def test_a_relation_read_reads_as_its_source_reads() -> None:
     """``relation_read_queryset``: the source's actor, else the ambient scope; an emptied source reads nothing."""
 
@@ -311,3 +347,26 @@ def test_lock_subject_preparation_keeps_foreign_key_values_and_caches_separate(r
     untouched = row.prepare_lock_subject({})
     assert untouched.vendor_id == original.pk
     assert not field.is_cached(untouched)
+
+
+def test_reader_queryset_preserves_custom_queryset_and_filters():
+    actor = SubjectRef.of("auth/user", "1")
+    source = GuardedSystemQueryThing.objects.filter(name="retained")
+    scoped = reader_queryset(source, actor)
+    assert isinstance(scoped, GuardedSystemQuerySet)
+    assert scoped.actor() == actor
+    assert scoped.query.where == source.query.where
+    with pytest.raises(TypeError, match="name is guarded"):
+        scoped.update(name="refused")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_lock_target_finds_a_row_its_default_manager_hides(system_query_tables: None) -> None:
+    """A push judges whether its written row is still there through the base manager: a hidden row is not gone."""
+
+    from angee.integrate.testing.models import RecordLink
+
+    hidden = GuardedSystemQueryThing._base_manager.create(name="hidden", selected=False)
+    with transaction.atomic(), system_context(reason="tests.integrate.lock_target"):
+        assert RecordLink.objects.lock_target(hidden)
+        assert not RecordLink.objects.lock_target(GuardedSystemQueryThing(pk=hidden.pk + 1))

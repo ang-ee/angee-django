@@ -6,7 +6,6 @@ import shlex
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-import pytest
 from markdown_it import MarkdownIt
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,26 +37,27 @@ def anchors(text: str) -> set[str]:
     return result
 
 
-@pytest.mark.parametrize("document", DOCUMENTS, ids=lambda path: str(path.relative_to(ROOT)))
-def test_local_documentation_links_and_anchors_resolve(document: Path) -> None:
-    destinations = [
-        child.attrGet("href")
-        for token in MarkdownIt().parse(document.read_text())
-        for child in token.children or ()
-        if child.type == "link_open"
-    ]
-    for destination in destinations:
-        assert isinstance(destination, str)
-        link = urlsplit(destination.strip("<>"))
-        # Website-root routes belong to the external documentation site.
-        if link.scheme or link.netloc or link.path.startswith("/"):
-            continue
-        target = (document.parent / unquote(link.path)).resolve() if link.path else document
-        assert target.exists(), f"{document.relative_to(ROOT)} -> {destination}"
-        if link.fragment and target.suffix == ".md":
-            assert unquote(link.fragment) in anchors(target.read_text()), (
-                f"{document.relative_to(ROOT)} -> {destination}"
-            )
+def test_local_documentation_links_and_anchors_resolve() -> None:
+    broken = []
+    for document in DOCUMENTS:
+        destinations = [
+            child.attrGet("href")
+            for token in MarkdownIt().parse(document.read_text())
+            for child in token.children or ()
+            if child.type == "link_open"
+        ]
+        for destination in destinations:
+            assert isinstance(destination, str)
+            link = urlsplit(destination.strip("<>"))
+            # Website-root routes belong to the external documentation site.
+            if link.scheme or link.netloc or link.path.startswith("/"):
+                continue
+            target = (document.parent / unquote(link.path)).resolve() if link.path else document
+            if not target.exists() or (
+                link.fragment and target.suffix == ".md" and unquote(link.fragment) not in anchors(target.read_text())
+            ):
+                broken.append(f"{document.relative_to(ROOT)} -> {destination}")
+    assert not broken, "\n".join(broken)
 
 
 def test_documented_pnpm_recipes_use_existing_scripts_and_safe_slot_invocation() -> None:
@@ -66,11 +66,14 @@ def test_documented_pnpm_recipes_use_existing_scripts_and_safe_slot_invocation()
         json.loads(path.read_text())["name"]: json.loads(path.read_text())
         for path in [*(ROOT / "packages").glob("*/package.json"), ROOT / "examples/e2e/package.json"]
     }
+    fragments = [json.loads(path.read_text()) for path in (ROOT / "src/angee").glob("*/web/package.json")]
     web = ROOT / "templates/projects/web/template/{{ web_path }}/package.json.jinja"
     # The script object is literal JSON; Jinja owns other parts of this template.
     host_scripts, _ = json.JSONDecoder().raw_decode(web.read_text().split('"scripts":', 1)[1].lstrip())
     snippets = re.findall(r"`([^`\n]*\bpnpm [^`\n]*)`", prose(guide))
-    snippets += [line for block in re.findall(r"```sh\n(.*?)\n```", guide, re.DOTALL) for line in block.splitlines()]
+    for block in re.findall(r"```sh\n(.*?)\n```", guide, re.DOTALL):
+        # The shell removes backslash-newline pairs before tokenizing a command.
+        snippets.extend(block.replace("\\\n", "").splitlines())
     checked = set()
     executed = set()
     for snippet in snippets:
@@ -97,6 +100,8 @@ def test_documented_pnpm_recipes_use_existing_scripts_and_safe_slot_invocation()
             selected = [packages[name] for name in filters if name in packages]
             if "./packages/**" in filters:
                 selected = [record for name, record in packages.items() if name.startswith("@angee/")]
+            if all(name.startswith("!") for name in filters):
+                selected = fragments  # A stack-root exclusion selects the composed fragments.
             selected = [record for record in selected if "!" + record["name"] not in filters]
             assert selected, snippet
             assert any(script in record.get("scripts", {}) for record in selected), snippet
@@ -114,9 +119,3 @@ def test_documented_verification_files_exist() -> None:
     assert paths
     for relative in paths:
         assert (ROOT / relative).is_file(), relative
-
-
-def test_stack_documents_the_local_only_permission_backend() -> None:
-    guide = prose((ROOT / "docs/stack.md").read_text())
-    assert re.search(r"local backend is the only supported REBAC permission backend", guide)
-    assert "[REBAC rules](backend/guidelines.md#rebac)" in guide

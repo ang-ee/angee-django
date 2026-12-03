@@ -72,6 +72,7 @@ class ActionResult:
     ) -> JSON | None:
         """Project field-keyed validation messages with caller-selected key casing."""
 
+        # Django ValidationError has error_dict only for field-keyed errors.
         if error is None or not hasattr(error, "error_dict"):
             return None
         field_errors: dict[str, list[str]] = {}
@@ -92,9 +93,11 @@ class ActionResult:
         names the form binds to, and ``NON_FIELD_ERRORS`` (or any key that matches
         no argument) surfaces at form level. Other exceptions and validation errors
         with only non-field messages leave the map empty. ``DomainError`` and
-        ``ValidationError`` codes are preserved when defined. All validation
-        messages supply the banner, regardless of their keys. Target preflights
-        and other exceptions keep the generic summary.
+        ``ValidationError`` codes are preserved when defined. ``message`` joins
+        every validation message, and a settle toast is titled by it; a form that
+        binds ``validation_errors``, and the record bar's toast, show each reason
+        from the map and read ``message`` only when the map carries none. Target
+        preflights and other exceptions keep the generic summary.
         """
 
         validation_errors = (
@@ -107,7 +110,9 @@ class ActionResult:
         return cls(
             ok=False,
             message=message,
-            code=getattr(error, "code", None) if isinstance(error, (DomainError, ValidationError)) else None,
+            code=(error.code if isinstance(error, DomainError)
+                  # Django ValidationError omits code on aggregate errors.
+                  else getattr(error, "code", None) if isinstance(error, ValidationError) else None),
             validation_errors=validation_errors,
         )
 
@@ -251,7 +256,7 @@ def session_user(info: strawberry.Info) -> Any:
         user = get_current_user(info)
     except (AttributeError, KeyError, ValueError) as error:
         raise PermissionDenied("Authentication required.") from error
-    if not getattr(user, "is_authenticated", False):
+    if not (user is not None and user.is_authenticated):
         raise PermissionDenied("Authentication required.")
     return user
 
@@ -296,18 +301,19 @@ def authorized_permission_target(
     id: PublicID,
     permission: str,
     *,
-    narrow: Callable[[models.QuerySet[_ActionTarget]], models.QuerySet[_ActionTarget]] | None = None,
+    shape: Callable[[models.QuerySet[_ActionTarget]], models.QuerySet[_ActionTarget]] | None = None,
 ) -> _ActionTarget:
     """Resolve a target through the exact requested permission scope.
 
-    ``narrow`` lets the verb's owner keep rows another verb owns out of the
-    lookup; a narrowed-away row reads as not found.
+    ``shape`` lets the verb's owner shape the lookup: keep rows another verb
+    owns out of it, a row shaped away reading as not found; or read what the
+    verb needs of the row in the same statement, an annotation.
     """
 
     user = session_user(info)
     scoped: models.QuerySet[_ActionTarget] = require_rebac_queryset(model, actor=user).with_action(permission)
-    if narrow is not None:
-        scoped = narrow(scoped)
+    if shape is not None:
+        scoped = shape(scoped)
     instance = instance_for_id(model, id, queryset=scoped)
     return _require_action_permission(instance, model, id, permission)
 

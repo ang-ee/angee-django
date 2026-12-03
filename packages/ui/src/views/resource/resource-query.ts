@@ -39,21 +39,3 @@ export function filterForTextSearch(
     { OR: activeSearchFields.map((field) => ({ [field]: { iContains: text } })) },
   ));
 }
-
-/** Expand a resource's semantic text term across its query-owned search fields. */
-export function filterForResourceTextSearch(
-  metadata: ModelMetadata | null | undefined,
-  value: unknown,
-): QueryFilter {
-  const filter = Filter.from(value);
-  if (!metadata) return filter.value;
-  const query = ResourceQuery.from(metadata);
-  const textSearchFields = query.textSearchFields();
-  if (textSearchFields.length === 0) return filter.value;
-  return filterForTextSearch(
-    query,
-    filter.value,
-    textSearchFields[0],
-    textSearchFields,
-  );
-}

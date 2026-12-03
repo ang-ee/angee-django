@@ -10,10 +10,10 @@ from django.test import TransactionTestCase
 from rebac import system_context
 from rebac.roles import grant as grant_role
 
+from angee.jobs.testing import capture_task_sends
 from angee.workflows.runner import runner
 from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind
 from angee.workflows.testing.drivers import (
-    capture_tasks,
     deliver_decision_wakes,
     load_workflow,
     register_steps,
@@ -46,7 +46,7 @@ class NoteWorkflowStepTests(TransactionTestCase):
     def setUp(self) -> None:
         """Install the shipped document with captured commit-time transport."""
 
-        capture = capture_tasks()
+        capture = capture_task_sends()
         self.sent = capture.__enter__()
         self.addCleanup(capture.__exit__, None, None, None)
         call_command("rebac", "sync", verbosity=0)

@@ -57,6 +57,7 @@ export interface AuthUser {
   id: string;
   name: string;
   username?: string;
+  hasUsablePassword?: boolean;
   firstName?: string;
   lastName?: string;
   email?: string;
@@ -75,10 +76,9 @@ export interface AuthState {
   viewAs?: RuntimeViewAs;
 }
 
-/** The native Refine identity entry also carries IAM's preview projection. */
+/** The native Refine identity entry also carries IAM's real user during a preview. */
 export interface AuthIdentity extends AuthUser {
   realUser?: AuthUser | null;
-  viewablePeople?: RuntimeViewAs["viewablePeople"];
 }
 
 export type CurrentUserPayload = Omit<
@@ -104,7 +104,7 @@ export interface AngeeAuthProviderOptions extends AngeeHasuraClientOptions {
   loginPath?: string;
   onAuthChange?: () => void;
   queryClient?: QueryClient;
-  /** Console IAM owns real_user and viewable_people; public IAM owns login. */
+  /** Console IAM owns the identity read with real_user; public IAM owns login. */
   identityClient?: AngeeHasuraClientOptions;
   /** The composition's `requires` refs; the identity read asks `current_user.permitted` which it holds. */
   requires?: readonly string[];
@@ -215,17 +215,13 @@ export function createAngeeAuthProviderFromRequest(
       }
     },
     async getIdentity() {
-      // The read that yields the identity asks which `requires` refs it holds: the console read when one follows.
-      const payload = await currentUser(options.identityRequest ? [] : refs);
-      if (!payload || !options.identityRequest) return currentUserToAuthState(payload).user;
-      // viewable_people requires a session: never send the console read for an
-      // anonymous login page. Both reads live in Refine's one identity query.
+      // One read yields the identity and which `requires` refs it holds; the console's also names the real user.
+      if (!options.identityRequest) return currentUserToAuthState(await currentUser(refs)).user;
       const identity = await options.identityRequest(AngeeViewAsIdentityDocument, { refs });
       const user = currentUserToAuthState(currentUserPayload(identity.current_user)).user;
       return user ? {
         ...user,
         realUser: currentUserToAuthState(currentUserPayload(identity.real_user)).user,
-        viewablePeople: identity.viewable_people,
       } satisfies AuthIdentity : null;
     },
     async getPermissions() {
@@ -296,8 +292,8 @@ export function createAngeeAuthProviderFromRequest(
  * answer. A `"static"` read returns even an invalidated answer; the mounted
  * observer keeps these options' `staleTime: Infinity`, so it is the one that
  * re-reads an invalidated entry, and the host's `onAuthChange` reset leaves a
- * login or logout nothing to reuse.
- * Its public session read gates the console-only preview projection.
+ * login or logout nothing to reuse. It is one read, the console's when the app
+ * has a console schema; the view-as picker's people are a read of their own.
  * `staleTime: Infinity` keeps warm navigations from
  * re-issuing it — refine's `useInvalidateAuthStore` (login/logout and preference
  * writes) refreshes the entry, a live preference delivery writes its document
@@ -502,6 +498,14 @@ export function UserPreferencesProvider({
     },
     [queryClient, queue, userId],
   );
+  useSubscription({
+    channel: `angee/user-preferences/${userId}`,
+    params: { models: USER_PREFERENCES_LIVE_MODELS },
+    types: ["updated"],
+    enabled: userId !== null && !previewBlocked,
+    onLiveEvent: onPreferencesChange,
+    meta: { dataProviderName },
+  });
 
   useEffect(() => {
     queue.open();
@@ -533,41 +537,9 @@ export function UserPreferencesProvider({
   );
   return (
     <UserPreferencesContext.Provider value={value}>
-      {userId && !previewBlocked ? (
-        <UserPreferencesSubscription
-          key={userId}
-          userId={userId}
-          dataProviderName={dataProviderName}
-          onLiveEvent={onPreferencesChange}
-        />
-      ) : null}
       {children}
     </UserPreferencesContext.Provider>
   );
-}
-
-interface UserPreferencesSubscriptionProps {
-  userId: string;
-  dataProviderName?: string;
-  onLiveEvent: (event: LiveEvent) => void;
-}
-
-function UserPreferencesSubscription({
-  userId,
-  dataProviderName,
-  onLiveEvent,
-}: UserPreferencesSubscriptionProps): null {
-  // Refine's subscription effect re-subscribes only when ``enabled`` changes;
-  // the actor-keyed child remount makes the user-bound callback honest.
-  useSubscription({
-    channel: `angee/user-preferences/${userId}`,
-    params: { models: USER_PREFERENCES_LIVE_MODELS },
-    types: ["updated"],
-    enabled: true,
-    onLiveEvent,
-    meta: { dataProviderName },
-  });
-  return null;
 }
 
 /**
@@ -617,6 +589,7 @@ export function currentUserToAuthState(
     email: payload.email || undefined,
     isStaff: payload.isStaff,
     isActive: payload.isActive,
+    hasUsablePassword: payload.hasUsablePassword ?? undefined,
     preferences: payload.preferences,
     roles: payload.roleRefs,
     permitted: payload.permitted,

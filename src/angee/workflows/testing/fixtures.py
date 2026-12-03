@@ -11,21 +11,14 @@ from django.contrib.auth import get_user_model
 from rebac import system_context
 from rebac.roles import grant as grant_role
 
+from angee.jobs.testing import capture_tasks as capture_tasks
 from angee.workflows.steps import Step
 from angee.workflows.testing.drivers import RunFactory, register_steps
-from angee.workflows.testing.drivers import capture_tasks as capture_task_sends
 
 
 @pytest.fixture
-def capture_tasks() -> Iterator[list[tuple[str, dict[str, Any]]]]:
-    """Capture task sends after real commits for the duration of a test."""
-    with capture_task_sends() as sent:
-        yield sent
-
-
-@pytest.fixture
-def execution(composed_tables: None, capture_tasks: list[tuple[str, dict[str, Any]]]) -> tuple[Any, list[Any]]:
-    """Provide an acting administrator and sends captured after real commits."""
+def execution(db: None, capture_tasks: list[tuple[str, dict[str, Any]]]) -> tuple[Any, list[Any]]:
+    """Provide an acting administrator and the ``capture_tasks`` list of sends."""
 
     with system_context(reason="workflows.testing execution actor"):
         actor = get_user_model().objects.create_user(username="workflow-runner")

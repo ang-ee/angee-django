@@ -11,9 +11,11 @@ A record type accepts attachments once its owner declares it on
 by the edge's `target`, unioned into `target_write`, so attaching requires write
 on the record and an undeclared type is refused. To enable record-scoped uploads
 as well, declare a reverse `GenericRelation` on the canonical, REBAC-typed record
-owner and contribute a matching read/write arm to `storage/file`. The relation
-path must target that model, and the arm must filter `visibility: record`. For
-example, if `example/record` owns the canonical row:
+owner and contribute a matching `read_granted`/`write_granted` arm to
+`storage/file`. The relation path must target that model, and the arm must filter
+`visibility: record`. Storage alone derives `read`, `write` and `share`, which
+withhold a trashed file from everyone who cannot delete it; `storage.E001` refuses
+an arm on those. For example, if `example/record` owns the canonical row:
 
 ```python
 file_attachments = GenericRelation("storage.FileAttachment", related_query_name="example_record")
@@ -27,10 +29,17 @@ definition storage/file_attachment {
 
 definition storage/file {
     relation record: example/record // rebac:field={"path":"attachments__example_record","filters":{"visibility":"record"}}
-    permission read = record->read
-    permission write = record->write
+    permission read_granted = record->read
+    permission write_granted = record->write
 }
 ```
+
+A record-scoped file takes its access from its records. Its drive and folder
+grant nothing, and its owner (the uploader, by default) holds it only while the
+upload is a draft, then manages it only while its records let the owner write it.
+Whoever loses the record therefore loses its record files; besides the records,
+only the file's direct viewers and admins reach it. Widening it back to inherited
+makes its drive, folder and owner count again.
 
 The model owner decides record read/write permissions. Storage checks the
 effective arm before accepting a record upload, `record_files` offers uploads
@@ -59,6 +68,17 @@ uploads and bulk actions), and `FilePreviewFrame` (preview, inline Details and
 the shell's Download/Trash control band, reading its own file). Upload state survives list/record
 navigation, and the shared explorer keeps its mounted tree and selection.
 
+A file's removal is the trash. The `files` resource declares `delete=False`;
+clients use the shared `trash_record` and `restore_record` verbs, both gated by
+the file's `delete` permission. Trashing keeps the row and backend bytes.
+For model callers, `File.delete()` moves the file to the trash and `File.purge()`
+permanently removes it. Folders retain their resource delete surface.
+
 Folders compose the native hierarchy and transferable ownership, scoped to their
 drive. Files, folders and FileAttachment edges retain changeset history; a merge
 can restore an attachment's former target without moving the file's bytes.
+Ready files keep their verified content identity through ordinary model and
+collection writes. Filename and metadata can continue to change. External
+indexing is the native exception for storage that owns a mutable source key.
+It emits `file_content_replacing` under the File row lock before replacing
+bytes, so dependent owners can invalidate evidence in the same transaction.

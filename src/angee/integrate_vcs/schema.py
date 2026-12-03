@@ -10,9 +10,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.utils import timezone
 from strawberry import auto
-from strawberry.permission import PermissionExtension
 from strawberry.scalars import JSON
-from strawberry.types import get_object_definition
 
 from angee.graphql.actions import ActionResult, action_target
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, hasura_model_resource, public_pk_decoder
@@ -54,10 +52,6 @@ class VcsBridgeType(IntegrationLabelMixin, BridgeSyncStatusMixin, AngeeNode):
     lifecycle: auto
     runtime_status: auto
     config: JSON
-    last_sync_completed_at: auto
-    last_sync_summary: JSON
-    sync_error: auto
-    sync_progress: JSON
     created_at: auto
     updated_at: auto
 
@@ -141,6 +135,7 @@ _VCS_BRIDGE_RESOURCE = hasura_model_resource(
     name="vcs_bridges",
     filterable=[
         "id",
+        "display_name",
         "vendor",
         "backend_class",
         "lifecycle",
@@ -148,6 +143,7 @@ _VCS_BRIDGE_RESOURCE = hasura_model_resource(
         "sync_stage",
         "updated_at",
     ],
+    record_search_fields=("display_name",),
     sortable=[
         "vendor",
         "backend_class",
@@ -181,7 +177,6 @@ _VCS_BRIDGE_RESOURCE = hasura_model_resource(
         "vendor",
         "credential",
         "account",
-        "backend_class",
         "lifecycle",
         "config",
         "display_name",
@@ -191,6 +186,7 @@ _VCS_BRIDGE_RESOURCE = hasura_model_resource(
         VcsBridge,
         public_id_fields=("vendor", "owner", "credential", "account"),
     ),
+    write_permission_classes=_ADMIN_PERMISSION_CLASSES,
     field_id_decode={
         "vendor": public_pk_decoder(Vendor),
         "owner": public_pk_decoder(get_user_model()),
@@ -198,16 +194,6 @@ _VCS_BRIDGE_RESOURCE = hasura_model_resource(
         "account": public_pk_decoder(ExternalAccount),
     },
 )
-for _field in get_object_definition(_VCS_BRIDGE_RESOURCE.mutation, strict=True).fields:
-    if _field.python_name in (
-        _VCS_BRIDGE_RESOURCE.insert_one_root,
-        _VCS_BRIDGE_RESOURCE.update_by_pk_root,
-    ):
-        _field.extensions.append(
-            PermissionExtension(
-                permissions=[permission() for permission in _ADMIN_PERMISSION_CLASSES],
-            )
-        )
 
 _REPOSITORY_RESOURCE = hasura_model_resource(
     RepositoryType,
@@ -226,7 +212,8 @@ _SOURCE_RESOURCE = hasura_model_resource(
     SourceType,
     model=Source,
     name="sources",
-    filterable=["id", "repository", "kind", "ref", "last_synced_at", "updated_at"],
+    filterable=["id", "path", "repository", "kind", "ref", "last_synced_at", "updated_at"],
+    record_search_fields=("ref", "path"),
     sortable=["repository", "kind", "ref", "path", "last_synced_at", "created_at", "updated_at"],
     aggregatable=["id"],
     groupable=["repository", "repository__name", "kind", "last_synced_at"],

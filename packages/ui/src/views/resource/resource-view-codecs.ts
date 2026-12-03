@@ -1,9 +1,9 @@
-import { isClientRowModel, rowPublicId, type DataResourceMetadata, type ResourceQuery, type ModelMetadata, type Row } from "@angee/metadata";
+import { resourceLifecycle, isClientRowModel, rowPublicId, type DataResourceMetadata, type ModelMetadata, type Row } from "@angee/metadata";
 import type {
-  GroupingState,
   Row as TableRowModel,
   RowSelectionState,
   SortingState,
+  VisibilityState,
 } from "@tanstack/react-table";
 
 import type { ColumnDescriptor } from "../page";
@@ -31,6 +31,7 @@ export function requestedFieldPaths<TRow extends Row>(
   modelMetadata: ModelMetadata | null | undefined,
   laneSource: LaneFieldSource | null | undefined = null,
   groups: readonly ResourceViewGroup[] = [],
+  columnVisibility?: VisibilityState,
 ): readonly string[] {
   // Render-only columns are not real GraphQL fields. When metadata is present,
   // keep only paths whose head belongs to the resource.
@@ -41,6 +42,9 @@ export function requestedFieldPaths<TRow extends Row>(
       : null;
   const query = queryForColumns(columns, modelMetadata, groups);
   const paths = new Set<string>([query.contract.identity.field]);
+  for (const flag of resourceLifecycle(modelMetadata?.resource, modelMetadata).flagFields) {
+    for (const path of (flag ? query.fields[flag]?.row?.paths : undefined) ?? []) paths.add(path);
+  }
   const addSelections = (
     field: string,
     explicit?: readonly string[],
@@ -52,6 +56,7 @@ export function requestedFieldPaths<TRow extends Row>(
     }
   };
   for (const column of columns) {
+    if (columnVisibility?.[column.id ?? column.field] === false) continue;
     addSelections(column.field, column.selectionPaths);
     if (column.sublineColumn) {
       addSelections(column.sublineColumn.field, column.sublineColumn.selectionPaths);
@@ -93,15 +98,6 @@ export function initialResourceSorting(
   if (declared === undefined) return undefined;
   const query = queryForColumns(Object.keys(declared).map((field) => ({ field })), modelMetadata);
   return query.sortFrom(declared).map(({ field, direction }) => ({ id: field, desc: direction === "DESC" }));
-}
-
-export function groupingStateFromResourceGroups<TRow extends object>(
-  groupStack: readonly ResourceViewGroup[],
-  metadata?: ModelMetadata | null,
-  columns: readonly ColumnDescriptor<TRow>[] = [],
-  query?: ResourceQuery,
-): GroupingState {
-  return tableGroupAxes(groupStack, metadata, columns, query).map((axis) => axis.id);
 }
 
 export const EMPTY_SELECTED_IDS: ReadonlySet<string> = new Set();
@@ -166,8 +162,10 @@ function rowGroupFromTableRow<TRow extends Row>(
   const label = groupedRowLabel(row, groupStack, t);
   const path = [...parentPath, label];
   const children = row.subRows.filter((child) => child.getIsGrouped());
+  const value = row.groupingColumnId ? row.getGroupingValue(row.groupingColumnId) : null;
   return {
     key: row.id,
+    identity: value === null || value === undefined || value === "" ? null : String(value),
     label,
     path,
     depth: row.depth,

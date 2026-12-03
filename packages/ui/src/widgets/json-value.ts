@@ -18,16 +18,19 @@ function isPlainObject(input: unknown): input is Record<string, unknown> {
   return prototype === Object.prototype || prototype === null;
 }
 
+/** A JSON scalar: null, a string, a finite number or a boolean.
+ * @kind null
+ * @reason Schema infrastructure: validates serialized runtime contracts.
+ */
+export const JsonScalarSchema = v.union([v.null(), v.string(), v.pipe(v.number(), v.finite()), v.boolean()]);
+
 /** Recursive JSON data contract shared by form specs, widgets, and transports.
  * @kind null
  * @reason Schema infrastructure: validates serialized runtime contracts.
  */
 export const JsonValueSchema: v.GenericSchema<unknown, JsonValue> = v.lazy(() =>
   v.union([
-    v.null(),
-    v.string(),
-    v.pipe(v.number(), v.finite()),
-    v.boolean(),
+    JsonScalarSchema,
     v.array(JsonValueSchema),
     v.pipe(
       v.custom<Record<string, unknown>>(isPlainObject),

@@ -9,6 +9,7 @@ from types import ModuleType
 import pytest
 from django.apps import AppConfig, apps
 from django.core.exceptions import ImproperlyConfigured
+from django.db.models.fields import NOT_PROVIDED
 from django_compose.components import enabled_apps
 
 from angee.base.addons import addon_facts, is_angee_addon
@@ -49,7 +50,7 @@ def test_base_addon_keeps_its_label_and_foreign_django_app_has_no_addon_contract
     assert not is_angee_addon(apps.get_app_config("auth"))
 
 
-def test_resource_manifest_normalizes_tiers_and_entries(monkeypatch) -> None:
+def test_resource_manifest_normalizes_tiers_and_entries() -> None:
     """Resource declarations from the manifest normalize in the resource subsystem."""
 
     config = make_addon(
@@ -113,9 +114,9 @@ def test_projects_demo_graph_keeps_work_optional(with_work: bool) -> None:
 
 
 def test_integrate_config_installs_public_oauth_provider_resources() -> None:
-    """Integrate ships public OAuth clients (OAuth only) without deployment secrets."""
+    """Integrate ships public OAuth clients without deployment secrets; vendor addons ship their own."""
 
-    config = apps.get_app_config("integrate")
+    config = AppConfig.create("angee.integrate")
     manifest = resource_manifest_for(config)
 
     assert manifest["install"] == (
@@ -125,8 +126,8 @@ def test_integrate_config_installs_public_oauth_provider_resources() -> None:
     entry = ResourceEntry.from_declaration(config, "install", manifest["install"][0])
     rows = entry.read_groups()[0].dataset.dict
 
-    assert {row["_xref"] for row in rows} == {"oauth_gemini", "oauth_grok"}
-    anthropic = apps.get_app_config("agents_integrate_anthropic")
+    assert {row["_xref"] for row in rows} == {"oauth_grok"}
+    anthropic = AppConfig.create("angee.agents_integrate_anthropic")
     anthropic_manifest = resource_manifest_for(anthropic)
     declaration = next(item for item in anthropic_manifest["install"]
                        if item["path"] == "resources/install/010_integrate.oauthclient.yaml")
@@ -140,11 +141,10 @@ def test_integrate_config_installs_public_oauth_provider_resources() -> None:
     assert {row["_xref"] for row in rows} == {
         "oauth_anthropic_platform",
         "oauth_anthropic_personal",
-        "oauth_gemini",
         "oauth_grok",
     }
     assert entry.read_groups()[0].model_label == "integrate.oauthclient"
-    assert {row["slug"] for row in rows} == {"anthropic-platform", "anthropic-personal", "gemini", "grok"}
+    assert {row["slug"] for row in rows} == {"anthropic-platform", "anthropic-personal", "grok"}
     rows_by_xref = {row["_xref"]: row for row in rows}
     platform = rows_by_xref["oauth_anthropic_platform"]
     assert platform["provider_type"] == "anthropic"
@@ -179,23 +179,6 @@ def test_integrate_config_installs_public_oauth_provider_resources() -> None:
     assert personal["external_id_claim"] == "account.uuid"
     assert personal["email_claim"] == "account.email_address"
     assert "client_secret" not in personal
-    gemini = rows_by_xref["oauth_gemini"]
-    assert gemini["environment"] == "prod"
-    assert gemini["client_id"] == "681255809395-oo8ft2oprdrnp9e3aqf6av3hmdib135j.apps.googleusercontent.com"
-    assert gemini["authorize_endpoint"] == "https://accounts.google.com/o/oauth2/v2/auth"
-    assert gemini["token_endpoint"] == "https://oauth2.googleapis.com/token"
-    # Clear the former profile override so Google metadata supplies the OIDC
-    # subject-bearing endpoint (exercised by the seed profile test in test_oidc).
-    assert gemini["userinfo_endpoint"] == ""
-    assert gemini["discovery_url"] == "https://accounts.google.com/.well-known/openid-configuration"
-    assert gemini["is_enabled"] is True
-    # OIDC login trust config (issuer/jwks) lives in the OIDC login addon, not
-    # the integrate base seed.
-    assert "issuer" not in gemini
-    assert "jwks_uri" not in gemini
-    assert gemini["display_name_claim"] == "name"
-    assert gemini["avatar_url_claim"] == "picture"
-    assert "client_secret" not in gemini
     grok = rows_by_xref["oauth_grok"]
     assert grok["environment"] == "prod"
     assert grok["client_id"] == "b1a00492-073a-47ea-816f-4c329264a828"
@@ -212,7 +195,10 @@ def test_iam_config_owns_shared_demo_users() -> None:
     manifest = resource_manifest_for(config)
 
     assert manifest["demo"] == (
-        {"path": "resources/demo/010_iam.user.yaml", "adopt": "username"},
+        {
+            "path": "resources/demo/010_iam.user.yaml",
+            "create_only": ("username", "email", "password", "is_staff", "is_superuser", "is_active"),
+        },
         {
             "path": "resources/demo/030_iam.admin_grant.yaml",
             "kind": "grants",
@@ -236,13 +222,14 @@ def test_agents_config_owns_builtin_mcp_demo_seed() -> None:
     manifest = resource_manifest_for(config)
 
     assert [item["path"] for item in manifest["demo"]] == [
-        "resources/demo/010_integrate.credential.yaml",
         "resources/demo/020_agents.mcpserver.yaml",
+        "resources/demo/030_agents.mcpserverkey.yaml",
     ]
-    assert manifest["demo"][0]["adopt"] == ("user", "name")
-    assert manifest["demo"][1]["adopt"] == "name"
+    assert manifest["demo"][0]["adopt"] == "name"
+    assert manifest["demo"][1]["kind"] == "agents.mcpserverkey"
+    # No key is committed: the server declares none and the load generates one.
     mcp_rows = _resource_rows(config, "demo", "resources/demo/020_agents.mcpserver.yaml")
-    assert mcp_rows["mcp_angee"]["credential"] == "agents.cred_mcp_angee"
+    assert mcp_rows["mcp_angee"]["credential"] is None
 
 
 def test_anthropic_addon_owns_install_provider_and_demo_models() -> None:
@@ -435,43 +422,46 @@ def test_knowledge_config_owns_handbook_demo_seed() -> None:
 
 
 def test_iam_integrate_oidc_config_installs_oauth_client_oidc_defaults() -> None:
-    """The OIDC login addon ships id-token trust config for OAuth client rows."""
+    """The OIDC login addon ships the login policy of the OAuth client rows it signs users in with."""
 
     config = apps.get_app_config("iam_integrate_oidc")
     manifest = resource_manifest_for(config)
 
-    assert manifest["install"] == (
-        {"path": "resources/install/010_integrate.oauthclient.yaml", "adopt": ("slug", "environment")},
-    )
-    assert manifest["demo"] == (
-        {"path": "resources/demo/010_integrate.oauthclient.yaml", "adopt": ("slug", "environment")},
-    )
+    released, google = manifest["install"]
+    assert released == {
+        "path": "resources/install/010_integrate.oauthclient.yaml", "adopt": ("slug", "environment"),
+    }
+    assert google["path"] == "resources/install/020_integrate.oauthclient.yaml"
+    assert google["create_only"] == ("login_enabled", "link_on_email_match")
+    assert manifest["demo"] == ()
+    google_rows = _resource_rows(config, "install", "resources/install/020_integrate.oauthclient.yaml")
+    assert google_rows["oauth_google_oidc"] == {
+        "slug": "google", "environment": "prod", "login_enabled": True, "link_on_email_match": True,
+    }
 
     oidc_rows = ResourceEntry.from_declaration(config, "install", manifest["install"][0]).read_groups()[0].dataset.dict
     assert (
         ResourceEntry.from_declaration(config, "install", manifest["install"][0]).read_groups()[0].model_label
         == "integrate.oauthclient"
     )
-    oidc_by_xref = {row["_xref"]: row for row in oidc_rows}
-    assert set(oidc_by_xref) == {"oauth_gemini_oidc", "oauth_grok_oidc"}
-    gemini_oidc = oidc_by_xref["oauth_gemini_oidc"]
-    assert gemini_oidc["slug"] == "gemini"
-    assert gemini_oidc["environment"] == "prod"
-    assert gemini_oidc["login_enabled"] is True
-    assert gemini_oidc["issuer"] == "https://accounts.google.com"
-    assert gemini_oidc["jwks_uri"] == "https://www.googleapis.com/oauth2/v3/certs"
-    assert gemini_oidc["discovery_url"] == "https://accounts.google.com/.well-known/openid-configuration"
-    grok_oidc = oidc_by_xref["oauth_grok_oidc"]
-    assert grok_oidc["slug"] == "grok"
-    assert grok_oidc["environment"] == "prod"
-    assert grok_oidc["login_enabled"] is True
-    assert grok_oidc["issuer"] == "https://auth.x.ai"
-    assert grok_oidc["discovery_url"] == "https://auth.x.ai/.well-known/openid-configuration"
-    demo_rows = _resource_rows(config, "demo", "resources/demo/010_integrate.oauthclient.yaml")
-    assert demo_rows["demo_google"]["slug"] == "google"
-    assert demo_rows["demo_google"]["environment"] == "prod"
-    assert demo_rows["demo_google"]["provider_type"] == "google"
-    assert demo_rows["demo_google"]["login_enabled"] is True
+    oidc_by_xref = {
+        row["_xref"]: {key: value for key, value in row.items() if value is not NOT_PROVIDED} for row in oidc_rows
+    }
+    # Gemini carries OIDC metadata and no login policy: Google's public Gemini CLI
+    # client is never a default sign-in. Grok is the released row, unchanged.
+    assert oidc_by_xref == {
+        "oauth_gemini_oidc": {
+            "_xref": "oauth_gemini_oidc", "slug": "gemini", "environment": "prod", "provider_type": "google",
+            "issuer": "https://accounts.google.com",
+            "jwks_uri": "https://www.googleapis.com/oauth2/v3/certs",
+            "discovery_url": "https://accounts.google.com/.well-known/openid-configuration",
+        },
+        "oauth_grok_oidc": {
+            "_xref": "oauth_grok_oidc", "slug": "grok", "environment": "prod", "provider_type": "generic_oidc",
+            "login_enabled": True, "issuer": "https://auth.x.ai",
+            "discovery_url": "https://auth.x.ai/.well-known/openid-configuration",
+        },
+    }
 
 
 def test_integrate_config_installs_agentic_vendor_resources() -> None:
@@ -526,7 +516,7 @@ def test_storage_install_resources_adopt_unique_slugs() -> None:
     )
 
 
-def test_resource_manifest_rejects_unknown_tiers(monkeypatch) -> None:
+def test_resource_manifest_rejects_unknown_tiers() -> None:
     """Only resource tiers owned by the resource subsystem are accepted."""
 
     config = make_addon(resources={"fixture": ("resources/fixture.csv",)})
@@ -535,36 +525,29 @@ def test_resource_manifest_rejects_unknown_tiers(monkeypatch) -> None:
         resource_manifest_for(config)
 
 
-def _schema_config(monkeypatch, schemas: object) -> AppConfig:
-    """Return a config whose resolved schema declaration is ``schemas``."""
-
-    monkeypatch.setattr("angee.graphql.schema._raw_schemas", lambda _config, *, index: schemas)
-    return apps.get_app_config("base")
-
-
-def test_get_schema_parts_normalizes_scalars_and_buckets(monkeypatch) -> None:
+def test_get_schema_parts_normalizes_scalars_and_buckets() -> None:
     """A scalar contribution becomes a one-tuple; absent buckets are empty."""
 
     sentinel = object()
-    config = _schema_config(monkeypatch, {"public": {"query": sentinel}})
+    config = make_addon(schemas={"public": {"query": sentinel}})
     parts = schema_parts_for(config)
 
     assert parts["public"].query == (sentinel,)
     assert parts["public"].mutation == ()
 
 
-def test_get_schema_parts_rejects_unknown_keys(monkeypatch) -> None:
+def test_get_schema_parts_rejects_unknown_keys() -> None:
     """An unknown merge bucket fails fast."""
 
-    config = _schema_config(monkeypatch, {"public": {"queries": []}})
+    config = make_addon(schemas={"public": {"queries": []}})
     with pytest.raises(ImproperlyConfigured, match="unknown keys: queries"):
         schema_parts_for(config)
 
 
-def test_get_schema_parts_rejects_sets(monkeypatch) -> None:
+def test_get_schema_parts_rejects_sets() -> None:
     """Unordered sets are rejected so builds stay deterministic."""
 
-    config = _schema_config(monkeypatch, {"public": {"query": {object()}}})
+    config = make_addon(schemas={"public": {"query": {object()}}})
     with pytest.raises(ImproperlyConfigured, match="not a set"):
         schema_parts_for(config)
 

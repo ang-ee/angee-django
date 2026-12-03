@@ -32,6 +32,7 @@ class ExtractionSourceKind(StrEnum):
 class ExtractionErrorCode(TextChoices):
     """Stable retained failure codes with explicit recovery semantics."""
 
+    SOURCE_AUTHORITY_CONFLICT = ("source_hold:source_authority_conflict", "Retained source authority conflict")
     IDENTITY_CORRESPONDENCE_REQUIRED = (
         "source_hold:identity_correspondence_required",
         "Identity correspondence required",

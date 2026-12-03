@@ -16,16 +16,23 @@ from rebac import actor_context, system_context
 from rebac.roles import grant as grant_role
 
 from angee.base.fields.identity import SqidField
+from angee.jobs.testing import capture_task_sends
 from angee.workflows.context import StepContext
 from angee.workflows.testing.drivers import (
-    capture_tasks,
     decide,
     deliver_decision_wakes,
     load_workflow,
     run_until,
     start_run,
 )
-from angee.workflows_integrate.archive_steps import ArchiveExecute, ArchiveExtractor, ArchiveMappingUnit
+from angee.workflows_integrate.archive_steps import (
+    ArchiveExecute,
+    ArchiveExtractor,
+    ArchiveGate,
+    ArchiveMappingUnit,
+    ArchiveProbeOutput,
+    ArchiveProposal,
+)
 
 
 class TestFileExtractor(ArchiveExtractor):
@@ -82,7 +89,7 @@ class ArchiveWorkflowTests(TransactionTestCase):
     """Install both resource rows, review mappings and execute their map bodies."""
 
     def setUp(self):
-        self.sent = self.enterContext(capture_tasks())
+        self.sent = self.enterContext(capture_task_sends())
         call_command("rebac", "sync", verbosity=0)
         self.enterContext(patch.dict(settings.ANGEE_WORKFLOW_ARCHIVE_EXTRACTOR_CLASSES, {
             "test_file": f"{__name__}.TestFileExtractor",
@@ -147,6 +154,23 @@ class ArchiveWorkflowTests(TransactionTestCase):
             self.assertEqual(result.result, {"target": canonical})
             self.assertEqual(execute.call_args.args[1], canonical)
             context.begin_effect.assert_called_once()
+
+    def test_gate_does_not_offer_a_read_only_target(self):
+        with system_context(reason="archive review reader"):
+            reader = get_user_model().objects.create_user(username="archive-review-reader")
+        self.target.with_actor(self.actor).grant_record_access("viewer", reader)
+        self.assertTrue(self.target.with_actor(reader).has_access("read"))
+        self.assertFalse(self.target.with_actor(reader).has_access("write"))
+        context = SimpleNamespace(
+            subject=self.source, actor=reader, config=SimpleNamespace(assignee=""),
+            input=ArchiveProbeOutput(proposals=[ArchiveProposal(
+                extractor="test_drive", label=TestDriveExtractor.display_label(), target_resource="storage.Drive",
+            )]),
+            ask=Mock(), done=Mock(), fail=Mock(side_effect=lambda message: message),
+        )
+        self.assertIn("No writable archive import target", ArchiveGate().ask(context))
+        context.ask.assert_not_called()
+        context.done.assert_not_called()
 
     def test_file_and_drive_resources_review_then_map(self):
         with actor_context(self.actor):

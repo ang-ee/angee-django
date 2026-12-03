@@ -2,16 +2,17 @@
 
 import pytest
 from django.contrib.contenttypes.models import ContentType
-from django.db import connection
+from django.db import connection, connections
 from django.db.models.signals import post_save
 from rebac import actor_context, to_subject_ref
 
+from angee.base.testing.queries import statement_startswith
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.models import StepWatch, Trigger, TriggerEvent
+from angee.workflows.testing.steps import document
+from angee.workflows.testing.triggers import trigger_resource_schema as trigger_resource_schema
+from angee.workflows.testing.watches import Watch, record_deliveries, start_watcher
 from tests.conftest import Page, Vault
-from tests.test_workflows_triggers import trigger_resource_schema as trigger_resource_schema
-from tests.test_workflows_watches import Watch, record_deliveries, start_watcher
-from tests.workflow_steps import document
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("workflow_step_classes")]
 
@@ -47,13 +48,16 @@ def test_clone_native_batch_delivers_all_receivers_triggers_and_new_watches(
             assert not TriggerEvent.system_queryset().filter(trigger=trigger).exists()
             StepWatch.objects.register(step, created_batch, actor=actor)
             if parameter_budget is not None:
-                monkeypatch.setattr(type(connection.features), "max_query_params", parameter_budget)
+                # The driver declares a smaller parameter limit: swap in its feature set.
+                wrapper = connections["default"]
+                declared = type("BudgetedFeatures", (wrapper.features_class,), {"max_query_params": parameter_budget})
+                monkeypatch.setattr(wrapper, "features", declared(wrapper))
                 budget_active = True
 
     def enforce_budget(execute, sql, params, many, context):
         # Start after the ordinary receiver has installed its real watches.
         # Emulate a driver's declared bound only for observation SELECTs.
-        if budget_active and sql.lstrip().upper().startswith("SELECT"):
+        if budget_active and statement_startswith(sql.lstrip().upper(), "SELECT"):
             if Page._meta.db_table in sql or StepWatch._meta.db_table in sql:
                 assert len(params or ()) <= parameter_budget, "Observation exceeded the native query parameter budget."
         return execute(sql, params, many, context)

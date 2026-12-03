@@ -62,7 +62,7 @@ assert namespace['COMPOSE_WATCH_PATHS']==(root/'authored-watch',)
 ''', tmp_path)
 
 
-def test_dotenv_urls_pool_cache_csrf_and_process_environment_precedence(tmp_path: Path) -> None:
+def test_dotenv_urls_pool_cache_origin_and_process_environment_precedence(tmp_path: Path) -> None:
     _probe(_SEAM + r'''
 (root / '.env').write_text('DATABASE_URL=postgres://user:pass@localhost:5432/example\nANGEE_DB_POOL=true\nANGEE_DB_POOL_MAX_SIZE=3\nCACHE_URL=locmemcache://policy\nCELERY_BROKER_URL=redis://localhost:6379/4\nANGEE_PUBLIC_ORIGIN=https://example.test\nPRESERVE=dotenv\n')
 os.environ['PRESERVE'] = 'process'
@@ -75,8 +75,46 @@ assert database['OPTIONS']['options'] == '-c jit=off'
 assert database['OPTIONS']['pool'] == {'min_size':0, 'max_size':3, 'timeout':5.0}
 assert namespace['CACHES']['default']['BACKEND'] == 'django.core.cache.backends.locmem.LocMemCache'
 assert namespace['CELERY_BROKER_URL'] == 'redis://localhost:6379/4'
-assert namespace['CSRF_TRUSTED_ORIGINS'] == ['https://example.test']
+# The dotenv origin reaches the compiler's ANGEE_ environment overlay, which
+# resolves base's ANGEE_PUBLIC_ORIGIN; base's autoconfig then trusts it for CSRF.
+assert os.environ['ANGEE_PUBLIC_ORIGIN'] == 'https://example.test'
+assert namespace['CSRF_TRUSTED_ORIGINS'] == []
 ''', tmp_path)
+
+
+def test_postgresql_sessions_run_without_jit_unless_the_url_sets_it(tmp_path: Path) -> None:
+    # PostgreSQL applies the last setting it is given, so a URL's own options follow
+    # `-c jit=off` untouched: an explicit `jit` wins, and any other setting (one whose
+    # name holds "jit", a value ending in a backslash) leaves JIT off.
+    _probe(_SEAM + r'''
+url = 'postgres://user:pass@localhost:5432/example'
+cases = {
+    url: '-c jit=off',
+    url + '?options=-c%20lock_timeout%3D1234': '-c jit=off -c lock_timeout=1234',
+    url + '?options=-c%20jit%3Don': '-c jit=off -c jit=on',
+    url + '?options=--jit%3Don': '-c jit=off --jit=on',
+    url + '?options=-c%20jit_above_cost%3D100000': '-c jit=off -c jit_above_cost=100000',
+    url + '?options=-c%20application_name%3Dfoo%5C': '-c jit=off -c application_name=foo\\',
+    'postgis://user:pass@localhost:5432/example': '-c jit=off',
+}
+for database_url, expected in cases.items():
+    os.environ['DATABASE_URL'] = database_url
+    namespace = {'__name__':'settings', '__file__':str(root/'settings.py')}
+    configure(namespace)
+    assert namespace['DATABASES']['default']['OPTIONS']['options'] == expected, namespace['DATABASES']
+os.environ['DATABASE_URL'] = f'sqlite:///{root}/example.sqlite3'
+namespace = {'__name__':'settings', '__file__':str(root/'settings.py')}
+configure(namespace)
+assert 'OPTIONS' not in namespace['DATABASES']['default'], namespace['DATABASES']
+''', tmp_path)
+
+
+def test_postgresql_engines_are_the_ones_django_environ_selects_for_its_postgresql_schemes() -> None:
+    import environ
+
+    from angee.base.conf import _POSTGRESQL_ENGINES
+
+    assert _POSTGRESQL_ENGINES == {environ.Env.DB_SCHEMES[scheme] for scheme in environ.Env.POSTGRES_FAMILY}
 
 
 def test_explicit_databases_and_caches_win_over_urls(tmp_path: Path) -> None:

@@ -84,16 +84,25 @@ description: "Builds forms and widgets in an Angee addon: registered JSX forms (
        <Form {...props} resource={TAG_MODEL}>
          <Field name="name" title />
          <Group label={t("form.details")} columns={2}>
+           <Field name="category" label={t("col.category")} />
            <Field name="color" label={t("col.color")} />
            <Field name="attention" label={t("col.attention")} />
            {containerContents(scopeFieldEntries)}
          </Group>
-         <Group savedOnly><Field name="is_archived" /></Group>
        </Form>
      );
    }
    export const tagForm = registerForm(TAG_MODEL, TagForm);
    ```
+
+   The form supplies Archive, Move to trash and Delete from resource metadata: an archivable
+   resource whose update root accepts its archive flag gets Archive / Unarchive in the record
+   menu and an Archived chip, with no field or action declared here. On a saved record an
+   explicit `placement` wins and `primary` implies the toolbar; the form's band then fills
+   to two buttons with its own visible, unplaced, non-danger verbs in declaration order,
+   and the rest overflow into the menu. A create form shows Save / Create and no record
+   verbs
+   ([frontend rules](../../../docs/frontend/guidelines.md#rules), "Record verbs compose the shared action owner").
 
    `index.tsx` contributes `forms: { "tags.Tag": tagForm }` and the `"tags.tags#fields": {}`
    container; `TagsPage.tsx` passes `<ResourceList resource={TAG_MODEL} form={tagForm} placement="inline" routed>`.
@@ -117,7 +126,7 @@ description: "Builds forms and widgets in an Angee addon: registered JSX forms (
 
    Omit `widget` for the metadata default (`defaultWidgetForModelField`, `packages/metadata/src/fields.ts`).
    Narrow, filter, branch and split create/edit through `FieldDescriptor` props (`relationResource`,
-   `filters`, `create={null}`, `showWhen`, `createOnly`/`editOnly`; Field.tsx).
+   `filters`, `showWhen`, `createOnly`/`editOnly`; Field.tsx).
    **Owner rule:** the descriptor resolves its own widget (`fieldWidgetId`,
    Field.tsx); a view never re-derives it ([owning object](../../../docs/guidelines.md#put-behavior-on-the-owning-object)).
 
@@ -211,7 +220,7 @@ emitted metadata carries `widget` (and `currencyField`); in the browser the form
 reports a conflict, and a `ValidationError` lands under its field.
 
 - Lane (jj workspace: no host, database or JS install): focused pytest on the field class and projection
-  (`tests/test_resource_widgets.py`, `tests/test_impl.py` shapes), ruff and mypy on touched files, layering
+  (`src/angee/resources/tests/test_resource_widgets.py`, `tests/test_impl.py` shapes), ruff and mypy on touched files, layering
   tests — [Python contracts](../../../docs/checks.md#python-and-composition-contracts).
 - Integrated `src` only: `check`, `schema --check`, codegen, the addon package's vitest and typecheck, the
   composed `web` typecheck, the guardrail test (raw `<input>`/`<form>` fail there) — [composition](../../../docs/checks.md#composition-and-schema),

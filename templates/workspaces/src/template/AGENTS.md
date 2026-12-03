@@ -39,7 +39,10 @@ its jj recipes.
   facebook, meta). Present only under the full profile.
 - **`angee-arp/`** — arpee, the ARP product: the clean-room Odoo port as
   `arp.*` consumer addons. Present only when the stack opts in
-  (`include_arp` — the repo is private).
+  (`include_arp`).
+- **`<repository>/`** — one slot for each repository the stack was given with
+  `angee init --repository` or `--extra-source`, named after it and governed
+  by its own `AGENTS.md`.
 - **`.work/`** — the private work-state repo (plans, notes, memory,
   handovers), present when the stack wires a work-state source or attaches a
   Jujutsu workspace of its shared store. Shared across checkouts: **commit and
@@ -65,14 +68,15 @@ installed `angee` CLI.
   Update a worktree slot with the workspace verbs (`angee ws sync-base`,
   `ws source pull`) and integrate back with publish/merge; a jj slot follows
   [jj slots](#jj-slots).
-- Only the stack's `src` workspace has a running host and the JS install. In
-  any other workspace, run focused checks in the slot, and run web checks and
-  browser verification in `src` after merging the slot's branch there.
+- Only the stack's `src` workspace has a running host and the JS install.
+  Checks requiring them run there after integrating the slot's changes;
+  [verification policy](angee/docs/checks.md#verification-policy) owns selection
+  and evidence reuse across workspaces.
 - **Never `pnpm install` inside a slot** — the stack workspace at the stack
   root owns the JS install; a private install forks dependency identities
   for every linked framework package.
-- Work inside a slot is governed by that repo's own `AGENTS.md`; run that
-  repo's own checks before handing off.
+- Work inside a slot is governed by that repo's own `AGENTS.md` and its
+  verification policy.
 - Work in `.work/` is shared across checkouts: **commit and push continuously**,
   through `jj` when `.work/.jj` exists (`.work/AGENTS.md`).
 - **Restart the running stack through the operator** from the stack root, never

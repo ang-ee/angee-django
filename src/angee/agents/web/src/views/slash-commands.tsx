@@ -17,7 +17,7 @@
 import * as React from "react";
 import { ComposerPrimitive } from "@assistant-ui/react";
 import type { AvailableCommand } from "@agentclientprotocol/sdk";
-import { ChatCommandEmpty, ChatCommandItem, ChatCommandList } from "@angee/ui";
+import { ChatCommandEmpty, ChatCommandItem, ChatCommandList, cn } from "@angee/ui";
 
 import { useAgentsT } from "../i18n";
 
@@ -76,9 +76,11 @@ export const slashCommandFormatter: DirectiveFormatter = {
 export function SlashCommandComposer({
   commands,
   children,
+  className,
 }: {
   commands: readonly AvailableCommand[];
   children: React.ReactNode;
+  className?: string;
 }): React.ReactElement {
   const t = useAgentsT();
   const adapter = React.useMemo(() => commandAdapter(commands), [commands]);
@@ -88,7 +90,7 @@ export function SlashCommandComposer({
       {/* The root renders no DOM, so this module owns the positioning context; the panel floats
           above the composer with `absolute bottom-full`. Root + wrapper stay mounted so a late
           command update never remounts `children`. */}
-      <div className="relative">
+      <div className={cn("relative", className)}>
         {commands.length > 0 ? (
           <ComposerPrimitive.Unstable_TriggerPopover
             char="/"

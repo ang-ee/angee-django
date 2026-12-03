@@ -9,19 +9,17 @@ from typing import Any
 import pytest
 import tablib
 from django.contrib.auth import get_user_model
-from django.core.management import call_command
 from django.db import models, transaction
 from django.db.models.fields import NOT_PROVIDED
 from rebac import system_context
 from rebac.models import active_relationship_model
-from tests.tables import model_tables
 
 from angee.base.models.base import AngeeModel
-from angee.resources.entries import ResourceEntry
+from angee.base.testing.tables import model_tables
 from angee.resources.exceptions import ResourceLoadError
 from angee.resources.mixins import ResourceLoadMixin
 from angee.resources.models import Resource
-from angee.resources.tests.test_resources import addon, entry
+from angee.resources.tests.support import addon, entry
 
 
 @pytest.mark.parametrize(("suffix", "separator"), [("csv", ","), ("tsv", "\t")])
@@ -41,14 +39,13 @@ def test_rectangular_sources_reuse_the_loaded_dataset(
     )
     source = entry(tmp_path, {"path": path.name, "model": "base.UnresolvedSourceModel"})
     parsed = []
-    read = ResourceEntry._read_tabular
+    load = tablib.Dataset.load
 
-    def capture(owner: Any, *args: Any) -> tablib.Dataset:
-        dataset = read(owner, *args)
+    def capture(dataset: tablib.Dataset, *args: Any, **kwargs: Any) -> tablib.Dataset:
         parsed.append(dataset)
-        return dataset
+        return load(dataset, *args, **kwargs)
 
-    monkeypatch.setattr(ResourceEntry, "_read_tabular", capture)
+    monkeypatch.setattr(tablib.Dataset, "load", capture)
     (group,) = source.read_groups()
     assert group.dataset is parsed[0]
     assert group.dataset.headers == ["_xref", "title"]
@@ -147,7 +144,6 @@ def test_native_import_pipeline_rolls_back_all_groups_grants_and_hooks(
         },
     )
     with model_tables((PipelineTag, PipelineItem, PipelineLedger)):
-        call_command("rebac", "sync", verbosity=0)
         relationships = active_relationship_model()._default_manager
         relationship_count = relationships.count()
 

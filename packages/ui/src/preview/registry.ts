@@ -5,13 +5,15 @@ import { normaliseMime } from "./model";
 
 /**
  * The preview contract. A `PreviewFile` is a file reduced to what any renderer
- * needs (a URL + name + optional mime/size); addons adapt their domain model
+ * needs (content identity, URL, name and optional mime/size); addons adapt their domain model
  * (e.g. storage's `File`) into this shape before handing it to `PreviewPane`.
  * Renderers declare a mime pattern; `PreviewPane` resolves the highest-priority
  * match from the built-ins plus any addon-contributed providers (composed at
  * build time onto the runtime via the manifest `previews` field).
  */
 export interface PreviewFile {
+  /** Public file ID and content digest/version; credentials are not content identity. */
+  identity?: { id: string; version: string };
   /** Resolved display/fetch URL. */
   url: string;
   /** File name — drives extension detection and download. */
@@ -48,10 +50,16 @@ export interface PreviewProvider extends PreviewContribution {
   component: PreviewProviderComponent;
   /** Higher wins when several providers match; defaults to 0. */
   priority?: number;
+  /**
+   * The largest file, in bytes, this renderer takes. A larger file of known size
+   * falls through to the next matching provider, down to the generic fallback.
+   */
+  maxSize?: number;
 }
 
 /**
- * The highest-priority provider whose matcher accepts `mime`, or null. Pure over
+ * The highest-priority provider whose matcher accepts `mime` and whose `maxSize`
+ * admits a known `size`, or null. Pure over
  * the passed list — `PreviewPane` calls it with the built-ins plus the runtime's
  * addon-contributed providers. Sort is stable, so on a priority tie an earlier
  * entry wins (callers list runtime providers before the built-ins to let an
@@ -62,11 +70,13 @@ export interface PreviewProvider extends PreviewContribution {
 export function resolvePreviewProvider(
   providers: readonly PreviewProvider[],
   mime: string | null | undefined,
+  size?: number | null,
 ): PreviewProvider | null {
   const normalized = normaliseMime(mime);
   return (
     providers
-      .filter((provider) => matchesMime(provider.mime, normalized))
+      .filter((provider) => matchesMime(provider.mime, normalized)
+        && (provider.maxSize === undefined || size == null || size <= provider.maxSize))
       .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))[0] ?? null
   );
 }

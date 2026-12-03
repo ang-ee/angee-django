@@ -1,7 +1,6 @@
 // @vitest-environment happy-dom
 
 import {
-  cleanup,
   fireEvent,
   render,
   screen,
@@ -16,14 +15,12 @@ import {
 } from "@tanstack/react-router";
 import { ResourceQuery } from "@angee/metadata";
 import type { ReactElement } from "react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import { parseFlatSearch, stringifyFlatSearch } from "../create-app";
 import { ResourceViewProvider } from "@angee/ui/views/resource-view-context";
 import { RowsListView } from "@angee/ui/views/RowsListView";
 import type { ListColumn } from "@angee/ui/views/resource-view-list-body";
-
-afterEach(() => cleanup());
 
 interface Item extends Record<string, unknown> {
   id: string;
@@ -271,5 +268,23 @@ describe("RowsListView selection", () => {
     fireEvent.click(await screen.findByLabelText("Select Alpha"));
 
     expect(screen.getByText("1 selected")).toBeTruthy();
+  });
+
+  test("the gallery is the view state, so a link opens on it", async () => {
+    renderInRouter(
+      <RowsListView<Item>
+        query={query}
+        rows={ROWS}
+        columns={columns}
+        selectable
+        gallery={{ title: "name", subtitle: "region" }}
+      />,
+      ["/?view=gallery"],
+    );
+
+    expect(await screen.findByLabelText("Select Alpha")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Grid view" }).getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(screen.getByRole("button", { name: "List view" }));
+    await waitFor(() => expect(screen.queryByLabelText("Select Alpha")).toBeNull());
   });
 });

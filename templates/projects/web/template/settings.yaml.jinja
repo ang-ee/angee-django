@@ -54,21 +54,31 @@ INSTALLED_APPS:
 {% if addons_profile == "full" %}
   - angee.storage_integrate
   - angee.storage_integrate_iphone
+  - angee.storage_integrate_google_drive
 {% endif %}
   - angee.integrate
   - angee.parties
 {% if addons_profile == "full" %}
   - angee.parties_integrate_carddav
+  - angee.parties_integrate_hubspot
 {% endif %}
   - angee.messaging
 {% if addons_profile == "full" %}
   - angee.timeline
   - angee.projects
+  - angee.calendar
+  - angee.projects_calendar
+  - angee.calendar_integrate_ics
+  - angee.calendar_integrate_google
   - angee.dashboards
   # Product-management suite. Keep each web-bearing top-level addon explicit so
   # full-profile codegen sees every authored GraphQL document root.
   - angee.work
   - angee.intake
+  # Public forms at forms/<alias>, and the bridge that posts a response on a
+  # webform channel, where intake captures it.
+  - angee.webforms
+  - angee.webforms_messaging
   - angee.money
   - angee.proposals
   - angee.proposals_work
@@ -77,6 +87,19 @@ INSTALLED_APPS:
   - angee.nexus
   - angee.spaces
   - angee.tags
+  # Brand kits: the deployment's brand name, logos, colours and fonts.
+  - angee.brandkit
+  # Message templates: the layouts, templates, blocks and parts outgoing mail is
+  # written from, shipped by addons and overridden by the deployment.
+  - angee.messaging_templates
+  # Emailed sign-in links: an administrator sends a person a single-use link
+  # that signs them in.
+  - angee.iam_messaging
+  # Open decisions mailed to the people they can be put to: when asked, when a
+  # reminder is due, and in a daily digest. It needs ANGEE_PUBLIC_ORIGIN and system
+  # mail; without them each of its tasks refuses once, in the worker's log.
+  - angee.decisions_messaging
+  - angee.checklists
   - angee.agents
   - angee.knowledge
   - angee.knowledge_integrate_notion
@@ -107,6 +130,9 @@ INSTALLED_APPS:
   - angee.operator
   # Consumer addons land here as they are built.
   # - {{ addon_namespace }}.example
+{% for root in roots|split:"," %}{% if root %}
+  - {{ root|cut:" " }}
+{% endif %}{% endfor %}
 {% if addons_profile == "full" %}
   - angee.messaging_integrate_whatsapp
   - angee.messaging_integrate_telegram

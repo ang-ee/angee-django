@@ -23,7 +23,7 @@ import {
   useRelationQuickCreate,
   type RelationDialogState,
 } from "./RelationRecordDialog";
-import { relationSelectedOption, useRelationOptions, useRelationSelectedOptions } from "./relation-options";
+import { relationSelectedOption, useRelationPickerSearch, useRelationSelectedOptions } from "./relation-options";
 
 export interface RelationMultiFieldWidgetProps {
   /** Related records (`{ id, … }`) or their public ids, in any mix. */
@@ -43,6 +43,10 @@ export interface RelationMultiFieldWidgetProps {
   filters?: readonly CrudFilter[];
   /** Hasura condition narrowing the related rows offered by the picker. */
   where?: Record<string, unknown>;
+  /** Related-row field whose value groups the offered rows under headings (e.g. `category.name`). */
+  optionGroupField?: string;
+  /** Related-row number ordering those groups (e.g. `category.position`). */
+  optionGroupOrderField?: string;
   /**
    * Explicit inline-create configuration. Overrides the default derived from the
    * related model's metadata, exactly as `RelationFieldWidget` does; pass null to
@@ -54,6 +58,8 @@ export interface RelationMultiFieldWidgetProps {
    * joins the selection.
    */
   create?: RelationCreateConfig | null;
+  /** The field it edits, which names its create form's draft (`RelationPicker`'s `fieldName`). */
+  fieldName?: string;
   "aria-label"?: string;
   controlRef?: (target: WidgetFocusTarget | null) => void;
 }
@@ -77,7 +83,10 @@ export function RelationMultiFieldWidget({
   relation,
   filters,
   where,
+  optionGroupField,
+  optionGroupOrderField,
   create,
+  fieldName,
   "aria-label": ariaLabel,
   controlRef,
 }: RelationMultiFieldWidgetProps): ReactElement {
@@ -86,13 +95,15 @@ export function RelationMultiFieldWidget({
   const [search, setSearch] = useState("");
   const [searchText] = useDebounce(search, 250);
   const forms = useRelationForms(relation, create);
-  const quickCreate = useRelationQuickCreate(forms.create);
-  const { options, list } = useRelationOptions(relation, {
+  const quickCreate = useRelationQuickCreate(forms.create, fieldName);
+  const { options, list } = useRelationPickerSearch(relation, {
     enabled: !readOnly,
     filters,
     where,
     sort: true,
     searchText,
+    optionGroupField,
+    optionGroupOrderField,
   });
   // Loaded related records carry their own labels, also outside the option page;
   // bare ids (seeded by an action, or past the first page) are read for theirs.
@@ -139,7 +150,8 @@ export function RelationMultiFieldWidget({
   };
   const control = <Many2ManyEdit value={value ?? []} onChange={change} field={field} controlRef={controlRef}
     onSearchChange={setSearch}
-    onCreate={quickCreate ? (query) => void quickCreate(query).then(created) : undefined}
+    // A failed quick create is reported through the data layer's notice; nothing is left to settle here.
+    onCreate={quickCreate ? (query) => void quickCreate(query).then(created, () => undefined) : undefined}
     onCreateAndEdit={forms.create ? (query) => setDialog({ mode: "create", query }) : undefined} />;
   if (!forms.create) return control;
   const cell = controlProps?.presentation === "cell";
@@ -165,6 +177,7 @@ export function RelationMultiFieldWidget({
       </div> : control}
       <RelationRecordDialog
         dialog={dialog}
+        fieldName={fieldName}
         create={forms.create}
         onClose={() => setDialog(null)}
         onCreated={created}

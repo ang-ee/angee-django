@@ -10,10 +10,9 @@ Commands live in [Python and composition contracts](../../../../docs/checks.md#p
 
 ## Verification procedure
 
-Run focused tests while editing, the applicable broad checks before handoff,
-and report any check that could not run with its blocker. Which command and
-execution root each check takes is in
-[Checks](../../../../docs/checks.md); what CI covers is in
+Check selection, timing and reuse follow the
+[verification policy](../../../../docs/checks.md#verification-policy).
+Commands and execution roots are in [Checks](../../../../docs/checks.md); CI coverage is in
 [What CI actually runs](../../../../docs/checks.md#what-ci-actually-runs).
 
 Before deploying writer tiers, run the default system checks (`manage.py
@@ -29,34 +28,34 @@ builds its schemas lazily on its first observable write.
   different ports replace each other's login cookies unless the session and
   CSRF cookie names differ; the project template's project-scoped names are the
   [development server contract](../../../../docs/backend/guidelines.md#development-server).
-- **Run every changed test module standalone.** A full suite's file order can
-  leak concrete test models into the shared registry and mask a missing
-  registration; a broad run does not replace the direct module run.
+- **Registry isolation follows the verification policy.** Collection and
+  registration changes can leak concrete models through file order and mask a
+  missing registration.
+- **A public manager or queryset method is an inventory edit where its addon has
+  one.** [`test_workflows_surface.py`](../../../../src/angee/workflows_extraction/tests/test_workflows_surface.py)
+  is the one such inventory: its expected tables pin the public Python surface
+  of `workflows`, `decisions` and `extraction`, their manager and queryset verbs
+  included; the other `test_workflows_*_surface.py` modules test reads, not
+  names. A change that adds, renames or removes such a method runs it and
+  edits the expected table in the same commit as the method. When it fails, read
+  the differing items pytest names: its full diff compares the two dicts line by
+  line in their own key order, so an unchanged block listed in another order
+  prints as removed and again as added.
 - **Temporary app registries can wire shared signals.** Django's `isolate_apps`
   runs app ready hooks. Tests including auth restore the sign-in stamp through
   [IAM's signal owner](../../../../src/angee/iam/signals.py), as the
   [deletion tests](../../../../tests/test_deletion.py) do, so later tests retain the
   configured lifecycle.
-- **Django owns static test-table lifecycle.** Register concrete models before
-  database setup in installed, unmigrated apps, and use pytest-django's native
-  setup and transactional flush. Share source compositions through the owning
-  [`resources`](../../../../src/angee/resources/testing/__init__.py),
-  [`workflows`](../../../../src/angee/workflows/testing/__init__.py), and
-  [`integrate`](../../../../src/angee/integrate/testing/__init__.py) test apps.
-  Import the reusable addon-owned concrete compositions from the root test
-  conftest before database setup, including
-  [`decisions`](../../../../src/angee/decisions/testing/models.py) and
-  [`messaging`](../../../../src/angee/messaging/testing/models.py); decisions tests
-  import those models without workflow test support.
-  Framework probes declared after setup, in isolated registries, unmanaged, or
-  under uninstalled or migrated
-  labels use the single [`model_tables`](../../../../tests/tables.py) helper. It drops only
-  tables it created; it never clears existing tables. Keep production code
-  independent of test support.
-- **Patch inherited Django manager methods on the manager class.** Pytest's
-  `monkeypatch` can restore an instance patch as a bound instance attribute;
-  Django's `db_manager()` copies then retain the original manager and lose their
-  binding. Patch `type(manager)` and accept the manager argument in the spy.
+- **Django owns test-table lifecycle.** Addon tests use emitted models and
+  pytest-django's database lifecycle. Shared foundation probes declared after
+  setup, in isolated registries, unmanaged, or under uninstalled or migrated
+  labels use [`model_tables`](../../../../src/angee/base/testing/tables.py). It
+  drops only tables it created.
+- **Stub a collaborator's manager verb on the manager instance.** Prefer the
+  owner's fake or an outcome; when another owner's verb must fail or be observed,
+  patch `Model.objects` and call the saved bound method. Django's `db_manager()`
+  copies do not inherit an instance patch, and `tests/test_patch_targets.py`
+  refuses `type(manager)` patches.
 - **A relocated virtualenv can retain stale launcher shebangs.** Diagnose the
   interpreter and environment owner when a console script cannot spawn; do not
   assume an application failure. [Checks](../../../../docs/checks.md) owns the supported
@@ -90,10 +89,9 @@ builds its schemas lazily on its first observable write.
 Before adding a backend abstraction, run the
 [owner search](../../../../docs/checks.md#owner-search) scans for the native
 owner. If the change introduces or extends a seam, add a focused guard in the owning
-test area: layering in
-[`tests/test_base_layering.py`](../../../../tests/test_base_layering.py) (dependency
-direction) and [`tests/test_layering.py`](../../../../tests/test_layering.py) (import
-closures), addon/manifest binding in app tests, settings/autoconfig/app graph
+test area: import boundaries as `[tool.importlinter]` contracts in
+[`pyproject.toml`](../../../../pyproject.toml) (`lint-imports`), runtime import
+closures in [`tests/test_layering.py`](../../../../tests/test_layering.py), addon/manifest binding in app tests, settings/autoconfig/app graph
 behavior in [`tests/test_settings.py`](../../../../tests/test_settings.py), runtime
 emission in [`tests/test_compose.py`](../../../../tests/test_compose.py), migration
 history in [`tests/test_runtime_migrations.py`](../../../../tests/test_runtime_migrations.py),

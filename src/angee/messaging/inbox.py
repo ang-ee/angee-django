@@ -161,7 +161,7 @@ class MessageInbox:
         self.parties = self.collection("parties", "Party")
         self.threads = self.collection("messaging", "Thread").inbox()
         self.parts = self.parts_for()
-        self.participants = self.collection("messaging", "Participant")
+        self.recipients = self.collection("messaging", "Recipient")
 
     @staticmethod
     def eligible(through: str = "") -> Q:
@@ -252,21 +252,19 @@ class MessageInbox:
         return rows
 
     def involving_handles(self, rows: Any, handles: Any) -> Any:
-        """Authorship or explicit message recipients; thread membership is insufficient."""
+        """Authorship (``Message.sender``) or any recipient row of the message.
 
-        ids = handles.order_by().values("pk")
-        recipients = self.participants.filter(handle_id__in=Subquery(ids), role__in=("to", "cc", "bcc"))
-        # Keep the two indexed access paths separate. A correlated recipient
-        # EXISTS inside an OR makes PostgreSQL estimate almost every message as
-        # a match, then evaluate shared-content predicates across the corpus.
-        # Build membership from the authorized corpus, then intersect the caller's
-        # scope once. Reusing rows inside each branch recursively duplicates its
-        # earlier sender/circle predicates when an exact-handle filter is added.
-        authored = self.messages.filter(sender_id__in=Subquery(ids)).order_by().values("pk")
-        addressed = (
-            self.messages.filter(pk__in=Subquery(recipients.order_by().values("message_id"))).order_by().values("pk")
-        )
-        return rows.filter(pk__in=Subquery(authored.union(addressed)))
+        A handle merge keeps messages and recipients on the retired handle, so each
+        handle selects its survivor's redirect group.
+        """
+
+        ids = handles.model._base_manager.redirect_groups(Subquery(handles.survivor_ids())).values("pk")
+        # Membership is built from the authorized corpus, then intersects the
+        # caller's scope once: reusing rows inside each arm recursively duplicates
+        # its earlier sender/circle predicates when an exact-handle filter is added.
+        return rows.filter(pk__in=MessageQuerySet.ids_involving_handles(
+            ids, messages=self.messages, recipients=self.recipients,
+        ))
 
     def selection(self, *, sender: str = "", circle: str = "") -> InboxSelection | None:
         """Resolve selection labels and commands through the authorized record owner."""
@@ -464,17 +462,26 @@ class MessageInbox:
     def uses(self, target: str) -> Any:
         """Distinct readable messages using one target, independent of coverage and sender scope."""
 
-        parts = self.target_parts(target)
+        return self.messages_using(self.target_parts(target))
+
+    def messages_using(self, parts: Any) -> Any:
+        """Distinct readable messages among an authorized target's parts (:meth:`target_parts`)."""
+
         return self.messages.filter(pk__in=Subquery(parts.order_by().values("message_id")))
 
-    def related(self, target: str, *, text: str = "", page: int = 1, size: int = 25, oldest: bool = False) -> InboxPage:
-        """Page one target's message uses; the total counts them before the text search."""
+    def related(self, parts: Any, *, text: str = "", page: int = 1, size: int = 25, oldest: bool = False) -> InboxPage:
+        """Page the message uses of an authorized target's parts; the total counts them before the text search.
 
-        all_uses = self.uses(target)
+        The caller authorizes the target once (:meth:`target_parts`) and passes its parts.
+        """
+
+        all_uses = self.messages_using(parts)
         rows = self.matching(all_uses, InboxSearch(text=text, quoted=True))
+        total = all_uses.count()
         # A lazy page lets the GraphQL projection load the selected relations once.
         return InboxPage(
             rows.with_title_text().chronological(oldest_first=oldest)[InboxPage.window(page, size)],
-            rows.count(),
-            all_uses.count(),
+            # A search that narrows nothing returns the same population: count it once.
+            total if rows is all_uses else rows.count(),
+            total,
         )

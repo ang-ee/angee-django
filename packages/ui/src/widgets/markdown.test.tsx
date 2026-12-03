@@ -110,10 +110,35 @@ describe("markdown widgets", () => {
     const resolve = vi.fn(() => ({ href: "/knowledge/guide", broken: false }));
     const Preview = markdownPreviewWidget.read;
     render(<WikilinkProvider resolve={resolve}>
-      <Preview value="[A **bold** guide](<wikilink:Guide%20%23%20%5Bone%5D>)" />
+      <Preview value="[A **bold** guide](<wikilink:Guide%20%23%20%5Bone%5D#topic%20one>)" />
     </WikilinkProvider>);
-    expect(resolve).toHaveBeenCalledWith("Guide # [one]");
+    expect(resolve).toHaveBeenCalledWith("Guide # [one]", "topic one");
     expect(screen.getByRole("link", { name: "A bold guide" }).getAttribute("href")).toBe("/knowledge/guide");
     expect(screen.getByText("bold").tagName).toBe("STRONG");
+  });
+
+  test("wikilinks honor authored link boundaries and escaped or synthesized brackets", () => {
+    const resolve = vi.fn(() => ({ href: "/knowledge/guide", broken: false }));
+    const Preview = markdownPreviewWidget.read;
+    const input = [
+      "[see [[Guide]]](https://example.org)",
+      "[see also [[Guide]]][external]",
+      String.raw`\[[Guide]] and &lbrack;[Guide]] and [[Guide|Go to guide]]`,
+      "[external]: https://example.net",
+    ].join("\n\n");
+    render(<WikilinkProvider resolve={resolve}>
+      <Preview value={input} />
+    </WikilinkProvider>);
+    for (const [label, url] of [
+      ["see [[Guide]]", "https://example.org"],
+      ["see also [[Guide]]", "https://example.net"],
+    ]) {
+      const link = screen.getByRole("link", { name: label });
+      expect(link.getAttribute("href")).toBe(url);
+      expect(link.querySelector("a, button")).toBeNull();
+    }
+    expect(screen.getByText("[[Guide]] and [[Guide]] and")).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Go to guide" }).getAttribute("href")).toBe("/knowledge/guide");
+    expect(resolve).toHaveBeenCalledOnce();
   });
 });

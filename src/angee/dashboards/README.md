@@ -39,7 +39,21 @@ Reset follow the server's `can_edit` answer.
 Duplicating a dashboard copies the layout currently displayed, including a
 newer declared baseline, into an independent personal snapshot.
 
-Authored (`shape: none`) panels provide their own refresh controls when needed.
+Addons can register code-owned dashboards through `defineBaseAddon.dashboards`
+and link to them with the `dashboards.addon` route and the definition's `key`.
+Use `presentation: "page"` with `editable: false` and exactly one unarchived
+widget to fill the page body without dashboard headings, layout controls or
+grid cards. A page dashboard loads its code declaration directly. Other
+dashboards default to the grid. Both presentations apply the same visibility
+policy.
+
+Reusable widgets own their renderer through `defineBaseAddon.dashboardWidgetKinds`.
+A source-free kind uses `data: {shape: "none"}` and can declare a
+`pickerSection` when users can add it independently. The dashboard passes
+`presentation: "page"` or `"embedded"` to the kind renderer. The built-in
+`authored` kind requires `data.binding` and displays components supplied
+locally by the active definition. These panels provide their own refresh controls
+when needed.
 Hosted list views retain their declared row actions, filter chrome, and row
 links. Hosted Gantt views retain the declaration's lane label content, including
 secondary text and people avatars.

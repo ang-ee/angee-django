@@ -10,7 +10,7 @@ import {
 } from "@angee/metadata";
 import { testDataResource, testQueryField, testResourceQuery } from "@angee/metadata/testing";
 import { getCoreRowModel, useReactTable, flexRender } from "@tanstack/react-table";
-import { afterEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { AppRuntimeProvider, createRouteHref } from "../../runtime";
 import { createUiTestProviders } from "../../testing";
 import type { WidgetRenderProps } from "../../widgets";
@@ -25,12 +25,6 @@ import {
   ListCellContent,
   RowActionsHeader,
 } from "./resource-view-list-body";
-
-vi.mock("../../i18n", () => ({
-  useUiT: () => (key: string) => key,
-}));
-
-afterEach(cleanup);
 
 test.each([undefined, "text", "statusBadge"])("conditional cells hide ordinary values and %s widgets", (widget) => {
   const column = { field: "status", widget, showWhen: (row: { visible: boolean }) => row.visible };
@@ -81,7 +75,7 @@ test("renders the framework row-actions header as visually hidden copy", () => {
     </table>,
   );
 
-  expect(screen.getByText("list.actions").classList.contains("sr-only")).toBe(true);
+  expect(screen.getByText("Actions").classList.contains("sr-only")).toBe(true);
 });
 
 test("projects count columns into aggregate measures", () => {
@@ -181,6 +175,49 @@ test("renders metadata enum labels in the normal list-cell path", () => {
   const metadata = schemaFieldMetadataFromDataResources([resource]).labels[resource.modelLabel]!;
   render(<ListCellContent column={{ field: "status" }} row={{ status: "PENDING" }} metadata={metadata} />);
   expect(screen.getByText("Needs approval")).toBeTruthy();
+});
+
+test("a null implementation key reads as not registered, a null in another enum column as absent", () => {
+  const enumField = (name: string): DataResourceFieldMetadata => ({
+    name, kind: "enum", values: [{ value: "LOCAL", description: "Local" }],
+    readable: true, filterable: false, sortable: false, aggregatable: false,
+    groupable: false, creatable: false, updatable: false, requiredOnCreate: false,
+  });
+  const resource = testDataResource("tests.Bridge", {
+    fields: [enumField("backend_class"), enumField("status")], implFields: ["backend_class"],
+  });
+  const metadata = schemaFieldMetadataFromDataResources([resource]).labels[resource.modelLabel]!;
+  const [backend, status] = columnsWithMetadataDefaults([{ field: "backend_class" }, { field: "status" }], metadata);
+  const row = { backend_class: null, status: null };
+
+  const { container, rerender } = render(<ListCellContent column={backend!} row={row} metadata={metadata} />);
+  expect(container.textContent).toBe("Not registered");
+  rerender(<ListCellContent column={status!} row={row} metadata={metadata} />);
+  expect(container.textContent).toBe("—");
+  rerender(<ListCellContent column={backend!} row={{ backend_class: "LOCAL" }} metadata={metadata} />);
+  expect(container.textContent).toBe("Local");
+  // A row that redacts the column reads null for that reason alone: no claim about its key.
+  rerender(<ListCellContent column={backend!} row={{ backend_class: null, redacted_fields: ["backend_class"] }} metadata={metadata} />);
+  expect(container.textContent).toBe("—");
+});
+
+test("a not registered cell wears the warning badge; a custom cell and a column through a relation are left alone", () => {
+  const backendField: DataResourceFieldMetadata = {
+    name: "backend_class", kind: "enum", values: [{ value: "LOCAL", description: "Local" }],
+    readable: true, filterable: false, sortable: false, aggregatable: false,
+    groupable: false, creatable: false, updatable: false, requiredOnCreate: false,
+  };
+  const resource = testDataResource("tests.Bridge", { fields: [backendField], implFields: ["backend_class"] });
+  const metadata = schemaFieldMetadataFromDataResources([resource]).labels[resource.modelLabel]!;
+  const [backend] = columnsWithMetadataDefaults([{ field: "backend_class" }], metadata);
+  const row = { backend_class: null, channel: { backend_class: null } };
+
+  const { container, rerender } = render(<ListCellContent column={backend!} row={row} metadata={metadata} />);
+  expect(screen.getByText("Not registered").className).toContain("bg-warning-soft");
+  rerender(<ListCellContent column={{ ...backend!, render: () => "Custom" }} row={row} metadata={metadata} />);
+  expect(container.textContent).toBe("Custom");
+  rerender(<ListCellContent column={{ field: "channel.backend_class" }} row={row} metadata={metadata} />);
+  expect(container.textContent).toBe("—");
 });
 
 test("passes declared company precision through column parsing to the cell widget", () => {

@@ -68,7 +68,7 @@ from rebac.resources import model_resource_type
 from rebac.schema import Definition, Permission, Schema, parse_zed, validate_schema
 from rebac.schema import render_zed as render_schema
 
-from angee.base.permissions import declared_grants, declared_schema_path, merged_schema_relpath
+from angee.base.permissions import RecordGrant, declared_grants, declared_schema_path, merged_schema_relpath
 
 if TYPE_CHECKING:
     from django_compose.model_composition import ModelComposition
@@ -100,16 +100,9 @@ class SchemaExtensionError(RuntimeError):
 
 
 def _schema_path(app_config: AppConfig, filename: str) -> Path | None:
-    """Return an app's schema file path if it exists, matching ``rebac sync``.
+    """Return an app's schema file path if it exists, matching ``rebac sync``."""
 
-    An app with no filesystem ``path`` (a build-time model stand-in) carries no
-    zed and is skipped.
-    """
-
-    root = getattr(app_config, "path", None)
-    if root is None:
-        return None
-    path = Path(root) / filename
+    path = Path(app_config.path) / filename
     return path if path.exists() else None
 
 
@@ -378,8 +371,12 @@ class PermissionIntegration:
         grants = composed_grants(composition, source)
         attributes: dict[str, DeclarationValue] = {}
         if grants or "rebac_grantable" in source.__dict__ or composition.parent(source) is not None:
-            # A concrete parent must never donate authority to its MTI child.
-            attributes["rebac_grantable"] = dict(grants)
+            # A concrete parent must never donate authority to its MTI child. A label renders as its
+            # source-language message, as declared.
+            attributes["rebac_grantable"] = {
+                relation: grant.permission if grant.label is None else (grant.permission, grant.label)
+                for relation, grant in grants.items()
+            }
         return ModelDeclaration(attributes=attributes, meta_options=meta_options)
 
     def render(self, composition: ModelComposition, models: ModelsView | Apps) -> Mapping[Path, bytes]:
@@ -403,17 +400,17 @@ class PermissionIntegration:
 
 
 
-def composed_grants(composition: ModelComposition, source: type[models.Model]) -> dict[str, str]:
-    """Merge explicit same-record grants without inheriting parent authority."""
+def composed_grants(composition: ModelComposition, source: type[models.Model]) -> dict[str, RecordGrant]:
+    """Merge explicit same-record grants, labels included, without inheriting parent authority."""
 
-    grants: dict[str, str] = {}
+    grants: dict[str, RecordGrant] = {}
     for owner in (source, *composition.donors(source)):
-        for relation, permission in declared_grants(owner).items():
-            previous = grants.setdefault(relation, permission)
-            if previous != permission:
+        for relation, grant in declared_grants(owner).items():
+            previous = grants.setdefault(relation, grant)
+            if previous != grant:
                 raise ImproperlyConfigured(
                     f"{source._meta.label_lower} composes conflicting rebac_grantable "
-                    f"permissions for {relation!r}: {previous!r} and {permission!r}."
+                    f"declarations for {relation!r}: {tuple(previous)!r} and {tuple(grant)!r}."
                 )
     return grants
 

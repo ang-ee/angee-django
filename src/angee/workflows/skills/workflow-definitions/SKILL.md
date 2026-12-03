@@ -26,7 +26,7 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
 | `src/angee/workflows/decision_steps.py` | `apply_proposals`, `DecisionStep`, built-in `AskDecision` | docstrings |
 | `src/angee/workflows/definition.py`, `models.py`, `managers.py` | `Definition`, `WorkflowExtension`; `Workflow`, `WorkflowVersion`, `Trigger`; `WorkflowManager.install_definition`, `save_draft`, `publish`, `WorkflowRunManager.start` | [README](../../README.md) |
 | `src/angee/workflows/resources.py` | `WorkflowDefinitionResource`, `TriggerResource`, `WorkflowExtensionResourceKind` | docstrings |
-| `src/angee/workflows/triggers.py`, `subjects.py` | `TriggerSource`, `RecordChangedOptIn`, `TriggerGrantTarget`, `RecordChanged`; `RunSubject` | docstrings |
+| `src/angee/workflows/triggers.py`, `subjects.py` | `TriggerSource`, `RecordChangedOptIn`, `TriggerGrantTarget`, `RecordChanged`, `Schedule`; `RunSubject` | docstrings |
 | `src/angee/workflows/testing/` | `register_steps`, `load_workflow`, `publish_draft`, `start_run`, `decide`, `run_until`, `RunFactory` (`drivers.py`); fixtures `register_step`, `execution`, `run_factory` (`fixtures.py`) | `testing/__init__.py` docstring |
 
 ## Reuse first
@@ -138,7 +138,9 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
 
    The trigger row (`110_workflows.trigger.yaml`) names `workflow: example.notes.note_publish`, `source: record_changed`,
    `model_label` and a Hasura-style `condition`; it installs disabled (`TriggerResource`, `resources.py`) and an eligible
-   user enables it in the console. **Owner rule:** the source declares grant targets and the model its own scope; enablement
+   user enables it in the console. A timed workflow uses `source: schedule` with a `recurrence` (an RRULE) and a
+   `recurrence_start` instead of a model and condition; its workflow declares no `subject_model`, and the tick starts one
+   run per due occurrence (`Schedule` in `triggers.py`). **Owner rule:** the source declares grant targets and the model its own scope; enablement
    writes tuples to the workflow principal ([REBAC](../../../../../docs/backend/guidelines.md#rebac); `workflows.E001`, `check_record_changed_models` in `triggers.py`).
 
 8. **Own the root-run lifecycle on the record (optional).** Compose `RunSubject`; implement `admit_run(run)` and `settle_run(run, status)`
@@ -172,7 +174,7 @@ and a decision test answers through `decide` and resumes the step.
 
 - In a lane (jj workspace: no host, database or JS install): the focused pytest module, ruff and mypy on touched files,
   `tests/test_layering.py` — [Python and composition contracts](../../../../../docs/checks.md#python-and-composition-contracts).
-- Only on integrated `src`: the composed-host run of consumer tests (`tests/test_composed_note_workflow.py`), the stack
+- Only on integrated `src`: the composed-host run of consumer tests (`tests/test_composed_examples.py`), the stack
   resource load, permission sync and console SDL/codegen — [composition and schema](../../../../../docs/checks.md#composition-and-schema).
 - Loop: [slice](../../../../../.agents/skills/slice/SKILL.md#workflow). False greens: `run_until` returns a *waiting* run without
   failing, so assert `run.status`; `capture_tasks` proves a send was registered, not that a worker ran (`testing/__init__.py`).
@@ -196,6 +198,6 @@ and a decision test answers through `decide` and resumes the step.
 
 <!--
 Docs: docs/backend/guidelines.md #workflow-execution, #workflow-contracts, #rebac; docs/glossary.md #backend, #workflows, #decisions; docs/checks.md #choose-the-working-directory, #python-and-composition-contracts, #source-addon-test-models, #browser-verification, #what-ci-actually-runs; docs/composer.md #autoconfig.
-Code: src/angee/workflows/{README.md, steps.py, models.py, managers.py, resources.py, autoconfig.py, pyproject.toml, apps.py, context.py, decision_steps.py, subjects.py, triggers.py, definition.py, maps.py, awaits.py, testing/__init__.py, testing/drivers.py, testing/fixtures.py, testing/models.py}; src/angee/decisions/README.md; examples/src/example/notes/{pyproject.toml, autoconfig.py, steps.py, models.py, resources/demo/100_workflows.workflow.yaml, 110_workflows.trigger.yaml, tests/test_workflow_steps.py}; tests/workflow_steps.py; tests/test_workflows_testing.py; tests/test_composed_note_workflow.py; tests/settings.py.
+Code: src/angee/workflows/{README.md, steps.py, models.py, managers.py, resources.py, autoconfig.py, pyproject.toml, apps.py, context.py, decision_steps.py, subjects.py, triggers.py, definition.py, maps.py, awaits.py, testing/__init__.py, testing/drivers.py, testing/fixtures.py, testing/models.py}; src/angee/decisions/README.md; examples/src/example/notes/{pyproject.toml, autoconfig.py, steps.py, models.py, resources/demo/100_workflows.workflow.yaml, 110_workflows.trigger.yaml, tests/test_workflow_steps.py}; tests/workflow_steps.py; tests/test_workflows_testing.py; tests/test_composed_examples.py; tests/settings.py.
 Mismatches: none found for the cited surfaces; no doc lists the YAML node keys (step/next/input/config/body/results/when) — derived from the notes rows and Definition.
 -->

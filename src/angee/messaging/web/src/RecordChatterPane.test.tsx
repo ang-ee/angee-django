@@ -20,23 +20,12 @@ function operationName(document: unknown): string {
   return definitions?.[0]?.name?.value ?? "";
 }
 
-function interpolate(template: string, vars?: Record<string, unknown>): string {
-  if (!vars) return template;
-  return template.replace(/\{(\w+)\}/g, (_match, key: string) =>
-    key in vars ? String(vars[key]) : `{${key}}`,
-  );
-}
-
 vi.mock("@angee/ui", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@angee/ui")>();
   return {
     ...actual,
     // The delete verb confirms through the shared ceremony; the test answers yes.
     useConfirm: () => async () => true,
-    useNamespaceT:
-      (_namespace: string, messages: Record<string, string>) =>
-      (key: string, vars?: Record<string, unknown>) =>
-        interpolate(messages[key] ?? key, vars),
   };
 });
 
@@ -53,12 +42,13 @@ vi.mock("@angee/refine", async (importOriginal) => ({
   },
 }));
 
-vi.mock("@angee/storage", () => ({
-  useStorageT: () => (key: string) => key,
+vi.mock("@angee/storage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@angee/storage")>()),
   StorageUploadTasks: () => null,
   useStorageUpload: () => ({ tasks: [], upload: vi.fn(), clearFinished: vi.fn() }),
 }));
 
+import { AppRuntimeProvider } from "@angee/ui";
 import { RecordChatterPane } from "./RecordChatterPane";
 import messaging from "./index";
 
@@ -259,7 +249,8 @@ describe("RecordChatterPane", () => {
 
   test("passes the host's submit key to its record conversation", () => {
     mocks.threadData = threadPayload([message()]);
-    render(<RecordChatterPane context={context} submitKey="mod-enter" />);
+    // Under an app runtime, as a page is: it holds the chatter box's idempotency key.
+    render(<AppRuntimeProvider runtime={{}}><RecordChatterPane context={context} submitKey="mod-enter" /></AppRuntimeProvider>);
     const input = screen.getByLabelText("Message");
     fireEvent.change(input, { target: { value: "Next step" } });
     fireEvent.keyDown(input, { key: "Enter" });

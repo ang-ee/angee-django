@@ -1,6 +1,6 @@
 """Delivery and feed contracts against the actual composed model graph."""
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from smtplib import SMTPDataError, SMTPServerDisconnected
@@ -39,7 +39,7 @@ from angee.base.models.locks import StaleRevisionError
 from angee.graphql.actions import MAX_ACTION_SELECTION, ActionSelectionInput
 from angee.graphql.ids import PublicID
 from angee.graphql.schema import GraphQLSchemas
-from angee.integrate.errors import IntegrationError, RequestNotSentError
+from angee.integrate.errors import IntegrationError, IntegrationFailure, RequestNotSentError
 from angee.integrate.http import RedirectOriginError, ResponseTooLargeError
 from angee.integrate.signals import discovery_finished
 from angee.integrate.states import StreamDefinition
@@ -51,7 +51,14 @@ from angee.messaging.email import AnymailEmailChannelBackend
 from angee.messaging.events import message_ingested
 from angee.messaging.managers import DeliveryReconciliationBusy
 from angee.posts import mcp_tools
-from angee.posts.backends import RECONCILIATION_SKEW_MARGIN, FeedBackend, FeedChannelBackend, ParsedPost, RecordRefusal
+from angee.posts.backends import (
+    RECONCILIATION_SKEW_MARGIN,
+    FeedBackend,
+    FeedChannelBackend,
+    ManualFeedBackend,
+    ParsedPost,
+    RecordRefusal,
+)
 from angee.posts.models import validate_reply_hold
 from angee.provenance.context import changeset_model
 
@@ -121,6 +128,124 @@ class DeliveryFixtures(TransactionTestCase):
 
     def run_delivery(self, message):
         return delivery.run_message_delivery(message._meta.label_lower, message.pk, message.external_id)
+
+
+class DeliveryActionAdmission(DeliveryFixtures):
+    """The row projection and revision-checked mutations agree on delivery admission."""
+
+    def execute(self, document, values, actor=None):
+        actor = actor or self.operator
+        with actor_context(actor):
+            result = GraphQLSchemas.from_discovery().build("console").execute_sync(
+                document, variable_values=values,
+                context_value=SimpleNamespace(request=SimpleNamespace(user=actor)),
+            )
+        self.assertIsNone(result.errors, result.errors)
+        return result.data
+
+    def test_projection_and_mutation_agree_for_retention_conflicts_leases_and_status(self):
+        future = timezone.now() + timedelta(hours=1)
+        past = timezone.now() - timedelta(hours=1)
+        cases = (
+            ({"status": "failed"}, {"retry"}),
+            ({"status": "failed", "channel_id": None}, set()),
+            ({"status": "sent"}, set()),
+            ({"status": "uncertain"}, {"retry", "acknowledge"}),
+            ({"status": "failed", "is_trashed": True}, set()),
+            ({"status": "uncertain", "is_trashed": True, "delivery_possibly_accepted": True}, {"retry", "acknowledge"}),
+            ({"status": "uncertain", "metadata": {"local": {"delivery_conflict": "other"}}}, set()),
+            ({"status": "uncertain", "metadata": {"local": {"delivery_conflict": False}}}, {"retry", "acknowledge"}),
+            ({"status": "uncertain", "delivery_lease_until": future}, set()),
+            ({"status": "uncertain", "delivery_lease_until": past}, {"retry", "acknowledge"}),
+            ({"status": "uncertain", "delivery_lease_until": future, "scheduled_at": future}, {"retry", "acknowledge"}),
+        )
+        query = """query($id: String!) { messages_by_pk(id: $id) { delivery_actions revision } }"""
+        for index, (values, offered) in enumerate(cases):
+            for verb, field in (("retry", "retry_message_delivery"), ("acknowledge", "acknowledge_message_delivery")):
+                with self.subTest(index=index, verb=verb):
+                    row = self.outbound(external_id=f"admission-{index}-{verb}")
+                    with system_context(reason="delivery admission fixture"):
+                        Message.objects.filter(pk=row.pk).update(**values)
+                        row.refresh_from_db()
+                    projected = self.execute(query, {"id": row.public_id})["messages_by_pk"]
+                    self.assertEqual(set(projected["delivery_actions"]), offered)
+                    result = self.execute(
+                        f"mutation($id: ID!, $revision: Int!) {{ "
+                        f"{field}(id: $id, expected_revision: $revision) {{ ok }} }}",
+                        {"id": row.public_id, "revision": row.revision},
+                    )
+                    self.assertEqual(result[field]["ok"], verb in offered)
+
+    def test_retry_requires_the_delivery_envelope_but_acknowledgement_does_not(self):
+        query = """query($id: String!) { messages_by_pk(id: $id) { delivery_actions } }"""
+        for index, invalid in enumerate(({"direction": "inbound"}, {"channel_id": None}, {"external_id": " "})):
+            with self.subTest(invalid=invalid):
+                row = self.outbound(status="uncertain", external_id=f"invalid-envelope-{index}")
+                with system_context(reason="incomplete delivery envelope fixture"):
+                    Message.objects.filter(pk=row.pk).update(**invalid)
+                    row.refresh_from_db()
+                projected = self.execute(query, {"id": row.public_id})["messages_by_pk"]
+                self.assertEqual(projected["delivery_actions"], ["acknowledge"])
+                for verb, allowed in (("retry", False), ("acknowledge", True)):
+                    result = self.execute(
+                        f"mutation($id: ID!, $revision: Int!) {{ "
+                        f"{verb}_message_delivery(id: $id, expected_revision: $revision) {{ ok }} }}",
+                        {"id": row.public_id, "revision": row.revision},
+                    )
+                    self.assertEqual(result[f"{verb}_message_delivery"]["ok"], allowed)
+
+    def test_a_non_admin_channel_owner_can_resolve_delivery_through_graphql(self):
+        owner = get_user_model().objects.create_person_as_system(
+            username="channel-owner", email="channel-owner@example.test", reason="delivery channel owner fixture",
+        )
+        with actor_context(self.operator):
+            self.feed.with_actor(self.operator).transfer_ownership(owner)
+        for verb, expected in (("retry", "queued"), ("acknowledge", "sent")):
+            with self.subTest(verb=verb):
+                row = self.outbound(status="uncertain", external_id=f"owner-{verb}")
+                projected = self.execute(
+                    "query($id: String!) { messages_by_pk(id: $id) { permissions delivery_actions } }",
+                    {"id": row.public_id}, owner,
+                )["messages_by_pk"]
+                self.assertIn("send_held", projected["permissions"])
+                self.assertIn(verb, projected["delivery_actions"])
+                result = self.execute(
+                    f"mutation($id: ID!, $revision: Int!) {{ "
+                    f"{verb}_message_delivery(id: $id, expected_revision: $revision) {{ ok }} }}",
+                    {"id": row.public_id, "revision": row.revision}, owner,
+                )
+                self.assertTrue(result[f"{verb}_message_delivery"]["ok"])
+                with system_context(reason="delivery channel owner result"):
+                    row.refresh_from_db()
+                self.assertEqual(row.status, expected)
+                self.assertEqual(row.acknowledged_by_id, owner.pk)
+
+    def test_reader_gets_no_delivery_verbs_and_list_cost_does_not_grow_per_row(self):
+        self.outbound(status="uncertain", external_id="admission-first")
+        query = """{ messages { id delivery_actions } }"""
+        rows = self.execute(query, {}, self.agent)["messages"]
+        self.assertTrue(rows)
+        self.assertTrue(all(row["delivery_actions"] == [] for row in rows))
+        resolve = Message.delivery_actions
+
+        def without_metadata(row, permissions):
+            self.assertIn("metadata", row.get_deferred_fields())
+            return resolve(row, permissions)
+
+        self.enterContext(patch.object(Message, "delivery_actions", without_metadata))
+        self.execute(query, {})
+        with CaptureQueriesContext(connection) as queries:
+            one = self.execute(query, {})["messages"]
+            self.assertTrue(one)
+            self.assertTrue(all(row["delivery_actions"] for row in one))
+        single_count = len(queries)
+        for index in range(3):
+            self.outbound(status="failed", external_id=f"admission-extra-{index}")
+        with CaptureQueriesContext(connection) as queries:
+            many = self.execute(query, {})["messages"]
+            self.assertTrue(all(row["delivery_actions"] for row in many))
+        self.assertEqual(len(many), len(one) + 3)
+        self.assertEqual(len(queries), single_count)
 
 
 class FakeFeedBackend(FeedBackend):
@@ -316,6 +441,81 @@ class DeliveryContracts(DeliveryFixtures):
             self.assertEqual(row.status, "sent")
             self.assertEqual(row.external_id, "client")
             self.assertEqual(row.local_metadata["delivery_conflict"], "published")
+
+    def test_a_channel_awaiting_discovery_defers_delivery_and_a_failed_discovery_fails_it(self):
+        row = self.outbound()
+        # A capability that learns its account at discovery: attaching a key sends it to discover.
+        self.enterContext(patch.object(ManualFeedBackend, "requires_connection_discovery", True))
+        with system_context(reason="delivery while the channel discovers"):
+            credential = apps.get_model("integrate", "Credential").objects.create_local_credential(
+                self.operator, kind="static_token", name="Feed key", material={"api_key": "feed-key"},
+            )
+            self.feed.attach_connection(credential)
+            self.assertTrue(self.feed.discovery_pending)
+            row.deliver()
+            self.assertEqual(self.run_delivery(row)["status"], "retry")
+            row.refresh_from_db()
+            # Deferred as lock contention is: no attempt spent, nothing sent.
+            self.assertEqual(row.status, "queued")
+            self.assertGreater(row.scheduled_at, timezone.now())
+            self.assertNotIn("delivery_attempts", row.local_metadata)
+            self.backend.deliver.assert_not_called()
+            self.assertTrue(self.feed.finish_discovery(
+                credential_pk=credential.pk, generation=self.feed.discovery_generation,
+                error=IntegrationFailure("This key reads another account."),
+            ))
+            Message.objects.filter(pk=row.pk).update(scheduled_at=None)
+            self.assertEqual(self.run_delivery(row)["status"], "failed")
+            row.refresh_from_db()
+        self.assertEqual(row.local_metadata["delivery_error"], "This key reads another account.")
+        self.backend.deliver.assert_not_called()
+
+    def test_a_key_re_entered_on_a_disconnected_channel_defers_delivery_until_it_reconnects(self):
+        row = self.outbound()
+        self.enterContext(patch.object(ManualFeedBackend, "requires_connection_discovery", True))
+        with system_context(reason="delivery while the channel is disconnected"):
+            credential = apps.get_model("integrate", "Credential").objects.create_local_credential(
+                self.operator, kind="static_token", name="Feed key", material={"api_key": "feed-key"},
+            )
+            self.feed.attach_connection(credential)
+            self.assertTrue(self.feed.finish_discovery(
+                credential_pk=credential.pk, generation=self.feed.discovery_generation,
+            ))
+            self.feed.set_lifecycle("disconnected")
+            # Discovery for the new key runs when the channel is connected again; until then it is not a failure.
+            credential.replace_material({"api_key": "re-entered"})
+            row.deliver()
+            self.assertEqual(self.run_delivery(row)["status"], "retry")
+            row.refresh_from_db()
+        self.assertEqual(row.status, "queued")
+        self.assertNotIn("delivery_attempts", row.local_metadata)
+        self.backend.deliver.assert_not_called()
+
+    def test_a_key_re_entered_while_the_send_waits_for_its_lock_holds_the_send_back(self):
+        row = self.outbound()
+        self.enterContext(patch.object(ManualFeedBackend, "requires_connection_discovery", True))
+        with system_context(reason="delivery while a key is re-entered"):
+            credential = apps.get_model("integrate", "Credential").objects.create_local_credential(
+                self.operator, kind="static_token", name="Feed key", material={"api_key": "feed-key"},
+            )
+            self.feed.attach_connection(credential)
+            self.assertTrue(self.feed.finish_discovery(
+                credential_pk=credential.pk, generation=self.feed.discovery_generation,
+            ))
+
+            @contextmanager
+            def re_entered_while_waiting():
+                credential.replace_material({"api_key": "re-entered"})
+                yield True
+
+            self.backend.delivery_lock = re_entered_while_waiting
+            row.deliver()
+            # Admitted on the channel as loaded, asked again under the lock: nothing is sent on the new key.
+            self.assertEqual(self.run_delivery(row)["status"], "retry")
+            row.refresh_from_db()
+        self.assertEqual(row.status, "queued")
+        self.assertNotIn("delivery_attempts", row.local_metadata)
+        self.backend.deliver.assert_not_called()
 
     def test_bad_due_row_does_not_abort_batch_and_invalid_claim_fails(self):
         row = self.outbound(scheduled_at=timezone.now() - timedelta(seconds=1))
@@ -773,7 +973,7 @@ class DeliveryContracts(DeliveryFixtures):
             claim = changeset_model()._base_manager.get(key="discarded-turn")
             self.assertEqual(claim.created_row.pk, reply.pk)
 
-    @override_settings(ANGEE_EMAIL_DELIVERY_CONFIGURED=True)
+    @override_settings(MAILERS={"transport": {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"}})
     def test_email_explicit_refusals_and_lost_acknowledgements_settle_distinctly(self):
         transport = AnymailEmailChannelBackend(self.channel)
         self.addCleanup(transport.close)
@@ -795,7 +995,7 @@ class DeliveryContracts(DeliveryFixtures):
             connection_.send_messages.side_effect = error
             with self.subTest(error=type(error).__name__), system_context(reason="email refusal fixture"), patch.object(
                 transport, "email_message", return_value=envelope,
-            ), patch("angee.messaging.email.mailers", SimpleNamespace(default=connection_)):
+            ), patch("angee.messaging.email.mailers", {constants.TRANSPORT_MAILER_ALIAS: connection_}):
                 row = self.outbound(external_id=f"email-{index}")
                 self.backend.deliver.side_effect = transport.deliver
                 row.deliver()
@@ -804,7 +1004,7 @@ class DeliveryContracts(DeliveryFixtures):
                 self.assertEqual(row.status, expected)
                 self.assertNotIn("private", row.local_metadata["delivery_error"])
 
-    @override_settings(ANGEE_EMAIL_DELIVERY_CONFIGURED=True)
+    @override_settings(MAILERS={"transport": {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"}})
     def test_email_render_failure_precedes_the_effect_and_fails_definitely(self):
         transport = AnymailEmailChannelBackend(self.channel)
         self.addCleanup(transport.close)
@@ -818,7 +1018,7 @@ class DeliveryContracts(DeliveryFixtures):
             row.refresh_from_db()
             self.assertNotIn("private", row.local_metadata["delivery_error"])
 
-    @override_settings(ANGEE_EMAIL_DELIVERY_CONFIGURED=True)
+    @override_settings(MAILERS={"transport": {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"}})
     def test_email_open_failures_are_not_sent_and_always_close_the_connection(self):
         transport = AnymailEmailChannelBackend(self.channel)
         self.addCleanup(transport.close)
@@ -828,14 +1028,14 @@ class DeliveryContracts(DeliveryFixtures):
             connection_.open.side_effect = error
             with self.subTest(error=type(error).__name__), patch.object(
                 transport, "email_message", return_value=envelope,
-            ), patch("angee.messaging.email.mailers", SimpleNamespace(default=connection_)):
+            ), patch("angee.messaging.email.mailers", {constants.TRANSPORT_MAILER_ALIAS: connection_}):
                 with self.assertRaises(IntegrationError) as failure:
                     transport.deliver(self.outbound(external_id=type(error).__name__))
                 self.assertTrue(failure.exception.transient)
             connection_.send_messages.assert_not_called()
             connection_.close.assert_called_once()
 
-    @override_settings(ANGEE_EMAIL_DELIVERY_CONFIGURED=True)
+    @override_settings(MAILERS={"transport": {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"}})
     def test_real_anymail_http_exceptions_retry_only_provable_connection_failures(self):
         transport = AnymailEmailChannelBackend(self.channel)
         self.addCleanup(transport.close)
@@ -864,7 +1064,7 @@ class DeliveryContracts(DeliveryFixtures):
                 api.session, "request", side_effect=request_error,
             ), patch.object(transport, "email_message", return_value=envelope), patch.object(
                 api, "send_messages", side_effect=lambda messages: api.post_to_esp(payload, messages[0]),
-            ), patch("angee.messaging.email.mailers", SimpleNamespace(default=api)), system_context(
+            ), patch("angee.messaging.email.mailers", {constants.TRANSPORT_MAILER_ALIAS: api}), system_context(
                 reason="real Anymail request exception settlement",
             ):
                 # post_to_esp, rather than a fabricated wrapper, raises Anymail's
@@ -878,31 +1078,31 @@ class DeliveryContracts(DeliveryFixtures):
                 self.assertEqual(row.status, expected)
                 self.assertNotIn("mail.example.test", row.local_metadata["delivery_error"])
 
-    def test_admission_and_creation_replay_run_under_the_actor_outside_elevation(self):
+    def test_admission_and_creation_replay_run_under_the_actor(self):
         comment = self.comment()
         seen = []
 
-        def admit(parent):
+        def admit():
             self.assertFalse(is_sudo())
-            self.assertTrue(parent.has_access("read"))
-            seen.append(parent.pk)
+            self.assertTrue(comment.has_access("read"))
+            seen.append(comment.pk)
 
-        with system_context(reason="trusted caller with explicit reply actor"):
-            first = Message.objects.compose_reply(comment, body="Reply", sender=self.feed.handle, actor=self.agent,
-                                                   idempotency_key="admitted", admit=admit)
-            replay = Message.objects.compose_reply(comment, body="Reply", sender=self.feed.handle, actor=self.agent,
-                                                    idempotency_key="admitted", admit=admit)
+        first = Message.objects.compose(parent=comment, text="Reply", sender=self.feed.handle, actor=self.agent,
+                                        idempotency_key="admitted", admit=admit)
+        replay = Message.objects.compose(parent=comment, text="Reply", sender=self.feed.handle, actor=self.agent,
+                                         idempotency_key="admitted", admit=admit)
         self.assertEqual(first.pk, replay.pk)
         self.assertEqual(seen, [comment.pk])
 
-    def test_elevated_reply_caller_cannot_bypass_the_explicit_actors_permissions(self):
+    def test_an_elevated_caller_is_refused_whatever_actor_it_names(self):
         comment = self.comment()
         with system_context(reason="unprivileged reply actor"):
             stranger = get_user_model().objects.create_user(username="unprivileged-replier")
-            with self.assertRaises(PermissionDenied):
-                Message.objects.compose_reply(comment, body="Reply", sender=self.feed.handle, actor=stranger,
-                                              idempotency_key="denied")
-            self.assertFalse(changeset_model()._base_manager.filter(key="denied").exists())
+        for actor in (stranger, self.agent):
+            with system_context(reason="elevated reply caller"), self.assertRaises(RuntimeError):
+                Message.objects.compose(parent=comment, text="Reply", sender=self.feed.handle, actor=actor,
+                                        idempotency_key="elevated")
+        self.assertFalse(changeset_model()._base_manager.filter(key="elevated").exists())
 
     def test_failed_discovery_receiver_is_repaired_before_classifying_the_next_record(self):
         seen = []
@@ -1233,8 +1433,7 @@ class FeedDeliveryContracts(DeliveryFixtures):
                 provider.consume_quota(1)
             quota_manager = apps.get_model("posts", "Quota").objects
             original_open = quota_manager.open_period
-            with patch.object(type(quota_manager), "open_period", autospec=True,
-                              side_effect=lambda manager, **kwargs: original_open(**kwargs)) as opened:
+            with patch.object(quota_manager, "open_period", side_effect=original_open) as opened:
                 self.assertTrue(self.run_delivery(row)["delivered"])
             self.assertEqual(opened.call_count, 1)
             period = quota_manager.get(scope=provider.quota_scope())
@@ -1480,13 +1679,13 @@ class FeedDeliveryContracts(DeliveryFixtures):
         self.run_delivery(row)
         for index in range(35):
             with actor_context(self.operator):
-                Message.objects.compose_reply(parent=row.parent, body=f"Other {index}",
-                                              sender=self.feed.handle, actor=self.operator)
+                Message.objects.compose(parent=row.parent, text=f"Other {index}",
+                                        sender=self.feed.handle, actor=self.operator)
         with system_context(reason="unrelated broken chain"):
             broken = Message.objects.create(channel_id=self.feed.pk, thread_id=row.thread_id,
                                             external_id="unrooted", direction="inbound", platform="youtube")
         with actor_context(self.operator):
-            Message.objects.compose_reply(parent=broken, body="Thanks!", sender=self.feed.handle, actor=self.operator)
+            Message.objects.compose(parent=broken, text="Thanks!", sender=self.feed.handle, actor=self.operator)
         since = timezone.now() - timedelta(days=3)
         with CaptureQueriesContext(connection) as queries:
             self.assertFalse(row.has_ambiguous_delivery_reply(since=since))
@@ -1500,8 +1699,8 @@ class FeedDeliveryContracts(DeliveryFixtures):
     def test_sql_plain_body_matches_the_tree_reader_and_detects_multipart_ambiguity(self):
         row = self.queued_reply()
         with actor_context(self.operator):
-            other = Message.objects.compose_reply(parent=row.parent, body="Other",
-                                                  sender=self.feed.handle, actor=self.operator)
+            other = Message.objects.compose(parent=row.parent, text="Other",
+                                            sender=self.feed.handle, actor=self.operator)
         with system_context(reason="nested plain-body projection"):
             Part = apps.get_model("messaging", "Part")
             for message in (row, other):
@@ -1521,8 +1720,8 @@ class FeedDeliveryContracts(DeliveryFixtures):
     def test_sql_ambiguity_window_includes_the_exact_creation_or_claim_boundary(self):
         row = self.queued_reply()
         with actor_context(self.operator):
-            other = Message.objects.compose_reply(parent=row.parent, body="Thanks!",
-                                                  sender=self.feed.handle, actor=self.operator)
+            other = Message.objects.compose(parent=row.parent, text="Thanks!",
+                                            sender=self.feed.handle, actor=self.operator)
         since = timezone.now() - timedelta(minutes=1)
         with system_context(reason="native datetime preparation for the SQL window"):
             Message.objects.filter(pk=other.pk).update(created_at=since)

@@ -5,7 +5,8 @@ collected. Register this connected model graph from conftest, before Django
 creates the test database, without depending on a test module's import order.
 """
 
-from angee.intake.models import ChannelIntake
+
+
 from angee.integrate.testing.integration import Integration
 from angee.messaging.models import Channel as AbstractChannel
 from angee.messaging.models import Fragment as AbstractFragment
@@ -14,13 +15,12 @@ from angee.messaging.models import MessageEdge as AbstractMessageEdge
 from angee.messaging.models import MessageStar as AbstractMessageStar
 from angee.messaging.models import MessageSubtype as AbstractMessageSubtype
 from angee.messaging.models import Part as AbstractPart
-from angee.messaging.models import Participant as AbstractParticipant
 from angee.messaging.models import Reaction as AbstractReaction
+from angee.messaging.models import Recipient as AbstractRecipient
 from angee.messaging.models import Thread as AbstractThread
 from angee.messaging.models import ThreadAttachment as AbstractThreadAttachment
 from angee.messaging.models import ThreadFollower as AbstractThreadFollower
 from angee.messaging.models import ThreadNotification as AbstractThreadNotification
-from angee.messaging_integrate_imap.models import ImapChannelSampling
 from angee.parties.models import Address as AbstractAddress
 from angee.parties.models import Circle as AbstractCircle
 from angee.parties.models import CircleMember as AbstractCircleMember
@@ -28,10 +28,12 @@ from angee.parties.models import Directory as AbstractDirectory
 from angee.parties.models import Folder as AbstractContactFolder
 from angee.parties.models import Handle as AbstractHandle
 from angee.parties.models import Organization as AbstractOrganization
+from angee.parties.models import PartiesRole as AbstractPartiesRole
 from angee.parties.models import Party as AbstractParty
 from angee.parties.models import Person as AbstractPerson
 from angee.parties.models import Relationship as AbstractRelationship
 from angee.parties.models import RelationshipKind as AbstractRelationshipKind
+from angee.parties.testing.models import PersonFavourites
 from angee.posts.models import MessagePublic, ThreadPublic
 from angee.projects.models import ThreadProjects
 from angee.spaces.models import ChannelSpace, ThreadSpace
@@ -40,6 +42,8 @@ from angee.spaces.testing import models as spaces_models  # noqa: F401 -- regist
 
 class Directory(AbstractDirectory, Integration):
     """Concrete contacts directory (Integration child) used by messaging tests."""
+
+    rebac_grantable = AbstractDirectory.rebac_grantable
 
     class Meta(AbstractDirectory.Meta):
         """Django model options for the canonical test directory."""
@@ -76,8 +80,8 @@ class Party(AbstractParty):
         rebac_resource_type = "parties/party"
 
 
-class Person(AbstractPerson, Party):
-    """Concrete identity required by party-keyed messaging followers."""
+class Person(PersonFavourites, AbstractPerson, Party):
+    """Concrete identity required by party-keyed messaging followers, with a consumer donor's columns."""
 
     class Meta(AbstractPerson.Meta):
         """Django model options for the canonical test person."""
@@ -116,7 +120,7 @@ class Fragment(AbstractFragment):
         db_table = "test_messaging_fragment"
 
 
-class Channel(ChannelIntake, ChannelSpace, ImapChannelSampling, AbstractChannel, Integration):
+class Channel(ChannelSpace, AbstractChannel, Integration):
     """Concrete Integration child used to verify channel-owned message access."""
 
     rebac_grantable = AbstractChannel.rebac_grantable
@@ -330,13 +334,30 @@ class MessageEdge(AbstractMessageEdge):
         rebac_resource_type = "messaging/message_edge"
 
 
-class Participant(AbstractParticipant):
-    """Concrete participant used by messaging tests."""
+class Recipient(AbstractRecipient):
+    """Concrete recipient used by messaging tests."""
 
-    class Meta(AbstractParticipant.Meta):
-        """Django model options for the canonical test participant."""
+    class Meta(AbstractRecipient.Meta):
+        """Django model options for the canonical test recipient."""
 
         abstract = False
         app_label = "messaging"
-        db_table = "test_messaging_participant"
-        rebac_resource_type = "messaging/participant"
+        db_table = "test_messaging_recipient"
+        rebac_resource_type = "messaging/recipient"
+
+
+class PartiesRole(AbstractPartiesRole):
+    """Concrete table-less REBAC anchor for the ``parties/role`` namespace.
+
+    The composer emits this anchor in the runtime; the bare test env registers it
+    too so the const-backed role arms of ``parties/*`` resolve. ``managed = False``:
+    never a table, only a type anchor.
+    """
+
+    class Meta(AbstractPartiesRole.Meta):
+        """Django model options for the canonical test parties role anchor."""
+
+        abstract = False
+        managed = False
+        app_label = "parties"
+        rebac_resource_type = "parties/role"

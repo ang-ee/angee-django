@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type * as React from "react";
-import { afterEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 
 vi.mock("../../fragments/DialogForm", () => ({
   DialogForm: ({ children, title, trigger }: {
@@ -27,8 +27,6 @@ vi.mock("../resource/RowsListView", () => ({
 }));
 
 import { ManageAccessDialog } from "./ManageAccessDialog";
-
-afterEach(cleanup);
 
 test("provides the canonical Share trigger and selection label", () => {
   render(<ManageAccessDialog
@@ -111,6 +109,7 @@ test("explains a relation without selectable subject types while keeping relatio
     targetIds={["1"]}
     grantable={[{
       relation: "viewer",
+      label: "Viewer",
       permission: "view",
       subjects: [{ type: "auth/user", relation: null, resource: null }],
     }]}
@@ -137,6 +136,7 @@ test("keeps recipient resources distinct when they share a REBAC subject type", 
     targetIds={["1"]}
     grantable={[{
       relation: "viewer",
+      label: "Viewer",
       permission: "view",
       subjects: [
         { type: "auth/user", relation: null, resource: "iam.User" },
@@ -180,7 +180,7 @@ test("shows reader roles and adds a person through the offered role", async () =
 
 test("an app that admits no direct share offers no direct add verb", () => {
   render(<ManageAccessDialog open onOpenChange={vi.fn()} targetIds={["one"]}
-    grantable={[{ relation: "reader", permission: "share", subjects: [{ type: "auth/user", relation: null, resource: "iam.User" }] }]}
+    grantable={[{ relation: "reader", label: "Reader", permission: "share", subjects: [{ type: "auth/user", relation: null, resource: "iam.User" }] }]}
     directShare={false} entries={[]} fetching={false} error={null} onRetry={vi.fn()}
     onGrant={vi.fn()} onRevoke={vi.fn()} people={[]}
   />);
@@ -213,4 +213,22 @@ test("the People add choice uses a declared relation label and retains the relat
   fireEvent.click(screen.getByRole("button", { name: "Choose person" }));
   fireEvent.click(screen.getByRole("button", { name: "Add access" }));
   await waitFor(() => expect(onGrant).toHaveBeenCalledExactlyOnceWith("reader", "auth/user:person-2"));
+});
+
+test("a fixed recipient can receive and revoke access without appearing in the recipient roster", async () => {
+  const onGrant = vi.fn(async () => true);
+  const onRevoke = vi.fn(async () => undefined);
+  const recipient = { subject: "auth/user:usr_scout", label: "Scout" };
+  const entry = { id: "scout-grant", targetId: "one", relation: "reader", subjectType: "auth/user", ...recipient };
+  render(<ManageAccessDialog open onOpenChange={vi.fn()} targetIds={["one"]} recipient={recipient}
+    grantable={[{ relation: "reader", label: "Reader", permission: "share", subjects: [] }]}
+    entries={[entry, { ...entry, id: "other-grant", label: "Other", subject: "auth/user:usr_other" }]}
+    fetching={false} error={null} onRetry={vi.fn()} onGrant={onGrant} onRevoke={onRevoke} people={[]} />);
+  expect(screen.queryByRole("combobox", { name: "Recipient type" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Choose person" })).toBeNull();
+  expect(screen.queryByText("Other")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Add access" }));
+  await waitFor(() => expect(onGrant).toHaveBeenCalledExactlyOnceWith("reader", recipient.subject));
+  fireEvent.click(screen.getByRole("button", { name: "Revoke Scout" }));
+  await waitFor(() => expect(onRevoke).toHaveBeenCalledExactlyOnceWith(entry));
 });

@@ -5,14 +5,14 @@ name = "angee-iam"
 version = "3.0.0"
 description = "Identity, the swappable user model, and the REBAC permission hub"
 keywords = ["identity", "rebac", "auth"]
-dependencies = ["angee-base>=3,<4", "angee-resources>=3,<4", "angee-graphql>=3,<4", "angee-web>=3,<4", "django-axes>=8.0"]
+dependencies = ["angee-base>=3,<4", "angee-resources>=3,<4", "angee-graphql>=3,<4", "angee-web>=3,<4", "django-axes>=9.0"]
 dynamic = ["entry-points"]
 
 [tool.angee]
 
 [[tool.angee.resources.demo]]
 path = "demo/010_iam.user.yaml"
-adopt = "username"
+create_only = ["username", "email", "password", "is_staff", "is_superuser", "is_active"]
 
 [[tool.angee.resources.demo]]
 path = "demo/030_iam.admin_grant.yaml"

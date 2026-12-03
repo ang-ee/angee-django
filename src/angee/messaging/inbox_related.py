@@ -6,9 +6,10 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from django.db import models
-from django.db.models import F, Q, Subquery, Value
+from django.db.models import F, Prefetch, Q, Subquery, Value
 from django.db.models.functions import Cast
 
+from angee.base.permissions import relation_read_queryset
 from angee.messaging.inbox import InboxPage, InboxSearch, MessageInbox
 
 
@@ -31,7 +32,10 @@ class InboxRelatedTarget:
 class InboxConnection:
     """One distinct use, participant, confirmed handle or readable relation endpoint pair.
 
-    Message endpoints are public IDs of messages the page carries.
+    Message endpoints are public IDs of messages the page carries. ``role`` is a
+    Participants row's: a recipient's envelope role, or the pane token ``sender``
+    for the message's sender. Every other row carries none; a handle's platform is
+    the handle's own.
     """
 
     id: str
@@ -73,10 +77,18 @@ class InboxRelated:
 
         return self.inbox.handles.filter(party=self.party, party_link_confirmed=True)
 
-    def participants(self) -> Any:
-        """Known source roles, including unavailable handles without leaking their identity."""
+    def recipients(self) -> Any:
+        """The message's recipient rows, including unavailable handles without leaking their identity.
 
-        return self.inbox.participants.filter(message=self.message)
+        The Participants pane lists the sender first, from ``Message.sender``.
+        """
+
+        return self.inbox.recipients.filter(message=self.message)
+
+    def participant_count(self) -> int:
+        """The pane's participants: the sender, when the message has one, and its recipients."""
+
+        return int(cast(Any, self.message).sender_id is not None) + self.recipients().count()
 
     def relations(self, text: str = "") -> Any:
         """Union produced edges with reply pointers before ordering and server paging."""
@@ -152,7 +164,7 @@ class InboxRelated:
             return InboxRelatedTarget(
                 self.target, self.kind, party.display_name, self.handles().count(), "handles", self.source
             )
-        count = self.participants().count() if self.kind == "participants" else self.relations().count()
+        count = self.participant_count() if self.kind == "participants" else self.relations().count()
         return InboxRelatedTarget(
             self.target,
             self.kind,
@@ -167,8 +179,33 @@ class InboxRelated:
 
         window = InboxPage.window(page, size)
         if self.kind in ("file", "fragment"):
-            uses = self.inbox.related(self.target, text=text, oldest=oldest, page=page, size=size)
-            parts = self.parts.filter(message_id__in=[message.pk for message in uses.rows]).order_by("position", "pk")
+            uses = self.inbox.related(self.parts, text=text, oldest=oldest, page=page, size=size)
+            # A row projects its part with the part's parent, fragment and file. Each is read once
+            # for the page as the parts are read, never once per row.
+            fields = self.parts.model._meta
+            file_model = fields.get_field("file").related_model
+            parts = (
+                self.parts.filter(message_id__in=[message.pk for message in uses.rows])
+                .prefetch_related(
+                    Prefetch("parent", queryset=relation_read_queryset(self.parts.model, self.parts)),
+                    Prefetch(
+                        "fragment",
+                        queryset=relation_read_queryset(fields.get_field("fragment").related_model, self.parts),
+                    ),
+                    Prefetch(
+                        "file",
+                        queryset=relation_read_queryset(file_model, self.parts).prefetch_related(
+                            Prefetch(
+                                "mime_type",
+                                queryset=relation_read_queryset(
+                                    file_model._meta.get_field("mime_type").related_model, self.parts
+                                ),
+                            )
+                        ),
+                    ),
+                )
+                .order_by("position", "pk")
+            )
             by_message: dict[int, Any] = {}
             for part in parts:
                 by_message.setdefault(part.message_id, part)
@@ -211,35 +248,44 @@ class InboxRelated:
                 handles = handles.filter(Q(_sender_name__icontains=text.strip()) | Q(value__icontains=text.strip()))
             return InboxPage(
                 [
-                    InboxConnection(str(handle.sqid), handle._sender_name, role=handle.platform, handle=handle)
+                    InboxConnection(str(handle.sqid), handle._sender_name, handle=handle)
                     for handle in handles.order_by("created_at" if oldest else "-created_at", "pk")[window]
                 ],
                 handles.count(),
                 self.handles().count(),
                 self.inbox.messages.none(),
             )
-        participants = self.participants()
+        message = cast(Any, self.message)
+        recipients = self.recipients()
         handles = self.inbox.handles
+        sender_id = message.sender_id
         if text.strip():
             found = handles.filter(Q(_sender_name__icontains=text.strip()) | Q(value__icontains=text.strip()))
-            participants = participants.filter(handle_id__in=Subquery(found.values("pk")))
-        selected = list(participants.order_by("created_at" if oldest else "-created_at", "pk")[window])
-        readable = {
-            handle.pk: handle for handle in handles.filter(pk__in=[participant.handle_id for participant in selected])
-        }
+            recipients = recipients.filter(handle_id__in=Subquery(found.values("pk")))
+            if sender_id is not None and not found.filter(pk=sender_id).exists():
+                sender_id = None
+        # The sender leads the recipients in either order; the recipients' window shifts past it.
+        # Its row carries the pane token ``sender``, not a recipient role: a sender has no
+        # envelope role, and the pane labels the token through its own copy.
+        lead = int(sender_id is not None)
+        ordered = recipients.order_by("created_at" if oldest else "-created_at", "pk")
+        selected = [
+            *([(f"sender:{message.sqid}", sender_id, "sender")] if lead and window.start == 0 else []),
+            *((str(row.sqid), row.handle_id, row.role)
+              for row in ordered[max(window.start - lead, 0):window.stop - lead]),
+        ]
+        readable = {handle.pk: handle for handle in handles.filter(pk__in=[handle_id for _, handle_id, _ in selected])}
         return InboxPage(
             [
                 InboxConnection(
-                    str(participant.sqid),
-                    readable[participant.handle_id]._sender_name
-                    if participant.handle_id in readable
-                    else "Unavailable identity",
-                    role=participant.role,
-                    handle=readable.get(participant.handle_id),
+                    key,
+                    readable[handle_id]._sender_name if handle_id in readable else "Unavailable identity",
+                    role=role,
+                    handle=readable.get(handle_id),
                 )
-                for participant in selected
+                for key, handle_id, role in selected
             ],
-            participants.count(),
-            self.participants().count(),
+            lead + recipients.count(),
+            self.participant_count(),
             self.inbox.messages.none(),
         )

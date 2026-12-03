@@ -161,7 +161,12 @@ Use these owners instead of maintaining another contract in an addon:
   reconcile/load flows, and writes that begin from a model class. QuerySets own
   chainable read predicates and reusable scoping. If a resolver, view, or command
   repeats a filter predicate, promote it to a QuerySet; if it mutates row state,
-  promote it to a model or manager method.
+  promote it to a model or manager method. A read predicate's second home is a
+  model classmethod returning a `Q` that its callers compose, for a predicate
+  several managers or a relation path must share (the base manager, an unaudited
+  read, a join from another model); for example
+  [`Handle.spellings_filter`](../../src/angee/parties/models.py),
+  `Handle.identifies_account_filter(prefix)` and `Organization.domain_filter`.
 - **Database routing:** Angee runs on one database, Django's `default`. It
   selects no database per operation, and the base system check `angee.E050`
   requires only the `default` alias in `DATABASES` and refuses any
@@ -182,6 +187,16 @@ Use these owners instead of maintaining another contract in an addon:
   `check --database default`) verifies the co-location. Permission reads never
   run on a replica: a lagging replica serves grants already revoked on the
   primary.
+- **PostgreSQL JIT:** the Django connections Angee builds from `DATABASE_URL`
+  run with JIT off ([`disable_jit`](../../src/angee/base/conf/__init__.py)),
+  unless the URL's libpq `options` set `jit` themselves. An authored `DATABASES`
+  stays authoritative; `disable_jit` is public so a hand-written entry can opt
+  in. It recognises only the four PostgreSQL engines django-environ selects, and
+  a custom backend path gets no setting. Because Angee always passes `options`,
+  libpq ignores `PGOPTIONS` on these connections: put session settings in the
+  URL's `options`. A direct client (psql, `dbshell`, a measurement script) gets
+  the server's default, so a diagnostic runs `SET jit = off` first, or starts as
+  `PGOPTIONS='-c jit=off' manage.py dbshell`.
 - External side effects and DB reflection are separate phases. File edits,
   daemon calls, network calls, and other non-DB effects never run inside
   `transaction.atomic`; the following DB mutation path names its transaction
@@ -221,8 +236,11 @@ Use these owners instead of maintaining another contract in an addon:
 - **Batch per reader, answer per row.** A relation the owner computes (targets
   read per referenced type, a reader's facts for a run list) is an
   [`InstancePrefetch`](../../src/angee/base/prefetch.py) hinted through a native
-  `Prefetch(..., to_attr=...)`; a row's per-reader answers live in a
-  `ReaderMemo`, never remembered without an actor or under sudo; its owner answers
+  `Prefetch(..., to_attr=...)`; a reader's facts computed by a model's batch
+  classmethod hint a `ReaderBatch` naming it. A row's per-reader answers live in a
+  `ReaderMemo`, never remembered without an actor or under sudo: the batch
+  classmethod remembers into a `ReaderMemo`; an explicit primer such as
+  `needaction_for_messages` fills it directly. Its owner answers
   every miss from the rule, so sudo computes and never reads as empty. A resolver reads
   the hint's attribute through `prefetched(row, to_attr, build)`, which builds the
   hint only for a row loaded another way, so it reads its own value through the
@@ -236,7 +254,9 @@ Use these owners instead of maintaining another contract in an addon:
 - A foreign key that its row discloses whatever the reader may see of the target
   projects as [`public_id_field("relation", nullable=...)`](../../src/angee/graphql/ids.py),
   the stored key without a target read; a reference that target readability must
-  redact projects as [`actor_scoped_public_id`](../../src/angee/graphql/relations.py).
+  redact projects as [`actor_scoped_public_id`](../../src/angee/graphql/relations.py), and a
+  to-many relation a form edits by id as its many-valued counterpart
+  [`actor_scoped_public_ids`](../../src/angee/graphql/relations.py).
 - Management commands stay thin. They parse CLI arguments, load settings/context,
   and call the owner. Command modules should not contain reusable business logic,
   import generated runtime models directly, or duplicate resource/composer/schema
@@ -339,6 +359,18 @@ Use these owners instead of maintaining another contract in an addon:
   child subranks serialize within each non-null parent, including children from
   different projects. Root subranks are inert and need no global allocation or
   uniqueness. Explicit numeric ranks, including Stage positions, retain exact values.
+- A pipeline whose stage names and order belong to users composes the `angee.base`
+  [stage primitive](../../src/angee/base/models/stages.py): a concrete `Stage` per
+  addon and `StagedModelMixin` on its records. A lifecycle whose vocabulary belongs
+  to code stays a `StateField` on the record: an outcome such as won or hired is
+  never a stage flag, and a stage reaches a lifecycle only through projection.
+  Addons contribute vocabulary (categories, reservations, applicability) through
+  the primitive's hooks; they never copy its scope, admission, projection or
+  provisioning ([Persistence primitives](#persistence-primitives)). A record's
+  position is its stage: a consumer reads it there and never derives a parallel
+  status from the record's other facts. Waiting is not a stage either; a paused
+  review keeps its stage and carries a hold, as a triage task does through
+  [`TaskWork.snooze`](../../src/angee/work/models.py) and `wake`.
 - Runtime model modules, generated schemas and codegen stubs are output.
   Change their source declarations. Native Django migration history is reviewed,
   version-controlled project source; preserve it across runtime rebuilds.
@@ -375,6 +407,14 @@ Use these owners instead of maintaining another contract in an addon:
   - *Only behaviour differs, closed framework-known set* → a `StateField` + an
     **enum-owned handler mapping** (`integrate.credentials.CredentialKind.handler`).
     The row stores the enum value; the kind projects as a GraphQL enum.
+  - *Kinds share every owner (identity, lifecycle, permissions, the reads that
+    select a row) and differ in stored shape only by columns one kind fills* →
+    **one model with a write-once `StateField` kind**. A check constraint keeps
+    each such column empty for the other kinds; a per-kind rule on a shared
+    column is a declarative constraint naming the kind, and per-kind behaviour
+    is an enum-owned handler as above
+    ([`MessageTemplate`](../../src/angee/messaging_templates/models.py)). A kind
+    that needs a relation of its own is a child model.
 - **Enum-backed fields use `StateField`, never `CharField(choices=…)`.**
   `StateField` wraps django-choices-field's `TextChoicesField`, so strawberry-django
   renders a native GraphQL enum straight from the `choices_enum`. A plain
@@ -386,7 +426,8 @@ Use these owners instead of maintaining another contract in an addon:
   concrete child *is* the kind, so a `Party`→`Person`/`Organization` split has no
   `kind` column. Reach for a child model, not a `StateField`, when the kinds carry
   their own fields (e.g. a `Person` linking to an `iam.User` that an `Organization`
-  never has).
+  never has), unless the one-model branch of "Choosing how a row selects
+  per-variant behaviour" above admits them.
   Optional states declare `null=True, blank=True`; absence is `None` in Python
   and NULL in storage, so native Strawberry-Django `auto` emits a nullable enum.
   Do not add blank-string sentinels or per-field GraphQL coercion;
@@ -434,7 +475,88 @@ Use these owners instead of maintaining another contract in an addon:
   therefore requires a **non-empty** registry: an addon whose impl set could
   otherwise be empty registers a noop/null-object default (storage's `local`;
   integrate's `none` VCS client), so a composition always has one selectable
-  impl and the enum is never empty.
+  impl and the enum is never empty. A key that leaves the registry (its addon
+  uninstalled, or the class moved to an addon the host has not installed)
+  strands the rows that store it: the database check `angee.E052`
+  ([`check_stored_impl_keys`](../../src/angee/base/checks.py)) names them by
+  model, field, key and count under `check --database` and at the start of
+  `migrate`, where a column the pending migrations have yet to add is passed
+  over, and the addon that stopped providing a key states the remedy in
+  `ANGEE_IMPL_KEY_REMEDIES`. Such a row still loads, lists and filters, its key
+  read as text; nothing writes such a key the row does not already hold (a
+  history copy and a migration's state model write the key their row stored),
+  and no value the field prepares writes a key spelled other than the
+  registry's (except where a model or the GraphQL input normalises it first: an
+  `ImplDefaultsMixin` insert, a GraphQL input), while any other expression
+  (`F`, `Subquery`, `Cast`, `Case`, or a `Value` inside one) is not checked; a
+  lookup forgives what a person or a URL may spell. An update does not
+  validate a key it is not changing
+  ([`ImplClassField.holds`](../../src/angee/base/fields/implementation.py)
+  answers from the key the row was loaded with, else reads the stored row):
+  the row saves its other fields, the generic GraphQL
+  update and a model form that leaves the column out included, and keeps the
+  key and its config. Resolving
+  the key raises naming the field, the key and the setting. Every Angee GraphQL
+  schema reads such a key as null on a type's field
+  ([`ImplementationKeyRead`](../../src/angee/graphql/field_types.py)), which
+  the console labels "Not registered"; a group's key is not such a field, so a
+  list grouped, a board laned or a facet counted by the column cannot be read
+  (`strawberry-django-aggregates` refuses a group key outside the column's
+  choices: `ChoicesValueNotInEnumError`), which every Angee schema answers as a
+  public refusal naming the column
+  ([`AngeeSchema`](../../src/angee/graphql/schema.py)); the same holds for any
+  choices column holding a value its choices no longer name. No "Not
+  registered" group exists yet. A
+  `create_only` selector holding such a key may move, once, to a registered
+  key: the config its implementations own is carried over
+  ([`ImplBase.carried_config`](../../src/angee/base/implementations.py), since
+  choosing a class chooses its config's shape: kept, a stored value the new
+  class reads and accepts; reset to its default, a value it refuses, and every
+  value where a rule across keys refuses them together; dropped, a key it does
+  not read, extras included; nothing reports the change beyond the result, which
+  the repair read shows before the save),
+  a config sent with the selector is validated as sent, the new key is written
+  only while the row still holds the old one, and afterwards the selector is
+  create-only again.
+  A repair saved with `update_fields` names the config too, or is refused; a
+  stale row (loaded before its stored key moved) that would write another
+  config is refused as stale (code `stale`). The resource layer derives the
+  update surface once: every update input carries its model's create-only
+  selectors ([`create_only_selectors`](../../src/angee/base/fields/implementation.py),
+  read by `hasura_model_resource`) and the resource metadata publishes them
+  (`createOnly`), so no resource or page restates one; the model's save
+  decides. Create-only therefore means: chosen on create, and once more only
+  while its stored key is not registered: through the API, by a person the
+  create flow admits to choose it whose update of the record is allowed (the
+  repair read and the update ask the same gate, below); in code, by any save,
+  since a worker or a sync job has no request and no actor to admit and the
+  model's rules stand. The console's record form offers that choice exactly then and
+  sends the config it shows: the resource's generated repair read,
+  `<res>_repair_choices(id, field)` (`hasura_model_resource` generates it where
+  an update root meets a create-only selector; the metadata names it
+  `roots.repairChoices`), answers for each choice what choosing it sets on
+  that record (the config `carried_config` carries over). Its gate is the
+  resource's by construction, in order: the create flow's admission for the
+  choices (`impl_choices_admitted`, one owner: the `ANGEE_IMPL_CHOICES_ADMISSION`
+  hook or the model's `can_read_impl_choices`, closed without the hook), so a
+  repair offers only what its reader could choose when creating such a record;
+  the update root's `write_permission_classes`; the update's own decision
+  (`authorize_update`); then the model
+  ([`repair_impl_choices`](../../src/angee/graphql/impl.py),
+  `ImplDefaultsMixin.repair_impl_defaults`). An update that names a
+  create-only selector asks the same admission
+  (`AngeeHasuraWriteBackend.require_selectors_admitted`), after the
+  `write_permission_classes` its root asks before the resolver and before
+  `authorize_update` and the model, so the read and the write cannot drift; an
+  update naming none asks nothing more. The admission's one refusal, for a read
+  and a write alike, is "This actor may not choose an implementation.".
+  Composition refuses a schema that would expose the read without the update
+  root. A record without an update root (calendar sources, directories,
+  mounts) or a selector a connect flow chose is not repaired in the console:
+  its mark says "It cannot be changed here.", and the remedy is installing
+  again the addon that provides the implementation, or removing the record
+  and connecting it again. `angee.E052` and `ANGEE_IMPL_KEY_REMEDIES` name
+  such rows and the remedy.
 - **Rowless implementation catalogues compose the same registry owner.**
   [`angee.base.implementations`](../../src/angee/base/implementations.py) owns registry checks, choice
   metadata for fields and settings-selected uses. Native enum projection belongs
@@ -449,10 +571,13 @@ Use these owners instead of maintaining another contract in an addon:
   `ImplementationChoicesMixin` policy; do not put product filtering on a field subclass.
 - **Typed row implementation config has one owner.** A model composing
   [`ImplDefaultsMixin`](../../src/angee/base/models/implementations.py) uses one
-  effective implementation selector for its concrete `config` JSONField. Native
-  model checks reject a missing/wrong config field or ambiguous typed selectors.
-  Untyped field defaults and rowless implementation config do not require a row
-  config column. Pydantic remains the selected implementation's validation owner.
+  effective implementation selector for its concrete `config` JSONField, or for
+  the JSON column the model names in `impl_config_field`. Every save stores the
+  validated configuration there, system work included, and a refusal is reported
+  under that column's name. Native model checks reject a missing/wrong config
+  field or ambiguous typed selectors. Untyped field defaults and rowless
+  implementation config do not require a row config column. Pydantic remains the
+  selected implementation's validation owner.
 - **An `ImplClassField` builds its enum at model-import time from its base's
   `registry_setting`** — the key→path mapping (e.g. `ANGEE_STORAGE_BACKEND_CLASSES`)
   is supplied by the owning addon's `autoconfig`, so every settings module that
@@ -477,11 +602,19 @@ Use these owners instead of maintaining another contract in an addon:
   config parsing rejects non-empty values without a model; model-row validation
   still leaves undeclared legacy config alone. Generated choice metadata stays
   deterministic.
+- Autoconfig-declared settings are read directly; their defaults belong only to
+  the owning addon's autoconfig. Bare Django settings modules must declare the
+  capability inputs they use, including explicit empty values for disabled
+  capabilities. Module contribution readers compose
+  [`addon_contribution`](../../src/angee/base/addons.py) instead of probing
+  module attributes through runtime Protocols.
 - **Hooks are declared callable settings, separate from keyed registries.**
   The owning addon registers native Django checks for its specific callable
   settings. [`angee.base.hooks`](../../src/angee/base/hooks.py) supplies shared import and
   validation with `check_hooks`, `resolve_hook` and ordered `resolve_hooks`.
-  Checks import providers without executing them. There is no second list of
+  An absent optional provider contributes no hook; this is resolved at the shared
+  hook owner, without inventing capability settings in callers. Checks import
+  declared providers without executing them. There is no second list of
   hook-setting names; each capability owns its validation and invocation.
 - Cross-addon dependencies are one-way (e.g. `integrate → iam`, never the
   reverse); reject a bridge/diamond addon that would couple both ways.
@@ -537,11 +670,22 @@ Use these owners instead of maintaining another contract in an addon:
   on the target wherever it appears (the bucket only gates registration), so
   reference a field type that some bucket lacks and that bucket's build fails
   loudly rather than leaking.
+- **Resource extension axes are explicit.** Model donors declare each supported
+  filter, sort, aggregate, group, insert and update axis through its
+  `hasura_*able_fields` declaration, collected by
+  [`declared_hasura_resource_fields`](../../src/angee/graphql/data/hasura.py).
+  Readable fields never imply query or write axes. Resource owners compose these
+  declarations as [projects](../../src/angee/projects/schema.py) and
+  [tags](../../src/angee/tags/schema.py) do; they do not infer them from type fields.
 - Use symbolic model references across addon boundaries; avoid import cycles.
 - Build output must be byte-deterministic.
-- **Derived columns have two drift classes and two owners.** Signals own instance
-  saves/deletes, cascades, and queryset deletes; idempotent repair passes own
-  `bulk_create` and queryset `update` paths, where signals do not run.
+- **Derived columns have two drift classes and two owners.** A column derived
+  from the row's own columns (a key) is written by the model's `save`, beside the
+  columns it derives from, whenever a save names them; a column derived from other
+  rows (a count, a denormalized reference) is kept by signals on instance
+  saves/deletes, cascades, and queryset deletes. Idempotent repair passes own the
+  `bulk_create` and queryset `update` paths, where neither runs
+  ([`repair_keys`](../../src/angee/parties/managers.py) for parties' keys).
 - **Never a database trigger or function.** Business rules, immutability and
   ownership guards belong to Django owners: cover instance, queryset, bulk,
   cascade and relation writes in the owning models/managers/querysets, with
@@ -562,7 +706,13 @@ Use these owners instead of maintaining another contract in an addon:
   in [`workflows.schemas`](../../src/angee/workflows/schemas.py).
   [`FormSpec`](../../src/angee/base/schemas/form_spec.schema.json) is the one
   contract for Python projection, generated TypeScript types and UI validation;
-  messaging composes it with its own public-form admission policy.
+  messaging composes it with its own public-form admission policy. The spec
+  [`config_form_spec`](../../src/angee/base/schemas/forms.py) projects from a
+  typed model keeps a date member's `format` as the value's declared type; no
+  validator is handed that spec, so nothing asserts it and typed parsing
+  validates the value. A raw schema read as a form, such as a workflow's
+  input, is its own validation schema: admission and the schema dialog assert
+  its formats.
 - **Actor-scoped scalar subqueries and keyset cursors belong to `angee.base`.**
   The `Coalesce(Subquery(related.with_actor().scoped().filter(pk=OuterRef).values(v)[:1]), "")`
   shape and the signed `(order_at, pk)` cursor pager are framework primitives;
@@ -591,10 +741,18 @@ data through REBAC, never a queryset bypass.
   An owner seals the permissions it derives this way through the base
   [sealed-permission check](../../src/angee/base/checks.py)
   (`check_sealed_permissions`), which refuses a fragment that changes one:
-  messaging's [`check_derived_reads`](../../src/angee/messaging/checks.py)
-  (`messaging.E003`) seals the thread and message `read` and `read_inbox`.
-- **One user identity for authorization and attribution.** Every person and
-  agent acts as its own `AUTH_USER_MODEL` row. Workflows also act as their linked
+  messaging's [`check_messaging_seals`](../../src/angee/messaging/checks.py)
+  (`messaging.E003`) seals the thread and message `read` and `read_inbox`, and,
+  in its `SEALED` map, the permissions kept closed to fragments because each
+  applies the system channel's seal or `& read`, which an appended arm would
+  escape. The thread's `write` is the known open one, and a thread's
+  `read_granted` is not sealed on system threads: widening it reaches system mail
+  too ([messaging's README](../../src/angee/messaging/README.md#system-mail)).
+  Storage's [`check_derived_permissions`](../../src/angee/storage/checks.py)
+  (`storage.E001`) also seals `inherit_visibility`, so only the drive's sharers
+  can restore file inheritance.
+- **One user identity for authorization and attribution.** An
+  `AUTH_USER_MODEL` row identifies each execution actor. Workflows use their linked
   `kind=service` user for trigger admission and triggered runs; source-declared
   grants give that user its reach. The enabling user must have workflow write
   access and each target's delegation permission, but is not the runtime actor.
@@ -605,19 +763,23 @@ data through REBAC, never a queryset bypass.
   implementation changes. A refused trigger disables with a reason; a refused
   child start fails its step. The enable preview shows prospective grants and
   workflow monitor readers through REBAC's native subject lookup.
-  A `TriggerSource` declares its grant targets; a model captured by
-  `record_changed` explicitly opts in and declares its own grant targets.
+  A record `TriggerSource` declares its grant targets; a model captured by
+  `record_changed` explicitly opts in and declares its own grant targets. A
+  schedule admits no record and grants nothing.
   Enablement writes listable, revocable tuples to the workflow principal, not
   an implicit permission on the enabling user. Workflow monitoring grants
   readers access to triggered runs; per-reader record references remain redacted
   when their target is no longer readable.
-  An agent's `kind=service` account is selected by
-  `Agent.principal_subject()`; permissions and audit stamps use
-  that same user. The agent's reach is its grants, independent of its owner's
-  reach. Service users satisfy `authenticated` and `auth/user:*` like other
-  users. `actor_user_id` converts the canonical PK subject ID to its FK type
-  without a database lookup. See the glossary's Principal/Actor/Service
-  account entries.
+  [`Agent.principal_subject()`](../../src/angee/agents/models.py) names the
+  agent's linked service user. That subject holds the agent's tool and record
+  grants and performs every inference turn. `AgentTurn.created_by` retains the
+  submitting person for attribution and trusted domain context. Session
+  record-access grants separate conversation readers, contributors and inspectors.
+  Opening a published source record still requires the viewer's own read access.
+  Service users satisfy `authenticated` and
+  `auth/user:*` like other users. `actor_user_id` converts the canonical PK
+  subject ID to its FK type without a database lookup. See the glossary's
+  Principal, Actor and Service account entries.
 - **Model-backed authorization IDs are primary keys.** Use the native
   `to_object_ref(instance)` and `to_subject_ref(instance)` APIs; Angee models
   retain the library's `pk` identity default. Sqids are public representations
@@ -662,7 +824,21 @@ data through REBAC, never a queryset bypass.
   only the vocabulary. An edge is read by whoever reads both the tag and the
   record. `TagAssignment.check`
   fails startup when the taggable models and the declared relations differ. The
-  tags addon names no other addon's model.
+  tags addon names no other addon's model. A `TagCategory` groups the vocabulary
+  for every taggable type and may cap how many of its tags one record holds,
+  archived tags included.
+  [`TagAssignmentManager.require_category_maximum`](../../src/angee/tags/models.py)
+  is the one check. It runs inside the write, after it:
+  - on every edge insert, for that record in the tag's category, under the
+    record's and the tag's locks;
+  - on a tag save that changes its category against the stored row, for the
+    records holding the tag;
+  - on a category save that lowers its maximum;
+  - after a merge's moves, through `pre_merge`.
+
+  Edge `bulk_create`, and queryset `update` or `bulk_update` of a tag's category
+  or a category's maximum, bypass it
+  ([tags](../../src/angee/tags/README.md#the-maximum-per-record)).
 - **Raise through the model's access owner.** `require_access(permission, actor=None)`
   delegates to native REBAC checks. An explicit actor stays bound to the instance;
   omitting it preserves native instance and ambient scope precedence. Verbs resolve
@@ -714,23 +890,74 @@ data through REBAC, never a queryset bypass.
 - **Login throttling belongs at the IAM auth seam.** Do not add per-view or
   per-test throttles; IAM composes `django-axes` at the `authenticate(request=...)`
   backend/signal path, so the password GraphQL mutation stays a thin caller.
+  Every credential a person presents is an authentication backend: an emailed
+  sign-in link redeems through
+  [`SignInLinkBackend`](../../src/angee/iam_messaging/auth.py) under the same
+  throttle. Name a credential keyword so Django's cleanser masks it (`token`,
+  `key`, `secret`, `password`) before `user_login_failed` receivers see it, and
+  pass the account it names unmasked as `sign_in_account` so axes records the
+  attempt under that account. Each request makes one attempt
+  ([`authenticate_once`](../../src/angee/iam/auth.py)). Self-service current-password
+  verification uses the same owner: authenticate before taking
+  a row lock, require the authenticated user to be the actor, and reject a hash
+  changed between authentication and the lock. IAM's autoconfig owns
+  the axes policy (the cool-off, no reset on success, the username and
+  whitelist callables); a refusal of a genuine but spent credential is not a
+  guess: its backend calls
+  [`mark_spent_credential`](../../src/angee/iam/auth.py). A credential's
+  session records IAM's `SESSION_BACKEND`, so it outlives that credential's
+  backend.
 - **Person accounts have one factory.** Actor-requested accounts go through
   [`UserManager.create_person`](../../src/angee/iam/models.py), whose `create`
   permission owns admission; ingress without an actor uses
   `create_person_as_system` with a named reason, once its channel owner has
-  required channel `write` and account `create` to enable that ingress.
+  required channel `write` and account `create` to enable that ingress. An
+  ingress that already imported the person's contact passes it as `identity`;
+  `Party.objects.for_user(user, adopt=)` links that Person instead of creating a
+  second one and passes its ownership to the account; it refuses a Person another
+  account holds. A Person whose name a source states keeps that name when the
+  account is renamed.
   `create_user` stays the trusted bootstrap and OIDC path.
-- **Managed accounts change through IAM's account verbs.** `User.set_active`,
-  `rename`, `issue_password` and `reset_password` lock the row, check their own
-  Zed permission, the expected revision and the shared
-  `User.account_action_blockers`, then write elevated; the `account_actions`
-  projection batches the same conditions. Every verb refuses a protected
+- **Managed accounts change through IAM's account actions.** `User.set_active`,
+  `rename`, `issue_password`, `reset_password` and `set_account_password` lock
+  the row through `User.lock_for_account_action`, which checks the action's own Zed
+  permission, the expected revision and the shared refusals
+  (`account_action_refusals`: IAM's person-kind and protected-account blockers,
+  which no override drops, then the action's own `User.account_action_blockers`),
+  then write elevated; the `account_actions`
+  projection batches the same conditions and names each action by its permission.
+  The actions are an open set: a donor adds its action by extending
+  `User.account_actions` and `account_action_blockers` through `super()`, as
+  [`iam_messaging`](../../src/angee/iam_messaging/models.py) does for the
+  emailed sign-in link, and unions its permission into
+  `auth/user#active_account_granted` or `#nonstaff_account_granted`; IAM seals
+  the disclosures it derives from them (`angee.iam.E004`). Start-up refuses an
+  action offered twice or not declared on the composed `auth/user`
+  (`angee.iam.E005`). These actions refuse a protected
   account: staff, superusers, the actor's own and effective members of
-  `iam/protected:main#member`. A consumer marks an elevated role by unioning it
+  `iam/protected:main#member`, except Set password admits another person's protected
+  account for a concrete platform-administrator user. Self
+  still requires Change password; non-person accounts remain refused.
+  A consumer marks an elevated role by unioning it
   into that permission from its fragment, never by mirroring holders; see
-  [`tests/extcontrib`](../../tests/extcontrib/permissions.extends.zed). Generic
+  [`tests/extcontrib`](../../tests/extcontrib/permissions.extends.zed). It
+  gives its role IAM's own actions the same way. An action another addon
+  contributes is that addon's own permission declaration, which the merge lets
+  no other fragment extend, so no consumer role can be given it yet: the
+  emailed sign-in link is for platform administrators. Generic
   updates pass `write` and `write__<field>` gates on changed fields only;
-  protected accounts additionally need `administer`.
+  protected accounts additionally need `administer`. Generic updates do not
+  accept `password`; use `set_user_password` with the observed revision.
+  Its sealed Zed permission intersects `admin->member`, `write` and
+  `write__password`, so the model and projection check one permission. Permission
+  and account kind are checked before password validation or hashing. Extending
+  `administer` never widens this audience. Successful sets log only the verb and
+  actor/target public ids after commit through IAM's logger. Actor-requested
+  creation, Set password and Change password share `User._set_validated_password`,
+  with the user as Django's validator context; trusted bootstrap/resource
+  factories retain their native behavior. **Change password** verifies the actor's current
+  password and keeps only the requesting session's auth hash current; see the
+  [IAM password contract](../../src/angee/iam/README.md#chosen-passwords).
 - **Read derived facts from their owner.** Native live ORM backing exposes
   user kind/activity, roster roles and selected tools without tuple mirrors.
   Platform administration is an ordinary `angee/role:admin#member` grant to a
@@ -819,11 +1046,13 @@ data through REBAC, never a queryset bypass.
   `system_context`/`asystem_context` for named system-owned work; do not elevate
   a user factory merely because it inserts a row. A gated factory that must
   elevate to create a row returns that row bound to the requesting actor, so
-  callers continue under the original actor, never the elevated one. A read
-  through a model's unscoped `_base_manager` (its `Meta.base_manager_name`, the
-  manager Django's relation descriptors use) is an owner-level bypass: owner
-  code takes it for structural work it owns, such as locks, existence checks and
-  counters, with no audit row, and never returns its rows as an actor's read.
+  callers continue under the original actor, never the elevated one. Its
+  deliberate exceptions, each with its guard: merge and system mail (below).
+- **Structural reads use Django's `_base_manager`, including in consumers.**
+  It is the model's unscoped read manager (`Meta.base_manager_name`), with no
+  REBAC scope and no audit row. Use it for membership predicates, existence
+  probes and owner-internal lookups, including locks and counters; never use it
+  to return rows to a viewer. Viewer-facing reads retain their actor scope.
 - **System work reads an actor-bound row's relations through
   `<related>.system_context(reason=...)`.** Since REBAC 0.31 a related manager
   keeps its source instance's actor even inside `system_context`. That actor comes
@@ -857,17 +1086,45 @@ data through REBAC, never a queryset bypass.
   - A model's own system verb folding a duplicate (no actor to authorize) calls
     the system entry [`MergeableMixin.fold`](../../src/angee/base/models/merge.py),
     which joins the open changeset and runs the same hooks under a system
-    boundary. Before core row locks, both entries call `lock_for_merge()`
-    so a domain can acquire its earlier lock class. Querysets use
+    boundary. Before core row locks, both entries call the model's
+    `lock_merge_records(records)` once for the whole batch, so a domain can
+    acquire its earlier lock class for every record in one pass; the default
+    calls each record's `lock_for_merge()` in key order. A model whose merge
+    also locks related rows overrides the classmethod and takes them all
+    before any record row, as [`Party`](../../src/angee/parties/models.py)
+    takes the records' same-person partners and every handle they state or
+    hold. Querysets use
     `redirect_group(survivor)` for the survivor plus its flattened one-hop
     redirects.
+- **System mail is named system work.** Also a deliberate exception: the
+  calling verb checks its own permission first; only then does it call
+  [`MessageManager.compose_as_system`](../../src/angee/messaging/managers.py),
+  which consults no send right and records the causing actor in the changeset
+  ([messaging's README, System mail](../../src/angee/messaging/README.md#system-mail)).
+  Its direct callers are listed in [`tests/test_messaging_system_mail_callers.py`](../../tests/test_messaging_system_mail_callers.py).
+  Mail sent through Django's mail API is system mail. A consumer that sends its
+  organisation's own mail may instead send it straight through the `transport`
+  mailer by name (`MAILERS["transport"]`, messaging's `TRANSPORT_MAILER_ALIAS`):
+  that mail is outside messaging, which neither records, delivers nor retries it.
+  This is a deliberate exception, and it ends when named system work can compose
+  on an ordinary channel.
 - Native REBAC `create`/`insert` evaluates the unsaved candidate's field- and
   const-backed relationships, so per-row `create` gates remain authoritative.
   Compose that path for ordinary factories, as
   [`AgentSessionManager.start`](../../src/angee/agents/models.py) does.
   Manual factories needing an explicit relationship preflight call native
   `rebac.check_new`; prepared rows use the manager's native `insert` path and
-  retain the verified actor on the instance.
+  retain the verified actor on the instance. A factory or verb that validates
+  a row before saving it decides that save first, so a caller the save would
+  refuse runs none of its field validators, `clean()`, uniqueness or constraint
+  checks: `require_access("create")` or `rebac.check_new` when the create gate
+  reads only the candidate's own fields, and
+  [`require_save_allowed`](../../src/angee/base/permissions.py) (REBAC's
+  `check_save` rehearsal) when it reads what `save()` sets (an owner, a scope,
+  a user). The rule's limit: validation a model performs in its own `save()`,
+  before the save gate, runs before the decision; a model that needs the
+  guarantee moves that validation to `clean()`. REBAC deciding a save before
+  validating and writing it will close the limit.
 - Model universal-admin reach as a const-backed relation
   (`relation admin: angee/role // rebac:const=admin`, no tuple or FK) resolving
   membership in `angee/role:admin`. Admin-gate a table-less/synthetic resource
@@ -931,16 +1188,20 @@ data through REBAC, never a queryset bypass.
   API — `filter`/`exclude`/`get` kwargs, `Q` objects, and
   `values`/`values_list`/`order_by`/`annotate` field names — so query with the
   natural denormalized names; instance attributes (`row.subject_id`) are
-  portable too (the registry manager eager-joins them). Any read shape beyond
-  that API must be verified in both modes by parametrizing
-  `REBAC_LOCAL_BACKEND_STORAGE` over `registry` and `denormalized`.
+  portable too (the registry manager eager-joins them). The suite runs `registry`;
+  a read shape beyond that API is verified in both modes in the one cross-storage
+  module, [`src/angee/iam/tests/test_iam_permission_hub_graphql.py`](../../src/angee/iam/tests/test_iam_permission_hub_graphql.py),
+  by parametrizing `REBAC_LOCAL_BACKEND_STORAGE` over `registry` and `denormalized`.
 - Derive operator/edge token scope from `<ns>/role:<id>#effective_member` (folds
   in role-hierarchy `includes`), never `roles_of`/`roleRefs` (a direct-grants UX
   hint that under-grants).
 - `rebac sync` persists the zed into DB `Schema*` tables, and the system checks
-  gate every subcommand on that persisted state — so editing the zed can deadlock
-  the sync. Unstick with `rebac --skip-checks sync --prune-stale --yes`, then
-  `check`; never smoke-test a zed against the shared example DB.
+  gate every subcommand on that persisted state. A relation a sync stored that the
+  installed apps no longer declare so is judged as the apps declare it, with
+  `rebac.W016` naming it until the next sync, so a renamed or removed backing
+  does not block `migrate` or the sync that retires it; a relation an
+  administrator edited is checked as stored and stays `rebac.E009`. Never
+  smoke-test a zed against the shared example DB.
 - The local backend compiles permissions into queries over application tables;
   it maintains no permission index. Run `migrate` and `rebac sync` to prepare
   the database and store the schema. There is nothing to rebuild or verify.
@@ -1039,7 +1300,11 @@ which scopes rows to the subjects the actor may read. A statement read never
 widens what the subject reader may see: related rows (the member, the asserting
 principal) resolve through their own read gates at the serving seam, no group or
 filter axis reads a related row's columns, and serving surfaces own gated-field
-redaction. Writes use the asserting source's native REBAC write scope on the
+redaction. A subject's own definition may still read through statements: a
+directory's contact readers read the handles, addresses and employment edges its
+live links currently assert, and nothing another source asserts
+([parties permissions](../../src/angee/parties/permissions.zed), `stating_directory`).
+Writes use the asserting source's native REBAC write scope on the
 subject. Merge collisions remain retained as superseded rows outside the current
 per-aspect key. `Statement.sort_key(aspect)` is the one trust ordering — preferred
 rank, the aspect's source precedence (`Aspect.priority`), confidence, the row
@@ -1053,7 +1318,9 @@ classifies eligible sources; `set()` refuses missing or unknown classifications.
 Statements retain the assertion-time classification across source edits and
 deletion. The declaring addon passes `StatementRecords(link="integrate.RecordLink")`
 (and `model_name=` when `<Subject>Statement` is already a domain model; a money
-column copied without its currency column becomes a plain decimal on the statement);
+column copied without its currency column becomes a plain decimal on the statement;
+a value field named like a stance column, such as a subject's `status`, is held as
+`stated_<name>`, which `Aspect.column` names);
 the base declaration defaults to `None`, and the named model composes `StatementLinkMixin`: its
 `authoritative` fact (`SyncStream.authoritative`, read through `RecordLink.stream`)
 places a SYSTEM_OF_RECORD source ahead of PERSON in every aspect listing both
@@ -1066,7 +1333,19 @@ whose precedence admits a person, including separate MTI child tables; parent
 declarations keep their shared-pk owner. An aspect whose precedence leaves PERSON
 out belongs to its native owner: a person's save writes those fields as an ordinary
 save. A person's create states no group whose values are all empty; clearing a
-field later is an edit and is stated. Confirm or dismiss stay explicit.
+field later is an edit and is stated. Retained statements protect their subject and
+every row they name from deletion, so a subject whose local rows stay deletable sets
+`StatementsMixin.person_stances_once_stated`: a person's save states nothing until
+the row carries a statement (`carries_statements()`). Known debt: the first source
+assertion on such a row applies over its local values even from a plain stream,
+which contradicts "a plain stream ranks below people" for these rows; the owner-level
+cure is to seed PERSON stances from the row's history attribution when its first
+non-authoritative assertion arrives. A subject whose `write` other rows inherit names
+a narrower `statement_write_permission` (projects' `write_statements`), so admission
+lends a source nothing those rows reach (see [projects](../../src/angee/projects/README.md));
+`statement_source` stays out of every permission another row inherits, a record task's
+`*_as_subject` arms included.
+Confirm or dismiss stay explicit.
 Consumers contribute domain aspects through the descriptor's abstract donors: the
 subject source's own declaration finalizes the one statement table (bases, prefix,
 queryset, link) and every donor's aspects join it. `Aspect.precedence` owns source
@@ -1084,29 +1363,55 @@ enriches parties treats that work as best effort — deferred with
 IAM stores the canonical person email:
 [`UserManager.normalize_email`](../../src/angee/iam/models.py) owns the rule
 and every save that writes `email` applies it, so lookups and the person-email
-unique constraint compare the stored column without SQL transforms.
+unique constraint compare the stored column without SQL transforms. It trims
+an address and cases its local part with the names a handle's spelling key reads
+([`angee.base.email_addresses`](../../src/angee/base/email_addresses.py)); its
+domain is lower-cased by iam's own rule, and the save refuses an email a
+non-ASCII space pads.
+
+[`ChecklistMixin`](../../src/angee/checklists/models.py) declares a model's checks:
+the `checklist()` classmethod lists ordered categories and items, which composed
+donors extend through `super()`. `checklist_revision_expression()` names the
+record's content token. Results are append-only rows recorded with their evidence
+through [`ChecklistResultManager.record`](../../src/angee/checklists/managers.py).
+A checked record never carries a second status field or a retained review snapshot.
+[`ChecklistStatuses`](../../src/angee/checklists/managers.py) is the one status rule.
+Cells, filters, counts and record projections read it, so a list cell, its filter
+and a dashboard count cannot disagree. A result shows only when its record and
+every evidence link are readable to the reader, signed in or anonymous; deleting
+an evidence record deletes the results it supports. The recording addon declares
+the evidence types it records, and the checklist type's addon declares the type's
+relation ([checklists README](../../src/angee/checklists/README.md)).
 
 [`MergeableMixin`](../../src/angee/base/models/merge.py) owns operational redirects, actor
 admission and the system fold. Models declare domain refusals and carry/retire
 hooks; pointing rows declare `MergePolicy` (an edge's `merge_policy`, a key's
 entry in `merge_policies` where its `on_delete` implies the wrong one) and their
-collision contract. Retained
+collision contract. `Changeset.revert` undoes a merge by replaying history, so
+every model a revertible merge moves (`moved_references()`) keeps history,
+which `angee.E053` checks; a derived or high-volume row is `KEEP` instead, and
+its readers resolve the redirect through `MergeableQuerySet.survivor_id`,
+`survivor_field` and `redirect_groups`. Retained
 references include their historical versions. Redirects flatten in the same
 changeset and protect their survivor from deletion. `canonical()` selects
 operational identities; statement querysets use `applied()` for winning value
 assertions. Source-copy identity remains reversible pair evidence and never
 chooses a transport or moves channel occurrences.
 
-[`HistoryMixin.history_relations`](../../src/angee/provenance/contrib/angee/history.py) declares owned
+[`PersistenceMixin.owned_relations`](../../src/angee/base/models/persistence.py) declares owned
 reverse-FK collections, such as dashboard widgets or project milestones. These
 rows keep their own history and read gates; document history groups their deltas
-with record identity. `history_tables()` is the one concrete-table inventory.
+with record identity. Live-reference retirement uses those same owned collections
+and preserves outside callers of any part. `history_tables()` is the one
+concrete-table inventory.
 `ChangesetQuerySet.touching(record)` and its inverse `records_touched()` own
 document membership, including MTI, pairs and generated statements. Projections
 consume these scopes instead of rediscovering documents from history rows.
 `HistoryMixin.admitted_reverts(changesets)` owns complete-boundary admission;
-`Changeset.revertable(record, actor=...)` then checks the record's declared
-`history_revert_permission`. An entry may revert from that record only when its
+`HistoryMixin.revertable_changesets(changesets, actor=...)` then checks the record's declared
+`history_revert_permission`, less what `ModelHistory.revert_blockers` refuses for a
+later change or an unavailable earlier state, the one rule the revert verb asks too.
+An entry may revert from that record only when its
 complete write boundary belongs to the document, or it is the record's
 operational merge.
 Changes spanning independent documents require their wider owner. Native FK
@@ -1149,6 +1454,13 @@ attribute exactly. A response status of 400 or more, a GraphQL result with
 exception closes the rows as failed. Tests inherit a boundary from the root
 `conftest.py`; modules marked `entrypoint_boundaries` exercise the production ones.
 
+- **A row's `created_at` is when it came into being, as its provenance states.**
+  A creating owner states a source's creation time for the row's insert
+  (`stamp_created_at` on [`TimestampMixin`](../../src/angee/base/models/timestamps.py));
+  every other insert, a clone's or a re-insert's included, stamps now, whatever the
+  attribute holds. An owner's one writer may move it earlier later, never later
+  (`Party.backdate_creation`); a reader that means "arrived here" reads an arrival
+  fact of its own, never this stamp.
 - **Optimistic lock:** `OptimisticLockMixin` counts instance saves. A verb that
   accepts a client's `expected_revision` passes it to `save()` and maps
   `StaleRevisionError` to its conflict result; queryset updates never bump.
@@ -1159,6 +1471,18 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   client-key or fingerprint columns. A keyed operation opens a fresh changeset
   inside its transaction and claims before writing; nested keyed operations
   therefore receive distinct claim rows without leaving the enclosing boundary.
+- **A template is a flagged row plus a copy verb, never a parallel model.** The
+  row type carries `is_template` (as `projects.Project` and `agents.Agent` do),
+  ordinary lists filter it out, and an idempotent manager verb creates a copy
+  ([`ProjectManager.create_from_template`](../../src/angee/projects/models.py),
+  [`VaultManager.create_from`](../../src/angee/knowledge/models.py)). Each owner
+  names what its copy carries through a cooperative hook (`template_copy_values`)
+  and inserts through its own save, so contributors' insert lifecycles run;
+  grants, statements, bindings and absolute dates never copy, and tags copy
+  through their owner (`TagAssignmentManager.copy`). Ordinary lists compose the
+  template exclusion with their caller's scope rather than letting it be
+  replaced. The copied rows are the vocabulary the copy was born with: later
+  template edits change only later copies.
 - **Ownership:** `owner` has one spelling. A grant root composes `OwnerMixin`,
   so `owner` is transferable access in a column and `created_by` remains
   attribution. Its Zed backs `owner` with that column and declares its transfer
@@ -1181,6 +1505,9 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   Changing the flag affects later inserts only.
 - **Write-once fields:** `ImmutableFieldsMixin` rejects changes to declared
   fields; only an authorized owning verb grants the next save an allowance.
+  The guard runs only in an instance's `save()`: a queryset `update`,
+  `bulk_update` or a `bulk_create` that updates on conflict writes declared
+  fields unchecked.
 - **Archive and trash are different facts.** `ArchiveMixin` soft-hides a row
   from default pickers. `TrashMixin` removes it: who, when and an optional reason
   are stamped and restore re-grants nothing. The model's Zed withholds a trashed
@@ -1188,8 +1515,18 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   `is_trashed`, subtracted outside any recursive arm (see
   [knowledge pages](../../src/angee/knowledge/permissions.zed)). The shared
   [`trash_record` / `restore_record`](../../src/angee/graphql/trash.py) verbs
-  check the row's `delete`; metadata marks the flag `trashable` for shared views.
-  A domain authority that is not `delete` (record-chatter moderation) keeps its own
+  accept a multi-table child's type and act on the same primary key through
+  the model storing the flag (`TrashMixin.trash_model()`), checking that
+  model's `delete` permission and `trash_targets()` scope.
+  [`hasura_model_resource`](../../src/angee/graphql/data/hasura.py) exposes
+  each composed mixin's flag without an addon node declaration and marks it
+  `trashable` or `archivable`, including inherited flags. The archive flag is
+  filterable; flag writes remain the resource's explicit decision, and read
+  gates are never bypassed. A removable record's removal action is Move to
+  trash when its model is trashable and Delete otherwise.
+  A domain authority that is not `delete` (record-chatter moderation, the host's
+  declared `ThreadedModelMixin.thread_moderate_access`, default `write`, beside
+  `thread_read_access` and `thread_post_access`) keeps its own
   verbs and narrows the shared ones through `TrashQuerySet.trash_targets()`; a
   sudo read path it owns, such as the chatter transcript, must exclude trashed rows
   itself. Managers
@@ -1205,15 +1542,53 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   `transaction.on_commit(...)` or a post-commit phase.
   Save guards use `get_transition_save_field(instance)` to read the active save
   field's attname, or `None`, through the public contract.
+  Transition bodies assign companion field names to
+  `StateTransitionsMixin.transition_fields`; `save_state` writes them with the
+  state and resets the collection even on failure. Never delete this attribute.
   Guards follow Django's final concrete fields, including inherited and deferred
   columns. See [seeded transition state](#seeded-transition-state) for initialization.
   Reload committed state through `AngeeModel.refresh_from_db`, or copy loaded
   values from the owner's persisted copy of the same row through
   `StateTransitions.copy_persisted_state`; reload authorization stays private.
   Recovery writes outside the graph use `force_state` with a concrete reason.
-  Compose a custom final save through `persist(instance, *, update_fields)`;
-  the success hook must explicitly forward it to `save_state`, which retains the
-  concurrency guard and transaction.
+- **Stages are data-owned; lifecycles are code-owned.**
+  [`Stage`](../../src/angee/base/models/stages.py) is the abstract stage row an
+  addon makes concrete with its container foreign key (`container_field_name`);
+  [`StagedModelMixin`](../../src/angee/base/models/stages.py) is the record side.
+  The row carries the user's name, `description`, tone and fractional `position`,
+  the board's default-collapsed `fold` hint (a lane source reads it as
+  `foldField`; a board never writes it back) and `rotting_days`, the dwell after
+  which a resting record needs attention, measured from the record's
+  `stage_entered_at`, which the mixin stamps on every save that moves the stage.
+  A write that bypasses `save()` does not stamp it: a stage deleted under
+  `on_delete=SET_NULL` leaves the record's last stamp in place.
+  *Applicability:* an override of `Stage.for_record` narrows a container's stages
+  for one record; scope validation and `resolve_default_stage` both read it, and a
+  container default the record cannot hold falls back through
+  `Stage.resolve_default_fallback` over the applicable stages. The record names
+  the fields that override reads in `stage_scope_fields` (as a hierarchy names its
+  `hierarchy_scope_fields`). Every save and `clean()` requires the stage to belong
+  to the record's container, read from the stage row admission already loads; a
+  concrete stage keeps its container write-once (`ImmutableFieldsMixin`), so a
+  stage never moves out from under its records. Applicability is judged only when
+  the write changes the stage, the container or one of those fields against the
+  committed row, so a record resting in a stage later narrowed away from it stays
+  editable. *Admission:* the mixin reads the committed row once under the row lock
+  and asks `Stage.validate_transition(previous, following, *, manual, admitted, adding)`
+  for every move a hand verb or non-sudo write makes; a write that keeps the stage
+  is no move and is never admitted, so an override needs no same-stage guard. A
+  verb that owns a reserved entry passes `save(admitted_stage=...)` and must write
+  exactly that stage. A partial save is
+  judged on the row it stores (written fields over the committed row), never on a
+  stale instance; a consumer checks its own same-row invariants there through
+  `validate_stored_row(persisted, stored)`, and copies the instance facts its rules
+  read outside the columns (a flag held for one write) onto that row through
+  `carry_instance_facts(stored)`.
+  *Projection:* `project_stage(previous, following)` returns the fields a move
+  writes and the save merges them into `update_fields`; a consumer extends it
+  through `super()` to write its code-owned lifecycle through `StateTransitions`.
+  *Provisioning:* `Stage.provision(container, rows, key=...)` creates a
+  container's missing default stages once, inside the caller's system context.
 - **Give a model an opaque public id by mixing in `SqidMixin` and declaring
   `sqid_prefix = "abc_"`** — the one fact that varies per model. The shared
   `angee.base.fields.SqidField` reads that prefix in `contribute_to_class`; don't
@@ -1232,13 +1607,25 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   `concrete_kinds` ([projection](../../src/angee/graphql/data/metadata.py))
   instead of re-deriving inheritance.
 - **Deletion refusals have one model owner.** Override
-  [`AngeeModel.delete_blocker()`](../../src/angee/base/models/base.py) with a public-safe
-  message. [`DeletePreview`](../../src/angee/graphql/deletion.py) reports each
-  distinct refusal before deleting, without row counts or hidden identities.
-  A model overriding the hook must bind a `pre_delete` receiver enforcing that
-  same rule on every deletion path; an instance override cannot protect cascades.
+  [`AngeeModel.delete_blocker(cascaded=)`](../../src/angee/base/models/base.py) with a
+  public-safe message; `cascaded` says whether the delete started at the row or only
+  cascades to it, and the override decides for both.
+  [`DeletePreview`](../../src/angee/graphql/deletion.py) reports each distinct refusal
+  before deleting, judging its target as the start and every collected row as
+  cascaded, without row counts or hidden identities. A model overriding the hook must
+  bind a `pre_delete` receiver enforcing the hook's rule for where each row sits in the
+  delete on every deletion path, passing `cascaded=not starts_delete(instance, origin)`:
+  [`starts_delete`](../../src/angee/base/signals.py) owns that rule (the start of an
+  instance or queryset delete, else a cascade) for receivers and the preview alike; an
+  instance override cannot protect cascades.
   Receivers remain authoritative when state changes after preview and ensure
   Django collects those models rather than fast-deleting them.
+  Record-reference refusals use the same read-only
+  [`record_refs_for_delete()`](../../src/angee/base/models/refs.py) admission in
+  preview and `delete_record_refs`: each edge owns `blocks_target_delete` and
+  `live_reference_filter`. Preview passes all collected targets together; blocking
+  edges read them in bounded batches per target type. Confirmation retains a
+  readable blocker even when a deletion-time refusal names no retaining rows.
   When deleting a model needs locks in a domain order (a parent before the row),
   override its [`lock_for_delete()`](../../src/angee/base/models/base.py); its `pre_delete`
   receiver and every confirmed-delete caller of that model then lock through the
@@ -1262,10 +1649,13 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   instance deletion overrides do not protect against every collector path; choose
   FK policies deliberately, including generic relations that can cascade into
   retained rows. This is a modelling rule, not a mechanical system check. Generic collection-update guards share
-  [`ClosedUpdateQuerySet`](../../src/angee/base/querysets.py). Its closed
-  `update`/`bulk_update` rule and protected `owner_update` live together; compose
-  that guard before downstream policy and native capture. Bank identity-style
-  models can reuse this edit policy while retaining their own insert/delete rules.
+  [`ClosedUpdateQuerySet`](../../src/angee/base/querysets.py).
+  `validate_collection_update` guards `update`, `bulk_update` and conflict
+  updates through `bulk_create`. The default closes collection edits, and
+  a model can admit specific fields through that single hook. Compose the
+  guard before downstream policy and native capture. The protected
+  `owner_update` retains the validated owner and collector paths. Models
+  keep their own insert and delete rules.
   Retained models compose [`AppendOnlyModel`](../../src/angee/base/models/append_only.py) and
   their default managers compose `AppendOnlyQuerySet`. The model closes ordinary instance
   writes and declares a guarded base manager through `Meta.base_manager_name`;
@@ -1274,8 +1664,14 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   Its `validate_insert` seam narrows all generic insert entrypoints. Retention
   commands insert validated batches through `owner_bulk_create`; lease state
   machines expose exact conditional writes through domain queryset methods using
-  `owner_update`. These public, framework-protected APIs skip only the declaring
-  owner's guard and retain downstream authorization and queryset guards. Each
+  `owner_update`; an owner deletes rows it validated through `owner_delete`, the
+  native collector delete with its receivers and cascades. These public,
+  framework-protected APIs skip only the declaring owner's guard and retain
+  downstream authorization and queryset guards.
+  [`OwnerDeleteQuerySet`](../../src/angee/base/querysets.py) owns the one
+  exception: Django's raw delete path, taken when rows have no receivers or
+  dependents, is admitted for the owner's own model during its `owner_delete`
+  and refused otherwise. Each
   owner supplies its validated predicates and allowed fields. `HierarchyQuerySet`
   exposes the same `owner_update` contract for derived path maintenance. They do
   not reopen generic mutations or replace model/FK invariants. `AuditMixin` dispatches
@@ -1366,11 +1762,48 @@ replay stay co-located with the live model. Explicit `False` is refused. Generic
 [`angee.provenance.history.ModelHistory`](../../src/angee/provenance/history.py)
 retains its native routing contract.
 
+### Due rules and time zones
+
+- **"When is this due" has one owner.** [`angee.scheduling.due`](../../src/angee/scheduling/due.py)
+  owns due rules as values; the [scheduling README](../../src/angee/scheduling/README.md)
+  lists what a rule expresses and the consumer recipes. A consumer row stores a
+  `DueRuleField` beside its own date or instant column and a JSON basis column,
+  resolves with `DueRule.resolve`, and writes the point and `Due.as_json()`. Do not
+  add anchor, offset or alignment columns to a consumer model, a resolver of its
+  own, or a status ladder of its own: a hand-set date reads its status through a
+  one-term rule.
+- **The subject owns its anchors.** The model that learns a date (a project's
+  start, a completion, a reading) supplies it by name; scheduling owns no anchors,
+  counters or rates.
+- **A person's or a source's date holds the row; the basis keeps the rule's value.**
+  Writing a rule-dated row's date (a person's edit, a source's stated `schedule`)
+  holds it at that value, even one equal to the rule's; anchor moves and rule edits
+  then move only rows that are not held, and a reset verb releases the hold as the
+  rule's own write, recording no person's stance
+  ([`RuleDatedMixin`](../../src/angee/projects/models.py)). The hold is a key in the
+  basis (`held`), not a column, because no read filters on it.
+- **Status is computed on read, never stored.** `Due.get_status(now=…, counters=…)`
+  reads the stored basis; a stored status goes stale as time passes. A set-level
+  read, such as an overdue list, may compare the stored date column in a queryset
+  only for rules whose terms are all dated and resolved; a counter term without a
+  forecast, or a pending anchor, makes the stored date a bound, not the point.
+- **Counter amounts stay in the counter's unit.** A rule never converts units; the
+  consumer reads its counter through `angee.uom`'s `Uom.convert` when units differ.
+- **A time zone is stored as its IANA name.** A model composes
+  [`TimeZoneField`](../../src/angee/scheduling/fields.py) and a Pydantic input
+  annotates `ZoneName` ([zones](../../src/angee/scheduling/zones.py)); a blank zone
+  takes its context's zone and finally the project `TIME_ZONE`, and
+  `get_zone_info` returns the `tzinfo`. Do not check zone strings against a private
+  `available_timezones()` copy or call `ZoneInfo` on unchecked input.
+
 ### Migration history
 
 - **Each project owns durable native Django migration history.** After compose,
   native `makemigrations` compares composed models with retained history.
-  Review and commit the result. `compose --check` checks generated artifacts;
+  Review and commit the result. Dev and staging hosts author it in their chain
+  with `makemigrations --adopt`
+  ([project migration history](../composer.md#project-migration-history)); on dev,
+  review and commit what it wrote. `compose --check` checks generated artifacts;
   `check_migrations` checks native history. Packaging creates archives and
   provisioning applies history without authoring it. Released names and bodies
   are immutable; corrections use forward migrations and retain the original
@@ -1382,10 +1815,16 @@ retains its native routing contract.
   [Migration procedures](../../.agents/skills/angee-runtime/references/migrations.md)
   own the operational cautions; routine startup never retires history.
 - **Removing a field, model or donor addon whose storage holds data needs a
-  declared cutover.** `makemigrations` refuses the autodetected drop through the
-  [composer's drop guard](../composer.md#project-migration-history). An
+  declared cutover.** A host's `makemigrations` refuses an autodetected removal
+  of a table or column that holds data on any database the host routes it to,
+  and its `migrate`, so `provision` too, refuses a pending removal in the
+  project's history that would destroy stored data, before any operation runs
+  ([django-compose's drop guard](../composer.md#project-migration-history));
+  a cutover is declared in a reviewed migration. A
   project authors a native migration that preserves or retires the data and
-  removes the field or model; an empty column needs
+  removes the field or model, writing each removal of data it moved or retires
+  as django-compose's `IntendedRemoveField` or `IntendedDeleteModel`, and an
+  addon's migration template does the same; an empty column needs
   nothing, and neither does a table holding only rows its own resource files
   seeded once the addon names the model under `retired_models` in its
   `pyproject.toml` `[tool.angee.resources]`.
@@ -1409,10 +1848,17 @@ retains its native routing contract.
   an `AngeeResource` subclass through `resource_class`; [`build_resource`](../../src/angee/resources/loader.py)
   composes it with native identity loading, validation, row results and the single
   ledger hook. Domain adapters may defer persistence to a manager without
-  inventing another importer or ledger API. A batch preflight may acquire only
-  the complete ordered domain lock set; it must not consume groups or write rows.
+  inventing another importer or ledger API. A batch preflight (`AngeeResource.lock_imports`)
+  may acquire only one owner-level lock taken once in a fixed order; it must not
+  consume groups or write rows. It must not lock every row the batch may touch: held
+  to commit while the import locks re-applied rows in file order, such locks let the
+  load hold a later row and wait for an earlier one a writer taking both in order
+  already holds, a deadlock. A row's lock is taken where the row is saved, by its owner.
   `AngeeResource.resolve_existing` resolves declared targets and retained ledgers
   through the same native instance loader; preflights compose this public owner.
+  A row removed from an addon's files keeps its ledger row and its record; its xref
+  stays bound to that record ([the loader](../../src/angee/resources/loader.py)), so a
+  removed xref is never reused for a different record.
   `Resource.objects.load_xref` imports one declared dotted xref through that
   pipeline, preserving widgets, the demo-tier guard, and caller authorization
   before updating existing targets and on unchanged replays. It does not import
@@ -1439,6 +1885,20 @@ retains its native routing contract.
   Seeds must omit those fields to preserve their live values.
   Unchanged rows with hashes from the previous state-inclusive rule migrate
   only their ledger hash; changed seed values or keys still trigger import.
+- **A seed field an operator owns after creation is declared `create_only` on its entry.**
+  The [resource loader](../../src/angee/resources/loader.py) applies it only to a row
+  the current load creates, through any entry (`load_scope`), and never to an
+  adopted, existing or re-applied row; like transition-owned state it stays out of
+  the row hash. A row an owner verb persists (`resource_class`) counts as created
+  when the load found none to adopt. Put such rows in their own entry, so other rows keep their policy: adding
+  `create_only` to a shipped entry changes its rows' hashes, so each existing row is
+  re-applied once (without the create-only fields). An adoption field cannot be
+  create-only, and grant entries take none. A column whose omission an adapter's owner
+  verb does not treat as keeping what is stored is never create-only: under `create_only`
+  a changed row omits it, and such a verb publishes the stored value or applies a default
+  instead. The adapter names it in `AngeeResource.never_create_only`, which adds to its
+  parents', and the load refuses an entry listing it, by field or column name, before any
+  row of that entry, and rolls back.
 - **Demo resource tiers are additive across installed addons.** A deployment that
   needs demo rows but not one permissive seed must exclude that exact entry with
   `ANGEE_RESOURCE_EXCLUDED_ENTRIES`, keyed as `addon.name:resources/path.yaml`;
@@ -1494,17 +1954,54 @@ open fresh evaluator scopes for authorization and change-feed reads.
   `expected_revision: Int`; a stale value fails with `STALE_REVISION`.
   With the [provenance write adapter](../../src/angee/provenance/graphql.py) installed,
   `insert_<resource>_one` also accepts `idempotency_key: String`; replaying the same
-  actor/resource-scoped key and content returns the readable original, and
-  changed content fails with
-  `CREATION_KEY_CONFLICT`. Neither token belongs in `_set` or `object`.
+  actor/resource-scoped key and content returns the readable original, looked up
+  before the create is decided again, and changed content fails with
+  `CREATION_KEY_CONFLICT`. Content is the request's input as sent, whatever the
+  backend fills in before inserting; an anonymous caller's key is refused, since
+  anonymous callers share one actor. A first attempt is decided before its key is claimed;
+  a backend that decides inside its own factory claims before that factory runs. Neither token belongs in `_set` or `object`.
   The [Hasura adapter](../../src/angee/graphql/data/hasura.py) composes native
   write backends and their declared arguments; provenance owns creation claims,
   and the model owns optimistic locking. A host without provenance exposes no
   idempotency argument.
+- **A `JSON` input keeps Angee's JSON bounds.** Every schema
+  [`GraphQLSchemas`](../../src/angee/graphql/schema.py) builds maps Strawberry's
+  `JSON` scalar to `JSON_SCALAR`, which holds a `JSON` argument or input field,
+  variable or literal, to `MAX_JSON_DEPTH` and `MAX_JSON_MEMBERS`
+  ([`json_bound_violation`](../../src/angee/base/serialization.py)): how many
+  arrays and objects may enclose a member, and how many members it holds as an
+  expanding walk counts them, a repeated reference counted each time. A value
+  past either is refused as `BAD_USER_INPUT` while the request is coerced, so
+  no resolver, permission check or query runs for it. A `JSON` literal cannot
+  embed a variable; a client passes the whole value as one variable, which
+  graphql-core coerces once per operation. `validation_issues` and `validate`
+  apply the same bounds before a JSON Schema keyword walks a value. A body or
+  WebSocket message nested past `MAX_JSON_DOCUMENT_DEPTH` is malformed JSON
+  (`decode_json`), answered as Strawberry answers any other. That document
+  bound admits a value at `MAX_JSON_DEPTH` inside the deepest envelope its
+  docstring measures; an input path that nests a `JSON` field deeper
+  re-derives it. A domain bound stays with its owner:
+  `GraphQLSchemas.resource_filter` bounds a stored resource condition's depth
+  with the same walk.
+- **Delete previews are generated with the resource's delete surface.**
+  [`hasura_model_resource`](../../src/angee/graphql/data/hasura.py) generates
+  `<resource>_delete(id, confirm)` and its metadata when `delete=True`.
+  Custom deletion belongs in the write backend's `delete_preview`, which both
+  that root and the native Hasura `delete` compose. Backends missing the method,
+  or overriding `delete` without a matching preview, fail at composition.
+  The default backend delegates to
+  [`delete_by_public_id`](../../src/angee/graphql/deletion.py) with its write
+  target queryset; model refusals remain `delete_blocker()`. An explicitly
+  gated authored preview on a `delete=False` resource uses the same root
+  spelling and `attach_delete_preview_metadata`.
+  A resource whose removal is the trash declares `delete=False` and uses the
+  shared trash verbs; see [storage files](../../src/angee/storage/README.md).
 - **Permission answers reuse the authorization owner.** Declare a type's
   `permissions` through [`permissions_field(names)`](../../src/angee/graphql/capabilities.py);
   it reports only the declared Zed permissions held by the current actor,
-  validates names at schema build and batches list evaluation in SQL.
+  validates names at schema build and batches list evaluation in SQL. The
+  enum it types the field with, `permission_enum(names)`, also types a
+  composed set of permission names, as IAM's `account_actions` field does.
   Server predicates compose the same owner's `held_permissions(record, names)`.
   View-as therefore reports the target's permissions. Clients consume these
   answers; they never reconstruct authority from roles or identity.
@@ -1555,15 +2052,30 @@ open fresh evaluator scopes for authorization and change-feed reads.
   `extensions.validationErrors` (keys follow the schema naming, snake_case on Hasura resources), but GraphQL input-coercion errors
   fire before resolvers and never reach it, so guard required inputs client-side
   from `rootFields.requiredCreateFields`.
-- **Create writes validate the final input contract.** `hasura_model_resource`
-  creation prepares one instance and `full_clean`s it before persistence; the
-  locked Strawberry version then persists through `manager.create(**kwargs)`, so
-  the prepared instance is not the saved instance. Model and input defaults must
-  agree: required fields and defaults come from the final input contract, never
-  a second list in a consumer form; model-owned defaults belong in `clean()` and
-  `save()` ([`Cadence`](../../src/angee/nexus/models.py)); a required field
-  that `clean()` defaults declares `blank=True` so field validation defers to
-  that owner while the column stays non-null; and an optional create-input field
+- **Create writes are decided, then validate the final input contract.**
+  `hasura_model_resource` creation decodes the input's public ids once, prepares
+  the row's values with strawberry-django's own preparation, and decides the
+  row its manager would build by rehearsing that row's `save()` through REBAC's
+  gates (`require_save_allowed`, over `check_save`). Only then does the resolver
+  prepare its instance again and `full_clean` it before persistence. A caller
+  who may not create the row gets the save's refusal, and none of the row's
+  field validators, `clean()`, uniqueness or constraint checks runs for them.
+  The rule's limit: validation a model performs in its own `save()`, before
+  the save gate, runs before the decision and answers that caller; a model that
+  needs the guarantee moves that validation to `clean()`. REBAC deciding a save
+  before validating and writing it will close the limit and retire the
+  rehearsal. For a caller who may create, a `ValidationError` a
+  model's `save()` raises comes before the field errors `full_clean` reports,
+  and an admitted insert rehearses its save once more. A default the create
+  permission reads is set by `save()`, which the decision sees, not only by
+  `clean()`, which it does not. The locked Strawberry version then persists
+  through `manager.create(**kwargs)`, so the instance it validated is not the
+  saved instance. Model and input defaults must agree: required fields and defaults
+  come from the final input contract, never a second list in a consumer form;
+  model-owned defaults belong in `clean()` and `save()`
+  ([`Cadence`](../../src/angee/nexus/models.py)); a required field that
+  `clean()` defaults declares `blank=True` so field validation defers to that
+  owner while the column stays non-null; and an optional create-input field
   over a non-null column defaults to `strawberry.UNSET`, never `None`. Factory
   invariants shared by ORM and GraphQL creation belong on the queryset's
   cooperative `insert()`, which ordinary `create()` composes; creation that needs
@@ -1586,11 +2098,21 @@ open fresh evaluator scopes for authorization and change-feed reads.
   [`DomainError`](../../src/angee/base/exceptions.py) with a stable `code`; the
   [GraphQL sanitizer](../../src/angee/graphql/schema.py) maps non-validation
   refusals by type to that code without detail. Never add a domain code to the sanitizer's
-  expected-code allow-list.
+  expected-code allow-list. Refusals are not logged; any other resolver error is
+  logged once, by the sanitizer, as its class, response path and frames. Never log a
+  `GraphQLError` itself: printing one quotes the request where a client may have
+  written a secret inline, and no record carries the request's text, its variables or
+  an exception's value.
 - **Resolvers never inspect `info.selected_fields` to choose annotations.** A sort
   alias that needs an annotation is declared on `hasura_model_resource`. Lazy
   preparation belongs in `strawberry-django-hasura` at its resolved `order_by`
   boundary; extend that owner rather than re-walking selections in Angee.
+- **A read's order is a list.** `order_by` takes a list of single-key objects
+  and applies them in the list's order, on a list read and on a group's page of
+  rows ([contract test](../../src/angee/graphql/tests/test_hasura_order_contract.py)). One object
+  of several keys carries no priority: GraphQL keeps no key order of an input
+  object, and the server reads its fields in the order type's own field order,
+  the resource's `sortable` order, so a client never sends one.
 - **Public-id lookups preserve their authorization boundary.** Use
   `require_instance_for_id` for required reads with the original queryset.
   `resolve_action_target` and IAM's `user_from_public_id` elevate lookup and are
@@ -1632,21 +2154,26 @@ open fresh evaluator scopes for authorization and change-feed reads.
   `record_view_refs`. The
   [timeline observer](../../src/angee/timeline/events.py) captures affected
   record identities, including old membership before a save or delete, and
-  uses the declared record feeds to invalidate reads after commit. Django's
+  publishes to the dedicated `timelineChanged(model, id)` subscription after
+  commit. It shares the timeline read's record scope and rechecks access on
+  every delivery; timeline notifications never enter record change feeds. Django's
   callback queue owns rollback; no projection queue or source-row lock is needed.
   Observation never enables a private source's transport feed. Kinds name the
   source fields they read, so unrelated partial saves skip dependency discovery;
   inherited sources and the core's bounded `bulk_updated` batches use the same
   seam. A verb completing a conditional or bulk write publishes after its
   related rows are ready. `change_batch_targets` may coalesce publications;
-  local observers still receive original bulk batches where needed.
+  local observers still receive original bulk batches where needed. A verb that
+  mutes a long block (`mute_changes`) publishes its own summary after it, or
+  collects what the block wrote (`collect=MutedChanges()`) and observes each
+  committed row once with `publish()`, after the outermost commit.
 - **Publisher wiring reads prebuilt server metadata.** The ready-phase
   [schema integration](../../src/angee/graphql/sdl.py) emits `schemas/publishers.json`
   from finalized resources: published model labels and readable concrete fields,
   unioned across named schemas with aliases and FK attnames preserved. Public
   resource JSON omits these field origins. Ordinary app `ready()` reads the
   native receipt-verified artifact and connects eager field sets; startup,
-  partial writes and related-record invalidations never discover addon schemas.
+  partial writes and timeline invalidations never discover addon schemas.
   Missing or stale output requires compose. Compose wires publishers only after
   all ready callbacks; bare source-model tests wire the same projection explicitly
   in their [session fixture](../../tests/conftest.py), without a serving fallback.
@@ -1727,7 +2254,13 @@ lock both current and proposed scopes without invoking guarded transitions.
 This candidate is only for lock selection; it never becomes the write target.
 Callers reload through their original actor and surface scope and recheck write
 permission after waiting. Statement-member identity remains the hook's optional
-`members` argument. Plain Django models retain native row locking.
+`members` argument. A write spanning several subjects of one model, such as a
+statement pair's two endpoints, locks them through
+[`StatementsMixin.lock_subjects`](../../src/angee/provenance/statements.py): the
+default locks each subject in key order, and an owner whose subject lock takes
+prerequisite rows overrides it to take every subject's prerequisites before any
+subject row, so two subjects never interleave their lock order. Plain Django
+models retain native row locking.
 
 ### Direct record access
 
@@ -1747,15 +2280,31 @@ importing the composed model toolkit.
 [`RetainedGenericRelation`](../../src/angee/base/fields/relations.py) owns the
 native reverse relation's exclusion from automatic collection.
 Each edge declares `on_target_delete` as `CASCADE`, `PROTECT`, or `SET_NULL`; a
-model needing row-aware cleanup implements `teardown_for_target(target)`. The
-foundation target-delete receiver invokes that one declaration for instance and
-queryset deletion paths.
+model needing row-aware cleanup implements `teardown_for_target(target)` instead,
+which never blocks the target's deletion. An edge whose owner declares rows that
+block (`blocks_target_delete`, narrowed by `live_reference_filter`) has them refuse
+first, with `ProtectedError`, as creation undo does; its teardown or policy then
+runs only while a row of it names the target, as
+[`RecordLink`](../../src/angee/integrate/models.py) keeps pulled rows and releases
+pushed ones. The foundation target-delete receiver
+invokes that one declaration for instance and queryset deletion paths, once per
+collected instance (an MTI child's deletion also collects its canonical parent, so
+a teardown is idempotent), whether the target names the edge through a reverse
+relation or the edge's schema declares the target's type. An append-only edge,
+whose collection refuses bulk deletes, cascades through its teardown and the
+owner's `owner_delete`, under a named system context when the deleter needs no
+authority on the edge rows.
 [`RecordReferenceNode`](../../src/angee/graphql/relations.py) and
 `with_record_reference_access` project it into GraphQL under the current
 reader's scope. A hidden target yields null identity fields; its model and ID
 must also stay unavailable through resource filters and aggregate counts. Addon
 resources declare their record-reference filter axes through the shared Hasura
 resource owner instead of reimplementing this projection.
+The [record-reference guard owner](../../src/angee/graphql/relations.py) keeps
+declarations and optimizer probes query-free. A used guard may read its represented
+content types in one bounded statement per compile, counted by statement budgets,
+as Django's `GenericRelation` resolves content types while compiling. Compile-time
+reads and permission answers are not cached across compilations.
 
 **Polymorphic edges authorize their target in the schema.** Back one relation
 per target type with the edge's `GenericForeignKey`, contributed by the app
@@ -1799,7 +2348,13 @@ for such a row. Compose `ThreadedModelMixin` and reverse `GenericRelation`s on
 the same canonical ancestor either way.
 
 Models opt into direct sharing with `rebac_grantable`, mapping each relation to
-the permission required to manage it. The model remains the policy owner:
+the permission required to manage it, and optionally to the label people see
+where it is granted: a [`RecordGrant`](../../src/angee/base/permissions.py)
+whose label is a message marked with `gettext_noop`. The label is the
+source-language message: the composer renders it and the resource metadata
+emits it as declared, never translated at composition (`record_access_label`).
+Each donor labels the relations it declares; an unlabelled relation is named
+after itself. The model remains the policy owner:
 `direct_record_access(relations=...)` lists only the caller-authorized declared
 subset, and `validate_record_access_target()` enforces model-specific target
 rules for listing, options, grants, and revocations. For example, Workflow
@@ -1896,6 +2451,11 @@ Decision admission, answers and withdrawal belong to the
 [decisions manager](../../src/angee/decisions/managers.py). Asking owners
 consume its verdict; controls consume the owning verb's eligibility.
 
+Readiness a record can compute from its own rows is a blocker of the verb it
+gates, never a checklist item. A [checklist](../../src/angee/checklists/README.md)
+holds recorded checks, and a gate that needs them reads
+`ChecklistAssessment.blocking_unmet`.
+
 ### Integration and worker contracts
 
 [`angee.integrate`](../../src/angee/integrate/README.md) owns the shared record
@@ -1904,8 +2464,11 @@ managers retain identity and ingest policy. Event feeds are append-only and
 idempotent by domain identity, so they never create replica links. Mutable record
 replicas pin their own applied link history row as the comparison base.
 Adapters provide comparable JSON-native local and remote mapped projections;
-the driver normalizes both sides through the canonical JSON serializer before
-upstream `DeepDiff` compares them with that base. `canonical_json_sha256` is the sole
+the driver compares each side with that base as a JSON value
+([`json_equal`](../../src/angee/base/serialization.py)), never with Python's `==`,
+for which `False == 0`: a bool is never a number, and a number is the value its
+spelling denotes, so a base read back from `jsonb` compares as it was written.
+`canonical_json_sha256` is the sole
 source-hash owner; event feeds deduplicate through domain
 identity and are never payload-hashed. Cursors contain plain finite JSON,
 validated at the driver boundary.
@@ -1913,10 +2476,9 @@ validated at the driver boundary.
 RecordLink is a pointing row with `merge_policy = MOVE`. Merging its target
 moves every link to the survivor; both remote cards receive the survivor's
 projection through their existing write-back policies and remote preconditions.
-`StreamDefinition` declarations own the five generation-seed knobs: `cursor`,
-`reconcile_interval`, `absence_threshold`, `tombstone_retention`, and `config`.
-Persisted stream rows carry runtime state; management pages do not redefine
-those declaration facts.
+[`StreamDefinition`](../../src/angee/integrate/states.py) declarations own every
+stream knob, including the generation seeds. Persisted stream rows carry runtime
+state; management pages do not redefine those declaration facts.
 
 Public-feed responding composes [held replies, reply hold, feed streams and
 delivery settlement](../glossary.md#workflows) through the
@@ -1944,11 +2506,16 @@ bridge advisory lock as polling and delivery settlement.
   edits converge under the accepted record-sync design ruling. An origin
   stamp plus the returned version/hash makes a successful write-back recognizable
   on its next pull. The link checks its complete retained reflection precondition;
-  that does not replace the remote transport version fence.
+  that does not replace the remote transport version fence. A push may skip a row
+  only by the exact local version read with its projection, compared for equality
+  (`RecordLinkManager.changed_since_base`), never by a timestamp: one is stamped
+  before its commit. Its stream's sweep (`SyncStream.sweep_due`) still compares
+  every row, so what no version names converges.
 - **Applied evidence has one promoter.** Adapters return the actual mapped
-  payload, mapping version and dependency digest in `ApplyResult`; the driver
-  alone promotes the primary link and pins the history row written for that
-  application. Observation saves the source on the link without changing that
+  payload and dependency digest in `ApplyResult`; the driver takes the mapping
+  version of the stream's generation (a plain declaration's, or the one the stream
+  assigned its composed mapping), promotes the primary link and pins the history
+  row written for that application. Observation saves the source on the link without changing that
   protected pointer. History is the observation log; inbound state retains
   simultaneous and closed failures, and refused writes retain link outbox state.
   Unlinked event failures belong to the stream's `inbound` state. Mapping or
@@ -2101,11 +2668,22 @@ bridge advisory lock as polling and delivery settlement.
   [`OperatorDaemonConflict`](../../src/angee/operator/daemon.py) whose `kind` and
   `name` come from the daemon's error body; never parse the message or re-derive
   the name.
-- **MCP bearers are per agent and derived from the server credential.**
-  `MCPServer.bearer_for()` mints `<agent sqid>.<hmac>` for an internal server; rotating
-  the credential (or changing placement) invalidates every provisioned agent's bearer
-  until reprovision. The verifier logs each decline with its reason; FastMCP's 401 text
-  about "expired" tokens is boilerplate.
+- **One owner sends an MCP server's authorization.**
+  [`MCPServer.authorization_for(agent)`](../../src/angee/agents/models.py) returns the
+  whole `Authorization` value, for the in-process transport and the provisioned
+  `.mcp.json` alike (its env var `ANGEE_MCP_AUTHORIZATION_<sqid>` carries that value).
+  An external server receives the credential's own authorization, freshened first:
+  a static token, OAuth or basic auth only, so key-only and per-scope minting kinds are
+  refused, as are an inactive credential and an empty secret.
+- **MCP bearers are per agent and derived from the internal server's key.**
+  `MCPServer.bearer_for()` mints `<agent sqid>.<hmac>` for an internal server, keyed by
+  an active static token of at least 32 characters that no other record references and
+  binding the server's own sqid, so servers never accept each other's bearers. An empty,
+  weak, inactive or refused key mints and verifies nothing; `MCPServer.clean` refuses it
+  at save. The key is never freshened. Rotating it (or changing placement) invalidates
+  every provisioned agent's bearer until reprovision, and revoking it cuts them off. The
+  verifier logs each decline with its reason; FastMCP's 401 text about "expired" tokens is
+  boilerplate.
 
 ### Workflow contracts
 
@@ -2144,7 +2722,7 @@ bridge advisory lock as polling and delivery settlement.
   `Step.check` at the body boundary. Retryability, timeouts and stack traces
   belong to the runner's attempt record, not to consumer settlements.
   A failed IO attempt cannot roll back writes already committed by its body.
-- **`WorkflowRunQuerySet.hold` owns the run lock and transaction.** It registers
+- **`WorkflowRunQuerySet.lock_run` owns the run lock and transaction.** It registers
   ready-row dispatch on successful commit. The run row owns its state:
   [`WorkflowRun.advance`](../../src/angee/workflows/models.py) requires that lock,
   settles the attempt, composes `Definition` to plan the graph and writes the
@@ -2155,14 +2733,14 @@ bridge advisory lock as polling and delivery settlement.
   and hands any other failure to `WorkflowRun.fail_advance` to record. Each tick
   candidate's transition is a `StepRun` verb (`wake`, `redispatch`, `reap`) that
   reports whether its run must replan; managers and querysets own row-set verbs
-  and act on a held run only through its verbs (`admit_subject`, `reopen`,
+  and act on a locked run only through its verbs (`admit_subject`, `reopen`,
   `interrupt`, `cancel_owned_work`).
 - **Queryset verbs own transitions and companion fields.** `StepRunQuerySet`
   owns `claim`, `settle`, `to_succeeded`, `fail_attempt`, `to_waiting`,
   `to_ready`, `cancel_open`, `dispatch` and `count_redispatch`;
   `StepAttemptQuerySet.close` owns attempt closure.
   Conditional updates check the attempt fence. The runner's periodic tick
-  rechecks due waits, expired claims and stale deliveries under `hold`, then delegates to
+  rechecks due waits, expired claims and stale deliveries under `lock_run`, then delegates to
   those verbs. The effect marker and heartbeat check the same attempt fence
   under the step lock used by the reaper. Uncertain non-idempotent effects wait
   for explicit operator acknowledgement; dispatch exhaustion also waits for an
@@ -2173,7 +2751,10 @@ bridge advisory lock as polling and delivery settlement.
   tick recovery. An already-running IO sibling retains its result without
   planning, and retry replans from all retained rows.
   Reprocessing records its predecessor and uses the requesting actor on the
-  current publication. Artifacts reference actor-readable records without
+  current publication; reprocessing from a node keeps the predecessor's version,
+  reuses the steps outside the node's reach that settled with a routed result and
+  runs the rest again. A run with an open replacement refuses another.
+  Artifacts reference actor-readable records without
   granting access to them. Admission retains the subject and each declared
   record-reference input as shared `DerivedFrom` evidence, after checking the
   run actor's standing read access. Run readers see those references through the

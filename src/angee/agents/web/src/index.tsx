@@ -4,6 +4,8 @@ import { useActiveChatterView } from "@angee/ui";
 import { lazyRouteComponent } from "@tanstack/react-router";
 import { Box, Cpu, GitBranch, LayoutTemplate, Server, Sparkles, Wrench } from "lucide-react";
 
+import { angeeDashboard, angeeWidget } from "./dashboard";
+import { AGENT_SESSION_MODEL } from "./documents";
 import { enAgentsMessages } from "./i18n";
 import { AgentChatterPane } from "./views/AgentChatterPane";
 import { inferenceProviderForm } from "./views/InferenceProviderForm";
@@ -18,6 +20,11 @@ const agentsRoutes: readonly BaseAddonRoute[] = [
   // placeholder the parent renders through, so the parent stays mounted across `:id`
   // changes (the substrate keep-alive needs). Static `/agents/sessions` outranks `/agents/$id`.
   ...resourcePageRoutes("agents.sessions", "/agents/sessions", lazyRouteComponent(() => import("./views/AgentSessionsPage"), "AgentSessionsPage"), undefined, { detailName: "agents.session" }),
+  ...resourcePageRoutes(
+    "agents.session-records", "/agents/session-records",
+    lazyRouteComponent(() => import("./views/AgentSessionRecordRedirect"), "AgentSessionRecordRedirect"),
+    AGENT_SESSION_MODEL, { menu: "agents.sessions" },
+  ),
   { name: "agents.skills", path: "/agents/skills", component: lazyRouteComponent(() => import("./views/SkillsPage"), "SkillsPage"), resource: "agents.Skill" },
   ...resourcePageRoutes("agents.sources", "/agents/sources", lazyRouteComponent(() => import("./views/SourcesPage"), "SourcesPage"), undefined, { detailName: "agents.source" }),
   ...resourcePageRoutes("agents.mcp-servers", "/agents/mcp-servers", lazyRouteComponent(() => import("./views/McpPage"), "McpServersPage"), "agents.MCPServer", { detailName: "agents.mcp-server" }),
@@ -29,7 +36,11 @@ const agentsRoutes: readonly BaseAddonRoute[] = [
 // The addon owns a domain Agents root and a separate AI Settings category. Their
 // leaves retain the same routes; only their menu ownership changes.
 const agentsMenu: MenuDeclarations = {
-  [AGENTS_ID]: { label: "Agents", icon: "agent" },
+  [AGENTS_ID]: { label: "Agents", icon: "agent", sequence: 0 },
+  [angeeDashboard.key]: {
+    label: angeeDashboard.title, icon: "agent", parent: AGENTS_ID, sequence: 0,
+    route: "dashboards.addon", params: { key: angeeDashboard.key },
+  },
   "agents.menu.agents": { label: "Agents", icon: "agent", parent: AGENTS_ID },
   "agents.agents": { label: "Agents", icon: "agent", route: "agents.agents", parent: "agents.menu.agents" },
   "agents.templates": { label: "Templates", icon: "agent-template", route: "agents.templates", parent: "agents.menu.agents" },
@@ -51,6 +62,8 @@ export { AgentChatterPane };
 const agents = defineBaseAddon({
   id: AGENTS_ID,
   routes: agentsRoutes,
+  dashboards: [angeeDashboard],
+  dashboardWidgetKinds: [angeeWidget],
   menus: agentsMenu,
   i18n: { agents: enAgentsMessages },
   forms: { "agents.InferenceProvider": inferenceProviderForm },

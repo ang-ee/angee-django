@@ -15,7 +15,7 @@ from rebac import actor_context, system_context
 from rebac.roles import grant as grant_role
 
 from angee.base.fields.implementation import impl_choices_enum
-from angee.base.querysets import AngeeQuerySet
+from angee.base.querysets import AngeeQuerySet, row_lock_paths
 from angee.graphql.deletion import DeletePreview
 from angee.graphql.schema import GraphQLSchemas
 from angee.jobs.enqueue import celery_app
@@ -85,12 +85,12 @@ class MessageTriggerTests(TransactionTestCase):
         )
         self.channel = self.make_channel("message-source")
 
-    def make_channel(self, key):
+    def make_channel(self, key, *, backend_class="manual"):
         """Create the native channel connection without external transport."""
         with system_context(reason="message source channel"):
             vendor = apps.get_model("integrate.Vendor").objects.create(slug=key, display_name=key)
             return Channel.objects.create(
-                vendor=vendor, owner=self.owner, backend_class="manual", lifecycle="connected",
+                vendor=vendor, owner=self.owner, backend_class=backend_class, lifecycle="connected",
             )
 
     def trigger(self, *, channel=None, actor=None, enabled=True):
@@ -203,6 +203,18 @@ class MessageTriggerTests(TransactionTestCase):
             Trigger.objects.enable(trigger, actor=self.admin)
         self.assertFalse(Trigger.system_queryset().get(pk=trigger.pk).enabled)
 
+    def test_a_system_only_channel_is_refused_as_a_source_before_any_grant(self):
+        """An administrator reads the system channel, yet cannot make it a trigger's source."""
+        system = self.make_channel("system-source", backend_class="system")
+        trigger = self.trigger(channel=system, enabled=False)
+        with self.assertRaises(ValidationError) as refused:
+            Trigger.objects.enable(trigger, actor=self.admin)
+        self.assertEqual(refused.exception.error_dict["channel"][0].code, "system_only")
+        trigger = Trigger.system_queryset().get(pk=trigger.pk)
+        self.assertFalse(trigger.enabled)
+        self.assertEqual(trigger.granted_relationships(actor=self.admin), ())
+        self.assertFalse(system.with_actor(self.workflow.user).has_access("read"))
+
     def test_admission_rechecks_channel_read_under_workflow_principal(self):
         """The standing channel grant survives a change in the enabler's reach."""
         self.workflow.with_actor(self.admin).grant_record_access("editor", self.owner)
@@ -259,6 +271,15 @@ class MessageTriggerTests(TransactionTestCase):
         self.assertTrue(trigger.enabled)
         self.assertEqual(trigger.channel_id, replacement.pk)
 
+    def test_a_changed_channel_is_a_changed_rule_so_a_reapplied_row_disables_the_trigger(self):
+        """The channel is the message source's scope field: the rule a resource load or an edit compares."""
+        trigger = self.trigger()
+        stored = Trigger.system_queryset().get(pk=trigger.pk)
+        trigger.channel = self.make_channel("replacement-rule")
+        self.assertTrue(trigger.changes_rule_of(stored))
+        trigger.channel_id = stored.channel_id
+        self.assertFalse(trigger.changes_rule_of(stored))
+
     def test_admission_rechecks_current_message_channel(self):
         """Moving a pending message cannot bypass its trigger's authored scope."""
         trigger = self.trigger()
@@ -302,7 +323,7 @@ class MessageTriggerTests(TransactionTestCase):
             with actor_context(self.admin):
                 result = schema.execute_sync(
                     """mutation($id: ID!, $confirm: Boolean!) {
-                      delete_channel(id: $id, confirm: $confirm) {
+                      channels_delete(id: $id, confirm: $confirm) {
                         has_blockers root { children { children { object_id object_label } } }
                       }
                     }""",
@@ -310,7 +331,7 @@ class MessageTriggerTests(TransactionTestCase):
                     context_value=SimpleNamespace(request=SimpleNamespace(user=self.admin)),
                 )
             self.assertIsNone(result.errors, result.errors)
-            result_preview = result.data["delete_channel"]
+            result_preview = result.data["channels_delete"]
             self.assertTrue(result_preview["has_blockers"])
             self.assertEqual(result_preview["root"]["children"][0]["children"], [{
                 "object_id": trigger.sqid, "object_label": str(trigger),
@@ -361,7 +382,7 @@ class MessageTriggerTests(TransactionTestCase):
         self.assertFalse(StepWatch.system_queryset().filter(step_run=step).exists())
 
     def test_refined_source_shares_the_one_capture_of_each_ingested_message(self):
-        """One ingested message is locked and observed once while both keys admit it."""
+        """Source capture locks and observes an ingested message once while both keys admit it."""
         registry = {
             **settings.ANGEE_WORKFLOW_TRIGGER_SOURCE_CLASSES,
             RefinedMessageIngested.key: f"{__name__}.RefinedMessageIngested",
@@ -380,15 +401,17 @@ class MessageTriggerTests(TransactionTestCase):
         lock = AngeeQuerySet.select_for_update
 
         def count_lock(rows, **kwargs):
-            locked.append(rows.model)
+            if rows.model is Message and kwargs.get("no_key"):
+                locked.append(kwargs)
             return lock(rows, **kwargs)
 
         with (
             patch.object(AngeeQuerySet, "select_for_update", count_lock),
-            patch.object(type(StepWatch.objects), "record_change", autospec=True) as observed,
+            patch.object(StepWatch.objects, "record_change") as observed,
         ):
             self.ingest()
-        self.assertEqual(locked.count(Message), 1)
+        # Source capture requests a no-key lock. Part writes check the original author's proof under a full lock.
+        self.assertEqual(locked, [{"no_key": True, "of": row_lock_paths(Message)}])
         self.assertEqual(observed.call_count, 1)
         events = TriggerEvent.system_queryset().order_by("trigger_id")
         self.assertEqual([event.trigger_id for event in events], [base.pk, refined.pk])

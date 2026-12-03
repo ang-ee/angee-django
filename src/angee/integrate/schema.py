@@ -10,9 +10,11 @@ related row.
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
+from datetime import datetime
 from enum import StrEnum
-from functools import partial
-from typing import Any, Self, cast
+from functools import partial, wraps
+from typing import Any, ParamSpec, Self, cast
 
 import strawberry
 import strawberry_django
@@ -24,6 +26,7 @@ from django.db import transaction
 from django.db.models import Count, Prefetch
 from django.utils.text import capfirst
 from django.utils.translation import gettext as _
+from django.views.decorators.debug import sensitive_variables
 from rebac import PermissionDenied, check_new, generic_target, system_context, to_subject_ref
 from rebac.resources import model_resource_type
 from strawberry import auto
@@ -40,28 +43,29 @@ from angee.graphql.actions import (
     action_guard,
     action_target,
     authorized_action_target,
+    authorized_permission_target,
     resolve_action_target,
 )
 from angee.graphql.actions import session_user as _session_user
 from angee.graphql.capabilities import PermissionsExtension, held_permissions
 from angee.graphql.data.hasura import (
     AngeeHasuraWriteBackend,
+    CreationClaim,
     declared_hasura_resource_fields,
     hasura_model_resource,
     public_pk_decoder,
 )
 from angee.graphql.deletion import DeletePreview, attach_delete_preview_metadata, delete_by_public_id
 from angee.graphql.ids import PublicID, require_instance_for_id
-from angee.graphql.impl import ImplChoice, can_read_impl_choices
-from angee.graphql.impl import impl_choices as resolve_impl_choices
+from angee.graphql.impl import ConsoleImplChoicesQuery as ConsoleImplChoicesQuery
 from angee.graphql.node import AngeeNode
 from angee.graphql.related_counts import RelatedCount
+from angee.graphql.schema import AngeeSchema
 from angee.graphql.subscriptions import changes
 from angee.graphql.writes import instance_for_write
 from angee.iam.identity import user_from_public_id as _user_from_public_id
 from angee.iam.identity import user_principal as _user_principal
 from angee.iam.permissions import ADMIN_PERMISSION_CLASSES as _ADMIN_PERMISSION_CLASSES
-from angee.iam.permissions import is_platform_admin
 from angee.iam.schema import UserType
 from angee.integrate import connect as _connect
 from angee.integrate.credentials import CredentialKind
@@ -69,11 +73,42 @@ from angee.integrate.errors import IntegrationError
 from angee.integrate.mixins import SyncStateMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode, IntegrationManager
 from angee.integrate.oauth import flow, state
-from angee.integrate.oauth.errors import PROVIDER_UNAVAILABLE, OAuthFlowError
-from angee.integrate.oauth.registrations import OAuthRegistrationExtension, operation_registration_slugs
-from angee.integrate.states import ConflictKeep, StreamState, SyncFailure, SyncFailureKind, SyncFailureStatus
+from angee.integrate.oauth.errors import PROVIDER_UNAVAILABLE, ConsentRequired, OAuthFlowError
+from angee.integrate.oauth.registrations import OAuthRegistrationExtension, operation_registrations
+from angee.integrate.states import ConflictKeep, SyncFailure, SyncFailureKind, SyncFailureStatus
 
 logger = logging.getLogger(__name__)
+
+_P = ParamSpec("_P")
+
+
+def integration_action_guard(summary: str) -> Callable[[Callable[_P, ActionResult]], Callable[_P, ActionResult]]:
+    """Guard one of integrate's console actions: ``action_guard``, with an integration's refusal expected.
+
+    An ``IntegrationError`` the action meets (discovery still pending, an account
+    the integration refuses) is answered in band with its operator-safe
+    ``public_message``, and an ``OAuthFlowError`` keeps its code. A permanent one
+    is logged at warning level, since only an operator clears it. Every other
+    error is ``action_guard``'s, so other addons' guarded actions are unchanged.
+    """
+
+    def decorate(resolver: Callable[_P, ActionResult]) -> Callable[_P, ActionResult]:
+        @wraps(resolver)
+        def refused_in_band(*args: _P.args, **kwargs: _P.kwargs) -> ActionResult:
+            try:
+                return resolver(*args, **kwargs)
+            except IntegrationError as refusal:
+                if not refusal.transient:
+                    logger.warning("GraphQL action %s refused: %s", resolver.__name__, refusal.public_message)
+                return ActionResult(
+                    ok=False,
+                    message=refusal.public_message,
+                    code=refusal.code if isinstance(refusal, OAuthFlowError) else None,
+                )
+
+        return action_guard(summary)(refused_in_band)
+
+    return decorate
 
 Vendor = apps.get_model("integrate", "Vendor")
 Integration = apps.get_model("integrate", "Integration")
@@ -90,21 +125,20 @@ _OPEN_FAILURE_LINKS = Prefetch(
     to_attr="open_failure_links",
 )
 
-
-@strawberry.type
-class ConsoleImplChoicesQuery:
-    """Administrator metadata with explicit model-owned author access."""
-
-    @strawberry.field
-    def impl_choices(self, info: strawberry.Info, model: str, field: str) -> list[ImplChoice]:
-        """Return registry choices under the administrator or owning model's policy."""
-        actor = _session_user(info)
-        if not is_platform_admin(actor) and not can_read_impl_choices(model, field, actor):
-            raise PermissionDenied("Implementation choices are not readable by this actor.")
-        return resolve_impl_choices(model, field)
-
+_OPEN_SYNC_STREAMS = Prefetch(
+    "sync_streams",
+    queryset=SyncStream.objects.open_epochs().prefetch_related(_OPEN_FAILURE_LINKS),
+    to_attr="open_sync_streams",
+)
+_COUNTED_SYNC_STREAMS = Prefetch(
+    "sync_streams",
+    queryset=SyncStream.objects.open_epochs().with_record_link_counts(),
+    to_attr="counted_sync_streams",
+)
+_SYNC_ATTEMPT_FIELDS = ["id", "lifecycle", "sync_stage", "sync_run_id"]
 
 strawberry.enum(IntegrationCreateMode)
+strawberry.enum(Bridge.SyncStatus, name="BridgeSyncStatus")
 
 
 @strawberry.type
@@ -245,6 +279,19 @@ class CredentialType(AngeeNode):
     created_at: auto
     updated_at: auto
 
+    @strawberry_django.field(only=["kind"])
+    def editable_fields(self) -> list[str]:
+        """Project the credential owner's manually editable metadata."""
+
+        return cast(list[str], cast(Any, self).editable_fields)
+
+    @strawberry_django.field(only=["kind"], extensions=[PermissionsExtension(("replace_secret",))])
+    def replacement_fields(self) -> list[str]:
+        """Project replacement inputs only to an admitted actor, without reading material."""
+
+        allowed = held_permissions(cast(Any, self), ("replace_secret",))
+        return cast(list[str], cast(Any, self).replacement_fields) if "replace_secret" in allowed else []
+
     @strawberry_django.field(only=["oauth_client"])
     def oauth_client(self) -> CredentialOAuthClientType | None:
         """Return a public-safe projection of the OAuth client (``None`` for local kinds)."""
@@ -300,6 +347,65 @@ class ConnectedCredentialType(AngeeNode):
         return str(cast(Any, self).connected_display_name)
 
 
+@strawberry.type
+class ConnectWithAccountChoice:
+    """One of the session user's accounts a capability reads with, as its connect picker offers it."""
+
+    id: PublicID
+    display_name: str
+    blocked_reason: str | None
+    """Why the capability refuses this account (``Integration.credential_blocker``); none when it can be chosen."""
+
+
+@strawberry.interface
+class ConnectWithAccount:
+    """What connecting a capability with one of the session user's accounts asks for.
+
+    A capability's connect-facts type implements it and is built with :meth:`of`
+    from an unsaved row of the capability (``IntegrationManager.build``).
+    ``@angee/integrate``'s connect-with-account action reads it through its
+    ``ConnectWithAccountFields`` fragment, so integrate's console ``types``
+    bucket registers it: Strawberry omits a type nothing references, and a
+    host composing no implementer still validates the fragment.
+    """
+
+    oauth_client: strawberry.ID | None
+    """The enabled OAuth client another account connects through; none while the capability has none ready."""
+    oauth_scopes: list[str]
+    """The scopes an account must grant for the capability to read with it; connecting another requests them."""
+    accounts: list[ConnectWithAccountChoice]
+    """The session user's accounts the capability reads with (``Integration.connectable_credentials``).
+
+    Each says why the capability would refuse it, by the rule that refuses its
+    attachment (``Integration.credential_blocker``), so the picker lists a refused
+    account as refused instead of refusing it once picked.
+    """
+
+    @classmethod
+    def of(cls, integration: Any, user: Any, **fields: Any) -> Self:
+        """Project ``integration``'s connect facts for ``user``, beside the implementing type's own ``fields``."""
+
+        registration = integration.ready_oauth_client()
+        if registration is not None and not integration.served_by(registration):
+            # A registration that cannot serve the capability connects no account for it.
+            registration = None
+        scopes = integration.oauth_scopes_for(registration) or ()
+        accounts = integration.connectable_credentials(user)
+        return cls(
+            oauth_client=strawberry.ID(registration.public_id) if registration is not None else None,
+            oauth_scopes=list(scopes),
+            accounts=[
+                ConnectWithAccountChoice(
+                    id=PublicID(public_id_of(account)),
+                    display_name=account.connected_display_name,
+                    blocked_reason=reason,
+                )
+                for account, reason in zip(accounts, integration.credential_blockers(accounts), strict=True)
+            ],
+            **fields,
+        )
+
+
 @strawberry_django.type(OAuthClient)
 class OAuthClientType(AngeeNode):
     """Admin GraphQL projection of an OAuth client registration."""
@@ -311,6 +417,8 @@ class OAuthClientType(AngeeNode):
     environment: auto
     client_id: auto
     discovery_url: auto
+    issuer: auto
+    jwks_uri: auto
     authorize_endpoint: auto
     token_endpoint: auto
     revoke_endpoint: auto
@@ -318,6 +426,7 @@ class OAuthClientType(AngeeNode):
     manual_redirect_uri: auto
     loopback_redirect_path: auto
     token_request_format: auto
+    token_endpoint_auth_method: auto
     is_enabled: auto
     supports_refresh: auto
     refresh_rotates: auto
@@ -342,6 +451,12 @@ class OAuthClientType(AngeeNode):
 
         return cast(list[str], cast(Any, self).scopes_catalogue_values)
 
+    @strawberry_django.field(only=["token_identity_keys"])
+    def token_identity_keys(self) -> list[str]:
+        """Return the token-response keys that identify a connected account."""
+
+        return cast(list[str], cast(Any, self).token_identity_key_values)
+
     @strawberry_django.field(only=["authorize_params"])
     def authorize_params(self) -> JSON:
         """Return provider-specific OAuth authorize parameters."""
@@ -360,6 +475,12 @@ class OAuthClientType(AngeeNode):
 
         return str(cast(Any, self).configuration_state)
 
+    @strawberry_django.field(only=["client_id", "client_secret", "manual_redirect_uri"])
+    def client_credential_problem(self) -> str | None:
+        """Why the stored client ID or secret cannot authenticate this client, never quoting them; or none."""
+
+        return cast(str | None, cast(Any, self).client_credential_problem())
+
 
 @strawberry.input
 class ExternalAccountInput:
@@ -375,24 +496,25 @@ class ExternalAccountInput:
 
 
 @strawberry.input
-class CredentialInput:
-    """Admin-write fields for a provider-less credential (OAuth ones arrive via connect).
+class CredentialMaterialInput:
+    """Write-only material; the credential kind's handler selects and validates its inputs."""
 
-    ``kind`` discriminates the material: ``static_token`` reads ``api_key``,
-    ``ssh_key`` reads ``private_key``, ``basic_auth`` reads ``username`` +
-    ``password``, ``app_keys`` reads ``app_id`` + ``app_secret``. ``user``
-    defaults to the calling admin.
-    """
-
-    name: str
-    kind: str
-    user: PublicID | None = None
     api_key: str = ""
     private_key: str = ""
     username: str = ""
     password: str = ""
     app_id: str = ""
     app_secret: str = ""
+    key_file: str = ""
+
+
+@strawberry.input
+class CredentialInput(CredentialMaterialInput):
+    """Create a local credential; ``user`` defaults to the calling administrator."""
+
+    name: str
+    kind: str
+    user: PublicID | None = None
 
 
 @strawberry.type
@@ -466,6 +588,8 @@ class ConnectAccountResult:
     claims: JSON | None = None
     error: str | None = None
     error_code: str | None = None
+    restart: OAuthStartPayload | None = None
+    """With ``consent_required``: the same connect started again asking for consent; follow it."""
 
 
 @strawberry.type
@@ -544,7 +668,9 @@ def _console_credentials(info: strawberry.Info) -> Any:
 def _exposed_model_labels(info: strawberry.Info) -> set[str]:
     """Return model resources carried by this exact composed GraphQL schema."""
 
-    return {resource.model_label for resource in getattr(info.schema, "angee_resources", ())}
+    if not isinstance(info.schema, AngeeSchema):
+        return set()
+    return {resource.model_label for resource in info.schema.angee_resources}
 
 
 _OAUTH_CLIENT_EXTENSION_INSERT_FIELDS = declared_hasura_resource_fields(
@@ -578,6 +704,8 @@ _OAUTH_CLIENT_RESOURCE = hasura_model_resource(
         "client_secret",
         "environment",
         "discovery_url",
+        "issuer",
+        "jwks_uri",
         "authorize_endpoint",
         "token_endpoint",
         "revoke_endpoint",
@@ -585,6 +713,7 @@ _OAUTH_CLIENT_RESOURCE = hasura_model_resource(
         "manual_redirect_uri",
         "loopback_redirect_path",
         "token_request_format",
+        "token_endpoint_auth_method",
         "is_enabled",
         "scopes_catalogue",
         "default_scopes",
@@ -598,6 +727,7 @@ _OAUTH_CLIENT_RESOURCE = hasura_model_resource(
         "email_claim",
         "display_name_claim",
         "avatar_url_claim",
+        "token_identity_keys",
         *_OAUTH_CLIENT_EXTENSION_INSERT_FIELDS,
     ],
     updatable=[
@@ -609,6 +739,8 @@ _OAUTH_CLIENT_RESOURCE = hasura_model_resource(
         "client_secret",
         "environment",
         "discovery_url",
+        "issuer",
+        "jwks_uri",
         "authorize_endpoint",
         "token_endpoint",
         "revoke_endpoint",
@@ -616,6 +748,7 @@ _OAUTH_CLIENT_RESOURCE = hasura_model_resource(
         "manual_redirect_uri",
         "loopback_redirect_path",
         "token_request_format",
+        "token_endpoint_auth_method",
         "is_enabled",
         "scopes_catalogue",
         "default_scopes",
@@ -629,6 +762,7 @@ _OAUTH_CLIENT_RESOURCE = hasura_model_resource(
         "email_claim",
         "display_name_claim",
         "avatar_url_claim",
+        "token_identity_keys",
         *_OAUTH_CLIENT_EXTENSION_UPDATE_FIELDS,
     ],
 )
@@ -646,6 +780,18 @@ _EXTERNAL_ACCOUNT_RESOURCE = hasura_model_resource(
     field_id_decode={"oauth_client": public_pk_decoder(OAuthClient)},
     get_queryset=_console_external_accounts,
 )
+
+
+class CredentialWriteBackend(AngeeHasuraWriteBackend):
+    """Keep exchange-owned metadata out of manual updates; native writes retain their gates."""
+
+    def _update_row(self, info: strawberry.Info, instance: Any, data: dict[str, Any]) -> Any:
+        """Validate the credential's metadata ownership before the inherited field-gated save."""
+
+        instance.validate_details(data)
+        return super()._update_row(info, instance, data)
+
+
 _CREDENTIAL_RESOURCE = hasura_model_resource(
     CredentialType,
     model=Credential,
@@ -665,7 +811,8 @@ _CREDENTIAL_RESOURCE = hasura_model_resource(
     groupable=["kind", "status", "last_refresh_status"],
     insert=False,
     delete=False,
-    updatable=["status"],
+    updatable=["status", "name"],
+    write_backend=CredentialWriteBackend(Credential),
     field_id_decode={
         "oauth_client": public_pk_decoder(OAuthClient),
         "external_account": public_pk_decoder(ExternalAccount),
@@ -693,11 +840,11 @@ def _enabled_oauth_client_from_id(oauth_client_id: PublicID) -> Any:
     return oauth_client
 
 
-def _credential_material(data: CredentialInput) -> dict[str, str]:
+def _credential_material(data: CredentialMaterialInput, *, kind: str) -> dict[str, str]:
     """Read the secret(s) the kind's handler names out of the discriminated input."""
 
     try:
-        handler = CredentialKind(data.kind).handler
+        handler = CredentialKind(kind).handler
     except ValueError as error:
         raise ValidationError({"kind": "Select a supported credential kind."}) from error
     material: dict[str, str] = {}
@@ -776,8 +923,14 @@ class ConnectionMutation:
         id: PublicID,
         redirect_uri: str,
         next: str = "/",
+        scopes: list[str] | None = None,
     ) -> OAuthStartPayload:
-        """Start an authenticated OAuth account-connect flow."""
+        """Start an authenticated OAuth account-connect flow.
+
+        ``scopes`` are the scopes the consumer the account is connected for reads
+        with (its ``oauth_scopes``): the client's catalogue must offer them
+        (``OAuthClient.requested_scopes``) and the grant must cover them.
+        """
 
         user = _session_user(info)
         request = get_request(info)
@@ -790,6 +943,7 @@ class ConnectionMutation:
                 user_id=str(user.pk),
                 next_path=flow.coerce_next_path(next, request),
                 flow=state.StateFlow.CONNECT,
+                oauth_scopes=tuple(scopes or ()),
             )
         except OAuthFlowError as error:
             return OAuthStartPayload(error=error.public_message, error_code=error.code)
@@ -799,8 +953,8 @@ class ConnectionMutation:
     def discover_oauth_endpoints(self, id: PublicID) -> ActionResult:
         """Fetch OIDC metadata and fill this client's blank endpoints.
 
-        The resolved authorize/token/userinfo endpoints (and any composed extension
-        endpoints, e.g. OIDC issuer/JWKS) are persisted on the OAuth client row, so
+        The resolved authorize/token/userinfo endpoints, OIDC issuer and JWKS URI
+        are persisted on the OAuth client row, so
         the operator never types them by hand. Requires a discovery URL on the row.
         """
 
@@ -839,6 +993,14 @@ class ConnectionMutation:
             Integration.objects.attach_completed_connect(
                 result.integration_id, result.user, result.credential,
                 exposed_model_labels=_exposed_model_labels(info),
+            )
+        except ConsentRequired as refused:
+            try:
+                restart = flow.restart_with_consent(request, oauth_client, refused.record)
+            except OAuthFlowError as error:
+                return ConnectAccountResult(error=error.public_message, error_code=error.code)
+            return ConnectAccountResult(
+                error=refused.public_message, error_code=refused.code, restart=OAuthStartPayload.from_start(restart),
             )
         except OAuthFlowError as error:
             if error.transient:
@@ -901,15 +1063,15 @@ class IntegrateExternalAccountMutation:
         )
         return cast(ExternalAccountType, account)
 
-    @strawberry.mutation(name="delete_external_account", permission_classes=_ADMIN_PERMISSION_CLASSES)
-    def delete_external_account(self, id: PublicID, confirm: bool = False) -> DeletePreview:
+    @strawberry.mutation(name="external_accounts_delete", permission_classes=_ADMIN_PERMISSION_CLASSES)
+    def external_accounts_delete(self, id: PublicID, confirm: bool | None = False) -> DeletePreview:
         """Delete the account; its ownership is a column and leaves with the row."""
 
         return delete_by_public_id(
             ExternalAccount,
             str(id),
             reason="integrate.graphql.external_account.delete",
-            confirm=confirm,
+            confirm=confirm is True,
             queryset=ExternalAccount.objects.for_write(),
         )
 
@@ -917,6 +1079,18 @@ class IntegrateExternalAccountMutation:
 @strawberry.type
 class IntegrateCredentialMutation:
     """Admin CRUD for credentials; create mints provider-less kinds (OAuth arrives via connect)."""
+
+    @strawberry.mutation
+    @action_guard("Replacing the credential secret failed.", camel_case_keys=False)
+    @sensitive_variables("data")
+    def replace_credential_secret(
+        self, info: strawberry.Info, id: PublicID, data: CredentialMaterialInput, confirmed: bool,
+    ) -> ActionResult:
+        """Replace a non-OAuth credential's material without disclosing it or changing its bindings."""
+
+        credential = authorized_permission_target(info, Credential, id, "replace_secret")
+        credential.replace_secret(_credential_material(data, kind=credential.kind), confirmed=confirmed)
+        return ActionResult(ok=True, message="Credential secret replaced.")
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
     def reveal_oauth_client_secret(self, id: PublicID) -> RevealedCredentialSecret:
@@ -968,24 +1142,22 @@ class IntegrateCredentialMutation:
 
         user = _session_user(info) if data.user is None else _user_from_public_id(data.user)
         credential = Credential.objects.create_local_credential(
-            user, kind=data.kind, name=data.name, material=_credential_material(data)
+            user, kind=data.kind, name=data.name, material=_credential_material(data, kind=data.kind)
         )
         return cast(CredentialType, credential)
 
-    @strawberry.mutation(name="delete_credential", permission_classes=_ADMIN_PERMISSION_CLASSES)
-    def delete_credential(self, id: PublicID, confirm: bool = False) -> DeletePreview:
+    @strawberry.mutation(name="credentials_delete", permission_classes=_ADMIN_PERMISSION_CLASSES)
+    def credentials_delete(self, id: PublicID, confirm: bool | None = False) -> DeletePreview:
         """Delete the credential, then best-effort revoke remotely after commit."""
-
-        def prepare_delete(credential: Any) -> None:
-            Credential.objects.prepare_disconnect(credential)
 
         with transaction.atomic():
             return delete_by_public_id(
                 Credential,
                 str(id),
                 reason="integrate.graphql.credential.delete",
-                confirm=confirm,
-                before_delete=prepare_delete,
+                confirm=confirm is True,
+                # The preview flow deletes the row itself; it runs the retire verb's preparation first.
+                before_delete=Credential.objects.prepare_disconnect,
                 queryset=Credential.objects.for_write(),
             )
 
@@ -994,13 +1166,13 @@ attach_delete_preview_metadata(
     IntegrateExternalAccountMutation,
     model=ExternalAccount,
     node=ExternalAccountType,
-    field="delete_external_account",
+    field="external_accounts_delete",
 )
 attach_delete_preview_metadata(
     IntegrateCredentialMutation,
     model=Credential,
     node=CredentialType,
-    field="delete_credential",
+    field="credentials_delete",
 )
 
 
@@ -1057,7 +1229,7 @@ class IntegrationConnectionMixin:
         extensions=[PermissionsExtension(("write",))],
         prefetch_related=[_connection_credential],
         annotate={
-            **{name: partial(_oauth_projection, name) for name in ("_connection_vendor_slug", "_connection_impl_key")},
+            name: partial(_oauth_projection, name) for name in ("_connection_vendor_branding", "_connection_impl_key")
         },
     )
     def can_connect(self) -> bool:
@@ -1066,8 +1238,20 @@ class IntegrationConnectionMixin:
         return bool(
             cast(Any, self).can_connect(
                 write_access="write" in held_permissions(cast(Any, self), ("write",)),
-                ready_slugs=operation_registration_slugs(),
+                ready=operation_registrations(),
             )
+        )
+
+    @strawberry_django.field(only=["owner_id"], extensions=[PermissionsExtension(("write",))])
+    def can_choose_credential(self) -> bool:
+        """Project whether the session user chooses what this integration signs in with: its owner, holding write.
+
+        A capability verb that points the integration at another of the owner's
+        credentials reads it (``Integration.can_choose_credential``).
+        """
+
+        return bool(
+            cast(Any, self).can_choose_credential(write_access="write" in held_permissions(cast(Any, self), ("write",)))
         )
 
     @strawberry_django.field(
@@ -1109,7 +1293,7 @@ class IntegrationConnectionMixin:
         extensions=[PermissionsExtension(("write",))],
         annotate={
             f"_connection_{name}": partial(_credential_projection, name)
-            for name in ("status", "expires_at", "last_refresh_status")
+            for name in ("status", "expires_at", "last_refresh_status", "granted_scopes")
         },
     )
     def credential_status(self) -> str | None:
@@ -1147,13 +1331,13 @@ class IntegrationOAuthMixin:
     @strawberry_django.field(
         only=["vendor_id", "concrete_type_id"],
         annotate={
-            name: partial(_oauth_projection, name) for name in ("_connection_vendor_slug", "_connection_impl_key")
+            name: partial(_oauth_projection, name) for name in ("_connection_vendor_branding", "_connection_impl_key")
         },
     )
     def is_oauth_connectable(self) -> bool:
         """Read public registration readiness without resolving protected relations."""
 
-        return bool(cast(Any, self).is_oauth_connectable(ready_slugs=operation_registration_slugs()))
+        return bool(cast(Any, self).is_oauth_connectable(ready=operation_registrations()))
 
 
 @strawberry.type
@@ -1167,7 +1351,10 @@ class IntegrationLabelMixin(IntegrationConnectionMixin):
     type without adding a GraphQL interface to the SDL.
     """
 
-    @strawberry_django.field(only=["display_name", "vendor", "lifecycle"], prefetch_related=["vendor"])
+    @strawberry_django.field(
+        only=["display_name", "vendor_id", "lifecycle"],
+        annotate={"_connection_vendor_branding": partial(_oauth_projection, "_connection_vendor_branding")},
+    )
     def display_name(self) -> str:
         """Return the operator label, falling back to the vendor-derived one."""
 
@@ -1192,11 +1379,46 @@ class IntegrationLabelMixin(IntegrationConnectionMixin):
 class BridgeSyncStatusMixin:
     """Project live sync status shared by all ``Bridge`` child resources."""
 
-    @strawberry_django.field(only=["id"], prefetch_related=[Prefetch(
-        "sync_streams",
-        queryset=SyncStream.objects.filter(state=StreamState.OPEN).prefetch_related(_OPEN_FAILURE_LINKS),
-        to_attr="open_sync_streams",
-    )])
+    last_sync_completed_at: auto
+    last_sync_items: auto
+    last_sync_summary: strawberry.scalars.JSON
+    sync_error: auto
+    sync_progress: strawberry.scalars.JSON
+
+    @strawberry_django.field(
+        only=[*_SYNC_ATTEMPT_FIELDS, "sync_progress", "next_sync_at"],
+        prefetch_related=[_OPEN_SYNC_STREAMS],
+    )
+    def sync_status(self) -> Bridge.SyncStatus:
+        """Progress across current stream epochs and sync runs."""
+
+        return cast(Any, self).sync_status
+
+    @strawberry_django.field(only=["id"], prefetch_related=[_COUNTED_SYNC_STREAMS])
+    def sync_observed_count(self) -> int | None:
+        """Retained observations, or null when there is no record replica."""
+
+        return cast(Any, self).sync_observed_count
+
+    @strawberry_django.field(only=["id"], prefetch_related=[_COUNTED_SYNC_STREAMS])
+    def sync_record_count(self) -> int | None:
+        """Current record links, or null when there is no record replica."""
+
+        return cast(Any, self).sync_record_count
+
+    @strawberry_django.field(only=[*_SYNC_ATTEMPT_FIELDS, "sync_progress"])
+    def sync_activity(self) -> str | None:
+        """The active worker's last operator-facing report."""
+
+        return cast(Any, self).sync_activity
+
+    @strawberry_django.field(only=[*_SYNC_ATTEMPT_FIELDS, "next_sync_at"])
+    def scheduled_sync_at(self) -> datetime | None:
+        """The next scheduled sync while the connection is idle."""
+
+        return cast(Any, self).scheduled_sync_at
+
+    @strawberry_django.field(only=["id"], prefetch_related=[_OPEN_SYNC_STREAMS])
     def open_failure_count(self) -> int:
         """Retained item failures remain visible after a run finishes."""
 
@@ -1224,11 +1446,6 @@ class BridgeTypeMixin(IntegrationLabelMixin, IntegrationOAuthMixin, BridgeSyncSt
     lifecycle: auto
     runtime_status: auto
     config: strawberry.scalars.JSON
-    last_sync_completed_at: auto
-    last_sync_items: auto
-    last_sync_summary: strawberry.scalars.JSON
-    sync_error: auto
-    sync_progress: strawberry.scalars.JSON
     created_at: auto
     updated_at: auto
 
@@ -1497,6 +1714,7 @@ _SYNC_STREAM_RESOURCE = hasura_model_resource(
         "last_advanced_at",
         "last_reconciled_at",
     ],
+    record_search_fields=("key", "partition"),
     sortable=[
         "key",
         "partition",
@@ -1541,6 +1759,7 @@ _RECORD_LINK_RESOURCE = hasura_model_resource(
         "remote_version",
         "last_seen_at",
     ],
+    record_search_fields=("external_key",),
     sortable=["external_key", "last_seen_at", "status", "origin", "remote_version", "updated_at"],
     aggregatable=["id"],
     groupable=["status", "origin"],
@@ -1576,7 +1795,7 @@ class SyncRecordActionMutation:
     """Admin-gated operational transitions on the bridge-owned record protocol."""
 
     @strawberry.mutation(name="resolveSyncFailure", permission_classes=_ADMIN_PERMISSION_CLASSES)
-    @action_guard("Could not resolve the failure.")
+    @integration_action_guard("Could not resolve the failure.")
     def resolve_sync_failure(
         self,
         info: strawberry.Info,
@@ -1595,7 +1814,7 @@ class SyncRecordActionMutation:
         return ActionResult(ok=True, message=_("Failure resolved."))
 
     @strawberry.mutation(name="retrySyncFailure", permission_classes=_ADMIN_PERMISSION_CLASSES)
-    @action_guard("Could not retry the failure.")
+    @integration_action_guard("Could not retry the failure.")
     def retry_sync_failure(
         self,
         info: strawberry.Info,
@@ -1609,21 +1828,21 @@ class SyncRecordActionMutation:
         return ActionResult(ok=True, message=_("Failure retry requested."))
 
     @strawberry.mutation(name="pinRecordLink", permission_classes=_ADMIN_PERMISSION_CLASSES)
-    @action_guard("Could not pin the record link.")
+    @integration_action_guard("Could not pin the record link.")
     def pin_record_link(self, info: strawberry.Info, id: PublicID) -> ActionResult:
         """Withhold automatic sync through the authorized link owner."""
         authorized_action_target(info, RecordLink, id, "write").pin()
         return ActionResult(ok=True, message=_("Record link pinned."))
 
     @strawberry.mutation(name="unpinRecordLink", permission_classes=_ADMIN_PERMISSION_CLASSES)
-    @action_guard("Could not unpin the record link.")
+    @integration_action_guard("Could not unpin the record link.")
     def unpin_record_link(self, info: strawberry.Info, id: PublicID) -> ActionResult:
         """Resume automatic sync through the authorized link owner."""
         authorized_action_target(info, RecordLink, id, "write").unpin()
         return ActionResult(ok=True, message=_("Record link unpinned."))
 
     @strawberry.mutation(name="resyncSyncStream", permission_classes=_ADMIN_PERMISSION_CLASSES)
-    @action_guard("Could not request a stream resync.")
+    @integration_action_guard("Could not request a stream resync.")
     def resync_sync_stream(self, info: strawberry.Info, id: PublicID) -> ActionResult:
         """Request the driver-owned baseline transition without running a cycle."""
 
@@ -1657,7 +1876,14 @@ def integration_input_extensions(resource: Any) -> list[type]:
 class IntegrationWriteBackend(AngeeHasuraWriteBackend):
     """Compose native patch authorization with model-owned credential attachment."""
 
-    def update(
+    def authorize_update(self, info: strawberry.Info, pk: str) -> Any:
+        """The integration's own write check on the target, before the write scope's (the update's order)."""
+
+        target = require_instance_for_id(self.model, pk, queryset=self.write_target_queryset())
+        target.require_access("write", _session_user(info))
+        return target
+
+    def _update_admitted(
         self,
         info: strawberry.Info,
         pk: str,
@@ -1665,20 +1891,24 @@ class IntegrationWriteBackend(AngeeHasuraWriteBackend):
         *,
         expected_revision: int | None = None,
     ) -> Any:
+        """The integration's write check and capability lock, after the selectors' admission (the update's order)."""
+
         with transaction.atomic():
-            target = require_instance_for_id(self.model, pk, queryset=self.write_target_queryset())
-            target.require_access("write", _session_user(info))
+            target = self.authorize_update(info, pk)
             # The final child is locked first, matching workers and parent-addressed writes.
             with system_context(reason="integrate.graphql.patch.lock"):
                 target.lock_capability()
-            return super().update(info, pk, data, expected_revision=expected_revision)
+            return super()._update_admitted(info, pk, data, expected_revision=expected_revision)
 
-    def _create_row(self, info: strawberry.Info, data: dict[str, Any]) -> Any:
-        """The integration factory owns defaults and candidate validation."""
+    def _create_row(self, info: strawberry.Info, data: dict[str, Any], *, claim: CreationClaim | None = None) -> Any:
+        """The integration factory owns defaults, the create decision and validation; it is claimed first."""
 
         del info
+        values = self._decode_public_id_fields(data)
+        if claim is not None and (replay := claim()) is not None:
+            return replay
         manager = cast(IntegrationManager, self.model._default_manager)
-        return manager.create_capability(**self._decode_public_id_fields(data))
+        return manager.create_capability(**values)
 
     def _update_row(self, info: strawberry.Info, instance: Any, data: dict[str, Any]) -> Any:
         """Dispatch native values through the integration's transition and config owners."""
@@ -1710,17 +1940,19 @@ _INTEGRATION_RESOURCE = hasura_model_resource(
         "lifecycle",
         "runtime_status",
     ],
-    updatable=["vendor", "credential", "account"],
+    # The account binding follows the credential (``Integration.attach_connection``).
+    updatable=["vendor", "credential"],
     insert=False,
+    # The inventory must not bypass a concrete kind's deletion policy.
+    delete=False,
     field_id_decode={
         "vendor": public_pk_decoder(Vendor),
         "credential": public_pk_decoder(Credential),
-        "account": public_pk_decoder(ExternalAccount),
     },
     get_queryset=partial(IntegrationType.get_queryset, Integration.objects),
     write_backend=IntegrationWriteBackend(
         Integration,
-        public_id_fields=("vendor", "credential", "account"),
+        public_id_fields=("vendor", "credential"),
     ),
 )
 _WEBHOOK_SUBSCRIPTION_RESOURCE = hasura_model_resource(
@@ -1736,6 +1968,7 @@ _WEBHOOK_SUBSCRIPTION_RESOURCE = hasura_model_resource(
         "last_delivery_status",
         "updated_at",
     ],
+    record_search_fields=("target_url",),
     sortable=[
         "target_url",
         "enabled",
@@ -1799,7 +2032,7 @@ class IntegrationActionMutation:
     """Operational actions on an integration (sync, connection test)."""
 
     @strawberry.mutation
-    @action_guard("Could not retry connection discovery.")
+    @integration_action_guard("Could not retry connection discovery.")
     def retry_discovery(self, info: strawberry.Info, id: PublicID) -> ActionResult:
         """Retry discovery through the integration's bounded handshake owner."""
 
@@ -1808,7 +2041,7 @@ class IntegrationActionMutation:
         return ActionResult(ok=True, message="Connection discovery requested.")
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
-    @action_guard("Could not resume integration.")
+    @integration_action_guard("Could not resume integration.")
     def mark_integration_connected(self, info: strawberry.Info, id: PublicID) -> ActionResult:
         """Move an integration to CONNECTED through its guarded transition."""
 
@@ -1902,6 +2135,7 @@ class WebhookActionMutation:
 # invariance check; ``list[type]`` widens it. (iam's inline lists are heterogeneous,
 # so they don't hit this.)
 _CONSOLE_TYPES: list[object] = [
+    Bridge.SyncStatus,
     SyncStreamType,
     RecordLinkType,
     SyncFailureType,
@@ -1913,6 +2147,7 @@ _CONSOLE_TYPES: list[object] = [
     CredentialType,
     ConnectedExternalAccountType,
     ConnectedCredentialType,
+    ConnectWithAccount,
     ConnectableAccount,
     OAuthStartPayload,
     ConnectAccountResult,
@@ -1963,11 +2198,7 @@ schemas = {
     },
     "console": {
         "extensions": [OAuthRegistrationExtension],
-        # Concrete impl-picker lookups (VcsBridge.backend_class /
-        # OAuthClient.provider_type) live here; a generic framework query contributed
-        # where its models do.
         "query": [
-            ConsoleImplChoicesQuery,
             ConsoleIntegrationCapabilitiesQuery,
             _OAUTH_CLIENT_RESOURCE.query,
             _EXTERNAL_ACCOUNT_RESOURCE.query,

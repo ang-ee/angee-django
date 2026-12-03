@@ -14,7 +14,7 @@ export type ThemeTokenName =
   | "--danger" | "--danger-hover" | "--danger-active" | "--on-danger" | "--danger-line" | "--danger-tint"
   | "--info" | "--on-info" | "--info-line" | "--info-tint"
   | "--on-accent" | "--accent-line" | "--accent-tint" | "--brand-line" | "--brand-tint"
-  | "--ring" | "--ring-danger" | "--font-family-sans" | "--font-family-mono" | "--elevation-xs" | "--elevation-sm"
+  | "--ring" | "--ring-danger" | "--font-family-sans" | "--font-family-mono" | "--font-family-display" | "--elevation-xs" | "--elevation-sm"
   | "--elevation-md" | "--elevation-lg" | "--elevation-popover" | "--r-2" | "--r-4" | "--r-6" | "--r-8"
   | "--r-10" | "--r-12" | "--r-full" | "--rail-w" | "--topbar-h" | "--breadcrumbbar-h" | "--controlpanel-h"
   | "--control-h-xs" | "--control-h-sm" | "--control-h-md" | "--control-h-lg"
@@ -29,7 +29,24 @@ export type TokenLayer = Partial<Record<ThemeTokenName, string>>;
 export interface ThemeTokenLayers { shared: TokenLayer; light: TokenLayer; dark: TokenLayer }
 export interface ThemeOptionsEnvelope { version: number; value: unknown }
 export type ThemeOptionsCapability = "palette-customization";
-export interface ThemeOptionsDefinition<TOptions> { version: number; defaults: TOptions; capability?: ThemeOptionsCapability; parse(value: unknown): TOptions; resolve(value: TOptions): Partial<ThemeTokenLayers> }
+export interface ThemeOptionsDefinition<TOptions> {
+  version: number;
+  defaults: TOptions;
+  capability?: ThemeOptionsCapability;
+  /**
+   * False declines the run-time host appearance source (`AddonManifest.hostAppearance`):
+   * `createApp` asks it about no theme for this one, so the source supplies none of its
+   * options. The build's stated options and a person's own still apply. Absent means true.
+   * It is part of the definition, not of the options envelope.
+   */
+  acceptsHostAppearanceSource?: boolean;
+  parse(value: unknown): TOptions;
+  /**
+   * The token layers `value` adds over the theme's own. `resolveThemeOptions` passes the definition's
+   * authored tokens as `base`, so a derivation can read the colours the theme itself paints.
+   */
+  resolve(value: TOptions, base?: ThemeTokenLayers): Partial<ThemeTokenLayers>;
+}
 export type ThemeCustomizationFont = "theme" | "system" | "inter" | "humanist" | "industrial" | "editorial" | "mono";
 export type ThemeCustomizationRadius = "theme" | "square" | "compact" | "standard" | "soft" | "round";
 export type ThemeCustomizationDensity = "theme" | "compact" | "balanced" | "comfortable" | "spacious";
@@ -54,6 +71,12 @@ export interface ThemeCustomization {
 }
 export interface ThemeCustomizationConfiguration {
   version?: number;
+  /**
+   * False declines the run-time host appearance source (`AddonManifest.hostAppearance`);
+   * the build's stated options still apply. Defaults to true
+   * (`ThemeOptionsDefinition.acceptsHostAppearanceSource`).
+   */
+  acceptsHostAppearanceSource?: boolean;
 }
 export interface ThemeDefinition<TOptions = Record<string, never>> { contractVersion: 1; id: string; labelKey: string; descriptionKey: string; revision: number; tokens: ThemeTokenLayers; stylesheets?: readonly string[]; options?: ThemeOptionsDefinition<TOptions> }
 export interface ResolvedThemeOptions<TOptions = unknown> { version: number; value: TOptions; tokens: ThemeTokenLayers }
@@ -76,6 +99,22 @@ export const THEME_TOKEN_NAMES: readonly ThemeTokenName[];
  * @kind contribution
  */
 export function defineTheme<TOptions>(definition: ThemeDefinition<TOptions>): ThemeDefinition<TOptions>;
+/**
+ * Whether a value is a list of shadows within the contract's bounds: per layer, an optional leading or
+ * trailing `inset`, two to four lengths (`0`, or a number in `px`, `rem` or `em`; the blur not negative)
+ * and an optional colour (a hex value, `transparent`, `currentcolor`, `rgb()`/`rgba()` of three numbers
+ * and an optional alpha, `rgb(from <hex> r g b / <alpha>)`, or
+ * `color-mix(in srgb|oklab|oklch, <hex> <percentage>, transparent)`; no form holds a `var()`). The contract's rule for an
+ * elevation, `--ring` and `--ring-danger`.
+ * @kind null
+ * @reason Schema infrastructure: validates serialized runtime contracts.
+ */
+export function isShadowList(value: string): boolean;
+/**
+ * The elevation presets a customization can choose instead of its theme's own.
+ * @kind token
+ */
+export const THEME_ELEVATION_PRESETS: readonly Exclude<ThemeCustomizationElevation, "theme">[];
 /**
  * @kind null
  * @reason Runtime infrastructure: composition, state, validation or lifecycle support without rendered anatomy.
@@ -153,6 +192,33 @@ export const APPEARANCE_CACHE_LIMIT: number;
  * @reason Headless appearance DOM lifecycle shared by bootstrap and React.
  */
 export function applyAppearanceRoot(options: { themeId: string | null; colorScheme: ColorScheme; tokens?: TokenLayer; target?: Document }): void;
+/** What a document wears: the theme, the color scheme and the tokens `applyAppearanceRoot` applies. */
+export interface ResolvedAppearance { themeId: string | null; colorScheme: ColorScheme; tokens: TokenLayer }
+/** What overrides the host's own appearance: a remembered preference, or the theme a document outside the app names. */
+export interface AppearanceChoice {
+  /** The theme to wear in place of the host's; one that is not installed leaves the host's. */
+  themeId?: string | null;
+  colorSchemePreference?: ColorSchemePreference;
+  /** Token layers that replace the theme's own, as a remembered preference carries them. */
+  tokenLayers?: ThemeTokenLayers;
+  /** Asked only when the color scheme follows the system. */
+  prefersDark?: () => boolean;
+}
+/**
+ * @kind null
+ * @reason Headless appearance resolution shared by bootstrap and by a document outside the app.
+ */
+export function resolveAppearance(payload: AppearanceBootstrapPayload, choice?: AppearanceChoice): ResolvedAppearance;
+/**
+ * @kind null
+ * @reason Shared name of the data block a script-free document carries its appearance payload in.
+ */
+export const APPEARANCE_PAYLOAD_ATTRIBUTE: "data-angee-appearance";
+/**
+ * @kind null
+ * @reason Headless read of the appearance payload a script-free document carries as data.
+ */
+export function readAppearancePayload(target?: Pick<Document, "querySelector">): AppearanceBootstrapPayload | null;
 /**
  * @kind null
  * @reason Headless first-paint lifecycle bundled by app composition.

@@ -5,11 +5,18 @@
   "private": true,
   "type": "module",
   "sideEffects": false,
-  "exports": { ".": "./src/index.tsx" },
-  "scripts": { "typecheck": "tsc --noEmit" },
+  "exports": {
+    ".": "./src/index.tsx"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
   "dependencies": {
     "@angee/app": "workspace:*",
     "@angee/integrate": "workspace:*",
+    "@angee/knowledge": "workspace:*",
+    "@angee/metadata": "workspace:*",
+    "@angee/refine": "workspace:*",
     "@angee/ui": "workspace:*"
   },
   "peerDependencies": {

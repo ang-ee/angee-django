@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from angee.base.testing.packages import write_addon_distribution
 from tests.composed_host import run_composed_tests
 
 
-def test_graphql_native_crud_does_not_load_optional_provenance(tmp_path: Path) -> None:
+def test_graphql_native_crud_does_not_load_optional_provenance(tmp_path: Path, subtests: pytest.Subtests) -> None:
     addon = tmp_path / "addons" / "native_graphql"
     addon.mkdir(parents=True)
     (addon / "__init__.py").write_text("")
@@ -43,6 +45,7 @@ schemas = {"public": {"query": [resource.query], "mutation": [resource.mutation]
     (addon / "tests.py").write_text('''import sys
 from types import SimpleNamespace
 from django.apps import apps
+from django.conf import settings
 from django.contrib.auth.models import AnonymousUser
 from django.test import TransactionTestCase
 from rebac import system_context
@@ -52,6 +55,7 @@ from angee.mcp.graphql import _execute_sync
 class NativeCrudTests(TransactionTestCase):
     def test_native_crud_and_unsupported_claim(self):
         self.assertFalse(apps.is_installed("angee.provenance"))
+        self.assertFalse(hasattr(settings, "ANGEE_GRAPHQL_WRITE_BACKEND_ADAPTER"))
         schema = GraphQLSchemas.from_discovery().build("public")
         context = SimpleNamespace(request=SimpleNamespace(user=AnonymousUser()))
         def execute(query, variables=None):
@@ -60,7 +64,7 @@ class NativeCrudTests(TransactionTestCase):
             self.assertIsNone(result.errors, result.errors)
             return result.data
         with system_context(reason="native_graphql.mcp"):
-            direct = _execute_sync(schema, '{native_widgets {title}}', None)
+            direct = _execute_sync(lambda: schema, '{native_widgets {title}}', None)
         self.assertIsNone(direct.errors)
         created = execute('mutation { insert_native_widgets_one(object:{title:"First"}) {id title} }')
         row = created["insert_native_widgets_one"]
@@ -81,5 +85,5 @@ class NativeCrudTests(TransactionTestCase):
                              for name in sys.modules))
 ''')
     run_composed_tests(
-        tmp_path, "native_graphql.tests", app="native_graphql", addon_dirs=(addon.parent,),
+        tmp_path, subtests, app="native_graphql", sqlite=("native_graphql.tests",), addon_dirs=(addon.parent,),
     )

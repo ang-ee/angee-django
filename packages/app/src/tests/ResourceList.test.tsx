@@ -592,6 +592,8 @@ vi.mock("@angee/refine", async (importOriginal) => {
       total: matchingRows.length,
       fetching: sdkMocks.fetching,
       error: null,
+      // The page holds data, so its read has settled once.
+      updatedAt: 1,
     };
   }
   function snakeToCamel(field: string): string {
@@ -647,6 +649,7 @@ vi.mock("@angee/refine", async (importOriginal) => {
     },
     useAngeeFacets: () => ({
       facets: {},
+      errors: {},
       fetching: false,
       error: null,
       refetch: vi.fn(),
@@ -1322,7 +1325,7 @@ describe("ResourceList", () => {
 
     expect(await screen.findByText("First")).toBeTruthy();
     await waitFor(() =>
-      expect(lastActiveListCall()?.order).toEqual({ updatedAt: "desc", title: "asc" }),
+      expect(lastActiveListCall()?.order).toEqual([{ updatedAt: "desc" }, { title: "asc" }]),
     );
   });
 
@@ -1340,7 +1343,7 @@ describe("ResourceList", () => {
 
     expect(await screen.findByText("First")).toBeTruthy();
     await waitFor(() =>
-      expect(lastActiveListCall()?.order).toEqual({ title: "asc" }),
+      expect(lastActiveListCall()?.order).toEqual([{ title: "asc" }]),
     );
   });
 
@@ -1358,7 +1361,7 @@ describe("ResourceList", () => {
 
     expect(await screen.findByText("First")).toBeTruthy();
     await waitFor(() =>
-      expect(lastActiveListCall()?.order).toEqual({ priority: "desc" }),
+      expect(lastActiveListCall()?.order).toEqual([{ priority: "desc" }]),
     );
   });
 
@@ -1619,7 +1622,7 @@ describe("ResourceList", () => {
     );
   });
 
-  test("folds record actions into the Actions menu", async () => {
+  test("promotes an unplaced record verb to the band and keeps explicit menu verbs and Delete in Actions", async () => {
     render(
       <TestUrlState>
         <ResourceList
@@ -1631,6 +1634,7 @@ describe("ResourceList", () => {
           <Form>
             <Field name="title" label="Title" title />
             <Action id="archive" label="Archive" set={{ status: "ARCHIVED" }} />
+            <Action id="reopen" label="Reopen" placement="menu" set={{ status: "ACTIVE" }} />
           </Form>
         </ResourceList>
       </TestUrlState>,
@@ -1638,11 +1642,13 @@ describe("ResourceList", () => {
 
     await screen.findByLabelText("Title");
     expect(screen.getAllByRole("button", { name: "Actions" })).toHaveLength(1);
-    expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Archive" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reopen" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Actions" }));
     expect(await screen.findByRole("menuitem", { name: "Delete" })).toBeTruthy();
-    expect(screen.getByRole("menuitem", { name: "Archive" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Reopen" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Archive" })).toBeNull();
   });
 
   test("omits record Delete when the resource exposes no delete root", async () => {

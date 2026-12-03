@@ -23,11 +23,12 @@ import {
   useRuntimeUserPreferences,
   useTrashRecord,
   useBusyRun,
+  useIdempotencyKeys,
   type DescriptorField,
   type MutationDialogValues,
 } from "@angee/ui";
 import { useModelMetadata } from "@angee/metadata";
-import type { DashboardTarget } from "@angee/ui/dashboard/headless";
+import { dashboardDefinitionForTarget, type DashboardTarget } from "@angee/ui/dashboard/headless";
 import { visibleDashboardSnapshot } from "@angee/ui/dashboard/surface";
 import { useDashboardsT } from "./i18n";
 
@@ -48,8 +49,11 @@ export function AddonDashboardPage(): React.ReactElement {
 
 function DashboardPage({ target }: { target: DashboardTarget }): React.ReactElement {
   const registry = useDashboardRegistry();
+  const definition = dashboardDefinitionForTarget(registry, target);
   const store = registry.store;
-  if (!store) return <DashboardSurface target={target} />;
+  if (!store || definition?.presentation === "page") {
+    return <Page><DashboardSurface target={target} definition={definition} /></Page>;
+  }
   return <StoredDashboardPage target={target} registry={registry} store={store} />;
 }
 
@@ -69,6 +73,7 @@ function StoredDashboardPage({ target, registry, store }: {
   const state = binding.state;
   useBreadcrumbLeafLabel(state.status === "ready" ? state.name : null);
   const busy = useBusyRun();
+  const keys = useIdempotencyKeys();
   const pending = busy.busy;
   const href = target.scope === "personal" ? routeHref("dashboards.detail", { id: target.id }) : null;
   const shortcutId = state.status === "ready" ? `dashboard:${state.persistedId}` : "";
@@ -84,11 +89,12 @@ function StoredDashboardPage({ target, registry, store }: {
   const duplicate = () => {
     if (state.status !== "ready") return;
     void run(async () => {
-      const result = await binding.duplicate(target, {
+      // Duplicating one dashboard is one draft: every attempt until the copy is made carries its key.
+      const result = await keys.send(`dashboards.duplicate:${target.scope}:${"id" in target ? target.id : target.key}`, (idempotencyKey) => binding.duplicate(target, {
         name: t("common.copyName", { name: state.name }),
-        idempotencyKey: globalThis.crypto?.randomUUID?.() ?? `dashboard-copy-${Date.now()}`,
+        idempotencyKey,
         snapshot: visibleDashboardSnapshot(registry, target, state),
-      });
+      }));
       await navigate({ to: routeHref("dashboards.detail", { id: result.persistedId }) });
     }, t("common.duplicated"));
   };
@@ -141,18 +147,16 @@ function StoredDashboardPage({ target, registry, store }: {
                   name: mutationDialogValueCodecs.requiredString(values.name, "name"),
                   description: mutationDialogValueCodecs.string(values.description) ?? "",
                 })}
-                onSubmit={async ({ name, description }) => {
-                  await binding.save({
-                    target,
-                    persistedId: state.persistedId,
-                    expectedRevision: state.revision,
-                    declarationRevision: state.declarationRevision,
-                    name,
-                    description,
-                    snapshot: state.snapshot,
-                  });
-                  return { status: "ok", data: undefined, message: t("details.saved") };
-                }}
+                mutation={({ name, description }, options) => binding.save({
+                  target,
+                  persistedId: state.persistedId,
+                  expectedRevision: state.revision,
+                  declarationRevision: state.declarationRevision,
+                  name,
+                  description,
+                  snapshot: state.snapshot,
+                }, options)}
+                mutationResult={(saved) => ({ status: "ok", data: saved, message: t("details.saved") })}
               />
             ) : null}
             end={state.status === "ready" ? (

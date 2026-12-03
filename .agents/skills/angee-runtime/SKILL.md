@@ -29,13 +29,18 @@ an owner. Normal application data changes belong to their addon.
    Python importability. Serving consumes receipts; it does not rebuild them.
 2. On a stopped/new host, native uv installation precedes `manage.py compose`.
    On a running stack, use its operator dependency chain; never sync its live
-   venv. Packaging builds archives only. Commands and working directories live
+   venv. The stack root's lock records its path sources' dependency groups, so
+   any change to a source slot's `pyproject.toml` (dev groups included) needs a
+   native `uv lock` at the stack root before the next chained restart, or the
+   locked `py-sync` refuses and the held services stay down. Packaging builds
+   archives only. Commands and working directories live
    in [Checks](../../../docs/checks.md#composition-and-schema).
 3. Source participants remain abstract native Django models using `Composable`
    class keywords. Capability build integrations implement the compiler's public
    structural protocols. Keep REBAC/resources/web policy with those addons.
 4. Run native `makemigrations` after composition for changed labels, review the
-   emitted history and commit it. Author required data operations in ordinary
+   emitted history and commit it. A dev or staging stack's chain does this itself
+   with `makemigrations --adopt`; on dev, review and commit what it wrote. Author required data operations in ordinary
    project migrations with explicit dependencies and historical Django models.
    An ignored output tree is not a migration retention policy.
 5. Retained history survives addon removal. Package-removal preflight audits
@@ -56,11 +61,10 @@ an owner. Normal application data changes belong to their addon.
 
 ## Verify
 
-Run the finite owner checks needed by the change, then the required integrated
-verification. Distinguish distribution build, composition, native history,
-database state, schema emission and browser behavior. Preserve passing evidence
-for unchanged code and report exact absent native interfaces or integration
-prerequisites. Do not patch generated output to make a check pass.
+Apply the [verification policy](../../../docs/checks.md#verification-policy).
+Distinguish distribution build, composition, native history, database state,
+schema emission and browser behavior. Report absent native interfaces or
+integration prerequisites. Do not patch generated output to make a check pass.
 
 - [Composition owners](../../../docs/composer.md#owner-map)
 - [Migration procedures](references/migrations.md)

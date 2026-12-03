@@ -21,7 +21,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from django.apps import apps
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 
 from angee.base.implementations import ImplBase
 
@@ -116,17 +116,23 @@ class LexicalRetrievalBackend(RetrievalBackend):
     label = "Lexical"
 
     @classmethod
-    def search_many(cls, vaults: Iterable[Any], query: str, *, first: int = 20) -> RetrievalResult:
-        """One lexical scan over a bounded group, retaining page and trash scopes."""
+    def matching_pages(cls, vaults: Iterable[Any], query: str) -> QuerySet[Any]:
+        """Return actor-scoped lexical matches in stable order for counting or paging."""
 
         page_model = apps.get_model("knowledge", "Page")
-        rows = (
+        return (
             page_model._default_manager.filter(vault__in=vaults)
             .untrashed()
             .filter(Q(title__icontains=query) | Q(markdown__body__icontains=query))
             .order_by("title", "sqid")
             .scoped()
         )
+
+    @classmethod
+    def search_many(cls, vaults: Iterable[Any], query: str, *, first: int = 20) -> RetrievalResult:
+        """One lexical scan over a bounded group, retaining page and trash scopes."""
+
+        rows = cls.matching_pages(vaults, query)
         return RetrievalResult(hits=[
             RetrievalHit(page=page, rank=rank)
             for rank, page in enumerate(rows[: max(0, min(first, MAX_SEARCH_PAGE_SIZE))], 1)

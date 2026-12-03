@@ -79,16 +79,25 @@ through the same ambient actor.
                        description="Return one note in full by its public id (sqid)."),
            GraphQLTool(operation="insert_notes_one", name="create_note", fields=_DETAIL, flatten="object",
                        description="Create a note owned by the user caller and return it."),
-           GraphQLTool(operation="delete_note", name="delete_note", fields=("total_deleted_count",),
+           GraphQLTool(operation="notes_delete", name="delete_note", fields=("total_deleted_count",),
                        id_arg="id", fixed={"confirm": True},
                        description="Delete a note the caller may delete, by its public id (sqid)."),
        ])
    ```
 
+   The resource factory generates `notes_delete` from `delete=True`; custom deletion
+   lives in its write backend's `delete_preview`. The tool name `delete_note` is the
+   MCP verb, while `operation` names that generated GraphQL root. Do not author a
+   second preview mutation for the tool.
+
    Fields are snake_case leaves or `(name, (child, ...))` branches at most two deep
    (`GraphQLTool` in `src/angee/mcp/graphql.py`; nested shape: `_BACKLINKS` in `src/angee/knowledge/mcp_tools.py`). Project
    only fields every permitted caller may read: a field gated `read__<field> = owner` is redacted to null for a
    non-owner and a non-nullable projection then fails (`examples/src/example/notes/mcp_tools.py`).
+   For a model-backed query, set `source_label="title"` to publish record links from the returned `sqid`
+   and title. Use a direct Django text field that every record reader can read under the model's declared
+   policy. The compiler derives the model identity from the GraphQL type and adds references under
+   `PUBLIC_SOURCES_META` in FastMCP result metadata for one record or a bounded list.
    **Owner rule:** `mcp_tools.py` owns registration and nothing else
    ([Django-native rule](../../../../../docs/backend/guidelines.md#django-native-rule)); a bad spec fails at
    server build with the operation and name (`_validate` in `src/angee/mcp/graphql.py`).
@@ -150,10 +159,15 @@ against console-schema drift (`check_resource_tool_specs` in `src/angee/mcp/reso
 ## Pitfalls
 
 - A cached `mcp_server()` outlives `override_settings`; clear `mcp_server` and `mcp_app` per test (`src/angee/mcp/server.py`).
-- Agent bearers authenticate as the agent's service user, not its owner; owner-gated fields are null for them (`resolve_actor` in `src/angee/agents/mcp_verifier.py`).
+- Agent bearers authenticate as their own service user. HTTP tool list and call
+  intersect that user's catalogue grants with enabled tools without per-call
+  approvals. Restricted Pydantic sessions use selected native reads and have no bearer.
+  The actor's ordinary record and field permissions also apply to each tool body.
 - The MCP path has no request lifecycle; `_execute_sync` recycles connections itself, so do not add signals or middleware for it (`src/angee/mcp/graphql.py`).
 - `readOnlyHint` is derived from the root `op_type`; a hand-written tool must declare it and `meta=ACTOR_EXECUTION_META`, or the pydantic runtime refuses to advertise it (`require_actor_tool` in `src/angee/mcp/graphql.py`).
-- Non-GraphQL tools register with `tags`; the resource-reader tag is reserved for generated readers and drives grant sync (`RESOURCE_READER_TOOL_TAG` in `src/angee/mcp/tool_tags.py`, `sync_resource_reader_grants` in `src/angee/agents/grants.py`).
+- Both `GraphQLTool` and hand-written FastMCP tools accept `tags`. `RESOURCE_READER_TOOL_TAG` drives generated-reader grant sync (`sync_resource_reader_grants` in `src/angee/agents/grants.py`).
+- Use `ALWAYS_LOADED_TOOL_TAG` for a small set of built-in shortcuts that granted agents see before Pydantic tool discovery. Both tag constants live in `src/angee/mcp/tool_tags.py`.
+- Pydantic AI reserves `search_tools` for tool discovery. Choose a different name for MCP tools.
 
 ## Read next
 
