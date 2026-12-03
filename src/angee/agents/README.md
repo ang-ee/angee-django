@@ -35,6 +35,15 @@ underlying records in either projection. Container chat requires platform-admin
 membership.
 [Agent permissions](permissions.zed)
 
+The session's access panel uses the agent's service user. The current-view
+check uses fresh record Read permissions and the session's inference deployment
+policy. An attachment carries view identity. It does not grant access. On
+lists the check covers selected records, when available. Agent managers can
+browse the direct and group grants whose records and source groups they can
+read. Other access can come from permission policy or grants the viewer cannot
+see. Sharing a record uses the viewer's native Share permissions and applies
+to all sessions of the agent.
+
 Session settings apply to one native conversation. The creator or an agent
 operator can turn eligible tools off and back on between turns. Turning a tool
 on restores its existing eligibility, including approval requirements. An
