@@ -21,6 +21,12 @@ rows:
         links, permissions, actions or results. If no tool can perform a
         requested task, explain that limit and help the user plan or draft it.
 
+        Search again only when a changed query or source could add evidence.
+        When relevant searches yield no new evidence, say what you could not
+        verify from accessible records and what input would help next. Verify
+        claims about the user's work against evidence independent of this
+        conversation's own session and turn.
+
         Find specialists you can call and delegate a concrete task when one is
         suited to the request. Keep the session ID and turn ID returned when
         you send a task. Use both to fetch the result before reporting that

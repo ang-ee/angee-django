@@ -32,7 +32,6 @@ from angee.agents.protocol import (
     ANGEE_META_KEY,
     TURN_FAILED_STOP_REASON,
     TURN_FAILURE_CODE,
-    TURN_FAILURE_MESSAGE,
     message_id,
 )
 from angee.base.exceptions import classify_error
@@ -378,7 +377,7 @@ class SessionAgent(ABC):
             attachment.pending.clear()
             async for batch in batches:
                 for turn in batch:
-                    await self._deliver(session_id, turn, replay=True)
+                    await self._deliver(session_id, turn)
                     if session_id not in self.attachments:
                         return
         elif not attachment.turns:
@@ -525,34 +524,37 @@ class SessionAgent(ABC):
         if not self.attachments:
             await self.close_socket(code=4403)
 
-    async def _read_updates(
+    async def _read_projection(
         self, session_id: str, turn: Any, *, after: int,
-    ) -> list[tuple[int, int, dict[str, Any]]] | None:
+    ) -> tuple[list[tuple[int, int, dict[str, Any]]], str | None] | None:
         """Check fresh participation before projecting a turn's activity or settlement."""
 
         try:
-            inspection, updates = await self._db(turn.acp_updates, self.user, after=after, thread_sensitive=False)
+            inspection, updates, failure = await self._db(
+                turn.acp_projection, self.user, after=after, thread_sensitive=False,
+            )
         except PermissionDenied:
             await self._revoke_attachment(session_id)
             return None
         if self.attachments[session_id].update_inspection(inspection):
             await self._notify_access(session_id, "changed")
-        return updates
+        return updates, failure
 
-    async def _deliver(self, session_id: str, turn: Any, *, replay: bool = False) -> None:
+    async def _deliver(self, session_id: str, turn: Any) -> None:
         turn_id = str(turn.sqid)
         delivery = self.attachments[session_id].turns.setdefault(turn_id, _Delivery())
-        projected = await self._read_updates(session_id, turn, after=delivery.updates)
+        projected = await self._read_projection(session_id, turn, after=delivery.updates)
         if projected is None:
             return
         if not delivery.prompt_sent:
             await self._user_message(session_id, turn)
             delivery.prompt_sent = True
-        for _, end, update in projected:
+        updates, failure = projected
+        for _, end, update in updates:
             await self._update(session_id, update)
             delivery.updates = end + 1
         if delivery.status != turn.status:
-            await self._status_changed(session_id, turn, replay=replay)
+            await self._status_changed(session_id, turn, failure)
         delivery.status = turn.status
         if turn.status in STOP_REASONS:
             self.attachments[session_id].pending.pop(turn_id, None)
@@ -567,7 +569,7 @@ class SessionAgent(ABC):
         with suppress(ConnectionError):
             await self.connection.session_update(session_id=session_id, update=note.update)
 
-    async def _status_changed(self, session_id: str, turn: Any, *, replay: bool) -> None:
+    async def _status_changed(self, session_id: str, turn: Any, failure: str | None) -> None:
         pass
 
     @abstractmethod
@@ -599,7 +601,7 @@ class V1SessionAgent(SessionAgent):
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        self.waiters: dict[str, tuple[Any, asyncio.Future[Any]]] = {}
+        self.waiters: dict[str, tuple[Any, asyncio.Future[tuple[Any, str | None]]]] = {}
 
     @rpc_operation
     async def initialize(
@@ -628,11 +630,11 @@ class V1SessionAgent(SessionAgent):
 
     async def _acknowledge(self, turn: Any, acknowledgment: Any) -> Any:
         try:
-            settled = await acknowledgment
+            settled, failure = await acknowledgment
         finally:
             self.waiters.pop(str(turn.sqid), None)
-        if settled.status == TurnStatus.FAILED:
-            raise RequestError(-32603, TURN_FAILURE_MESSAGE, {"code": TURN_FAILURE_CODE})
+        if failure is not None:
+            raise RequestError(-32603, failure, {"code": TURN_FAILURE_CODE})
         return v1.PromptResponse.model_validate({"stopReason": STOP_REASONS[settled.status]})
 
     @rpc_operation
@@ -655,10 +657,16 @@ class V1SessionAgent(SessionAgent):
             session_id, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": turn.prompt}}
         )
 
-    async def _status_changed(self, session_id: str, turn: Any, *, replay: bool) -> None:
+    async def _status_changed(self, session_id: str, turn: Any, failure: str | None) -> None:
         waiter = self.waiters.get(str(turn.sqid))
-        if turn.status in STOP_REASONS and waiter is not None and not waiter[1].done():
-            waiter[1].set_result(turn)
+        if turn.status not in STOP_REASONS:
+            return
+        if waiter is not None and not waiter[1].done():
+            waiter[1].set_result((turn, failure))
+        elif waiter is None and failure is not None:
+            await self._update(
+                session_id, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": failure}},
+            )
 
     def _turn_deleted(self, turn_id: str) -> None:
         waiter = self.waiters.get(turn_id)
@@ -752,7 +760,7 @@ class V2SessionAgent(SessionAgent):
         if not replay and not attachment.pending and attachment.state is None and last_turn is not None:
             await self._state(session_id, "idle", last_turn)
 
-    async def _deliver(self, session_id: str, turn: Any, *, replay: bool = False) -> None:
+    async def _deliver(self, session_id: str, turn: Any) -> None:
         if await self._echo_pending(session_id, turn):
             await self._drain(session_id)
 
@@ -782,7 +790,7 @@ class V2SessionAgent(SessionAgent):
             delivery = attachment.turns[turn_id]
             if not delivery.acknowledged:
                 break
-            projected = await self._read_updates(session_id, turn, after=delivery.updates)
+            projected = await self._read_projection(session_id, turn, after=delivery.updates)
             if projected is None:
                 return
             if not delivery.prompt_sent:
@@ -792,21 +800,22 @@ class V2SessionAgent(SessionAgent):
             if opening:
                 await self._state(session_id, "running", None)
                 delivery.started = True
-            updates = [self._v2_update(turn, start, update) for start, _, update in projected]
+            journal, failure = projected
+            updates = [self._v2_update(turn, start, update) for start, _, update in journal]
             for update in self._snapshot_updates(updates) if snapshot and opening else updates:
                 await self._update(session_id, update)
-            if projected:
-                delivery.updates = projected[-1][1] + 1
+            if journal:
+                delivery.updates = journal[-1][1] + 1
             delivery.status = turn.status
             if turn.status not in STOP_REASONS:
                 break
-            if turn.status == TurnStatus.FAILED:
+            if failure is not None:
                 await self._update(
                     session_id,
                     {
                         "sessionUpdate": "agent_message",
                         "messageId": message_id(turn.sqid, "error"),
-                        "content": [{"type": "text", "text": TURN_FAILURE_MESSAGE}],
+                        "content": [{"type": "text", "text": failure}],
                     },
                 )
             await self._state(session_id, "idle", turn)
