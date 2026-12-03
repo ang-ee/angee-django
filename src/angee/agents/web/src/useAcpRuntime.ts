@@ -32,6 +32,8 @@ interface SessionBinding {
   threadId: string;
   discover: boolean;
   unavailableId?: string;
+  /** Locally supplied view markers awaiting a fresh authorized replay. */
+  replayContext?: Map<string, NonNullable<ChatMessage["sentContext"]>>;
 }
 type SessionOperationKind = "send" | "new" | "select" | "configure";
 interface SessionOperation {
@@ -113,7 +115,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const queryClient = useQueryClient();
   const [messages, publishMessages] = React.useState<ChatMessage[]>([]);
   // The same log is available synchronously when the native queue advances
-  // before React commits a render. Sent-view history lives only on its prompts.
+  // before React commits a render.
   const messagesRef = React.useRef(messages);
   const setMessages = React.useCallback((update: React.SetStateAction<ChatMessage[]>) => {
     messagesRef.current = typeof update === "function" ? update(messagesRef.current) : update;
@@ -242,17 +244,26 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     sessionRef.current = emptySession;
     setSession(emptySession);
   }, []);
+  const clearTranscript = React.useCallback((retained: ChatMessage[] = []) => {
+    setMessages(retained);
+    // The native repository keeps previously seen branches after an adapter update.
+    runtimeRef.current?.thread.import({ messages: [] });
+  }, [setMessages]);
+  const unloadNativeTranscript = React.useCallback((binding: SessionBinding) => {
+    const log = messagesRef.current;
+    for (const { id, sentContext } of log) {
+      if (sentContext) (binding.replayContext ??= new Map()).set(id, sentContext);
+    }
+    clearTranscript(log.filter((message) => message.deliveryFailed));
+  }, [clearTranscript]);
   const bindSession = React.useCallback((binding: SessionBinding) => {
     bindingRef.current = binding;
     setActiveSessionId(binding.sessionId);
-    setMessages([]);
-    // The native repository keeps previously seen branches after an adapter update.
-    // Replace it when the binding changes so old inspection details cannot be revisited.
-    runtimeRef.current?.thread.import({ messages: [] });
+    clearTranscript();
     setRecordOverride(null);
     resetSession();
     dismissPermissions();
-  }, [dismissPermissions, resetSession, setMessages, setRecordOverride]);
+  }, [clearTranscript, dismissPermissions, resetSession, setRecordOverride]);
   const beginOperation = React.useCallback((kind: SessionOperationKind): SessionOperation | undefined => {
     const connection = connectionRef.current;
     const binding = bindingRef.current;
@@ -282,11 +293,14 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     bindSession({ agentId, sessionId: null, cwd: DEFAULT_CWD, threadId: `draft-${agentId}-${sessionId}`, discover: false, unavailableId: sessionId });
     setError(t("sessions.selectionUnavailable"));
   }, [agentId, bindSession, finishOperation, queryClient, queryKey, t]);
-  const refreshSessionAccess = React.useCallback((sessionId: string) => {
+  const refreshSessionAccess = React.useCallback((sessionId: string, { waitForAccess = false } = {}) => {
     if (accessRef.current.sessionId !== sessionId) return;
-    dismissPermissions();
-    setCheckingSession(sessionId);
     const pending = accessRef.current.refetch();
+    if (!waitForAccess) {
+      void pending.catch(() => undefined);
+      return;
+    }
+    setCheckingSession(sessionId);
     accessRefresh.current = pending;
     const finish = () => {
       if (accessRefresh.current !== pending) return;
@@ -294,7 +308,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       setCheckingSession(null);
     };
     void pending.then(finish, finish);
-  }, [accessRef, dismissPermissions]);
+  }, [accessRef]);
   const operationIsCurrent = React.useCallback((operation: SessionOperation) =>
     operationRef.current === operation && connectionRef.current === operation.connection
       && bindingRef.current === operation.binding && optionsRef.current.agentId === operation.binding.agentId
@@ -322,6 +336,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       bindSession({ agentId, sessionId, cwd: knownSessionCwd ?? DEFAULT_CWD, threadId: sessionId ?? `draft-${agentId}`, discover: knownSessionId === undefined });
     }
     if (readOnly) {
+      const binding = bindingRef.current;
+      if (endpointRef.current?.session_bootstrap && binding?.sessionId) unloadNativeTranscript(binding);
       setStatus("idle");
       setError(null);
       setClient(null);
@@ -358,9 +374,12 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       if (readOnlyRef.current || optionsRef.current.agentId !== agentId) return;
       ++generation;
       tearDown(!accessChanged);
-      if (accessChanged) bindSession({ ...bindingRef.current! });
+      if (accessChanged) bindSession({ ...bindingRef.current!, replayContext: undefined });
       const currentGeneration = generation;
       const binding = bindingRef.current!;
+      if (!accessChanged && endpointRef.current?.session_bootstrap && binding.sessionId) {
+        unloadNativeTranscript(binding);
+      }
       const current = () => active && generation === currentGeneration && !readOnlyRef.current
         && optionsRef.current.agentId === agentId;
       const stopForDenial = (mayRemint = false) => {
@@ -411,20 +430,26 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
           }
           ++generation;
           tearDown(true);
+          const selected = bindingRef.current;
+          if (validated.session_bootstrap && selected?.sessionId) {
+            // Grants may change while detached. Only a new native replay can
+            // authorize the transcript again.
+            unloadNativeTranscript(selected);
+            resetSession();
+          }
           setStatus("closed");
           scheduleRetry();
         });
         const connection = await connectAcp(opened, (note) => {
           if (!current()) return;
-          const accessChange = validated.session_bootstrap !== null && sessionAccessChange(note.params);
-          if (accessChange) {
+          if (validated.session_bootstrap && note.params.update.sessionUpdate === "session_info_update") {
             const { sessionId } = note.params;
+            const accessChange = sessionAccessChange(note.params);
             if (accessChange === "revoked") {
               revokedAttachment = true;
               if (sessionId === bindingRef.current?.sessionId) replayLog = null;
               forgetSession(sessionId);
-            } else {
-              refreshSessionAccess(sessionId);
+            } else if (accessChange === "changed") {
               void invalidateAuthoredQueries(queryClient, [AGENT_SESSION_MODEL]);
               if (sessionId === bindingRef.current?.sessionId) {
                 replayLog = null;
@@ -433,6 +458,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
                 void connect({ accessChanged: true });
                 return;
               }
+            } else {
+              refreshSessionAccess(sessionId);
             }
             refreshRef.current();
             return;
@@ -471,7 +498,10 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
           if (connection.canLoad) replayLog = [];
           try {
             const restored = await connection.restoreSession({ sessionId, cwd: binding.cwd, mcpServers: toMcpServers(validated.mcp_servers) });
-            if (current() && bindingRef.current === binding && restored.configOptions) applyConfigOptions(restored.configOptions);
+            if (current() && bindingRef.current === binding) {
+              if (restored.configOptions) applyConfigOptions(restored.configOptions);
+              if (validated.session_bootstrap) refreshSessionAccess(sessionId, { waitForAccess: true });
+            }
           } catch (error) {
             if (!current()) return;
             if (!isAcpResourceNotFound(error)) throw error;
@@ -485,10 +515,17 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
         if (!current()) return;
         if (replayLog !== null) {
           const replayed = replayLog;
-          setMessages((log) => [...replayed.map((message) => {
-            const local = log.find((entry) => entry.id === message.id);
-            return local?.sentContext ? { ...message, sentContext: local.sentContext } : message;
-          }), ...log.filter((message) => message.deliveryFailed)]);
+          const localContexts: NonNullable<SessionBinding["replayContext"]> = binding.replayContext ?? new Map();
+          setMessages((log) => {
+            for (const { id, sentContext } of log) {
+              if (sentContext) localContexts.set(id, sentContext);
+            }
+            return [...replayed.map((message) => {
+              const sentContext = localContexts.get(message.id);
+              return sentContext ? { ...message, sentContext } : message;
+            }), ...log.filter((message) => message.deliveryFailed)];
+          });
+          binding.replayContext = undefined;
           replayLog = null;
         }
         connectionRef.current = connection;
@@ -501,7 +538,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
           const delay = expires - Date.now() - TOKEN_REFRESH_MARGIN_MS;
           if (!Number.isFinite(delay)) return;
           if (delay > MAX_TIMER_MS) refreshTimer = setTimeout(refresh, MAX_TIMER_MS);
-          else if (delay > 0) refreshTimer = setTimeout(() => void connect({ silent: connection.protocolVersion === 1 }), delay);
+          else if (delay > 0) refreshTimer = setTimeout(() => void connect({ silent: connection.protocolVersion === 1 && validated.session_bootstrap === null }), delay);
         };
         refresh();
       } catch (caught) {
@@ -522,7 +559,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       ++generation;
       tearDown(readOnlyRef.current);
     };
-  }, [agentId, protocolVersion, readOnly, reconnectNonce, mintEndpoint, t, bindSession, resetSession, finishOperation, forgetSession, refreshSessionAccess, applyConfigOptions, applyUpdate, dismissPermissions, queryClient, setMessages, setStatus, listOptionsRef, optionsRef, readOnlyRef, refreshRef, actionsRef]);
+  }, [agentId, protocolVersion, readOnly, reconnectNonce, mintEndpoint, t, bindSession, resetSession, finishOperation, forgetSession, refreshSessionAccess, applyConfigOptions, applyUpdate, dismissPermissions, queryClient, setMessages, setStatus, listOptionsRef, optionsRef, readOnlyRef, refreshRef, actionsRef, unloadNativeTranscript]);
 
   const createSession = React.useCallback(async (operation: SessionOperation) => {
     const { connection } = operation;

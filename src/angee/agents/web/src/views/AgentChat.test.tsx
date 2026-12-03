@@ -541,6 +541,10 @@ test("renders expandable activity, published sources and safe Markdown in live a
       expect(JSON.parse(url.searchParams.get("filter")!)).toEqual({ AND: [filter] });
       expect(link.closest("details")).toBeNull();
     }
+    const statusOnly = screen.getByText("Unavailable notes");
+    expect(statusOnly.closest("details")).toBeNull();
+    expect(statusOnly.textContent).toContain("Failed");
+
     const tool = screen.getByText("Find notes", { selector: "summary" });
     expect(tool.closest("details")?.open).toBe(false);
     fireEvent.click(tool);

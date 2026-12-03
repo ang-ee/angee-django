@@ -378,8 +378,8 @@ export interface ToolFallbackProps {
   isError?: boolean;
 }
 
-/** A collapsible tool-call card: the tool name + status, with its input and result in
- *  scrollable mono blocks. Open while running, collapsed once it has a result.
+/** A tool-call card with its name and status. Calls with input or output disclose
+ *  scrollable details, open until a result arrives.
  * @kind fragment
  */
 export function ToolFallback({
@@ -393,15 +393,12 @@ export function ToolFallback({
   const hasResult = result !== undefined && result !== null;
   const hasInput = input !== undefined && input !== null;
   const label = status ?? (!hasResult ? t("chat.tool.status.running") : isError ? t("chat.tool.status.error") : t("chat.tool.status.complete"));
+  const frame = "mb-2 rounded-6 border border-border-subtle bg-inset px-2 py-1 text-2xs";
+  const heading = <>{toolName}<span className="ml-1 text-fg-muted">({label})</span></>;
+  if (!hasInput && !hasResult) return <div className={cn(frame, "font-medium")}>{heading}</div>;
   return (
-    <details
-      className="mb-2 rounded-6 border border-border-subtle bg-inset px-2 py-1 text-2xs"
-      open={!hasResult}
-    >
-      <summary className="cursor-pointer font-medium">
-        {toolName}
-        <span className="ml-1 text-fg-muted">({label})</span>
-      </summary>
+    <details className={frame} open={!hasResult}>
+      <summary className="cursor-pointer font-medium">{heading}</summary>
       {hasInput ? (
         <CodeBlock wrap tone="muted" className="mt-1 max-h-32 overflow-auto">
           {`${t("chat.tool.input")}: ${toolText(input)}`}
