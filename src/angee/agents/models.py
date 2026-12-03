@@ -21,7 +21,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
-from itertools import islice
+from itertools import groupby, islice
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Protocol, Self, TypedDict, cast, overload
 
@@ -3359,10 +3359,11 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         """
 
         self.require_access("read", actor)
-        yield from self._project_updates(actor, after=after, inspection=False)
+        for _, position, update in self._project_updates(actor, after=after, inspection=False):
+            yield position, update
 
-    def acp_updates(self, actor: Any, *, after: int = 0) -> tuple[bool, list[tuple[int, dict[str, Any]]]]:
-        """Return the current ACP audience and the journal projection it may receive."""
+    def acp_updates(self, actor: Any, *, after: int = 0) -> tuple[bool, list[tuple[int, int, dict[str, Any]]]]:
+        """Return the audience and visible updates with first and last raw journal offsets."""
 
         actor = self.require_access("read", actor)
         inspection = self.has_access("read__updates")
@@ -3370,11 +3371,20 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
 
     def _project_updates(
         self, actor: Any, *, after: int, inspection: bool,
-    ) -> Iterator[tuple[int, dict[str, Any]]]:
+    ) -> Iterator[tuple[int, int, dict[str, Any]]]:
         updates = self._retained_updates()
         calls: dict[str, str] = {}
-        for position, raw in enumerate(updates):
-            if tool := self._tool_update(raw):
+        for thinking, group in groupby(
+            enumerate(updates), key=lambda item: item[1].get("sessionUpdate") == "agent_thought_chunk",
+        ):
+            if thinking:
+                if inspection:
+                    yield from self._thought_run(group, after=after)
+                continue
+            for position, raw in group:
+                tool = self._tool_update(raw)
+                if tool is None:
+                    continue
                 call, status, published = tool
                 opening = call not in calls
                 safe_id = calls.setdefault(call, message_id(self.sqid, f"tool:{position}"))
@@ -3392,18 +3402,35 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
                     update.update({key: raw[key] for key in tool_fields if key in raw})
                 if sources := self._public_sources(published, actor):
                     update["_meta"] = {PUBLIC_SOURCES_META: sources}
-                yield position, update
-            elif inspection and position >= after and raw.get("sessionUpdate") == "agent_thought_chunk":
-                content = raw.get("content")
-                if (
-                    isinstance(content, dict) and content.get("type") == "text"
-                    and isinstance(text := content.get("text"), str)
-                ):
-                    yield position, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": text}}
+                yield position, position, update
 
         if self.status == TurnStatus.COMPLETED and self.text and after <= len(updates):
-            yield len(updates), {
+            yield len(updates), len(updates), {
                 "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": self.text},
+            }
+
+    @staticmethod
+    def _thought_run(
+        entries: Iterator[tuple[int, dict[str, Any]]], *, after: int,
+    ) -> Iterator[tuple[int, int, dict[str, Any]]]:
+        """Coalesce one contiguous run, retaining its identity across delivery batches."""
+
+        start = end = None
+        chunks: list[str] = []
+        for position, update in entries:
+            if start is None:
+                start = position
+            if position < after:
+                continue
+            content = update.get("content")
+            if isinstance(content, dict) and content.get("type") == "text":
+                text = content.get("text")
+                if isinstance(text, str) and text:
+                    chunks.append(text)
+                    end = position
+        if start is not None and end is not None:
+            yield start, end, {
+                "sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "".join(chunks)},
             }
 
     def _retained_updates(self) -> list[dict[str, Any]]:

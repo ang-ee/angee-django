@@ -1363,6 +1363,7 @@ def test_inspector_receives_native_activity_live_and_on_replay(
     def emit_activity(session: Any, turn: Any, emit: Any) -> None:
         emit(_chunk("I am thinking", thought=True))
         assert continue_turn.wait(timeout=10)
+        emit(_chunk(" more", thought=True))
         emit({
             "sessionUpdate": "tool_call", "toolCallId": "lookup", "title": "Lookup",
             "status": "pending", "rawInput": {"key": "private input"},
@@ -1372,6 +1373,7 @@ def test_inspector_receives_native_activity_live_and_on_replay(
             "rawOutput": {"answer": "private output"},
             "_meta": {PUBLIC_SOURCES_META: {"references": source_links}, "unpublished": "private metadata"},
         })
+        emit(_chunk("New insight", thought=True))
         emit(_chunk("Re"))
         emit(_chunk("ply"))
 
@@ -1433,7 +1435,19 @@ def test_inspector_receives_native_activity_live_and_on_replay(
         replay = Peer(application, agent, inspector_cookie, version)
         await replay.connect()
         await replay.resume(sid)
-        assert activity(replay) == delivered
+        replayed = activity(replay)
+        live_thoughts = [u for u in delivered if u["sessionUpdate"] == "agent_thought_chunk"]
+        replayed_thoughts = [u for u in replayed if u["sessionUpdate"] == "agent_thought_chunk"]
+        assert [u["content"]["text"] for u in live_thoughts] == ["I am thinking", " more", "New insight"]
+        assert [u["content"]["text"] for u in replayed_thoughts] == ["I am thinking more", "New insight"]
+        if version == 2:
+            first_id, second_id, next_run_id = (u["messageId"] for u in live_thoughts)
+            assert first_id == second_id
+            assert next_run_id != first_id
+            assert [u["messageId"] for u in replayed_thoughts] == [first_id, next_run_id]
+        assert [u for u in replayed if u["sessionUpdate"] != "agent_thought_chunk"] == [
+            u for u in delivered if u["sessionUpdate"] != "agent_thought_chunk"
+        ]
         await replay.socket.disconnect()
         await live.socket.disconnect()
         await poster.socket.disconnect()

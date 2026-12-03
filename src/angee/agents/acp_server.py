@@ -513,8 +513,8 @@ class SessionAgent(ABC):
 
     async def _read_updates(
         self, session_id: str, turn: Any, *, after: int,
-    ) -> list[tuple[int, dict[str, Any]]] | None:
-        """Check fresh participation before projecting even a prompt or state event."""
+    ) -> list[tuple[int, int, dict[str, Any]]] | None:
+        """Check fresh participation before projecting a turn's activity or settlement."""
 
         try:
             inspection, updates = await self._db(turn.acp_updates, self.user, after=after, thread_sensitive=False)
@@ -536,9 +536,9 @@ class SessionAgent(ABC):
         if not delivery.prompt_sent:
             await self._user_message(session_id, turn)
             delivery.prompt_sent = True
-        for position, update in projected:
+        for _, end, update in projected:
             await self._update(session_id, update)
-            delivery.updates = position + 1
+            delivery.updates = end + 1
         if delivery.status != turn.status:
             await self._status_changed(session_id, turn, replay=replay)
         delivery.status = turn.status
@@ -780,11 +780,11 @@ class V2SessionAgent(SessionAgent):
             if opening:
                 await self._state(session_id, "running", None)
                 delivery.started = True
-            updates = [self._v2_update(turn, position, update) for position, update in projected]
+            updates = [self._v2_update(turn, start, update) for start, _, update in projected]
             for update in self._snapshot_updates(updates) if snapshot and opening else updates:
                 await self._update(session_id, update)
             if projected:
-                delivery.updates = projected[-1][0] + 1
+                delivery.updates = projected[-1][1] + 1
             delivery.status = turn.status
             if turn.status not in STOP_REASONS:
                 break
@@ -811,12 +811,12 @@ class V2SessionAgent(SessionAgent):
         )
 
     @staticmethod
-    def _v2_update(turn: Any, position: int, update: dict[str, Any]) -> dict[str, Any]:
+    def _v2_update(turn: Any, start: int, update: dict[str, Any]) -> dict[str, Any]:
         """Adapt the journal's original offsets to stable v2 message IDs."""
 
         match update["sessionUpdate"]:
             case "agent_message_chunk" | "agent_thought_chunk":
-                return {**update, "messageId": message_id(turn.sqid, f"agent:{position}")}
+                return {**update, "messageId": message_id(turn.sqid, f"agent:{start}")}
             case "tool_call" | "tool_call_update":
                 return {**update, "sessionUpdate": "tool_call_update"}
             case _:
