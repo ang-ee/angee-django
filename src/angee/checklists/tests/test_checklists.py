@@ -371,7 +371,7 @@ def test_a_content_change_makes_passes_unresolved_and_keeps_risks(world: Any) ->
         "totals": "risk",
         "marker": "unresolved",
     }
-    assert items["owner"].detail == "The record changed after this check. Earlier result: Owner confirmed."
+    assert items["owner"].detail == "The record changed since this check. Before the change: Owner confirmed."
     assert items["totals"].stale and items["totals"].detail == "Rounding differs."
     _record(world, "totals", "passed")
     assert _assert_parity(world, world.writer).status == "unresolved"
@@ -590,7 +590,7 @@ _DOCUMENT = """
         checklist {
           status detail complete stale
           groups { key status detail item_keys }
-          items { key status detail stale evidence { model id } }
+          items { key label status detail stale evidence { model id label } waiting { model id label people mine } }
         }
       }
     }
@@ -611,7 +611,10 @@ def test_the_node_projection_reads_the_rule_with_readable_evidence(world: Any) -
     assert (checklist["status"], checklist["detail"]) == (assessed.status, assessed.detail)
     assert [group["status"] for group in checklist["groups"]] == [group.status for group in assessed.groups]
     items = {item["key"]: item for item in checklist["items"]}
-    assert items["owner"]["evidence"] == [{"model": "checklistdemo.Report", "id": world.report.sqid}]
+    assert items["owner"]["evidence"] == [
+        {"model": "checklistdemo.Report", "id": world.report.sqid, "label": str(world.report)},
+    ]
+    assert items["owner"]["waiting"] is None, "an inspection's items wait on nobody"
     assert (items["signature"]["status"], items["signature"]["evidence"]) == ("not_checked", [])
 
 

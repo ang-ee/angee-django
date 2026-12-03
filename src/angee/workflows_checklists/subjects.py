@@ -15,6 +15,7 @@ from django.apps import apps
 from django.core import checks
 from rebac import actor_context
 
+from angee.checklists.contracts import ChecklistWait
 from angee.checklists.models import ChecklistMixin
 from angee.decisions.contracts import DecisionRequest
 from angee.jobs.enqueue import enqueue_task
@@ -78,6 +79,41 @@ class ChecklistRunSubject:
             return self.checklist_question_basis(key, actor=actor) == basis
         with actor_context(actor):
             return bool(cast(Any, self).checklist_revision() == revision)
+
+    def checklist_waiting(self, *, actor: Any) -> dict[str, ChecklistWait]:
+        """Each item whose row in this record's open check run waits on a question, as ``actor`` may know it.
+
+        A reader who may read the question gets it to open and the people it is
+        put to; one who may also answer it is told so. A reader who may not read
+        it learns only that the item waits on an answer.
+        """
+
+        record = cast(Any, self)
+        runs = apps.get_model("workflows", "WorkflowRun").system_queryset().for_subject(record).filter(
+            version__workflow__key=self.checklist_workflow_key, parent_step__isnull=True, finished_at__isnull=True,
+        )
+        rows = apps.get_model("workflows", "StepRun").system_queryset().filter(
+            run__in=runs, status="waiting", decision__isnull=False,
+        ).order_by("pk").values_list("input", "decision_id")
+        asked = {
+            item["key"]: decision_id for item, decision_id in rows
+            if isinstance(item, dict) and isinstance(item.get("key"), str)
+        }
+        if not asked:
+            return {}
+        questions = apps.get_model("decisions", "Decision").objects.with_actor(actor).filter(
+            pk__in=asked.values(),
+        ).prefetch_related("assignees")
+        readable = {question.pk: question for question in questions}
+        waits = {}
+        for key, decision_id in asked.items():
+            question = readable.get(decision_id)
+            waits[key] = ChecklistWait() if question is None else ChecklistWait(
+                record=question,
+                people=tuple(str(person) for person in question.assignees.all()),
+                mine=bool(question.is_open and question.with_actor(actor).has_access("act")),
+            )
+        return waits
 
     def refresh_checklist(self) -> None:
         """Ask for this record's checklist to be run at its current content token.

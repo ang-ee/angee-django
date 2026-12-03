@@ -27,7 +27,7 @@ while it is a risk, a conflict or unresolved.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from operator import attrgetter
 from typing import Any, Self
 
@@ -51,7 +51,7 @@ from angee.base.models.refs import RecordRefMixin
 from angee.base.permissions import declared_rebac_definition
 from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.refs import RecordRef, record_view_refs
-from angee.checklists.contracts import Checklist, ChecklistFinding, ChecklistStatus
+from angee.checklists.contracts import Checklist, ChecklistFinding, ChecklistStatus, ChecklistWait
 from angee.checklists.managers import (
     ChecklistAssessment,
     ChecklistEvidenceManager,
@@ -113,6 +113,19 @@ class ChecklistMixin(models.Model):
         """
 
         raise NotImplementedError(f"{type(self).__name__} must implement checklist_finding().")
+
+    def checklist_waiting(self, *, actor: Any) -> Mapping[str, ChecklistWait]:
+        """Say which items wait on a person, by item key, as ``actor`` may know it.
+
+        The checklist knows results, not what stands behind an unresolved one. A
+        record whose items can wait on a person, on an open question say, names
+        here what each waits on; its reader's page then says "needs your answer"
+        or "waiting for" beside the item instead of a bare unresolved. None wait
+        by default.
+        """
+
+        del actor
+        return {}
 
     def checklist_record(
         self,
