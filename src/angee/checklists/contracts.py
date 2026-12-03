@@ -44,6 +44,21 @@ class ChecklistFinding:
 
 
 @dataclass(frozen=True)
+class ChecklistWait:
+    """What one item waits on, as one reader meets it: something a person has to act on.
+
+    ``record`` is what the reader opens to act or to look, such as an open
+    question, or ``None`` when they may not read it. ``people`` names who is
+    asked, as far as the reader may know. ``mine`` says the reader is one who
+    may act.
+    """
+
+    record: models.Model | None = None
+    people: tuple[str, ...] = ()
+    mine: bool = False
+
+
+@dataclass(frozen=True)
 class ChecklistCategory:
     """One labelled group of items; a checklist's categories are ordered as declared."""
 

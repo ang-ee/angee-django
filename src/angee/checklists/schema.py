@@ -23,7 +23,10 @@ from django.db import models
 from rebac import ObjectRef, current_actor
 from rebac.field_visibility import check_field_access
 
+from angee.base.models.identity import public_id_for
 from angee.base.permissions import require_rebac_queryset
+from angee.base.refs import generic_pointer_model
+from angee.checklists.contracts import ChecklistWait
 from angee.checklists.managers import (
     ChecklistAssessment,
     checklist_category_status,
@@ -34,6 +37,7 @@ from angee.checklists.models import ChecklistMixin
 from angee.graphql.access import ChangeReadGate
 from angee.graphql.events import ChangeEvent, ChangePayload
 from angee.graphql.subscriptions import changes
+from angee.provenance.evidence import readable_evidence_records
 
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
 
@@ -42,10 +46,22 @@ _ASSESSMENT_ATTR = "_checklist_page_assessment"
 
 @strawberry.type(name="ChecklistEvidenceReference")
 class ChecklistEvidenceType:
-    """A readable record that produced a result, addressed publicly."""
+    """A readable record that produced a result, addressed publicly and named by its own label."""
 
     model: str
     id: str
+    label: str
+
+
+@strawberry.type(name="ChecklistItemWaiting")
+class ChecklistWaitingType:
+    """What an item waits on, as its reader meets it (``ChecklistWait``)."""
+
+    model: str | None
+    id: str | None
+    label: str
+    people: list[str]
+    mine: bool
 
 
 @strawberry.type(name="ChecklistItemAssessment")
@@ -61,6 +77,7 @@ class ChecklistItemType:
     stale: bool
     recorded_at: datetime | None
     evidence: list[ChecklistEvidenceType]
+    waiting: ChecklistWaitingType | None
 
 
 @strawberry.type(name="ChecklistGroupAssessment")
@@ -87,7 +104,25 @@ class ChecklistType:
     items: list[ChecklistItemType]
 
 
-def _project(assessed: ChecklistAssessment) -> ChecklistType:
+def _waiting(wait: ChecklistWait | None) -> ChecklistWaitingType | None:
+    if wait is None:
+        return None
+    record = wait.record
+    return ChecklistWaitingType(
+        model=None if record is None else generic_pointer_model(type(record))._meta.label,
+        id=None if record is None else public_id_for(generic_pointer_model(type(record)), record.pk),
+        label="" if record is None else str(record),
+        people=list(wait.people),
+        mine=wait.mine,
+    )
+
+
+def _project(assessed: ChecklistAssessment, waiting: Mapping[str, ChecklistWait]) -> ChecklistType:
+    reader = current_actor()
+    cited = [ref for item in assessed.items for ref in item.evidence]
+    labels = {
+        (ref.model.lower(), ref.id): str(record) for ref, record in readable_evidence_records(cited, reader)
+    } if cited else {}
     return ChecklistType(
         status=assessed.status,
         detail=assessed.detail,
@@ -114,7 +149,11 @@ def _project(assessed: ChecklistAssessment) -> ChecklistType:
                 detail=item.detail,
                 stale=item.stale,
                 recorded_at=item.recorded_at,
-                evidence=[ChecklistEvidenceType(model=ref.model, id=ref.id) for ref in item.evidence],
+                evidence=[
+                    ChecklistEvidenceType(model=ref.model, id=ref.id, label=labels.get((ref.model.lower(), ref.id), ""))
+                    for ref in item.evidence
+                ],
+                waiting=_waiting(waiting.get(item.key)),
             )
             for item in assessed.items
         ],
@@ -166,7 +205,8 @@ class ChecklistNode:
     def checklist(self) -> ChecklistType:
         """Return the row's checklist: its summary, categories and items, as the reader sees them."""
 
-        return _project(cast(ChecklistMixin, self)._checklist_projection())
+        record = cast(ChecklistMixin, self)
+        return _project(record._checklist_projection(), record.checklist_waiting(actor=current_actor()))
 
 
 def resource_filters(model: type[models.Model]) -> dict[str, Any]:
