@@ -25,13 +25,15 @@ from strawberry.scalars import JSON
 from strawberry_django.utils.requests import get_request
 
 from angee.agents import provisioning
-from angee.agents.context import render_view_context
+from angee.agents.context import AgentViewAccessStatus, render_view_context, session_access_evidence
 from angee.agents.models import DEFAULT_SPECIALIST_LIMIT
 from angee.agents.models import Agent as AgentModel
+from angee.agents.models import AgentSession as AgentSessionBase
 from angee.base.identity import public_subject_ref
 from angee.base.models.identity import public_id_for
 from angee.graphql.actions import (
     ActionResult,
+    ActionTargetUnavailable,
     action_guard,
     action_target,
     authorized_permission_target,
@@ -46,7 +48,7 @@ from angee.graphql.relations import actor_scoped_to_one
 from angee.graphql.subscriptions import changes
 from angee.iam.permissions import ADMIN_PERMISSION_CLASSES as _ADMIN_PERMISSION_CLASSES
 from angee.iam.permissions import PlatformAdminPermission
-from angee.iam.schema import UserType
+from angee.iam.schema import IAMPrincipalGrantType, UserType
 from angee.integrate.connect import connect_integration_target
 from angee.integrate.oauth.errors import OAuthFlowError
 from angee.integrate.schema import (
@@ -644,9 +646,69 @@ class InferenceProviderConnectMutation:
             return ConnectIntegrationResult(error=error.public_message, error_code=error.code)
 
 
+strawberry.enum(AgentViewAccessStatus)
+
+
+@strawberry.input
+class AgentViewAccessInput:
+    """The current view's resource and optional exact public IDs."""
+
+    type: str
+    kind: str
+    sqid: PublicID | None = None
+    sqids: list[PublicID] | None = None
+
+
+@strawberry.type
+class AgentSessionAccess:
+    """Current-view Read evidence and optional agent-wide grant evidence."""
+
+    subject: str
+    subject_type: str
+    subject_relation: str
+    current_view: AgentViewAccessStatus | None
+    grants: list[IAMPrincipalGrantType] | None
+    next_grant_offset: int | None
+
+
 @strawberry.type
 class AgentSessionQuery:
     """Authenticated agent session queries for chat surfaces."""
+
+    @strawberry.field
+    def agent_session_access(
+        self,
+        info: strawberry.Info,
+        session_id: PublicID,
+        view: AgentViewAccessInput | None = None,
+        include_grants: bool = False,
+        grant_offset: int = 0,
+    ) -> AgentSessionAccess | None:
+        """Read fresh access evidence for the exact conversation's agent."""
+
+        try:
+            session = cast(AgentSessionBase, authorized_permission_target(
+                info, AgentSessionModel, session_id, "read",
+            ))
+        except ActionTargetUnavailable:
+            return None
+
+        evidence = session_access_evidence(
+            session, viewer=session_user(info), view=strawberry.asdict(view) if view is not None else None,
+            include_grants=include_grants, grant_offset=grant_offset,
+        )
+        if evidence is None:
+            return None
+        subject = public_subject_ref(evidence.principal)
+        page = evidence.grant_page
+        return AgentSessionAccess(
+            subject=str(subject),
+            subject_type=subject.subject_type,
+            subject_relation=subject.optional_relation,
+            current_view=evidence.current_view,
+            grants=cast(list[IAMPrincipalGrantType], page.grants) if page is not None else None,
+            next_grant_offset=page.next_offset if page is not None else None,
+        )
 
     @strawberry.field
     def list_agents(
