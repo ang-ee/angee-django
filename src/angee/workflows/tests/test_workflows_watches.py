@@ -15,6 +15,7 @@ from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
 from angee.workflows import schema as workflow_schema
 from angee.workflows import tasks
+from angee.workflows.delivery import CeleryScheduler
 from angee.workflows.runner import runner
 from angee.workflows.steps import StepMode
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
@@ -105,10 +106,11 @@ def test_watch_capture_logs_enqueue_failure_without_rolling_back_the_source(
     run_until(run)
     sent.clear()
 
-    def fail_enqueue(*args, **kwargs):
+    def fail_wake_registration(self, content_type_id, object_id):
+        assert transaction.get_connection().in_atomic_block
         raise failure("Watch enqueue interrupted")
 
-    monkeypatch.setattr("angee.workflows.managers.enqueue_task", fail_enqueue)
+    monkeypatch.setattr(CeleryScheduler, "wake_records", fail_wake_registration)
     with actor_context(actor):
         record.name = "Source write retained"
         record.save(update_fields=["name"])
