@@ -183,7 +183,7 @@ export const RecordRelatedRunsDocument = graphql(`
     record_timeline(records: $records) {
       records {
         record_model record_id
-        runs { id display_name status summary created_at finished_at version { workflow { display_name } } }
+        runs { id display_name workflow_name status summary created_at finished_at }
       }
     }
   }

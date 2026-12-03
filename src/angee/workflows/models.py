@@ -379,12 +379,22 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         """Identify an execution by its workflow and start time."""
         if self.version_id is None:
             return str(self._meta.verbose_name)
+        name = self.workflow_name
+        started = self.created_at.strftime("%Y-%m-%d %H:%M") if self.created_at else "not started"
+        return f"{name} · {started}"
+
+    @property
+    def workflow_name(self) -> str:
+        """The name of the workflow this run belongs to, as the run's own name says it.
+
+        A reader of the run reads it, whether or not they may read the workflow:
+        the run's name already carries it. Read as the system, as that name is.
+        """
         name = self.__dict__.get("_workflow_name", None)
         if name is None:
             with system_context(reason="workflows.run_label"):
                 name = self.policy_version.workflow.name
-        started = self.created_at.strftime("%Y-%m-%d %H:%M") if self.created_at else "not started"
-        return f"{name} · {started}"
+        return str(name)
 
     @property
     def outcome_label(self) -> str:

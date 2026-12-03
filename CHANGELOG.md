@@ -10,6 +10,15 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`: **A record's Links fold its replaced runs for every
+  reader.** The Runs group folded a finished run under a newer one of the
+  same workflow by the workflow's name, read through the run's version; a
+  reader who may not read the workflow got nothing there, each run fell back
+  to its own dated name and nothing folded ("Checks" five times on a bill).
+  The run now carries its workflow's name as a fact of its own,
+  `WorkflowRun.workflow_name` and `workflow_name` on its GraphQL type, which
+  a reader of the run reads as its name already shows it; the group lists and
+  folds by it.
 - `angee.workflows`, `angee.workflows_checklists`: **A run its record starts
   by itself has its own origin.** `RunOrigin.RECORD` ("record") marks a run
   the subject record's own owner starts for it with no person asking;

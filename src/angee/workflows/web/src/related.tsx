@@ -142,9 +142,12 @@ export const recordRunsGroup: ContainerChild<RelatedGroupContent> = {
   },
 };
 
-/** What a run is listed as: its workflow's name, else its own. */
-function runTitle(run: { display_name: string; version?: { workflow?: { display_name: string } | null } | null }): string {
-  return run.version?.workflow?.display_name ?? run.display_name;
+/**
+ * What a run is listed as: its workflow's name, which a reader of the run reads whether or not they may read
+ * the workflow, else its own.
+ */
+function runTitle(run: { display_name: string; workflow_name?: string | null }): string {
+  return run.workflow_name || run.display_name;
 }
 
 /**

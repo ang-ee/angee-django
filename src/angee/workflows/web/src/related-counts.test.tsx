@@ -62,8 +62,8 @@ test("a run's derived distinct Records count waits for the Links pane", () => {
 
 /** A run as the record's Runs group reads it, newest first in a list. */
 const listedRun = (id: string, workflow: string | null, finished = true) => ({
-  id, display_name: `Run ${id}`, finished_at: finished ? "2026-01-01T00:00:00Z" : null,
-  version: workflow ? { workflow: { display_name: workflow } } : null,
+  id, display_name: `${workflow ?? "Run"} · ${id}`, finished_at: finished ? "2026-01-01T00:00:00Z" : null,
+  workflow_name: workflow,
 });
 
 test("a record's Runs keep the newest run of each workflow and any still going in sight, and fold the replaced ones", () => {
