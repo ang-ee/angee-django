@@ -3401,11 +3401,11 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
                     "toolCallId": safe_id,
                     "status": status,
                 }
-                if opening:
-                    update["title"] = "Tool"
                 if inspection:
                     tool_fields = ("title", "name", "kind", "rawInput", "rawOutput", "content", "locations")
                     update.update({key: raw[key] for key in tool_fields if key in raw})
+                if opening and not isinstance(update.get("title"), str):
+                    update["title"] = "Tool"
                 if sources := self._public_sources(published, actor):
                     update["_meta"] = {PUBLIC_SOURCES_META: sources}
                 yield position, position, update

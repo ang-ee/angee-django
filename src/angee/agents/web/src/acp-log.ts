@@ -2,7 +2,7 @@
 // immutable message log the chat runtime hands to assistant-ui. The conversion boundary
 // lives here too so both ACP transports share one exhaustive ChatPart mapping.
 
-import type { ThreadMessageLike } from "@assistant-ui/react";
+import { ExportedMessageRepository, type ThreadMessageLike } from "@assistant-ui/react";
 import { jsonObjectFromUnknown, jsonValueFromUnknown, type JsonObject, type JsonValue } from "@angee/ui";
 import type { SessionNotification } from "@agentclientprotocol/sdk";
 import { ContentBlock, SessionUpdate, StateUpdate, type ContentBlock as Content, type ToolCallContent, type ToolCallUpdate, type UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2";
@@ -113,6 +113,16 @@ export function convertMessage(message: ChatMessage): ThreadMessageLike {
   return { id: message.id, role: message.role, status: message.status,
     metadata: { custom: { acpDeliveryFailed: message.deliveryFailed === true, acpTurnFailed: message.failed === true } },
     content };
+}
+
+/** Build a native snapshot so messages absent from the ACP log are removed from all branches. */
+export function convertLog(log: ChatMessage[], running: boolean): ExportedMessageRepository {
+  return ExportedMessageRepository.fromBranchableArray(log.map((entry, index) => {
+    const message = convertMessage(entry);
+    // V1 relies on the runtime's running state; v2 supplies per-turn status.
+    const active = running && index === log.length - 1 && entry.role === "assistant" && !entry.status;
+    return { parentId: log[index - 1]?.id ?? null, message: active ? { ...message, status: { type: "running" } } : message };
+  }));
 }
 
 /**

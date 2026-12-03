@@ -215,7 +215,7 @@ function AgentChatContent({
             <ThreadPrimitive.Empty>
               {welcome ?? <InlineEmpty label={t("chat.empty")} />}
             </ThreadPrimitive.Empty>
-            <Transcript />
+            {readOnly && sessions.native ? null : <Transcript />}
             {canInspect && runtimeState.permissions.map((permission) => (
               <AgentPermission key={permission.id} permission={permission} answer={runtimeState.answerPermission} />
             ))}
@@ -460,7 +460,7 @@ function RecordAttachmentChip({
 function AssistantMessage(): React.ReactElement {
   const t = useAgentsT();
   const failed = useMessage((message) => message.metadata.custom.acpTurnFailed === true);
-  const running = useAuiState(({ message, thread }) => message.status.type === "running"
+  const running = useAuiState(({ message, thread }) => message.status?.type === "running"
     // A queued prompt can add a native placeholder after the actual foreground reply.
     && (!message.metadata.isOptimistic || !thread.messages.some((entry) =>
       entry.role === "assistant" && !entry.metadata.isOptimistic && entry.status.type === "running")));
@@ -518,9 +518,8 @@ const AssistantText: TextMessagePartComponent = ({ text }) => (
   </Streamdown>
 );
 
-const AssistantReasoning: ReasoningMessagePartComponent = ({ text }) => (
-  <MessageReasoningFrame>{text}</MessageReasoningFrame>
-);
+const AssistantReasoning: ReasoningMessagePartComponent = ({ text }) =>
+  text.trim() ? <MessageReasoningFrame>{text}</MessageReasoningFrame> : null;
 
 const ToolPart: ToolCallMessagePartComponent<{ status: string; input: unknown; sources: unknown }, unknown> = ({ toolName, args, result, isError }) => {
   const t = useAgentsT();
