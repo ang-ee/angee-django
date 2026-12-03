@@ -675,7 +675,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       const result = await response;
       if (!operationIsCurrent(operation)) return;
       if (result.messageId !== undefined) setMessages((log) => reconcileUserMessage(log, optimisticId, result.messageId));
-      else setMessages((log) => settleLog(log, result.stopReason, t("chat.turnFailed"), t("chat.turnStopped"), optimisticId));
+      else setMessages((log) => settleLog(log, result.stopReason, result.failureMessage || t("chat.turnFailed"), t("chat.turnStopped"), optimisticId));
     } catch {
       if (operationIsCurrent(operation)) failDelivery();
     } finally {

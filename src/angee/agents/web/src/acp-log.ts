@@ -6,7 +6,7 @@ import { ExportedMessageRepository, type ThreadMessageLike } from "@assistant-ui
 import { jsonObjectFromUnknown, jsonValueFromUnknown, type JsonObject, type JsonValue } from "@angee/ui";
 import type { SessionNotification } from "@agentclientprotocol/sdk";
 import { ContentBlock, SessionUpdate, StateUpdate, type ContentBlock as Content, type ToolCallContent, type ToolCallUpdate, type UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2";
-import type { AcpNotification } from "./acp-client";
+import { ACP_TURN_FAILED, type AcpNotification } from "./acp-client";
 
 export const ACP_SOURCES_META_KEY = "angee/sources";
 
@@ -171,7 +171,7 @@ export function settleLog(log: ChatMessage[], stopReason: string, failedMessage:
   if (base.status?.type === "incomplete" || base.status?.type === "complete") return log;
   const status: ThreadMessageLike["status"] = stopReason === "end_turn" ? { type: "complete", reason: "stop" }
     : { type: "incomplete", reason: stopReason === "cancelled" ? "cancelled" : "error" };
-  const failed = stopReason === "_angee/failed";
+  const failed = stopReason === ACP_TURN_FAILED;
   const text = failed ? base.hasReadableMessage ? "" : failedMessage : stopReason !== "end_turn" && stopReason !== "cancelled" ? stoppedMessage : "";
   const next = { ...base, status, failed, parts: text ? [...base.parts, { kind: "text" as const, text }] : base.parts };
   if (index >= 0) return log.map((message, position) => position === index ? next : message);
