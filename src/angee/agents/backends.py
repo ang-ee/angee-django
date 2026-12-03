@@ -223,6 +223,11 @@ class InferenceBackend(OAuthConnectIntent, ImplBase):
         if transient:
             return InferenceDiagnostic.TEMPORARY_FAILURE
         if isinstance(error, UnexpectedModelBehavior):
+            # Pydantic AI uses this generic exception for a length finish with no actionable output.
+            if error.message.startswith("Model token limit (") and (
+                ") exceeded before any response was generated." in error.message
+            ):
+                return InferenceDiagnostic.OUTPUT_LIMIT
             return InferenceDiagnostic.INVALID_RESPONSE
         return InferenceDiagnostic.REQUEST_FAILED
 

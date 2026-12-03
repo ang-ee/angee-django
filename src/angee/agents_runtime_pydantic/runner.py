@@ -20,7 +20,7 @@ from pydantic_ai import (
     RunContext,
 )
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.messages import (
     BinaryContent,
     ModelMessage,
@@ -37,8 +37,9 @@ from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
 from rebac import system_context
 
+from angee.agents.backends import InferenceBackend
 from angee.agents.context import render_view_context
-from angee.agents.models import normalize_inference_usage
+from angee.agents.models import InferenceModel, normalize_inference_usage
 from angee.agents.runners import SessionRunner, SessionUpdateSink, TurnOutcome
 from angee.agents_runtime_pydantic.acp import (
     BufferedToolUpdates,
@@ -123,6 +124,7 @@ class PydanticAISessionRunner(SessionRunner):
             deferred=deferred,
             instructions=session.agent.instructions.strip(),
             inference_model=inference_model,
+            catalogue_model=model,
             toolsets=toolsets,
             limits=limits,
             emit=emit,
@@ -145,6 +147,7 @@ class PydanticAISessionRunner(SessionRunner):
         emit: SessionUpdateSink,
         deadline: float,
         model_settings: ModelSettings | None = None,
+        catalogue_model: InferenceModel | None = None,
         bounded: bool = False,
         deployment_check: _DeploymentCheck | None = None,
     ) -> TurnOutcome:
@@ -185,6 +188,13 @@ class PydanticAISessionRunner(SessionRunner):
                 return TurnOutcome(kind="failed", error=str(error))
             except UsageLimitExceeded:
                 return TurnOutcome(kind="failed", error="The agent reached its turn limit. Try a narrower question.")
+            except (ModelAPIError, UnexpectedModelBehavior) as error:
+                # Tool execution and journal delivery also run inside this boundary.
+                transient = (
+                    catalogue_model is not None and await sync_to_async(catalogue_model.is_transient_error)(error)
+                )
+                diagnostic = InferenceBackend.failure_diagnostic(error, transient=transient)
+                return TurnOutcome(kind="failed", error=diagnostic.message)
             if result is None:
                 raise RuntimeError("Pydantic AI completed without a result.")
 

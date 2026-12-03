@@ -34,6 +34,7 @@ from rebac import (
 )
 
 from angee.agents.acp_server import SessionAgent
+from angee.agents.backends import InferenceDiagnostic
 from angee.agents.consumers import WebsocketTransport
 from angee.agents.context import render_view_context
 from angee.agents.models import AgentSessionManager, TurnStatus
@@ -328,6 +329,66 @@ def test_failed_turn_and_failure_replay_keep_error_out_of_history(
             await replay.state("idle", "end_turn")
         assert runner.history == [[], []]
         await replay.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("diagnostic", [InferenceDiagnostic.OUTPUT_LIMIT.message, "Historical private error"])
+def test_failed_turn_projects_diagnostic_only_with_current_inspect(
+    chat: Any, runner: FakeRunner, version: int, diagnostic: str,
+) -> None:
+    agent, owner, application, _ = chat
+    admin = create_platform_admin("acp-error-inspector-admin")
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    session.with_actor(admin).grant_record_access("inspector", owner)
+    cookie = _cookie(owner)
+    sid = str(session.sqid)
+    runner.during_turn = lambda session, turn, emit: None
+    runner.outcome = TurnOutcome(kind="failed", error=diagnostic)
+
+    def failure_messages(peer: Peer) -> list[str]:
+        if version == 1:
+            return [u["content"]["text"] for u in peer.updates if u["sessionUpdate"] == "agent_message_chunk"]
+        return [u["content"][0]["text"] for u in peer.updates if u["sessionUpdate"] == "agent_message"]
+
+    async def scenario() -> None:
+        poster = Peer(application, agent, cookie, version)
+        observer = Peer(application, agent, cookie, version)
+        await poster.connect()
+        await poster.resume(sid)
+        await observer.connect()
+        await observer.resume(sid)
+        request_id = await poster.prompt(sid, "Fail")
+        if version == 2:
+            await poster.response(request_id)
+        await _wait_turn(session)
+        await _worker(session)
+        if version == 1:
+            assert (await poster.response(request_id))["error"] == {
+                "code": -32603,
+                "message": diagnostic,
+                "data": {"code": TURN_FAILURE_CODE},
+            }
+            assert failure_messages(poster) == []
+            while not failure_messages(observer):
+                await observer.receive()
+        else:
+            await poster.state("idle", TURN_FAILED_STOP_REASON)
+            await observer.state("idle", TURN_FAILED_STOP_REASON)
+            assert failure_messages(poster) == [diagnostic]
+        assert failure_messages(observer) == [diagnostic]
+
+        observer.updates.clear()
+        await observer.resume(sid)
+        assert failure_messages(observer) == [diagnostic]
+        await database_sync_to_async(session.with_actor(admin).revoke_record_access)("inspector", owner)
+        observer.updates.clear()
+        await observer.resume(sid)
+        assert failure_messages(observer) == [TURN_FAILURE_MESSAGE]
+        assert diagnostic not in json.dumps(observer.updates)
+        await observer.socket.disconnect()
+        await poster.socket.disconnect()
 
     asyncio.run(scenario())
 
