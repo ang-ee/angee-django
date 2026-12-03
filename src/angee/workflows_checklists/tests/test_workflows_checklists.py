@@ -25,6 +25,7 @@ from angee.timeline.reading import Timeline
 from angee.workflows.runner import runner
 from angee.workflows.states import RunOrigin, RunStatus, StepRunStatus
 from angee.workflows.testing.drivers import decide, deliver_decision_wakes, run_until
+from angee.workflows.timeline import TimelineSelection
 from angee.workflows_checklists import refresh as refresh_module
 from angee.workflows_checklists.refresh import ChecklistRunBusy
 from angee.workflows_checklists.steps import UNCHECKED_DETAIL
@@ -649,3 +650,20 @@ def _answer_as(world: Any, survey: Any, person: Any, chosen: str) -> None:
     with world.committing(execute=True):
         decide(decision, actor=person, chosen=[chosen])
     _wake(world, survey, decision)
+
+
+def test_a_run_a_reader_opened_is_listed_whatever_its_age(world: Any) -> None:
+    survey = world.survey(owner_name="Harbour Board")
+    for title in ("Harbour survey", "Dock survey", "Pier survey"):
+        _revise(survey, title=title)
+        _refresh(world, survey)
+        _execute(world, survey)
+    oldest, _middle, newest = _runs(survey)
+
+    def listed(**named: Any) -> list[int]:
+        selection = TimelineSelection([survey], world.admin, run_limit=1, **named)
+        ((_target, runs, _decisions),) = selection.entries(list(selection.runs))
+        return [run.pk for run in runs]
+
+    assert listed() == [newest.pk]
+    assert listed(run=oldest) == [oldest.pk, newest.pk]

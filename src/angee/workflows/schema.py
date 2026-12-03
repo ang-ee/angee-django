@@ -1075,9 +1075,13 @@ class RecordTimelineQuery:
     @strawberry_django.field
     def record_timeline(
         self, info: strawberry.Info, records: list[TimelineRecordInput], include_runs: bool = True,
-        run_limit: int = RECORD_RUN_LIMIT,
+        run_limit: int = RECORD_RUN_LIMIT, run: str | None = None,
     ) -> RecordTimelineSelectionType:
-        """One read for a record or selection, through the record and run owners."""
+        """One read for a record or selection, through the record and run owners.
+
+        ``run`` names one run to list with the first record whatever its age: the one a
+        reader opened, which may be older than the newest ``run_limit``.
+        """
         if len(records) > 100:
             raise ValidationError("A timeline selection accepts at most 100 records.")
         actor = get_current_user(info)
@@ -1086,7 +1090,10 @@ class RecordTimelineQuery:
             model = apps.get_model(reference.model)
             record = require_instance_for_id(model, str(reference.id), queryset=model.objects.with_actor(actor))
             concerned.append(record)
-        selection = TimelineSelection(concerned, actor, run_limit=run_limit)
+        named = require_instance_for_id(
+            WorkflowRun, run, queryset=WorkflowRun.objects.with_actor(actor),
+        ) if run else None
+        selection = TimelineSelection(concerned, actor, run_limit=run_limit, run=named)
         runs = list(selection.runs) if include_runs else []
         selection_runs = _TimelineRuns(tuple(run.pk for run in runs))
         result = []
