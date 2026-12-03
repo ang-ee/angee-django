@@ -10,7 +10,7 @@ vi.mock("@angee/refine", async (original) => ({
 }));
 
 import { DecisionStepsDocument, RecordRelatedRunsDocument, RunRelatedDocument } from "./documents.console";
-import { decisionRunGroup, recordRunsGroup, runDecisionsGroup, runRecordsGroup } from "./related";
+import { currentAndEarlierRuns, decisionRunGroup, recordRunsGroup, runDecisionsGroup, runRecordsGroup } from "./related";
 
 afterEach(() => { cleanup(); query.mockReset(); });
 
@@ -58,4 +58,25 @@ test("a run's derived distinct Records count waits for the Links pane", () => {
     "workflows.WorkflowRun#groups": { "workflows.records": runRecordsGroup },
   }) }}><RelatedCountProbe id="related" context={context("workflows.WorkflowRun")} onCount={vi.fn()} /></AppRuntimeProvider>);
   expect(query).not.toHaveBeenCalledWith(RunRelatedDocument, expect.anything(), expect.anything());
+});
+
+/** A run as the record's Runs group reads it, newest first in a list. */
+const listedRun = (id: string, workflow: string | null, finished = true) => ({
+  id, display_name: `Run ${id}`, finished_at: finished ? "2026-01-01T00:00:00Z" : null,
+  version: workflow ? { workflow: { display_name: workflow } } : null,
+});
+
+test("a record's Runs keep the newest run of each workflow and any still going in sight, and fold the replaced ones", () => {
+  const { current, earlier } = currentAndEarlierRuns([
+    listedRun("5", "Review"), listedRun("4", "Filing", false), listedRun("3", "Review"),
+    listedRun("2", "Review", false), listedRun("1", "Filing"),
+  ]);
+  expect(current.map((run) => run.id)).toEqual(["5", "4", "2"]);
+  expect(earlier.map((run) => run.id)).toEqual(["3", "1"]);
+});
+
+test("a run without a workflow is listed by its own name, so two of them never fold into each other", () => {
+  const { current, earlier } = currentAndEarlierRuns([listedRun("2", null), listedRun("1", null)]);
+  expect(current.map((run) => run.id)).toEqual(["2", "1"]);
+  expect(earlier).toEqual([]);
 });

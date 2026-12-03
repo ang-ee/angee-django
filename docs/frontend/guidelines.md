@@ -2351,8 +2351,9 @@ only the open record's. Where a view's aside offers one, a plain click on a
 to that model opens it there with the reference's own detail keys
 (`useOpenBeside`), and the view stays. The link still names the record's page,
 which a modified click, a copied link and a reference inside a dialog follow.
-Run and History do not take references: they show the open record's own runs
-and changes.
+A `RecordReferenceRow` in a pane does the same through `PaneRow`'s `onClick`,
+which runs before the row's link is followed. Run and History do not take
+references: they show the open record's own runs and changes.
 
 Storage's [`storage.file`](../../src/angee/storage/web/src/FileBeside.tsx)
 drill-in is the one that does: a file in the storage preview, on the page

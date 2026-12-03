@@ -68,7 +68,9 @@ export interface RecordReferenceRowProps extends Pick<RecordReferenceProps, "mod
   references: readonly Pick<RecordReferenceProps, "model" | "id">[];
 }
 
-/** A record pointer with metadata-owned labels, batched per model without changing list order.
+/**
+ * A record pointer with metadata-owned labels, batched per model without changing list order.
+ * Like `RecordReference`, it opens the record beside the view where the aside offers a drill-in for its model.
  * @owner RecordReference
  */
 export function RecordReferenceRow({ model, id, references, tab, search, icon = "link", ...props }: RecordReferenceRowProps): ReactElement {
@@ -77,8 +79,9 @@ export function RecordReferenceRow({ model, id, references, tab, search, icon = 
     .map((reference) => reference.id))].sort(), [model, references]);
   const options = useRelationSelectedOptions(relationFieldInfoForResource(model, metadata), ids, []);
   const href = useResourceRecordHrefLookup()(model, id);
+  const openBeside = useOpenBeside(model, id, search);
   return <PaneRow {...props} icon={icon} title={options.find((option) => option.value === id)?.label ?? id}
-    href={href ? recordTargetHref(href, { tab, search }) : undefined} />;
+    href={href ? recordTargetHref(href, { tab, search }) : undefined} onClick={openBeside} />;
 }
 
 /** Related records as one chip each, every chip a {@link RecordReference}. */
