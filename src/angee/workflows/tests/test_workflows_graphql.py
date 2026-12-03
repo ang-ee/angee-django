@@ -625,6 +625,7 @@ def test_origin_enum_has_native_choice_labels(schema):
         "WORKFLOW": "Workflow",
         "REPROCESS": "Reprocess",
         "TRIGGER": "Trigger",
+        "RECORD": "Record",
     }
 
 

@@ -931,8 +931,13 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
         relation: str | None = None,
         trigger_event: Any = None,
         from_node: str | None = None,
+        by_record: bool = False,
     ) -> Any:
         """Insert the pinned version, origin and sole cause together, or replay the same request.
+
+        ``by_record`` says the subject record's own owner starts the run for that
+        record, with no person asking (origin ``record``); it is a cause of its
+        own, so it takes a subject and no other cause.
 
         A reprocess ``from_node`` runs on the reprocessed run's version and starts
         with copies of the rows ``Definition.reprocess_plan`` reuses; the first plan
@@ -948,11 +953,14 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             parent_step is not None and relation not in RunRelation.values
         ):
             raise ValidationError("A child requires an owned or continuation relation and a parent step.")
-        if sum(cause is not None for cause in (parent_step, reprocess_of, trigger_event)) > 1:
+        if sum(cause is not None for cause in (parent_step, reprocess_of, trigger_event)) + by_record > 1:
             raise ValidationError("A run can have only one cause.")
+        if by_record and subject is None:
+            raise ValidationError("A run its record starts needs that record as its subject.")
         origin = (RunOrigin.WORKFLOW if parent_step is not None else
                   RunOrigin.REPROCESS if reprocess_of is not None else
-                  RunOrigin.TRIGGER if trigger_event is not None else RunOrigin.MANUAL)
+                  RunOrigin.TRIGGER if trigger_event is not None else
+                  RunOrigin.RECORD if by_record else RunOrigin.MANUAL)
         payload = {} if input is None else input
         with transaction.atomic(), (
             self.lock_run(parent_step.run_id) if parent_step is not None else nullcontext(None)

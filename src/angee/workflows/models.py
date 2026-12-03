@@ -951,6 +951,8 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
                            trigger_event__isnull=True)
                 | models.Q(origin=RunOrigin.TRIGGER, parent_step__isnull=True, reprocess_of__isnull=True,
                            trigger_event__isnull=False)
+                | models.Q(origin=RunOrigin.RECORD, parent_step__isnull=True, reprocess_of__isnull=True,
+                           trigger_event__isnull=True, subject_object_id__isnull=False)
             ), name="workflows_run_origin_cause"),
             models.CheckConstraint(
                 condition=(

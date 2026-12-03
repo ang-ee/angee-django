@@ -177,7 +177,7 @@ def test_a_refresh_starts_one_run_for_the_record_as_the_workflow_principal(world
     (run,) = _runs(survey)
     token = _token(survey)
     assert run.input == {"items": [{"key": "title", "revision": token}, {"key": "owner", "revision": token}]}
-    assert (run.run_as, run.origin) == (principal, RunOrigin.MANUAL)
+    assert (run.run_as, run.origin) == (principal, RunOrigin.RECORD)
 
     _execute(world, survey)
     run.refresh_from_db()

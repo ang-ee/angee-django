@@ -8,7 +8,7 @@ from typing import Annotated
 import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import connection, models
+from django.db import IntegrityError, connection, models, transaction
 from django.test.utils import CaptureQueriesContext
 from pydantic import BaseModel, Field
 from rebac import (
@@ -192,6 +192,27 @@ def test_subject_loading_requires_current_access_to_the_declared_child(execution
     with system_context(reason="test.workflow_subject_ambient") if ambient_system else nullcontext():
         with pytest.raises(PermissionDenied, match="referenced record"):
             WorkflowRun.objects.reprocess(run, actor=actor)
+
+
+def test_a_run_its_record_starts_has_the_record_origin_and_no_other_cause(execution):
+    """The record's own owner starting a run for it is a cause of its own: it takes the record and nothing else."""
+    admin, _ = execution
+    subject = Workflow.objects.install_definition(
+        key="record_origin_subject", name="Record origin subject", draft=document("entry"), actor=admin,
+    )
+    workflow = Workflow.objects.install_definition(
+        key="record_origin", name="Record origin", subject_model="workflows.workflow",
+        draft=document("entry"), actor=admin,
+    )
+    run = WorkflowRun.objects.start(workflow, actor=admin, subject=subject, by_record=True)
+    assert run.origin == RunOrigin.RECORD
+    with pytest.raises(ValidationError, match="needs that record"):
+        WorkflowRun.objects.start(workflow, actor=admin, by_record=True)
+    with pytest.raises(ValidationError, match="only one cause"):
+        WorkflowRun.objects.start(workflow, actor=admin, subject=subject, by_record=True, reprocess_of=run)
+    # The database holds the origin to its cause too.
+    with pytest.raises(IntegrityError), transaction.atomic(), system_context(reason="test.record_origin"):
+        WorkflowRun.objects.filter(pk=run.pk).update(subject_object_id=None, subject_content_type=None)
 
 
 @pytest.mark.parametrize("ambient_system", [False, True])

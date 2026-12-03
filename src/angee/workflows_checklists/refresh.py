@@ -271,7 +271,7 @@ def _start(workflow: Any, record: Any, keys: Sequence[str], token: str, *, after
     request_key = REQUEST_KEY_PREFIX + sha256("\x1f".join(identity).encode()).hexdigest()
     try:
         apps.get_model("workflows", "WorkflowRun").objects.start(
-            workflow, actor=workflow.user, subject=record,
+            workflow, actor=workflow.user, subject=record, by_record=True,
             input={"items": [{"key": key, "revision": token} for key in keys]}, request_key=request_key,
         )
     except CreationKeyConflict:

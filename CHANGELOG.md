@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`, `angee.workflows_checklists`: **A run its record starts
+  by itself has its own origin.** `RunOrigin.RECORD` ("record") marks a run
+  the subject record's own owner starts for it with no person asking;
+  `WorkflowRun.objects.start(..., by_record=True)` sets it, takes a subject
+  and no other cause, and the origin's check constraint holds it to that. The
+  checklist bridge starts its runs so, where they read "Started manually by
+  <the check workflow's user>"; the timeline says "Started automatically for
+  this record". A continuation now reads "Continued from an earlier run" in
+  place of naming the actor it runs as. **Host action:** the origin's choices
+  and its check constraint change, so the host authors a migration.
 - `angee.workflows`: **A map item no worker has claimed yet is named by its
   item.** A row gets its input when it is claimed, so a planned item row
   had none and read as its body's label and position ("Checklist item 2").
