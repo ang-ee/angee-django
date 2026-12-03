@@ -10,6 +10,10 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`: **A record's Runs keep the current ones in sight.** The
+  Links tab's Runs group lists the newest run of each workflow and any run
+  still going; finished runs a newer one replaced fold under "N earlier runs",
+  as the record's timeline folds them.
 - `@angee/ui`, `angee.decisions`, `angee.provenance`: **A quoted field value
   reads as on its form.** `FieldValue` shows a model field's value as a person
   reads it: the related record by name as a link, a choice by its label, a date

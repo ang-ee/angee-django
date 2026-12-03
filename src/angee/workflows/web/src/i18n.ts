@@ -85,6 +85,8 @@ export const enWorkflowsMessages = {
   "related.records": "Records",
   "related.decisions": "Decisions",
   "related.runs": "Runs",
+  "related.earlierRuns_one": "{count} earlier run",
+  "related.earlierRuns_other": "{count} earlier runs",
   "related.run": "Run",
   "related.loading": "Loading…",
   "related.open": "Open",
