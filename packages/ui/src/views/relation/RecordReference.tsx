@@ -3,6 +3,7 @@ import { useModelMetadata } from "@angee/metadata";
 
 import { makeContext, useContainer, useResourceRecordHrefLookup, type CoreContainer } from "../../runtime";
 import { ContainerOutlet, containerHasContent } from "../../lib/container-outlet";
+import { useOpenBeside } from "../../communication/chatter-context";
 import { PaneRow, type PaneRowProps } from "../../communication/pane-list";
 import { ChipList } from "../../ui/chip";
 import { NavLink } from "../../ui/nav-link";
@@ -17,15 +18,20 @@ export interface RecordReferenceProps extends RecordTargetSearch {
   label?: ReactNode;
 }
 
-/** Display a record through its metadata and follow its registered record route.
+/**
+ * Display a record through its metadata and follow its registered record route.
+ * Where the view's aside offers a drill-in for the record's model, a plain click
+ * opens the record there, beside the view; the link itself still names the
+ * record's own page.
  * @kind fragment
  */
 export function RecordReference({ model, id, label, tab, search }: RecordReferenceProps): ReactElement {
   const recordHref = useResourceRecordHrefLookup();
+  const openBeside = useOpenBeside(model, id, search);
   const content = label || <RecordReferenceLabel model={model} id={id} />;
   const href = recordHref(model, id);
   const className = "max-w-full whitespace-normal text-left leading-snug [overflow-wrap:anywhere]";
-  return href ? <NavLink href={recordTargetHref(href, { tab, search })} variant="inline" className={className}>{content}</NavLink> : <span className={className}>{content}</span>;
+  return href ? <NavLink href={recordTargetHref(href, { tab, search })} variant="inline" className={className} onClick={openBeside}>{content}</NavLink> : <span className={className}>{content}</span>;
 }
 
 /** Opt-in record previews contributed by the record's addon.

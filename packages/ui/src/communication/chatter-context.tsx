@@ -6,6 +6,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type MouseEvent,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -22,7 +23,7 @@ import {
   CHATTER_TARGET_SEARCH_KEY,
 } from "../runtime/route-href";
 
-export type ChatterPaneController = Pick<CollapsiblePane, "collapsed" | "collapse" | "expand" | "toggle"> & {
+export type ChatterPaneController = Pick<CollapsiblePane, "collapsed" | "collapse" | "expand" | "toggle"> & Partial<Pick<CollapsiblePane, "widen">> & {
   /** Native split panes publish their handle after the panel mounts. */
   ready?: boolean;
 };
@@ -36,8 +37,12 @@ export interface ChatterTab {
   icon?: string;
   count?: number;
   panelClassName?: string;
+  /** The pane takes the aside's whole height and scrolls inside itself. */
+  fill?: boolean;
   /** In the tab strip (the default); a drill-in is reached from a line, with a target. */
   strip?: boolean;
+  /** The share of the window, in percent, a drill-in needs to be read. */
+  width?: number;
   children: ReactNode;
 }
 
@@ -50,12 +55,21 @@ export type { ChatterSelection };
 export interface ChatterOpenOptions extends ChatterSelection {
   /** The tab that opened this one, so the aside offers the way back. */
   from?: ChatterTabId;
+  /** Detail keys the opened tab's addon declared, written with the choice. Null removes a key. */
+  search?: Readonly<Record<string, string | null>>;
+  /** A page's own default instead of a person's step: it replaces the history entry. */
+  replace?: boolean;
 }
+
+/** The drill-ins of the active view that take references, as tab ids by lower-cased model label. */
+export type ChatterReferenceTabs = Readonly<Record<string, ChatterTabId>>;
 
 export interface ChatterContextValue {
   collapsed: boolean;
   setCollapsed: (collapsed: boolean) => void;
   toggleCollapsed: () => void;
+  /** Ask an open pane for at least this share of the window, in percent. A pane without a width (a drawer) ignores it. */
+  widen: (percent: number) => void;
   activeTab: ChatterTabId;
   /**
    * Record a user or route-selected tab as the persistent shell intent. With
@@ -68,6 +82,9 @@ export interface ChatterContextValue {
   setInitialActiveTab: (tab: ChatterTabId, force?: boolean) => void;
   content: ChatterContent | null;
   setContent: (owner: symbol, content: ChatterContent | null) => void;
+  /** Published by the aside for the active view; read through `useOpenBeside`. */
+  referenceTabs: ChatterReferenceTabs;
+  setReferenceTabs: (tabs: ChatterReferenceTabs) => void;
   /**
    * Cross-tree collapse bridge for the shell's Chatter pane. The Workbench owns
    * size and persistence; standalone hosts
@@ -82,15 +99,20 @@ export interface ChatterProviderProps {
   defaultTab?: ChatterTabId;
 }
 
+const NO_REFERENCE_TABS: ChatterReferenceTabs = {};
+
 const ChatterContext = createContext<ChatterContextValue>({
   collapsed: false,
   setCollapsed: () => undefined,
   toggleCollapsed: () => undefined,
+  widen: () => undefined,
   activeTab: "",
   setActiveTab: () => undefined,
   setInitialActiveTab: () => undefined,
   content: null,
   setContent: () => undefined,
+  referenceTabs: NO_REFERENCE_TABS,
+  setReferenceTabs: () => undefined,
   registerSecondaryController: () => undefined,
 });
 
@@ -111,6 +133,7 @@ export function ChatterProvider({
   const controllerRef = useRef<ChatterPaneController | null>(null);
   const desiredCollapsedRef = useRef(defaultCollapsed);
   const pendingCollapsedRef = useRef<boolean | null>(null);
+  const pendingWidthRef = useRef<number | null>(null);
   const registeredControllerRef = useRef(false);
   const [controllerCollapsed, setControllerCollapsed] = useState<
     boolean | null
@@ -131,16 +154,17 @@ export function ChatterProvider({
     // navigation state and must agree (a drill-in pushes, a plain pick replaces).
     if (!drill && !CHATTER_SEARCH_KEYS.some((key) => search[key] != null)) return;
     const next: Record<string, string | undefined> = {
+      ...Object.fromEntries(Object.entries(options?.search ?? {}).map(([key, value]) => [key, value ?? undefined])),
       [CHATTER_TAB_SEARCH_KEY]: tab,
       [CHATTER_TARGET_SEARCH_KEY]: options?.target,
       [CHATTER_FOCUS_SEARCH_KEY]: options?.focus,
       [CHATTER_FROM_SEARCH_KEY]: options?.from,
     };
     // Adopting what the URL already says is not a navigation.
-    if (CHATTER_SEARCH_KEYS.every((key) => (search[key] ?? undefined) === next[key])) return;
+    if (Object.keys(next).every((key) => (search[key] ?? undefined) === next[key])) return;
     void router.navigate({
       to: ".",
-      replace: !drill,
+      replace: options?.replace ?? !drill,
       search: (previous: Record<string, unknown>) => ({ ...previous, ...next }),
     } as never);
   }, [router]);
@@ -150,6 +174,11 @@ export function ChatterProvider({
   const [contentState, setContentState] = useState<
     readonly (ChatterContent & { owner: symbol })[]
   >([]);
+  const [referenceTabs, setReferenceTabsState] = useState<ChatterReferenceTabs>(NO_REFERENCE_TABS);
+  // The aside republishes when its view changes; the same answer keeps its identity.
+  const setReferenceTabs = useCallback((tabs: ChatterReferenceTabs) => {
+    setReferenceTabsState((current) => JSON.stringify(current) === JSON.stringify(tabs) ? current : tabs);
+  }, []);
 
   const registerSecondaryController = useCallback(
     (controller: ChatterPaneController | null) => {
@@ -164,6 +193,9 @@ export function ChatterProvider({
           controller.expand();
         }
         registeredControllerRef.current = true;
+        const width = pendingWidthRef.current;
+        pendingWidthRef.current = null;
+        if (width !== null) controller.widen?.(width);
       }
       // Same-value state updates bail out, so the Workbench may republish its
       // controller every render (its identity changes each tick) without looping.
@@ -184,6 +216,12 @@ export function ChatterProvider({
       pendingCollapsedRef.current = next;
       setLocalCollapsed(next);
     }
+  }, []);
+  const widen = useCallback((percent: number) => {
+    const controller = controllerRef.current;
+    // A pane whose handle is not mounted yet takes the width when it registers.
+    if (controller && controller.ready !== false) controller.widen?.(percent);
+    else pendingWidthRef.current = percent;
   }, []);
   const toggleCollapsed = useCallback(() => {
     const controller = controllerRef.current;
@@ -235,23 +273,29 @@ export function ChatterProvider({
       activeTab,
       collapsed,
       content,
+      referenceTabs,
       registerSecondaryController,
       setActiveTab,
       setInitialActiveTab,
       setCollapsed,
       setContent,
+      setReferenceTabs,
       toggleCollapsed,
+      widen,
     }),
     [
       activeTab,
       collapsed,
       content,
+      referenceTabs,
       registerSecondaryController,
       setActiveTab,
       setCollapsed,
       setContent,
       setInitialActiveTab,
+      setReferenceTabs,
       toggleCollapsed,
+      widen,
     ],
   );
   return (
@@ -266,6 +310,30 @@ export function ChatterProvider({
  */
 export function useChatter(): ChatterContextValue {
   return useContext(ChatterContext);
+}
+
+/**
+ * The click that opens a reference beside the view: defined where the active
+ * view's aside offers a drill-in that takes references to `model`, and then a
+ * plain click opens it on `id` with the reference's own detail keys and keeps
+ * the page. A modified click, a link inside a dialog (the aside is behind it)
+ * and a view without such a drill-in follow the link to the record's own page.
+ * @owner Chatter
+ */
+export function useOpenBeside(
+  model: string,
+  id: string,
+  search?: Readonly<Record<string, string | null>>,
+): ((event: MouseEvent<HTMLElement>) => void) | undefined {
+  const { activeTab, referenceTabs, setActiveTab, setCollapsed } = useChatter();
+  const tab = referenceTabs[model.toLowerCase()];
+  return useMemo(() => tab ? (event: MouseEvent<HTMLElement>) => {
+    if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.currentTarget.closest('[role="dialog"]')) return;
+    event.preventDefault();
+    setActiveTab(tab, { target: id, from: activeTab || undefined, search });
+    setCollapsed(false);
+  } : undefined, [activeTab, id, search, setActiveTab, setCollapsed, tab]);
 }
 
 /**
