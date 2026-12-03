@@ -21,6 +21,7 @@ from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_r
 from angee.checklists.models import ChecklistMixin
 from angee.checklists.signals import checklist_completed
 from angee.decisions.contracts import Alternative, DecisionProposal, DecisionRequest
+from angee.timeline.reading import Timeline
 from angee.workflows.runner import runner
 from angee.workflows.states import RunOrigin, RunStatus, StepRunStatus
 from angee.workflows.testing.drivers import decide, deliver_decision_wakes, run_until
@@ -599,3 +600,52 @@ def test_a_start_that_another_refresh_made_with_other_items_is_taken_as_made(wor
     refresh_module._start(world.workflow, survey, ["title", "owner"], token, after=0)
     (run,) = _runs(survey)
     assert [item["key"] for item in run.input["items"]] == ["title"]
+
+
+def _run_lines(survey: Any, reader: Any) -> list[Any]:
+    """The survey's timeline as ``reader`` sees it, its run lines only."""
+    return [entry for entry in Timeline(survey, reader).page().entries if entry.kind == "workflows.run"]
+
+
+def test_each_row_of_a_checklist_run_is_named_by_its_check(world: Any) -> None:
+    survey = world.survey()
+    _refresh(world, survey)
+    _execute(world, survey)
+    (run,) = _runs(survey)
+    rows = list(StepRun.system_queryset().filter(run=run, node_key="items.body").order_by("map_index"))
+    assert [(row.label, str(row)) for row in rows] == [
+        ("Title present", "Title present"), ("Owner known", "Owner known"),
+    ]
+    assert rows[0].outcome_label == "Checked"
+
+
+def test_a_record_reads_its_checklist_run_in_words_and_only_its_newest(world: Any) -> None:
+    reviewer, survey = _reviewer({}, world, "writer")
+    _refresh(world, survey)
+    _execute(world, survey)
+    (line,) = _run_lines(survey, world.admin)
+    assert line.title == world.workflow.name
+    assert line.detail == f"1 of 2 done · Waiting for {reviewer}: Owner known"
+    assert line.children == [] or all(child.kind != "workflows.run" for child in line.children)
+
+    for title in ("Harbour survey, second edition", "Harbour survey, third edition"):
+        _revise(survey, title=title)
+        _refresh(world, survey)
+        _execute(world, survey)
+    assert [run.status for run in _runs(survey)] == [RunStatus.CANCELED, RunStatus.CANCELED, RunStatus.WAITING]
+    (line,) = _run_lines(survey, world.admin)
+    assert line.detail == f"1 of 2 done · Waiting for {reviewer}: Owner known"
+    assert [(child.kind, child.count) for child in line.children if child.kind == "workflows.run"] == [
+        ("workflows.run", 2),
+    ]
+
+    _answer_as(world, survey, reviewer, "unknown")
+    (line,) = _run_lines(survey, world.admin)
+    assert line.detail == "Done"
+
+
+def _answer_as(world: Any, survey: Any, person: Any, chosen: str) -> None:
+    decision = _open_question(survey)
+    with world.committing(execute=True):
+        decide(decision, actor=person, chosen=[chosen])
+    _wake(world, survey, decision)

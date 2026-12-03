@@ -151,13 +151,13 @@ def test_run_follows_execution_without_an_explicit_projection(execution) -> None
     run = WorkflowRun.objects.start(workflow, actor=actor, subject=subject)
     event, = timeline_entries(subject, actor, kind="workflows.run")
     assert (event.target_model, event.target_id) == ("workflows.WorkflowRun", public_id_of(run))
-    assert event.title == "Timeline run" and event.detail == "Running"
+    assert event.title == "Timeline run" and event.detail == "In progress"
     assert all(line.target_id != public_id_of(run) for line in timeline_entries(run, actor))
     run_until(run)
     run.refresh_from_db()
     assert run.status == RunStatus.SUCCEEDED
     current, = timeline_entries(subject, actor, kind="workflows.run")
-    assert current.key == event.key and current.detail == "Succeeded"
+    assert current.key == event.key and current.detail == run.outcome_label == "Done"
     # Reading the subject is insufficient to see a run acting on it.
     data = read_timeline(subject, subject, kinds=["workflows.run"])
     assert data["timeline"]["entries"] == []
@@ -215,7 +215,7 @@ def test_waiting_run_folds_readable_children_and_computes_attention(review) -> N
     decide(step.decision, actor=reviewer, chosen=["approve"])
     assert deliver_decision_wakes(sent, step.decision_id) == [1]
     run_until(run)
-    assert timeline_entries(subject, reviewer, kind="workflows.run")[0].detail == "Succeeded"
+    assert timeline_entries(subject, reviewer, kind="workflows.run")[0].detail == "Approved"
     assert read_timeline(subject, reviewer)["timeline_attention"] == 0
 
 
@@ -335,7 +335,7 @@ def test_each_committed_workflow_wait_refreshes_the_inherited_timeline(
             run_until(run)
             step = StepRun.system_queryset().get(run=run, node_key=node)
             event, = timeline_entries(subject, actor, kind="workflows.run")
-            assert event.detail == f"Waiting · {step.node_label}"
+            assert event.detail.startswith("Waiting for ") and event.detail.endswith(f": {step.label}")
             assert snapshots, "The child timeline must refresh after the source write commits."
             page = snapshots[-1]
             assert page["timeline_attention"] == page["timeline"]["needs_me"] == 1
@@ -346,4 +346,4 @@ def test_each_committed_workflow_wait_refreshes_the_inherited_timeline(
             assert deliver_decision_wakes(sent, step.decision_id) == [1]
         run_until(run)
         assert snapshots[-1]["timeline_attention"] == 0
-        assert snapshots[-1]["timeline"]["entries"][0]["detail"] == "Succeeded"
+        assert snapshots[-1]["timeline"]["entries"][0]["detail"] == "Done"

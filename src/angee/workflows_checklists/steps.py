@@ -59,12 +59,21 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
     key = "checklist_item"
     label = "Checklist item"
     outcomes = {
-        ItemOutcome.DONE: "Recorded",
+        ItemOutcome.DONE: "Checked",
         ItemOutcome.ADVANCED: "Record updated; checks restarted",
         ItemOutcome.STALE: "Record changed; replaced by a newer check",
     }
     empty_outcomes = Step.empty_outcomes | {ItemOutcome.ADVANCED, ItemOutcome.STALE}
     retry = RetryPolicy(max_attempts=3, backoff=timedelta(seconds=2))
+
+    @classmethod
+    def row_label(cls, input: Any, *, subject_model: Any) -> str:
+        """Name the row by its checklist item's own label, as the record's checklist shows it."""
+        key = input.get("key") if isinstance(input, dict) else None
+        if not isinstance(key, str) or subject_model is None or not issubclass(subject_model, ChecklistMixin):
+            return ""
+        item = subject_model.checklist().item(key)
+        return str(item.label) if item is not None else ""
 
     def run(self, ctx: Any) -> Settlement:
         record = self._record(ctx)

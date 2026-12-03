@@ -329,6 +329,19 @@ class Step[I, O, C](ImplBase):
         return cls.outcomes
 
     @classmethod
+    def row_label(cls, input: Any, *, subject_model: Any) -> str:
+        """Name one row of this step for a reader, from its stored input; ``""`` keeps the node's label.
+
+        A map's items share one node, so the node's label cannot tell them apart.
+        A step that runs once per item names each here, in the words of the record
+        the run is about: a checklist item by its own label, say. ``input`` is the
+        row's stored input, unparsed and possibly empty, and ``subject_model`` the
+        model of the run's subject or ``None``. It reads no database row, since it
+        is called for every row a list shows.
+        """
+        return ""
+
+    @classmethod
     def required_outcomes(cls, config: Any) -> set[Outcome]:
         """Outcomes the graph must route instead of silently ending the branch."""
         return set()

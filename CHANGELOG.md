@@ -10,6 +10,18 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`, `angee.workflows_checklists`: **A run reads in words.**
+  A step row is named by `StepRun.label`, and by it everywhere a row's name
+  shows: what its step calls it from its input (the new `Step.row_label`), else
+  its node's label, never its key; a map item no step names is its map's label
+  and position. A checklist item's row is its check's own label, and its `done`
+  outcome reads "Checked". A run's line on a record's timeline is its outcome,
+  why it failed, or how far a mapped step is and what it waits on, such as
+  "3 of 5 done · Waiting for Ana Novak: Owner known"; the run type serves it as
+  `summary`. A finished run folds under the newest run of its workflow about
+  the record, shown as a count. The run type's `permissions` carries `write`.
+  **Upgrade:** a client or test that read a step row's `display_name` as its
+  node key reads its label now; recompose and regenerate SDL and codegen.
 - `angee.workflows_checklists` (new), `angee.checklists`, `angee.decisions`, `angee.base`: **A record's
   checklist items can run in one workflow run per content token.** A model
   composes `ChecklistRunSubject`, names its check workflow and implements
