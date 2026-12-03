@@ -10,6 +10,15 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.integrate`, `angee.knowledge_integrate_notion`: **A child record link
+  opens its root's page.** A mapping that keeps an aggregate's parts as child
+  links (`RecordLink.objects.observe(stream, key, parent=root)`) gave them keys
+  such as `<page id>:<part>`, which Notion's `source_url` read as a page id
+  and failed on, so the Sources pane of a record bound through a child link
+  could not render. `RecordLink.root_link` names the aggregate's root (its
+  parent, or the link itself); Notion builds the URL from it, and the stream
+  driver's re-read of due failures uses it instead of its own copy of the rule.
+  A child link without a label of its own reads as its root's page.
 - `angee.checklists`, `angee.workflows_checklists`, `@angee/checklists`: **A
   closed record keeps the checks it was decided on.** A posted bill's token
   moves on posting and the record is no longer checked, so every check read

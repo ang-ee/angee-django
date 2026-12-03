@@ -6782,6 +6782,17 @@ class RecordLink(
         return self.stream
 
     @property
+    def root_link(self) -> RecordLink:
+        """The root of this link's aggregate: its parent, or the link itself when it has none.
+
+        A child link's key names a part of its root's remote record, so the
+        root's key is the identity the provider knows.
+        """
+
+        parent = self.parent
+        return self if parent is None else parent
+
+    @property
     def source_url(self) -> str | None:
         """Provider URL projected through the connection's implementation."""
 
