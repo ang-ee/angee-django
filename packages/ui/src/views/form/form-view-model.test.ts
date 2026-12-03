@@ -630,6 +630,11 @@ describe("formSections", () => {
     ]);
   });
 
+  test("a lines group that is a pane keeps the lines key and names its pane", () => {
+    expect(formSections([], [{ label: "Stages", lines: true, pane: "stages", fields: [], actions: [] }]))
+      .toMatchObject([{ key: EDITABLE_LINES_SECTION, label: "Stages", pane: "stages" }]);
+  });
+
   test("a form declares its lines in one group", () => {
     expect(() => formSections([], [
       { label: "One", lines: true, fields: [], actions: [] },
