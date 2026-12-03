@@ -62,6 +62,25 @@ unreadable targets. `RecordReferenceRow` resolves metadata-owned labels in one
 bounded cached query per model and follows registered record routes; targets
 without a route remain non-interactive.
 
+Every record view has a File drill-in in its context aside
+(`record#aside/storage.file`): one file, named by the address, in the storage
+preview on the page `previewPage=<file>:<page>` names for it, with a link to the
+file's own page. It takes references, so a `RecordReference` to a file (evidence
+on a check, a fact on a question, a line in History) opens beside the view it
+was pressed in. A form whose record has a file to read beside it declares the
+header control under its model's `#chrome`:
+
+```tsx
+"<app>.<Model>#chrome": { "<app>.source-file": {
+  requiredFields: ["source_file.id"], content: <FileBesideControl field="source_file" label="Document" />,
+} },
+```
+
+The control opens the file, and on a first visit to a record opens it by itself
+unless the address already names an aside tab. The choice is in the address, so
+it holds across the form's tabs and ends when the person picks another aside
+tab. `previewPage` is a record search key: another record starts without it.
+
 `StoragePage` owns URL navigation and composes `StorageExplorer` (the shared
 `ScopedExplorerPane` and lazy folder reads), `StorageListContent` (list scope,
 uploads and bulk actions), and `FilePreviewFrame` (preview, inline Details and
