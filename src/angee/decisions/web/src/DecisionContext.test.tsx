@@ -46,7 +46,7 @@ describe("decision context", () => {
     }} /></ShellPageTestProviders></Provider>);
     expect(await screen.findByText("7")).toBeTruthy();
     expect(screen.getByText("Count")).toBeTruthy();
-    expect(screen.queryByText("(correction)")).toBeNull();
+    expect(screen.queryByText("(set by a person)")).toBeNull();
     expect(screen.getByRole("heading", { name: "Facts", level: 2 })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Evidence for Count", level: 3 })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "References", level: 2 })).toBeTruthy();
@@ -137,11 +137,11 @@ describe("decision context", () => {
       pointer: "/lines", label: "Order lines", authority: "correction", columns: ["Description", "Quantity", "Paid"],
       value: [["Piano tuning", 1, true], ["Travel", null, false]], widget: null, row: {},
     }] }} /></ShellPageTestProviders>);
-    const table = screen.getByRole("table", { name: "Order lines (correction)" });
-    const heading = screen.getByRole("heading", { name: "Order lines (correction)", level: 3 });
+    const table = screen.getByRole("table", { name: "Order lines (set by a person)" });
+    const heading = screen.getByRole("heading", { name: "Order lines (set by a person)", level: 3 });
     // The label's typography, without the grid column's width cap.
     expect(heading.className).not.toContain("max-w-");
-    expect(screen.getByRole("group", { name: "Order lines (correction)" }).contains(table)).toBe(true);
+    expect(screen.getByRole("group", { name: "Order lines (set by a person)" }).contains(table)).toBe(true);
     const heads = within(table).getAllByRole("columnheader");
     expect(heads.map((head) => head.textContent)).toEqual(["Description", "Quantity", "Paid"]);
     expect(heads.every((head) => head.getAttribute("scope") === "col")).toBe(true);
@@ -202,8 +202,8 @@ describe("decision context", () => {
       { pointer: "/amount", label: "Amount", authority: "correction", value: "120.00" },
       { pointer: "/paid", label: "Paid", authority: "unverified", value: false },
     ] }} /></ShellPageTestProviders>);
-    expect(screen.getByText("(correction)")).toBeTruthy();
-    expect(screen.getByText("(unverified)")).toBeTruthy();
+    expect(screen.getByText("(set by a person)")).toBeTruthy();
+    expect(screen.getByText("(not confirmed)")).toBeTruthy();
   });
 
   test.each([

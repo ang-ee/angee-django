@@ -46,6 +46,12 @@
 
     {% endfor %}
 
+    {% for origin in question.origins %}
+
+    {{ origin.note }}: {% for label in origin.labels %}{{ label }}{% if not forloop.last %}, {% endif %}{% endfor %}
+
+    {% endfor %}
+
     {% if question.more_facts %}
 
     And {{ question.more_facts }} more {{ question.more_facts|pluralize:"fact,facts" }} in the app.
@@ -73,12 +79,14 @@
     question.records.*: The labels of the records it concerns that the reader reads, the first few.
     question.more_records: How many more of those records there are than it names.
     question.facts.*.label: What one fact the reader may see is, as a line of a digest; none in the asked and reminder mails.
-    question.facts.*.value: Its value as text, a table's rows on one line, marked when it is not the source's.
-    question.tables.*.caption: The table fact a table shows, marked when it is not the source's; empty for a run of plain facts.
+    question.facts.*.value: Its value as text, a table's rows on one line.
+    question.tables.*.caption: The table fact a table shows; empty for a run of plain facts.
     question.tables.*.columns.*: Its column headings; none for a run of plain facts, whose rows are a label and a value.
     question.tables.*.rows.*.*: Its first rows' cells, as text; a digest has no tables.
     question.tables.*.more_rows: How many more of its rows there are than it shows.
     question.more_facts: How many more of those facts there are than it shows.
+    question.origins.*.note: Where some shown values come from when not from the source, such as a person; none when all are the source's.
+    question.origins.*.labels.*: The labels of the facts that note holds for.
     question.asked_by: Who asked it; empty when no person did.
     question.due_at: When an answer is due; empty when it is undated.
     question.url: Where the question opens in the app.
@@ -86,43 +94,50 @@
     question.more_choices: How many more alternatives it offers than it names.
   sample:
     question:
-      title: Supplier choice
-      reason: Two suppliers match this invoice.
+      title: Venue choice
+      reason: Two venues are free on this date.
       records:
-        - Invoice INV-0042
+        - Spring meeting
       more_records: 2
       facts: []
       tables:
         - caption: ''
           columns: []
           rows:
-            - - Supplier
-              - Acme Ltd
-            - - Amount
-              - 1234.50 EUR (correction)
-            - - Paid
-              - no (unverified)
+            - - Venue
+              - Harbour Hall
+            - - Guests
+              - '40'
+            - - Catering
+              - 'no'
           more_rows: 0
-        - caption: Lines
+        - caption: Sessions
           columns:
-            - Description
-            - Quantity
-            - Subtotal
+            - Session
+            - Room
+            - Seats
           rows:
-            - - Piano tuning
-              - '1'
-              - '120.00'
-            - - Travel to the venue
-              - '1'
-              - '15.00'
+            - - Opening
+              - Main hall
+              - '40'
+            - - Workshop
+              - Room 2
+              - '12'
           more_rows: 1
+      origins:
+        - note: Set by a person
+          labels:
+            - Guests
+        - note: Not confirmed
+          labels:
+            - Catering
       more_facts: 1
       asked_by: Tomás Rey
       due_at: '2027-03-01T09:00:00+00:00'
       url: https://app.example.test/decisions/dcn_18
       choices:
-        - Use the proposed supplier
-        - Choose another supplier
+        - Use the proposed venue
+        - Choose another venue
       more_choices: 0
 - xref: template.decisions_messaging.decision_asked.en
   kind: template
@@ -149,12 +164,14 @@
     question.records.*: The labels of the records it concerns that the reader reads, the first few.
     question.more_records: How many more of those records there are than it names.
     question.facts.*.label: What one fact the reader may see is, as a line of a digest; none in the asked and reminder mails.
-    question.facts.*.value: Its value as text, a table's rows on one line, marked when it is not the source's.
-    question.tables.*.caption: The table fact a table shows, marked when it is not the source's; empty for a run of plain facts.
+    question.facts.*.value: Its value as text, a table's rows on one line.
+    question.tables.*.caption: The table fact a table shows; empty for a run of plain facts.
     question.tables.*.columns.*: Its column headings; none for a run of plain facts, whose rows are a label and a value.
     question.tables.*.rows.*.*: Its first rows' cells, as text; a digest has no tables.
     question.tables.*.more_rows: How many more of its rows there are than it shows.
     question.more_facts: How many more of those facts there are than it shows.
+    question.origins.*.note: Where some shown values come from when not from the source, such as a person; none when all are the source's.
+    question.origins.*.labels.*: The labels of the facts that note holds for.
     question.asked_by: Who asked it; empty when no person did.
     question.due_at: When an answer is due; empty when it is undated.
     question.url: Where the question opens in the app.
@@ -165,43 +182,50 @@
     person:
       first_name: Ana
     question:
-      title: Supplier choice
-      reason: Two suppliers match this invoice.
+      title: Venue choice
+      reason: Two venues are free on this date.
       records:
-        - Invoice INV-0042
+        - Spring meeting
       more_records: 2
       facts: []
       tables:
         - caption: ''
           columns: []
           rows:
-            - - Supplier
-              - Acme Ltd
-            - - Amount
-              - 1234.50 EUR (correction)
-            - - Paid
-              - no (unverified)
+            - - Venue
+              - Harbour Hall
+            - - Guests
+              - '40'
+            - - Catering
+              - 'no'
           more_rows: 0
-        - caption: Lines
+        - caption: Sessions
           columns:
-            - Description
-            - Quantity
-            - Subtotal
+            - Session
+            - Room
+            - Seats
           rows:
-            - - Piano tuning
-              - '1'
-              - '120.00'
-            - - Travel to the venue
-              - '1'
-              - '15.00'
+            - - Opening
+              - Main hall
+              - '40'
+            - - Workshop
+              - Room 2
+              - '12'
           more_rows: 1
+      origins:
+        - note: Set by a person
+          labels:
+            - Guests
+        - note: Not confirmed
+          labels:
+            - Catering
       more_facts: 1
       asked_by: Tomás Rey
       due_at: '2027-03-01T09:00:00+00:00'
       url: https://app.example.test/decisions/dcn_18
       choices:
-        - Use the proposed supplier
-        - Choose another supplier
+        - Use the proposed venue
+        - Choose another venue
       more_choices: 0
 - xref: template.decisions_messaging.decision_reminder.en
   kind: template
@@ -228,12 +252,14 @@
     question.records.*: The labels of the records it concerns that the reader reads, the first few.
     question.more_records: How many more of those records there are than it names.
     question.facts.*.label: What one fact the reader may see is, as a line of a digest; none in the asked and reminder mails.
-    question.facts.*.value: Its value as text, a table's rows on one line, marked when it is not the source's.
-    question.tables.*.caption: The table fact a table shows, marked when it is not the source's; empty for a run of plain facts.
+    question.facts.*.value: Its value as text, a table's rows on one line.
+    question.tables.*.caption: The table fact a table shows; empty for a run of plain facts.
     question.tables.*.columns.*: Its column headings; none for a run of plain facts, whose rows are a label and a value.
     question.tables.*.rows.*.*: Its first rows' cells, as text; a digest has no tables.
     question.tables.*.more_rows: How many more of its rows there are than it shows.
     question.more_facts: How many more of those facts there are than it shows.
+    question.origins.*.note: Where some shown values come from when not from the source, such as a person; none when all are the source's.
+    question.origins.*.labels.*: The labels of the facts that note holds for.
     question.asked_by: Who asked it; empty when no person did.
     question.due_at: When an answer is due; empty when it is undated.
     question.url: Where the question opens in the app.
@@ -244,43 +270,50 @@
     person:
       first_name: Ana
     question:
-      title: Supplier choice
-      reason: Two suppliers match this invoice.
+      title: Venue choice
+      reason: Two venues are free on this date.
       records:
-        - Invoice INV-0042
+        - Spring meeting
       more_records: 2
       facts: []
       tables:
         - caption: ''
           columns: []
           rows:
-            - - Supplier
-              - Acme Ltd
-            - - Amount
-              - 1234.50 EUR (correction)
-            - - Paid
-              - no (unverified)
+            - - Venue
+              - Harbour Hall
+            - - Guests
+              - '40'
+            - - Catering
+              - 'no'
           more_rows: 0
-        - caption: Lines
+        - caption: Sessions
           columns:
-            - Description
-            - Quantity
-            - Subtotal
+            - Session
+            - Room
+            - Seats
           rows:
-            - - Piano tuning
-              - '1'
-              - '120.00'
-            - - Travel to the venue
-              - '1'
-              - '15.00'
+            - - Opening
+              - Main hall
+              - '40'
+            - - Workshop
+              - Room 2
+              - '12'
           more_rows: 1
+      origins:
+        - note: Set by a person
+          labels:
+            - Guests
+        - note: Not confirmed
+          labels:
+            - Catering
       more_facts: 1
       asked_by: Tomás Rey
       due_at: '2027-03-01T09:00:00+00:00'
       url: https://app.example.test/decisions/dcn_18
       choices:
-        - Use the proposed supplier
-        - Choose another supplier
+        - Use the proposed venue
+        - Choose another venue
       more_choices: 0
 - xref: template.decisions_messaging.decision_digest.en
   kind: template
@@ -319,12 +352,14 @@
     questions.*.records.*: The labels of the records it concerns that the reader reads, the first few.
     questions.*.more_records: How many more of those records there are than it names.
     questions.*.facts.*.label: What one fact the reader may see is, as a line of a digest; none in the asked and reminder mails.
-    questions.*.facts.*.value: Its value as text, a table's rows on one line, marked when it is not the source's.
-    questions.*.tables.*.caption: The table fact a table shows, marked when it is not the source's; empty for a run of plain facts.
+    questions.*.facts.*.value: Its value as text, a table's rows on one line.
+    questions.*.tables.*.caption: The table fact a table shows; empty for a run of plain facts.
     questions.*.tables.*.columns.*: Its column headings; none for a run of plain facts, whose rows are a label and a value.
     questions.*.tables.*.rows.*.*: Its first rows' cells, as text; a digest has no tables.
     questions.*.tables.*.more_rows: How many more of its rows there are than it shows.
     questions.*.more_facts: How many more of those facts there are than it shows.
+    questions.*.origins.*.note: Where some shown values come from when not from the source, such as a person; none when all are the source's.
+    questions.*.origins.*.labels.*: The labels of the facts that note holds for.
     questions.*.asked_by: Who asked it; empty when no person did.
     questions.*.due_at: When an answer is due; empty when it is undated.
     questions.*.url: Where the question opens in the app.
@@ -337,24 +372,28 @@
     count: 2
     more: 0
     questions:
-      - title: Supplier choice
-        reason: Two suppliers match this invoice.
+      - title: Venue choice
+        reason: Two venues are free on this date.
         records:
-          - Invoice INV-0042
+          - Spring meeting
         more_records: 2
         facts:
-          - label: Supplier
-            value: Acme Ltd
-          - label: Lines
-            value: Piano tuning · 1 · 120.00; Travel to the venue · 1 · 15.00
+          - label: Venue
+            value: Harbour Hall
+          - label: Sessions
+            value: Opening · Main hall · 40; Workshop · Room 2 · 12
         tables: []
+        origins:
+          - note: Not confirmed
+            labels:
+              - Sessions
         more_facts: 0
         asked_by: Tomás Rey
         due_at: '2027-03-01T09:00:00+00:00'
         url: https://app.example.test/decisions/dcn_18
         choices:
-          - Use the proposed supplier
-          - Choose another supplier
+          - Use the proposed venue
+          - Choose another venue
         more_choices: 0
       - title: Access request
         reason: ''
@@ -362,6 +401,7 @@
         more_records: 0
         facts: []
         tables: []
+        origins: []
         more_facts: 0
         asked_by: ''
         due_at: ''
