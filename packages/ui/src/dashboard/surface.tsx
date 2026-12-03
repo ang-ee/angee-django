@@ -1,7 +1,7 @@
 import * as React from "react";
 import { DndContext, useDraggable, type DragEndEvent } from "@dnd-kit/core";
 import { useModelMetadata } from "@angee/metadata";
-import { useAppRuntime, useDashboardRegistry, useResourceRoute, useRouteHref } from "../runtime/runtime";
+import { useAppRuntime, useDashboardRegistry } from "../runtime/runtime";
 import { useDndKitSensors } from "../lib/dnd";
 import { cn } from "../lib/cn";
 import { Button } from "../ui/button";
@@ -38,7 +38,8 @@ import { DashboardWidgetPickerDialog } from "./WidgetPickerDialog";
 import { useDashboardT } from "./i18n";
 import { titleCase } from "../lib/titleCase";
 import { SectionHeading } from "../views/form/SectionHeading";
-import { Filter, createResourceViewState, resourceViewStateToSearch } from "../views/resource/resource-view-model";
+import { Filter } from "../views/resource/resource-view-model";
+import { useResourceViewHref } from "../views/resource/resource-view-href";
 
 const ROW_HEIGHT = 56;
 const GRID_GAP = 16;
@@ -512,14 +513,11 @@ function DashboardCell({ widget, registry, definition, editing, pageScope, onArc
     : widget.data.source.resource;
   const preset = widget.data.shape === "resourceView" ? resourceViews[widget.data.preset] : undefined;
   const sourceFilter = widget.data.shape === "none" || widget.data.shape === "resourceView" ? preset?.filter : widget.data.source.filter;
-  const search = resourceViewStateToSearch(createResourceViewState({
+  const fullViewHref = useResourceViewHref(sourceResource, {
+    route: typeof widget.options.fullViewRoute === "string" ? widget.options.fullViewRoute || undefined : undefined,
     preset: preset?.id,
     filter: Filter.combineOptional(sourceFilter, pageScope?.resource === sourceResource ? pageScope.filter : undefined),
-  }));
-  const resourceRoute = useResourceRoute(sourceResource, search);
-  const routeHref = useRouteHref();
-  const fullViewRoute = typeof widget.options.fullViewRoute === "string" ? widget.options.fullViewRoute : undefined;
-  const fullViewHref = fullViewRoute ? routeHref.maybe(fullViewRoute, undefined, search) : resourceRoute;
+  });
   const sourceMetadata = useModelMetadata(sourceResource);
   const resourceLabel = sourceMetadata?.resource.modelName
     ? titleCase(sourceMetadata.resource.modelName)

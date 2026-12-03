@@ -1,28 +1,13 @@
 // @vitest-environment happy-dom
 
-import {
-  render,
-  screen } from "@testing-library/react";
-import type { ReactElement,
-  ReactNode } from "react";
-import { beforeEach,
-  describe,
-  expect,
-  test,
-  vi } from "vitest";
-import {
-  ModelMetadataProvider,
-} from "@angee/metadata";
-import type {
-  SchemaFieldMetadata,
-} from "@angee/metadata";
-import { withTestResourceInventory, testResourceQuery, testQueryField } from "@angee/metadata/testing";
+import { render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { enAgentsMessages } from "../i18n";
 import { AgentProvisioning } from "./AgentProvisioning";
 
 const mocks = vi.hoisted(() => ({
-  refetch: vi.fn(),
   record: {
     id: "agent-1",
     lifecycle: "DRAFT",
@@ -35,37 +20,12 @@ const mocks = vi.hoisted(() => ({
     conflict_kind: "" as string,
     conflict_name: "" as string,
   },
+  observeWorkspace: vi.fn(),
   workspaceStatus: null as {
     error?: string | null;
     sources: Array<Record<string, unknown>>;
   } | null,
 }));
-
-vi.mock("@angee/ui", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@angee/ui")>();
-  return {
-    ...actual,
-    Card: ({ children }: { children: ReactNode }) => <article>{children}</article>,
-    CardContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
-    CardHeader: ({ children }: { children: ReactNode }) => <header>{children}</header>,
-    CardTitle: ({ children }: { children: ReactNode }) => <h3>{children}</h3>,
-  };
-});
-
-vi.mock("@refinedev/core", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@refinedev/core")>();
-  return {
-    ...actual,
-    useOne: () => ({
-      result: mocks.record,
-      query: {
-        isFetching: false,
-        error: null,
-        refetch: mocks.refetch,
-      },
-    }),
-  };
-});
 
 vi.mock("@angee/operator/runtime", () => ({
   ServiceRow: ({ name }: { name: string }) => (
@@ -94,15 +54,10 @@ vi.mock("@angee/operator/runtime", () => ({
       ))}
     </section>
   ),
-  useOperatorSnapshot: () => ({
-    result: {},
-    snapshot: null,
-  }),
-  useWorkspaceStatus: () => ({
-    status: mocks.workspaceStatus,
-    error: null,
-    fetching: false,
-  }),
+  useWorkspaceStatus: (name: string) => {
+    mocks.observeWorkspace(name);
+    return { status: mocks.workspaceStatus, error: null, fetching: false };
+  },
 }));
 
 beforeEach(() => {
@@ -117,13 +72,14 @@ beforeEach(() => {
   mocks.record.conflict_kind = "";
   mocks.record.conflict_name = "";
   mocks.workspaceStatus = null;
+  mocks.observeWorkspace.mockClear();
 });
 
 describe("AgentProvisioning", () => {
   test("shows the saved provisioning error even without recorded runtime names", () => {
     const intro = enAgentsMessages["provisioning.intro"] ?? "";
 
-    renderProvisioning(<AgentProvisioning agentId="agent-1" pane="service" />);
+    render(<AgentProvisioning agent={mocks.record} pane="service" />);
 
     expect(screen.queryByRole("heading", { name: "Service" })).toBeNull();
     expect(screen.getByText(String(mocks.record.last_error))).toBeTruthy();
@@ -137,11 +93,12 @@ describe("AgentProvisioning", () => {
       sources: [{ slot: "main", source: "notes", state: "ready", dirty: true, ahead: 3, behind: 0, path: "/w" }],
     };
 
-    renderProvisioning(<AgentProvisioning agentId="agent-1" pane="workspace" />);
+    render(<AgentProvisioning agent={mocks.record} pane="workspace" />);
 
     expect(screen.getByText(/already has a workspace named “ws-taken”/)).toBeTruthy();
     expect(screen.getByText(enAgentsMessages["provisioning.conflictSources"] ?? "")).toBeTruthy();
     expect(screen.getByText("+3 / -0")).toBeTruthy();
+    expect(mocks.observeWorkspace).toHaveBeenCalledWith("ws-taken");
     expect(screen.queryByTestId("workspace-row")).toBeNull();
     expect(screen.queryByText(enAgentsMessages["provisioning.intro"] ?? "")).toBeNull();
   });
@@ -152,7 +109,7 @@ describe("AgentProvisioning", () => {
     mocks.record.conflict_kind = "SERVICE";
     mocks.record.conflict_name = "agent-ws-own";
 
-    renderProvisioning(<AgentProvisioning agentId="agent-1" pane="service" />);
+    render(<AgentProvisioning agent={mocks.record} pane="service" />);
 
     expect(screen.getByText(/already has a service named “agent-ws-own”/)).toBeTruthy();
     const logs = screen.getByTestId("service-logs");
@@ -160,33 +117,31 @@ describe("AgentProvisioning", () => {
     expect(screen.queryByTestId("service-row")).toBeNull();
   });
 
-  test("renders the service row first and service logs underneath", () => {
-    mocks.record.lifecycle = "READY";
-    mocks.record.runtime_status = "RUNNING";
-    mocks.record.last_error = "";
-    mocks.record.service = "agent-demo-agent";
-    const logsTitle = enAgentsMessages["provisioning.serviceLogs"] ?? "Service logs";
-
-    renderProvisioning(<AgentProvisioning agentId="agent-1" pane="service" />);
-
-    expect(screen.getByTestId("service-row").textContent).toBe("agent-demo-agent");
-    expect(screen.queryByText("Service actions")).toBeNull();
-    expect(screen.getByText(logsTitle)).toBeTruthy();
-  });
-
-  test.each([
-    [false, "provisioning.none"],
-    [true, "provisioning.activityWaitingService"],
-  ] as const)("reads the backend service expectation (%s)", (expectsService, messageKey) => {
+  test("renders the service row and logs without observing the workspace", () => {
     mocks.record.lifecycle = "READY";
     mocks.record.runtime_status = "RUNNING";
     mocks.record.last_error = "";
     mocks.record.workspace = "agent-demo-workspace";
-    mocks.record.expects_service = expectsService;
+    mocks.record.service = "agent-demo-agent";
+    const logsTitle = enAgentsMessages["provisioning.serviceLogs"] ?? "Service logs";
 
-    renderProvisioning(<AgentProvisioning agentId="agent-1" pane="service" />);
+    render(<AgentProvisioning agent={mocks.record} pane="service" />);
 
-    expect(screen.getByText(enAgentsMessages[messageKey] ?? messageKey)).toBeTruthy();
+    expect(screen.getByTestId("service-row").textContent).toBe("agent-demo-agent");
+    expect(screen.queryByText("Service actions")).toBeNull();
+    expect(screen.getByText(logsTitle)).toBeTruthy();
+    expect(mocks.observeWorkspace).not.toHaveBeenCalled();
+  });
+
+  test("waits for an expected service that has not been recorded", () => {
+    mocks.record.lifecycle = "READY";
+    mocks.record.runtime_status = "RUNNING";
+    mocks.record.last_error = "";
+    mocks.record.workspace = "agent-demo-workspace";
+
+    render(<AgentProvisioning agent={mocks.record} pane="service" />);
+
+    expect(screen.getByText(enAgentsMessages["provisioning.activityWaitingService"] ?? "")).toBeTruthy();
     expect(screen.queryByTestId("service-row")).toBeNull();
   });
 
@@ -210,48 +165,12 @@ describe("AgentProvisioning", () => {
       ],
     };
 
-    renderProvisioning(<AgentProvisioning agentId="agent-1" pane="workspace" />);
+    render(<AgentProvisioning agent={mocks.record} pane="workspace" />);
 
     expect(screen.getByTestId("workspace-row").textContent).toBe("agent-demo-workspace");
     expect(screen.getByText(enAgentsMessages["provisioning.workspaceSources"] ?? "Sources")).toBeTruthy();
     expect(screen.getByText("notes")).toBeTruthy();
     expect(screen.getByText("+2 / -1")).toBeTruthy();
+    expect(mocks.observeWorkspace).toHaveBeenCalledWith("agent-demo-workspace");
   });
 });
-
-const AGENT_METADATA: SchemaFieldMetadata = withTestResourceInventory({
-  types: {
-    AgentType: {
-      fields: {},
-      resource: {
-        query: testResourceQuery({ identity: { field: "id" }, fields: { "id": testQueryField("id", { scalar: "ID", filter: null }) }, axes: {}, sort: { default: [] } }),
-
-        schemaName: "console",
-        modelLabel: "agents.Agent",
-        appLabel: "agents",
-        modelName: "Agent",
-
-        roots: { detail: "agent", list: "agents" },
-        typeNames: {
-          node: "AgentType",
-          filter: "AgentFilter",
-          order: "AgentOrder",
-        },
-        capabilities: ["detail", "list"],
-
-
-        aggregateFields: [],
-
-
-      },
-    },
-  },
-});
-
-function renderProvisioning(children: ReactElement): ReturnType<typeof render> {
-  return render(
-    <ModelMetadataProvider metadata={AGENT_METADATA}>
-      {children}
-    </ModelMetadataProvider>,
-  );
-}

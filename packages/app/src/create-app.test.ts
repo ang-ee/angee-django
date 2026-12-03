@@ -2591,9 +2591,13 @@ test("a mount serves the mounted page in the borrowing app, which keeps its link
     await waitFor(() => expect(seen).toMatchObject({
       route: "desk.people", app: "desk", menu: "desk.people", apps: ["desk"], label: "Colleague",
       list: "/desk/people", record: "/desk/people/u1", staff: "/desk/staff/u2", other: "/desk/people/u3",
-      canonical: "/desk/people/u4",
+      canonical: "/core/principals/u4",
       filter: { resource: "iam.User", filter: { kind: { exact: "staff" } } },
     }));
+    await app.router.navigate({ to: "/desk/people/u4" });
+    await waitFor(() => expect(seen).toMatchObject({ route: "desk.people.record", canonical: "/desk/people/u4" }));
+    await app.router.navigate({ to: "/desk/people/u5" });
+    await waitFor(() => expect(seen).toMatchObject({ route: "desk.people.record", canonical: "/core/principals/u4" }));
     await app.router.navigate({ to: "/desk/home" });
     await waitFor(() => expect(seen).toMatchObject({
       route: "desk.home", app: "desk", menu: "desk", apps: ["desk"],
@@ -2605,7 +2609,7 @@ test("a mount serves the mounted page in the borrowing app, which keeps its link
     await waitFor(() => expect(seen).toMatchObject({
       route: "iam.users", app: "iam", menu: "iam.users", apps: ["iam"], label: undefined,
       list: "/iam/users", record: "/iam/users/u1", staff: "/desk/staff/u2", other: "/iam/users/u3",
-      canonical: "/iam/users/u4",
+      canonical: "/core/principals/u4",
       filter: undefined,
     }));
   } finally { root.unmount(); host.remove(); }

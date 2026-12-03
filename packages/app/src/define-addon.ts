@@ -91,6 +91,8 @@ export interface AddonRoute {
   resource?: string;
   /** Model displayed by a projection of an existing resource. */
   recordModel?: string;
+  /** This collection reads routed query filters for its declared resource or recordModel. */
+  acceptsQueryFilter?: true;
   /** Named shipped view selected by this collection route. */
   defaultResourceView?: string;
   /** Initial editable filter for this collection route. */

@@ -136,6 +136,8 @@ class InferenceBackend(OAuthConnectIntent, ImplBase):
     # runtime composes into the container env (see ``angee.agents.runtimes``). An
     # empty tuple means the backend declares no static-key runtime env.
     api_key_env: ClassVar[tuple[str, ...]] = ()
+    supports_native_chat: ClassVar[bool] = False
+    """Whether this backend provides the in-process model binding."""
     default_base_url: ClassVar[str] = ""
     transient_error_paths: ClassVar[tuple[str, ...]] = ()
     """Dotted vendor SDK transport failures in addition to the shared network types.
@@ -164,6 +166,11 @@ class InferenceBackend(OAuthConnectIntent, ImplBase):
         """Return the canonical configured endpoint; blank delegates to the SDK."""
 
         return normalize_endpoint(str(self.provider.base_url or self.default_base_url))
+
+    def native_model_handle(self, handle: str) -> str:
+        """Return the handle used by this backend's actual inference binding."""
+
+        return handle
 
     TRANSIENT_MODEL_ERRORS: ClassVar[tuple[type[ModelAPIError], ...]] = (
         ModelConnectionError,
@@ -216,6 +223,11 @@ class InferenceBackend(OAuthConnectIntent, ImplBase):
         if transient:
             return InferenceDiagnostic.TEMPORARY_FAILURE
         if isinstance(error, UnexpectedModelBehavior):
+            # Pydantic AI uses this generic exception for a length finish with no actionable output.
+            if error.message.startswith("Model token limit (") and (
+                ") exceeded before any response was generated." in error.message
+            ):
+                return InferenceDiagnostic.OUTPUT_LIMIT
             return InferenceDiagnostic.INVALID_RESPONSE
         return InferenceDiagnostic.REQUEST_FAILED
 

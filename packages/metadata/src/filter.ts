@@ -38,6 +38,37 @@ export class Filter {
     return null;
   }
   hasEntries(): boolean { return Object.keys(this.value).length > 0; }
+  /** Reject empty branches and filters that empty membership makes true for every row. */
+  isSubstantive(): boolean {
+    type Truth = boolean | "conditional" | "empty";
+
+    function combine(branches: Truth[], identity: boolean): Truth {
+      if (!branches.length || branches.includes("empty")) return "empty";
+      if (branches.includes(!identity)) return !identity;
+      return branches.includes("conditional") ? "conditional" : identity;
+    }
+
+    function evaluate(filter: QueryFilter): Truth {
+      return combine(Object.entries(filter).map(([field, operand]): Truth => {
+        if (field === "AND" || field === "OR") {
+          return combine((operand as readonly QueryFilter[]).map(evaluate), field === "AND");
+        }
+        if (field === "NOT") {
+          const branch = evaluate(operand as QueryFilter);
+          return typeof branch === "boolean" ? !branch : branch;
+        }
+        return combine(Object.entries(operand as QueryFilter).map(([operator, value]): Truth => {
+          if (Array.isArray(value) && value.length === 0 && (operator === "inList" || operator === "notInList")) {
+            return operator === "notInList";
+          }
+          return "conditional";
+        }), true);
+      }), true);
+    }
+
+    const truth = evaluate(this.value);
+    return truth === false || truth === "conditional";
+  }
   /** Read an AND-only projection through its declared field comparisons.
    * Authored transports with narrower Boolean syntax must reject OR/NOT rather
    * than silently dropping predicates while translating to typed inputs. */
