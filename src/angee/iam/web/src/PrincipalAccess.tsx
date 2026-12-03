@@ -61,19 +61,21 @@ export function PrincipalGrants({ grants, fetching, recordLabels = false, emptyC
   emptyContent?: React.ReactNode;
 }): React.ReactElement {
   const t = useIamT();
+  const references = React.useMemo(() => recordLabels ? grants.flatMap((row) =>
+    row.target_model && row.target_id ? [{ model: row.target_model, id: row.target_id }] : []) : undefined, [grants, recordLabels]);
   const columns = React.useMemo<readonly ListColumn<PrincipalGrantRow>[]>(() => [
     {
       field: "resource",
       header: t("principalAccess.target"),
       render: (row) => recordLabels && row.target_model && row.target_id
-        ? <RecordReference model={row.target_model} id={row.target_id} />
+        ? <RecordReference model={row.target_model} id={row.target_id} references={references} />
         : <AccessTarget row={row} />,
     },
     { field: "relation", header: t("principalAccess.relation") },
     { field: "source_label", header: t("principalAccess.source"), subline: "source" },
     { field: "direct", header: t("principalAccess.scope"), render: (row) => t(row.direct ? "principalAccess.direct" : "principalAccess.inherited") },
     { field: "caveat_name", header: t("principalAccess.condition") },
-  ], [recordLabels, t]);
+  ], [recordLabels, references, t]);
   return <RowsListView rows={grants} columns={columns} fetching={fetching} selectable={false} scope="local"
     presentation={recordLabels ? "embedded" : undefined}
     pageSize={recordLabels ? Math.max(grants.length, 1) : undefined}
