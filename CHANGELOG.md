@@ -10,6 +10,18 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.checklists`, `angee.workflows_checklists`, `@angee/checklists`: **A
+  closed record keeps the checks it was decided on.** A posted bill's token
+  moves on posting and the record is no longer checked, so every check read
+  "This changed after it was checked … Not settled" for ever.
+  `ChecklistMixin.checklist_closed_expression()` (default: no record is
+  closed) marks a record whose results are history: the status rule reads
+  them as recorded, not against its token, and the assessment and the
+  GraphQL type say `closed`. The bridge defines it for its subjects as "not in
+  `checklist_sweep_records()`", so a record its model no longer offers keeps
+  its last results. The record section says "The checks it was decided on".
+  **Consumer action:** a typed `ChecklistFields` fixture, and a row's
+  `checklist` read by `checklistFromRow`, carries `closed`.
 - `angee.tags`: **A reader who cannot tag sees only the tag categories that
   hold a tag.** The record tags widget showed every category's picker, empty
   ones included, also read-only, so a record shown to a reader opened on a

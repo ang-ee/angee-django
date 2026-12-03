@@ -1119,6 +1119,24 @@ def test_a_recording_checks_its_evidence_before_it_takes_the_records_lock(
     assert made == ["readable_records", "lock_subject_of"]
 
 
+def test_a_closed_record_keeps_its_results_as_recorded(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A record decided on its checks keeps them after its token moves: history, not stale."""
+
+    _record(world, "owner", "passed")
+    with system_context(reason="tests.checklists.closed"):
+        Inspection.objects.filter(pk=world.inspection.pk).update(name="Harbour crane, renamed")
+    moved = {item.key: (item.status, item.stale) for item in _assess(world, world.writer).items}
+    assert moved["owner"] == ("unresolved", True)
+
+    monkeypatch.setattr(Inspection, "checklist_closed_expression", classmethod(
+        lambda cls: models.ExpressionWrapper(models.Q(notes="Annual survey"), output_field=models.BooleanField()),
+    ))
+    closed = _assess(world, world.writer)
+    assert closed.closed and not closed.stale
+    assert {item.key: (item.status, item.stale) for item in closed.items}["owner"] == ("passed", False)
+    _assert_parity(world, world.writer)
+
+
 def test_edges_with_a_teardown_never_block_their_targets_deletion(db: None) -> None:
     del db
     assert not ChecklistEvidence.blocks_target_delete(Report)

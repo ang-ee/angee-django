@@ -99,6 +99,8 @@ class ChecklistType:
     detail: str
     complete: bool
     stale: bool
+    closed: bool
+    """Closed: its results are the checks it was decided on, read as recorded and no longer run again."""
     recorded_at: datetime | None
     groups: list[ChecklistGroupType]
     items: list[ChecklistItemType]
@@ -154,6 +156,7 @@ def _project(record: ChecklistMixin, *, evidence: bool, waiting: bool) -> Checkl
         detail=assessed.detail,
         complete=assessed.complete,
         stale=assessed.stale,
+        closed=assessed.closed,
         recorded_at=assessed.recorded_at,
         groups=[
             ChecklistGroupType(

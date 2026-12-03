@@ -212,6 +212,17 @@ class ChecklistRunSubject:
         transaction.on_commit(partial(request_sweep, cast(Any, cls)), robust=True)
 
     @classmethod
+    def checklist_closed_expression(cls) -> models.Expression | None:
+        """A record whose checklist no longer runs is closed: its last results are history, not stale.
+
+        The records :meth:`checklist_sweep_records` leaves out, a posted bill
+        say, keep the checks they were decided on after their token moves.
+        """
+
+        offered = cls.checklist_sweep_records().order_by().values("pk")
+        return models.ExpressionWrapper(~models.Q(pk__in=offered), output_field=models.BooleanField())
+
+    @classmethod
     def checklist_sweep_records(cls) -> models.QuerySet[Any]:
         """Return the records whose checklist may run: every record, unless the model narrows it.
 
