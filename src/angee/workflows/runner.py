@@ -33,7 +33,13 @@ from angee.workflows.states import (
     StepRunStatus,
 )
 from angee.workflows.steps import AttemptRecord, Fail, Retryable, StepMode, Superseded
-from angee.workflows.transactions import RETRYABLE_SQLSTATES, database_timeout, isolate_failure, sqlstate
+from angee.workflows.transactions import (
+    RETRYABLE_REASONS,
+    RETRYABLE_SQLSTATES,
+    database_timeout,
+    isolate_failure,
+    sqlstate,
+)
 
 logger = logging.getLogger(__name__)
 TICK_CANDIDATE_LIMIT = 1000
@@ -163,13 +169,15 @@ class Runner:
         each exception type along its cause chain, and its stacktrace keeps the trace.
         """
         retry_reason = failure.reader_reason if isinstance(failure, Retryable) else ""
+        # A retryable database failure is told to a reader in the engine's words, never the driver's.
+        database_reason = (
+            RETRYABLE_REASONS.get(sqlstate(failure) or "") if isinstance(failure, OperationalError) else None
+        )
         return AttemptRecord.failure(
-            retry_reason or exception_text(failure), diagnostic_error=exception_text(failure, diagnostic=True),
+            retry_reason or database_reason or exception_text(failure),
+            diagnostic_error=exception_text(failure, diagnostic=True),
             timed_out=isinstance(failure, SoftTimeLimitExceeded), retry_reason=retry_reason,
-            retryable=isinstance(failure, Retryable) or (
-                isinstance(failure, OperationalError)
-                and sqlstate(failure) in RETRYABLE_SQLSTATES
-            ),
+            retryable=isinstance(failure, Retryable) or database_reason is not None,
             stacktrace=traceback.format_exc(),
         )
 

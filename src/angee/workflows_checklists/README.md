@@ -201,9 +201,12 @@ one more task. Sweeps of one model run one at a time; a second waits its turn.
 A sweep stops at the worker's time budget and asks for another, which selects
 afresh.
 
-Narrow the records a sweep considers with `checklist_sweep_records()`, by a
-condition on the record's own columns. The default is every record that is not
-merged into another:
+Narrow the records whose checklist may run with `checklist_sweep_records()`,
+by a condition on the record's own columns. A sweep selects from it, and a
+refresh of one record starts no run for a record it leaves out, so a refresh
+asked for while a record was in and run after it left (a draft since posted,
+say) starts nothing; a run open at another token is still ended. The default
+is every record that is not merged into another:
 
 ```python
 @classmethod

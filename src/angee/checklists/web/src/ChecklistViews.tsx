@@ -224,9 +224,11 @@ export function ChecklistSection({ checklist, isFetching = false, error = null, 
   }, [checklist]);
   const open = rows.filter((item) => !isSettled(item));
   const settled = rows.filter(isSettled);
+  // `undefined` is unread and `null` read and absent: only a read checklist may say nothing was checked.
+  const loading = !checklist && !error && (isFetching || checklist === undefined);
   return <div className="space-y-4">
     {error ? <ErrorBanner description={error} /> : null}
-    {isFetching && !checklist ? <LoadingPanel loadingLabel={t("loading")} /> : null}
+    {loading ? <LoadingPanel loadingLabel={t("loading")} /> : null}
     <Alert tone={checklist?.stale ? "warning" : "info"} title={t(checklist?.stale ? "changed" : "title")}>
       {checklist?.stale ? t("changedHelp") : help ?? t("help")}
     </Alert>
@@ -247,7 +249,7 @@ export function ChecklistSection({ checklist, isFetching = false, error = null, 
           {showSettled ? <RowsListView rows={settled} columns={columns} scope="local" presentation="embedded" /> : null}
         </Collapsible.Panel>
       </Collapsible.Root> : null}
-    </> : <InlineEmpty label={t("noResults")} />}
+    </> : checklist === null && !loading ? <InlineEmpty label={t("noResults")} /> : null}
   </div>;
 }
 
