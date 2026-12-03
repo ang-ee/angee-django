@@ -60,6 +60,7 @@ from rebac import (
     SubjectRef,
     actor_context,
     current_actor,
+    evaluator_scope,
     generic_target,
     system_context,
     to_subject_ref,
@@ -3969,9 +3970,10 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 return None
             implementation = type(message).delivery_admission_kind.field.resolve_class(admission.key)
             # A delivery system scope must not grant its policy's recipient access.
+            # The empty context drops the evaluator scope with it, so the policy's reads share a fresh one.
             # A successful savepoint retains the guard's locks in the claim transaction.
             with transaction.atomic():
-                Context().run(implementation.admit, message, admission.context)
+                Context().run(evaluator_scope()(implementation.admit), message, admission.context)
         except DeliveryDeferred:
             return "deferred"
         except (ImproperlyConfigured, PermissionDenied, ValidationError, KeyError, TypeError):

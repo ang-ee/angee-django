@@ -1048,6 +1048,19 @@ data through REBAC, never a queryset bypass.
   elevate to create a row returns that row bound to the requesting actor, so
   callers continue under the original actor, never the elevated one. Its
   deliberate exceptions, each with its guard: merge and system mail (below).
+- **A reader's work outside a request opens its evaluator scope.** A GraphQL
+  operation has one. A task, a receiver that runs after commit and code
+  re-entered through an empty `contextvars.Context` have none, and REBAC then
+  compiles each read from the whole policy. A scope keeps what it decided
+  until it ends, so one scope serves one unit of work, never a loop over
+  records or readers. A unit that reads as another actor than its caller
+  opens a fresh `evaluator_scope()` each time, also inside a caller's scope:
+  one trigger admission, one person's mail,
+  and any callable handed to `Context().run`. Work that continues its
+  caller's keeps the caller's scope through
+  [`ensure_evaluator_scope`](../../src/angee/base/permissions.py), which opens
+  one only when none is current; a step body
+  ([`Runner._run_body`](../../src/angee/workflows/runner.py)) is the reference.
 - **Structural reads use Django's `_base_manager`, including in consumers.**
   It is the model's unscoped read manager (`Meta.base_manager_name`), with no
   REBAC scope and no audit row. Use it for membership predicates, existence

@@ -1,6 +1,7 @@
 """Startup declarations and request policy use their separate native authorities."""
 
 import os
+from contextvars import Context
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -8,6 +9,7 @@ import pytest
 from django.apps import AppConfig
 from django.db import models
 from django.test.utils import isolate_apps
+from rebac import current_evaluator, evaluator_scope
 from rebac.mixins import RebacModelBase
 from rebac.schema import parse_zed
 
@@ -19,6 +21,7 @@ from angee.base.permissions import (
     declared_rebac_schema,
     declared_schema_path,
     effective_rebac_definition,
+    ensure_evaluator_scope,
     purpose_read_holds,
 )
 from angee.graphql.access import is_gated_read_axis
@@ -259,3 +262,22 @@ def test_explicit_schema_rebinding_releases_the_held_parse(tmp_path):
     second = declared_rebac_schema(config)
     assert second is not first
     assert declared_rebac_schema(config) is second
+
+
+def test_a_unit_of_work_keeps_its_callers_evaluator_scope_and_opens_one_without():
+    @ensure_evaluator_scope()
+    def work():
+        return current_evaluator()
+
+    assert current_evaluator() is None
+    with ensure_evaluator_scope():
+        opened = current_evaluator()
+        assert opened is not None and work() is opened
+    assert current_evaluator() is None
+    with evaluator_scope() as held:
+        assert work() is held
+        # An empty context drops the caller's scope with everything else ambient; the work opens its own.
+        isolated = Context().run(work)
+        assert isolated is not None and isolated is not held
+    first, second = work(), work()
+    assert first is not None and second is not None and first is not second

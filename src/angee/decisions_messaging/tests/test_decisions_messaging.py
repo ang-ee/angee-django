@@ -26,7 +26,15 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models.signals import pre_save
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
+from rebac import (
+    RelationshipTuple,
+    actor_context,
+    current_evaluator,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+    write_relationships,
+)
 from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 
@@ -251,6 +259,26 @@ def test_a_question_is_mailed_to_its_deciders(world: Any) -> None:
     question = ask(world, world.reviewer)
     assert mail_decision(question.pk, "asked") == 2
     assert mailed(question) == [(world.reviewer.pk, "asked"), (world.admin.pk, "asked")]
+
+
+def test_each_persons_mail_reads_inside_an_evaluator_scope_of_its_own(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The task that mails has no scope, so each person's reads would compile the whole policy."""
+
+    seen: list[Any] = []
+    values = decision_mail.mail_values
+
+    def read(user: Any, content: dict[str, Any]) -> dict[str, Any]:
+        seen.append(current_evaluator())
+        return values(user, content)
+
+    monkeypatch.setattr(decision_mail, "mail_values", read)
+    question = ask(world, world.reviewer)
+    assert current_evaluator() is None
+    assert mail_decision(question.pk, "asked") == 2
+    first, second = seen
+    assert first is not None and second is not None and first is not second
 
 
 def test_a_holder_of_act_who_may_not_read_the_question_is_not_mailed(world: Any) -> None:
