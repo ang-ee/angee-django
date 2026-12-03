@@ -225,7 +225,9 @@ checklist itself.
 
 `@angee/checklists` registers the `checklist-<status>` tones and exports the
 `ChecklistFields` fragment, the record section, the status, categories and
-items columns and the legend. Each column reads the row's `checklist`
-selection; the categories column shows the server's groups in order, with their
+items columns and the legend. Each column selects and reads only the part of
+the row's `checklist` it renders, so a list asks for no item's evidence or
+waits; the record section selects the whole of it (`CHECKLIST_FIELDS`). The
+categories column shows the server's groups in order, with their
 labels. A list refreshes when its results change by naming
 `checklists.ChecklistResult` among its `relatedModels`.

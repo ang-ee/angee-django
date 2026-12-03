@@ -10,6 +10,15 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.jobs`: **Every task body runs inside one evaluator scope.** A task
+  had no REBAC evaluator scope unless its code opened one, so the permission
+  reads of any task that forgot compiled the whole policy each time. The
+  jobs addon now opens a scope around every task through Celery's
+  `task_prerun` and `task_postrun`, eager application included, and keeps a
+  scope that is already current. No task class changes, and jobs and
+  provenance stay independent. A scope keeps what it decided until it ends:
+  a task that walks many records or readers still opens a fresh one for
+  each, as the trigger drain, the checklist sweep and the decision mail do.
 - `angee.base`, `angee.workflows`, `angee.workflows_checklists`,
   `angee.decisions_messaging`, `angee.messaging`,
   `angee.knowledge_integrate_notion`: **A reader's work outside a request
