@@ -43,6 +43,7 @@ from angee.workflows.timeline import TimelineSelection
 from angee.workflows_checklists import autoconfig
 from angee.workflows_checklists import refresh as refresh_module
 from angee.workflows_checklists.refresh import ChecklistRunBusy, records_to_refresh, sweep_records
+from angee.workflows_checklists.signals import announce_after_check_run
 from angee.workflows_checklists.steps import UNCHECKED_DETAIL
 from angee.workflows_checklists.subjects import (
     REFRESH_TASK,
@@ -226,6 +227,53 @@ def test_an_answer_that_moves_the_token_ends_the_item_advanced_and_the_next_run_
     assert _history(survey)[-1] == {"title": ItemOutcome.DONE, "owner": ItemOutcome.DONE}
     assert _results(survey, "owner")[-1] == ("passed", "Owner on file.")
     assert completions[0] == first and set(completions[1:]) == {_token(survey)}
+
+
+def test_completion_is_announced_again_once_the_check_run_has_ended(world: Any) -> None:
+    survey = world.survey(owner_name="Harbour Board")
+    run_open: list[bool] = []
+
+    def receive(sender: Any, **facts: Any) -> None:
+        del sender, facts
+        run_open.append(any(not run.is_terminal for run in _runs(survey)))
+
+    checklist_completed.connect(receive, sender=Survey)
+    try:
+        _refresh(world, survey)
+        # A worker commits after each step, so the last result is announced before the map has collected.
+        assert _execute_item(world, survey, "title") and _execute_item(world, survey, "owner")
+        assert run_open == [True]
+        _execute(world, survey)
+    finally:
+        checklist_completed.disconnect(receive, sender=Survey)
+    (run,) = _runs(survey)
+    assert run.status == RunStatus.SUCCEEDED
+    # What the run's workflow blocks is free by the second announcement.
+    assert run_open == [True, False]
+
+
+def test_a_check_run_that_ends_with_the_checklist_incomplete_announces_nothing(
+    world: Any, completions: list[str],
+) -> None:
+    survey = world.survey()
+    first = _token(survey)
+    _refresh(world, survey)
+    _execute(world, survey)
+    _revise(survey, title="Harbour survey, second edition")
+    _refresh(world, survey)
+    ended, opened = _runs(survey)
+    assert (ended.status, opened.status) == (RunStatus.CANCELED, RunStatus.RUNNING)
+    assert completions == [first]
+
+
+def test_a_run_that_ends_reads_nothing_while_no_completion_has_a_receiver(world: Any) -> None:
+    survey = world.survey(owner_name="Harbour Board")
+    _refresh(world, survey)
+    _execute(world, survey)
+    (run,) = _runs(survey)
+    with CaptureQueriesContext(connection) as queries:
+        announce_after_check_run(WorkflowRun, run_id=run.pk, previous_status=RunStatus.RUNNING, status=run.status)
+    assert run.status == RunStatus.SUCCEEDED and not queries.captured_queries
 
 
 def test_an_answer_that_changes_nothing_finishes_at_its_token_and_is_not_asked_again(world: Any) -> None:

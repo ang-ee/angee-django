@@ -10,6 +10,27 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.checklists`: **The status rule checks each result's `read` and no
+  longer states part of it itself.** It used to check the record's
+  `target_read` once per record and, per result, `NOT EXISTS` over the
+  `evidence_hidden` scope, after proving that the effective policy still
+  read `target_read - evidence_hidden` (`read_decomposes`). Writing the
+  exclusion itself hid from the REBAC library that the evidence's read sits
+  under two exclusions, so the library compiled all of it for every result,
+  and it put the rule outside the library's guarantee that a stale fact may
+  deny and never grant. `read_decomposes`, the record gate and the
+  `target_read` and `evidence_hidden` scopes are removed; the policy file is
+  unchanged. Assessments, the checklist filters and the counts read the same
+  statuses from a smaller statement.
+- `angee.workflows_checklists`: **A completed checklist is announced again
+  once its check run has ended.** The checklist owner announces when the
+  last result commits, which in a check run is inside a step: receivers were
+  told while the run was still open and what its workflow `blocks` was still
+  blocked, and nothing told them again. The bridge now receives the engine's
+  `run_state_changed` and, when the root run of a subject's check workflow
+  ends, asks the owner to announce through `announce_completion`. A receiver
+  whose work waits for the run returns the first time and acts the second; a
+  run that ends with the checklist incomplete announces nothing.
 - `angee.decisions`, `angee.workflows`, `angee.workflows_checklists`: **A
   declared decision method can say what its caller needs.** A model names a
   guard for a method in `DecisionTargetMixin.decision_guards`: a method with
