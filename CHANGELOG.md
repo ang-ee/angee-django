@@ -15,8 +15,9 @@ live in code docstrings.
   reads it: the related record by name as a link, a choice by its label, a date
   in the reader's locale, an amount through the field's own widget with the
   values beside it, a flag as yes or no. The decision card and History both use
-  it; the decisions fragment's `FactValue` and History's own formatting are
-  gone, so History no longer prints public ids, stored tokens or ISO dates.
+  it, History for its statement lines and for the before and after of a change;
+  the decisions fragment's `FactValue` and History's two formatters are gone,
+  so History no longer prints public ids, stored tokens or ISO dates.
 - `@angee/ui`: **A form places its lines tab.** A `lines` group may also be a
   pane: `<Group lines pane="lines" label=…>` makes the editable lines that pane,
   in the group's declared place among the form's pane groups, after the

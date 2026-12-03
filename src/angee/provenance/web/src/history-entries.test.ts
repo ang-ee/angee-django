@@ -1,21 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { historyValue, statementVerb } from "./history-entries";
-
-describe("historyValue", () => {
-  test("renders missing and blank values as empty", () => {
-    expect(historyValue(null)).toEqual({ kind: "empty" });
-    expect(historyValue(undefined)).toEqual({ kind: "empty" });
-    expect(historyValue("")).toEqual({ kind: "empty" });
-  });
-
-  test("renders scalars as text and structures as JSON", () => {
-    expect(historyValue("Final title")).toEqual({ kind: "text", text: "Final title" });
-    expect(historyValue(3)).toEqual({ kind: "text", text: "3" });
-    expect(historyValue(false)).toEqual({ kind: "text", text: "false" });
-    expect(historyValue({ a: [1] })).toEqual({ kind: "json", text: JSON.stringify({ a: [1] }, null, 2) });
-  });
-});
+import { statementVerb } from "./history-entries";
 
 describe("statementVerb", () => {
   test("a first version asserts, a later applied version applies", () => {
