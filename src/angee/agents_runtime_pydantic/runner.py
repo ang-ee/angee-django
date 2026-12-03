@@ -20,7 +20,7 @@ from pydantic_ai import (
     RunContext,
 )
 from pydantic_ai.capabilities import AbstractCapability
-from pydantic_ai.exceptions import UsageLimitExceeded
+from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior, UsageLimitExceeded
 from pydantic_ai.messages import (
     BinaryContent,
     ModelMessage,
@@ -172,9 +172,6 @@ class PydanticAISessionRunner(SessionRunner):
                 "deferred_tool_results": deferred,
                 "usage_limits": limits,
             }
-            request_errors = (
-                await sync_to_async(catalogue_model.request_error_types)() if catalogue_model is not None else ()
-            )
             try:
                 if buffered_updates is None:
                     result: AgentRunResult[SessionOutput] | None = None
@@ -191,9 +188,11 @@ class PydanticAISessionRunner(SessionRunner):
                 return TurnOutcome(kind="failed", error=str(error))
             except UsageLimitExceeded:
                 return TurnOutcome(kind="failed", error="The agent reached its turn limit. Try a narrower question.")
-            except request_errors as error:
-                assert catalogue_model is not None
-                transient = await sync_to_async(catalogue_model.is_transient_error)(error)
+            except (ModelAPIError, UnexpectedModelBehavior) as error:
+                # Tool execution and journal delivery also run inside this boundary.
+                transient = (
+                    catalogue_model is not None and await sync_to_async(catalogue_model.is_transient_error)(error)
+                )
                 diagnostic = InferenceBackend.failure_diagnostic(error, transient=transient)
                 return TurnOutcome(kind="failed", error=diagnostic.message)
             if result is None:

@@ -806,6 +806,27 @@ def test_stream_sink_can_stop_the_native_model_loop() -> None:
     assert raised.value is stopped
 
 
+@pytest.mark.parametrize("bounded", [False, True])
+def test_native_tool_timeout_reaches_the_turn_owner(bounded: bool) -> None:
+    provider = apps.get_model("agents", "InferenceProvider")(backend_class="manual")
+    catalogue_model = apps.get_model("agents", "InferenceModel")(provider=provider, name="tool-timeout")
+    timeout = TimeoutError("Tool deadline elapsed.")
+
+    async def read_note() -> str:
+        """Read a note from a tool."""
+
+        raise timeout
+
+    with pytest.raises(TimeoutError) as raised:
+        async_to_sync(PydanticAISessionRunner()._run_async)(
+            prompt="Read the note.", history=[], deferred=None, instructions="",
+            inference_model=TestModel(call_tools=["read_note"]), catalogue_model=catalogue_model,
+            toolsets=[FunctionToolset([read_note])], limits=_usage_limits(), emit=lambda update: None,
+            deadline=monotonic() + 30, bounded=bounded,
+        )
+    assert raised.value is timeout
+
+
 def test_unsupported_approval_does_not_poison_native_model_history(
     capture_tasks: list[Any],
     monkeypatch: pytest.MonkeyPatch,
