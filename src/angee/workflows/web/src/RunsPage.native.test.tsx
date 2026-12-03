@@ -103,7 +103,6 @@ test("parent references and the child tab compose the existing scoped runs list"
   render(<RunStory run={runFixture({ parent_step: { id: "wsr_parent", run: { id: "wfr_parent" } } })}
     children={[runFixture({ id: "wfr_child", origin: "WORKFLOW" })]}
     onRequest={(request) => requests.push(request)} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Technical details" }));
   expect((await screen.findByRole("link", { name: "wfr_parent" })).getAttribute("href")).toBe("/workflows/runs/wfr_parent");
   fireEvent.click(await screen.findByRole("tab", { name: "Child runs" }));
   await waitFor(() => expect(requests.some(({ variables }) =>
@@ -156,7 +155,6 @@ test("a record waiter reads its watches on demand and follows the shared record 
 
 test("trigger origin links to its retained admission event", async () => {
   render(<RunStory run={runFixture({ origin: "TRIGGER", trigger_event: { id: "wte_review" } })} />);
-  fireEvent.click(await screen.findByRole("button", { name: "Technical details" }));
   expect(await screen.findByText("Trigger")).toBeTruthy();
   expect((await screen.findByRole("link", { name: "wte_review" })).getAttribute("href")).toBe("/workflows/trigger-events/wte_review");
 });
