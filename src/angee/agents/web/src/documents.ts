@@ -126,6 +126,24 @@ export function agentChatViewInput(view: AgentChatView): JsonObject {
 export const CHAT_AVAILABILITY_MODELS = ["agents.Agent", "agents.InferenceModel", "agents.InferenceProvider"] as const;
 export const AGENT_SESSION_MODEL = "agents.AgentSession";
 
+/** Fresh authorization evidence for the active, exact native session. */
+export const AgentSessionAccessDocument = graphql(`
+  query AgentSessionAccess($sessionId: ID!, $view: AgentViewAccessInput, $includeGrants: Boolean! = false, $grantOffset: Int! = 0) {
+    agent_session_access(session_id: $sessionId, view: $view, include_grants: $includeGrants, grant_offset: $grantOffset) {
+      subject
+      subject_type
+      subject_relation
+      current_view
+      grants @include(if: $includeGrants) {
+        id resource target_model target_id relation source_label direct caveat_name
+      }
+      next_grant_offset @include(if: $includeGrants)
+    }
+  }
+`);
+
+export type AgentSessionAccess = NonNullable<DocumentType<typeof AgentSessionAccessDocument>["agent_session_access"]>;
+
 /** Resolve the identity needed to open a readable session in the Sessions view. */
 export const AgentSessionRecordDocument = graphql(`
   query AgentSessionRecord($id: String!) {
