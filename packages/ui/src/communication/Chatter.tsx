@@ -33,7 +33,7 @@ import {
 } from "../runtime/route-href";
 import { ScrollArea } from "../ui/scroll-area";
 import { Tabs } from "../ui/tabs";
-import { useChatter, type ChatterReferenceTabs, type ChatterTab } from "./chatter-context";
+import { CHATTER_STRIP_WIDTH, useChatter, type ChatterReferenceTabs, type ChatterTab } from "./chatter-context";
 
 export interface ChatterProps {
   tabs?: readonly ChatterTab[];
@@ -52,7 +52,7 @@ export function Chatter({
   className,
 }: ChatterProps): React.ReactElement | null {
   const t = useUiT();
-  const { activeTab, collapsed, setActiveTab, setCollapsed, setReferenceTabs, widen } = useChatter();
+  const { activeTab, collapsed, fitPane, setActiveTab, setCollapsed, setReferenceTabs } = useChatter();
   const requested = useRouterState({
     select: (state) => {
       const search = state.location.search as Record<string, unknown>;
@@ -127,12 +127,14 @@ export function Chatter({
   const back = React.useCallback(() => {
     if (originTab) setActiveTab(originTab.id, {});
   }, [originTab, setActiveTab]);
-  // A drill-in that needs room to be read takes it when it opens.
-  const roomId = collapsed ? undefined : activeDrillIn?.id;
-  const room = collapsed ? undefined : activeDrillIn?.width;
+  // The pane has one width for the strip and one for each drill-in that declares its own. The tab
+  // the address names decides before the aside has adopted it, so a load fits the pane once.
+  const sized = resolvedTabs.find((tab) => tab.id === (requestedTabAvailable ? requestedId : active) && tab.strip === false && tab.width);
+  const showing = collapsed ? undefined : sized?.id ?? CHATTER_STRIP_WIDTH;
+  const preferredWidth = sized?.width;
   React.useEffect(() => {
-    if (roomId && room) widen(room);
-  }, [roomId, room, widen]);
+    fitPane(showing, preferredWidth);
+  }, [fitPane, preferredWidth, showing]);
   const [visit, setVisit] = React.useState<{ pathname: string; ids: readonly string[] }>({
     pathname: viewContext.pathname, ids: collapsed || !active ? [] : [active],
   });

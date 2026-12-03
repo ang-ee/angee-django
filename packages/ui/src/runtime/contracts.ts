@@ -228,7 +228,9 @@ export interface ChatterTabContent {
   target?: { model: string; references?: boolean };
   /**
    * The share of the window, in percent, a drill-in needs to be read (a document).
-   * The aside grows to it when the drill-in opens; a pane already wider stays.
+   * The drill-in then has a width of its own: the aside takes it when the drill-in
+   * opens and returns to the strip's when it closes, and a width the person sets
+   * for either is remembered in the browser.
    */
   width?: number;
   render?: (context: ChatterViewContext, selection?: ChatterSelection) => ReactNode;

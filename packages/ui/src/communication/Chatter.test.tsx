@@ -374,12 +374,14 @@ describe("a drill-in that takes references", () => {
     expect(await screen.findByText("Leaves the page")).toBeTruthy();
   });
 
-  test("the drill-in fills the pane and asks it for room when it opens", async () => {
-    const widen = vi.fn();
+  test("the drill-in fills the pane and has a width of its own beside the strip's", async () => {
+    window.localStorage.clear();
+    const state = { width: 26 };
+    const resize = vi.fn((percent: number) => { state.width = percent; });
     function Pane(): null {
       const { registerSecondaryController } = useChatter();
       React.useEffect(() => {
-        registerSecondaryController({ collapsed: false, ready: true, collapse: vi.fn(), expand: vi.fn(), toggle: vi.fn(), widen });
+        registerSecondaryController({ collapsed: false, ready: true, collapse: vi.fn(), expand: vi.fn(), toggle: vi.fn(), size: () => state.width, resize });
         return () => registerSecondaryController(null);
       }, [registerSecondaryController]);
       return null;
@@ -387,12 +389,13 @@ describe("a drill-in that takes references", () => {
     renderChatter({ containers: aside(FILE_DRILL_IN) }, { search: "?chatterTab=files.file&chatterTarget=fil_1", children: <Pane /> });
     const content = (await screen.findByText("File fil_1")).closest<HTMLElement>('[role="presentation"]');
     expect(content?.className).toContain("h-full");
-    await waitFor(() => expect(widen).toHaveBeenCalledWith(45));
-    // A strip tab asks for nothing.
-    widen.mockClear();
+    // The address names the drill-in, so the pane is fitted to it once, never to the strip first.
+    await waitFor(() => expect(resize).toHaveBeenCalledExactlyOnceWith(45));
+    // A strip tab returns the pane to the strip's width.
     fireEvent.click(screen.getByRole("tab", { name: "Comments" }));
     expect(await screen.findByText("Comments content")).toBeTruthy();
-    expect(widen).not.toHaveBeenCalled();
+    await waitFor(() => expect(resize).toHaveBeenLastCalledWith(26));
+    window.localStorage.clear();
   });
 
   test("a page's own default replaces the history entry", async () => {
