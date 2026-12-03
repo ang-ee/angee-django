@@ -354,7 +354,7 @@ function CloseSessionAction({ sessionId, disabled, onClosed }: {
 function NewConversationAction({ sessions }: { sessions: AcpSessionNavigation }): React.ReactElement {
   const t = useAgentsT();
   const running = useAuiState(({ thread }) => thread.isRunning);
-  return <ActionTrigger glyph="plus" disabled={!sessions.ready || running} onClick={sessions.create}>
+  return <ActionTrigger glyph="plus" disabled={!sessions.ready || running} onClick={() => { void sessions.create(); }}>
     {t("chat.newConversation")}
   </ActionTrigger>;
 }

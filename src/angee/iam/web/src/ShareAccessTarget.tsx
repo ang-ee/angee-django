@@ -20,8 +20,7 @@ export function ShareAccessTarget({ recipient, current }: {
   current?: { type: string; id: string };
 }): React.ReactElement | null {
   const t = useIamT();
-  const shareable = useShareTargets(recipient);
-  const currentModel = shareable.find((resource) => resource.resourceType === current?.type);
+  const { shareable, currentModel } = useShareTargets(recipient, current?.type);
   const options = shareable.filter((resource) => resource.roots.list)
     .map((resource) => ({ value: resource.modelLabel, label: titleCase(modelLabelSegment(resource.modelLabel)) }))
     .sort((left, right) => left.label.localeCompare(right.label) || left.value.localeCompare(right.value));
