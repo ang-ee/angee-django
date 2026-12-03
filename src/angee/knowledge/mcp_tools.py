@@ -57,6 +57,7 @@ def register(server: FastMCP) -> None:
                 operation="pages_by_pk",
                 name="read_page",
                 fields=("sqid", "title", "kind", _MARKDOWN, _BACKLINKS),
+                source_label="title",
                 id_arg="id",
                 tags=frozenset({ALWAYS_LOADED_TOOL_TAG}),
                 description="Read one page by its public id (sqid): title, kind, the markdown body with its "
@@ -66,6 +67,7 @@ def register(server: FastMCP) -> None:
                 operation="search_pages",
                 name="search_pages",
                 fields=("sqid", "title", "kind"),
+                source_label="title",
                 args=("vault", "query"),
                 limit_arg="first",
                 tags=frozenset({ALWAYS_LOADED_TOOL_TAG}),

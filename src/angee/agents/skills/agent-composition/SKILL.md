@@ -145,9 +145,11 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    The contributor can post and stop work. The creator manages sharing and closure.
    Committed direct grant and group membership changes refresh attached sessions.
    Earlier prompts stay with the conversation after a participant loses access.
-   Raw updates, replay and diagnostics require Inspect. Both ACP versions read
-   `AgentTurn.public_updates`, which discloses settled replies, safe tool status
-   and expressly published sources. A native `GraphQLTool` can opt into source
+   Both ACP versions use `AgentTurn.acp_projection` for live updates and
+   replay. Readers receive settled replies, safe tool status, expressly
+   published sources and a generic failure message. Inspect grants access to
+   reasoning, tool details and saved failure diagnostics. A native
+   `GraphQLTool` can opt into source
    publication with `result_metadata={"angee/sources": ("references", "queries")}`.
    Record links are filtered through the viewer's current source access. Each
    query link declares a non-empty private `requires_read` list of evidence

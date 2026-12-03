@@ -62,7 +62,7 @@ from angee.agents.constants import BUILTIN_MCP_ANGEE as BUILTIN_MCP_ANGEE
 from angee.agents.constants import HOME_AGENT_XREF, InferenceDeploymentApproval
 from angee.agents.context import admitted_view_context
 from angee.agents.grants import session_tool_catalogue, sync_resource_reader_grants
-from angee.agents.protocol import PUBLIC_SOURCES_META, message_id
+from angee.agents.protocol import PUBLIC_SOURCES_META, TURN_FAILURE_MESSAGE, message_id
 from angee.agents.reader_role import sync_resource_reader_role
 from angee.agents.resources import AgentResource
 from angee.agents.runners import TurnOutcome
@@ -3362,12 +3362,17 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         for _, position, update in self._project_updates(actor, after=after, inspection=False):
             yield position, update
 
-    def acp_updates(self, actor: Any, *, after: int = 0) -> tuple[bool, list[tuple[int, int, dict[str, Any]]]]:
-        """Return the audience and visible updates with first and last raw journal offsets."""
+    def acp_projection(
+        self, actor: Any, *, after: int = 0,
+    ) -> tuple[bool, list[tuple[int, int, dict[str, Any]]], str | None]:
+        """Return the audience, visible journal with raw offsets, and authorized failure text."""
 
         actor = self.require_access("read", actor)
         inspection = self.has_access("read__updates")
-        return inspection, list(self._project_updates(actor, after=after, inspection=inspection))
+        failure = None
+        if self.status == TurnStatus.FAILED:
+            failure = (self.error or TURN_FAILURE_MESSAGE) if self.has_access("read__error") else TURN_FAILURE_MESSAGE
+        return inspection, list(self._project_updates(actor, after=after, inspection=inspection)), failure
 
     def _project_updates(
         self, actor: Any, *, after: int, inspection: bool,
@@ -3646,7 +3651,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         on_success=save_state,
     )
     def mark_failed(self, message: str, *, usage: Mapping[str, int]) -> None:
-        """Persist a runtime-authored public failure message for this turn."""
+        """Persist a runtime-authored failure diagnostic for inspectors."""
 
         self.error = message
         self.usage = dict(usage)
