@@ -58,6 +58,14 @@ export interface HostAppearanceDefaults {
   colorScheme?: ColorSchemePreference;
   options?: ThemeOptionsEnvelope;
   fingerprint?: string;
+  /**
+   * The host's own options are still being read: where the appearance wears them (a
+   * person following the app default, or a locked app), keep that person's first paint
+   * and the boot cache until they arrive. Only the app's session frame
+   * sets it, from its host appearance source, which clears it when its read settles,
+   * fails or pauses; a build never does.
+   */
+  pending?: boolean;
 }
 
 export interface AppearanceState {
@@ -65,6 +73,8 @@ export interface AppearanceState {
   preferences: AppearancePreferences;
   /** Preferences being applied: the open draft, or the saved preferences. */
   currentPreferences: AppearancePreferences;
+  /** A draft is open: edits apply to it, not to the saved preferences, until Save, Discard or Reset closes it. */
+  drafting: boolean;
   dirty: boolean;
   effectiveThemeId: string | null;
   effectiveColorSchemePreference: ColorSchemePreference;
@@ -73,6 +83,8 @@ export interface AppearanceState {
   hostTheme: ThemeContribution | null;
   hostOptions?: ThemeOptionsEnvelope;
   effectiveOptions?: ThemeOptionsEnvelope;
+  /** The app's theme is locked here; the person's theme choice is kept but not applied. */
+  themeLocked: boolean;
   available: boolean;
   editable: boolean;
   resolvingIdentity: boolean;
@@ -107,7 +119,16 @@ export interface AppearancePreferenceRead {
  * @kind null
  * @reason Provider infrastructure: Appearance context.
  */
-export function AppearanceProvider({ children, host = DEFAULT_HOST }: { children: ReactNode; host?: HostAppearanceDefaults }): ReactNode {
+export function AppearanceProvider({ children, host = DEFAULT_HOST, themeLocked: lockRequested = false }: {
+  children: ReactNode;
+  host?: HostAppearanceDefaults;
+  /**
+   * The selected app locks the host theme: it and the host options win over the
+   * person's theme and options, which stay saved for other apps; their color scheme
+   * still applies. Only the app selection sets it, never the build defaults.
+   */
+  themeLocked?: boolean;
+}): ReactNode {
   const runtime = useAppRuntime();
   const auth = useRuntimeAuth();
   const userPreferences = useRuntimeUserPreferences();
@@ -118,7 +139,7 @@ export function AppearanceProvider({ children, host = DEFAULT_HOST }: { children
     }
     return entries;
   }, [runtime.themes]);
-  const saved = readAppearancePreferences(userPreferences.preferences);
+  const saved = useMemo(() => readAppearancePreferences(userPreferences.preferences), [userPreferences.preferences]);
   const preferences = saved.value;
   const [draft, setDraftState] = useState<AppearancePreferences | null>(null);
   // Commands share the latest draft even when React batches several edits.
@@ -134,37 +155,60 @@ export function AppearanceProvider({ children, host = DEFAULT_HOST }: { children
   const system = useSystemColorScheme();
   const hostThemeId = host.themeId ?? null;
   const hostTheme = hostThemeId ? catalogue.get(hostThemeId) ?? null : null;
-  const savedAppearance = resolveAppearance(preferences, saved.notice, catalogue, host, system);
-  const { effectiveThemeId, effectiveTheme, colorSchemePreference, colorScheme, effectiveTokens, effectiveOptions, notice } =
-    draft ? resolveAppearance(draft, null, catalogue, host, system) : savedAppearance;
-  let hostOptions: ThemeOptionsEnvelope | undefined;
-  if (hostTheme?.definition.options) {
+  // Each resolution is made once per input: the effects below key on what they hold, so a
+  // render that changes nothing neither applies the appearance again nor reads the boot cache.
+  const savedAppearance = useMemo(
+    () => resolvePreferredAppearance(preferences, saved.notice, catalogue, host, system, lockRequested),
+    [preferences, saved.notice, catalogue, host, system, lockRequested],
+  );
+  const { themeLocked } = savedAppearance;
+  // The boot cache holds the person's own choice in every app: a lock never replaces it there.
+  const ownAppearance = useMemo(
+    () => themeLocked ? resolvePreferredAppearance(preferences, saved.notice, catalogue, host, system, false) : savedAppearance,
+    [themeLocked, preferences, saved.notice, catalogue, host, system, savedAppearance],
+  );
+  const { effectiveThemeId, effectiveTheme, colorSchemePreference, colorScheme, effectiveTokens, effectiveOptions, notice, wearsHostOptions } = useMemo(
+    () => draft ? resolvePreferredAppearance(draft, null, catalogue, host, system, lockRequested) : savedAppearance,
+    [draft, catalogue, host, system, lockRequested, savedAppearance],
+  );
+  // One value per input, so the context value keeps its identity across renders that change nothing.
+  const hostOptions = useMemo<ThemeOptionsEnvelope | undefined>(() => {
+    if (!hostTheme?.definition.options) return undefined;
+    let resolved;
     try {
-      const resolved = resolveThemeOptions(hostTheme.definition, host.options);
-      hostOptions = { version: resolved.version, value: resolved.value };
+      resolved = resolveThemeOptions(hostTheme.definition, host.options);
     } catch {
-      const resolved = resolveThemeOptions(hostTheme.definition);
-      hostOptions = { version: resolved.version, value: resolved.value };
+      resolved = resolveThemeOptions(hostTheme.definition);
     }
-  }
+    return { version: resolved.version, value: resolved.value };
+  }, [hostTheme, host.options]);
 
   const resolvingIdentity = auth.status === "resolving";
+  const actorId = resolvingIdentity ? null : auth.user?.id ?? "anonymous";
+  // The person whose first paint is on the document: a change of person starts a new first paint.
+  const [paintedFor, setPaintedFor] = useState<string | null>(null);
+  // Every paint waits for identity. The host's own pending options hold only this person's first
+  // paint, and only where it wears them; later choices, a draft's included, apply at once.
+  const holdingPaint = resolvingIdentity
+    || (paintedFor !== actorId && host.pending === true && wearsHostOptions);
+  const holdingCache = resolvingIdentity || (host.pending === true && ownAppearance.wearsHostOptions);
   useEffect(() => {
-    if (resolvingIdentity) return;
+    if (holdingPaint) return;
     applyAppearanceRoot({ themeId: effectiveThemeId, colorScheme, tokens: effectiveTokens });
-  }, [colorScheme, effectiveThemeId, effectiveTokens, resolvingIdentity]);
+    setPaintedFor(actorId);
+  }, [actorId, colorScheme, effectiveThemeId, effectiveTokens, holdingPaint]);
 
   useEffect(() => {
-    if (resolvingIdentity) return;
+    if (holdingCache) return;
     writeAppearanceCache({
       schema: APPEARANCE_CACHE_SCHEMA,
       fingerprint: host.fingerprint ?? "",
       actorId: auth.user?.id ?? "anonymous",
-      themeId: savedAppearance.effectiveThemeId,
-      colorSchemePreference: savedAppearance.colorSchemePreference,
-      tokenLayers: savedAppearance.tokenLayers,
+      themeId: ownAppearance.effectiveThemeId,
+      colorSchemePreference: ownAppearance.colorSchemePreference,
+      tokenLayers: ownAppearance.tokenLayers,
     });
-  }, [auth.user?.id, savedAppearance, host.fingerprint, resolvingIdentity]);
+  }, [auth.user?.id, ownAppearance, host.fingerprint, holdingCache]);
 
   const update = useCallback(async (
     apply: (current: AppearancePreferences) => AppearancePreferences | undefined,
@@ -273,6 +317,7 @@ export function AppearanceProvider({ children, host = DEFAULT_HOST }: { children
   const value = useMemo<AppearanceState>(() => ({
     preferences,
     currentPreferences,
+    drafting: draft !== null,
     dirty,
     effectiveThemeId,
     effectiveColorSchemePreference: colorSchemePreference,
@@ -281,6 +326,7 @@ export function AppearanceProvider({ children, host = DEFAULT_HOST }: { children
     hostTheme,
     hostOptions,
     effectiveOptions,
+    themeLocked,
     available: userPreferences.available,
     editable: saved.writable,
     resolvingIdentity,
@@ -294,21 +340,27 @@ export function AppearanceProvider({ children, host = DEFAULT_HOST }: { children
     save,
     discard,
     reset,
-  }), [preferences, currentPreferences, dirty, effectiveThemeId, colorSchemePreference, colorScheme, effectiveTheme, hostTheme, hostOptions, effectiveOptions, userPreferences.available, saved.writable, resolvingIdentity, saving, error, notice, setTheme, setColorScheme, setOptions, openDraft, save, discard, reset]);
+  }), [preferences, currentPreferences, draft, dirty, effectiveThemeId, colorSchemePreference, colorScheme, effectiveTheme, hostTheme, hostOptions, effectiveOptions, themeLocked, userPreferences.available, saved.writable, resolvingIdentity, saving, error, notice, setTheme, setColorScheme, setOptions, openDraft, save, discard, reset]);
   return <AppearanceContext.Provider value={value}>{children}</AppearanceContext.Provider>;
 }
 
 /** Resolve both live appearance and the saved-only boot cache through one path. */
-function resolveAppearance(preferences: AppearancePreferences, notice: AppearanceState["notice"], catalogue: ReadonlyMap<string, ThemeContribution>, host: HostAppearanceDefaults, system: ColorScheme) {
+function resolvePreferredAppearance(preferences: AppearancePreferences, notice: AppearanceState["notice"], catalogue: ReadonlyMap<string, ThemeContribution>, host: HostAppearanceDefaults, system: ColorScheme, lockRequested: boolean) {
   const hostTheme = host.themeId ? catalogue.get(host.themeId) : undefined;
-  const selectedThemeId = preferences.themeId ?? host.themeId;
+  // A locked app theme replaces the person's theme and its options, never their scheme;
+  // the person's options are not in play, so their invalidity is no notice here.
+  const themeLocked = lockRequested && Boolean(host.themeId);
+  if (themeLocked && notice === "options-invalid") notice = null;
+  const selectedThemeId = themeLocked ? host.themeId : preferences.themeId ?? host.themeId;
   const selectedTheme = selectedThemeId ? catalogue.get(selectedThemeId) : undefined;
   if (selectedThemeId && !selectedTheme) notice ??= "theme-unavailable";
   const effectiveTheme = selectedTheme ?? hostTheme ?? null;
   const effectiveThemeId = effectiveTheme?.definition.id ?? null;
   const colorSchemePreference = preferences.colorScheme ?? host.colorScheme ?? "system";
   const colorScheme = colorSchemePreference === "system" ? system : colorSchemePreference;
-  const requestedOptions = preferences.themeId === undefined ? host.options : preferences.options;
+  // A locked app, or a person following the app default, wears the host's options; any other choice wears its own.
+  const wearsHostOptions = themeLocked || preferences.themeId === undefined;
+  const requestedOptions = wearsHostOptions ? host.options : preferences.options;
   let tokenLayers: ThemeTokenLayers = { shared: {}, light: {}, dark: {} };
   let effectiveOptions: ThemeOptionsEnvelope | undefined;
   if (effectiveTheme) {
@@ -323,7 +375,7 @@ function resolveAppearance(preferences: AppearancePreferences, notice: Appearanc
     if (effectiveTheme.definition.options) effectiveOptions = { version: resolved.version, value: resolved.value };
   }
   const effectiveTokens = { ...tokenLayers.shared, ...tokenLayers[colorScheme] };
-  return { effectiveThemeId, effectiveTheme, colorSchemePreference, colorScheme, tokenLayers, effectiveTokens, effectiveOptions, notice };
+  return { effectiveThemeId, effectiveTheme, colorSchemePreference, colorScheme, tokenLayers, effectiveTokens, effectiveOptions, notice, themeLocked, wearsHostOptions };
 }
 
 /**

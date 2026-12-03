@@ -1,17 +1,19 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render, renderHook, screen } from "@testing-library/react";
+import { render, renderHook, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   listProps: [] as Record<string, unknown>[],
   queryOptions: null as Record<string, unknown> | null,
   queryVariables: undefined as Record<string, unknown> | undefined,
+  error: null as Error | null,
   record: { assignment_subject: "auth/user:usr_alice" } as Record<string, unknown> | null,
 }));
 
-vi.mock("@angee/refine", () => ({
+vi.mock("@angee/refine", async (original) => ({
+  ...await original<typeof import("@angee/refine")>(),
   useAuthoredQuery: (
     _document: unknown,
     variables: Record<string, unknown> | undefined,
@@ -60,19 +62,16 @@ vi.mock("@angee/refine", () => ({
         },
       },
       isFetching: false,
-      error: null,
+      error: mocks.error,
     };
   },
 }));
 
-vi.mock("@angee/ui", () => {
+vi.mock("@angee/ui", async (original) => {
   return {
+    ...await original<typeof import("@angee/ui")>(),
     Code: ({ children }: { children?: ReactNode }) => <code>{children}</code>,
     SectionHeading: ({ label, count }: { label: ReactNode; count?: number }) => <h3>{label} {count}</h3>,
-    createNamespaceT: (
-      _namespace: string,
-      fallback: Record<string, string>,
-    ) => () => (key: string) => fallback[key] ?? key,
     InlineEmpty: ({ label }: { label: ReactNode }) => <div>{label}</div>,
     RowsListView: (props: Record<string, unknown>) => {
       mocks.listProps.push(props);
@@ -94,9 +93,9 @@ describe("principal access tab", () => {
     mocks.listProps = [];
     mocks.queryOptions = null;
     mocks.queryVariables = undefined;
+    mocks.error = null;
     mocks.record = { assignment_subject: "auth/user:usr_alice" };
   });
-  afterEach(cleanup);
 
   test("offers the shared record tab", () => {
     expect(renderHook(() => usePrincipalAccessRecordTab()).result.current?.id).toBe("access");
@@ -129,6 +128,15 @@ describe("principal access tab", () => {
     const rendered = render(<PrincipalAccessTab />);
     expect(mocks.queryOptions?.enabled).toBe(false);
     expect(rendered.getByText("This record has no authorization principal.")).toBeTruthy();
+  });
+
+  test("reports the platform-admin refusal once and omits the private sections", () => {
+    mocks.error = new Error("Platform admin permission required.");
+    const rendered = render(<PrincipalAccessTab />);
+    expect(rendered.getByRole("alert").textContent).toContain(mocks.error.message);
+    expect(mocks.queryOptions).toMatchObject({ enabled: true, errorNotification: false });
+    expect(mocks.listProps).toHaveLength(0);
+    expect(rendered.queryByRole("heading", { name: /Roles|Grants|Permissions/ })).toBeNull();
   });
 
   test("keeps its sections loading, with no copy, while the enclosing record is unresolved", () => {

@@ -2,6 +2,16 @@
 {# variables, then include the one shared manifest body. The include path resolves #}
 {# from the template root that holds copier.yml, as Copier resolves includes. #}
 {% set stack_flavor = "framework" %}
+{# Storybook and the Playwright services belong to framework development. #}
+{% set dev_tools = "true" %}
+{% set mailpit_smtp_target = "1025" %}
+{% set mailpit_smtp_url = "smtp://127.0.0.1:${ports.mailpit_smtp}" %}{% if runtime_mode == "docker" %}{% set mailpit_smtp_url = "smtp://mailpit:"|add:mailpit_smtp_target %}{% endif %}
+{# A fresh host gets a first administrator at provision, as staging's does. #}
+{% set bootstrap_admin = "true" %}
+{# Every chain authors the project history (and adopts a database whose history has no files); review and commit what it wrote. #}
+{% set author_history = "true" %}
+{# Its host runs with DEBUG (settings.yaml), so in process mode its localhost UI address is its public origin for request-less links. #}
+{% set localhost_public_origin = "true" %}
 {% set container_project_dir = "/app" %}
 {% set ingress_domain_value = ingress_domain %}
 {# The OPERATOR owns path-input translation (copierx.ResolvePathInputs): every render #}

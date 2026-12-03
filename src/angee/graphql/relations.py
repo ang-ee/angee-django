@@ -1,8 +1,17 @@
-"""Guard-aware relation fields for Strawberry-Django schemas."""
+"""Guard-aware relation fields for Strawberry-Django schemas.
+
+SQL guards resolve scopes lazily at compilation throughout this module. This
+keeps declarations and optimizer probes query-free, and avoids copying complete
+permission graphs for unused aliases. A used record-reference read guard resolves
+its represented content types in one bounded statement per compile, counted by
+statement budgets, as Django's GenericRelation resolves content types while
+compiling. Permission scopes may also read their witnesses. Neither these reads
+nor their answers are cached across compilations.
+"""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from typing import Any, Self, cast
 
 import strawberry
@@ -28,7 +37,7 @@ from angee.base.models.refs import RecordRefMixin
 from angee.base.permissions import relation_read_queryset
 from angee.base.prefetch import prefetched, prefetched_objects
 from angee.base.refs import RecordRef
-from angee.graphql.ids import PublicID, optional_public_id, to_public_id
+from angee.graphql.ids import PublicID, optional_public_id, require_public_id, to_public_id
 from angee.graphql.introspection import FieldPathError, fields_for_path, is_to_one_relation
 from angee.graphql.node import AngeeNode
 
@@ -86,69 +95,54 @@ class _ActorScopedSubquery(models.Expression):
         return []
 
 
-class _RecordReferenceAccess(models.Expression):
-    """Read retained targets independently of the edge's current write admissions.
+def with_record_reference_access(queryset: models.QuerySet[Any]) -> models.QuerySet[Any]:
+    """Annotate references with read guards for their represented target types.
 
-    Discover represented content types when SQL is compiled, so declaration and
-    optimizer probes remain query-free. Only represented tables join the guard;
-    evidence edges need no target relations in their own permission definition.
-    The source queryset stays outside the expression tree like the lazy scopes
-    above; the two pointer columns participate in Django's native alias relabeling.
+    Retained targets remain readable independently of the edge's current write
+    admissions; only tables represented in this source population participate.
+    Declarations and optimizer probes perform no reads, even for nonempty sources.
     """
+
+    if not issubclass(queryset.model, RecordRefMixin):
+        raise ImproperlyConfigured("Record-reference access requires RecordRefMixin.")
+    return queryset.annotate(_angee_record_readable=_RecordReferenceAccess(queryset))
+
+
+class _RecordReferenceAccess(models.Expression):
+    """Resolve represented target types and their live read scopes only when used."""
 
     contains_subquery = True
 
     def __init__(self, queryset: models.QuerySet[Any]) -> None:
         super().__init__(output_field=models.BooleanField())
         self.queryset = queryset
-        reference = queryset.model.record_ref_field()
-        self.content_type_field = reference.ct_field
-        self.key_field = queryset.model._meta.get_field(reference.fk_field)
-        if not isinstance(self.key_field, models.Field):
+        self.reference = cast(type[RecordRefMixin], queryset.model).record_ref_field()
+        key_field = queryset.model._meta.get_field(self.reference.fk_field)
+        if not isinstance(key_field, models.Field):
             raise ImproperlyConfigured("A record reference must store its object id in a forward field.")
-        self.columns = [models.F(reference.ct_field), models.F(reference.fk_field)]
-
-    def get_source_expressions(self) -> list[Any]:
-        return self.columns
-
-    def set_source_expressions(self, expressions: Sequence[Any]) -> None:
-        self.columns = list(expressions)
+        self.key_field = key_field
 
     def as_sql(self, compiler: Any, connection: Any) -> tuple[str, Any]:
-        rows = self.queryset
-        if isinstance(rows, RebacQuerySet):
-            rows = rows.scoped_for_aggregate()
+        rows = self.queryset.scoped_for_aggregate() if isinstance(self.queryset, RebacQuerySet) else self.queryset
         content_types = ContentType.objects.filter(
-            pk__in=rows.order_by().values(self.content_type_field),
+            pk__in=rows.order_by().values(self.reference.ct_field),
         ).order_by("app_label", "model")
         readable = models.Q()
         for content_type in content_types:
             model = content_type.model_class()
             if model is None or model_resource_type(model) is None:
                 continue
-            keys = (
-                relation_read_queryset(model, self.queryset)
-                .order_by()
-                .annotate(
-                    _angee_reference_key=Cast("pk", output_field=self.key_field),
-                )
+            keys = relation_read_queryset(model, self.queryset).annotate(
+                _angee_reference_key=Cast("pk", output_field=self.key_field),
             )
             readable |= models.Q(
-                Exact(self.columns[0], models.Value(content_type.pk)),
-                In(self.columns[1], _ActorScopedSubquery(keys, "_angee_reference_key")),
+                Exact(models.F(self.reference.ct_field), models.Value(content_type.pk)),
+                In(models.F(self.reference.fk_field), _ActorScopedSubquery(keys, "_angee_reference_key")),
             )
         expression = (
-            models.ExpressionWrapper(readable, output_field=self.output_field) if readable else models.Value(False)
+            models.ExpressionWrapper(readable, output_field=models.BooleanField()) if readable else models.Value(False)
         )
         return compiler.compile(expression.resolve_expression(compiler.query))
-
-
-def with_record_reference_access(queryset: models.QuerySet[Any]) -> models.QuerySet[Any]:
-    """Annotate generic references with their targets' current read policy."""
-
-    if not issubclass(queryset.model, RecordRefMixin):
-        raise ImproperlyConfigured("Record-reference access requires RecordRefMixin.")
-    return queryset.annotate(_angee_record_readable=_RecordReferenceAccess(queryset))
 
 
 def readable_record_references(queryset: models.QuerySet[Any]) -> models.QuerySet[Any]:
@@ -342,7 +336,7 @@ def _actor_scoped_to_one_resolver(field_name: str) -> Callable[[models.Model], A
             cached = root._state.fields_cache.get(field.name, _UNCACHED)
             if cached is None:
                 return None
-            if cached is not _UNCACHED and getattr(cached, "_rebac_actor", None) == actor:
+            if cached is not _UNCACHED and cached.actor() == actor:
                 return cached
 
         related_model = field.related_model
@@ -402,6 +396,39 @@ def actor_scoped_to_many(field_name: str) -> Any:
     Without an actor, the native related queryset resolves ambient scope.
     """
 
+    return strawberry_django.field(
+        resolver=_actor_scoped_to_many_resolver(field_name),
+        field_name=field_name,
+        prefetch_related=[_guarded_relation_prefetch(field_name)],
+    )
+
+
+def actor_scoped_public_ids(field_name: str) -> Any:
+    """Return a to-many relation as the public ids of the rows the reader may read.
+
+    The many-valued counterpart of :func:`actor_scoped_public_id`: it shares
+    :func:`actor_scoped_to_many`'s guarded prefetch, prefetched-rows check and
+    per-row scoped fallback, and projects only each readable row's public id, the
+    value a console form's relation picker edits through the resource's write
+    backend.
+    """
+
+    resolve = _actor_scoped_to_many_resolver(field_name)
+
+    def resolve_public_ids(root: models.Model) -> list[PublicID]:
+        related_model = cast(type[models.Model], root._meta.get_field(field_name).related_model)
+        return [require_public_id(related_model, row.pk) for row in resolve(root)]
+
+    return strawberry_django.field(
+        resolver=resolve_public_ids,
+        field_name=field_name,
+        prefetch_related=[_guarded_relation_prefetch(field_name)],
+    )
+
+
+def _actor_scoped_to_many_resolver(field_name: str) -> Callable[[models.Model], Any]:
+    """Build the shared to-many resolver: actor-stamped prefetched rows, else a scoped read."""
+
     def resolve(root: models.Model) -> Any:
         field = root._meta.get_field(field_name)
         related_model = field.related_model
@@ -411,7 +438,7 @@ def actor_scoped_to_many(field_name: str) -> Any:
         actor = current_actor()
         rows = prefetched_objects(root, field_name)
         if actor is not None and rows is not None:
-            if all(getattr(row, "_rebac_actor", None) == actor for row in rows):
+            if all(row.actor() == actor for row in rows):
                 # Returning an evaluated list preserves the prefetch; a queryset
                 # would be cloned by Strawberry's relation ordering machinery.
                 return rows
@@ -428,8 +455,4 @@ def actor_scoped_to_many(field_name: str) -> Any:
         # ordinary prefetch queryset; its evaluated cache cannot answer a new read.
         return related_queryset.with_action("read")
 
-    return strawberry_django.field(
-        resolver=resolve,
-        field_name=field_name,
-        prefetch_related=[_guarded_relation_prefetch(field_name)],
-    )
+    return resolve

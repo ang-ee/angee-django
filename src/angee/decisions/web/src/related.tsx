@@ -4,9 +4,8 @@ import {
   type ChatterViewContext, type ContainerChild, type RelatedGroupContent, type RelatedGroupLabel,
 } from "@angee/ui";
 import { useMemo, type ReactElement } from "react";
-import * as v from "valibot";
 
-import { DecisionContextSchema } from "./DecisionContext";
+import { contextRecords, parseDecisionContext } from "./DecisionContext";
 import { DECISION_MODEL, DECISION_MODELS, DecisionDocument, RecordDecisionsDocument } from "./documents.console";
 import { enDecisionsMessages, useDecisionsT } from "./i18n";
 
@@ -36,8 +35,7 @@ function DecisionConcernsGroup({ context, label }: { context: ChatterViewContext
   const t = useDecisionsT();
   const query = useDecisionRead(recordId(context));
   const decision = query.data?.decisions_by_pk;
-  const parsed = v.safeParse(DecisionContextSchema, decision?.context);
-  const references = parsed.success ? [...parsed.output.references, ...parsed.output.facts.flatMap((fact) => fact.evidence)] : [];
+  const references = useMemo(() => contextRecords(parseDecisionContext(decision?.context)), [decision?.context]);
   const records = decision?.records.flatMap((record) => record.record_model && record.record_id
     ? [{ model: record.record_model, id: record.record_id, label: references.find((reference) => reference.id === record.record_id)?.label || undefined }]
     : []) ?? [];

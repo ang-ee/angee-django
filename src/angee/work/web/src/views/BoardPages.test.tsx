@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render } from "@testing-library/react";
+import { render } from "@testing-library/react";
 import * as React from "react";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   listProps: null as Record<string, unknown> | null,
@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@angee/projects", () => ({
   TASK_MODEL: "projects.Task",
+  TASKS_OUTSIDE_TEMPLATES: { in_template: { exact: false } },
   TaskBoardSurface: ({ children }: { children?: React.ReactNode }) => (
     <>{children}</>
   ),
@@ -68,10 +69,6 @@ vi.mock("../cycle-actions", () => ({
   CycleCloseControl: () => null,
 }));
 
-vi.mock("../i18n", () => ({
-  useWorkT: () => (key: string) => key,
-}));
-
 vi.mock("../removed-tasks", () => ({
   RemovedTasks: (props: Record<string, unknown>) => {
     mocks.removedProps = props;
@@ -89,8 +86,6 @@ beforeEach(() => {
   mocks.params = { queueId: "que_eng", id: "cyc_7" };
 });
 
-afterEach(cleanup);
-
 describe("work board stage lanes", () => {
   test("offers the queue's removed tasks beside its board", () => {
     render(<QueueBoardPage />);
@@ -99,17 +94,18 @@ describe("work board stage lanes", () => {
 
   test("links the board to its queue's settings record instead of leaving Work, and names its crumb", () => {
     const { getByRole } = render(<QueueBoardPage />);
-    expect(getByRole("link", { name: "queue.settings" }).getAttribute("href")).toBe("/work/queues/que_eng");
+    expect(getByRole("link", { name: "Queue settings" }).getAttribute("href")).toBe("/work/queues/que_eng");
     expect(mocks.leafLabel).toBe("Engineering");
   });
 
-  test("keeps triage and duplicate stages out of both planning boards", () => {
+  test("keeps triage and duplicate stages, and template tasks, out of both planning boards", () => {
     // System stages are excluded by the LANE filters only: `stage` is an ID
     // comparison on the wire, so a nested stage.category baseFilter is not
     // expressible — rows in system stages simply have no lane to render in.
     const queue = render(<QueueBoardPage />);
     expectBoardStageScope(mocks.listProps, {
       queue: { exact: "que_eng" },
+      in_template: { exact: false },
     });
     queue.unmount();
 
@@ -117,6 +113,7 @@ describe("work board stage lanes", () => {
     expectBoardStageScope(mocks.listProps, {
       queue: { exact: "que_eng" },
       cycle: { exact: "cyc_7" },
+      in_template: { exact: false },
     });
   });
 });
@@ -130,6 +127,7 @@ function expectBoardStageScope(
     field: "stage",
     rankField: "sort_order",
     rankInputField: "task_order",
+    foldField: "fold",
     filters: [
       { field: "queue", operator: "eq", value: "que_eng" },
       { field: "is_system", operator: "eq", value: false },

@@ -1,6 +1,8 @@
 """Source models for Angee identity.
 
-Pure identity: the swappable ``User`` and its manager. The OAuth connection
+Pure identity: the swappable ``User`` and its manager. Its account actions are
+an open set (``User.account_actions``); ``iam_messaging`` adds the emailed
+sign-in link. The OAuth connection
 substrate (``OAuthClient``/``ExternalAccount``/``Credential``) is owned by
 ``integrate``; OIDC login fields are contributed onto that OAuth client by
 ``iam_integrate_oidc``. Everyone signed in reads a person's name; restricted
@@ -15,14 +17,16 @@ from __future__ import annotations
 import logging
 import re
 import secrets
-from collections.abc import Mapping
+from collections.abc import Callable, Iterable, Mapping
 from copy import copy
+from functools import partial
 from typing import Any, ClassVar, Self, cast
 
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.auth.base_user import AbstractBaseUser, BaseUserManager
 from django.contrib.auth.hashers import UNUSABLE_PASSWORD_PREFIX
+from django.contrib.auth.password_validation import validate_password
 from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core import checks
 from django.core.exceptions import ValidationError
@@ -30,6 +34,8 @@ from django.db import IntegrityError, models, transaction
 from django.db.models import Exists, F, OuterRef, Q, TextField
 from django.db.models.functions import Cast
 from django.utils import timezone
+from django.utils.crypto import constant_time_compare
+from django.views.decorators.debug import sensitive_variables
 from rebac import (
     ObjectRef,
     PermissionDenied,
@@ -51,6 +57,7 @@ from rebac.permissions_mixin import RebacPermissionsMixin
 from rebac.resources import model_resource_type
 from rebac.roles import ROLE_RELATION
 
+from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part, require_unpadded_address
 from angee.base.exceptions import DomainError
 from angee.base.fields.state import StateField
 from angee.base.identity import canonical_subject_ref
@@ -60,6 +67,7 @@ from angee.base.models.identity import PublicIdentity, instance_from_public_id
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.roles import role_anchor
 from angee.base.querysets import AngeeQuerySet
+from angee.base.signals import publish_change
 from angee.iam.events import person_created
 from angee.iam.identity import user_label
 from angee.iam.roles import protected_account_holders
@@ -77,7 +85,7 @@ IAMKind = role_anchor("iam/kind", name="IAMKind")
 IAMProtected = role_anchor("iam/protected", name="IAMProtected")
 
 PROTECTED_ACCOUNT_MESSAGE = "This account is protected: it is your own, staff, a superuser, or holds an elevated role."
-"""Refusal shared by every account verb and by generic updates of protected accounts."""
+"""Refusal for account operations that retain full protected-account restrictions."""
 
 logger = logging.getLogger(__name__)
 
@@ -89,7 +97,7 @@ def bounded_limit(limit: int, *, maximum: int = VISIBLE_PEOPLE_MAX_LIMIT) -> int
 
 
 def _require_confirmed(confirmed: bool, message: str) -> None:
-    """Refuse an account verb its caller did not explicitly confirm."""
+    """Refuse an account action its caller did not explicitly confirm."""
 
     if confirmed is not True:
         raise ValidationError({"confirmed": message})
@@ -162,6 +170,7 @@ class Group(AngeeDataModel, concrete=True):
                 caveat_name=caveat_name,
                 caveat_context=caveat_context,
             )
+            publish_change(self, action="update", update_fields=())
 
     def remove_member(self, subject: str, *, caveat_name: str = "") -> bool:
         """Revoke an exact direct membership, allowing a stale user subject."""
@@ -169,13 +178,14 @@ class Group(AngeeDataModel, concrete=True):
         if not self.has_access("write"):
             raise PermissionDenied("Write access to the IAM group is required.")
         with transaction.atomic():
-            return bool(
-                revoke_membership(
-                    subject=self.member_subject(subject, require_existing=False),
-                    container=self,
-                    caveat_name=caveat_name,
-                )
+            removed = revoke_membership(
+                subject=self.member_subject(subject, require_existing=False),
+                container=self,
+                caveat_name=caveat_name,
             )
+            if removed:
+                publish_change(self, action="update", update_fields=())
+            return bool(removed)
 
 
 class UserKind(models.TextChoices):
@@ -186,12 +196,13 @@ class UserKind(models.TextChoices):
 
 
 class UserAccountAction(models.TextChoices):
-    """Account verbs run on another person's account, each named by its Zed permission."""
+    """IAM's own account actions, each named by its Zed permission; ``User.account_actions`` offers them."""
 
     SET_ACTIVE = "set_active", "Set active"
     RENAME = "rename", "Rename"
     RESET_PASSWORD = "reset_password", "Reset password"
     ISSUE_PASSWORD = "issue_password", "Issue password"
+    SET_PASSWORD = "set_password", "Set password"
 
 
 class AccountExists(DomainError):
@@ -283,10 +294,11 @@ class UserQuerySet[UserT: User](AngeeQuerySet[UserT]):
         Staff, superusers and effective members of IAM's ``iam/protected`` Zed
         set — platform admins plus every elevated role a consumer unions into
         its ``member`` permission — are protected from every actor; an actor's
-        own account is protected from that actor. Account verbs, generic
-        updates by non-administrators and view-as share this one rule. Staff is
+        own account is protected from that actor. Generic updates and Set password
+        admit administrators (Set password still refuses self); the other account
+        actions and view-as refuse every protected account. Staff is
         a restricted field (``read__is_staff``): within the reach of preview,
-        updates and the account verbs, IAM's Zed tells ``actor`` which accounts are
+        updates and the account actions, IAM's Zed tells ``actor`` which accounts are
         not staff (``nonstaff_account``), and every other account counts as
         protected, so the rule fails closed. A system caller (no actor) reads the
         column directly.
@@ -303,6 +315,12 @@ class UserQuerySet[UserT: User](AngeeQuerySet[UserT]):
             condition |= Q(pk__isnull=False)
         elif holders:
             condition |= Q(pk__in=sorted(holders))
+        own = self.own_account_condition(actor)
+        return condition | own if own is not None else condition
+
+    def own_account_condition(self, actor: Any = None) -> Q | None:
+        """Match a concrete user's account; ``None`` means the subject is not a user."""
+
         subject = to_subject_ref(actor) if actor is not None else None
         if (
             subject is not None
@@ -310,8 +328,8 @@ class UserQuerySet[UserT: User](AngeeQuerySet[UserT]):
             and not subject.optional_relation
             and subject.subject_id not in {"", "*"}
         ):
-            condition |= Q(pk=subject.subject_id)
-        return condition
+            return Q(pk=subject.subject_id)
+        return None
 
     def unprotected(self, actor: Any = None) -> Self:
         """Exclude the accounts :meth:`protection_condition` protects from ``actor``."""
@@ -373,22 +391,33 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
 
     @classmethod
     def normalize_email(cls, email: str | None) -> str:
-        """Lowercase the whole address for every account kind, unlike Django.
+        """Return the account's email key, for every account kind: what is stored, looked up and mailed to.
 
-        Django lowercases only the domain. Python owns whitespace stripping and
-        Unicode lowercasing; the stored email is the key, with no SQL transform.
-        ``bulk_create`` and queryset ``update()`` bypass normalization; callers
+        The address trimmed of ASCII whitespace only (``angee.base.email_addresses.ADDRESS_WHITESPACE``), its local
+        part in the case a handle's spelling key reads it too (``normalize_local_part`` there: lower-cased, but the
+        Kelvin sign is no ``k`` and ``İ`` stays ``İ``, so no account takes another mailbox's ASCII letter) and its
+        domain lower-cased; a value with no ``@`` is cased as a local part. Unlike Django, which lower-cases only
+        the domain: the platform matches addresses case-insensitively. A non-ASCII space at either end stays, so a
+        value it pads keys as no account's plain address; :meth:`User.save` refuses to store one. The domain is
+        lower-cased, never read through IDNA as a handle's is, so ``bücher.example`` and its punycode are two
+        accounts' domains. The stored email is the key, with no SQL transform; a change of what this returns needs a
+        data step for the stored addresses. ``bulk_create`` and queryset ``update()`` bypass normalization; callers
         writing emails through them must normalize first.
         """
 
-        return (email or "").strip().lower()
+        address = (email or "").strip(ADDRESS_WHITESPACE)
+        local, at, domain = address.rpartition("@")
+        return f"{normalize_local_part(local)}@{domain.lower()}" if at else normalize_local_part(address)
 
-    def _person_email_matches(self, email: str | None) -> UserQuerySet[UserT]:
-        key = self.normalize_email(email)
+    def _person_email_matches(self, *emails: str | None, domains: Iterable[str] = ()) -> UserQuerySet[UserT]:
+        keys = sorted({key for email in emails if (key := self.normalize_email(email))})
         people = self.system_context(reason="iam.person.email_lookup").people()
-        if not key:
+        if not keys:
             return people.none()
-        return people.filter(email=key)
+        matches = Q(email__in=keys)
+        for domain in sorted(set(domains)):
+            matches |= Q(email__endswith=f"@{domain}")
+        return people.filter(matches)
 
     def person_for_email(self, email: str) -> UserT | None:
         """Look up one person by email, including inactive and staff accounts.
@@ -402,6 +431,28 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
         if len(matches) > 1:
             raise AmbiguousAccountEmail
         return matches[0] if matches else None
+
+    def sign_in_addresses(self, emails: Iterable[str], *, key: Callable[[str], str] | None = None) -> set[str]:
+        """Return the given addresses a person account signs in with, each as given; decide nothing.
+
+        An address compares by :meth:`normalize_email`, the key
+        :meth:`person_for_email` reads, so inactive and staff accounts count
+        whether or not the account has a Person yet; a service account or an
+        empty address signs in as nobody. ``key`` is a caller's own comparison
+        of addresses, which may also collapse spellings that one keeps apart (a
+        provider's local-part rules): an account whose address shares a given
+        address's ``key`` signs in with it too, read among the person accounts
+        at the given addresses' domains. A system identity lookup in one query:
+        the caller gates what it reveals.
+        """
+
+        given = {email: self.normalize_email(email) for email in emails}
+        if not any(given.values()):
+            return set()
+        domains = {address.rpartition("@")[2] for address in given.values() if "@" in address} if key else set()
+        found = set(self._person_email_matches(*given, domains=domains).values_list("email", flat=True))
+        keyed = {key(address) for address in found} if key else set()
+        return {email for email, address in given.items() if address in found or (key and key(email) in keyed)}
 
     def get_by_natural_key(self, username: str | None) -> UserT:
         """Return a user for credential checks without row-scope filtering."""
@@ -456,12 +507,15 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
             reason="iam.person.create",
         )
 
-    def create_person_as_system(self, username: str, email: str, *, reason: str) -> UserT:
+    def create_person_as_system(self, username: str, email: str, *, reason: str, identity: Any = None) -> UserT:
         """Create a passwordless person for a channel-authorized system ingress.
 
         The channel owner must require channel write and account create when
         enabling this ingress. The caller supplies its named reason. Nested
         writes and the person event run in the library's system context.
+        ``identity`` is an existing identity record the ingress already resolved
+        for this person (an imported contact); the person event carries it so
+        the identity owner links it instead of creating another.
         """
 
         if not reason.strip():
@@ -477,6 +531,7 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
                 last_name="",
                 actor=None,
                 reason=reason,
+                identity=identity,
             )
         logger.info("Created person account %s as system: %s", user.pk, reason)
         return user
@@ -491,9 +546,15 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
         last_name: str,
         actor: SubjectRef | None,
         reason: str,
+        identity: Any = None,
     ) -> UserT:
-        """Own validation, uniqueness, persistence and the transactional event."""
+        """Own validation, uniqueness, persistence and the transactional event.
 
+        An email a non-ASCII space pads is refused first, as the one ``email`` error: a username derived from it
+        would otherwise add one of its own.
+        """
+
+        require_unpadded_address(self.normalize_email(email), key="email")
         with transaction.atomic():
             if self._person_email_matches(email).exists():
                 raise AccountExists
@@ -507,7 +568,10 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
                 is_superuser=False,
                 is_active=True,
             )
-            user.set_password(password)
+            if actor is not None and password is not None:
+                user._set_validated_password(password)
+            else:
+                user.set_password(password)
             try:
                 with transaction.atomic():
                     with system_context(reason="iam.person.validate"):
@@ -521,7 +585,7 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
                 user.with_actor(actor)
             else:
                 user.unsudo()
-            person_created.send(sender=self.model, instance=user)
+            person_created.send(sender=self.model, instance=user, identity=identity)
         return user
 
     def create_user(
@@ -559,7 +623,8 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
         """
 
         maximum = cast(int, self.model._meta.get_field("username").max_length)
-        base = re.sub(r"[^\w.@+-]", "-", seed).strip("-")[: maximum - 10] or fallback
+        # The name as it will be stored (NFKC), so the free-name check and the save agree.
+        base = re.sub(r"[^\w.@+-]", "-", self.model.normalize_username(seed)).strip("-")[: maximum - 10] or fallback
         candidate = base
         suffix = 1
         while self.filter(username=candidate).exists():
@@ -729,7 +794,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
     ``kind=service`` rows are non-login principals for agents and automation:
     the same row owns authorization, audit stamps, and revision authorship
     without widening password/OIDC login surfaces. Every instance save counts
-    a revision, so account verbs and administrative updates refuse a stale
+    a revision, so account actions and administrative updates refuse a stale
     expected revision.
     """
 
@@ -783,15 +848,17 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         ]
 
     def clean(self) -> None:
-        """Normalize username and email before validation."""
+        """Normalize username and email before validation; an email a non-ASCII space pads is an ``email`` error."""
 
         super().clean()
         self.email = type(self).objects.normalize_email(self.email)
+        require_unpadded_address(self.email, key="email")
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        """Normalize email only when saving it; keep service principals passwordless.
+        """Normalize email only when saving it, refusing one a non-ASCII space pads; keep service principals
+        passwordless.
 
-        Partial saves excluding email neither load nor rewrite that field.
+        Partial saves excluding email neither load, rewrite nor refuse that field.
         ``bulk_create`` and queryset ``update()`` bypass this normalization;
         callers writing emails through them must normalize first.
         """
@@ -803,6 +870,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             kwargs["update_fields"] = update_field_names
         if update_field_names is None or "email" in update_field_names:
             self.email = type(self).objects.normalize_email(self.email)
+            require_unpadded_address(self.email, key="email")
         if str(self.kind) == str(UserKind.SERVICE) and self.has_usable_password():
             self.set_unusable_password()
             if update_field_names is not None:
@@ -810,21 +878,33 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
                 kwargs["update_fields"] = update_field_names
         super().save(*args, **kwargs)
 
-    @staticmethod
-    def account_action_blockers(action: str, protection: Q, inactive: Q) -> tuple[tuple[Q, str], ...]:
-        """Return the target conditions refusing ``action``, each with its refusal.
+    @classmethod
+    def account_actions(cls) -> tuple[str, ...]:
+        """The account actions, in offer order, each named by its Zed permission on ``auth/user``.
 
-        ``protection`` and ``inactive`` are the acting subject's
-        ``protection_condition`` and ``inactive_condition``. The locked verbs and
-        the batched ``account_actions`` projection share these conditions, so a
-        control is offered exactly when its verb admits it.
+        A donor that adds an action extends this and :meth:`account_action_blockers`
+        through ``super()``, and runs it under :meth:`lock_for_account_action`.
+        """
+
+        return tuple(UserAccountAction.values)
+
+    @classmethod
+    def account_action_blockers(
+        cls, action: str, protection: Q, inactive: Q, own: Q | None, *, system: bool,
+    ) -> tuple[tuple[Q, str], ...]:
+        """Return the target conditions refusing ``action`` beyond IAM's own, each with its refusal.
+
+        The conditions come from the acting subject's ``protection_condition``,
+        ``inactive_condition`` and ``own_account_condition``. Every account action
+        first meets IAM's person-kind and protected-account blockers, which no
+        override can drop (:func:`account_action_refusals`); this hook adds what
+        one action refuses besides, and a donor extends it through ``super()``.
+        The locked actions and the batched ``account_actions`` projection share
+        the conditions, so a control is offered exactly when its action admits it.
         """
 
         usable_password = ~Q(password__startswith=UNUSABLE_PASSWORD_PREFIX)
-        blockers = [
-            (~Q(kind=UserKind.PERSON), "Only person accounts can be managed."),
-            (protection, PROTECTED_ACCOUNT_MESSAGE),
-        ]
+        blockers: list[tuple[Q, str]] = []
         if action in {UserAccountAction.RESET_PASSWORD, UserAccountAction.ISSUE_PASSWORD}:
             blockers.append((inactive, "Only active accounts can receive a password."))
         if action == UserAccountAction.RESET_PASSWORD:
@@ -835,25 +915,34 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
 
     @classmethod
     def account_action_annotations(cls, actor: Any) -> dict[str, models.expressions.BaseExpression]:
-        """Batch every account verb's permission and eligibility for one actor's rows.
+        """Batch every account action's permission and eligibility for one actor's rows.
 
-        Keys are ``UserAccountAction`` values. Without an actor nothing is allowed.
+        Keys are the actions :meth:`account_actions` names. Without an actor nothing is allowed.
+        IAM's own, which a donor never overrides: overriding it removes protection,
+        and nothing reports it. A donor extends :meth:`account_action_blockers`
+        through ``super()``, the one extension point.
         """
 
         if actor is None:
-            return {action: models.Value(False) for action in UserAccountAction.values}
+            return {action: models.Value(False) for action in cls.account_actions()}
         protection = cls.objects.protection_condition(actor)
         inactive = cls.objects.inactive_condition(actor)
+        own = cls.objects.own_account_condition(actor)
         annotations: dict[str, models.expressions.BaseExpression] = {}
-        for action in UserAccountAction.values:
+        for action in cls.account_actions():
             rows = cls.objects.with_actor(actor).with_action(action).scoped_for_aggregate()
-            for condition, _error in cls.account_action_blockers(action, protection, inactive):
+            for condition, _error in account_action_refusals(cls, action, protection, inactive, own, system=False):
                 rows = rows.exclude(condition)
             annotations[action] = models.Exists(rows.filter(pk=models.OuterRef("pk")))
         return annotations
 
     def account_actions_for(self, actor: Any) -> list[str]:
-        """Return the account verbs ``actor`` may run on this row, in declaration order."""
+        """Return the account actions ``actor`` may run on this row, in :meth:`account_actions` order.
+
+        IAM's own, which a donor never overrides: overriding it removes protection,
+        and nothing reports it. A donor extends :meth:`account_action_blockers`
+        through ``super()``, the one extension point.
+        """
 
         if actor is None:
             return []
@@ -866,10 +955,10 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             .values(*(f"_iam_{name}" for name in annotations))
             .first()
         ) or {}
-        return [action for action in UserAccountAction.values if allowed.get(f"_iam_{action}")]
+        return [action for action in type(self).account_actions() if allowed.get(f"_iam_{action}")]
 
     def protected_against(self, actor: Any) -> bool:
-        """Whether account verbs refuse this account for ``actor``; see ``protection_condition``."""
+        """Whether this account needs protected-account admission; see ``protection_condition``."""
 
         users = type(self).objects
         return bool(
@@ -880,26 +969,41 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         )
 
     def account_action_error(self, action: str, actor: Any) -> str | None:
-        """Return the first refusal of ``action`` on this stored row for ``actor``, or None."""
+        """Return the first refusal of ``action`` on this stored row for ``actor``, or None.
+
+        IAM's own, which a donor never overrides: overriding it removes protection,
+        and nothing reports it. A donor extends :meth:`account_action_blockers`
+        through ``super()``, the one extension point.
+        """
 
         users = type(self).objects
         rows = users.system_context(reason="iam.account.eligibility").filter(pk=self.pk)
-        blockers = type(self).account_action_blockers(
+        blockers = account_action_refusals(
+            type(self),
             action,
             users.protection_condition(actor),
             users.inactive_condition(actor),
+            users.own_account_condition(actor),
+            system=actor is None,
         )
         for condition, error in blockers:
             if rows.filter(condition).exists():
                 return error
         return None
 
-    def _lock_for_account_action(self, action: str, *, expected_revision: int | None) -> Self:
-        """Lock this account and admit ``action`` for the instance's actor under the lock.
+    def lock_for_account_action(self, action: str, *, expected_revision: int | None) -> Self:
+        """Lock this account and admit account action ``action`` for the instance's actor under the lock.
 
-        Actor presence is required before locking. System callers bypass the
-        permission by the REBAC library's contract but still meet eligibility;
-        protection then excludes staff, superusers and elevated accounts only.
+        Every account action, a donor's included, runs under this: the locked row
+        must pass ``action``'s Zed permission, the expected revision and
+        :func:`account_action_refusals`. Actor presence is required before
+        locking. System callers bypass the permission by the REBAC library's
+        contract but still meet eligibility; protection then excludes staff,
+        superusers and elevated accounts only.
+
+        IAM's own, which a donor never overrides: overriding it removes protection,
+        and nothing reports it. A donor extends :meth:`account_action_blockers`
+        through ``super()``, the one extension point.
         """
 
         actor, bypass = self.effective_actor(strict=True)
@@ -934,7 +1038,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         """
 
         with transaction.atomic():
-            user = self._lock_for_account_action(str(UserAccountAction.ISSUE_PASSWORD), expected_revision=None)
+            user = self.lock_for_account_action(str(UserAccountAction.ISSUE_PASSWORD), expected_revision=None)
             return self._store_new_password(user, reason="iam.password.issue", expected_revision=None)
 
     def reset_password(self, *, confirmed: bool, expected_revision: int) -> str:
@@ -947,7 +1051,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         _require_confirmed(confirmed, "Confirm resetting this account's password.")
         with transaction.atomic():
             action = str(UserAccountAction.RESET_PASSWORD)
-            user = self._lock_for_account_action(action, expected_revision=expected_revision)
+            user = self.lock_for_account_action(action, expected_revision=expected_revision)
             return self._store_new_password(user, reason="iam.password.reset", expected_revision=expected_revision)
 
     def set_active(self, active: bool, *, confirmed: bool, expected_revision: int) -> None:
@@ -960,7 +1064,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
 
         _require_confirmed(confirmed, "Confirm changing this account's access.")
         with transaction.atomic():
-            user = self._lock_for_account_action(str(UserAccountAction.SET_ACTIVE), expected_revision=expected_revision)
+            user = self.lock_for_account_action(str(UserAccountAction.SET_ACTIVE), expected_revision=expected_revision)
             if user.is_active != active:
                 user.is_active = active
                 user.sudo(reason="iam.account.set_active").save(
@@ -977,7 +1081,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         if not (first_name or last_name):
             raise ValidationError({"first_name": "Enter a first or last name."})
         with transaction.atomic():
-            user = self._lock_for_account_action(str(UserAccountAction.RENAME), expected_revision=expected_revision)
+            user = self.lock_for_account_action(str(UserAccountAction.RENAME), expected_revision=expected_revision)
             user.first_name, user.last_name = first_name, last_name
             user.clean_fields(
                 exclude=[field.name for field in user._meta.fields if field.name not in {"first_name", "last_name"}]
@@ -989,11 +1093,79 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             self.first_name, self.last_name = user.first_name, user.last_name
             self.account_revision = user.account_revision
 
+    @sensitive_variables("current_password", "new_password")
+    def change_password(self, request: Any, *, current_password: str, new_password: str) -> None:
+        """Change the actor's password after the request's one throttled authentication attempt.
+
+        Authentication precedes the row lock. The locked hash must still match
+        the authenticated one, so concurrent password changes cannot be overwritten.
+        The session caller refreshes its auth hash after this succeeds.
+        """
+
+        # Django's backend module resolves AUTH_USER_MODEL at import time.
+        from angee.iam.auth import authenticate_once
+
+        actor, _bypass = self.effective_actor(strict=True)
+        if actor is None or to_subject_ref(actor) != to_subject_ref(self):
+            raise PermissionDenied("You can change only your own password.")
+        if not self.has_usable_password():
+            raise ValidationError({"current_password": "This account has no password; use its sign-in method."})
+        with system_context(reason="iam.password.authenticate"):
+            authenticated = authenticate_once(request, username=self.username, password=current_password)
+        if authenticated is None or to_subject_ref(authenticated) != actor:
+            raise ValidationError({"current_password": "The current password could not be verified."})
+        with transaction.atomic(), system_context(reason="iam.password.change"):
+            user = type(self).objects.lock_if_supported().get(pk=self.pk)
+            if not constant_time_compare(user.password, authenticated.password):
+                raise ValidationError({"current_password": "The password changed; try again."})
+            if current_password == new_password:
+                raise ValidationError({"new_password": "Choose a password different from the current password."})
+            user._set_validated_password(new_password, field="new_password")
+            user.save(update_fields=["password", "updated_at"])
+            self.password, self.account_revision = user.password, user.account_revision
+
+    @sensitive_variables("password")
+    def _set_validated_password(self, password: str, *, field: str = "password") -> None:
+        """Validate and hash an actor-typed password after its caller's admission; do not save."""
+
+        try:
+            if not password:
+                raise ValidationError("A password is required.")
+            # This source class composes into django-stubs' configured runtime user.
+            validate_password(password, cast(Any, self))
+        except ValidationError as error:
+            raise ValidationError({field: error.messages}) from None
+        self.set_password(password)
+
+    @sensitive_variables("password")
+    def set_account_password(self, password: str, *, expected_revision: int) -> None:
+        """Set another person's password through the revision-checked administration and write gates."""
+
+        with transaction.atomic():
+            user = self.lock_for_account_action(
+                str(UserAccountAction.SET_PASSWORD), expected_revision=expected_revision,
+            )
+            actor, _bypass = user.effective_actor(strict=True)
+            user._set_validated_password(password)
+            user.sudo(reason="iam.password.set").save(
+                update_fields=["password", "updated_at"], expected_revision=expected_revision,
+            )
+            self.password, self.account_revision = user.password, user.account_revision
+            transaction.on_commit(partial(
+                logger.info,
+                "Account password set.",
+                extra={
+                    "verb": str(UserAccountAction.SET_PASSWORD),
+                    "actor_public_id": type(self).public_id_from_pk(actor.subject_id) if actor is not None else None,
+                    "target_public_id": user.public_id,
+                },
+            ))
+
+    @transaction.atomic
     def update_account(
         self,
         changes: Mapping[str, Any],
         *,
-        password: str | None = None,
         expected_revision: int | None = None,
     ) -> None:
         """Apply an administrative patch through the instance actor's ``write`` and field gates.
@@ -1001,10 +1173,12 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         Only changed fields are saved, so each ``write__<field>`` gate guards a
         real change. A protected account accepts the patch only from an actor
         holding ``administer`` on it: a consumer's ``write`` grant never edits
-        an elevated account, the actor's own included.
+        an elevated account, the actor's own included. Passwords change only
+        through ``set_account_password`` or self-service ``change_password``.
         """
 
         actor, _bypass = self.effective_actor(strict=True)
+        self.require_access("write")
         if expected_revision is not None:
             self.require_revision(expected_revision)
         if actor is not None and self.protected_against(actor) and not self.has_access("administer"):
@@ -1012,9 +1186,6 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         update_fields = {field for field, value in changes.items() if getattr(self, field) != value}
         for field in update_fields:
             setattr(self, field, changes[field])
-        if password:
-            self.set_password(password)
-            update_fields.add("password")
         self.full_clean()
         if update_fields:
             self.save(update_fields=[*sorted(update_fields), "updated_at"], expected_revision=expected_revision)
@@ -1068,6 +1239,33 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         """Return the user's short display name."""
 
         return self.first_name
+
+
+def account_action_refusals(
+    model: Any, action: str, protection: Q, inactive: Q, own: Q | None, *, system: bool,
+) -> tuple[tuple[Q, str], ...]:
+    """Return every condition refusing account action ``action``, IAM's mandatory ones first.
+
+    Every action meets the person-kind blocker and then the protected-account
+    blocker before ``model.account_action_blockers`` adds its own, so a donor
+    that drops ``super()`` or filters its result still refuses protected
+    accounts. Set password is the one exception: outside system work it refuses
+    the actor's own account instead, and other subjects without a concrete user,
+    since its sealed permission caps the audience at platform admins with both
+    write gates. Only ``actor is None`` denotes system work, which retains the
+    full protected-account refusal.
+    """
+
+    mandatory = [(~Q(kind=UserKind.PERSON), "Only person accounts can be managed.")]
+    if action == UserAccountAction.SET_PASSWORD and not system:
+        if own is None:
+            mandatory.append((Q(pk__isnull=False), "Only a concrete user can set another person's password."))
+        else:
+            mandatory.append((own, "Use Change password for your own account; it requires your current password "
+                              "and keeps this session signed in."))
+    else:
+        mandatory.append((protection, PROTECTED_ACCOUNT_MESSAGE))
+    return (*mandatory, *model.account_action_blockers(action, protection, inactive, own, system=system))
 
 
 class ServiceUserMixin(PublicIdentity, models.Model):

@@ -2,16 +2,26 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from django.apps import apps
 from django.core import checks
 from django.core.checks.registry import registry
-from django.db import models
+from django.core.exceptions import ImproperlyConfigured
+from django.db import connection, models
 from django.test import override_settings
 from django.test.utils import isolate_apps
 
 from angee.base.apps import BaseConfig
-from angee.base.checks import check_database_routers, check_ownership, check_sealed_permissions
+from angee.base.build import extension_source_map
+from angee.base.checks import (
+    check_database_routers,
+    check_ownership,
+    check_public_origin,
+    check_sealed_permissions,
+    check_stored_impl_keys,
+)
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.hooks import check_hook, check_hooks
@@ -23,8 +33,10 @@ from angee.base.models.base import AngeeModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
+from angee.base.origins import PublicOriginUnavailable, configured_public_origin
+from angee.base.testing.implementations import BaseImplementation
 from tests.proposals_models import Round
-from tests.test_impl import _BaseImpl
+from tests.test_zed_extensions import _addon, _apply_emitted_schema_paths, _contrib_addon
 
 
 @pytest.mark.parametrize("guarded", [False, True])
@@ -64,18 +76,6 @@ def test_trash_default_manager_check(guarded: bool) -> None:
             assert trash_errors[0].obj is Removable
 
 
-def test_installed_trash_models_compose_the_trash_scopes() -> None:
-    models_ = [model for model in apps.get_models() if issubclass(model, TrashMixin)]
-    assert models_
-    assert all(not [error for error in model.check() if error.id == "angee.E036"] for model in models_)
-
-
-def test_installed_append_only_default_managers_compose_guard() -> None:
-    models = [model for model in apps.get_models() if issubclass(model, AppendOnlyModel)]
-    assert models
-    assert all(not [error for error in model.check() if error.id == "angee.E034"] for model in models)
-
-
 def test_impl_registry_check_covers_bad_paths_wrong_bases_and_keys() -> None:
     """The shared validator covers every entry without a separate declaration list."""
 
@@ -83,13 +83,13 @@ def test_impl_registry_check_covers_bad_paths_wrong_bases_and_keys() -> None:
         ANGEE_TEST_IMPLS={
             "missing": "tests.test_impl.MissingImpl",
             "wrong_base": "builtins.str",
-            "wrong_key": "tests.test_impl._BaseImpl",
+            "wrong_key": "angee.base.testing.implementations.BaseImplementation",
         },
     ):
-        errors = check_impl_registry(_BaseImpl)
+        errors = check_impl_registry(BaseImplementation)
     assert [error.id for error in errors] == ["angee.E003", "angee.E004", "angee.E004"]
     assert "MissingImpl" in errors[0].msg
-    assert "is not a _BaseImpl" in errors[1].msg
+    assert "is not a BaseImplementation" in errors[1].msg
     assert "with key 'base'" in errors[2].msg
 
 
@@ -98,8 +98,8 @@ def test_impl_checks_need_no_meta_declaration_and_preserve_empty_rowless_catalog
 
     with override_settings(ANGEE_EMPTY_IMPLS={}):
         assert check_impl_registry(_EmptyImpl) == []
-    with override_settings(ANGEE_TEST_IMPLS={"base": "tests.test_impl._BaseImpl"}):
-        assert ImplClassField(_BaseImpl).check() == []
+    with override_settings(ANGEE_TEST_IMPLS={"base": "angee.base.testing.implementations.BaseImplementation"}):
+        assert ImplClassField(BaseImplementation).check() == []
 
 
 def test_rowless_resource_check_validates_unused_entries_and_registers_once() -> None:
@@ -132,6 +132,8 @@ def test_hook_check_imports_every_declared_path() -> None:
 
 
 def test_hook_check_accepts_unset_optional_hook_and_declared_list_order() -> None:
+    assert check_hook("ANGEE_TEST_UNSET_HOOK") == []
+    assert check_hooks(("ANGEE_TEST_UNSET_HOOK",)) == []
     with override_settings(
         ANGEE_TEST_SINGLE_HOOK="",
         ANGEE_TEST_HOOKS=["builtins.sorted", "builtins.len"],
@@ -142,11 +144,11 @@ def test_hook_check_accepts_unset_optional_hook_and_declared_list_order() -> Non
 
 def test_single_hook_owner_checks_reject_multiple_valid_callables() -> None:
     from angee.mcp.apps import check_settings as mcp_settings
-    from angee.messaging.apps import check_settings as messaging_settings
+    from angee.webforms.apps import check_settings as webforms_settings
 
     for owner_check, name in (
         (mcp_settings, "ANGEE_MCP_ACTOR_VERIFIER"),
-        (messaging_settings, "ANGEE_WEBFORM_TOKEN_HOOK"),
+        (webforms_settings, "ANGEE_WEBFORM_TOKEN_HOOK"),
     ):
         with override_settings(**{name: ["builtins.len", "builtins.sorted"]}):
             [error] = owner_check()
@@ -159,7 +161,6 @@ def test_installed_hook_owners_register_their_checks(monkeypatch) -> None:
     from angee.graphql.apps import GraphQLConfig
     from angee.graphql.apps import check_settings as graphql_settings
     from angee.mcp.apps import check_settings as mcp_settings
-    from angee.messaging.apps import check_settings as messaging_settings
     from angee.parties.apps import check_settings as parties_settings
     from angee.timeline.apps import check_settings as timeline_settings
 
@@ -168,7 +169,7 @@ def test_installed_hook_owners_register_their_checks(monkeypatch) -> None:
     monkeypatch.setattr(registry, "registered_checks", registry.registered_checks.copy())
     GraphQLConfig("angee.graphql", apps.get_app_config("graphql").module).ready()
     for owner_check in (
-        base_settings, graphql_settings, mcp_settings, messaging_settings, parties_settings, timeline_settings,
+        base_settings, graphql_settings, mcp_settings, parties_settings, timeline_settings,
     ):
         assert owner_check in registry.registered_checks
         assert owner_check() == []
@@ -206,6 +207,47 @@ def test_native_rebac_database_check_and_base_checks_are_registered() -> None:
     assert sum(check is check_settings for check in registry.registered_checks) == 1
     assert checks.Tags.models in check_settings.tags
     assert sum(check is check_database_routers for check in registry.registered_checks) == 1
+
+
+ORIGINS = [
+    ("", False, True),
+    ("https://app.example.test", False, True),
+    ("https://app.example.test:8443/", False, True),
+    ("http://localhost:5173", True, True),
+    ("http://app.example.test", False, False),
+    ("https://*.example.test", False, False),
+    ("https://user:secret@app.example.test", False, False),
+    ("https://app.example.test/path", False, False),
+    ("https://app.example.test:notaport", False, False),
+    ("https://exa mple.test", False, False),
+]
+
+
+@pytest.mark.parametrize(("origin", "debug", "valid"), ORIGINS)
+def test_the_configured_public_origin_is_the_one_the_check_accepts_and_none_is_a_coded_refusal(
+    origin: str, debug: bool, valid: bool,
+) -> None:
+    """The accessor asks the owner's rule of the setting: a valid origin comes back bare; an unset or invalid one is
+    refused with the owner's code, as an ``ImproperlyConfigured`` too."""
+
+    with override_settings(ANGEE_PUBLIC_ORIGIN=origin, DEBUG=debug):
+        if origin and valid:
+            assert configured_public_origin() == origin.rstrip("/")
+            return
+        with pytest.raises(PublicOriginUnavailable) as refusal:
+            configured_public_origin()
+    assert (refusal.value.code, str(refusal.value)) == ("PUBLIC_ORIGIN_UNAVAILABLE", "PUBLIC_ORIGIN_UNAVAILABLE")
+    assert isinstance(refusal.value, ImproperlyConfigured)
+
+
+@pytest.mark.parametrize(("origin", "debug", "valid"), ORIGINS)
+def test_an_invalid_public_origin_fails_the_system_check(origin: str, debug: bool, valid: bool) -> None:
+    """Only a bare public origin is trusted for CSRF and links; any other set value is reported."""
+
+    assert sum(check is check_public_origin for check in registry.registered_checks) == 1
+    with override_settings(ANGEE_PUBLIC_ORIGIN=origin, DEBUG=debug):
+        errors = check_public_origin()
+    assert [error.id for error in errors] == ([] if valid else ["angee.E051"])
 
 
 def test_a_database_router_is_refused() -> None:
@@ -394,25 +436,88 @@ def test_owner_names_only_the_owner_mixin_column(tmp_path, monkeypatch, owned, r
         assert errors == []
 
 
-@pytest.mark.django_db
-def test_installed_models_spell_ownership_one_way() -> None:
-    """No installed definition names a relation owner other than OwnerMixin's column.
-
-    Test modules register their own models in the shared registry, so this
-    asserts the spelling rule alone; E022 and E027 have their focused tests.
-    """
-
-    assert [error.msg for error in check_ownership() if error.id == "angee.E045"] == []
-
-
 def test_a_seal_names_an_installed_owner_and_its_declared_permissions() -> None:
     """A seal without its owner or on an undeclared permission is reported, never raised."""
 
-    [missing_owner] = check_sealed_permissions("absent", {"absent/thing": ("read",)}, "tests.E001")
+    [missing_owner] = check_sealed_permissions("absent", {"absent/thing": ("read",)}, "tests.E001", "Unused.")
     assert missing_owner.id == "tests.E001"
     assert "absent declares no permissions schema" in missing_owner.msg
-    [undeclared] = check_sealed_permissions("iam", {"auth/user": ("view_as", "impersonate")}, "tests.E001")
+    [undeclared] = check_sealed_permissions(
+        "iam", {"auth/user": ("view_as", "impersonate")}, "tests.E001", "Unused.",
+    )
     assert undeclared.id == "tests.E001"
     assert "auth/user#impersonate" in undeclared.msg
     assert "auth/user#view_as" not in undeclared.msg
-    assert check_sealed_permissions("iam", {"auth/user": ("view_as",)}, "tests.E001") == []
+    assert check_sealed_permissions("iam", {"auth/user": ("view_as",)}, "tests.E001", "Unused.") == []
+
+
+def test_each_seal_refuses_a_fragment_with_its_own_remedy(tmp_path: Path) -> None:
+    """A fragment that changes two sealed permissions meets each seal's own message and hint."""
+
+    declaration = Path(apps.get_app_config("iam").path, "permissions.zed").read_text(encoding="utf-8")
+    iam = _addon(tmp_path, "iam", "permissions.zed", declaration)
+    contrib = _contrib_addon(
+        tmp_path,
+        "definition auth/user {\n    relation helper: auth/user\n"
+        "    permission view_as = helper\n    permission set_password = helper\n}\n",
+        name="seal_contrib",
+    )
+    sources = extension_source_map([iam, contrib])
+    runtime = tmp_path / "runtime"
+    for relative, text in sources.items():
+        output = runtime / relative
+        output.parent.mkdir(parents=True, exist_ok=True)
+        output.write_text(text)
+    _apply_emitted_schema_paths([iam, contrib], runtime, sources=sources)
+
+    seals = {
+        "auth/user#view_as": ("tests.E002", "Grant preview through the fragment's own record."),
+        "auth/user#set_password": ("tests.E003", "Leave Set password to its two write gates."),
+    }
+    for sealed, (check_id, hint) in seals.items():
+        resource_type, _, name = sealed.partition("#")
+        [error] = check_sealed_permissions("iam", {resource_type: (name,)}, check_id, hint, [iam, contrib])
+        assert (error.id, error.hint) == (check_id, hint)
+        assert error.msg == f"iam: {sealed} differ from angee.iam's declaration (extended by seal_contrib@0)."
+
+
+@pytest.mark.django_db
+@override_settings(ANGEE_TEST_IMPLS={"base": "angee.base.testing.implementations.BaseImplementation"})
+def test_a_stored_implementation_key_nothing_registers_is_named_with_its_rows_and_its_remedy() -> None:
+    """Rows stranded by a key that left its registry are found by the database check, never a plain one."""
+
+    with isolate_apps("django.contrib.contenttypes") as isolated:
+        class Chosen(models.Model):
+            impl = ImplClassField(BaseImplementation, default="base")
+
+            class Meta:
+                app_label = "contenttypes"
+                db_table = "base_checks_chosen"
+
+        selected = list(isolated.get_app_configs())
+
+        def found() -> list[checks.CheckMessage]:
+            return check_stored_impl_keys(app_configs=selected, databases=["default"])
+
+        assert found() == [], "a table the pending migrations have yet to make is passed over"
+        with connection.cursor() as cursor:
+            cursor.execute("CREATE TABLE base_checks_chosen (id integer PRIMARY KEY, impl varchar(64))")
+            cursor.executemany(
+                "INSERT INTO base_checks_chosen (id, impl) VALUES (%s, %s)", [(1, "base"), (2, "gone"), (3, "gone")],
+            )
+
+        assert check_stored_impl_keys(app_configs=selected) == [], "a plain check reads no database"
+        (error,) = found()
+        assert (error.id, error.obj) == ("angee.E052", Chosen)
+        assert all(part in error.msg for part in ("contenttypes.Chosen.impl", "2 row(s)", "'gone'", "ANGEE_TEST_IMPLS"))
+        with override_settings(ANGEE_IMPL_KEY_REMEDIES={"ANGEE_TEST_IMPLS": {"gone": "Install it."}}):
+            assert found()[0].hint == "Install it."
+        assert check_stored_impl_keys(app_configs=[], databases=["default"]) == [], "only the selected apps are read"
+
+        with connection.cursor() as cursor:
+            cursor.execute("ALTER TABLE base_checks_chosen RENAME COLUMN impl TO renamed")
+        assert found() == [], "a column the pending migrations have yet to add is passed over"
+
+    assert check_stored_impl_keys(databases=["default"]) == [], "every installed model's keys are registered"
+    assert check_stored_impl_keys in registry.get_checks()
+    assert check_stored_impl_keys.tags == (checks.Tags.database,)

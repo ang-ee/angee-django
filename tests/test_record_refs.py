@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from typing import Any
 
 import pytest
@@ -21,11 +22,14 @@ from rebac.resources import model_resource_type
 from angee.base.fields.relations import RetainedGenericRelation
 from angee.base.lineage import concrete_child, concrete_child_accessor, concrete_child_models
 from angee.base.models import refs as record_refs
-from angee.base.models.refs import RecordRefMixin, delete_record_refs, record_edges_by_target
+from angee.base.models.refs import RecordRefMixin, delete_record_refs, record_edges_by_target, record_refs_for_delete
 from angee.base.refs import RecordRef, ancestor_object_refs, generic_pointer_model, generic_pointer_target
+from angee.integrate.models import RecordLink
 from angee.knowledge import schema as knowledge_schema
+from angee.money.models import CurrencyRate
 from angee.projects.testing.models import Link, Task
 from angee.storage import schema as storage_schema
+from angee.workflows.models import WorkflowRun
 from tests.conftest import File, FileAttachment, RecordBinding, addon_schema
 from tests.mtidemo.models import (
     MtiChild,
@@ -34,6 +38,7 @@ from tests.mtidemo.models import (
     MtiParentProxy,
 )
 from tests.recordrefdemo.models import (
+    CustomColumnEdge,
     RecordRefCustomEdge,
     RecordRefNullableEdge,
     RecordRefPlainTarget,
@@ -44,10 +49,10 @@ from tests.recordrefdemo.models import (
 
 
 @pytest.fixture()
-def record_ref_tables(transactional_db: Any) -> Any:
+def record_ref_tables(db: Any) -> Any:
     """Use the probe tables Django creates for the installed ``tests.recordrefdemo`` app."""
 
-    del transactional_db
+    del db
     yield
 
 
@@ -110,7 +115,7 @@ def test_record_ref_for_instance_projects_identity_and_rebac_type(record_ref_tab
 def test_record_ref_mixin_projects_default_target_fields_with_cached_contenttype(
     record_ref_tables: None,
 ) -> None:
-    """Target edges project reference facts without a second ContentType query."""
+    """A loaded edge projects reference facts from the cached content type, without a query."""
 
     del record_ref_tables
     with system_context(reason="record-ref typed target"):
@@ -121,22 +126,16 @@ def test_record_ref_mixin_projects_default_target_fields_with_cached_contenttype
     )
     edge = RecordRefTargetEdge.objects.get(pk=edge.pk)
 
-    ContentType.objects.clear_cache()
-    with CaptureQueriesContext(connection) as first_access:
+    with CaptureQueriesContext(connection) as access:
         record_ref = edge.record_ref
 
+    assert len(access) == 0
     assert record_ref == RecordRef(
         model_label="recordrefdemo.RecordRefTypedTarget",
         object_id=target.pk,
         public_id=target.public_id,
         resource_type="tests/record-ref-target",
     )
-    assert any("django_content_type" in query["sql"] for query in first_access.captured_queries)
-
-    with CaptureQueriesContext(connection) as second_access:
-        assert edge.record_ref == record_ref
-
-    assert len(second_access) == 0
     assert edge.record_model_label == "recordrefdemo.RecordRefTypedTarget"
     assert edge.record_public_id == target.public_id
 
@@ -372,6 +371,78 @@ def test_target_delete_protects_declared_record_edges(
     assert RecordRefSubjectEdge.objects.filter(pk=edge.pk).exists()
 
 
+def test_a_blocking_teardown_edge_refuses_on_its_live_rows_first_and_its_teardown_never_blocks(
+    record_ref_tables: None,
+    record_ref_delete_receiver: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Live rows refuse before the teardown runs; other rows are torn down; a target none names runs no teardown."""
+
+    del record_ref_tables, record_ref_delete_receiver
+    torn: list[Any] = []
+    live: list[Any] = []
+    monkeypatch.setattr(
+        RecordRefTargetEdge, "teardown_for_target", classmethod(lambda cls, target: torn.append(target.pk))
+    )
+    monkeypatch.setattr(RecordRefTargetEdge, "blocks_target_delete", classmethod(lambda cls, target: True))
+    monkeypatch.setattr(
+        RecordRefTargetEdge, "live_reference_filter", classmethod(lambda cls, *, principal: models.Q(pk__in=live))
+    )
+    with system_context(reason="record-ref live teardown"):
+        held = RecordRefTypedTarget.objects.create(name="held")
+        held_pk = held.pk
+        kept = RecordRefTargetEdge.objects.create(target=held)
+        RecordRefTargetEdge.objects.create(target=held)
+        live.append(kept.pk)
+        with pytest.raises(ProtectedError) as forecast:
+            record_refs_for_delete([held], using="default")
+        assert set(forecast.value.protected_objects) == {kept}
+        assert torn == []
+        with pytest.raises(ProtectedError, match=f"{RecordRefTargetEdge._meta.label} rows still refer to ") as refused:
+            held.delete()
+        assert (set(refused.value.protected_objects), torn) == ({kept}, [])
+
+        live.clear()
+        assert any(edge is RecordRefTargetEdge for edge, rows in record_refs_for_delete([held], using="default"))
+        assert torn == []
+        held.delete()
+        unnamed = RecordRefTypedTarget.objects.create(name="unnamed")
+        unnamed.delete()
+
+    # The receiver runs per collected instance and per connected receiver; a teardown is idempotent.
+    assert set(torn) == {held_pk}
+    assert not RecordRefTypedTarget._base_manager.filter(name__in=["held", "unnamed"]).exists()
+
+
+def test_record_delete_holds_batch_within_the_database_parameter_budget(
+    record_ref_tables, record_ref_delete_receiver,
+):
+    """A large group uses bounded edge reads and retains every blocking row."""
+
+    if connection.vendor != "sqlite":
+        pytest.skip("SQLite exposes a runtime parameter limit for this boundary test.")
+    with system_context(reason="record-ref bounded batch"):
+        targets = RecordRefTypedTarget.objects.bulk_create([
+            RecordRefTypedTarget(name=f"Target {index}") for index in range(80)
+        ])
+        edges = RecordRefSubjectEdge.objects.bulk_create([RecordRefSubjectEdge(subject=row) for row in targets])
+    reads = []
+
+    def count_parameters(execute, sql, params, many, context):
+        if "_angee_holds_deleted_target" in sql:
+            reads.append(len(params))
+        return execute(sql, params, many, context)
+
+    old_limit = connection.connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 25)
+    try:
+        with connection.execute_wrapper(count_parameters), pytest.raises(ProtectedError) as refused:
+            record_refs_for_delete(targets, using="default")
+    finally:
+        connection.connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, old_limit)
+    assert set(refused.value.protected_objects) == set(edges)
+    assert len(reads) == 4 and max(reads) <= 25
+
+
 def test_target_delete_nulls_declared_record_edges_from_a_queryset(
     record_ref_tables: None,
     record_ref_delete_receiver: None,
@@ -388,10 +459,10 @@ def test_target_delete_nulls_declared_record_edges_from_a_queryset(
     assert (edge.content_type_id, edge.object_id) == (None, None)
 
 
-def test_declared_target_models_read_the_schema_target_relations(composed_permissions: None) -> None:
+def test_declared_target_models_read_the_schema_target_relations(db: None) -> None:
     """An edge's accepted target types are the schema's `target`-backed relations, by label."""
 
-    del composed_permissions
+    del db
     assert set(Link.declared_target_models()) == {"projects.project", "projects.task"}
     assert Link.declared_target_model("projects.Task") is Link._meta.apps.get_model("projects", "Task")
     with pytest.raises(ValidationError, match="Link may target only: project, task"):
@@ -399,10 +470,23 @@ def test_declared_target_models_read_the_schema_target_relations(composed_permis
     assert {"projects.task", "storage.drive", "mtidemo.mtiparent"} <= set(FileAttachment.declared_target_models())
 
 
-def test_record_edges_invert_the_declared_targets_into_resource_metadata(composed_permissions: None) -> None:
+def test_the_effective_edge_index_is_read_once_per_schema_revision(db: None) -> None:
+    """A deletion reads the policy once, not once per edge of every collected instance."""
+
+    del db
+    first = record_edges_by_target()
+    assert record_edges_by_target() is first
+    with pytest.raises(TypeError):
+        first[Task] = ()  # type: ignore[index]
+    with CaptureQueriesContext(connection) as captured:
+        record_edges_by_target()
+    assert len(captured) <= 1
+
+
+def test_record_edges_invert_the_declared_targets_into_resource_metadata(db: None) -> None:
     """A type carries every edge accepting its canonical type; its resource lists them."""
 
-    del composed_permissions
+    del db
     index = record_edges_by_target()
     # A task is itself an edge: its subject may be another task.
     assert [edge._meta.label for edge in index[Task]] == [
@@ -548,3 +632,23 @@ def test_record_targets_read_pointer_ids_in_the_target_key_type() -> None:
     user = get_user_model()
     assert record_refs._target_pks(user, {"42", "7", "not-a-key", ""}) == {42, 7}
     assert record_refs._target_pks(user, {"not-a-key"}) == set()
+
+
+@pytest.mark.parametrize(
+    "model,columns",
+    [
+        (RecordBinding, ("content_type", "object_id")),
+        (RecordRefTargetEdge, ("content_type", "object_id")),
+        (RecordRefNullableEdge, ("content_type", "object_id")),
+        (RecordRefSubjectEdge, ("subject_content_type", "subject_object_id")),
+        (WorkflowRun, ("subject_content_type", "subject_object_id")),
+        (CurrencyRate, ("context_content_type", "context_object_id")),
+        (RecordLink, ("target_content_type", "target_object_id")),
+        (CustomColumnEdge, ("target_ct", "target_id")),
+    ],
+)
+def test_record_ref_field_describes_each_adopter_shape(model, columns):
+    reference = model.record_ref_field()
+    assert (reference.ct_field, reference.fk_field) == columns
+    for name in columns:
+        assert model._meta.get_field(name).name == name

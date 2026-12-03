@@ -14,7 +14,8 @@ interface FakeSession {
   messageIds: string[];
   updatedAt: string;
   stopReason?: string;
-  finishPrompt?: (response: v1.PromptResponse) => void;
+  configOptions: v1.SessionConfigOption[];
+  finishPrompt?: (outcome: v1.PromptResponse | v1.RequestError) => void;
 }
 
 interface Peer {
@@ -23,6 +24,7 @@ interface Peer {
   sendV2?: (note: v2.UpdateSessionNotification) => Promise<void>;
   ask: (sessionId: string) => Promise<v1.RequestPermissionResponse | v2.RequestPermissionResponse>;
   close: () => void;
+  disconnect: (code: number) => void;
 }
 
 const choices: v1.PermissionOption[] = [
@@ -33,25 +35,35 @@ const choices: v1.PermissionOption[] = [
 export class FakeAcpAgent {
   readonly sessions = new Map<string, FakeSession>();
   readonly peers = new Set<Peer>();
-  readonly restored: Array<{ method: string; sessionId: string; replayFrom?: v2.ReplayFrom | null }> = [];
+  readonly restored: Array<{ method: string; sessionId: string; cwd?: string; replayFrom?: v2.ReplayFrom | null }> = [];
   readonly permissions: Array<v1.RequestPermissionResponse | v2.RequestPermissionResponse> = [];
   readonly opened: AcpTransport[] = [];
   readonly initialized: number[] = [];
+  readonly initializedV1: v1.InitializeRequest[] = [];
   readonly created: Array<v1.NewSessionRequest | v2.NewSessionRequest> = [];
   readonly prompts: Array<v1.PromptRequest | v2.PromptRequest> = [];
+  readonly configChanges: Array<v1.SetSessionConfigOptionRequest | v2.SetSessionConfigOptionRequest> = [];
   listCalls = 0;
   promptCalls = 0;
   echoBeforeResponse = true;
   startWork = true;
   failPrompt = false;
   repeatCursor = false;
+  imageSupported = false;
+  beforeList?: () => Promise<void>;
+  beforeNewSession?: () => Promise<void>;
+  beforeModelChange?: () => Promise<void>;
+  beforeConfigChange?: () => Promise<void>;
+  initialConfigOptions: v1.SessionConfigOption[] = [];
+  private session = 0;
   private turn = 0;
 
   constructor(readonly version: 1 | 2, readonly capabilities = { list: true, load: true, resume: false }) {}
 
   create(title = "New conversation", cwd = "/workspace"): string {
-    const id = `s-${this.sessions.size + 1}`;
-    this.sessions.set(id, { id, title, cwd, v1History: [], v2History: [], state: "idle", messageIds: [], updatedAt: "2026-10-02T12:00:00Z" });
+    const id = `s-${++this.session}`;
+    this.sessions.set(id, { id, title, cwd, v1History: [], v2History: [], state: "idle", messageIds: [],
+      updatedAt: "2026-10-02T12:00:00Z", configOptions: this.initialConfigOptions });
     return id;
   }
 
@@ -60,32 +72,44 @@ export class FakeAcpAgent {
     const toClient = new TransformStream<Uint8Array>();
     let resolveClosed: (code: number) => void = () => undefined;
     const closed = new Promise<number>((resolve) => { resolveClosed = resolve; });
-    const peer: Peer = { ask: async () => ({ outcome: { outcome: "cancelled" } }), close: () => undefined };
+    const peer: Peer = { ask: async () => ({ outcome: { outcome: "cancelled" } }), close: () => undefined, disconnect: () => undefined };
     this.peers.add(peer);
-    const close = () => { this.peers.delete(peer); peer.close(); resolveClosed(1000); };
+    const close = (code = 1000) => { this.peers.delete(peer); resolveClosed(code); peer.close(); };
+    peer.disconnect = close;
     const lifecycle = { ready: Promise.resolve(), closed, close };
     let transport: AcpTransport;
     if (version === 2) {
       const connection = v2.agent({ name: "test-agent" })
         .onRequest(v2.methods.agent.initialize, ({ params }) => {
           this.initialized.push(params.protocolVersion);
-          return { protocolVersion: 2, info: { name: "test-agent", version: "1" }, capabilities: { session: {} } };
+          return { protocolVersion: 2, info: { name: "test-agent", version: "1" }, capabilities: { session: this.imageSupported ? { prompt: { image: {} } } : {} } };
         })
-        .onRequest(v2.methods.agent.session.new, ({ params }) => {
+        .onRequest(v2.methods.agent.session.new, async ({ params }) => {
           this.created.push(params);
-          const sessionId = this.create(); peer.sessionId = sessionId; return { sessionId };
+          await this.beforeNewSession?.();
+          const sessionId = this.create();
+          peer.sessionId = sessionId;
+          if (this.beforeModelChange) this.get(sessionId).configOptions = [{
+            type: "select", id: "model", category: "model", name: "Model", currentValue: "default",
+            options: [{ value: "alternate", name: "Alternate" }],
+          }];
+          return { sessionId, configOptions: configOptionsV2(this.get(sessionId).configOptions) };
+        })
+        .onRequest(v2.methods.agent.session.setConfigOption, async ({ params }) => {
+          return { configOptions: configOptionsV2(await this.setConfigOption(params)) };
         })
         .onRequest(v2.methods.agent.session.resume, async ({ params, client }) => {
-          this.restored.push({ method: "session/resume", sessionId: params.sessionId, replayFrom: params.replayFrom });
-          peer.sessionId = params.sessionId;
-          const session = this.get(params.sessionId);
+          this.restored.push({ method: "session/resume", sessionId: params.sessionId, cwd: params.cwd, replayFrom: params.replayFrom });
+          const session = this.sessions.get(params.sessionId);
+          if (!session) throw v2.RequestError.resourceNotFound(params.sessionId);
+          peer.sessionId = session.id;
           if (params.replayFrom?.type === "start") {
             for (const note of session.v2History) await client.notify(v2.methods.client.session.update, note);
           }
           await client.notify(v2.methods.client.session.update, { sessionId: session.id, update: {
             sessionUpdate: "state_update", state: session.state, ...(session.stopReason ? { stopReason: session.stopReason } : {}),
           } });
-          return {};
+          return { configOptions: configOptionsV2(session.configOptions) };
         })
         .onRequest(v2.methods.agent.session.list, ({ params }) => this.list(params.cursor))
         .onRequest(v2.methods.agent.session.prompt, async ({ params }) => {
@@ -121,26 +145,36 @@ export class FakeAcpAgent {
       });
       transport = { ...lifecycle, protocolVersion: 2, stream: v2.ndJsonStream(toAgent.writable, toClient.readable) };
     } else {
-      const restore = async (sessionId: string, client: v1.AgentContext, method: string) => {
+      const restore = async ({ sessionId, cwd }: Pick<v1.LoadSessionRequest, "sessionId" | "cwd">, client: v1.AgentContext, method: string) => {
         peer.sessionId = sessionId;
-        this.restored.push({ method, sessionId });
-        if (method === "session/load") for (const note of this.get(sessionId).v1History) await client.notify(v1.methods.client.session.update, note);
-        return {};
+        this.restored.push({ method, sessionId, cwd });
+        const session = this.sessions.get(sessionId);
+        if (!session) throw v1.RequestError.resourceNotFound(sessionId);
+        if (method === "session/load") for (const note of session.v1History) await client.notify(v1.methods.client.session.update, note);
+        return { configOptions: session.configOptions };
       };
       const connection = v1.agent({ name: "test-agent" })
         .onRequest(v1.methods.agent.initialize, ({ params }) => {
           this.initialized.push(params.protocolVersion);
+          this.initializedV1.push(params);
           return { protocolVersion: 1, agentCapabilities: {
             loadSession: this.capabilities.load,
+          promptCapabilities: { image: this.imageSupported },
             sessionCapabilities: { ...(this.capabilities.list ? { list: {} } : {}), ...(this.capabilities.resume ? { resume: {} } : {}) },
           } };
         })
-        .onRequest(v1.methods.agent.session.new, ({ params }) => {
+        .onRequest(v1.methods.agent.session.new, async ({ params }) => {
           this.created.push(params);
-          const sessionId = this.create(); peer.sessionId = sessionId; return { sessionId };
+          await this.beforeNewSession?.();
+          const sessionId = this.create();
+          peer.sessionId = sessionId;
+          return { sessionId, configOptions: this.get(sessionId).configOptions };
         })
-        .onRequest(v1.methods.agent.session.load, ({ params, client }) => restore(params.sessionId, client, "session/load"))
-        .onRequest(v1.methods.agent.session.resume, ({ params, client }) => restore(params.sessionId, client, "session/resume"))
+        .onRequest(v1.methods.agent.session.setConfigOption, async ({ params }) => ({
+          configOptions: await this.setConfigOption(params),
+        }))
+        .onRequest(v1.methods.agent.session.load, ({ params, client }) => restore(params, client, "session/load"))
+        .onRequest(v1.methods.agent.session.resume, ({ params, client }) => restore(params, client, "session/resume"))
         .onRequest(v1.methods.agent.session.list, ({ params }) => this.list(params.cursor))
         .onRequest(v1.methods.agent.session.prompt, ({ params }) => {
           this.prompts.push(params);
@@ -150,7 +184,12 @@ export class FakeAcpAgent {
           session.state = "running";
           peer.sessionId = session.id;
           for (const content of params.prompt) session.v1History.push({ sessionId: session.id, update: { sessionUpdate: "user_message_chunk", content } });
-          return new Promise<v1.PromptResponse>((resolve) => { session.finishPrompt = resolve; });
+          return new Promise<v1.PromptResponse>((resolve, reject) => {
+            session.finishPrompt = (outcome) => {
+              if (outcome instanceof v1.RequestError) reject(outcome);
+              else resolve(outcome);
+            };
+          });
         })
         .onNotification(v1.methods.agent.session.cancel, ({ params }) => this.finish(params.sessionId, "cancelled"))
         .connect(v1.ndJsonStream(toClient.writable, toAgent.readable));
@@ -179,6 +218,18 @@ export class FakeAcpAgent {
     await this.emitV2({ sessionId, update });
   }
 
+  async notifyAccess(sessionId: string, access: "changed" | "revoked"): Promise<void> {
+    const note = { sessionId, update: { sessionUpdate: "session_info_update" as const, _meta: { angee: { access } } } };
+    await Promise.all([...this.peers].filter((peer) => peer.sessionId === sessionId)
+      .map((peer) => peer.sendV2?.(note) ?? peer.sendV1?.(note)));
+  }
+
+  disconnect(code: number, sessionId?: string): void {
+    for (const peer of this.peers) {
+      if (sessionId === undefined || peer.sessionId === sessionId) peer.disconnect(code);
+    }
+  }
+
   async state(sessionId: string, state: FakeSession["state"], stopReason?: string): Promise<void> {
     const session = this.get(sessionId);
     session.state = state;
@@ -191,7 +242,9 @@ export class FakeAcpAgent {
       await this.emitV2({ sessionId, update: { sessionUpdate: "agent_message", messageId: `error-${this.get(sessionId).v2History.length}`, content: [{ type: "text", text: errorText }] } });
     }
     await this.state(sessionId, "idle", stopReason);
-    this.get(sessionId).finishPrompt?.({ stopReason: stopReason === "_angee/failed" ? "refusal" : stopReason });
+    this.get(sessionId).finishPrompt?.(stopReason === "_angee/failed"
+      ? new v1.RequestError(v1.RequestError.internalError().code, errorText ?? "The agent turn failed.", { code: "AGENT_TURN_FAILED" })
+      : { stopReason });
     this.get(sessionId).finishPrompt = undefined;
     this.get(sessionId).messageIds.shift();
     if (this.get(sessionId).messageIds.length) await this.state(sessionId, "running");
@@ -204,8 +257,8 @@ export class FakeAcpAgent {
     }));
   }
 
-  async history(title: string, text: string): Promise<string> {
-    const id = this.create(title);
+  async history(title: string, text: string, cwd?: string): Promise<string> {
+    const id = this.create(title, cwd);
     this.get(id).messageIds.push(`history-user-${id}`);
     await this.emitV2({ sessionId: id, update: { sessionUpdate: "user_message", messageId: `history-user-${id}`, content: [{ type: "text", text: title }] } });
     await this.state(id, "running");
@@ -220,12 +273,28 @@ export class FakeAcpAgent {
 
   close(): void { for (const transport of this.opened) transport.close(); }
 
-  private list(cursor?: string | null): v1.ListSessionsResponse {
+  private async list(cursor?: string | null): Promise<v1.ListSessionsResponse> {
     this.listCalls += 1;
+    await this.beforeList?.();
     const all = [...this.sessions.values()].reverse();
     const start = Number(cursor ?? 0);
     const sessions = all.slice(start, start + 2).map(({ id, title, cwd, updatedAt }) => ({ sessionId: id, title, cwd, updatedAt }));
     return { sessions, ...(start + 2 < all.length ? { nextCursor: this.repeatCursor && cursor ? cursor : String(start + 2) } : {}) };
+  }
+
+  private async setConfigOption(request: v1.SetSessionConfigOptionRequest | v2.SetSessionConfigOptionRequest) {
+    this.configChanges.push(request);
+    const { sessionId, configId, value } = request;
+    await this.beforeConfigChange?.();
+    if (configId === "model") await this.beforeModelChange?.();
+    const session = this.get(sessionId);
+    session.configOptions = session.configOptions.map((option) => {
+      if (option.id !== configId) return option;
+      if (option.type === "boolean" && typeof value === "boolean") return { ...option, currentValue: value };
+      if (option.type === "select" && typeof value === "string") return { ...option, currentValue: value };
+      return option;
+    });
+    return session.configOptions;
   }
 
   private get(id: string): FakeSession {
@@ -238,4 +307,11 @@ export class FakeAcpAgent {
     this.get(note.sessionId).v2History.push(note);
     await Promise.all([...this.peers].filter((peer) => peer.sessionId === note.sessionId).map((peer) => peer.sendV2?.(note)));
   }
+}
+
+function configOptionsV2(options: v1.SessionConfigOption[]): v2.SessionConfigOption[] {
+  return options.map(({ id, ...option }) => option.type === "select" ? {
+    ...option, configId: id,
+    options: option.options.flatMap((entry) => "options" in entry ? entry.options : [entry]),
+  } : { ...option, configId: id });
 }

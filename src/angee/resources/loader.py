@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import functools
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 import tablib
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
 from django.db import models
 from django.db.models.fields import NOT_PROVIDED
+from django.utils.text import capfirst
 from import_export import fields, resources
 from import_export.instance_loaders import BaseInstanceLoader
 from import_export.utils import get_related_model
@@ -22,6 +25,7 @@ from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.models.transitions import StateTransitions
+from angee.base.querysets import ClosedUpdateQuerySet
 from angee.base.serialization import ASCII_JSON, canonical_json_sha256, json_safe
 from angee.resources.entries import ResourceEntry, resolve_model
 from angee.resources.exceptions import ResourceLoadError
@@ -45,6 +49,24 @@ class DryRunRollback(Exception):
     """Signal that a successful dry run should roll back its transaction."""
 
 
+_created_in_load: ContextVar[set[tuple[str, Any]] | None] = ContextVar("angee.resources.created_in_load", default=None)
+
+
+@contextmanager
+def load_scope() -> Iterator[None]:
+    """Scope one load, so a row any entry creates in it counts as created for every later entry.
+
+    An entry's ``create_only`` fields then also reach a row another entry of the
+    same load created moments earlier, which no operator can have edited yet.
+    """
+
+    token = _created_in_load.set(set())
+    try:
+        yield
+    finally:
+        _created_in_load.reset(token)
+
+
 @dataclass(frozen=True)
 class ResourceResolution:
     """Existing row target and retained ledger target, which may differ after adoption."""
@@ -61,6 +83,15 @@ class AngeeResource(resources.ModelResource):
         "JSONField": NativeJSONWidget,
     }
     """Widget map that accepts native JSON values from structured files."""
+
+    never_create_only: ClassVar[Mapping[str, str]] = {}
+    """Columns whose omission this adapter's owner verb does not treat as keeping what is stored, each with why.
+
+    ``create_only`` omits a column from a changed row; such a verb then publishes the stored
+    value or applies a default instead, against the entry. An entry listing one, by field or
+    column name, is refused before any row of that entry, and the load rolls back. A subclass
+    adds to its parents' columns.
+    """
 
     def __init__(
         self,
@@ -80,6 +111,7 @@ class AngeeResource(resources.ModelResource):
         self._instances: dict[str, models.Model | None] = {}
         self._row_hashes: dict[str, str] = {}
         self._hash_skips: set[str] = set()
+        self._creating: set[str] = set()
         super().__init__()
         for field in self.fields.values():
             if isinstance(field.widget, XrefWidgetMixin):
@@ -91,16 +123,27 @@ class AngeeResource(resources.ModelResource):
         """Acquire batch-wide domain locks before imports; never import or write rows.
 
         Called once per declared resource class inside the loader's transaction.
-        A subclass may inspect the complete batch solely to order its locks.
+        A subclass may inspect the complete batch solely to order its locks. It suits
+        one owner-level lock taken once, in a fixed order, such as a singleton's row.
+        It does not suit locking every row the batch may touch: those locks are held to
+        commit while the import then locks the rows it re-applies in file order, so the
+        load can hold a later row and wait for an earlier one that another writer, taking
+        the two in order, already holds, and the two deadlock. A row's own lock belongs
+        where the row is saved, taken by its owner in the owner's order.
         """
 
     @classmethod
     def get_fk_widget(cls, field: Any) -> functools.partial[Any]:
-        """Return the foreign-key widget factory: model labels for content types, xrefs otherwise."""
+        """Return the foreign-key widget factory: model labels for content types, xrefs otherwise.
+
+        An xref widget is bound to the column the relation targets, so a
+        ``to_field`` foreign key stores and exports that column, not the primary key.
+        """
 
         model = get_related_model(field)
-        widget = ContentTypeForeignKeyWidget if model is ContentType else XrefForeignKeyWidget
-        return functools.partial(widget, model=model)
+        if model is ContentType:
+            return functools.partial(ContentTypeForeignKeyWidget, model=model)
+        return functools.partial(XrefForeignKeyWidget, model=model, field=field.target_field.attname)
 
     @classmethod
     def get_m2m_widget(cls, field: Any) -> functools.partial[Any]:
@@ -111,12 +154,21 @@ class AngeeResource(resources.ModelResource):
         return functools.partial(widget, model=model)
 
     def before_import(self, dataset: tablib.Dataset, **kwargs: Any) -> None:
-        """Validate headers and reset any batch-planning state before importing."""
+        """Validate headers and ``create_only`` names, and reset any batch-planning state before importing."""
 
         del kwargs
         self._validate_catalogue_tier()
         self._validate_headers(list(dataset.headers or []))
+        self._validate_headers(list(self.entry.create_only), declared="create_only field(s)")
+        declared = {
+            self._column_name(name): reason
+            for base in reversed(type(self).__mro__)
+            for name, reason in vars(base).get("never_create_only", {}).items()
+        }
+        if refused := sorted(set(self._create_only_columns) & set(declared)):
+            raise ResourceLoadError(f"{self.entry.display}: " + " ".join(declared[name] for name in refused))
         self._hash_skips = set()
+        self._creating.clear()
         self._instances.clear()
         self._row_hashes.clear()
         self._prime_existing_ledgers(dataset)
@@ -153,8 +205,15 @@ class AngeeResource(resources.ModelResource):
     def after_init_instance(
         self, instance: models.Model, new: bool, row: dict[str, Any], **kwargs: Any,
     ) -> None:
-        """Leave live state intact on existing targets, including adopted rows."""
+        """Leave live state and ``create_only`` fields intact on existing targets, including adopted rows.
 
+        A target created earlier in the same load (``load_scope``) still takes the
+        entry's ``create_only`` fields: no one can have edited it yet.
+        """
+
+        if not new and not self._created_in_this_load(instance):
+            for column in self._create_only_columns:
+                row.pop(column, None)
         if not new:
             for field in self._transition_state_fields:
                 if field.column_name in row and not field.readonly:
@@ -168,10 +227,18 @@ class AngeeResource(resources.ModelResource):
                 row.pop(field.column_name, None)
         super().after_init_instance(instance, new, row, **kwargs)
 
+    def is_unchanged(self, row: Mapping[str, Any]) -> bool:
+        """Whether ``row`` matches its ledger hash, so this load leaves its target as it is.
+
+        Known once the native instance loader has resolved the row's target.
+        """
+
+        return row["_xref"] in self._hash_skips
+
     def import_instance(self, instance: models.Model, row: Mapping[str, Any], **kwargs: Any) -> None:
         """Keep hash-skipped instances intact, including operator-authored values."""
 
-        if row["_xref"] not in self._hash_skips:
+        if not self.is_unchanged(row):
             super().import_instance(instance, row, **kwargs)
 
     def skip_row(
@@ -179,7 +246,7 @@ class AngeeResource(resources.ModelResource):
     ) -> bool:
         """Let native import-export record hash skips and all other row outcomes."""
 
-        return row["_xref"] in self._hash_skips or super().skip_row(instance, original, row, import_validation_errors)
+        return self.is_unchanged(row) or super().skip_row(instance, original, row, import_validation_errors)
 
     def after_save_instance(
         self,
@@ -187,9 +254,11 @@ class AngeeResource(resources.ModelResource):
         row: Mapping[str, Any],
         **kwargs: Any,
     ) -> None:
-        """Restore auto-managed source values and upsert the ledger row."""
+        """Restore auto-managed source values, record a created row for the load, and upsert the ledger row."""
 
         xref = self.entry.normalize_xref(row.get("_xref"), kwargs["row_number"])
+        if xref in self._creating and (created := _created_in_load.get()) is not None:
+            created.add((instance._meta.label_lower, instance.pk))
         self._restore_auto_fields(instance, row)
         self._existing_ledgers[xref] = self.ledger_model.objects.upsert_target(
             entry=self.entry,
@@ -206,8 +275,14 @@ class AngeeResource(resources.ModelResource):
         row: Mapping[str, Any],
         **kwargs: Any,
     ) -> None:
-        """Select imported columns for saving and mark them before impl defaults."""
+        """Select imported columns for saving and mark them before impl defaults.
 
+        A row the load found nothing to adopt for is remembered as created, whether
+        the native save or an owner verb (``resource_class``) persists it.
+        """
+
+        if instance._state.adding:
+            self._creating.add(self.entry.normalize_xref(row.get("_xref"), kwargs["row_number"]))
         del kwargs
         imported_fields = {
             field.attribute
@@ -372,15 +447,19 @@ class AngeeResource(resources.ModelResource):
             return
         ledgers = self.ledger_model._default_manager.filter(source_addon=self.entry.addon.name, xref__in=xrefs)
         for ledger in ledgers:
-            self._existing_ledgers[str(getattr(ledger, "xref"))] = cast(
+            self._existing_ledgers[str(ledger.xref)] = cast(
                 "Resource",
                 ledger,
             )
 
     def _row_content_hash(self, row: Mapping[str, Any]) -> str:
-        """Hash updateable seed values, excluding identity and initial state."""
+        """Hash updateable seed values, excluding identity and initial state (transition and ``create_only``)."""
 
-        excluded = {"_xref", *(field.column_name for field in self._transition_state_fields)}
+        excluded = {
+            "_xref",
+            *(field.column_name for field in self._transition_state_fields),
+            *self._create_only_columns,
+        }
         payload = {key: value for key, value in sorted(row.items()) if key not in excluded}
         digest = canonical_json_sha256(chunks=(ASCII_JSON.encode(json_safe(payload)),))
         return f"sha256:{digest}"
@@ -594,7 +673,7 @@ class AngeeResource(resources.ModelResource):
         """Return one condition value normalized for model-field comparison."""
 
         if isinstance(field, models.ForeignKey) and isinstance(value, models.Model):
-            value = value.pk
+            value = getattr(value, field.target_field.attname)
         return field.get_prep_value(value)
 
     def _unique_adoption_field(
@@ -682,10 +761,28 @@ class AngeeResource(resources.ModelResource):
     def _is_adoptable_field(self, field: models.Field[Any, Any]) -> bool:
         """Return whether ``field`` can identify an adopted target."""
 
-        return not field.primary_key and bool(getattr(field, "unique", False))
+        return not field.primary_key and bool(field.unique)
 
-    def _validate_headers(self, headers: Sequence[str]) -> None:
-        """Reject primary-key and unknown field headers."""
+    @functools.cached_property
+    def _create_only_columns(self) -> tuple[str, ...]:
+        """Project the entry's ``create_only`` field names onto import columns."""
+
+        return tuple(self._column_name(name) for name in self.entry.create_only)
+
+    def _column_name(self, name: str) -> str:
+        """Return the import column of field ``name``; a column name is its own."""
+
+        return self.fields[name].column_name if name in self.fields else name
+
+    @staticmethod
+    def _created_in_this_load(instance: models.Model) -> bool:
+        """Whether the current load created ``instance`` (through any entry)."""
+
+        created = _created_in_load.get()
+        return created is not None and (instance._meta.label_lower, instance.pk) in created
+
+    def _validate_headers(self, headers: Sequence[str], *, declared: str = "field(s)") -> None:
+        """Reject primary-key and unknown field headers (or ``create_only`` names)."""
 
         allowed = set(self.fields) | {field.column_name for field in self.fields.values()}
         pk = self._meta.model._meta.pk
@@ -700,7 +797,7 @@ class AngeeResource(resources.ModelResource):
         if unknown:
             names = ", ".join(unknown)
             raise ResourceLoadError(
-                f"{self.entry.display}: unknown field(s) for {self._meta.model._meta.label}: {names}"
+                f"{self.entry.display}: unknown {declared} for {self._meta.model._meta.label}: {names}"
             )
 
     def _validate_catalogue_tier(self) -> None:
@@ -724,12 +821,17 @@ class AngeeResource(resources.ModelResource):
         instance: models.Model,
         row: Mapping[str, Any],
     ) -> None:
-        """Persist explicit values for auto-managed fields when provided."""
+        """Persist explicit values for auto-managed fields when provided.
+
+        A model whose queryset closes collection edits (``ClosedUpdateQuerySet``)
+        takes them through its ``owner_update``, as a retained reference does.
+        """
 
         updates: dict[str, Any] = {}
         for field in self._meta.model._meta.fields:
             if field.name not in row:
                 continue
+            # Django temporal fields declare auto_now/auto_now_add; other Field subclasses do not.
             if not getattr(field, "auto_now", False) and not getattr(
                 field,
                 "auto_now_add",
@@ -743,8 +845,46 @@ class AngeeResource(resources.ModelResource):
 
         if not updates:
             return
-        type(instance)._default_manager.filter(pk=instance.pk).update(**updates)
+        rows = type(instance)._default_manager.filter(pk=instance.pk)
+        # A model that closes collection edits still takes the loader's stamp, an owner write.
+        if isinstance(rows, ClosedUpdateQuerySet):
+            rows.owner_update(**updates)
+        else:
+            rows.update(**updates)
         instance.refresh_from_db(fields=list(updates))
+
+
+class BaselineResource(AngeeResource):
+    """Install every row as a baseline: an addon's shipped row, beside the rows a deployment authors.
+
+    A new row has :attr:`baseline_field` set, and no row states that flag or a
+    column of :attr:`unstated_columns`, which the model derives itself. The
+    entry declares no ``adopt`` key: the flag scopes the baseline's identity
+    constraint, so a natural key could adopt a deployment's row instead.
+    """
+
+    baseline_field: ClassVar[str] = "is_baseline"
+    """The boolean column that marks a shipped row."""
+
+    unstated_columns: ClassVar[tuple[str, ...]] = ()
+    """Further columns the model derives, which a row never states."""
+
+    def before_import_row(self, row: dict[str, Any], **kwargs: Any) -> None:
+        """Refuse a row that states the baseline flag or a derived column."""
+
+        name = capfirst(self._meta.model._meta.verbose_name)
+        if self.baseline_field in row:
+            raise ValidationError({self.baseline_field: f"{name} resources always install baselines."})
+        if stated := [column for column in self.unstated_columns if column in row]:
+            raise ValidationError(dict.fromkeys(stated, f"{name} resources never state this column."))
+        super().before_import_row(row, **kwargs)
+
+    def init_instance(self, row: Mapping[str, Any] | None = None) -> models.Model:
+        """Construct a new row as a baseline."""
+
+        instance = super().init_instance(row)
+        setattr(instance, self.baseline_field, True)
+        return instance
 
 
 class XrefInstanceLoader(BaseInstanceLoader):

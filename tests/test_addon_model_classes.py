@@ -1,9 +1,7 @@
-"""Every shipped addon's model classes build, whether or not this host installs the addon.
+"""Import authored model classes whose addons have no isolated test host.
 
-A class whose bases cannot be linearized (an ancestor listed before a class that
-already composes it) fails at import, so a composed host that installs the addon
-cannot load its models at all. The bare test host installs only some addons;
-this imports the rest.
+Native addon hosts already build their model classes during composition and
+Django startup. This probe covers the remaining framework and example sources.
 """
 
 from __future__ import annotations
@@ -12,10 +10,19 @@ import importlib
 from pathlib import Path
 
 import pytest
+from django_compose.components import installed_components
 
 ROOT = Path(__file__).resolve().parents[1]
+ADDON_PROVIDERS = installed_components("angee.addons").providers
 MODEL_MODULES = sorted(
-    [f"angee.{path.parent.name}.models" for path in (ROOT / "src" / "angee").glob("*/models.py")]
+    [
+        f"angee.{path.parent.name}.models"
+        for path in (ROOT / "src" / "angee").glob("*/models.py")
+        if not (
+            f"angee.{path.parent.name}" in ADDON_PROVIDERS
+            and (path.parent / "pytest.ini").is_file()
+        )
+    ]
     + [
         f"{path.parent.parent.name}.{path.parent.name}.models"
         for path in (ROOT / "examples" / "src").glob("*/*/models.py")

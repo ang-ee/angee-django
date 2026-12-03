@@ -2,7 +2,6 @@
 
 import {
   act,
-  cleanup,
   fireEvent,
   render,
   screen,
@@ -16,7 +15,7 @@ import {
 } from "@angee/metadata";
 import type { TypedDocumentNode } from "@angee/refine";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 
 import { ModalsHost, ToastProvider } from "../../feedback";
 import { defineRowAction } from "./RowActions";
@@ -73,7 +72,7 @@ vi.mock("@angee/refine", async (importOriginal) => {
       fetching: false,
       error: null,
     }),
-    useAngeeFacets: () => ({ facets: {}, fetching: false, error: null }),
+    useAngeeFacets: () => ({ facets: {}, errors: {}, fetching: false, error: null }),
     useAngeeGroupBy: () => ({
       groups: [],
       total: undefined,
@@ -123,8 +122,6 @@ describe("ListView row actions", () => {
     harness.setFilters.mockReset();
   });
 
-  afterEach(() => cleanup());
-
   test("owns confirm, double-click gating, mutation toast, and loaded table alignment", async () => {
     renderList();
 
@@ -150,11 +147,11 @@ describe("ListView row actions", () => {
     })).toBeTruthy();
 
     const table = screen.getByRole("table");
-    expect(table.querySelectorAll("thead th")).toHaveLength(3);
+    expect(table.querySelectorAll("thead th")).toHaveLength(2);
     for (const row of table.querySelectorAll("tbody tr")) {
-      expect(row.querySelectorAll("td")).toHaveLength(3);
+      expect(row.querySelectorAll("td")).toHaveLength(2);
     }
-    expect(table.querySelectorAll("tfoot tr td")).toHaveLength(3);
+    expect(table.querySelectorAll("tfoot tr td")).toHaveLength(2);
   });
 
   test("keeps action-column colSpans aligned while the first page is loading", () => {
@@ -164,11 +161,11 @@ describe("ListView row actions", () => {
     renderList();
 
     const table = screen.getByRole("table");
-    expect(table.querySelectorAll("thead th")).toHaveLength(3);
+    expect(table.querySelectorAll("thead th")).toHaveLength(2);
     const status = table.querySelector("tbody td[role='status']");
-    expect(status?.getAttribute("colspan")).toBe("3");
+    expect(status?.getAttribute("colspan")).toBe("2");
     for (const row of table.querySelectorAll("tbody tr[aria-hidden='true']")) {
-      expect(row.querySelectorAll("td")).toHaveLength(3);
+      expect(row.querySelectorAll("td")).toHaveLength(2);
     }
   });
 });
@@ -205,7 +202,8 @@ function renderList(): ReturnType<typeof render> {
                     confirm: () => "Remove",
                   },
                   toast: {
-                    title: () => "Remove failed",
+                    successTitle: () => "Row removed",
+                    failureTitle: () => "Remove failed",
                     description: () => "Could not remove row.",
                   },
                   pendingPolicy: "active-row",

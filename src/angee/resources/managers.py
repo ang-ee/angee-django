@@ -10,12 +10,13 @@ from typing import TYPE_CHECKING, Any, Self, overload
 
 from django.apps import apps
 from django.conf import settings
-from django.core.exceptions import ImproperlyConfigured
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import IntegrityError, models, transaction
 from django_compose.components import installed_components
 from import_export.exceptions import ImportError as ResourceImportError
 from rebac import system_context
 
+from angee.base.exceptions import exception_text
 from angee.base.fields.identity import SqidField
 from angee.base.fields.text import ModelLabelField
 from angee.base.implementations import resolve_impl_class
@@ -45,6 +46,7 @@ from angee.resources.kinds import ResourceEntryKind, ResourceKindDeclarations
 from angee.resources.loader import (
     DryRunRollback,
     build_resource,
+    load_scope,
 )
 from angee.resources.mixins import ResourceLoadMixin
 from angee.resources.signals import pre_load
@@ -91,7 +93,10 @@ class ResourceQuerySet[LedgerT: Resource](AngeeQuerySet[LedgerT]):
             prefix, separator, _encoded = public_id.partition("_")
             if separator:
                 identity = SqidField(
-                    real_field_name="id", prefix=f"{prefix}_", min_length=sqid.min_length, alphabet=sqid.alphabet,
+                    real_field_name="id",
+                    prefix=f"{prefix}_",
+                    min_length=sqid.min_length,
+                    alphabet=sqid.alphabet,
                 )
                 value = identity.public_id_to_value(public_id)
                 if value is not None:
@@ -110,7 +115,8 @@ class ResourceQuerySet[LedgerT: Resource](AngeeQuerySet[LedgerT]):
         label = model_label.lower()
         index = installed_components("angee.addons")
         owners = [
-            config.name for config in apps.get_app_configs()
+            config.name
+            for config in apps.get_app_configs()
             if label in {retired.lower() for retired in retired_models_for(config, index=index)}
         ]
         return self.seeded_target_keys(model_label, source_addons=owners) if owners else set()
@@ -126,7 +132,10 @@ def seeded_record_merge_guard(record: models.Model) -> str | None:
         ledger = apps.get_model("resources", "Resource").objects.seeding(record).first()
     if ledger is None:
         return None
-    return f"{record} is loaded from {ledger.source_addon} resources, which would recreate it; keep it instead."
+    return (
+        f"This record ({public_id_of(record)}) is loaded from {ledger.source_addon} resources, which would recreate "
+        "it; keep it instead."
+    )
 
 
 _ResourceManagerBase = AngeeManager.from_queryset(ResourceQuerySet)
@@ -136,26 +145,44 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
     """Orchestrate selected addon resources independently of ledger row filters."""
 
     @overload
-    def resolve[TargetT: models.Model](self, handle: str, *, model: type[TargetT]) -> TargetT: ...
+    def resolve[TargetT: models.Model](
+        self, handle: str, *, model: type[TargetT], addon_aliases: Mapping[str, str] | None = None,
+        queryset: models.QuerySet[TargetT] | None = None,
+    ) -> TargetT: ...
 
     @overload
-    def resolve(self, handle: str, *, model: None = None) -> models.Model: ...
+    def resolve(
+        self, handle: str, *, model: None = None, addon_aliases: Mapping[str, str] | None = None,
+        queryset: models.QuerySet[Any] | None = None,
+    ) -> models.Model: ...
 
-    def resolve(self, handle: str, *, model: type[models.Model] | None = None) -> models.Model:
-        """Resolve a ledger handle under the current actor, optionally checking its type."""
+    def resolve(
+        self, handle: str, *, model: type[models.Model] | None = None, addon_aliases: Mapping[str, str] | None = None,
+        queryset: models.QuerySet[Any] | None = None,
+    ) -> models.Model:
+        """Resolve a ledger handle under the current actor, optionally checking its type.
 
-        return resolve_xref(handle, self.model, self._addon_aliases(apps.get_app_configs()), model=model)
+        ``addon_aliases`` scopes the handle's addon to one load's selection, as
+        that load's relation columns are; without it every installed addon is in scope.
+        ``queryset`` retains the caller's target filters and permission action.
+        """
 
-    def resolve_config_references(self, value: Any, *, schema: dict[str, Any]) -> Any:
+        aliases = addon_aliases if addon_aliases is not None else self._addon_aliases(apps.get_app_configs())
+        return resolve_xref(handle, self.model, aliases, model=model, queryset=queryset)
+
+    def resolve_config_references(
+        self, value: Any, *, schema: dict[str, Any], addon_aliases: Mapping[str, str] | None = None,
+    ) -> Any:
         """Resolve dotted xrefs only at schema-declared relation positions.
 
         Public ids and ordinary strings remain literal. The ledger resolution
-        owner enforces target types, as it does for resource imports.
+        owner enforces target types, as it does for resource imports; a resource
+        adapter passes its load's ``addon_aliases`` (:meth:`resolve`).
         """
 
         resolved = copy.deepcopy(value)
         for path, relation, item in relation_positions(schema, value):
-            public_id = self.resolve_config_reference(item, relation=relation)
+            public_id = self.resolve_config_reference(item, relation=relation, addon_aliases=addon_aliases)
             if not path:
                 resolved = public_id
                 continue
@@ -165,13 +192,23 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
             parent[path[-1]] = public_id
         return resolved
 
-    def resolve_config_reference(self, value: str, *, relation: dict[str, Any]) -> str:
+    def resolve_config_reference(
+        self, value: str, *, relation: dict[str, Any], addon_aliases: Mapping[str, str] | None = None,
+    ) -> str:
         """Resolve one declared relation's xref, preserving literal public ids."""
 
         if not is_xref(value):
             return value
-        target = self.resolve(value, model=ModelLabelField.get_model(relation["resource"]))
+        target = self.resolve(
+            value, model=ModelLabelField.get_model(relation["resource"]), addon_aliases=addon_aliases,
+        )
         return str(public_id_of(target))
+
+    def detach_demo_target(self, instance: models.Model) -> None:
+        """Keep the demo ledger history without binding it to a deleted target's public ID."""
+
+        with system_context(reason="resources.detach_demo_target"):
+            self.seeding(instance).filter(tier=self.model.Tier.DEMO).update(target_id="")
 
     def upsert_target(
         self,
@@ -206,7 +243,13 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
         return ledger
 
     def bind_instance(
-        self, *, addon: Any, xref: str, instance: models.Model, source: str, replace: bool = False,
+        self,
+        *,
+        addon: Any,
+        xref: str,
+        instance: models.Model,
+        source: str,
+        replace: bool = False,
     ) -> None:
         """Ledger an owner-created installation identity; only ``replace`` retargets a bound xref."""
 
@@ -253,7 +296,8 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
 
         selected_addons = tuple(addons)
         entries, row_groups, grant_groups, kind_declarations = self._groups_for(
-            selected_addons, tiers=tiers,
+            selected_addons,
+            tiers=tiers,
         )
         self._check_xref_collisions(row_groups)
         self._import_groups(
@@ -267,7 +311,8 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
         return ValidationResult(
             checked_files=len(entries),
             checked_rows=(
-                sum(len(group.dataset) for group in row_groups) + sum(len(group.rows) for group in grant_groups)
+                sum(len(group.dataset) for group in row_groups)
+                + sum(len(group.rows) for group in grant_groups)
                 + sum(len(rows) for rows in kind_declarations.values())
             ),
         )
@@ -287,7 +332,8 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
 
         selected_addons = tuple(addons)
         entries, row_groups, grant_groups, kind_declarations = self._groups_for(
-            selected_addons, tiers=active_tiers,
+            selected_addons,
+            tiers=active_tiers,
         )
         self._check_xref_collisions(row_groups)
         return self._import_groups(
@@ -417,6 +463,7 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
                 ExitStack() as contexts,
                 transaction.atomic(),
             ):
+                contexts.enter_context(load_scope())
                 pre_load.send(sender=self.model, contexts=contexts)
                 resource_classes = {
                     group.model.resource_class
@@ -475,7 +522,10 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
         self,
         loaded_groups: list[tuple[ResourceGroup, Any]],
     ) -> None:
-        """Dispatch ``ResourceLoadMixin.after_resource_load`` after all selected resource rows load."""
+        """Dispatch ``ResourceLoadMixin.after_resource_load`` after all selected resource rows load.
+
+        A hook's ``ValidationError`` arrives as ``ResourceLoadError`` naming the file, as a refused row's does.
+        """
 
         for group, resource in loaded_groups:
             if not issubclass(group.model, ResourceLoadMixin):
@@ -486,11 +536,14 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
                 if instance is not None:
                     instances_by_pk[instance.pk] = instance
             if instances_by_pk:
-                group.model.after_resource_load(
-                    tuple(instances_by_pk.values()),
-                    tier=group.entry.tier,
-                    source=group.entry.source,
-                )
+                try:
+                    group.model.after_resource_load(
+                        tuple(instances_by_pk.values()),
+                        tier=group.entry.tier,
+                        source=group.entry.source,
+                    )
+                except ValidationError as error:
+                    raise ResourceLoadError(f"{group.entry.display}: {exception_text(error)}") from error
 
     def _addon_aliases(self, addons: Iterable[Any]) -> dict[str, str]:
         """Return app names and labels mapped to canonical app names."""
@@ -547,9 +600,7 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
                 groups.extend(entry.read_groups())
             else:
                 declarations[entry.kind].extend(resolve_impl_class(ResourceEntryKind, entry.kind).read(entry))
-        return entries, tuple(groups), tuple(grant_groups), {
-            kind: tuple(rows) for kind, rows in declarations.items()
-        }
+        return entries, tuple(groups), tuple(grant_groups), {kind: tuple(rows) for kind, rows in declarations.items()}
 
     def _entries_for(
         self,
@@ -590,7 +641,7 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
     def _excluded_entry_keys(self) -> frozenset[EntryKey]:
         """Return project-excluded resource entry keys from settings."""
 
-        raw = getattr(settings, "ANGEE_RESOURCE_EXCLUDED_ENTRIES", ())
+        raw = settings.ANGEE_RESOURCE_EXCLUDED_ENTRIES
         if raw is None:
             return frozenset()
         if isinstance(raw, str) or not isinstance(raw, Iterable):

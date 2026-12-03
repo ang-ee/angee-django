@@ -23,9 +23,14 @@ class PMDemoTests(TransactionTestCase):
         Resource = apps.get_model("resources", "Resource")
         Membership = apps.get_model("spaces", "Membership")
         Review = apps.get_model("proposals", "Review")
+        # Demo accounts are the ledger's own. Parties links each one's person when IAM creates it;
+        # PM's demo then adopts that person by its user instead of creating a second one.
+        Resource.objects.load_addons((apps.get_app_config("iam"),), tiers=("demo",), allow_non_dev=True)
         with system_context(reason="tests.pm.demo.preexisting_person"):
-            alice = self.User.objects.create_user(username="alice", password=None)
-            existing = self.Person.objects.create(user=alice, display_name="Old name")
+            alice = Resource.objects.resolve("iam.user_alice", model=self.User)
+            existing = self.Person.objects.get(user=alice)
+            existing.display_name = "Old name"
+            existing.save(update_fields=["display_name"])
         loaded = Resource.objects.load_addons(
             apps.get_app_configs(), tiers=("master", "install", "demo"), allow_non_dev=True
         )

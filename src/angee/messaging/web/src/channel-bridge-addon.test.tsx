@@ -24,10 +24,6 @@ vi.mock("@angee/integrate", async (importOriginal) => ({
   },
 }));
 
-vi.mock("./i18n", () => ({
-  useMessagingT: () => (key: string) => key,
-}));
-
 vi.mock("./PairingDialog", () => ({
   ChannelPairingAction: (props: Record<string, unknown>) => (
     <span
@@ -101,6 +97,17 @@ function liveBridge(options: Partial<Parameters<typeof defineChannelBridgeAddon>
 }
 
 describe("defineChannelBridgeAddon live bridges", () => {
+  test("a live bridge's further connect verbs join the toolbar too", () => {
+    const manifest = liveBridge({
+      connectActions: [{ id: `${VENDOR}.connect-account`, sequence: 23, content: <span>Connect with an account</span> }],
+    });
+
+    expect(channelToolbar(manifest)).toEqual([
+      { id: `${VENDOR}.connect`, sequence: 22 },
+      { id: `${VENDOR}.connect-account`, sequence: 23 },
+    ]);
+  });
+
   afterEach(() => {
     cleanup();
     mocks.disconnect.length = 0;
@@ -137,13 +144,13 @@ describe("defineChannelBridgeAddon live bridges", () => {
     expect(other.menu.map((child) => child.id)).toEqual([INTEGRATION_DISCONNECT_ACTION_ID, "integrate.connection.test", INTEGRATION_RETRY_DISCOVERY_ACTION_ID]);
 
     render(childContent(own.menu, `${VENDOR}.disconnect`) as React.ReactElement);
-    expect(screen.getByRole("button", { name: "channel.pairing.disconnect" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Disconnect" })).toBeTruthy();
     expect(mocks.disconnect[0]).toMatchObject({
       field: "disconnect_channel",
       variant: "danger",
       confirm: {
-        title: "channel.pairing.disconnectConfirm.title",
-        body: "channel.pairing.disconnectConfirm.body",
+        title: "Disconnect this channel?",
+        body: "The live session stops and the account is released. Reusable pairing material is retained so you can reconnect without linking again.",
         danger: true,
       },
     });
@@ -224,6 +231,34 @@ describe("defineChannelPollBridgeAddon poll bridges", () => {
       `${VENDOR}.credential`,
     ]);
     expect(channelVerbs(manifest, "imap").menu.map((child) => child.id)).not.toContain(`${VENDOR}.credential`);
+  });
+
+  test("refuses a further connect verb whose id is already a child, rather than replacing it", () => {
+    expect(() => defineChannelPollBridgeAddon({
+      id: VENDOR,
+      key: "example",
+      sequence: 22,
+      connectAction: <span>Connect example</span>,
+      connectActions: [{ id: `${VENDOR}.connect`, sequence: 23, content: <span>Connect with an account</span> }],
+      i18n: { messaging: {} },
+    })).toThrow(`Channel bridge "${VENDOR}" declares the connect verb "${VENDOR}.connect" twice.`);
+  });
+
+  test("gives each further connect verb a toolbar child of its own, beside the main one", () => {
+    const manifest = defineChannelPollBridgeAddon({
+      id: VENDOR,
+      key: "example",
+      sequence: 22,
+      connectAction: <span>Connect example</span>,
+      connectActions: [{ id: `${VENDOR}.connect-account`, sequence: 23, content: <span>Connect with an account</span> }],
+      i18n: { messaging: {} },
+    });
+    expect(() => expectValidChannelBridgeAddon(manifest)).not.toThrow();
+
+    expect(channelToolbar(manifest)).toEqual([
+      { id: `${VENDOR}.connect`, sequence: 22 },
+      { id: `${VENDOR}.connect-account`, sequence: 23 },
+    ]);
   });
 
   test("keeps poll bridges free of live pairing record verbs", () => {

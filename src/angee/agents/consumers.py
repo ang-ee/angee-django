@@ -9,7 +9,7 @@ from importlib import import_module
 from typing import Any
 
 from acp.connection import StreamEvent
-from acp.experimental import AgentProtocolRouter
+from acp.experimental import AgentProtocolConnection, AgentProtocolRouter
 from channels.auth import get_user
 from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
@@ -20,6 +20,7 @@ from rebac.graphql.strawberry import RebacChannelsConsumerMixin
 
 from angee.agents.acp_server import SessionAgent, V1SessionAgent, V2SessionAgent
 from angee.base.models.identity import instance_from_public_id
+from angee.base.serialization import decode_json
 from angee.iam.permissions import is_authenticated
 
 logger = logging.getLogger(__name__)
@@ -35,13 +36,14 @@ class WebsocketTransport:
     def __init__(self, consumer: _AgentACPConsumer) -> None:
         self.consumer = consumer
         self.messages: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        self.authentication_lost = False
 
     def feed(self, data: bytes) -> None:
         for record in data.splitlines():
             if not record.strip():
                 continue
             try:
-                message = json.loads(record)
+                message = decode_json(record)
             except ValueError, UnicodeDecodeError:
                 logger.warning("Invalid JSON on an ACP WebSocket.")
                 continue
@@ -50,13 +52,21 @@ class WebsocketTransport:
 
     async def receive(self) -> dict[str, Any] | None:
         message = await self.messages.get()
-        if message is not None and not await self.consumer.validate_session():
-            await self.consumer.close(code=4401)
-            return None
-        return message
+        return message if message is not None and await self._authenticated() else None
 
     async def send(self, message: dict[str, Any]) -> None:
-        await self.consumer.send(text_data=json.dumps(message, separators=(",", ":")) + "\n")
+        if await self._authenticated():
+            await self.consumer.send(text_data=json.dumps(message, separators=(",", ":")) + "\n")
+
+    async def _authenticated(self) -> bool:
+        if self.authentication_lost:
+            return False
+        valid = await self.consumer.validate_session()
+        if not valid and not self.authentication_lost:
+            self.authentication_lost = True
+            await self.close()
+            await self.consumer.close(code=4401)
+        return valid and not self.authentication_lost
 
     async def close(self) -> None:
         self.messages.put_nowait(None)
@@ -64,6 +74,8 @@ class WebsocketTransport:
 
 class _AgentACPConsumer(AsyncWebsocketConsumer):
     """Host one SDK connection; disconnect never stops the worker's turn."""
+
+    connection: AgentProtocolConnection | None = None
 
     @database_sync_to_async
     def callable_agent(self) -> Any:
@@ -75,9 +87,11 @@ class _AgentACPConsumer(AsyncWebsocketConsumer):
             agent = instance_from_public_id(
                 model,
                 self.scope["url_route"]["kwargs"]["agent"],
-                queryset=model.objects.with_actor(user).with_action("call"),
+                queryset=model.objects.with_actor(user).with_action("connect"),
             )
-            return agent if agent is not None and agent.chat_blocker() is None else None
+            if agent is None or not agent.runs_in_process:
+                return None
+            return agent if agent.supports_chat_for(user, reconnecting=True) else None
 
     async def validate_session(self) -> bool:
         # Refresh the store itself: Channels' connection-scoped session has cached
@@ -117,7 +131,7 @@ class _AgentACPConsumer(AsyncWebsocketConsumer):
         self.transport.feed(text_data.encode("utf-8") if text_data is not None else bytes_data or b"")
 
     async def disconnect(self, code: int) -> None:
-        if not hasattr(self, "connection"):
+        if self.connection is None:
             return
         await self.connection.close()
         if self.adapter is not None:

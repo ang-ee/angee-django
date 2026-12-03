@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2";
 
-import { foldIntoLog, reconcileUserMessage, type ChatMessage } from "./acp-log";
+import { ACP_SOURCES_META_KEY, convertMessage, foldIntoLog, reconcileUserMessage, type ChatMessage } from "./acp-log";
 import type { AcpNotification } from "./acp-client";
 
 function note(update: UpdateSessionNotification["update"]): AcpNotification {
@@ -26,26 +26,38 @@ describe("ACP v2 transcript", () => {
     expect(log[1]?.parts).toEqual([]);
   });
 
-  test("keeps tool patches and content chunks through replacement of an assistant message", () => {
+  test("preserves native tool input, content chunks, result and published sources", () => {
     let log = startTurn();
     log = foldIntoLog(log, note({ sessionUpdate: "agent_message", messageId: "a1", content: [{ type: "text", text: "Working" }] }));
-    log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Read", rawInput: { id: "r1" }, status: "failed" }));
+    log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", title: "Read", name: "read_note", rawInput: { id: "r1" }, status: "pending" }));
     const content = { type: "content", content: { type: "text", text: "Tool output" } } as const;
     log = foldIntoLog(log, note({ sessionUpdate: "tool_call_content_chunk", toolCallId: "t1", content }));
-    log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed" }));
+    const sources = { references: [{ model: "notes.Note", id: "n1", label: "Source note" }], queries: [] };
+    log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", status: "completed", rawOutput: false, _meta: { [ACP_SOURCES_META_KEY]: sources } }));
     log = foldIntoLog(log, note({ sessionUpdate: "agent_message", messageId: "a1", content: [{ type: "text", text: "Done" }] }));
     expect(log).toHaveLength(2);
-    expect(log[1]?.parts[1]).toMatchObject({ toolName: "Read", input: { id: "r1" }, status: "completed", isError: false, content: [content] });
-    log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", title: null, rawInput: null, content: null }));
-    expect(log[1]?.parts[1]).toMatchObject({ toolName: "", input: null, content: null });
+    expect(convertMessage(log[1]!).content).toMatchObject([
+      { type: "text", text: "Done" },
+      { type: "tool-call", toolName: "Read", args: { status: "completed", input: { id: "r1" }, sources },
+        result: { output: false, content: [content] } },
+    ]);
+    log = foldIntoLog(log, note({ sessionUpdate: "tool_call_update", toolCallId: "t1", title: null, rawInput: null, rawOutput: null, content: null, _meta: null, status: "failed" }));
+    expect(convertMessage(log[1]!).content).toMatchObject([
+      { type: "text", text: "Done" },
+      { type: "tool-call", toolName: "read_note", args: { input: null, sources: null }, result: undefined, isError: true },
+    ]);
   });
 
-  test("replays user images and thought messages with authoritative ids", () => {
+  test("replays user images and replaces streamed thoughts by their native message id", () => {
     let log = foldIntoLog([], note({ sessionUpdate: "user_message", messageId: "u1", content: [{ type: "image", data: "AAA", mimeType: "image/png" }] }));
     log = foldIntoLog(log, note({ sessionUpdate: "state_update", state: "running" }));
     log = foldIntoLog(log, note({ sessionUpdate: "agent_thought_chunk", messageId: "r1", content: { type: "text", text: "Thinking" } }));
+    log = foldIntoLog(log, note({ sessionUpdate: "agent_thought", messageId: "r1", content: [{ type: "text", text: "Thought snapshot" }] }));
+    log = foldIntoLog(log, note({ sessionUpdate: "agent_thought", messageId: "r1" }));
     expect(log[0]).toMatchObject({ id: "u1", role: "user", parts: [{ kind: "image", image: "data:image/png;base64,AAA" }] });
-    expect(log[1]).toMatchObject({ id: "assistant-u1", role: "assistant", parts: [{ kind: "reasoning", text: "Thinking" }] });
+    expect(convertMessage(log[1]!).content).toEqual([{ type: "reasoning", text: "Thought snapshot" }]);
+    log = foldIntoLog(log, note({ sessionUpdate: "agent_thought", messageId: "r1", content: null }));
+    expect(convertMessage(log[1]!).content).toEqual([]);
   });
 
   test("shows a failed turn with no output once, including repeated idle snapshots", () => {
@@ -87,21 +99,23 @@ describe("ACP v2 transcript", () => {
 });
 
 
-test("v2 folds text, thoughts, tools and later text in arrival order within one turn", () => {
+test("v2 keeps thought, tool and text arrival order after a queued prompt", () => {
   let log = foldIntoLog([], note({ sessionUpdate: "user_message", messageId: "u1", content: [{ type: "text", text: "Hello" }] }));
   for (const value of [
     { sessionUpdate: "state_update", state: "running" },
     { sessionUpdate: "agent_message_chunk", messageId: "a1", content: { type: "text", text: "Before" } },
+    { sessionUpdate: "user_message", messageId: "u2", content: [{ type: "text", text: "Queued" }] },
     { sessionUpdate: "agent_thought_chunk", messageId: "thought", content: { type: "text", text: "Think" } },
     { sessionUpdate: "tool_call_update", toolCallId: "tool", title: "Read", rawInput: { id: "r1" } },
     { sessionUpdate: "agent_message_chunk", messageId: "a2", content: { type: "text", text: "After" } },
     { sessionUpdate: "tool_call_update", toolCallId: "tool", status: "completed", rawOutput: "Result" },
   ] satisfies Array<UpdateSessionNotification["update"]>) log = foldIntoLog(log, note(value));
-  expect(log).toHaveLength(2);
-  expect(log[1]?.parts).toMatchObject([
-    { kind: "text", text: "Before" }, { kind: "reasoning", text: "Think" },
-    { kind: "tool", toolName: "Read", status: "completed", input: { id: "r1" }, result: "Result" },
-    { kind: "text", text: "After" },
+  expect(log.map((message) => message.id)).toEqual(["u1", "assistant-u1", "u2"]);
+  expect(convertMessage(log[1]!).content).toMatchObject([
+    { type: "text", text: "Before" },
+    { type: "reasoning", text: "Think" },
+    { type: "tool-call", toolName: "Read", args: { status: "completed", input: { id: "r1" } }, result: "Result" },
+    { type: "text", text: "After" },
   ]);
 });
 

@@ -20,17 +20,22 @@ that is the owner.
 
 ## Stacks: framework-dev vs local instance
 
-One `angee.yaml` describes a stack in either of the two layouts covered by
+Stack templates require Angee operator 0.29 or later. The operator records
+`template.active` from the template selected at init and `template.answers_file`
+from that template's Copier configuration. `angee stack update --template`
+replays that template with its recorded answers.
+
+One `angee.yaml` describes a stack in the layouts covered by
 [Concepts](https://docs.angee.ai/guide/concepts) and the [glossary](../docs/glossary.md);
-in both, the root folder *is* the stack **and** the project host (`ANGEE_ROOT=.`) —
-the difference is the runtime and where framework code comes from. Both
-render from ONE shared manifest body (`stacks/_shared/stack-body.yaml.jinja`): each
+in all of them, the root folder *is* the stack **and** the project host (`ANGEE_ROOT=.`) —
+the difference is the runtime and where framework code comes from. Every stack
+template renders from ONE shared manifest body (`stacks/_shared/stack-body.yaml.jinja`): each
 template's `angee.yaml.jinja` is a thin `{% set %}` header (mode + address variables)
 that includes it, and `{% if runtime_mode == "process" | "docker" %}` branches cover
 only where the two modes differ. As in Copier, an include names its file from the
 template root (the directory holding `copier.yml`), so the stacks include
 `../_shared/…`; `_angee.include_root: "../.."` lets includes read anywhere under
-`templates/` (angee 0.21.1 or later). Write every include that way, nested ones
+`templates/`. Write every include that way, nested ones
 inside `_shared/` too (`../_shared/x.jinja`, never a bare `x.jinja`): a bare name
 resolves against the including file only by accident of today's renderer. Both chain `projects/web` to scaffold the host.
 Their manifests expose preparation as explicit jobs: framework dependency install, native runtime installation/build,
@@ -43,6 +48,10 @@ addon settings edit can restart the declared entry job with `chained_restart`, w
 replays its dependency graph before the running application restarts. Failed jobs stop
 the chain instead of restarting against incomplete generated state.
 
+Dev and staging accept explicit `angee_ref` and `angee_arp_ref` inputs for their
+framework and optional Arpee workspace slots. An empty input uses the
+[src workspace template's default](workspaces/src/copier.yml).
+
 - **`stacks/dev`** (`runtime_mode: process`) — the framework-dev stack, run on
   process-compose. It declares the consolidated framework plus optional external
   git `sources:` and the `src` workspace; `angee dev` materializes their clone
@@ -50,7 +59,9 @@ the chain instead of restarting against incomplete generated state.
   processes against those slots. The rendered pyproject resolves
   the `angee` meta-distribution editable from the consolidated `angee` slot, so
   `uv run manage.py` works bare from the root. For developing the framework —
-  or a consumer project against live framework source.
+  or a consumer project against live framework source. `--repository` adds a
+  consumer product's own repositories; see
+  [Develop a consumer product in one command](#develop-a-consumer-product-in-one-command).
 - **`stacks/local`** (`runtime_mode: docker`) — a self-contained instance run on
   docker-compose. You own the root. By default (`framework=source`) the django/celery
   services run the deps-only base image and link the framework editable from a local
@@ -59,6 +70,10 @@ the chain instead of restarting against incomplete generated state.
   the frontend build is another real job. Caddy starts after that build, then Django
   starts once its named trusted proxy is ready. This avoids a proxy DNS startup
   cycle. This runs your own Angee app locally on a real (Postgres + pgvector) database.
+- **`stacks/staging`** (`runtime_mode: docker`, production serving) — a remote,
+  public host rendered in one command from repositories. It runs against the
+  `src` workspace's slots as `stacks/dev` does in Docker mode, without the
+  development tools; see [Deploy a staging host in one command](#deploy-a-staging-host-in-one-command).
 
 Before initializing either layout, check for an existing current or ancestor
 `angee.yaml`. If one exists, it owns the checkout; never initialize a stack
@@ -68,6 +83,155 @@ contract so code agents retain that ownership rule while working below
 host body (`projects/_shared/AGENTS.md.jinja`) that `projects/web` renders on
 its own at a standalone project root: the stack overlay overwrites the project's
 `AGENTS.md` at the shared root, so the stack file carries both sections.
+
+### Develop a consumer product in one command
+
+A product whose addons live in their own repositories gets its dev stack from
+those repositories, with no rendered file edited afterwards. `stacks/dev` takes
+the `--repository`, `--extra-source`, `roots` and `settings_file` of
+[`stacks/staging`](#deploy-a-staging-host-in-one-command):
+
+```sh
+angee init shop-dev --yes \
+  --input project_name=shop --input addon_namespace=shop \
+  --input sources_home="$HOME/Work/sources" \
+  --input roots=shop.storefront,shop.checkout \
+  --repository acme/angee-shop
+```
+
+What it adds is declared in [`stacks/dev/copier.yml`](stacks/dev/copier.yml), the
+owner of each input:
+
+- Each repository is a git source with a slot at `workspaces/src/<name>` of the
+  `src` workspace, cut in the stack's `slot_mode`. Its cache is
+  `<sources_home>/<name>`, or `sources/<name>` without `sources_home`.
+- The host requires the distribution named after the repository from that slot,
+  so the repository's root `pyproject.toml` declares that name (`angee-shop`).
+- The host's JS workspace reaches the repository's web fragments and its `e2e`
+  package ([E2E](../docs/frontend/e2e.md)); a staging host leaves `e2e` out.
+- `roots` appends the named apps to `INSTALLED_APPS` after the profile's roster.
+- `settings_file` names a settings file in a repository. The host's `settings.py`
+  declares it, so every entrypoint loads it after `settings.yaml`, a hand-run
+  `manage.py` included, and refuses to start without it.
+- A process-mode dev stack on localhost sets `ANGEE_PUBLIC_ORIGIN` to
+  `http://localhost:<ui_port>`, which its host's `DEBUG` admits, for links built
+  without a request; a settings file that turns `DEBUG` off needs a public
+  `ingress_domain`, or `angee.E051` refuses the `http` origin. A Docker dev stack
+  may be reached by another name, so it sets none: name it in the product's
+  settings file, or set `ingress_domain`.
+- A product built on arpee adds `--input include_arp=true`; one on a shared
+  PostgreSQL server adds the
+  [external inputs](#connect-framework-dev-stacks-to-shared-postgresql-and-redis-servers).
+- Git fetches every repository with your own SSH identity: a dev stack asks for
+  no deploy keys.
+
+Bring it up with `angee dev` ([Set it up](../docs/howto/getstarted.md#set-it-up)).
+The first provision creates an administrator, as staging's does: sign in as
+`admin_username` (`admin` by default) with the password
+`angee --root <root> secret reveal admin-password` prints. With demo data loaded
+from the first provision (`ANGEE_RESOURCE_INCLUDE_DEMO`), the demo `admin` keeps
+its demo password instead.
+Before `provision`, every chain run's `makemigrations` job writes every migration
+the composition needs: a fresh host's whole history, an addon installed later,
+including the migration of a model it extends, and model changes. It first adopts a
+database whose recorded history has no files, once its tables match
+([project migration history](../docs/composer.md#project-migration-history));
+review and commit what it wrote. A stack rendered from v0.3.0 stops at `py-sync`
+once its framework moves past it (`uv sync --locked` reports that the lockfile needs
+updating), and then at its `initial-history` job, whose command is gone. Keep the
+operator running and, from the stack root:
+
+```sh
+# angee.yaml: template.active: ang-ee/angee-django//templates/stacks/dev@<ref with the makemigrations job>
+angee --root "$ANGEE_ROOT" stack update --template
+angee --root "$ANGEE_ROOT" stop django celery-worker   # the services py-sync holds; no-op if already stopped
+uv lock                                                # never uv sync
+angee --root "$ANGEE_ROOT" job run deps --chained-restart
+```
+
+For a full shutdown instead: `angee down`, then `uv lock`, then `angee dev`; `job run`
+cannot follow `down` in process mode.
+
+`angee stack update --template` replays the recorded lists and `roots`;
+`--repository` or `--extra-source` on the update replaces a list.
+The update keeps a source the new render omits, so remove a dropped repository's
+source from `angee.yaml` by hand.
+
+### View outbound mail in development
+
+The dev stack sends outbound email to its local Mailpit inbox at
+<http://localhost:8025>. The dashboard and SMTP ports bind to loopback. Set
+`mailpit_ui_port` or `mailpit_smtp_port` at init when another stack uses the
+default ports. A project settings layer can supply its own
+[`MAILERS.transport`](../src/angee/messaging/README.md#mailers).
+
+### Deploy a staging host in one command
+
+`stacks/staging` renders a remote, public, container host from repositories alone:
+no project repository is carried to the machine and no rendered file is edited.
+It is `stacks/dev`'s Docker mode with the choices a deployment does not make
+fixed in its wrapper: production serving, bundled Postgres and Redis, no
+Storybook or Playwright, a first administrator, and a job that authors the
+host's own migration history.
+
+```sh
+angee init /srv/shop -t staging --yes \
+  --input project_name=shop --input ingress_domain=shop.example.com \
+  --repository git@github.com:acme/angee-shop.git \
+  --extra-source git@github.com:acme/angee-catalog.git \
+  --input roots=shop.storefront,shop.checkout \
+  --input settings_file=workspaces/src/angee-shop/deploy/settings.yaml
+angee --root /srv/shop secret set deploy-key-angee-shop --stdin < ~/keys/shop
+angee --root /srv/shop secret set deploy-key-angee-catalog --stdin < ~/keys/catalog
+angee --root /srv/shop up
+angee --root /srv/shop secret reveal admin-password
+```
+
+- **`--repository <repo>[@<ref>]`** adds an addon repository: a git source, a slot
+  at `workspaces/src/<name>`, the pnpm glob of its web fragments, and a
+  requirement on the distribution named after the repository, resolved from that
+  slot. `<repo>` is `owner/name` (GitHub over https), an https URL or an SSH URL;
+  `<name>` is the last path segment.
+- **`--extra-source <repo>[@<ref>]`** adds a repository that is checked out the same
+  way and that the host does not install. Use it for a repository the product's
+  addons require: an addon repository resolves its requirements from its sibling
+  slots (`../<name>/…` in its own `[tool.uv.sources]`).
+- **`roots`** names the root apps appended to `INSTALLED_APPS`; what they require
+  is enabled with them. Installing a repository enables nothing.
+- **`settings_file`** names a settings file in one of the repositories, relative to
+  the stack root. The host's `settings.py` declares it, so every service, job and
+  hand-run command loads it after the host's `settings.yaml`, and a product keeps the
+  settings it overrides (runtime brand, static site head, wording, currency) in
+  its own repository. `ANGEE_UI.shell.site` selects the title, description and
+  named public assets the product's addons ship; see the
+  [shell contract](../docs/frontend/guidelines.md#rules). Keep
+  `INSTALLED_APPS` out of it; the host's roster and `roots` own that.
+- **Deploy keys.** Every repository given by SSH URL declares a required secret
+  `deploy-key-<name>` and `sources.<name>.auth.ssh_key_secret`. The operator
+  fetches that source with that key alone, so two private repositories on one git
+  host need no `~/.ssh/config` aliases. `angee secret list` shows the keys a
+  stack declares; `angee up` stops before cloning on an unset one and gives the
+  command that sets it. `--input deploy_keys=false` falls back to the SSH identity under
+  `operator_home`.
+- **Migration history.** The `makemigrations` job, the same one dev runs, sits
+  between `compose` and `provision` and writes `runtime/*/migrations` on the host,
+  after adopting a database whose history it lacks. That history exists
+  only there, so the host's data is disposable: an update whose model change
+  needs a reviewed data step, or drops a populated table, stops the chain. A
+  deployment that keeps its data carries reviewed history in a project
+  repository and uses `stacks/dev` or `stacks/local`. On an empty database the
+  first `provision` takes several minutes (about 8.5 for the Omelas composition,
+  most of it in a few large initial migrations); it is working, not hung.
+- **Public settings.** With a public `ingress_domain` the Python services run with
+  `DEBUG` off and `ALLOWED_HOSTS` limited to the domain, its aliases and the
+  compose-internal names. `stacks/dev` rendered for production on a public
+  domain gets the same. The Python services and the frontend that writes the
+  static head receive the ingress origin, `https://<ingress_domain>`, as
+  `ANGEE_PUBLIC_ORIGIN`, so link previews use it on every alias; the web build
+  reads only that variable, never an origin authored in a settings file.
+
+Update a running host with `angee ws sync-base src`, then
+`angee job run deps --chained-restart`.
 
 ### Connect framework-dev stacks to shared PostgreSQL and Redis servers
 
@@ -84,16 +248,20 @@ and a database owned by that role. Stacks on one server share its
 [the stack guide](../docs/stack.md#stack-serve-mode) summed over every stack.
 
 For a new stack, render it with the external inputs, store the role's password
-as the `db-password` secret, then bring it up:
+as the `db-password` secret once, then bring it up:
 
 ```sh
 angee stack init <template> <root> --input postgres_mode=external \
   --input postgres_host=127.0.0.1 --input postgres_port=5433 \
   --input postgres_db=app_db --input postgres_user=app_role
 angee --root <root> secret set db-password --stdin
+angee --root <root> dev
 ```
 
-`db-password: { required: true }` fails only when the secret is absent.
+`db-password: { required: true }` fails only when the secret is absent. The
+password reaches the secrets backend through stdin and no environment. For
+automation, pipe it from a secrets tool:
+`<secrets tool> | angee --root <root> secret set db-password --stdin`.
 
 To convert an existing bundled stack:
 
@@ -159,8 +327,9 @@ so a stack that sets neither renders as before.
 
 - `slot_mode: jj` renders `slot_mode: jj` into `workspace_defaults` for
   `workspaces/src`. Every `src` workspace cut afterwards, the declared `src`
-  included, cuts its three code slots as jj workspaces instead of git
-  worktrees. A workspace keeps the mode it was cut with.
+  included, cuts its code slots (the framework, the optional bridges and arpee,
+  and one per repository) as jj workspaces instead of git worktrees. A workspace
+  keeps the mode it was cut with.
 - `vcs: jj` renders `vcs: jj`, which makes every slot that names no mode a jj
   workspace of its source's store. In a `src` workspace that is the work-state
   slot (`.work`): `slot_mode` never names it, and `ws sync-base` and `ws push`
@@ -272,10 +441,9 @@ export ANGEE_OPERATOR_TOKEN="$(angee secret reveal operator-token --root ~/.ange
 
 ### Update an existing local stack
 
-`angee stack update --template` re-renders `angee.yaml` from the stack template
-recorded in `.copier-answers.stack.yml`, then regenerates the derived runtime
-files. If the stack was initialized from an unpinned template ref such as
-`.../tree/main/templates/stacks/local`, template fixes are picked up by:
+`angee stack update --template` re-renders the selected stack template, then
+regenerates the derived runtime files. If the stack was initialized from an
+unpinned template ref such as `.../tree/main/templates/stacks/local`, run:
 
 ```sh
 angee stack update --root ~/.angee --template
@@ -284,18 +452,6 @@ angee stack update --root ~/.angee --template
 If the stack was initialized from a pinned tag, first re-render from the newer
 template tag with `angee stack init ... --force`, or update the recorded template
 ref intentionally before running `stack update --template`.
-
-Stacks rendered before `0.1.6` may record the local catalog name
-`template.active: stacks/local`; outside an Angee source checkout,
-`stack update --template` cannot resolve that name. Patch the active ref once,
-then update from the template:
-
-```sh
-sed -i.bak \
-  's#active: stacks/local#active: https://github.com/ang-ee/angee-django/tree/main/templates/stacks/local#' \
-  ~/.angee/angee.yaml
-angee stack update --root ~/.angee --template
-```
 
 For the framework-dev (`stacks/dev`) data-layout change — everything lives
 under `./data` now — stop the stack, move the cluster, and re-render (or edit

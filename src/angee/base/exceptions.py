@@ -1,5 +1,6 @@
 """Transport-independent domain refusals."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 from django.core.exceptions import NON_FIELD_ERRORS, BadRequest, ObjectDoesNotExist, PermissionDenied, ValidationError
@@ -20,16 +21,24 @@ class ErrorClassification:
         return self.code != "INTERNAL"
 
 
-def validation_error(error: BaseException | None) -> ValidationError | None:
-    """Find an authored validation refusal in an exception chain."""
+def _chain(error: BaseException | None) -> Iterator[BaseException]:
+    """Walk an exception chain as Python reports it: each error, then its cause, else its unsuppressed context.
+
+    A raise that suppressed its context (``raise … from None``) ends the chain,
+    and a cycle is walked once.
+    """
 
     seen: set[int] = set()
     while error is not None and id(error) not in seen:
-        if isinstance(error, ValidationError):
-            return error
         seen.add(id(error))
-        error = error.__cause__ or error.__context__
-    return None
+        yield error
+        error = error.__cause__ or (error.__context__ if not error.__suppress_context__ else None)
+
+
+def validation_error(error: BaseException | None) -> ValidationError | None:
+    """Find an authored validation refusal in an exception chain (:func:`_chain`)."""
+
+    return next((link for link in _chain(error) if isinstance(link, ValidationError)), None)
 
 
 def classify_error(error: BaseException | None) -> ErrorClassification:
@@ -53,14 +62,12 @@ def classify_error(error: BaseException | None) -> ErrorClassification:
 
 
 def exception_text(error: BaseException, *, diagnostic: bool = False) -> str:
-    """Render resolved messages, optionally retaining exception types and causes."""
-    seen: set[int] = set()
+    """Render resolved messages, optionally retaining exception types and causes (:func:`_chain`)."""
     details: list[str] = []
-    current: BaseException | None = error
-    while current is not None and id(current) not in seen:
-        seen.add(id(current))
+    for current in _chain(error):
         if not isinstance(current, ValidationError):
             message = str(current)
+        # Django ValidationError has error_dict only for field-keyed errors.
         elif hasattr(current, "error_dict"):
             message = "; ".join(
                 f"{field}: {' '.join(messages)}" if field != NON_FIELD_ERRORS else " ".join(messages)
@@ -71,7 +78,6 @@ def exception_text(error: BaseException, *, diagnostic: bool = False) -> str:
         if not diagnostic:
             return message
         details.append(f"{type(current).__name__}: {message}")
-        current = current.__cause__ or (current.__context__ if not current.__suppress_context__ else None)
     return "; caused by ".join(details)
 
 
@@ -86,11 +92,11 @@ class DomainError(Exception):
     Subclasses may carry detail for logs; detail is never projected to the wire.
     """
 
-    code: str
+    code: str = ""
 
     def __init_subclass__(cls) -> None:
         super().__init_subclass__()
-        code = getattr(cls, "code", None)
+        code = cls.code
         if not isinstance(code, str) or not code.strip():
             raise TypeError("DomainError subclasses require a non-empty string code.")
 

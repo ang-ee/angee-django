@@ -18,7 +18,6 @@ import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
-from django_compose.artifacts import atomic_write
 from rebac import RelationshipTuple, system_context, to_subject_ref, write_relationships
 from rebac.backends import backend
 from rebac.schema.parser import parse_zed, validate_schema
@@ -32,7 +31,10 @@ from angee.base.build import (
     render_zed,
 )
 from angee.base.permissions import declared_schema_path
+from angee.base.testing.permissions import bind_test_permissions as _apply_emitted_schema_paths
 from angee.base.testing.permissions import installed_field_owners
+from angee.base.testing.permissions import permission_addon as _addon
+from angee.base.testing.permissions import permissions_extension_addon as _contrib_addon
 from tests.conftest import make_addon
 
 User = get_user_model()
@@ -49,33 +51,8 @@ definition demo/thing {
 """
 
 
-def _apply_emitted_schema_paths(app_configs, runtime_dir, *, sources):
-    """Run real emitted wiring against these native app-config test stand-ins."""
-
-    from unittest.mock import patch
-
-    from angee.base.testing.permissions import emit_permissions
-
-    by_label = {config.label: config for config in app_configs}
-    with patch.object(apps, "get_app_config", side_effect=by_label.__getitem__):
-        emit_permissions(app_configs, runtime_dir, sources=sources)
-
-
-def _addon(tmp_path: Path, name: str, filename: str, text: str) -> SimpleNamespace:
-    """Write a zed file into a fresh addon dir and return an app-config stand-in."""
-
-    directory = tmp_path / name
-    directory.mkdir(parents=True, exist_ok=True)
-    (directory / filename).write_text(text, encoding="utf-8")
-    return SimpleNamespace(name=name, label=name, path=str(directory))
-
-
 def _base_addon(tmp_path: Path, text: str = _BASE) -> SimpleNamespace:
     return _addon(tmp_path, "base", "permissions.zed", text)
-
-
-def _contrib_addon(tmp_path: Path, text: str, name: str = "contrib") -> SimpleNamespace:
-    return _addon(tmp_path, name, "permissions.extends.zed", text)
 
 
 # ---------- merge semantics ----------
@@ -339,8 +316,6 @@ def test_contributed_relation_syncs_and_resolves(tmp_path: Path, _restore_scoped
     # emit the merged zed, then repoint the owning app at it.
     source_map = extension_source_map(app_configs, field_owners=installed_field_owners(app_configs))
     assert merged_schema_relpath("tests.scopedemo") in source_map
-    for relpath, text in source_map.items():
-        atomic_write(runtime_dir / relpath, text.encode("utf-8"))
     _apply_emitted_schema_paths(app_configs, runtime_dir, sources=source_map)
 
     scopedemo = _restore_scopedemo_schema

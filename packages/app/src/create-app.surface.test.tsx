@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
-import { act, cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, test } from "vitest";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { expect, test } from "vitest";
 
 import { NavLink } from "@angee/ui/ui/nav-link";
 import { ContainerOutlet } from "@angee/ui/lib/container-outlet";
@@ -9,8 +9,6 @@ import { RecordChrome } from "@angee/ui/views/index";
 
 import { createApp } from "./create-app";
 import { TEST_SCHEMAS } from "./testing";
-
-afterEach(() => cleanup());
 
 const record = {
   resource: "notes.Note",
@@ -39,7 +37,7 @@ test("an app condition narrows the app's routes and their record children, never
         { name: "desk.home", path: "/desk", component: ToolsPage },
         { name: "desk.record", path: "/desk/$id", parent: "desk.home", component: ToolsPage },
         { name: "desk.public", path: "/open", layout: "public", component: ToolsPage },
-        { name: "desk.signin", path: "/signin", component: ToolsPage },
+        { name: "auth.login", path: "/signin", component: ToolsPage },
       ],
       menus: {
         "desk": { route: "desk.home" },
@@ -60,7 +58,6 @@ test("an app condition narrows the app's routes and their record children, never
     schemas: TEST_SCHEMAS,
     defaultSchema: "console",
     location: { search: "?app=desk" },
-    loginPath: "/signin",
   });
   const host = document.createElement("div"); document.body.append(host);
   const root = app.mount(host);

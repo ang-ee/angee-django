@@ -6,6 +6,7 @@ import {
   authoredQueryReadsChange,
   createLiveInvalidation,
   invalidateAuthoredQueries,
+  queryReadsLiveChange,
 } from "./query-invalidation";
 
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
@@ -25,6 +26,20 @@ test("a related-only model with no target rows is fail-closed", () => {
     angeeModels: ["workflows.StepRun"],
     angeeRelatedModels: ["workflows.StepRun"],
   }, "workflows.StepRun", "wsr_unrelated")).toBe(false);
+});
+
+test("collection related interests require a matching target model, even for changes without an id", () => {
+  const meta = { angeeModels: ["notes.Note", "notes.Attachment"],
+    angeeRecords: [{ model: "notes.Note" }], angeeRelatedModels: ["notes.Attachment"] };
+  for (const id of ["attachment-1", undefined]) {
+    expect(queryReadsLiveChange(meta, { model: "notes.Attachment", id,
+      relatedRecords: [{ model: "notes.Note", id: "off-page" }] })).toBe(true);
+    expect(queryReadsLiveChange(meta, { model: "notes.Attachment", id,
+      relatedRecords: [{ model: "notes.Folder", id: "off-page" }] })).toBe(false);
+    expect(queryReadsLiveChange(meta, { model: "notes.Attachment", id })).toBe(false);
+    expect(queryReadsLiveChange(meta, { model: "notes.Unrelated", id,
+      relatedRecords: [{ model: "notes.Note", id: "off-page" }] })).toBe(false);
+  }
 });
 
 test("a related-only feed refreshes its record interest without subscribing to that record's model", async () => {
@@ -179,6 +194,47 @@ test("a caller write during the initial request cancels its snapshot and discard
   }
 });
 
+test("a caller write during an active read's initial request never leaves that read idle before its resend, and the resend's answer is the one committed", async () => {
+  const cache = client();
+  const old = pending<string[]>();
+  const resent = pending<string[]>();
+  let requests = 0;
+  const options = {
+    queryKey: ["notes", "first"],
+    meta: { angeeModels: ["notes.Note"] },
+    // The transport ignores abort, so the first request can still answer after its cancellation.
+    queryFn: () => (++requests === 1 ? old.promise : resent.promise),
+  };
+  const observer = new QueryObserver(cache, options);
+  const unsubscribe = observer.subscribe(() => undefined);
+  // What a render reads from the observer whenever it runs: a writer's own confirmation renders while
+  // its refresh is under way. (Listeners are told of the reverted state inside the call itself.)
+  const read = () => { const { status, fetchStatus, data } = observer.getCurrentResult(); return { status, fetchStatus, data }; };
+  const waiting = { status: "pending", fetchStatus: "fetching", data: undefined };
+  try {
+    expect(read()).toEqual(waiting);
+    const invalidated = invalidateAuthoredQueries(cache, ["notes.Note"]);
+    // The write is not lost: the resend has been sent by the time the call returns.
+    expect(requests).toBe(2);
+    expect(read()).toEqual(waiting);
+    for (let turn = 0; turn < 5; turn++) {
+      await Promise.resolve();
+      expect(read()).toEqual(waiting);
+    }
+    // The first request's late answer is not committed; the resend's is.
+    old.resolve(["stale"]);
+    await old.promise;
+    expect(read()).toEqual(waiting);
+    resent.resolve(["current"]);
+    await invalidated;
+    expect(read()).toEqual({ status: "success", fetchStatus: "idle", data: ["current"] });
+    expect(requests).toBe(2);
+  } finally {
+    old.resolve([]); resent.resolve([]);
+    unsubscribe(); cache.clear();
+  }
+});
+
 test.each([true, false])("empty %s-disabled/inactive initial requests cancel without refetching", async (disabled) => {
   const cache = client();
   const old = pending<string[]>();
@@ -209,6 +265,112 @@ test.each([true, false])("empty %s-disabled/inactive initial requests cancel wit
   } finally {
     old.resolve([]);
     unsubscribe?.(); cache.clear();
+  }
+});
+
+test("a caller write cancels a refetch that outlived its last observer: its pre-write answer never commits, and a return refetches", async () => {
+  const cache = client();
+  const left = pending<string[]>();
+  let requests = 0;
+  const options = {
+    queryKey: ["notes", "left"],
+    meta: { angeeModels: ["notes.Note"] },
+    // The transport ignores abort, so a refetch keeps running after its last observer has gone.
+    queryFn: () => (++requests === 2 ? left.promise : Promise.resolve([`answer ${requests}`])),
+  };
+  const first = new QueryObserver(cache, options);
+  const leave = first.subscribe(() => undefined);
+  try {
+    await vi.waitFor(() => expect(first.getCurrentResult().data).toEqual(["answer 1"]));
+    void first.refetch();
+    await vi.waitFor(() => expect(requests).toBe(2));
+    leave();
+    // The premise: nobody observes the read, and its refetch is still on its way.
+    expect(cache.getQueryCache().find({ queryKey: options.queryKey })?.getObserversCount()).toBe(0);
+    expect(cache.getQueryState(options.queryKey)).toMatchObject({ data: ["answer 1"], fetchStatus: "fetching" });
+
+    await invalidateAuthoredQueries(cache, ["notes.Note"]);
+    expect(cache.getQueryState(options.queryKey)).toMatchObject({ data: ["answer 1"], fetchStatus: "idle", isInvalidated: true });
+    expect(requests).toBe(2);
+    left.resolve(["answer from before the write"]);
+    await left.promise;
+    for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+    expect(cache.getQueryState(options.queryKey)).toMatchObject({ data: ["answer 1"], isInvalidated: true });
+
+    const back = new QueryObserver(cache, options);
+    const leaveAgain = back.subscribe(() => undefined);
+    await vi.waitFor(() => expect(back.getCurrentResult().data).toEqual(["answer 3"]));
+    expect(cache.getQueryState(options.queryKey)?.isInvalidated).toBe(false);
+    leaveAgain();
+  } finally {
+    left.resolve([]);
+    cache.clear();
+  }
+});
+
+test("a caller write cancels a refetch that only a disabled observer watches: it keeps the data it had, invalid, and is not sent again", async () => {
+  const cache = client();
+  const asked = pending<string[]>();
+  let requests = 0;
+  const options = {
+    queryKey: ["notes", "on demand"],
+    meta: { angeeModels: ["notes.Note"] },
+    queryFn: () => (++requests === 2 ? asked.promise : Promise.resolve([`answer ${requests}`])),
+  };
+  await cache.fetchQuery(options);
+  // A read that fetches only when the person asks, and is asked while a write is on its way.
+  const observer = new QueryObserver(cache, { ...options, enabled: false });
+  const unsubscribe = observer.subscribe(() => undefined);
+  try {
+    void observer.refetch();
+    await vi.waitFor(() => expect(requests).toBe(2));
+    expect(cache.getQueryCache().find({ queryKey: options.queryKey })?.getObserversCount()).toBe(1);
+
+    await invalidateAuthoredQueries(cache, ["notes.Note"]);
+    expect(cache.getQueryState(options.queryKey)).toMatchObject({ data: ["answer 1"], fetchStatus: "idle", isInvalidated: true });
+    asked.resolve(["answer from before the write"]);
+    await asked.promise;
+    for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+    expect(cache.getQueryState(options.queryKey)).toMatchObject({ data: ["answer 1"], isInvalidated: true });
+    expect(requests).toBe(2);
+  } finally {
+    asked.resolve([]);
+    unsubscribe(); cache.clear();
+  }
+});
+
+test("a caller write during an observed refetch replaces it, and whoever awaits that refetch waits for the resend's answer", async () => {
+  const cache = client();
+  const before = pending<string[]>();
+  const after = pending<string[]>();
+  let requests = 0;
+  const options = {
+    queryKey: ["notes", "observed"],
+    meta: { angeeModels: ["notes.Note"] },
+    queryFn: () => { requests++; return requests === 1 ? Promise.resolve(["first answer"]) : requests === 2 ? before.promise : after.promise; },
+  };
+  const observer = new QueryObserver(cache, options);
+  const unsubscribe = observer.subscribe(() => undefined);
+  try {
+    await vi.waitFor(() => expect(observer.getCurrentResult().data).toEqual(["first answer"]));
+    const awaited = observer.refetch();
+    let settled = false;
+    void awaited.then(() => { settled = true; });
+    await vi.waitFor(() => expect(requests).toBe(2));
+    const invalidated = invalidateAuthoredQueries(cache, ["notes.Note"]);
+    // The resend is on its way; the awaited refetch has not settled with the data from before it.
+    expect(requests).toBe(3);
+    for (let turn = 0; turn < 5; turn++) await Promise.resolve();
+    expect(settled).toBe(false);
+    after.resolve(["answer after the write"]);
+    await invalidated;
+    expect((await awaited).data).toEqual(["answer after the write"]);
+    before.resolve(["answer from before the write"]);
+    await before.promise;
+    expect(observer.getCurrentResult().data).toEqual(["answer after the write"]);
+  } finally {
+    before.resolve([]); after.resolve([]);
+    unsubscribe(); cache.clear();
   }
 });
 
@@ -446,4 +608,26 @@ test("authored and resource reads share one burst and settle tracking without to
     running.resolve(1);
     stop.forEach((unsubscribe) => unsubscribe()); cache.clear();
   }
+});
+
+test("dedicated subscriptions let a slow rail finish then read once after the buffered event", async () => {
+  vi.useFakeTimers();
+  const cache = client();
+  const first = pending<number>();
+  let reads = 0;
+  const observer = new QueryObserver(cache, {
+    queryKey: ["timeline", "integration-1"],
+    queryFn: () => ++reads === 1 ? first.promise : Promise.resolve(reads),
+  });
+  const stop = observer.subscribe(() => undefined);
+  const live = createLiveInvalidation(cache);
+  try {
+    live.pushQuery(["timeline", "integration-1"]);
+    await vi.advanceTimersByTimeAsync(300);
+    expect(reads).toBe(1);
+    first.resolve(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reads).toBe(2);
+    expect(observer.getCurrentResult().data).toBe(2);
+  } finally { live.clear(); stop(); cache.clear(); }
 });

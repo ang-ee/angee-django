@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -143,10 +144,13 @@ def _locked_agent(agent: Agent, *, reason: str) -> Iterator[Agent]:
         yield locked
 
 
-def provision_agent(agent: Agent) -> str:
+def provision_agent(agent: Agent, *, actor: Any = None) -> str:
     """Render an agent into an operator workspace + service and record the instance."""
 
     with _locked_agent(agent, reason="agents.graphql.provision_agent") as locked:
+        if actor is not None:
+            # Admission binds the requester to its row. Keep the workflow row system-scoped.
+            copy(locked).require_access("provision" if locked.runs_in_process else "operate", actor)
         return _provision(locked, OperatorDaemon.from_settings())
 
 
@@ -293,7 +297,12 @@ def _replace(agent: Any, daemon: OperatorDaemon) -> str:
 
 
 def _reprovision(agent: Any, daemon: OperatorDaemon) -> str:
-    """Destroy the agent's service and render it again over the recorded workspace."""
+    """Destroy the agent's service and render it again over the recorded workspace.
+
+    The workspace keeps its files, but its ``.mcp.json`` is re-rendered from the agent's
+    current MCP servers first, so the header references match the env the new service
+    sets. A workspace file the agent modified in place is refused rather than overwritten.
+    """
 
     with system_context(reason="agents.graphql.reprovision_agent"):
         if agent.user_id is None:
@@ -310,6 +319,7 @@ def _reprovision(agent: Any, daemon: OperatorDaemon) -> str:
         with system_context(reason="agents.graphql.reprovision_agent.plan"):
             plan = _render_plan(agent)
         _sync_secrets(daemon, plan)
+        daemon.update_workspace(workspace, inputs={"mcp_json": plan.workspace_inputs["mcp_json"]})
         if service:
             daemon.destroy_service(service)
             # Forget the old service now: the new one usually takes the same name.

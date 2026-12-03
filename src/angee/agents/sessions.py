@@ -27,7 +27,7 @@ SESSION_UPDATE_FLUSH_SECONDS = 0.25
 
 
 class TurnStopped(Exception):
-    """The turn no longer accepts updates; end its stream without recording failure."""
+    """The worker cannot append another update to the turn."""
 
 
 @dataclass
@@ -54,7 +54,7 @@ class _TurnUpdateSink:
 
 
 def run_next_turn(session_id: int) -> None:
-    """Claim and execute at most one turn, outside a transaction as the agent."""
+    """Claim and execute one turn outside a transaction under its execution actor."""
 
     if connection.in_atomic_block:
         raise RuntimeError("Agent turns must run outside a database transaction.")
@@ -69,9 +69,11 @@ def run_next_turn(session_id: int) -> None:
             return
 
     sink = _TurnUpdateSink(turn)
+    approval_bound = False
     try:
         with system_context(reason="agents.session.principal"):
             agent = session.agent
+            approval_bound = agent.runtime_backend.inference_approval_role is not None
             principal = agent.principal_subject()
         with actor_context(principal):
             try:
@@ -86,14 +88,19 @@ def run_next_turn(session_id: int) -> None:
                 close_old_connections()
                 sink.flush()
     except TurnStopped:
-        return
+        # The original claim can only settle while it is still RUNNING.
+        # A concurrent Stop, Close or deletion leaves nothing to settle.
+        outcome = TurnOutcome(kind="failed", error="The agent lost access to the running turn.")
     except (TimeoutError, SoftTimeLimitExceeded):
         logger.warning("Agent turn %s exceeded its time limit.", turn.pk)
         outcome = TurnOutcome(kind="failed", error="The agent turn exceeded its time limit.")
     except asyncio.CancelledError:
         logger.warning("Agent turn %s was interrupted.", turn.pk)
         outcome = TurnOutcome(kind="failed", error="The agent turn was interrupted.")
-    except Exception:  # noqa: BLE001 - runtime failures settle this turn without retry.
-        logger.exception("Agent turn %s failed.", turn.pk)
+    except Exception as error:  # noqa: BLE001 - runtime failures settle this turn without retry.
+        if not approval_bound:
+            logger.exception("Agent turn %s failed.", turn.pk)
+        else:
+            logger.warning("Approval-bound agent turn %s failed (%s).", turn.pk, type(error).__name__)
         outcome = TurnOutcome(kind="failed", error="Agent runtime failed.")
     session.settle_turn(turn, outcome)

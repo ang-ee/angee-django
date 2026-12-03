@@ -15,6 +15,7 @@ import { useAuthoredResourceMutation } from "./authored-resource-mutation";
 import { useRuntimeViewAs } from "../../runtime";
 import { useLatestRef } from "../../lib/use-latest-ref";
 import { ActionFormDialog } from "../form/ActionFormDialog";
+import { SURFACE_RENDERS_FAILURE } from "../form/validation-errors";
 import type { ActionDescriptor, ActionConfirm } from "../page/Action";
 import { useActionResultRun } from "./action-result-run";
 
@@ -25,9 +26,10 @@ export interface RowActionConfirmCopy<TRow extends Row> {
   cancel?: (row: TRow) => React.ReactNode;
 }
 
-/** The outcome copy a row verb toasts: the title on success and failure, the description as the failure reason. */
+/** Outcome-specific titles and the fallback failure reason for an authored row verb. */
 export interface RowActionToastCopy<TRow extends Row> {
-  title: (row: TRow) => string;
+  successTitle: (row: TRow) => string;
+  failureTitle: (row: TRow) => string;
   description: (row: TRow) => string;
 }
 
@@ -189,7 +191,7 @@ export function useDescriptorRowActions<TRow extends Row>(
   const rowActions = actions.map((action) => defineRowAction<TRow>({
     kind: "page",
     id: action.id,
-    label: typeof action.label === "string" ? action.label : action.id,
+    label: descriptorLabel(action),
     ...(action.icon ? { icon: action.icon } : {}),
     variant: action.danger ? "danger" : "ghost",
     primary: action.primary,
@@ -211,14 +213,16 @@ export function useDescriptorRowActions<TRow extends Row>(
       const record = options.contextRecord?.(row) ?? row;
       if (options.valuesFromRow) {
         if (action.submit) await settle(async () => {
+          // The settle owner toasts a failure, so the authored call raises none besides.
           const result = await action.submit!(options.valuesFromRow!(action, row), {
             record, selectedIds: [String(row.id)],
-          });
+          }, SURFACE_RENDERS_FAILURE);
           if (!result || !("status" in result)) return result;
           if (result.status === "ok") return result.data;
           return result.status === "conflict"
-            ? { ok: false, message: result.message }
-            : { ok: false, message: result.issues.formErrors.join(" ") || action.id,
+            ? { ok: false, message: result.message, ...(result.code ? { code: result.code } : {}) }
+            // A refusal of fields only has no form-level reason: the toast is titled by the verb.
+            : { ok: false, message: result.issues.formErrors.join(" ") || descriptorLabel(action),
                 validationErrors: result.issues.fieldErrors };
         });
         return;
@@ -233,6 +237,11 @@ export function useDescriptorRowActions<TRow extends Row>(
       context={{ record: options.contextRecord?.(active.row) ?? active.row, selectedIds: [String(active.row.id)] }}
       open onOpenChange={(open) => { if (!open) setActive(null); }} /> : null,
   };
+}
+
+/** A descriptor's label as row-action text: its label when it is a string, its id otherwise. */
+function descriptorLabel(action: ActionDescriptor): string {
+  return typeof action.label === "string" ? action.label : action.id;
 }
 
 function descriptorConfirmation(confirm: ActionConfirm | ((record: Row) => ActionConfirm), row: Row): ActionConfirm {
@@ -422,12 +431,12 @@ function AuthoredRowActionButton<TRow extends Row>({
       // The settle owner toasts the outcome: the declared copy titles it, its
       // description is the failure reason.
       await settle(async () => {
-        const failed = (reason: string) => ({ ok: false, message: action.toast.title(row), validationErrors: { outcome: [reason] } });
+        const failed = (reason: string) => ({ ok: false, message: action.toast.failureTitle(row), validationErrors: { outcome: [reason] } });
         try {
           // The unexported declaration brand proves this document and projector
           // were paired by defineRowAction before the heterogeneous array erased TDocument.
           const result = await mutate(action.variables(row) as never);
-          return action.succeeded(result) ? { ok: true, message: action.toast.title(row) } : failed(action.toast.description(row));
+          return action.succeeded(result) ? { ok: true, message: action.toast.successTitle(row) } : failed(action.toast.description(row));
         } catch (cause) {
           return failed(errorMessage(cause, action.toast.description(row)));
         }

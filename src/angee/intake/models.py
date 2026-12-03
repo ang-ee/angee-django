@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Mapping
+from datetime import datetime
 from types import NotImplementedType
-from typing import TYPE_CHECKING, Any, ClassVar, Final, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Self, cast
 
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.validators import DomainNameValidator, validate_email
 from django.db import models, transaction
@@ -34,7 +36,7 @@ from angee.base.fields.state import StateField
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.locks import OptimisticLockMixin
-from angee.base.permissions import actor_user_id, instance_actor
+from angee.base.permissions import actor_user_id, instance_actor, require_save_allowed
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.intake.choices import NeedAccessAction
 from angee.intake.resources import NeedResource
@@ -45,9 +47,10 @@ from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
 from angee.resources.mixins import ResourceLoadMixin
 
 if TYPE_CHECKING:
+    from angee.iam.models import User
     from angee.messaging.models import Message
     from angee.projects.models import Project, Task
-    from angee.work.models import Queue
+    from angee.work.models import Queue, TaskWork
 
 
 logger = logging.getLogger(__name__)
@@ -182,7 +185,7 @@ class NeedManager[NeedT: Need](_NeedManagerBase[NeedT]):
         if not body:
             raise ValidationError({"body": "A manual need requires a body."})
         try:
-            importance_value = NeedImportance(getattr(importance, "value", importance))
+            importance_value = NeedImportance(importance)
         except ValueError as error:
             raise ValidationError({"importance": "Choose normal or important."}) from error
 
@@ -212,6 +215,8 @@ class NeedManager[NeedT: Need](_NeedManagerBase[NeedT]):
                 body=body,
                 importance=importance_value,
             )
+            # Decided as the save below will be: a refused caller runs none of the need's field validators.
+            require_save_allowed(need.with_actor(actor))
             need.full_clean(validate_unique=False, validate_constraints=False)
             if party is not None:
                 need.validate_party_assignment()
@@ -222,6 +227,63 @@ class NeedManager[NeedT: Need](_NeedManagerBase[NeedT]):
             # and defeat the instance-local elevation.
             need.with_actor(actor).save(force_insert=True)
             return need
+
+    def take_requester_reply(self, message: Message) -> bool:
+        """Take ``message`` as its requester's reply to a request still under review.
+
+        An inbound message replies to a request when it answers a message on a
+        conversation bound as a task's source (its ``In-Reply-To`` resolved a
+        ``parent`` there), that task is still in triage, and it comes from one of
+        the task's captured requests: from its sender, through handle merges, or
+        from an address its ``Reply-To`` named (``Need.reply_to_addresses``), where
+        a relayed requester answers. Any other sender on the thread is not the
+        requester. It files no new request: the thread already holds it as the task's evidence,
+        and work wakes the task's hold when it awaits that requester's account
+        (``TaskWorkQuerySet.wake_replied``). Any other message is a new request: a
+        fresh one that only reuses a subject, and one that arrives after the
+        review ended. Returns whether ``message`` was such a reply.
+        """
+
+        if message.pk is None or message.thread_id is None or message.sender_id is None or message.parent_id is None:
+            return False
+        if message.direction != type(message).Direction.INBOUND:
+            return False
+        attachment_model = apps.get_model("messaging", "ThreadAttachment")
+        task_model = apps.get_model("projects", "Task")
+        triage = apps.get_model("work", "Stage").StageCategory.TRIAGE
+        with system_context(reason="intake.need.requester_reply"):
+            if self.model._base_manager.filter(source_message_id=message.pk).exists():
+                return False
+            sender = message.sender
+            thread = message.thread
+            assert sender is not None and thread is not None
+            bound = attachment_model._base_manager.filter(
+                thread_id__in=thread.member_threads().values("pk"),
+                role=attachment_model.AttachmentRole.SOURCE,
+                content_type=ContentType.objects.get_for_model(task_model),
+            ).values("object_id")
+            canonical = sender.canonical()
+            senders = set(type(sender)._base_manager.redirect_group(canonical).values_list("pk", flat=True))
+            candidates = (
+                self.model._base_manager.filter(task_id__in=models.Subquery(bound), task__stage__category=triage)
+                .select_related("party", "source_message")
+                .order_by("pk")
+            )
+            requests = [
+                need
+                for need in candidates
+                if need.source_message is not None
+                and (
+                    need.source_message.sender_id in senders
+                    # The handle's address in any letter case or domain spelling, as the handle owner lands one.
+                    or any(canonical.is_spelling_of(address) for address in need.reply_to_addresses())
+                )
+            ]
+            repliers = {need.task_id: need.requester_account_id() for need in requests if need.task_id is not None}
+        tasks = task_model.work.sudo(reason="intake.need.requester_reply.wake")
+        for task_id, account_id in sorted(repliers.items()):
+            tasks.filter(pk=task_id).wake_replied(message, replier_id=account_id)
+        return bool(requests)
 
     def capture_from_message(
         self,
@@ -280,9 +342,8 @@ class NeedManager[NeedT: Need](_NeedManagerBase[NeedT]):
                     need.party_id = self._resolved_sender_party_id(locked_message)
                     if need.party_id is None and need.claimed_email and channel.intake_requester_domains:
                         need._link_requester(
-                            allow_create=need.claimed_email.rsplit("@", 1)[-1].lower()
-                            in channel.intake_requester_domains,
-                            system_reason=f"intake.requester_domain:{channel.slug}",
+                            allow_create=channel.creates_requester_account(need.claimed_email.rsplit("@", 1)[-1]),
+                            system_reason=f"intake.requester_domain:{channel.sqid}",
                         )
                     if need.party_id is not None:
                         need.save(_access_decision=True, update_fields=("party",))
@@ -302,17 +363,21 @@ class NeedManager[NeedT: Need](_NeedManagerBase[NeedT]):
         preview = str(message.preview or "").strip()
         if preview:
             return preview
-        thread = getattr(message, "thread", None)
-        title = getattr(getattr(thread, "title", None), "text", "")
+        thread = message.thread
+        title = thread.title.text if thread is not None and thread.title is not None else ""
         return str(title or "Captured message")
 
     @staticmethod
     def _resolved_sender_party_id(message: Message) -> Any | None:
-        """Resolve the sender through parties' matching owner and return its party id."""
+        """Resolve the sender through parties' matching owner and return its party id.
+
+        A merged sender handle resolves through its redirect to the survivor.
+        """
 
         sender = message.sender
         if sender is None:
             return None
+        sender = sender.canonical()
         if sender.party_id is None:
             party_model = apps.get_model("parties", "Party")
             party_model.objects.suggest_for(sender)
@@ -657,12 +722,14 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
                     if account is None or account.kind != "person" or candidate.target.thread_reader_allowed(account):
                         candidate.target.message_subscribe(party=candidate.party)
 
-    def _link_requester(self, *, allow_create: bool, system_reason: str | None = None) -> Any:
+    def _link_requester(self, *, allow_create: bool, system_reason: str | None = None, address: str = "") -> Any:
         """Resolve and assign the account; the caller persists it atomically.
 
         Ingress uses its channel's authorization and a named IAM system reason.
         The decision uses IAM's actor-gated factory. No credential or membership
         is written, and an existing person is never attached to a user.
+        ``address`` replaces the claimed email when the caller knows the
+        requester's address another way.
         """
 
         users = get_user_model().objects
@@ -671,7 +738,7 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
             raise ValidationError({"conflict": "The assigned account is inactive."})
         if existing is not None:
             return existing
-        email = users.normalize_email(self.claimed_email)
+        email = users.normalize_email(address or self.claimed_email)
         if not email:
             raise ValidationError({"conflict": "This request has no claimed email."})
         validate_email(email)
@@ -697,6 +764,71 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
             )
             self.party = party
         return user
+
+    def requester_account_id(self) -> Any | None:
+        """Return the requester's account id: the admitted account, else the account of the request's party."""
+
+        if self.admitted_user_id is not None:
+            return self.admitted_user_id
+        account = self._account_for_party(self.party_id)
+        return account.pk if account is not None else None
+
+    def reply_to_addresses(self) -> tuple[str, ...]:
+        """Return the addresses the emailed request's ``Reply-To`` names (``Message.reply_addresses``).
+
+        A relayed request (a web form, a mailing list) names its requester here;
+        messaging's email reply goes to these addresses before the sender
+        (``MessageManager.compose``), so the requester answers from one of them.
+        """
+
+        source = self.source_message
+        if source is None or source.platform != "email":
+            return ()
+        with system_context(reason="intake.need.reply_to"):
+            return tuple(source.reply_addresses())
+
+    def requester_address(self) -> str:
+        """Return the requester's address as its source gives it: the claimed email, else an emailed request's
+        Reply-To as the header first spells it, else its sender as the handle stores it, whom messaging answers it
+        at (``Message.reply_addressees``); none for a request whose Reply-To names no address, whose sender may be
+        a relay, and none for one with neither."""
+
+        if self.claimed_email:
+            return self.claimed_email
+        source = self.source_message
+        if source is None or source.platform != "email":
+            return ""
+        with system_context(reason="intake.need.reply_to"):
+            try:
+                addressees = source.reply_addressees()
+            except ValidationError as refused:
+                if "reply_to" not in refused.error_dict:
+                    raise
+                return ""
+        if addressees.addresses:
+            return addressees.addresses[0][0]
+        # As the handle stores it: a value a non-ASCII space pads is an address of its own, never the plain one's.
+        return "" if addressees.handle is None else str(addressees.handle.canonical().value or "")
+
+    def provide_requester_account(self, *, reason: str) -> Any:
+        """Return the requester's account, giving a requester without one a passwordless person.
+
+        This is the linking capture's any-domain policy runs: no credential,
+        admission or membership, and the unverified address is proposed to the
+        requester's party for review. The party assignment is system work under
+        ``reason`` and keeps the request's open access question.
+        """
+
+        account_id = self.requester_account_id()
+        if account_id is None:
+            with transaction.atomic():
+                need = type(self)._base_manager.get(pk=self.pk).sudo(reason=reason)
+                address = need.requester_address()
+                account = need._link_requester(allow_create=True, system_reason=reason, address=address)
+                need.save(_access_decision=True, update_fields=("party", "updated_at"))
+            self.refresh_from_db()
+            account_id = account.pk
+        return get_user_model()._base_manager.get(pk=account_id)
 
     def decide_access(self, action: str, expected_revision: int | None = None) -> Any:
         """Link the account and delegate the final answer to the decisions owner."""
@@ -750,10 +882,10 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
         )
 
     @transaction.atomic
-    def admit_requester(self, user: models.Model) -> Any:
+    def admit_requester(self, user: User | None) -> Any:
         """Assign, approve, and follow one person through the existing decision owner."""
 
-        if getattr(user, "kind", None) != "person":
+        if user is None or not user.is_person:
             raise ValidationError({"user": "Choose a person account."})
         with system_context(reason="intake.need.admit_requester.party"):
             party = apps.get_model("parties", "Party").objects.for_user(user)
@@ -855,7 +987,7 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
             if (
                 action == NeedAccessAction.INTAKE_APPROVE
                 and user is not None
-                and getattr(user, "kind", None) == "person"
+                and user.is_person
             ):
                 with system_context(reason="intake.need.follow_approved_requester"):
                     if locked.target.thread_reader_allowed(user):
@@ -884,7 +1016,7 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
             if locked.task is not None:
                 task = locked.task
             else:
-                title = locked.body or getattr(locked.source_message, "preview", "")
+                title = locked.body or (locked.source_message.preview if locked.source_message is not None else "")
                 task = apps.get_model("projects", "Task").work.capture_triage(
                     queue=queue,
                     project=locked.project,
@@ -969,8 +1101,8 @@ def _requested_by_viewer_filter(queryset: models.QuerySet[Any]) -> models.Expres
     )
 
 
-class TaskIntakeFilters(Composable, extends="projects.Task"):
-    """Filter tasks by who filed them, the way the task shows it: intake's first request."""
+class TaskIntake(Composable, extends="projects.Task"):
+    """Intake's task contribution: who filed it, as the task shows it, and asking them to clarify it."""
 
     hasura_filter_expressions: ClassVar[Mapping[str, Callable[[models.QuerySet[Any]], BaseExpression]]] = {
         "requester_name": _requester_name_filter,
@@ -979,6 +1111,139 @@ class TaskIntakeFilters(Composable, extends="projects.Task"):
 
     class Meta:
         abstract = True
+
+    @transaction.atomic
+    def clarify(
+        self,
+        question: str,
+        *,
+        to: Need | None = None,
+        reply_by: datetime | None = None,
+        expected_revision: int | None = None,
+    ) -> Any:
+        """Ask this triage task's requester ``question``, then hold the task for their reply.
+
+        The task's row is locked first, under the task write and revision check
+        that ``TaskWork.snooze`` repeats; ``to`` names the request to ask about
+        when several requesters filed the task. A requester without an account
+        gets a passwordless one (``Need.provide_requester_account``) and the hold
+        awaits that account, so only their reply wakes it, on the task's chatter
+        or on their own conversation (``TaskWorkQuerySet.wake_replied``);
+        ``reply_by`` passing wakes it with ``due``. A hold never awaits the asker.
+        After the hold, the question is a comment on the task's chatter, addressed
+        to the requester when their account may reply there. A requester without
+        an admitted account also gets it by email when their request came as an
+        email messaging can answer (``Message.reply_error``): messaging's
+        ``compose`` addresses, titles and threads that reply and queues its
+        delivery, so the answer returns onto the request's conversation. A
+        requester reachable neither way is refused rather than held for an
+        answer that cannot come.
+        """
+
+        question = str(question or "").strip()
+        if not question:
+            raise ValidationError({"question": "Write the question to ask."})
+        actor = self.require_access("write")
+        locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
+        if expected_revision is not None:
+            locked.require_revision(expected_revision)
+        requests = self._requests_to_ask(to)
+        account = None
+        for need in requests:
+            account = need.provide_requester_account(reason="intake.clarify.requester")
+        assert account is not None
+        posts = type(self)._base_manager.get(pk=self.pk).with_actor(account).has_access(self.thread_post_access)
+        admitted = any(need.admitted_user_id is not None for need in requests)
+        source, refused = (None, None) if admitted else self._email_reply_route(requests, actor=actor)
+        if source is None and not posts:
+            if refused is not None:
+                # The requester can be reached by email; it is the reviewer who may not send it.
+                raise refused
+            raise ValidationError(
+                {"to": "The requester can neither reply on this task nor be reached by email; approve their access."}
+            )
+        cast("TaskWork", self).snooze(reply_by, awaiting=account, expected_revision=expected_revision)
+        self.message_post(question, recipient_user_ids=(account.pk,) if posts else ())
+        if source is not None:
+            message_model = apps.get_model("messaging", "Message")
+            message_model.objects.compose(parent=source, text=question, actor=actor, queued=True)
+        return self
+
+    def _requests_to_ask(self, to: Need | None) -> list[Need]:
+        """Return the task's requests from one requester: ``to``'s, or the only requester's."""
+
+        requests = list(
+            apps.get_model("intake", "Need")
+            ._base_manager.filter(task_id=self.pk)
+            .select_related("party", "source_message__sender")
+            .order_by("created_at", "pk")
+        )
+        if to is not None:
+            named = next((need for need in requests if need.pk == to.pk), None)
+            if named is None:
+                raise ValidationError({"to": "Choose a request filed on this task."})
+            key = self._requester_key(named)
+            if key is None:
+                raise ValidationError({"to": "This request has no requester to ask."})
+            return [need for need in requests if self._requester_key(need) == key]
+        requesters = {key for need in requests if (key := self._requester_key(need)) is not None}
+        if not requesters:
+            raise ValidationError({"to": "This task has no requester to ask."})
+        if len(requesters) > 1:
+            raise ValidationError({"to": "Several requesters filed this task; choose the request to ask about."})
+        return [need for need in requests if self._requester_key(need) in requesters]
+
+    @staticmethod
+    def _requester_key(need: Need) -> tuple[str, Any] | None:
+        """Identify a request's requester: its party, else their address, else the sender of a source message on
+        another platform than email.
+
+        The requests of one requester are given one account to await
+        (``Need.provide_requester_account``), so an address is keyed as iam keys
+        an account's email (``normalize_email``): two spellings iam keeps as two
+        accounts are two requesters, and the task names the request to ask
+        rather than await an account the answer would not come from. An emailed
+        request with no address (``Need.requester_address``: one whose Reply-To
+        names none) has no requester, never its sender, which may be a relay.
+        """
+
+        if need.party_id is not None:
+            return ("party", need.party_id)
+        address = need.requester_address()
+        if address:
+            return ("address", get_user_model().objects.normalize_email(address))
+        source = need.source_message
+        if source is not None and source.sender is not None and source.platform != "email":
+            return ("sender", source.sender.canonical().pk)
+        return None
+
+    @staticmethod
+    def _email_reply_route(
+        requests: list[Need], *, actor: Any,
+    ) -> tuple[Message | None, PermissionDenied | None]:
+        """Return the first emailed request's source message ``actor`` may answer and messaging can.
+
+        Asked as ``compose`` decides it, under the actor: who may answer
+        (``Message.require_reply``) and whether it can be answered
+        (``Message.reply_error``). With no such message, the second value is the
+        reviewer's own refusal when it alone kept a request from being asked by
+        email: messaging could answer it, or the reviewer may not even read it.
+        """
+
+        refused = None
+        for need in requests:
+            source = need.source_message
+            if source is None or source.message_type != type(source).MessageKind.EMAIL:
+                continue
+            try:
+                channel = source.require_reply(actor)
+            except PermissionDenied as error:
+                if refused is None and (not source.has_access("read") or source.reply_error(actor=actor) is None):
+                    refused = error
+                continue
+            if source.reply_error(actor=actor, channel=channel) is None:
+                return source, None
+        return None, refused
 
 
 class ProjectIntakeSetup(Composable, extends="projects.Project"):
@@ -1008,7 +1273,11 @@ class ProjectIntakeSetup(Composable, extends="projects.Project"):
 class ChannelIntake(Composable, extends="messaging.Channel"):
     """Same-row intake fields and capture behavior for ``messaging.Channel``.
 
-    A channel with an ``intake_queue`` captures every ingested message as a Need.
+    A channel with an ``intake_queue`` captures each ingested message as a Need,
+    except a requester's reply on a conversation it already captured.
+    ``intake_requester_domains`` lists the lower-case domains whose claimed
+    webform addresses get a passwordless account on capture; ``["*"]`` names
+    every domain.
     """
 
     hasura_readable_fields: ClassVar[tuple[str, ...]] = (
@@ -1033,6 +1302,7 @@ class ChannelIntake(Composable, extends="messaging.Channel"):
     intake_requester_domains = models.JSONField(default=list, blank=True)
 
     intake_map_targets = frozenset({"title", "note", "due_date", "priority", "estimate", "claimed_name"})
+    ANY_REQUESTER_DOMAIN: ClassVar[str] = "*"
 
     class Meta:
         """Abstract contribution folded into the concrete channel table."""
@@ -1040,28 +1310,28 @@ class ChannelIntake(Composable, extends="messaging.Channel"):
         abstract = True
 
     def clean(self) -> None:
-        """Validate mappings through messaging's form spec and authorize domains."""
+        """Hold the field map to its shape and intake's own targets, and authorize domains.
+
+        The map names the answers of a form submission by question name. Which
+        questions a form asks is not intake's to know, so a name a submission
+        does not carry maps nothing (:meth:`mapped_task_values`).
+        """
 
         super().clean()
         mapping = self.intake_field_map
         if not isinstance(mapping, dict):
-            raise ValidationError({"intake_field_map": "Use an object mapping target fields to form properties."})
+            raise ValidationError({"intake_field_map": "Use an object mapping target fields to form answers."})
         if mapping:
             if str(self.backend_class) != "webform":
                 raise ValidationError({"intake_field_map": "Field mapping requires the webform backend."})
-            properties = {field.name: field for field in self.webform_spec().fields}
             used: set[str] = set()
             for target, name in mapping.items():
-                field = properties.get(name) if isinstance(name, str) else None
-                kinds = {"number", "integer"} if target == "estimate" else {"string"}
                 if target not in self.intake_map_targets:
                     raise ValidationError({"intake_field_map": f"Unsupported target field: {target}."})
-                if field is None or field.read_only or field.email:
-                    raise ValidationError({"intake_field_map": f"{target} requires a writable, non-email property."})
-                if field.schema["type"] not in kinds:
-                    raise ValidationError({"intake_field_map": f"The form property has the wrong kind for {target}."})
+                if not isinstance(name, str) or not name:
+                    raise ValidationError({"intake_field_map": f"{target} requires the name of a form answer."})
                 if name in used:
-                    raise ValidationError({"intake_field_map": "Map each form property only once."})
+                    raise ValidationError({"intake_field_map": "Map each form answer only once."})
                 used.add(name)
         self._validate_requester_domains()
 
@@ -1076,10 +1346,14 @@ class ChannelIntake(Composable, extends="messaging.Channel"):
         for domain in domains:
             if not isinstance(domain, str) or domain != domain.strip().lower():
                 raise ValidationError({"intake_requester_domains": "Use lower-case domains without whitespace."})
+            if domain == self.ANY_REQUESTER_DOMAIN:
+                continue
             try:
                 DomainNameValidator()(domain)
             except ValidationError as error:
                 raise ValidationError({"intake_requester_domains": "Enter valid domain names."}) from error
+        if self.ANY_REQUESTER_DOMAIN in domains and len(domains) > 1:
+            raise ValidationError({"intake_requester_domains": 'Use "*" alone to cover every domain.'})
         previous = (
             []
             if self._state.adding
@@ -1107,8 +1381,14 @@ class ChannelIntake(Composable, extends="messaging.Channel"):
             self._validate_requester_domains()
         super().save(*args, **kwargs)
 
+    def creates_requester_account(self, domain: str) -> bool:
+        """Whether capture gives a requester claiming an address at ``domain`` a passwordless account."""
+
+        domains = self.intake_requester_domains if isinstance(self.intake_requester_domains, list) else []
+        return self.ANY_REQUESTER_DOMAIN in domains or domain.lower() in domains
+
     def mapped_task_values(self, message: Message) -> dict[str, Any]:
-        """Clean each mapped answer through its field; malformed answers fall back."""
+        """Clean each mapped answer through its field; an absent or malformed answer maps nothing."""
 
         submission = message.webform_submission()
         if submission is None or not isinstance(self.intake_field_map, dict):
@@ -1132,10 +1412,16 @@ class ChannelIntake(Composable, extends="messaging.Channel"):
         return values
 
     def capture_ingested_message(self, message: Message) -> Need | None:
-        """Dispatch an ingested message to the Need write owner when the channel has an intake queue."""
+        """Dispatch an ingested message to the Need owner when the channel has an intake queue.
+
+        A requester's reply on a captured conversation is taken onto its request;
+        any other message is captured as a new one.
+        """
 
         queue = self.intake_queue
         if queue is None:
             return None
         need_model = apps.get_model("intake", "Need")
+        if need_model.objects.take_requester_reply(message):
+            return None
         return need_model.objects.capture_from_message(message, queue=queue)

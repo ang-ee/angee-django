@@ -38,13 +38,13 @@ export function useProposalCeremonyActions(): readonly ActionDescriptor[] {
     invalidateModels: [PROPOSAL_MODEL, PROJECT_MODEL],
     idArgument: "proposal",
     linkTo: PROJECT_MODEL,
-    settle: { noResultTitle: t("proposal.action.failed") },
   });
 
   return React.useMemo<readonly ActionDescriptor[]>(
     () => [
       {
         id: "submit-proposal",
+        primary: true,
         label: t("proposal.action.submit"),
         icon: "proposals-submit",
         run: submitRun,

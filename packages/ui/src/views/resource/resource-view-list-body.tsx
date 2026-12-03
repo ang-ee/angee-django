@@ -1,11 +1,12 @@
 export { estimateGroupedItemSize, ALIGN_CLASS, GROUP_ROW_HEIGHT, RECORD_ROW_HEIGHT, GROUP_HEADER_HEIGHT, SKELETON_ROW_HEIGHT, GROUP_STATUS_HEIGHT } from "./list-body/types";
 export type { ColumnAlign, ListColumn, VisibleFieldOption, GroupByDimension, RowGroup, GroupMeasure, GroupedListPager, GroupedRecordNav, GroupedListItem } from "./list-body/types";
 export { ListSelectionBar, FlatListBody, MeasureFooter, RowActionsHeader, ListHeaderCell, VisibleFieldsMenu } from "./list-body/table-pieces";
-export type { FlatListBodyProps } from "./list-body/table-pieces";
+export type { FlatListBodyProps, ListSelectionMatching } from "./list-body/table-pieces";
 export { buildColumns, ListCellContent } from "./list-body/columns";
 export type { BuildColumnsOptions } from "./list-body/columns";
 export { LeadingSelectionCell, RecordRow, SelectionToggle } from "./list-body/rows";
 export { VirtualPaddingRow, useVirtualWindow } from "./list-body/virtualization";
 export { groupedRowLabel, tableGroupAxes, bucketValueLabels, groupLabel } from "./list-body/grouping";
-export { cellContent, tableColumnLabel, ariaSortForColumn, readPath, groupMeasuresFromColumns, hasuraMeasuresFromGroupMeasures, measureValue, formatMeasure, alignOf, isQueryOnlyColumn, withQueryOnlyColumnsHidden, groupFieldLabel, enumValueLabel } from "./list-body/cell-utils";
+export { cellContent, tableColumnLabel, readPath, groupMeasuresFromColumns, hasuraMeasuresFromGroupMeasures, measureValue, formatMeasure, alignOf, isQueryOnlyColumn, withQueryOnlyColumnsHidden, groupFieldLabel, enumValueLabel, listOrderChoice } from "./list-body/cell-utils";
+export type { ListOrderChoice } from "./list-body/cell-utils";
 export { ListLoadingFooter, ListSkeletonRows, ListEmpty } from "./list-body/loading";

@@ -2,9 +2,11 @@ import * as React from "react";
 import { Field, Form, Group, registerForm, containerContents, useContainer, type RecordTabDescriptor, type RegisteredFormProps } from "@angee/ui";
 
 import { usePartiesT } from "./i18n";
+import { partyNotesGroup } from "./PartyDetailsForm";
 import { PartyAddresses } from "./PartyAddresses";
 import { IdentityTab } from "./IdentityTab";
 import { usePartyContactActions } from "./party-contact-actions";
+import { renderPartyUnavailable } from "./PartyRecordRedirect";
 
 const MODEL = "parties.Organization";
 
@@ -39,7 +41,7 @@ export function useOrganizationFields(): React.ReactElement {
         <Field name="domain" label={t("organization.field.domain")} />
       </Group>
       {containerContents(extraFields)}
-      <Field name="notes" />
+      {partyNotesGroup(t)}
     </>
   );
 }
@@ -50,7 +52,8 @@ export function OrganizationForm({ resource: _resource, recordTabs, ...props }: 
   const fields = useOrganizationFields();
   const contactActions = usePartyContactActions();
   return (
-    <Form {...props} resource={MODEL} eyebrow={t("organization.eyebrow")} recordTabs={recordTabs ?? organizationTabs(t)}>
+    <Form {...props} resource={MODEL} eyebrow={t("organization.eyebrow")} recordTabs={recordTabs ?? organizationTabs(t)}
+      renderUnavailable={renderPartyUnavailable}>
       {fields}
       <Field name="tags" />
       {contactActions}

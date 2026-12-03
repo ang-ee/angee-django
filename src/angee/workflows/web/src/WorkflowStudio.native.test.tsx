@@ -1,14 +1,17 @@
 // @vitest-environment happy-dom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import { useRouter } from "@tanstack/react-router";
 import { StudioStory } from "./WorkflowStudio.stories";
 import type { GraphEditorProps } from "@angee/ui";
+import { recordFocusCalls } from "@angee/ui/testing";
 const guards = vi.hoisted(() => ({ callbacks: [] as unknown[] }));
-const graph = vi.hoisted(() => ({ props: undefined as GraphEditorProps | undefined }));
+const graph = vi.hoisted(() => ({ props: undefined as GraphEditorProps | undefined, router: undefined as ReturnType<typeof useRouter> | undefined }));
 vi.mock("@angee/ui", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@angee/ui")>();
   return { ...actual, GraphEditor: (props: GraphEditorProps) => {
     graph.props = props;
+    graph.router = useRouter();
     return <actual.GraphEditor {...props} />;
   }, useUnsavedChangesNavigationGuard: (options: Parameters<typeof actual.useUnsavedChangesNavigationGuard>[0]) => {
     guards.callbacks.push(options.isDirtyNow);
@@ -20,7 +23,7 @@ beforeAll(() => {
   class ResizeObserverStub { observe(): void {} unobserve(): void {} disconnect(): void {} }
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
 });
-afterEach(() => { cleanup(); guards.callbacks = []; graph.props = undefined; });
+afterEach(() => { cleanup(); guards.callbacks = []; graph.props = undefined; graph.router = undefined; });
 
 test("Studio composes the native readable initial view and navigable MiniMap in a filling canvas", async () => {
   render(<StudioStory linked />);
@@ -53,7 +56,7 @@ test("generated inspector edits, undo, save, and publication use the native owne
   await waitFor(() => expect((key as HTMLInputElement).value).toBe("renamed"));
   fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" }).matches("[disabled], [aria-disabled='true']")).toBe(true));
-  const save = requests.mock.calls.map(([request]) => request).find((request) => request.query.includes("save_workflow_draft"));
+  const save = requests.mock.calls.map(([request]) => request).find((request) => request.fields.includes("save_workflow_draft"));
   expect(save.variables).toMatchObject({ revision: 1, nodeKeys: { entry: "renamed" }, layout: { entry: [80, 60] }, draft: {
     nodes: { entry: { config: { target: "nte_7", threshold: 1 } } }, results: [{ from: "entry" }],
   } });
@@ -70,8 +73,8 @@ test("conflicts keep edits and overwrite submits the observed revision", async (
   fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
   expect(await screen.findAllByText("Draft changed since it was loaded.")).toHaveLength(1);
   fireEvent.click(await screen.findByRole("button", { name: "Overwrite with mine" }));
-  await waitFor(() => expect(requests.mock.calls.map(([request]) => request).filter((request) => request.query.includes("save_workflow_draft"))).toHaveLength(2));
-  const saves = requests.mock.calls.map(([request]) => request).filter((request) => request.query.includes("save_workflow_draft"));
+  await waitFor(() => expect(requests.mock.calls.map(([request]) => request).filter((request) => request.fields.includes("save_workflow_draft"))).toHaveLength(2));
+  const saves = requests.mock.calls.map(([request]) => request).filter((request) => request.fields.includes("save_workflow_draft"));
   expect(saves.map((request) => request.variables.revision)).toEqual([1, 2]);
   expect(saves[1].variables.nodeKeys.entry).toBeTruthy();
 });
@@ -129,6 +132,30 @@ test.each([[true, false, "Draft could not be saved. Resolve the highlighted issu
     if (saveInvalid) expect(screen.queryByText(/Draft saved\./)).toBeNull();
   });
 
+test("a refused save brings focus from Save to the banner that says the draft was not saved", async () => {
+  render(<StudioStory saveInvalid />);
+  const key = await selectEntry();
+  fireEvent.change(key, { target: { value: "entry" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Label" }), { target: { value: "Edited" } });
+  const save = screen.getByRole("button", { name: "Save draft" });
+  await waitFor(() => expect(save.matches("[disabled], [aria-disabled='true']")).toBe(false));
+  // A click moves no focus in the test DOM: Save holds it first, as a person's press leaves it.
+  save.focus();
+  const recorder = recordFocusCalls();
+  try {
+    fireEvent.click(save);
+    // The save form's own form-level reason; the studio's issue banner beside it is not this form's.
+    const banner = (await screen.findByText("Could not save the draft.")).closest<HTMLElement>("[role='alert']");
+    expect(banner).not.toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(banner));
+    // The banner is what was asked to take focus, and the test DOM shows it can.
+    expect(recorder.calls.map((call) => ({ banner: call.target === banner, takesFocus: call.takesFocus })))
+      .toEqual([{ banner: true, takesFocus: true }]);
+  } finally {
+    recorder.restore();
+  }
+});
+
 test("an unused invalid FormSpec cannot break the Studio or its working inspector", async () => {
   render(<StudioStory badUnusedSchema />);
   await selectEntry();
@@ -154,7 +181,7 @@ test("local duplicate-key refusal uses its own message and never acknowledges a 
   fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
   expect(await screen.findByText("Draft could not be saved. Node keys must be unique.")).toBeTruthy();
   expect(screen.queryByText(/Draft saved\./)).toBeNull();
-  expect(requests.mock.calls.some(([request]) => request.query.includes("save_workflow_draft"))).toBe(false);
+  expect(requests.mock.calls.some(([request]) => request.fields.includes("save_workflow_draft"))).toBe(false);
 });
 
 test("configured outcome issues are visible and flag their node", async () => {
@@ -171,8 +198,8 @@ test("an empty persisted layout displays automatic horizontal positions without 
   expect(screen.getByTestId("rf__node-entry").style.transform).not.toBe(screen.getByTestId("rf__node-second").style.transform);
   fireEvent.change(screen.getByRole("textbox", { name: "Label" }), { target: { value: "Edited" } });
   fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
-  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.query.includes("save_workflow_draft"))).toBe(true));
-  const save = requests.mock.calls.map(([request]) => request).find((request) => request.query.includes("save_workflow_draft"));
+  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.fields.includes("save_workflow_draft"))).toBe(true));
+  const save = requests.mock.calls.map(([request]) => request).find((request) => request.fields.includes("save_workflow_draft"));
   expect(Object.keys(save.variables.layout).sort()).toEqual(["entry", "second"]);
   expect(save.variables.layout.second[0]).toBeGreaterThan(save.variables.layout.entry[0]);
   expect(save.variables.layout.second[1]).toBe(save.variables.layout.entry[1]);
@@ -188,8 +215,8 @@ test("palette excludes internal steps and structural edits persist layout", asyn
   const key = await screen.findByRole("textbox", { name: "Key" });
   expect((key as HTMLInputElement).value).toBe("echo");
   fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
-  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.query.includes("save_workflow_draft"))).toBe(true));
-  const save = requests.mock.calls.map(([request]) => request).find((request) => request.query.includes("save_workflow_draft"));
+  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.fields.includes("save_workflow_draft"))).toBe(true));
+  const save = requests.mock.calls.map(([request]) => request).find((request) => request.fields.includes("save_workflow_draft"));
   const created = Object.entries(save.variables.nodeKeys).find(([, key]) => key === "echo")?.[0];
   expect(created).toBeTruthy();
   expect(save.variables.layout[created!]).toEqual([440, 80]);
@@ -211,8 +238,8 @@ test("adding from a port, inserting, disconnecting, deleting and moving compose 
   fireEvent.click(entry);
   fireEvent.keyDown(entry, { key: "ArrowRight" });
   fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
-  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.query.includes("save_workflow_draft"))).toBe(true));
-  const save = requests.mock.calls.map(([request]) => request).find((request) => request.query.includes("save_workflow_draft"));
+  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.fields.includes("save_workflow_draft"))).toBe(true));
+  const save = requests.mock.calls.map(([request]) => request).find((request) => request.fields.includes("save_workflow_draft"));
   expect(save.variables.draft.nodes.entry.next).toEqual({});
   expect(Object.values(save.variables.nodeKeys)).toEqual(["entry", "echo"]);
   expect(save.variables.layout.entry).toEqual([85, 60]);
@@ -225,8 +252,8 @@ test("a declared config relation uses the native picker and submits its record i
   fireEvent.click(await screen.findByRole("combobox", { name: "Target record: Selected record" }));
   fireEvent.click(await screen.findByRole("option", { name: "Another record" }));
   fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
-  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.query.includes("save_workflow_draft"))).toBe(true));
-  const save = requests.mock.calls.map(([request]) => request).find((request) => request.query.includes("save_workflow_draft"));
+  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.fields.includes("save_workflow_draft"))).toBe(true));
+  const save = requests.mock.calls.map(([request]) => request).find((request) => request.fields.includes("save_workflow_draft"));
   expect(save.variables.draft.nodes.entry.config.target).toBe("nte_8");
 });
 
@@ -255,8 +282,8 @@ test("Studio projects extension points and immutable contributed nodes with thei
   fireEvent.click(screen.getByTestId("rf__node-entry"));
   fireEvent.change(await screen.findByRole("textbox", { name: "Label" }), { target: { value: "Edited entry" } });
   fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
-  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.query.includes("save_workflow_draft"))).toBe(true));
-  const save = requests.mock.calls.map(([request]) => request).find((request) => request.query.includes("save_workflow_draft"));
+  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.fields.includes("save_workflow_draft"))).toBe(true));
+  const save = requests.mock.calls.map(([request]) => request).find((request) => request.fields.includes("save_workflow_draft"));
   expect(save.variables.draft.nodes.contributed_review).toBeUndefined();
   expect(save.variables.layout.contributed_review).toBeUndefined();
 });
@@ -270,13 +297,13 @@ test("typing config keeps graph outcomes and editing available until the history
   await selectEntry();
   const threshold = screen.getByRole("textbox", { name: "Threshold" });
   await screen.findByRole("button", { name: "Add from Done on Entry (entry)" });
-  const count = requests.mock.calls.filter(([request]) => request.query.includes("workflow_step_outcomes")).length;
+  const count = requests.mock.calls.filter(([request]) => request.fields.includes("workflow_step_outcomes")).length;
   fireEvent.focus(threshold);
   fireEvent.change(threshold, { target: { value: "12" } });
   fireEvent.change(threshold, { target: { value: "123" } });
-  expect(requests.mock.calls.filter(([request]) => request.query.includes("workflow_step_outcomes"))).toHaveLength(count);
+  expect(requests.mock.calls.filter(([request]) => request.fields.includes("workflow_step_outcomes"))).toHaveLength(count);
   fireEvent.blur(threshold);
-  await waitFor(() => expect(requests.mock.calls.filter(([request]) => request.query.includes("workflow_step_outcomes"))).toHaveLength(count + 1));
+  await waitFor(() => expect(requests.mock.calls.filter(([request]) => request.fields.includes("workflow_step_outcomes"))).toHaveLength(count + 1));
   expect(screen.getByRole("button", { name: "Add from Done on Entry (entry)" }).matches("[disabled], [aria-disabled='true']")).toBe(false);
   expect(screen.getByRole("button", { name: "Delete Entry (entry)" }).matches("[disabled], [aria-disabled='true']")).toBe(false);
   release?.();
@@ -309,7 +336,7 @@ test("new nodes have distinct accessible keys and never reuse a deleted node key
   fireEvent.click(await screen.findByRole("button", { name: "Delete Echo (echo)" }));
   await add();
   await screen.findByRole("button", { name: "Select Echo (echo_2)" });
-  const ids = requests.mock.calls.filter(([request]) => request.query.includes("workflow_step_outcomes"))
+  const ids = requests.mock.calls.filter(([request]) => request.fields.includes("workflow_step_outcomes"))
     .flatMap(([request]) => request.variables.configurations).filter((entry) => entry.node !== "entry").map((entry) => entry.node);
   expect(new Set(ids).size).toBe(2);
   expect(screen.queryByRole("button", { name: "Select Echo (echo)" })).toBeNull();
@@ -331,6 +358,18 @@ test("a hidden retained Studio keeps its navigation guard and selection opens th
   expect(screen.getByTestId("workflow-studio-canvas").className).toContain("flex-1");
   expect(screen.getByTestId("workflow-studio-canvas").className).toContain("min-h-0");
   expect(document.querySelector(".react-flow__minimap")).toBeTruthy();
+});
+
+test("an edited Studio lets a move within its page through without asking", async () => {
+  render(<StudioStory retained />);
+  const key = await selectEntry();
+  fireEvent.change(key, { target: { value: "edited" } });
+  const router = graph.router!;
+  const pathname = router.history.location.pathname;
+  act(() => { void router.history.push(`${pathname}?panel=inspector`); });
+  await waitFor(() => expect(router.history.location.search).toBe("?panel=inspector"));
+  expect(screen.queryByRole("alertdialog")).toBeNull();
+  expect(router.history.location.pathname).toBe(pathname);
 });
 
 test("links wait for their declared source handles on the first outcomes load", async () => {
@@ -384,4 +423,32 @@ test("config issues are reapplied after history resets the form", async () => {
   await screen.findByText("Threshold is too small.");
   fireEvent.click(screen.getByRole("button", { name: "Redo" }));
   expect(screen.getByText("Threshold is too small.")).toBeTruthy();
+});
+
+// Undo and redo replay whole frames in one step: a subscriber never sees a step half built. A replay
+// that wrote the form one registered name at a time would hand the graph an entry with no `step`.
+test("undo removes an added step and redo brings it back", async () => {
+  const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+  render(<StudioStory />);
+  await screen.findByTestId("rf__node-entry");
+  fireEvent.click(screen.getByRole("button", { name: "Add step" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Echo" }));
+  await screen.findByRole("button", { name: "Select Echo (echo)" });
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Select Echo (echo)" })).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Redo" }));
+  expect(await screen.findByRole("button", { name: "Select Echo (echo)" })).toBeTruthy();
+  expect(errors.mock.calls.map(([first]) => String(first)).filter((message) => message.includes("TypeError"))).toEqual([]);
+  errors.mockRestore();
+});
+
+test("undo brings back a deleted step and redo removes it again", async () => {
+  render(<StudioStory linked />);
+  fireEvent.click(await screen.findByRole("button", { name: "Select Second (second)" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete Second (second)" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Select Second (second)" })).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(await screen.findByRole("button", { name: "Select Second (second)" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Redo" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Select Second (second)" })).toBeNull());
 });

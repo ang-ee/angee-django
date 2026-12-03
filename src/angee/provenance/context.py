@@ -32,7 +32,7 @@ class ChangesetRequired(Exception):
 def changeset_model_label() -> str:
     """Return the swappable storage label; empty when attribution storage is disabled."""
 
-    return cast(str, getattr(settings, "ANGEE_CHANGESET_MODEL", "") or "")
+    return settings.ANGEE_CHANGESET_MODEL
 
 
 def changeset_model() -> type[models.Model]:

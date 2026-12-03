@@ -15,9 +15,9 @@ from rebac.schema.parser import parse_zed
 from rebac.testing import install_schema
 
 from angee.graphql.schema import GraphQLSchemas
+from angee.work.testing.fixtures import withhold_assignees
 from tests.native_intake_capture import IntakeAccessCase
 from tests.native_work import WorkCase
-from tests.test_work_task_access import withhold_assignees
 
 
 class ProjectSurfaceCampaign(WorkCase):
@@ -120,7 +120,7 @@ class ProjectSurfaceCampaign(WorkCase):
           project_milestones(limit: $limit) { id permissions }
         }"""
         for user, project_expected, milestone_expected in (
-            (self.owner, {"write", "share", "delete"}, {"write", "reach"}),
+            (self.owner, {"write", "share", "delete", "transfer"}, {"write", "reach"}),
             (self.reader, set(), set()),
         ):
             counts = []
@@ -221,8 +221,9 @@ class ProjectSurfaceCampaign(WorkCase):
         with system_context(reason="tests.t3.mapping"):
             self.Milestone.objects.create(project=project, name="Mapped", active_stage=self.stages["Final"])
             other = self.Queue.objects.create(name="Other", key="OTHER", owner=self.manager)
-            for field, value in (("rule_owned", False), ("queue", other)):
-                for method in ("clean", "save"):
+            # A mapping keeps its stage rule-owned through clean and save; the queue is write-once at save.
+            for field, value, methods in (("rule_owned", False, ("clean", "save")), ("queue", other, ("save",))):
+                for method in methods:
                     with self.subTest(field=field, method=method):
                         stage = self.Stage._base_manager.get(pk=self.stages["Final"].pk)
                         setattr(stage, field, value)
@@ -243,7 +244,3 @@ class ProjectSurfaceCampaign(WorkCase):
         for row in (self.queue, self.stages["Ready"], task):
             self.assertFalse(self.scoped(row, self.outsider))
             self.assertTrue(self.scoped(row, self.moderator))
-
-
-class ProjectSurfaceDenormalizedCampaign(ProjectSurfaceCampaign):
-    storage = "denormalized"

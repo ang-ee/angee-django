@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue
 from rebac.resources import model_resource_type
 
 from angee.base.models.identity import instances_from_public_ids, public_id_for
-from angee.base.permissions import require_rebac_queryset
+from angee.base.permissions import reader_queryset, require_rebac_queryset
 from angee.base.refs import generic_pointer_model
 
 
@@ -50,15 +50,31 @@ class EvidenceReference(BaseModel):
         pointer_model = generic_pointer_model(type(record))
         return cls(model=pointer_model._meta.label, id=public_id_for(pointer_model, record.pk), pointer=pointer)
 
+    @property
+    def named_record(self) -> tuple[str, str]:
+        """The record this reference names: its model's label without case, and its public id.
+
+        Two references name the same record when this is equal, however each
+        writer cased the label. A ``pointer`` picks a part of that record and
+        names no other, so it is left out. Ask whether references name the same
+        record through this, never field by field.
+        """
+
+        return self.model.lower(), self.id
+
 
 def _readable(
-    refs: Sequence[EvidenceReference], actor: Any, *, permission: str, standing: bool
+    refs: Sequence[EvidenceReference], actor: Any, *, permission: str, standing: bool,
+    ignore_missing_models: bool = False,
 ) -> dict[EvidenceReference, Any]:
     """Resolve the records ``actor`` holds ``permission`` on, one scoped query per model.
 
-    An unknown model label is a broken store and fails fast. A model without a
-    REBAC resource type has no standing permission: admission (``standing``)
+    An unknown model label fails fast unless a retained projection tolerates
+    missing models. A model without a REBAC resource type has no standing
+    permission: admission (``standing``)
     refuses it, display simply finds nothing readable there.
+    Display without an explicit reader follows ambient scope. Admission always
+    requires the named actor, even under system scope.
     """
 
     grouped: dict[str, list[EvidenceReference]] = {}
@@ -69,16 +85,19 @@ def _readable(
         try:
             model = apps.get_model(label)
         except (LookupError, ValueError) as error:
+            if ignore_missing_models:
+                continue
             raise ValidationError({"context": "Unknown referenced model."}) from error
         if not model_resource_type(model):
             if standing:
                 raise PermissionDenied("Referenced records require a standing permission.")
             continue
         ids = sorted({ref.id for ref in labelled})
+        queryset = require_rebac_queryset(model, actor=actor) if standing else reader_queryset(model, actor)
         found = instances_from_public_ids(
             model,
             ids,
-            queryset=require_rebac_queryset(model, actor=actor).with_action(permission),
+            queryset=queryset.with_action(permission),
         )
         resolved.update(
             (
@@ -96,10 +115,13 @@ def readable_evidence(
     actor: Any,
     *,
     permission: str = "read",
+    ignore_missing_models: bool = False,
 ) -> list[EvidenceReference]:
-    """Return the references whose records ``actor`` may read, in their stored order."""
+    """Return references the actor may read, optionally skipping retired models."""
 
-    readable = _readable(refs, actor, permission=permission, standing=False)
+    readable = _readable(
+        refs, actor, permission=permission, standing=False, ignore_missing_models=ignore_missing_models,
+    )
     return [
         ref
         for ref in refs

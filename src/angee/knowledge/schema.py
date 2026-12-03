@@ -29,12 +29,12 @@ from angee.graphql.capabilities import permission_expression, permissions_field
 from angee.graphql.data.contracts import DataResourceSubtitleMetadata
 from angee.graphql.data.hasura import (
     AngeeHasuraWriteBackend,
+    CreationClaim,
     declared_hasura_resource_fields,
     declared_hasura_write_relation_fields,
     hasura_model_resource,
     public_pk_decoder,
 )
-from angee.graphql.deletion import DeletePreview, attach_delete_preview_metadata, delete_by_public_id
 from angee.graphql.ids import (
     PublicID,
     optional_public_id,
@@ -46,9 +46,10 @@ from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
 from angee.graphql.related_counts import RelatedCount
 from angee.graphql.relations import actor_scoped_to_one
 from angee.graphql.subscriptions import changes
-from angee.iam.audit import AuthoredRefMixin, TrashedRefMixin, user_label_prefetch
-from angee.iam.identity import user_display_label, user_label, user_public_id
+from angee.iam.audit import AuthoredRefMixin, TrashedRefMixin, user_label_prefetch, user_relation_label
+from angee.iam.identity import user_public_id
 from angee.knowledge.models import (
+    MAX_SEARCH_VAULTS,
     AmbiguousMatchError,
     PageQuerySet,
     RecordBindingManager,
@@ -100,10 +101,7 @@ class VaultType(TrashedRefMixin, AngeeNode):
     def owner_label(self, info: strawberry.Info) -> str | None:
         """Return the owner's display label — no user object exposed."""
 
-        if hasattr(self, "_iam_owner_label_source"):
-            user = cast(Any, self)._iam_owner_label_source
-            return user_label(user) if user is not None else None
-        return user_display_label(cast(Any, self).owner_id, request=get_request(info))
+        return user_relation_label(cast(Any, self), "owner", request=get_request(info))
 
 
 @strawberry.type
@@ -424,9 +422,11 @@ class RetrievalResultType:
 class VaultWriteBackend(AngeeHasuraWriteBackend):
     """Write semantics for vaults: create belongs to the manager factory."""
 
-    def _create_row(self, info: strawberry.Info, data: dict[str, Any]) -> Any:
-        """Create a vault owned by the requesting user."""
+    def _create_row(self, info: strawberry.Info, data: dict[str, Any], *, claim: CreationClaim | None = None) -> Any:
+        """Create a vault owned by the requesting user, claimed before the factory decides."""
 
+        if claim is not None and (replay := claim()) is not None:
+            return replay
         user = get_current_user(info)
         fields = dict(data)
         # The factory stamps attribution; the shared backend already validated scope.
@@ -437,10 +437,12 @@ class VaultWriteBackend(AngeeHasuraWriteBackend):
 class PageWriteBackend(AngeeHasuraWriteBackend):
     """Write semantics for pages: create belongs to the manager factory."""
 
-    def _create_row(self, info: strawberry.Info, data: dict[str, Any]) -> Any:
-        """Create a page in a vault the requesting user can write."""
+    def _create_row(self, info: strawberry.Info, data: dict[str, Any], *, claim: CreationClaim | None = None) -> Any:
+        """Create a page in a vault the requesting user can write, claimed before the factory decides."""
 
         del info
+        if claim is not None and (replay := claim()) is not None:
+            return replay
         vault = require_instance_for_id(Vault, data["vault"])
         parent = None
         if data.get("parent") is not None:
@@ -499,6 +501,7 @@ _PAGE_RESOURCE = hasura_model_resource(
     sortable=["title", "created_at", "updated_at", "trashed_at"],
     aggregatable=["id"],
     groupable=["vault", "vault__name", "updated_at"],
+    insertable=["vault", "parent", "title", "icon"],
     updatable=["title", "icon", "parent"],
     field_id_decode={
         "vault": public_pk_decoder(Vault),
@@ -553,7 +556,10 @@ class KnowledgeQuery:
 
         return cast(VaultType, Vault.objects.for_resource(reference))
 
-    @strawberry.field
+    @strawberry.field(description=(
+        "Return each matching page's best passage where its backend supplies one. "
+        f"Without a vault, search the first {MAX_SEARCH_VAULTS} readable vaults in name and id order."
+    ))
     def search_passages(
         self,
         info: strawberry.Info,
@@ -561,15 +567,16 @@ class KnowledgeQuery:
         vault: PublicID | None = None,
         first: int = 20,
     ) -> RetrievalResultType:
-        """Return each matching page's best passage, where its backend supplies one."""
-
         rows = Vault.objects.all()
         if vault is not None:
             target = require_instance_for_id(Vault, vault)
             rows = rows.filter(pk=target.pk)
         return RetrievalResultType.project(rows.search_passages(query, first=first), info)
 
-    @strawberry.field
+    @strawberry.field(description=(
+        "Search a selected readable vault. "
+        f"Without a vault, search the first {MAX_SEARCH_VAULTS} readable vaults in name and id order."
+    ))
     def search_pages(
         self,
         info: strawberry.Info,
@@ -577,7 +584,6 @@ class KnowledgeQuery:
         vault: PublicID | None = None,
         first: int = 20,
     ) -> list[PageType]:
-        """Search a selected readable vault, or bounded readable backend groups."""
         rows = Vault.objects.all()
         if vault is not None:
             target = require_instance_for_id(Vault, vault)
@@ -729,28 +735,6 @@ class KnowledgeMutation:
         )
         return True
 
-    @strawberry.mutation(name="delete_vault")
-    def delete_vault(self, id: PublicID, confirm: bool = False) -> DeletePreview:
-        """Return or apply the authored vault cascade delete preview."""
-
-        return delete_by_public_id(
-            Vault,
-            str(id),
-            confirm=confirm,
-            queryset=Vault.objects.for_write(),
-        )
-
-    @strawberry.mutation(name="delete_page")
-    def delete_page(self, id: PublicID, confirm: bool = False) -> DeletePreview:
-        """Return or apply the authored page cascade delete preview."""
-
-        return delete_by_public_id(
-            Page,
-            str(id),
-            confirm=confirm,
-            queryset=Page.objects.for_write(),
-        )
-
     @strawberry.mutation(name="update_page_body")
     def update_page_body(
         self,
@@ -845,20 +829,6 @@ class KnowledgeMutation:
         return _markdown_write_payload(
             lambda: MarkdownPage._default_manager.append(target, content, expected_hash=expected_hash)
         )
-
-
-attach_delete_preview_metadata(
-    KnowledgeMutation,
-    model=Vault,
-    node=VaultType,
-    field="delete_vault",
-)
-attach_delete_preview_metadata(
-    KnowledgeMutation,
-    model=Page,
-    node=PageType,
-    field="delete_page",
-)
 
 
 @strawberry_django.type(Page, name="PageType", extend=True)

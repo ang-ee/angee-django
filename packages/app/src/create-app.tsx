@@ -4,6 +4,7 @@ import {
   createAngeeAccessControlProvider,
   dataResourcesFromAngeeSchemaMetadata,
   defineAngeeSchemaMetadata,
+  modelFieldForPath,
   mergeModelLabelInventory,
   refineResourceIdentifier,
   schemaFieldMetadataFromAngeeSchemaMetadata,
@@ -80,8 +81,9 @@ import {
   type RuntimeVocabulary,
 } from "@angee/ui/runtime";
 import { isBuiltInResourceViewKind, validateResourceViewPreset } from "@angee/ui/views/resource-view-model";
-import { validateSearchShortcut } from "@angee/ui/views/resource-view-types";
-import { composeAddons, type ShellSettings } from "./define-addon";
+import { validateResourceCard, validateSearchShortcut } from "@angee/ui/views/resource-view-types";
+import { useRouteRecordId } from "@angee/ui/views/resource-routing";
+import { composeAddons, type HostAppearanceRead, type ShellSettings } from "./define-addon";
 import {
   ModalsHost,
   ToastProvider,
@@ -125,7 +127,7 @@ import {
   type AuthState,
   type UserPreferences,
 } from "./providers/auth";
-import { createViewAsProvider, useViewAsState, type ViewAsProvider } from "./providers/view-as";
+import { createViewAsProvider, useViewAsState, useViewablePeople, type ViewAsProvider } from "./providers/view-as";
 import { ConnectionBoundary, createServerProbe, useConnectionNotifications } from "./providers/connection";
 import {
   parseFlatSearch,
@@ -144,6 +146,7 @@ import { explainComposition, type CompositionExplanation } from "./explain";
 import { developmentMode } from "@angee/ui/lib/development-mode";
 import { inheritedRouteFact, resolveRoutePaths } from "./route-paths";
 import { mountRoutes } from "./mounts";
+import { validateLoginHero } from "./auth/LoginPage";
 import {
   compareCodePoint,
   authRouteError,
@@ -188,10 +191,14 @@ export interface CreateAppInput {
    * Defaults to `window.location`.
    */
   location?: { search?: string; hostname?: string };
-  /** Auth-owned sign-in destination. Defaults to `/login`. */
-  loginPath?: string;
-  /** Build-owned defaults used until an authenticated user overrides them. */
-  appearance?: HostAppearanceDefaults;
+  /** Native router history; workshops and embedded hosts can isolate navigation. */
+  history?: AnyRouter["history"];
+  /**
+   * The build's appearance: its theme, color scheme and options. It takes no `pending`:
+   * the session frame alone sets that, from an installed `hostAppearance` source. How it
+   * ranks is docs/frontend/appearance.md, "Host and user precedence".
+   */
+  appearance?: Omit<HostAppearanceDefaults, "pending">;
 }
 
 export type AngeeAppSchemaConfig =
@@ -218,6 +225,18 @@ export interface AngeeApp {
 }
 
 /**
+ * Whether the app retries a failed read: TanStack's three retries, for a failure a retry can
+ * fix (`retryableQueryError`): a public GraphQL answer (a refusal, a permission, a conflict) is
+ * not retried, since a retry repeats it. A surface that builds its own query client, as the
+ * workshop's fixture does, passes this so its reads fail as the app's do.
+ * @kind null
+ * @reason Runtime infrastructure: composition, state, validation or lifecycle support without rendered anatomy.
+ */
+export function retryAppQuery(failureCount: number, error: unknown): boolean {
+  return failureCount < 3 && retryableQueryError(error);
+}
+
+/**
  * The app-owned react-query client config. createApp builds ONE `QueryClient`
  * from this and shares it with both `<Refine reactQuery.clientConfig>` and the
  * route gate's `beforeLoad`, so the auth gate and the in-app identity read hit
@@ -238,8 +257,7 @@ const APP_QUERY_CLIENT_CONFIG: QueryClientConfig = {
   defaultOptions: {
     queries: {
       refetchOnWindowFocus: false,
-      // TanStack's three retries, for failures a retry can fix.
-      retry: (failureCount, error) => failureCount < 3 && retryableQueryError(error),
+      retry: retryAppQuery,
       placeholderData: keepPreviousData,
       staleTime: 30_000,
       gcTime: 600_000,
@@ -311,7 +329,9 @@ export function createApp(input: CreateAppInput): AngeeApp {
   const routesByName = new Map(routes.map((route) => [route.name, route]));
   const routeDescriptors = routes.map(({ name, path }) => ({ name, path }));
   const routeHref = createRouteHref(routeDescriptors);
-  const loginPath = input.loginPath ?? DEFAULT_LOGIN_PATH;
+  // The `auth.login` route's declaration is the one spelling of the sign-in URL;
+  // an app composing no sign-in route keeps the runtime default.
+  const loginPath = routesByName.has("auth.login") ? routeHref("auth.login") : DEFAULT_LOGIN_PATH;
   const menus = resolveMenuRouteTargets(
     composed.menus as readonly ChromeMenuItem[],
     routeHref,
@@ -335,21 +355,31 @@ export function createApp(input: CreateAppInput): AngeeApp {
         : [])),
   });
   const unavailable = projection.unavailable;
+  const themeDefinitions = new Map(composed.themes.map((theme) => {
+    const definition = "definition" in theme ? theme.definition : theme;
+    return [definition.id, definition] as const;
+  }));
   validateSelections(shell, menuTree.roots, {
     routes: routesByName,
     rootFor: (route) => projection.rootFor(route),
     unavailable,
     icons: composed.icons,
-    themes: new Set(composed.themes.map((theme) => {
-      const definition = "definition" in theme ? theme.definition : theme;
-      return definition.id;
-    })),
+    themes: themeDefinitions,
   });
   // The selected app's theme is the default until the person picks their own; the build's
-  // theme options belong to the build's theme.
+  // theme options belong to the build's theme. Only the selection can lock it.
   const appearance = selection.theme === undefined || selection.theme === input.appearance?.themeId
     ? input.appearance
     : { ...input.appearance, themeId: selection.theme, options: undefined };
+  const themeLocked = selection.themeLocked === true;
+  // The host theme the host appearance source is asked about, none when its options decline the source
+  // (docs/frontend/appearance.md, "Host and user precedence").
+  const hostTheme = appearance?.themeId ? themeDefinitions.get(appearance.themeId) ?? null : null;
+  const sourceTheme = hostTheme?.options?.acceptsHostAppearanceSource === false ? null : hostTheme;
+  // Asked about no theme, the source gets no build options, and the session frame wears none of its answer.
+  const sourceBuild = sourceTheme ? appearance?.options : undefined;
+  // Fixed per app, so the session frame calls the same hooks on every render.
+  const useHostAppearance = composed.hostAppearance?.useOptions ?? useBuildAppearance;
   // Optional links (`maybe`, record destinations) skip unavailable pages; authored links still build.
   const runtimeRouteHref = unavailable.size
     ? createRouteHref(routeDescriptors, { unavailable: new Set(unavailable.keys()) })
@@ -362,29 +392,49 @@ export function createApp(input: CreateAppInput): AngeeApp {
   });
   // Presence: what the menus and container children `requires`; the identity read asks which the session holds.
   const requirements = presenceRequirements(menuTree, composed.containers);
+  // A model label's metadata in every schema that projects it.
+  const modelsFor = (label: string) => Object.values(schemas).flatMap((schema) => {
+    const model = schema.fieldMetadata.labels[label];
+    return model ? [{ model, fieldMetadata: schema.fieldMetadata }] : [];
+  });
   for (const [address, children] of Object.entries(composed.containers.children)) {
     if (!address.endsWith("#search")) continue;
     const modelLabel = address.slice(0, -"#search".length);
     for (const child of children) {
       validateSearchShortcut(child.content, child.id);
       if (modelLabel === "resource") continue;
-      const models = Object.values(schemas).flatMap((schema) => {
-        const model = schema.fieldMetadata.labels[modelLabel];
-        return model ? [model] : [];
-      });
       let failure: unknown;
-      const valid = models.some((model) => {
+      const valid = modelsFor(modelLabel).some(({ model }) => {
         try { validateSearchShortcut(child.content, child.id, ResourceQuery.from(model)); return true; }
         catch (error) { failure = error; return false; }
       });
       if (!valid) throw failure ?? new Error(`Unknown resource "${modelLabel}" in search shortcut "${child.id}".`);
     }
   }
+  // A model's cards (`<app.Model>#card`; the composer allows one per model besides
+  // its impl children and variants): content the card owner accepts, and field
+  // paths the model's metadata resolves.
+  for (const [address, children] of Object.entries(composed.containers.children)) {
+    if (!address.endsWith("#card")) continue;
+    const modelLabel = address.slice(0, -"#card".length);
+    for (const card of children) {
+      if (modelLabel === "resource") {
+        throw new Error(`Card "${card.id}" is declared on "resource#card"; a card belongs to one model ("<app.Model>#card").`);
+      }
+      validateResourceCard(card.content, card.id);
+      const models = modelsFor(modelLabel);
+      if (models.length === 0) throw new Error(`Card "${card.id}" is declared for unknown model "${modelLabel}".`);
+      const unknown = (card.requiredFields ?? []).filter((path) => !models.some(({ model, fieldMetadata }) =>
+        modelFieldForPath(path, model, fieldMetadata) || model.resource.query.fields[path]));
+      if (unknown.length > 0) {
+        throw new Error(`Card "${card.id}" of "${modelLabel}" reads unknown fields ${unknown.map((field) => `"${field}"`).join(", ")}.`);
+      }
+    }
+  }
+  // The login page's one hero (`auth.login#hero`): content `LoginPage` renders.
+  for (const hero of composed.containers.children["auth.login#hero"] ?? []) validateLoginHero(hero.content, hero.id);
   for (const preset of Object.values(composed.resourceViews)) {
-    const models = Object.values(schemas).flatMap((schema) => {
-      const model = schema.fieldMetadata.labels[preset.resource];
-      return model ? [model] : [];
-    });
+    const models = modelsFor(preset.resource).map(({ model }) => model);
     let failure: unknown;
     const valid = models.some((model) => {
       try { validateResourceViewPreset(preset, model); return true; }
@@ -402,10 +452,7 @@ export function createApp(input: CreateAppInput): AngeeApp {
   for (const route of routes) {
     if (route.defaultFilter === undefined) continue;
     const resource = inheritedRouteFact(route, routesByName, (item) => item.recordModel ?? item.resource);
-    const models = resource ? Object.values(schemas).flatMap((schema) => {
-      const model = schema.fieldMetadata.labels[resource];
-      return model ? [model] : [];
-    }) : [];
+    const models = resource ? modelsFor(resource).map(({ model }) => model) : [];
     let failure: unknown;
     const valid = models.some((model) => {
       try { ResourceQuery.from(model).filterFrom(route.defaultFilter); return true; }
@@ -453,6 +500,7 @@ export function createApp(input: CreateAppInput): AngeeApp {
   const runtime: Omit<AppRuntime, "auth" | "logoutAction" | "userPreferences"> = {
     rail: selection.rail,
     brand: selection.brand,
+    ...(selection.brandFallback ? { brandFallback: true as const } : {}),
     ...(selection.railExpanded !== undefined ? { railExpanded: selection.railExpanded } : {}),
     widgets: { ...defaultWidgets, ...composed.widgets },
     statusTones: composed.statusTones,
@@ -486,7 +534,9 @@ export function createApp(input: CreateAppInput): AngeeApp {
     vocabulary: RuntimeVocabulary,
     navigation: MenuTree = navigationTree,
   ) {
-    const paths = Object.fromEntries(Object.entries(selected).map(([resource, names]) => [resource, routeHref(names.collection)]));
+    const paths = Object.fromEntries(Object.entries(selected).flatMap(([resource, { collection }]) =>
+      collection ? [[resource, routeHref(collection)] as const] : [],
+    ));
     const projected = refineRouteResourceProjection(routes, menuTree, navigation, selected);
     return [...projected.resources, ...refineResourcesForSchemas(schemas, paths, projected.metadataByResource)]
       .map((resource) => {
@@ -512,6 +562,8 @@ export function createApp(input: CreateAppInput): AngeeApp {
     queryClient,
   );
   const authSchema = authSchemaNameForSchemas(schemas, defaultSchema);
+  // Console IAM answers the identity with its real user, and the people one may preview.
+  const viewAsSchema = schemas.console ? "console" : undefined;
   const probeServer = createServerProbe(input.schemas[authSchema]!);
   const onConnectionLost = () => { refineLiveProvider?.setEnabled(false); };
   const onConnectionRestored = () => {
@@ -522,6 +574,7 @@ export function createApp(input: CreateAppInput): AngeeApp {
   const refineAuthProvider: RefineAuthProvider = createAuthProviderForSchema(
     schemas,
     authSchema,
+    viewAsSchema,
     loginPath,
     queryClient,
     () => {
@@ -547,6 +600,7 @@ export function createApp(input: CreateAppInput): AngeeApp {
     const pathname = useRouterState({ select: (state) => state.location.pathname });
     const searchStr = useRouterState({ select: (state) => state.location.searchStr });
     const activeRoute = useActiveRoute(routes);
+    const activeRecordId = useRouteRecordId();
     // The rail, menus and palette show what the session's identity holds; Refine fetches it into the shared entry.
     const identity = useQuery({ ...identityQueryOptions(refineAuthProvider), enabled: false }, queryClient);
     const navigation = projection.navigationFor(sessionPermitted(identity.data));
@@ -561,7 +615,7 @@ export function createApp(input: CreateAppInput): AngeeApp {
     // Public routes and sign-in sit outside every app, so app-scoped narrowing never reaches them.
     const appTrail = publicRoute ? "" : trail.join("\0");
     const scopedRuntime = useMemo(() => {
-      const selected = projection.resourceRoutes(app, activeRoute?.name);
+      const selected = projection.resourceRoutes(app, activeRoute?.name, activeRecordId);
       const menuResourceViewIds = new Set<string>();
       let route = activeRoute;
       while (route) {
@@ -588,7 +642,7 @@ export function createApp(input: CreateAppInput): AngeeApp {
         activeMenuId,
         activeApp: app ?? null,
       };
-    }, [app, appTrail, activeRoute, activeMenuId, words]);
+    }, [app, appTrail, activeRoute, activeRecordId, activeMenuId, words]);
     return (
       <NuqsAdapter>
         <OperationDocumentsProvider documents={operationDocuments}>
@@ -626,17 +680,37 @@ export function createApp(input: CreateAppInput): AngeeApp {
           liveMode: refineLiveProvider ? "auto" : "off",
           syncWithLocation: false,
           reactQuery: { clientConfig: queryClient },
+          // Refine otherwise beacons every page load to telemetry.refine.dev.
+          disableTelemetry: true,
         }}
       >
-        <AppFrame
-          viewAs={viewAs}
-          authSchema={authSchema}
-          loginPath={loginPath}
-          appearance={appearance}
-        >
+        <HostAppearanceFrame>
           <Outlet />
-        </AppFrame>
+        </HostAppearanceFrame>
       </Refine>
+    );
+  }
+
+  /** The session frame: the only writer of the host appearance source's answer into the provider's host. */
+  function HostAppearanceFrame({ children }: { children: ReactNode }): ReactNode {
+    const answer = useHostAppearance(sourceTheme, sourceBuild);
+    // No theme asked about, or one that takes no options: no answer can change what it wears, so the
+    // build's appearance stands whole and nothing is held, whatever the source answers.
+    const read = sourceTheme?.options ? answer : BUILD_APPEARANCE;
+    const host = useMemo(() => read.options || read.pending
+      ? { ...appearance, ...(read.options ? { options: read.options } : {}), ...(read.pending ? { pending: true } : {}) }
+      : appearance, [read.options, read.pending]);
+    return (
+      <AppFrame
+        viewAs={viewAs}
+        viewAsSchema={viewAsSchema}
+        authSchema={authSchema}
+        loginPath={loginPath}
+        appearance={host}
+        themeLocked={themeLocked}
+      >
+        {children}
+      </AppFrame>
     );
   }
 
@@ -700,7 +774,7 @@ export function createApp(input: CreateAppInput): AngeeApp {
         .sort(([left], [right]) => compareCodePoint(left, right))
         .map(([, route]) => route),
     ]),
-    history: typeof window === "undefined" ? createMemoryHistory() : undefined,
+    history: input.history ?? (typeof window === "undefined" ? createMemoryHistory() : undefined),
     parseSearch: parseFlatSearch,
     stringifySearch: stringifyFlatSearch,
     // Hovering, focusing or touching an in-app link starts loading its route
@@ -840,6 +914,7 @@ function authSchemaNameForSchemas(
 function createAuthProviderForSchema(
   schemas: Readonly<Record<string, NormalizedAngeeAppSchemaConfig>>,
   authSchema: string,
+  viewAsSchema: string | undefined,
   loginPath: string,
   queryClient: QueryClient,
   onAuthChange: () => void,
@@ -854,7 +929,7 @@ function createAuthProviderForSchema(
     loginPath,
     queryClient,
     requires,
-    identityClient: schemas.console,
+    identityClient: viewAsSchema === undefined ? undefined : schemas[viewAsSchema],
     // Reset observed queries so identity and mounted views see the transition;
     // clearing their entries would strand observers with the previous data.
     onAuthChange: () => {
@@ -878,30 +953,36 @@ function resetSessionQueries(queryClient: QueryClient): void {
  */
 function AppFrame({
   viewAs,
+  viewAsSchema,
   authSchema,
   loginPath,
   appearance,
+  themeLocked,
   children,
 }: {
   viewAs: ViewAsProvider;
+  /** The schema that answers view-as, absent when the app has no console schema. */
+  viewAsSchema: string | undefined;
   authSchema: string;
   loginPath: string;
   appearance?: HostAppearanceDefaults;
+  themeLocked: boolean;
   children: ReactNode;
 }): ReactNode {
   const { auth: identityAuth, identity } = useRuntimeAuthState();
   const preview = useViewAsState(viewAs);
+  const viewablePeople = useViewablePeople(viewAsSchema, identityAuth.status === "authenticated");
   const auth = useMemo<AuthState>(() => ({
     ...identityAuth,
     viewAs: {
       ...preview,
       currentUser: preview.pending ? null : identity,
       realUser: identity?.realUser ?? null,
-      viewablePeople: identity?.viewablePeople ?? [],
+      viewablePeople,
       enter: (userId) => { void viewAs.enter(userId); },
       exit: () => { void viewAs.exit(); },
     },
-  }), [identityAuth, identity, preview, viewAs]);
+  }), [identityAuth, identity, preview, viewAs, viewablePeople]);
   const invalidateAuthStore = useInvalidateAuthStore();
   const sourceLogoutAction = useLogoutAction();
   const actorId = auth.status === "resolving" ? null : auth.user?.id ?? "anonymous";
@@ -933,6 +1014,7 @@ function AppFrame({
           logoutAction={logoutAction}
           loginPath={loginPath}
           appearance={appearance}
+          themeLocked={themeLocked}
         >
           {children}
         </RuntimeSessionProvider>
@@ -946,12 +1028,14 @@ function RuntimeSessionProvider({
   logoutAction,
   loginPath,
   appearance,
+  themeLocked,
   children,
 }: {
   auth: AuthState;
   logoutAction: ReturnType<typeof useLogoutAction>;
   loginPath: string;
   appearance?: HostAppearanceDefaults;
+  themeLocked: boolean;
   children: ReactNode;
 }): ReactNode {
   const userPreferences = useUserPreferences();
@@ -961,9 +1045,16 @@ function RuntimeSessionProvider({
   );
   return (
     <AppRuntimeProvider runtime={runtime}>
-      <AppearanceProvider host={appearance}>{children}</AppearanceProvider>
+      <AppearanceProvider host={appearance} themeLocked={themeLocked}>{children}</AppearanceProvider>
     </AppRuntimeProvider>
   );
+}
+
+const BUILD_APPEARANCE: HostAppearanceRead = { pending: false };
+
+/** No installed host appearance source: the build's appearance stands. */
+function useBuildAppearance(): HostAppearanceRead {
+  return BUILD_APPEARANCE;
 }
 
 /** Public and other layouts retain an exit path when leaving console chrome. */
@@ -1013,9 +1104,10 @@ function validateContainerConditions(
 
 /**
  * Every app the deployment can select, selected or not: each menu root, each
- * `ANGEE_UI.shell.apps` entry and each `hosts` entry. Its rail lists top-level
- * roots, its home lies inside the rail, its brand mark is a registered glyph and
- * its theme is installed; a misconfigured app fails at boot, not on its host.
+ * `ANGEE_UI.shell.apps` entry, each `hosts` entry and `ANGEE_UI.shell.app`. Its rail lists top-level
+ * roots, its home lies inside the rail, its brand mark is a registered glyph,
+ * its theme is installed and a theme lock has its theme beside it; a
+ * misconfigured app fails at boot, not on its host.
  */
 function validateSelections(
   shell: ShellSettings,
@@ -1025,15 +1117,18 @@ function validateSelections(
     rootFor: (route: BaseAddonRoute) => string | undefined;
     unavailable: ReadonlyMap<string, string>;
     icons: Readonly<Record<string, unknown>>;
-    themes: ReadonlySet<string>;
+    themes: ReadonlyMap<string, unknown>;
   },
 ): void {
-  const checkFacts = (where: string, declared: { brand?: RuntimeBrand; theme?: string }): void => {
+  const checkFacts = (where: string, declared: { brand?: RuntimeBrand; theme?: string; themeLocked?: boolean }): void => {
     if (declared.brand && !getIcon(known.icons, declared.brand.mark)) {
       throw new Error(`${where} brand mark "${declared.brand.mark}" is not a registered icon.`);
     }
     if (declared.theme !== undefined && !known.themes.has(declared.theme)) {
       throw new Error(`${where} theme "${declared.theme}" is not installed.`);
+    }
+    if (declared.themeLocked && declared.theme === undefined) {
+      throw new Error(`${where} sets themeLocked without a theme beside it.`);
     }
   };
   checkFacts("ANGEE_UI.shell", shell);
@@ -1041,6 +1136,9 @@ function validateSelections(
     if (!appSelection(key, shell, roots, host)) {
       throw new Error(`ANGEE_UI.shell.hosts["${host}"] selects "${key}", which is neither a menu root id nor an ANGEE_UI.shell.apps name.`);
     }
+  }
+  if (shell.app !== undefined && !appSelection(shell.app, shell, roots, "ANGEE_UI.shell.app")) {
+    throw new Error(`ANGEE_UI.shell.app selects "${shell.app}", which is neither a menu root id nor an ANGEE_UI.shell.apps name.`);
   }
   const declarations = [
     ...roots.map((root) => ({ where: `Menu root "${root.id}"`, key: root.id, declared: root })),

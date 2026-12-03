@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
+from contextvars import ContextVar
 from itertools import batched
 from typing import Any, Self, TypeVar, cast
 
@@ -42,15 +43,78 @@ class ClosedUpdateQuerySet(models.QuerySet[_ModelT]):
 
         return super().update(**kwargs)
 
+    def validate_collection_update(self, fields: Iterable[str], *, operation: str) -> None:
+        """Reject a collection edit unless the model allows the named fields."""
+
+        raise self.immutable_error(operation)
+
     def update(self, **kwargs: Any) -> int:
-        """Reject every collection edit."""
+        """Check field admission before the native update."""
 
-        raise self.immutable_error("update")
+        self.validate_collection_update(kwargs, operation="update")
+        return self.owner_update(**kwargs)
 
-    def bulk_update(self, *args: Any, **kwargs: Any) -> int:
-        """Reject every batched edit."""
+    def bulk_update(
+        self, objs: Iterable[_ModelT], fields: Iterable[str], batch_size: int | None = None,
+    ) -> int:
+        """Check field admission before native batched edits."""
 
-        raise self.immutable_error("bulk_update")
+        field_names = tuple(fields)
+        self.validate_collection_update(field_names, operation="bulk_update")
+        return super().bulk_update(objs, field_names, batch_size)
+
+    def bulk_create(
+        self,
+        objs: Iterable[_ModelT],
+        batch_size: int | None = None,
+        ignore_conflicts: bool = False,
+        update_conflicts: bool = False,
+        update_fields: Iterable[str] | None = None,
+        unique_fields: Iterable[str] | None = None,
+    ) -> list[_ModelT]:
+        """Check field admission on the conflict-update path before native inserts."""
+
+        fields = tuple(update_fields) if update_fields is not None else None
+        unique = tuple(unique_fields) if unique_fields is not None else None
+        if update_conflicts:
+            self.validate_collection_update(fields or (), operation="bulk_create")
+        return super().bulk_create(objs, batch_size, ignore_conflicts, update_conflicts, fields, unique)
+
+
+_owner_deletes: ContextVar[frozenset[type[models.Model]]] = ContextVar("angee_owner_deletes", default=frozenset())
+"""The models whose owner delete is running in this context."""
+
+
+class OwnerDeleteQuerySet(models.QuerySet[_ModelT]):
+    """Refuse Django's raw deletion path except inside the model's own owner delete.
+
+    Django deletes rows that have no delete receivers or dependent relations
+    through ``QuerySet._raw_delete`` instead of its collector. ``owner_delete``
+    admits that path for its own model only, while it deletes rows the owner
+    already validated; a direct call or another model's cascade stays refused.
+    ``owner_delete`` otherwise runs the native ``delete()`` of the querysets
+    composed after this one, so their authorization, receivers and collector
+    cascades all apply. Compose this policy before them.
+    """
+
+    def raw_delete_error(self) -> ValidationError:
+        """Identify the model whose raw deletion is refused."""
+
+        return ValidationError(f"{self.model._meta.label} rows cannot be deleted directly.")
+
+    def owner_delete(self) -> tuple[int, dict[str, int]]:
+        """Protected API: delete owner-validated rows through downstream guards and the collector."""
+
+        token = _owner_deletes.set(_owner_deletes.get() | {self.model})
+        try:
+            return super().delete()
+        finally:
+            _owner_deletes.reset(token)
+
+    def _raw_delete(self, using: str | None) -> int:
+        if self.model not in _owner_deletes.get():
+            raise self.raw_delete_error()
+        return super()._raw_delete(using)
 
 
 def query_batch_size(queryset: models.QuerySet[Any], *, width: int = 1) -> int:
@@ -86,6 +150,19 @@ def row_lock_paths(model: type[models.Model], of: tuple[str, ...] = ("self",)) -
     return (*of, *(
         path for path in _parent_link_paths(model._meta.concrete_model or model) if path not in of
     ))
+
+
+def row_lock_queryset(model: type[_ModelT], *, no_key: bool = False) -> models.QuerySet[_ModelT]:
+    """Return ``model``'s base-manager rows, locking each row it reads and its MTI tables.
+
+    The one row lock that ignores the default manager's policy: a row the default
+    manager hides is still found and locked. Select the row as the caller needs:
+    ``.get(pk=...)`` locks and reloads it, ``.filter(pk=...).exists()`` locks it
+    and says whether it is still there. ``no_key`` takes PostgreSQL's
+    ``FOR NO KEY UPDATE``.
+    """
+
+    return model._base_manager.select_for_update(of=row_lock_paths(model), no_key=no_key)
 
 
 def _parent_link_paths(model: type[models.Model], prefix: str = "") -> tuple[str, ...]:
@@ -138,6 +215,19 @@ class MergeableQuerySet(CanonicalQuerySet[_ModelT]):
 
         return Coalesce(ref(f"{through}merged_into_id"), ref(f"{through}pk"))
 
+    @staticmethod
+    def survivor_field(through: str, name: str, *, ref: Callable[[str], Any] = models.F) -> Coalesce:
+        """Return column ``name`` of the survivor of the mergeable row reached through ``through``.
+
+        A row pointing at a retired record reads its survivor's value, as if the
+        merge had moved it. It is a ``Coalesce``: where the survivor's value is
+        null (a survivor with no party), the row's own value reads instead.
+        Redirects are flattened to one hop, so the survivor is one join away.
+        ``ref`` builds each column reference, as in :meth:`survivor_id`.
+        """
+
+        return Coalesce(ref(f"{through}merged_into__{name}"), ref(f"{through}{name}"))
+
     def redirect_group(self, survivor: _ModelT) -> Self:
         """Return ``survivor`` and the one-hop redirects flattened into it.
 
@@ -146,6 +236,27 @@ class MergeableQuerySet(CanonicalQuerySet[_ModelT]):
         """
 
         return self.filter(models.Q(pk=survivor.pk) | models.Q(merged_into_id=survivor.pk))
+
+    def redirect_groups(self, survivors: Any) -> Self:
+        """Return every survivor in ``survivors`` and the one-hop redirects flattened into it.
+
+        ``survivors`` holds canonical primary keys: values, or an uncorrelated
+        queryset or ``Subquery`` selecting them. A reader of rows a merge kept on
+        retired records selects them through the groups of the survivors it reads.
+        Values probe the primary key and redirect indexes, as :meth:`redirect_group`
+        does. A subquery selects ``pk IN`` the id union of the two indexed arms
+        instead: PostgreSQL cannot estimate ``IN (subquery) OR IN (subquery)`` and
+        plans it as a scan of most of the table. A correlated input (an ``OuterRef``)
+        is not supported: it sits one query deeper there, so its reference would
+        name another query.
+        """
+
+        if not hasattr(survivors, "resolve_expression"):
+            return self.filter(models.Q(pk__in=survivors) | models.Q(merged_into_id__in=survivors))
+        rows = self.model._base_manager.order_by()
+        return self.filter(pk__in=rows.filter(pk__in=survivors).values("pk").union(
+            rows.filter(merged_into_id__in=survivors).values("pk"), all=True,
+        ))
 
     def survivor_ids(self) -> models.QuerySet[Any]:
         """Return each row's :meth:`survivor_id` as ``survivor``.

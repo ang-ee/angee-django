@@ -74,7 +74,7 @@ export function DashboardWidgetPickerDialog({
     return entries.filter((entry) => {
       if (kind && entry.kind !== kind) return false;
       if (section && entry.section !== section) return false;
-      const text = `${entry.title} ${entry.section} ${entry.resource} ${entry.kindLabel}`.toLowerCase();
+      const text = `${entry.title} ${entry.section} ${entry.resource ?? ""} ${entry.kindLabel}`.toLowerCase();
       return terms.every((term) => text.includes(term));
     });
   }, [entries, kind, query, section]);
@@ -152,9 +152,9 @@ export function DashboardWidgetPickerDialog({
                         >
                           <span className="min-w-0 flex-1">
                             <span className="block truncate text-13 font-medium text-fg">{entry.title}</span>
-                            <span className="block truncate text-2xs text-fg-subtle">{entry.resource}</span>
+                            {entry.resource ? <span className="block truncate text-2xs text-fg-subtle">{entry.resource}</span> : null}
                           </span>
-                          <Chip size="sm" tone="muted">{entry.kindLabel}</Chip>
+                          {entry.title !== entry.kindLabel ? <Chip size="sm" tone="muted">{entry.kindLabel}</Chip> : null}
                         </button>
                       ))}
                     </section>

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from functools import cache
+from itertools import chain
 from typing import Any, ClassVar
 
 from django.apps import apps
@@ -18,7 +19,7 @@ from django.db.models import DO_NOTHING, Exists, OuterRef, Q
 from django.db.models.deletion import get_candidate_relations_to_delete
 from django.db.models.functions import Cast
 from django.utils import timezone
-from rebac import model_identities
+from rebac import SubjectRef, model_identities
 from rebac.actors import model_can_resolve_subject
 from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type
@@ -76,11 +77,24 @@ class MergeContractMixin(models.Model):
     """Foreign keys whose merge policy differs from what their ``on_delete`` implies, by field name.
 
     A lineage key (``converted_from``) ``KEEP``\\s pointing at the merged record
-    as history, where its delete behaviour alone would move it.
+    as history, where its delete behaviour alone would move it. Declarations
+    merge along the MRO (:meth:`declared_merge_policies`).
     """
 
     class Meta:
         abstract = True
+
+    @classmethod
+    def declared_merge_policies(cls) -> dict[str, Any]:
+        """Return every ``merge_policies`` along the MRO, the most derived declaration winning per key.
+
+        A composed extension or a mixin adds its keys without dropping its bases'.
+        """
+
+        policies: dict[str, Any] = {}
+        for owner in reversed(cls.__mro__):
+            policies.update(owner.__dict__.get("merge_policies", {}))
+        return policies
 
     def merge_collapse(self, duplicate: Any) -> bool:
         """Fold ``duplicate``'s state into this row before a merge drops it as the same fact.
@@ -99,6 +113,13 @@ class MergeContractMixin(models.Model):
 
         del target
         return True
+
+    @classmethod
+    def live_reference_filter(cls, *, principal: SubjectRef | None) -> Q:
+        """Select live callers; owners of retained evidence may narrow their rows."""
+
+        del principal
+        return Q()
 
     @classmethod
     def check(cls, **kwargs: Any) -> list[checks.CheckMessage]:
@@ -167,6 +188,11 @@ class Reference:
     def pointing(self, target: type[models.Model]) -> Exists:
         """Return a condition on ``target`` rows: some row of this reference points at it."""
 
+        return Exists(self.pointing_rows(target))
+
+    def pointing_rows(self, target: type[models.Model]) -> models.QuerySet[Any]:
+        """Return this reference's rows pointing at the outer ``target`` row, outside any actor scope."""
+
         raise NotImplementedError
 
     def holds(self, survivor: models.Model) -> bool:
@@ -192,7 +218,7 @@ class Reference:
         if self.rows(record).exists():
             return True
         return issubclass(self.model, PersistenceMixin) and self.model.retained_reference_exists(
-            record, self.lookup(record),
+            self.lookup(record),
         )
 
     def blocks_target_delete(self, target: type[models.Model]) -> bool:
@@ -200,6 +226,43 @@ class Reference:
 
         return not issubclass(self.model, MergeContractMixin) or self.model.blocks_target_delete(target)
 
+    def is_owned(self, target: type[models.Model]) -> bool:
+        """Whether this pointer holds document parts owned by the target."""
+
+        return False
+
+    def live_rows(self, record: models.Model, *, principal: SubjectRef | None = None) -> models.QuerySet[Any]:
+        """Return outside callers through the reference's and row owner's contracts."""
+
+        return self._live(self.rows(record), type(record), principal=principal)
+
+    def live_pointing(self, target: type[models.Model], *, principal: SubjectRef | None = None) -> Exists:
+        """Return a condition on ``target`` rows: a live outside caller points at it.
+
+        :meth:`live_rows` for every ``target`` row at once, under the same contracts,
+        so a caller asking about many rows reads them in one query.
+        """
+
+        return Exists(self._live(self.pointing_rows(target), target, principal=principal))
+
+    def _live(
+        self, rows: models.QuerySet[Any], target: type[models.Model], *, principal: SubjectRef | None
+    ) -> models.QuerySet[Any]:
+        """Narrow ``rows`` to live callers: none for owned parts or a non-blocking pointer, else the owner's filter."""
+
+        if self.is_owned(target) or not self.blocks_target_delete(target):
+            return rows.none()
+        if issubclass(self.model, MergeContractMixin):
+            rows = rows.filter(self.model.live_reference_filter(principal=principal))
+        return rows
+
+
+    @property
+    def merge_contract(self) -> Callable[..., Any] | None:
+        """Return the pointing model's owner callback, if declared."""
+        if issubclass(self.model, MergeContractMixin):
+            return self.model.merge_contract
+        return None
 
     def move(self, rows: models.QuerySet[Any], *, survivor: models.Model) -> None:
         """Re-point ``rows`` to ``survivor``, dropping copies of identity rows it already holds.
@@ -212,9 +275,9 @@ class Reference:
 
         if not self.holds(survivor):
             raise ValidationError(f"The record that is kept cannot hold {self.label}.")
-        if issubclass(self.model, MergeContractMixin) and self.model.merge_contract is not None:
-            if self.model.merge_contract(self, rows, survivor=survivor) is not NotImplemented:
-                return
+        merge_contract = self.merge_contract
+        if merge_contract is not None and merge_contract(self, rows, survivor=survivor) is not NotImplemented:
+            return
         target = self.lookup(survivor)
         held = self.model._base_manager.filter(**target)
         identity = _merge_identity(self.model)
@@ -263,6 +326,15 @@ class ForeignKeyReference(Reference):
 
     field: models.ForeignObject[Any, Any]
 
+    def is_owned(self, target: type[models.Model]) -> bool:
+        """Compose the target's declared document collections through Django relations."""
+
+        return issubclass(target, PersistenceMixin) and any(
+            isinstance(relation := target._meta.get_field(name), models.ManyToOneRel)
+            and relation.field is self.field
+            for name in target.owned_relations
+        )
+
     @property
     def name(self) -> str:
         """Return the foreign key's name."""
@@ -288,11 +360,11 @@ class ForeignKeyReference(Reference):
         target = self.field.target_field
         return {self.field.attname: record.pk if target.primary_key else getattr(record, target.attname)}
 
-    def pointing(self, target: type[models.Model]) -> Exists:
-        """Return a condition on ``target`` rows: a row's key holds the target's value."""
+    def pointing_rows(self, target: type[models.Model]) -> models.QuerySet[Any]:
+        """Return the rows whose key holds the outer target row's value."""
 
         column = "pk" if self.field.target_field.primary_key else self.field.target_field.attname
-        return Exists(self.model._base_manager.filter(**{self.field.attname: OuterRef(column)}))
+        return self.model._base_manager.filter(**{self.field.attname: OuterRef(column)})
 
     def holds(self, survivor: models.Model) -> bool:
         """Return whether ``survivor`` has a row in the model the key points at.
@@ -328,20 +400,18 @@ class EdgeReference(Reference):
         content_type, pk = generic_pointer_target(record)
         return {self.pointer.ct_field: content_type, self.pointer.fk_field: pk}
 
-    def pointing(self, target: type[models.Model]) -> Exists:
-        """Return a condition on ``target`` rows: an edge row names the target's type and key."""
+    def pointing_rows(self, target: type[models.Model]) -> models.QuerySet[Any]:
+        """Return the edge rows naming the outer target row's type and key."""
 
         object_id = self.model._meta.get_field(self.pointer.fk_field)
         assert isinstance(object_id, models.Field)
         model = generic_pointer_model(target)
         content_type = ContentType.objects.get_for_model(model)
-        return Exists(
-            self.model._base_manager.filter(
-                **{
-                    self.pointer.ct_field: content_type,
-                    self.pointer.fk_field: Cast(OuterRef("pk"), output_field=object_id),
-                }
-            )
+        return self.model._base_manager.filter(
+            **{
+                self.pointer.ct_field: content_type,
+                self.pointer.fk_field: Cast(OuterRef("pk"), output_field=object_id),
+            }
         )
 
 
@@ -378,7 +448,7 @@ def _references(model: type[models.Model]) -> Iterator[Reference]:
                 continue
             seen.add(key)
             declared = (
-                relation.related_model.merge_policies.get(relation.field.name)
+                relation.related_model.declared_merge_policies().get(relation.field.name)
                 if issubclass(relation.related_model, MergeContractMixin) else None
             )
             if declared is not None:
@@ -408,7 +478,7 @@ def references(model: type[models.Model]) -> tuple[Reference, ...]:
     return tuple(_references(model))
 
 
-def named_in_relationships(record: models.Model) -> bool:
+def named_in_relationships(record: models.Model, *, exclude: Collection[str] = ()) -> bool:
     """Return whether stored REBAC relationships name any row retiring ``record`` deletes.
 
     The delete takes the record's multi-table parents and children with it, and
@@ -426,7 +496,53 @@ def named_in_relationships(record: models.Model) -> bool:
         row = owner._base_manager.filter(pk=record.pk).first()
         if row is not None:
             identities.update(model_identities(owner, row))
-    return rows.referencing(identities).exists()
+    return rows.referencing(identities).exclude(relation__in=exclude).exists()
+
+
+def owned_reference_parts(record: models.Model) -> Iterator[models.Model]:
+    """Yield the record's declared owned parts recursively, once per concrete row.
+
+    Parts remain stored for reversible retirement. Their history and outside
+    callers still matter; callers need no knowledge of the declaring addon types.
+    The root record itself is not yielded.
+    """
+
+    seen = {(record._meta.concrete_model, record.pk)}
+    pending = [record]
+    while pending:
+        owner = pending.pop()
+        for reference in references(type(owner)):
+            if not reference.is_owned(type(owner)):
+                continue
+            for part in reference.rows(owner).order_by("pk"):
+                identity = (part._meta.concrete_model, part.pk)
+                if identity not in seen:
+                    seen.add(identity)
+                    yield part
+                    pending.append(part)
+
+
+def has_live_references(
+    record: models.Model,
+    *,
+    principal: SubjectRef | None = None,
+    exclude_relations: Collection[str] = (),
+) -> bool:
+    """Whether outside live rows or stored grants name a record or its owned parts.
+
+    Historical and nonblocking references follow their declared deletion policy.
+    Evidence owners define which rows remain live for ``principal``; omitting it
+    grants no authorship exclusion. ``exclude_relations`` names only stored REBAC
+    relations to disregard, on both the record and its parts. This structural
+    check is unscoped; the caller owns admission and locking before retirement.
+    """
+
+    for current in chain((record,), owned_reference_parts(record)):
+        if named_in_relationships(current, exclude=exclude_relations) or any(
+            reference.live_rows(current, principal=principal).exists() for reference in references(type(current))
+        ):
+            return True
+    return False
 
 
 def _state(row: models.Model, identity: tuple[str, ...]) -> dict[str, Any]:
@@ -442,7 +558,9 @@ def _state(row: models.Model, identity: tuple[str, ...]) -> dict[str, Any]:
         if not field.primary_key
         and field.name not in identity
         and field.name not in _AUDIT_FIELDS
+        # Django temporal fields declare auto_now; other Field subclasses do not.
         and not getattr(field, "auto_now", False)
+        # Django temporal fields declare auto_now_add; other Field subclasses do not.
         and not getattr(field, "auto_now_add", False)
     }
 

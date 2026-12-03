@@ -3,14 +3,13 @@
 import type { TypedDocumentNode } from "@angee/refine";
 import {
   act,
-  cleanup,
   fireEvent,
   render,
   screen,
   waitFor,
 } from "@testing-library/react";
 import * as React from "react";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 
 const hookMocks = vi.hoisted(() => ({
   mutate: vi.fn(async () => ({ connect_example_channel: { id: "chn_1" } })),
@@ -77,8 +76,6 @@ function Harness(): React.ReactElement {
 }
 
 describe("usePairingConnect", () => {
-  afterEach(cleanup);
-
   beforeEach(() => {
     hookMocks.mutate.mockClear();
     hookMocks.mutationOptions = null;
@@ -88,13 +85,15 @@ describe("usePairingConnect", () => {
   test("invalidates channels and opens then closes pairing for the returned id", async () => {
     render(<Harness />);
 
+    // The typed secret stays out of the mutation cache.
     expect(hookMocks.mutationOptions).toEqual({
       invalidateModels: ["messaging.Channel"],
+      transient: true,
     });
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
 
     await waitFor(() =>
-      expect(hookMocks.mutate).toHaveBeenCalledWith({ name: "Example" }),
+      expect(hookMocks.mutate).toHaveBeenCalledWith({ name: "Example" }, undefined),
     );
     await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy());
     expect(hookMocks.pairingProps).toMatchObject({

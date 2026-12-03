@@ -1,15 +1,16 @@
 import { describe, expect, test } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
-import { MIME_KINDS, RecordIssues, SaveDiscardActions, baseIcons, dirtyControlBandClassName } from "@angee/ui";
+import { CALENDAR_VIEW_MODES, MIME_KINDS, RecordIssues, SaveDiscardActions, baseIcons, dirtyControlBandClassName } from "@angee/ui";
 import { FILTER_OPERATORS } from "@angee/metadata";
 
 import {
   UX_GUARD_ALLOWANCES, formatUxGuardViolation, uxGuardViolations, uxGuardViolationsInFile, type UxGuardRule,
-} from "./ux-ontology-guard";
+} from "./ux-ontology-guard.test-support";
 
 const MONOREPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const PACKAGES_ROOT = join(MONOREPO_ROOT, "packages");
@@ -49,6 +50,16 @@ const CONSUMER_ADDON_ROOTS = [
 // Parsing every framework, tooling, and addon source file grows with the tree,
 // not with a hang; Vitest's 5s unit default fails it on loaded CI runners.
 const FULL_TREE_SCAN_TIMEOUT_MS = 30_000;
+/**
+ * The testing entries a story imports. A story bundles the whole entry into the workshop, where a
+ * test runner loaded beside Storybook's own breaks it, so these are held to the published rule
+ * (no test runner reached at load) instead of the testing entries' exemption. The story walk
+ * (`storyRunnerViolations`) follows the stories of this repository and names the chain; this list
+ * holds the same entries for the stories it cannot see, a product's, which import them too.
+ */
+const STORY_TESTING_ENTRIES: readonly string[] = [
+  "@angee/app/testing", "@angee/metadata/testing", "@angee/refine/testing/wire", "@angee/storybook/testing", "@angee/ui/testing/shell",
+];
 
 test("addon TypeScript resolves host-generated GraphQL before the standalone cache", () => {
   const path = join(MONOREPO_ROOT, "src", "angee", "tsconfig.base.json");
@@ -220,7 +231,7 @@ const UI_DYNAMIC_I18N_KEY_FAMILIES: readonly DynamicI18nKeyFamily[] = [
     namespace: "ui",
     owner: "@angee/ui CalendarViewMode",
     prefix: "calendar.mode.",
-    values: ["month", "week", "day"],
+    values: [...CALENDAR_VIEW_MODES],
   },
   {
     namespace: "ui",
@@ -243,6 +254,43 @@ describe("React architecture guardrails", () => {
     "framework, tooling, and addon imports follow layering and declared dependencies",
     () => {
       expect(importViolations(allPackageRoots())).toEqual([]);
+    },
+    FULL_TREE_SCAN_TIMEOUT_MS,
+  );
+
+  test(
+    "no story's runtime imports reach a test runner, through testing entries too",
+    () => {
+      expect(storyRunnerViolations(allPackageRoots())).toEqual([]);
+    },
+    // It walks every story's import graph across the framework, tooling, and addon packages.
+    FULL_TREE_SCAN_TIMEOUT_MS,
+  );
+
+  test("a story whose imports reach a test runner is reported with its chain, and an `import type` clause is not followed", () => {
+    const scratch = join(PACKAGES_ROOT, "app", "test-results");
+    mkdirSync(scratch, { recursive: true });
+    const root = mkdtempSync(join(scratch, "guardrail-"));
+    try {
+      writeFileSync(join(root, "package.json"), JSON.stringify({ name: "@angee/fixture" }));
+      writeFileSync(join(root, "harness.ts"), 'import { vi } from "vitest";\nexport const harness = vi;\n');
+      writeFileSync(join(root, "loaded.stories.tsx"), 'import { harness } from "./harness";\nexport default { harness };\n');
+      // Inline types only: the module still loads.
+      writeFileSync(join(root, "inline.stories.tsx"), 'import { type Mock } from "vitest";\nexport type Story = Mock;\n');
+      writeFileSync(join(root, "typed.stories.tsx"), 'import type { Mock } from "vitest";\nexport type Story = Mock;\n');
+      expect(storyRunnerViolations([{ name: "@angee/fixture", root }])).toEqual([
+        `${workspaceRelative(join(root, "inline.stories.tsx"))} imports vitest`,
+        `${workspaceRelative(join(root, "loaded.stories.tsx"))} reaches vitest through ./harness (${workspaceRelative(join(root, "harness.ts"))}) -> vitest`,
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test(
+    "the testing entries stories import reach no test runner at load",
+    () => {
+      expect(publishedVitestViolations(repositoryPackageRoots(), STORY_TESTING_ENTRIES)).toEqual([]);
     },
     FULL_TREE_SCAN_TIMEOUT_MS,
   );
@@ -283,6 +331,7 @@ describe("React architecture guardrails", () => {
   test("runtime dependency scans retain mixed imports while excluding erased type edges", () => {
     const source = ts.createSourceFile("fixture.ts", `
       import type { ErrorObject } from "ajv";
+      // Inline types only: verbatimModuleSyntax keeps the import, so the module loads.
       import { type Options } from "ajv/options";
       export type { Schema } from "ajv/types";
       export { type Schema as Erased } from "ajv/erased";
@@ -295,7 +344,7 @@ describe("React architecture guardrails", () => {
     expect(importSpecifiersFromSource(source)).toEqual([
       "ajv", "ajv/options", "ajv/types", "ajv/erased", "ajv/validator", "./compiler", "./exports", "./side-effect", "./lazy",
     ]);
-    expect(importSpecifiersFromSource(source, true)).toEqual(["./compiler", "./exports", "./side-effect", "./lazy"]);
+    expect(importSpecifiersFromSource(source, true)).toEqual(["ajv/options", "./compiler", "./exports", "./side-effect", "./lazy"]);
   });
 
   test.each(["vi", "v"])("reports project-schema mocks through the %s binding in a package", (binding) => {
@@ -308,6 +357,27 @@ describe("React architecture guardrails", () => {
       writeFileSync(file, `import { vi as ${binding} } from "vitest";\n${binding}.mock("@angee/gql/fixture");`);
       expect(importViolations([{ name: "@angee/fixture", root }])).toEqual([
         `${workspaceRelative(file)} imports project-generated schema package @angee/gql`,
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("a runtime import resolves through dependencies or peerDependencies, a test's also through devDependencies", () => {
+    const scratch = join(PACKAGES_ROOT, "app", "test-results");
+    mkdirSync(scratch, { recursive: true });
+    const root = mkdtempSync(join(scratch, "guardrail-"));
+    const view = join(root, "src", "view.ts");
+    try {
+      mkdirSync(join(root, "src"));
+      writeFileSync(join(root, "package.json"), JSON.stringify({
+        name: "@angee/fixture", devDependencies: { "dev-only": "1.0.0" },
+      }));
+      writeFileSync(view, 'import { run } from "dev-only";\nexport const value = run;\n');
+      writeFileSync(join(root, "src", "view.test.ts"), 'import { run } from "dev-only";\nexport const value = run;\n');
+      writeFileSync(join(root, "src", "types.ts"), 'import type { Run } from "dev-only";\nexport type Value = Run;\n');
+      expect(importViolations([{ name: "@angee/fixture", root }])).toEqual([
+        `${workspaceRelative(view)} (@angee/fixture) imports dev-only at runtime without declaring it in dependencies or peerDependencies`,
       ]);
     } finally {
       rmSync(root, { recursive: true, force: true });
@@ -382,6 +452,13 @@ describe("React architecture guardrails", () => {
     },
   );
 
+  test("every addon web fragment declares the typecheck script the fragment checks run", () => {
+    // `pnpm -r run typecheck` skips a package without the script instead of failing it.
+    const untyped = addonPackageRoots().filter((pkg) =>
+      !JSON.parse(readFileSync(join(pkg.root, "package.json"), "utf8")).scripts?.typecheck);
+    expect(untyped.map((pkg) => `${pkg.name} (${workspaceRelative(pkg.root)})`)).toEqual([]);
+  });
+
   test("addon guardrail registries reject malformed fields with their owning path", () => {
     expect(() => registryArray(
       { criticalExports: {} },
@@ -402,6 +479,35 @@ describe("React architecture guardrails", () => {
     expect(routing).toContain("recordSearchKeys");
   });
 
+  test("every Refine root keeps Refine's telemetry beacon off", () => {
+    const files = repositoryPackageRoots()
+      .flatMap((pkg) => sourceFiles(join(pkg.root, "src")))
+      .filter((file) => file.endsWith(".tsx") && !isTestFile(file));
+    expect(files.flatMap((file) => refineTelemetryViolations(file, readFileSync(file, "utf8")))).toEqual([]);
+  });
+
+  test("the Refine telemetry guard reports a root whose options leave it on", () => {
+    expect(refineTelemetryViolations("seed.tsx", "<Refine options={{ syncWithLocation }}>{children}</Refine>"))
+      .toHaveLength(1);
+    expect(refineTelemetryViolations("seed.tsx", "<Refine dataProvider={provider} />")).toHaveLength(1);
+    expect(refineTelemetryViolations("seed.tsx", "<Refine options={{ ...options, disableTelemetry: true }} />"))
+      .toEqual([]);
+  });
+
+  test("a list surface calls a page's bulkActions only through renderBulkActions, which states the split and the all-matching mode", () => {
+    const files = sourceFiles(join(PACKAGES_ROOT, "ui/src/views")).filter((file) => !isTestFile(file) && !isStoryFile(file));
+    expect(files.flatMap((file) => bulkActionsCallViolations(file, readFileSync(file, "utf8")))).toEqual([]);
+  });
+
+  test("the bulkActions guard reports a call outside the owner's renderBulkActions", () => {
+    const owner = join(PACKAGES_ROOT, BULK_ACTIONS_OWNER);
+    expect(bulkActionsCallViolations("seed.tsx", "bulkActions?.(ids, clear, { filter, selectedRows });")).toHaveLength(1);
+    expect(bulkActionsCallViolations("seed.tsx", "const node = props.bulkActions(ids, clear, collection);")).toHaveLength(1);
+    expect(bulkActionsCallViolations("seed.tsx", "function renderBulkActions() { return bulkActions?.(ids, clear, placed); }")).toHaveLength(1);
+    expect(bulkActionsCallViolations(owner, "function renderBulkActions() { return bulkActions?.(ids, clear, placed); }")).toEqual([]);
+    expect(bulkActionsCallViolations(owner, "function other() { return bulkActions?.(ids, clear, placed); }")).toHaveLength(1);
+  });
+
   test("framework-owned dynamic i18n families contain only UI vocabulary", () => {
     expect([...new Set(UI_DYNAMIC_I18N_KEY_FAMILIES.map((family) => family.namespace))])
       .toEqual(["ui"]);
@@ -415,7 +521,7 @@ describe("React architecture guardrails", () => {
       const edges = new Map(
         addons.map((pkg) => [
           pkg.name,
-          [...packageDependencies(pkg.root)].filter((dependency) => addonNames.has(dependency)),
+          [...packageDependencies(pkg.root).all].filter((dependency) => addonNames.has(dependency)),
         ]),
       );
 
@@ -439,15 +545,17 @@ describe("React architecture guardrails", () => {
     FULL_TREE_SCAN_TIMEOUT_MS,
   );
 
-  test("lazy route import guard detects runtime imports but ignores type imports", () => {
+  test("lazy route import guard detects runtime imports, an inline-type one included, but ignores type-only clauses", () => {
     const file = join(MONOREPO_ROOT, "src", "example", "web", "src", "index.tsx");
     expect(lazyRouteImportViolations(file, `
       import type { PageProps } from "./views/Page";
+      import { type PageShape } from "./views/./Page";
       import { form } from "./views/../views/Page";
       import { extra } from "./views/Page.tsx";
       export { usePage } from "./views/Page";
       const route = lazyRouteComponent(() => import("./views/Page"), "Page");
     `)).toEqual([
+      "src/example/web/src/index.tsx imports ./views/./Page and loads it lazily",
       "src/example/web/src/index.tsx imports ./views/../views/Page and loads it lazily",
       "src/example/web/src/index.tsx imports ./views/Page.tsx and loads it lazily",
       "src/example/web/src/index.tsx imports ./views/Page and loads it lazily",
@@ -673,6 +781,45 @@ describe("React architecture guardrails", () => {
     expect(uxGuardViolations("src/fixture/web/src/View.tsx", text)).toEqual([]);
   });
 
+  test.each(["defineBaseAddon", "defineAddon"])("UX ontology guard accepts %s vocabulary field tones", (define) => {
+    const text = `
+      import { ${define} } from "@angee/app";
+      export default ${define}({
+        id: "notes",
+        vocabulary: [{
+          app: "notes",
+          resources: {
+            "notes.Note": { fields: { status: { tones: { DRAFT: "neutral", DONE: "success" } } } },
+          },
+        }],
+      });
+    `;
+    expect(uxGuardViolations("src/fixture/web/src/View.tsx", text)).toEqual([]);
+  });
+
+  test.each([
+    'const tones = { draft: "neutral", done: "success" };',
+    'const tones: Record<Status, Tone> = { [Status.Draft]: "neutral", [Status.Done]: "success" };',
+    'function tone(status: Status) { switch (status) { case "draft": return "neutral"; default: return "success"; } }',
+  ])("UX ontology guard rejects local tone mapping: %s", (text) => {
+    const file = "src/fixture/web/src/View.tsx";
+    const hits = uxGuardViolations(file, text);
+    expect(hits).toHaveLength(1);
+    expect(formatUxGuardViolation(hits[0]!, file)).toBe(
+      `${file}:1 local-tone-map: maps status values to tones locally — compose statusTones or vocabulary field tones in the addon manifest + statusTone / StatusBadge`,
+    );
+  });
+
+  test.each([
+    'defineBaseAddon({ settings: { tones: { DRAFT: "neutral", DONE: "success" } } });',
+    'defineBaseAddon({ settings: { resources: { "notes.Note": { fields: { status: { tones: { DRAFT: "neutral", DONE: "success" } } } } } } });',
+    'function View() { const config = { vocabulary: [{ resources: { "notes.Note": { fields: { status: { tones: { DRAFT: "neutral", DONE: "success" } } } } } }] }; return null; }',
+  ])("UX ontology guard rejects tones outside the manifest vocabulary seam: %s", (text) => {
+    expect(uxGuardViolations("src/fixture/web/src/index.tsx", text)).toMatchObject([
+      { rule: "local-tone-map", detail: "maps status values to tones locally" },
+    ]);
+  });
+
   test(
     "addon web sources compose @angee/ui owners (UX component ontology)",
     () => {
@@ -770,9 +917,12 @@ function uxGuardPackageRoots(): PackageRoot[] {
 
 function importViolations(packages: readonly PackageRoot[]): string[] {
   const violations = publishedVitestViolations(packages);
+  const tooling = new Set(toolingPackageRoots().map((pkg) => pkg.root));
   for (const pkg of packages) {
     const dependencies = packageDependencies(pkg.root);
     for (const file of sourceFiles(pkg.root)) {
+      // Tooling packages, tests, stories and test support never ship: they may import devDependencies too.
+      const runtime = tooling.has(pkg.root) || isTestOnlyFile(file) ? [] : sourceAnalysis(file).runtimeSpecifiers;
       for (const specifier of importSpecifiers(file)) {
         const rel = workspaceRelative(file);
         if (
@@ -782,6 +932,14 @@ function importViolations(packages: readonly PackageRoot[]): string[] {
         ) {
           violations.push(`${rel} imports ${specifier}, outside package root ${workspaceRelative(pkg.root)}`);
           continue;
+        }
+        // A runtime import must survive an install without devDependencies (generated schemas are injected).
+        const dependency = externalPackageName(specifier);
+        if (
+          dependency && dependency !== pkg.name && dependency !== "@angee/gql"
+          && runtime.includes(specifier) && !dependencies.runtime.has(dependency)
+        ) {
+          violations.push(`${rel} (${pkg.name}) imports ${dependency} at runtime without declaring it in dependencies or peerDependencies`);
         }
         const importedPackage = angeePackageName(specifier);
         if (!importedPackage) continue;
@@ -798,7 +956,7 @@ function importViolations(packages: readonly PackageRoot[]): string[] {
         if (
           importedPackage !== pkg.name
           && importedPackage !== "@angee/gql"
-          && !dependencies.has(importedPackage)
+          && !dependencies.all.has(importedPackage)
         ) {
           violations.push(`${rel} imports ${importedPackage} without declaring it in package.json`);
         }
@@ -818,7 +976,12 @@ function importViolations(packages: readonly PackageRoot[]): string[] {
   return violations;
 }
 
-function publishedVitestViolations(packages: readonly PackageRoot[]): string[] {
+/**
+ * How the guardrails follow a source file's imports into source files: an `@angee/*` specifier by
+ * the package's published entries (`exports`), a relative one by its path, then either by
+ * TypeScript's bundler resolution. Other packages are not followed.
+ */
+function angeeModuleResolver(packages: readonly PackageRoot[]) {
   const extensions = [...SOURCE_EXTENSIONS, ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
   const isSourceTarget = (target: string): boolean =>
     extensions.some((extension) => target.endsWith(extension)) && existsSync(target);
@@ -846,32 +1009,41 @@ function publishedVitestViolations(packages: readonly PackageRoot[]): string[] {
     allowJs: true,
     paths: Object.fromEntries(entries.map((entry) => [entry.specifier, entry.targets])),
   };
+  /** The source files `specifier`, imported by `file`, resolves to. */
+  const targets = (specifier: string, file: string): string[] => {
+    if (!specifier.startsWith(".") && !owners.some((owner) => owner.name === angeePackageName(specifier))) {
+      return [];
+    }
+    const exported = entries.find((entry) => entry.specifier === specifier);
+    if (exported) {
+      return exported.targets.filter(isSourceTarget);
+    }
+    // Keep explicit JS sources visible when a neighboring declaration exists.
+    const explicit = resolve(dirname(file), specifier);
+    if (specifier.startsWith(".") && isSourceTarget(explicit)) {
+      return [explicit];
+    }
+    const target = ts.resolveModuleName(specifier, file, options, ts.sys).resolvedModule?.resolvedFileName;
+    return target ? [target] : [];
+  };
+  return { extensions, isSourceTarget, owners, entries, targets };
+}
+
+/** What reaches vitest among the published entries (`only`: those entries alone, each of which must exist). */
+function publishedVitestViolations(packages: readonly PackageRoot[], only?: readonly string[]): string[] {
+  const { extensions, isSourceTarget, owners, entries, targets } = angeeModuleResolver(packages);
   const graph = new Map<string, { importsVitest: boolean; targets: string[] }>();
   const violations = new Set<string>();
-  const reachesVitest = (file: string, visited: Set<string>): boolean => {
-    if (visited.has(file)) return false;
+  // The module that imports vitest on a path from `file`, if any.
+  const reachesVitest = (file: string, visited: Set<string>): string | null => {
+    if (visited.has(file)) return null;
     visited.add(file);
     let node = graph.get(file);
     if (!node) {
       const imports = importSpecifiers(file);
       node = {
         importsVitest: imports.some((specifier) => specifier === "vitest" || specifier.startsWith("vitest/")),
-        targets: imports.flatMap((specifier) => {
-          if (!specifier.startsWith(".") && !owners.some((owner) => owner.name === angeePackageName(specifier))) {
-            return [];
-          }
-          const exported = entries.find((entry) => entry.specifier === specifier);
-          if (exported) {
-            return exported.targets.filter(isSourceTarget);
-          }
-          // Keep explicit JS sources visible when a neighboring declaration exists.
-          const explicit = resolve(dirname(file), specifier);
-          if (specifier.startsWith(".") && isSourceTarget(explicit)) {
-            return [explicit];
-          }
-          const target = ts.resolveModuleName(specifier, file, options, ts.sys).resolvedModule?.resolvedFileName;
-          return target ? [target] : [];
-        }),
+        targets: imports.flatMap((specifier) => targets(specifier, file)),
       };
       graph.set(file, node);
       if (node.importsVitest) {
@@ -883,23 +1055,83 @@ function publishedVitestViolations(packages: readonly PackageRoot[]): string[] {
     }
     // Visit all dependencies so every direct runner owner gets its peer checked.
     const children = node.targets.map((target) => reachesVitest(target, visited));
-    return node.importsVitest || children.some(Boolean);
+    return node.importsVitest ? file : children.find((importer) => importer !== null) ?? null;
   };
   for (const entry of entries) {
+    if (only && !only.includes(entry.specifier)) continue;
     const files = entry.targets.flatMap((target) => target.includes("*")
       // Wildcard source exports also match tests that the package build excludes.
       ? ts.sys.readDirectory(entry.owner.root, extensions, undefined, [target])
         .filter((file) => !isTestFile(file))
       : isSourceTarget(target) ? [target] : []);
-    const importsVitest = files.map((file) => reachesVitest(file, new Set())).some(Boolean);
-    // The app's config entry is test tooling, just like public testing helpers.
-    const testing = entry.key === "./testing" || entry.key.startsWith("./testing/")
-      || entry.specifier === "@angee/app/vitest";
-    if (importsVitest && !testing) {
+    const importer = files.map((file) => reachesVitest(file, new Set())).find((found) => found !== null) ?? null;
+    // The app's config entry is test tooling, just like public testing helpers; a testing entry
+    // stories import is not.
+    const story = STORY_TESTING_ENTRIES.includes(entry.specifier);
+    const testing = !story && (entry.key === "./testing" || entry.key.startsWith("./testing/")
+      || entry.specifier === "@angee/app/vitest");
+    if (importer && story) {
+      violations.add(`${entry.specifier} is a testing entry stories import, and it reaches vitest through ${workspaceRelative(importer)}`);
+    } else if (importer && !testing) {
       violations.add(`${entry.specifier} is a non-testing published entry that reaches vitest`);
     }
   }
+  for (const specifier of only ?? []) {
+    if (!entries.some((entry) => entry.specifier === specifier)) violations.add(`${specifier} is no published entry`);
+  }
   return [...violations].sort();
+}
+
+/** A test runner's module: in the workshop, whose preview loads its own expect, one throws at load. */
+const TEST_RUNNER = /^(?:vitest|@vitest\/[^/]+|jest|@jest\/[^/]+|expect|@testing-library\/jest-dom)(?:\/|$)/;
+
+/**
+ * Each story whose runtime imports reach a test runner, with the chain it reaches it through. Every
+ * story file of `packages` is a root, and its imports are followed as `angeeModuleResolver` follows
+ * them, through the `./testing` entries `publishedVitestViolations` exempts too: a story loads in
+ * the workshop, where a runner throws for every story of the file.
+ */
+function storyRunnerViolations(packages: readonly PackageRoot[]): string[] {
+  const { targets } = angeeModuleResolver(packages);
+  const edges = new Map<string, readonly { specifier: string; target?: string }[]>();
+  const edgesOf = (file: string): readonly { specifier: string; target?: string }[] => {
+    let found = edges.get(file);
+    if (!found) {
+      found = sourceAnalysis(file).runtimeSpecifiers.flatMap((specifier) => TEST_RUNNER.test(specifier)
+        ? [{ specifier }]
+        : targets(specifier, file).map((target) => ({ specifier, target })));
+      edges.set(file, found);
+    }
+    return found;
+  };
+  const violations: string[] = [];
+  for (const story of packages.flatMap((pkg) => sourceFiles(pkg.root)).filter(isStoryFile).sort()) {
+    const via = new Map<string, { from: string; specifier: string } | null>([[story, null]]);
+    const queue = [story];
+    let reached: { file: string; runner: string } | undefined;
+    while (queue.length > 0 && !reached) {
+      const file = queue.shift()!;
+      for (const edge of edgesOf(file)) {
+        if (!edge.target) {
+          reached = { file, runner: edge.specifier };
+          break;
+        }
+        if (!via.has(edge.target)) {
+          via.set(edge.target, { from: file, specifier: edge.specifier });
+          queue.push(edge.target);
+        }
+      }
+    }
+    if (!reached) continue;
+    const hops: string[] = [];
+    for (let at = reached.file, hop = via.get(at); hop; at = hop.from, hop = via.get(at)) {
+      hops.unshift(`${hop.specifier} (${workspaceRelative(at)})`);
+    }
+    violations.push(hops.length > 0
+      ? `${workspaceRelative(story)} reaches ${reached.runner} through ${[...hops, reached.runner].join(" -> ")}`
+      : `${workspaceRelative(story)} imports ${reached.runner}`);
+  }
+  return violations;
 }
 
 function exportTargets(value: unknown): string[] {
@@ -945,13 +1177,22 @@ function visitDirectories(
   }
 }
 
-function packageDependencies(root: string): ReadonlySet<string> {
+/** A package's declared dependencies: what an install without devDependencies still provides, and all. */
+function packageDependencies(root: string): { runtime: ReadonlySet<string>; all: ReadonlySet<string> } {
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  return new Set([
-    ...Object.keys(manifest.dependencies ?? {}),
-    ...Object.keys(manifest.devDependencies ?? {}),
-    ...Object.keys(manifest.peerDependencies ?? {}),
-  ]);
+  const runtime = [...Object.keys(manifest.dependencies ?? {}), ...Object.keys(manifest.peerDependencies ?? {})];
+  return {
+    runtime: new Set(runtime),
+    all: new Set([...runtime, ...Object.keys(manifest.devDependencies ?? {})]),
+  };
+}
+
+/** The package a bare specifier resolves through (`@scope/name` or `name`); null for paths and Node builtins. */
+function externalPackageName(specifier: string): string | null {
+  if (/^(?:[./]|node:|virtual:)/.test(specifier) || isBuiltin(specifier)) return null;
+  const [first, second] = specifier.split("/");
+  if (!first) return null;
+  return first.startsWith("@") ? (second ? `${first}/${second}` : null) : first;
 }
 
 function sourceFiles(root: string): string[] {
@@ -961,7 +1202,7 @@ function sourceFiles(root: string): string[] {
     if (["node_modules", "runtime", "dist", "coverage"].includes(basename(entry))) return;
     const stat = statSync(entry);
     if (stat.isDirectory()) {
-      for (const child of readdirSync(entry)) visit(join(entry, child));
+      for (const child of readdirSync(entry).sort()) visit(join(entry, child));
       return;
     }
     const extension = entry.slice(entry.lastIndexOf("."));
@@ -1019,10 +1260,9 @@ function importSpecifiersFromSource(source: ts.SourceFile, runtimeOnly = false):
   const visit = (node: ts.Node): void => {
     let specifier: ts.Node | undefined;
     if (ts.isImportDeclaration(node)) {
-      const clause = node.importClause;
-      if (runtimeOnly && (clause?.isTypeOnly || clause && !clause.name && clause.namedBindings
-        && ts.isNamedImports(clause.namedBindings) && clause.namedBindings.elements.length > 0
-        && clause.namedBindings.elements.every((binding) => binding.isTypeOnly))) return;
+      // Under verbatimModuleSyntax only an `import type` clause is erased: an import whose
+      // specifiers are all inline `type` still loads its module.
+      if (runtimeOnly && node.importClause?.isTypeOnly) return;
       specifier = node.moduleSpecifier;
     } else if (ts.isExportDeclaration(node)) {
       if (runtimeOnly && (node.isTypeOnly || node.exportClause && ts.isNamedExports(node.exportClause)
@@ -1101,13 +1341,9 @@ function lazyRouteImportViolations(file: string, text: string): string[] {
     ?? resolve(dirname(file), specifier).replace(/\.(?:tsx?|jsx?)$/, "");
   const visit = (node: ts.Node): void => {
     if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
-      const clause = node.importClause;
-      const named = clause?.namedBindings;
-      const typesOnly = clause?.isTypeOnly || (
-        !clause?.name && named && ts.isNamedImports(named)
-        && named.elements.length > 0 && named.elements.every((entry) => entry.isTypeOnly)
-      );
-      if (!typesOnly && node.moduleSpecifier.text.startsWith(".")) {
+      // Only a type-only CLAUSE is erased: under `verbatimModuleSyntax` an import whose specifiers are all
+      // inline types still loads its module, which is what this guard exists to stop.
+      if (!node.importClause?.isTypeOnly && node.moduleSpecifier.text.startsWith(".")) {
         eager.push({ specifier: node.moduleSpecifier.text, target: target(node.moduleSpecifier.text) });
       }
     } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteralLike(node.moduleSpecifier)) {
@@ -1533,6 +1769,62 @@ function isTestFile(file: string): boolean {
 
 function isStoryFile(file: string): boolean {
   return /\.stories\.[^.]+$/.test(file);
+}
+
+/** Tests, stories and the test support they share (`*.test-support.*`): code no install runs. */
+function isTestOnlyFile(file: string): boolean {
+  return isTestFile(file) || isStoryFile(file) || /\.test-support\.[^.]+$/.test(file);
+}
+
+/** `<Refine>` elements whose `options` literal does not set `disableTelemetry: true`, as `file:line`. */
+function refineTelemetryViolations(file: string, text: string): string[] {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const violations: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && node.tagName.getText(source) === "Refine") {
+      const options = node.attributes.properties.find((attribute): attribute is ts.JsxAttribute =>
+        ts.isJsxAttribute(attribute) && attribute.name.getText(source) === "options");
+      const value = options?.initializer && ts.isJsxExpression(options.initializer)
+        ? options.initializer.expression
+        : undefined;
+      const off = value !== undefined && ts.isObjectLiteralExpression(value) && value.properties.some((property) =>
+        ts.isPropertyAssignment(property) && property.name.getText(source) === "disableTelemetry"
+        && property.initializer.kind === ts.SyntaxKind.TrueKeyword);
+      if (!off) {
+        violations.push(`${workspaceRelative(file)}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return violations;
+}
+
+/** The module whose `renderBulkActions` is the one call of a page's `bulkActions`. */
+const BULK_ACTIONS_OWNER = "ui/src/views/resource/bulk-action.ts";
+
+/**
+ * Calls of a page's `bulkActions` outside the owner's `renderBulkActions`, as `file:line`.
+ * That one call states the selection's split and withholds a selected-ids-only collection
+ * while "all matching" is on; the internal holder types say the same, and this catches a
+ * holder typed with the public callback.
+ */
+function bulkActionsCallViolations(file: string, text: string): string[] {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+  const owner = file === join(PACKAGES_ROOT, BULK_ACTIONS_OWNER);
+  const violations: string[] = [];
+  const visit = (node: ts.Node): void => {
+    const callee = ts.isCallExpression(node)
+      ? ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression
+      : undefined;
+    if (callee && ts.isIdentifier(callee) && callee.text === "bulkActions"
+      && !(owner && ts.findAncestor(node, ts.isFunctionDeclaration)?.name?.text === "renderBulkActions")) {
+      violations.push(`${workspaceRelative(file)}:${source.getLineAndCharacterOfPosition(node.getStart(source)).line + 1}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return violations;
 }
 
 function workspaceRelative(file: string): string {

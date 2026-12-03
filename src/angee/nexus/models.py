@@ -1,10 +1,10 @@
 """Relationship analytics derived from deliberate party-to-party interactions.
 
-``Tie`` is fully recomputable from messaging: directed message recipients,
-replies, and mentions become one canonical party pair. Thread-roster
-co-membership is deliberately not evidence of a tie — a message sent into a
-100-member group is not 99 relationships. Record chatter and public-post threads
-are outside this analytics surface.
+``Tie`` is fully recomputable from messaging: a message's sender and each of its
+``to`` and ``cc`` recipients, a reply's sender and its parent's, and a mention
+become one canonical party pair. Two recipients of one message are never a pair,
+and a ``bcc`` recipient is not a deliberate interaction. Record chatter and
+public-post threads are outside this analytics surface.
 
 Gravity is ``log2(message_count + 1) × recency × reciprocity × diversity``.
 Recency decays on a 30-day scale, reciprocity is the smaller directional count
@@ -21,7 +21,8 @@ from __future__ import annotations
 
 import datetime
 import math
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, ClassVar
 
 from django.apps import apps
 from django.conf import settings
@@ -30,14 +31,21 @@ from django.db import models
 from rebac import current_actor
 
 from angee.base.models.base import AngeeDataModel
+from angee.base.models.merge_references import MergePolicy
 from angee.base.permissions import actor_user_id
 from angee.nexus.managers import CadenceManager, TieManager
+from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 
 
 class Tie(AngeeDataModel, concrete=True):
-    """A fully derived interaction edge between two canonically ordered parties."""
+    """A fully derived interaction edge between two canonically ordered parties.
+
+    A party merge leaves its ties in place: :meth:`TieManager.recompute`
+    rebuilds the pairs from the moved handles and drops the retired ones.
+    """
 
     sqid_prefix = "tie_"
+    merge_policies: ClassVar[Mapping[str, Any]] = {"party_a": MergePolicy.KEEP, "party_b": MergePolicy.KEEP}
 
     party_a = models.ForeignKey(
         "parties.Party",
@@ -81,8 +89,8 @@ class Tie(AngeeDataModel, concrete=True):
     def __str__(self) -> str:
         """Return the canonical pair and current gravity for Django displays."""
 
-        party_a_id = getattr(self, "party_a_id", None)
-        party_b_id = getattr(self, "party_b_id", None)
+        party_a_id = self.party_a_id
+        party_b_id = self.party_b_id
         return f"tie:{party_a_id}<->{party_b_id} g={self.gravity:.2f}"
 
     @staticmethod
@@ -128,8 +136,8 @@ class Tie(AngeeDataModel, concrete=True):
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Persist the pair in canonical primary-key order."""
 
-        party_a_id = getattr(self, "party_a_id", None)
-        party_b_id = getattr(self, "party_b_id", None)
+        party_a_id = self.party_a_id
+        party_b_id = self.party_b_id
         if party_a_id is not None and party_b_id is not None and party_a_id > party_b_id:
             party_a = self._state.fields_cache.pop("party_a", None)
             party_b = self._state.fields_cache.pop("party_b", None)
@@ -145,7 +153,7 @@ class Tie(AngeeDataModel, concrete=True):
         super().save(*args, **kwargs)
 
 
-class Cadence(AngeeDataModel, concrete=True):
+class Cadence(HistoryMixin, AngeeDataModel, concrete=True):
     """One user's human-authored stay-in-touch intent for one party."""
 
     sqid_prefix = "cad_"
@@ -163,6 +171,8 @@ class Cadence(AngeeDataModel, concrete=True):
     )
     cadence_days = models.PositiveIntegerField()
     touch_due_at = models.DateTimeField(null=True, blank=True, db_index=True, editable=False)
+
+    history = ModelHistory(inherit=True, excluded_fields=("touch_due_at",))
 
     objects = CadenceManager()
 
@@ -211,7 +221,8 @@ class Cadence(AngeeDataModel, concrete=True):
         if self.touch_due_at == touch_due_at:
             return
         self.touch_due_at = touch_due_at
-        super().save(update_fields=["touch_due_at", "updated_at"])
+        # The due date is derived and excluded from history: a refresh records no version.
+        self.save_without_historical_record(update_fields=["touch_due_at", "updated_at"])
 
     def _default_user(self) -> None:
         """Bind a blank user relation to the authenticated REBAC actor."""

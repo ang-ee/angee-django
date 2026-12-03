@@ -26,10 +26,18 @@ class ImmutableFieldsMixin(models.Model):
     """Reject changes to loaded immutable attnames declared anywhere in the MRO.
 
     Donors contribute plain tuples. An owning verb permits its next write through
-    ``allow_immutable_save``; unloaded deferred values remain untouched.
+    ``allow_immutable_save``; unloaded deferred values remain untouched, and a
+    partial save checks only the immutable fields its ``update_fields`` writes.
+    A refusal is keyed by the changed field's name, as model validation and
+    ``form.add_error`` key a field: a relation's attname (``recipient_id``) under
+    the relation (``recipient``), any other field (``external_id``) under its own.
+    The guard runs only in an instance's ``save()``: a queryset ``update``,
+    ``bulk_update`` or a ``bulk_create`` that updates on conflict writes declared
+    fields unchecked.
     """
 
     immutable_fields: ClassVar[tuple[str, ...]] = ()
+    _allowed_immutable_fields: frozenset[str] | set[str] = frozenset()
 
     class Meta:
         """Django options for the shared write-once field guard."""
@@ -39,20 +47,27 @@ class ImmutableFieldsMixin(models.Model):
     def allow_immutable_save(self, *field_names: str) -> None:
         """Allow the next save to change named immutable attnames."""
 
-        allowed = set(getattr(self, "_allowed_immutable_fields", set()))
+        allowed = set(self._allowed_immutable_fields)
         allowed.update(field_names)
         self._allowed_immutable_fields = allowed
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Persist after comparing immutable facts with the committed row."""
 
-        allowed = set(getattr(self, "_allowed_immutable_fields", set()))
+        allowed = set(self._allowed_immutable_fields)
         try:
             if self.pk is not None and not self._state.adding:
                 declared = dict.fromkeys(
                     name for base in type(self).__mro__ for name in base.__dict__.get("immutable_fields", ())
                 )
                 checked = tuple(name for name in declared if name not in allowed and name in self.__dict__)
+                if (update_fields := kwargs.get("update_fields")) is not None:
+                    written = {
+                        field.attname
+                        for field in self._meta.concrete_fields
+                        if field.name in update_fields or field.attname in update_fields
+                    }
+                    checked = tuple(name for name in checked if name in written)
                 if checked:
                     # Compare committed identities without loading unrelated deferred columns.
                     with system_context(reason=f"{self._meta.label_lower}.immutable_fields"):
@@ -60,8 +75,9 @@ class ImmutableFieldsMixin(models.Model):
                     if persisted is not None:
                         changed = [name for name in checked if persisted[name] != getattr(self, name)]
                         if changed:
+                            fields = {field.attname: field.name for field in self._meta.concrete_fields}
                             raise ValidationError(
-                                {name.removesuffix("_id"): "This identity or receipt is immutable." for name in changed}
+                                {fields[name]: "This identity or receipt is immutable." for name in changed}
                             )
             super().save(*args, **kwargs)
         finally:
