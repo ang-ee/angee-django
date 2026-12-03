@@ -68,8 +68,6 @@ uses the answering person's current standing permissions for identity changes;
 the Party owner rechecks permissions and the frozen identity facts under its
 locks. This option leaves workflow execution and evidence reads under the run
 actor and creates no grants. An unavailable answerer fails application.
-A [checklist item](../workflows_checklists/README.md) always applies its answer
-as the person who gave it.
 
 The default continuation emits the decision public identity and chosen keys.
 `ctx.decision(id)` loads a retained decision from this run with normal read scope.

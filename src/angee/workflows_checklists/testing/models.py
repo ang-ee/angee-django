@@ -41,6 +41,8 @@ class Survey(ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeDataModel):
     """Make the title rule raise."""
     basis_note = models.CharField(max_length=100, blank=True, default="")
     """When set, the owner question is asked on this note and outlives other changes."""
+    sealed_note = models.CharField(max_length=100, blank=True, default="")
+    """A field only an administrator may write, which one answer sets."""
     reviewer = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
     )
@@ -99,6 +101,9 @@ class Survey(ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeDataModel):
             assignees=(self.reviewer,) if self.reviewer is not None else (),
             proposal=DecisionProposal(alternatives=(
                 Alternative(key="harbour", label="Harbour Board", outcome="done", actions={public_id_of(self): named}),
+                Alternative(key="seal", label="Seal as unknown", outcome="done", actions={
+                    public_id_of(self): RecordActions(fields={"sealed_note": SetValue(set="Owner unknown")}),
+                }),
                 Alternative(key="unknown", label="Leave unknown", outcome="done"),
             )),
         )

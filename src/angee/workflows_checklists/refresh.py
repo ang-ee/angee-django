@@ -9,28 +9,27 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 from hashlib import sha256
 from typing import Any
 
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
 from rebac import actor_context
 
 from angee.base.locks import record_lock_key, task_lock
 from angee.checklists.contracts import ChecklistStatus
 from angee.checklists.managers import StaleChecklistRevision
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
-from angee.workflows.states import RunStatus
+from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows_checklists.steps import UNCHECKED_DETAIL, RunChecklistItem
 from angee.workflows_checklists.subjects import ChecklistRunSubject, ItemOutcome
 
 logger = logging.getLogger(__name__)
 
 REQUEST_KEY_PREFIX = "checklist:"
-CANCEL_TIMEOUT = timedelta(seconds=2)
-"""How long to wait for the lock of a run at another token before leaving it for a later attempt."""
 
 
 class ChecklistRunBusy(Exception):
@@ -46,11 +45,18 @@ def refresh_record(record: ChecklistRunSubject) -> None:
     yet, is left alone and :class:`ChecklistRunBusy` is raised once the rest is
     done, so the task tries again. Everything acts as the check workflow's
     principal.
+
+    Call it outside a transaction, as the task does. The lock that orders
+    refreshes is the database session's, which a caller's failed transaction
+    could not release, and on SQLite it is seen by one process only; there the
+    request key alone makes a repeated start a replay.
     """
 
     checked: Any = record
     with task_lock(record_lock_key(checked._meta.label_lower, checked.pk, "checklist"), blocking=True):
         left = _refresh(checked)
+    # After the lock is released: the product's receivers run when this commits.
+    apps.get_model("checklists", "ChecklistResult").objects.announce_completion(checked)
     if left:
         raise ChecklistRunBusy(f"Checklist runs {left} of {checked._meta.label} {checked.pk} are still at work.")
 
@@ -90,7 +96,6 @@ def _refresh(record: Any) -> list[int]:
                 keys.append(key)
         if keys:
             _start(workflow, record, keys, token, after=recent[0].pk if recent else 0)
-    results.objects.announce_completion(record)
     return left
 
 
@@ -114,16 +119,28 @@ def _advanced(runs: Sequence[Any]) -> list[tuple[str, datetime]]:
 
 
 def _end(run: Any, principal: Any) -> bool:
-    """Cancel a run left at another token; false when it has to be left for now."""
-    steps = apps.get_model("workflows", "StepRun").system_queryset().filter(run=run)
-    if steps.answered_decisions().exists():
-        # A person's answer was accepted and its step has not woken yet; the step decides what it is worth.
-        return False
-    try:
-        type(run).objects.cancel(run, actor=principal, timeout=CANCEL_TIMEOUT)
-    except ValidationError:
-        logger.info("Checklist run %s is busy; a later attempt ends it.", run.pk)
-        return False
+    """Cancel a run left at another token; false when it has to be left for now.
+
+    It takes the run's lock and then the locks of its open steps' questions, the
+    order the engine's own cancel takes them in, and waits for neither: a lock
+    someone holds means a step is at work or an answer is being given. A
+    question already answered is left to its step, which decides what the
+    answer is worth. An answer that arrives later waits for the withdrawal this
+    cancel makes and is refused.
+    """
+    runs = type(run).objects
+    open_steps = apps.get_model("workflows", "StepRun").system_queryset().filter(run=run).exclude(
+        status__in=StepRunStatus.terminal_values(),
+    )
+    questions = apps.get_model("decisions", "Decision").system_queryset()
+    with transaction.atomic(), runs.lock_owned_runs(run.pk, skip_locked=True) as held:
+        if not held:
+            return False
+        asked = set(open_steps.filter(decision_id__isnull=False).values_list("decision_id", flat=True))
+        locked = list(questions.filter(pk__in=asked).lock_if_supported(skip_locked=True))
+        if len(locked) < len(asked) or any(question.verdict for question in locked):
+            return False
+        runs.cancel(run, actor=principal)
     return True
 
 

@@ -533,24 +533,63 @@ def test_a_person_who_cannot_see_the_run_is_still_refused_once_the_record_has_mo
         decide(decision, actor=reviewer, chosen=["harbour"])
 
 
-def test_a_refresh_leaves_a_run_whose_accepted_answer_is_not_applied_yet(world: Any) -> None:
+@pytest.mark.parametrize("woken", [False, True])
+def test_a_refresh_leaves_a_run_whose_accepted_answer_is_not_applied_yet(world: Any, woken: bool) -> None:
     survey = world.survey(basis_note="first reading")
     _refresh(world, survey)
     _execute(world, survey)
     decision = _open_question(survey)
     with world.committing(execute=True):
         decide(decision, actor=world.admin, chosen=["harbour"])
+    if woken:
+        # The wake arrived and no worker has picked the step up yet.
+        with world.committing(execute=True):
+            deliver_decision_wakes(world.sent, decision.pk)
+    asking = StepRun.system_queryset().get(decision_id=decision.pk)
+    assert asking.status == (StepRunStatus.READY if woken else StepRunStatus.WAITING)
 
     _revise(survey, title="Harbour survey, second edition")
     with pytest.raises(ChecklistRunBusy):
         _refresh(world, survey)
     first, second = _runs(survey)
-    assert (first.status, second.status) == (RunStatus.WAITING, RunStatus.RUNNING)
+    assert not first.is_terminal and second.status == RunStatus.RUNNING
 
     _wake(world, survey, decision)
     survey.refresh_from_db()
     assert survey.owner_name == "Harbour Board"
     assert _history(survey)[0] == {"title": ItemOutcome.DONE, "owner": ItemOutcome.ADVANCED}
+
+
+def test_a_withdrawn_question_does_not_keep_its_run_from_being_cancelled(world: Any) -> None:
+    survey = world.survey()
+    _refresh(world, survey)
+    _execute(world, survey)
+    decision = _open_question(survey)
+    with world.committing(execute=True), system_context(reason="tests.workflows_checklists.withdraw"):
+        decision.withdraw(actor=world.admin, reason="No longer needed.")
+
+    _revise(survey, title="Harbour survey, second edition")
+    _refresh(world, survey)
+    first, second = _runs(survey)
+    assert (first.status, second.status) == (RunStatus.CANCELED, RunStatus.RUNNING)
+
+
+def test_an_answer_that_sets_a_field_its_giver_may_not_write_is_refused_when_given(world: Any) -> None:
+    reviewer, survey = _reviewer({}, world, "writer")
+    _refresh(world, survey)
+    _execute(world, survey)
+    decision = _open_question(survey)
+
+    with pytest.raises(ValidationError, match="changes a record you may not change"):
+        decide(decision, actor=reviewer, chosen=["seal"])
+    decision.refresh_from_db()
+    assert decision.is_open
+
+    with world.committing(execute=True):
+        decide(decision, actor=world.admin, chosen=["seal"])
+    _wake(world, survey, decision)
+    survey.refresh_from_db()
+    assert survey.sealed_note == "Owner unknown"
 
 
 def test_a_start_that_another_refresh_made_with_other_items_is_taken_as_made(world: Any) -> None:

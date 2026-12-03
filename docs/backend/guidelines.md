@@ -2254,7 +2254,12 @@ statement pair's two endpoints, locks them through
 default locks each subject in key order, and an owner whose subject lock takes
 prerequisite rows overrides it to take every subject's prerequisites before any
 subject row, so two subjects never interleave their lock order. Plain Django
-models retain native row locking.
+models retain native row locking. A caller that holds a record and must lock it
+before a write of its own, such as a checklist recording, calls
+[`lock_subject_of`](../../src/angee/base/models/persistence.py): it locks
+through the record's `lock_subject`, so it takes the same rows in the same
+order as every other writer, and takes the row `FOR NO KEY UPDATE` for a model
+with no lock owner.
 
 ### Direct record access
 

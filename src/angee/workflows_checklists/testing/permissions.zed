@@ -13,5 +13,7 @@ definition workflows_checklists_testing/survey {
     permission create = admin->member
     permission read = reader + writer + checker->principal + admin->member
     permission write = writer + checker->principal + admin->member
+    // A question may only propose what its asker may write, so the checker passes this gate too.
+    permission write__sealed_note = checker->principal + admin->member
     permission delete = admin->member
 }

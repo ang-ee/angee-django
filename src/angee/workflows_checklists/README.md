@@ -71,7 +71,9 @@ Every run of a record's checklist acts as its check workflow's own service
 user. The workflows schema already lets that user start its workflow and cancel
 its own runs. The record type grants it reach on its records: read, the
 checklist's `target_write`, read on the evidence its findings cite, and write on
-what a resolution changes. One way to declare it is a relation whose subject is
+what a resolution changes and on what its questions propose, gated fields
+included: a question is validated as its asker. One way to declare it is a
+relation whose subject is
 the workflow, with arms through the workflow's `principal`:
 
 ```zed
@@ -83,15 +85,18 @@ definition inspections/inspection {
 ```
 
 An answer is applied as the person who gave it, so that person needs write on
-what the answer changes. An answer that changes a record its giver may not
-write is refused when it is given.
+what the answer changes. An answer that changes a record or a gated field its
+giver may not write, or names a related record they cannot read, is refused
+when it is given.
 
 ## Refresh a record's checklist
 
 Call `record.refresh_checklist()` when a record is created and whenever
 something its content token covers changes, including a change the record's own
 checklist run made. It sends one task after the caller's commit and returns at
-once. Refreshes of one record run one at a time. The task:
+once. Refreshes of one record run one at a time; on SQLite that holds within
+one process only, and the run's request key alone makes a repeated start a
+replay. The task:
 
 1. cancels every run of the record still open at another token, whatever it is
    doing, which withdraws its questions;
@@ -104,9 +109,10 @@ So a repeated call is harmless and an item recorded another way at the current
 token is left out. A record that returns to earlier content is run again once
 no run for that content is open.
 
-A run at another token is left alone while one of its steps is at work, or
-while it holds an answer its step has not applied yet. The task then fails and
-its worker tries it again, three times with a growing delay.
+A run at another token is left alone while one of its steps is at work, while
+its question is being answered, or while it holds an answer its step has not
+applied yet. The task then fails and its worker tries it again after 5, 15 and
+45 seconds; the last falls after an item step's time limit.
 
 A resolution must converge: called again on unchanged facts it writes nothing.
 An item that ended `advanced` in `ANGEE_WORKFLOW_CHECKLIST_MAX_ADVANCES` runs
@@ -142,14 +148,15 @@ ended `done` is finished; the run's output lists each item's outcome.
   failed item has no result, and the checklist is not complete.
 - **A question does not outlive a change of the token** unless its answer was
   given first and its basis still matches: its run is cancelled and the question
-  asked again by the next run. An answer given in the instant between the
-  refresh looking and its cancel is dropped.
+  asked again by the next run. An answer given while its run is being cancelled
+  is refused.
 - **An item that ended unfinished in a run still open for the current token
   waits for that run.** If one item waits on a person and another ended
   `advanced` or `stale` while the token is again the run's own, the second is
   checked again only after the run ends and the record is refreshed.
-- **A run that stays busy through every attempt is left** until the record's
-  next refresh. Its question, if it has no basis, refuses answers meanwhile.
+- **A run that stays busy through every attempt, about a minute, is left**
+  until the record's next refresh. Its question, if it has no basis, refuses
+  answers meanwhile.
 - **A lost task is not recovered here.** The record's owner calls
   `refresh_checklist()` again from its own recovery.
 - **Recording holds the record's own lock** until the recording's transaction

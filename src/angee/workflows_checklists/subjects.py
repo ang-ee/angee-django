@@ -60,7 +60,9 @@ class ChecklistRunSubject:
 
         It only reads and does not depend on :meth:`checklist_resolve` having
         run. ``None`` means the question does not outlive a change of this
-        record's content token.
+        record's content token. It is called by the item step and again when a
+        person answers, under different ambient scopes, so it reads through
+        ``actor`` or structurally and never through the ambient scope.
         """
 
         return None

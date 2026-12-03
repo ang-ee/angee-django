@@ -8,7 +8,7 @@ PostgreSQL can show either.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from threading import Barrier, Event, local
+from threading import Event, local
 from typing import Any
 
 import pytest
@@ -82,7 +82,9 @@ def test_recording_against_a_token_waits_for_a_concurrent_edit_and_then_refuses(
     assert not ChecklistResult._base_manager.exists()
 
 
-def test_two_recordings_that_commit_together_announce_completion(checked: tuple[Any, Any]) -> None:
+def test_a_recording_waits_for_another_that_has_not_committed_and_then_announces_completion(
+    checked: tuple[Any, Any],
+) -> None:
     writer, inspection = checked
     received: list[str] = []
 
@@ -98,17 +100,31 @@ def test_two_recordings_that_commit_together_announce_completion(checked: tuple[
             for key in first:
                 inspection.checklist_record(key, "passed", revision=token)
         assert received == []
-        ready = Barrier(2)
+        appended, release = Event(), Event()
 
-        def record(key: str) -> None:
-            ready.wait(15)
+        def record_and_hold() -> None:
+            # Recorded and not committed: no other session can see this result yet.
+            with actor_context(writer), transaction.atomic():
+                Inspection._base_manager.get(pk=inspection.pk).checklist_record(third, "passed", revision=token)
+                appended.set()
+                assert release.wait(15)
+
+        def record() -> None:
+            assert appended.wait(15)
             with actor_context(writer):
-                Inspection._base_manager.get(pk=inspection.pk).checklist_record(key, "passed", revision=token)
+                Inspection._base_manager.get(pk=inspection.pk).checklist_record(fourth, "passed", revision=token)
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            for future in [pool.submit(in_connection, record, key) for key in (third, fourth)]:
-                future.result(timeout=20)
-        assert received and set(received) == {token}
+            holding = pool.submit(in_connection, record_and_hold)
+            recording = pool.submit(in_connection, record)
+            assert appended.wait(15)
+            with pytest.raises(TimeoutError):
+                recording.result(timeout=1)
+            release.set()
+            holding.result(timeout=20)
+            recording.result(timeout=20)
+        # Neither saw the other's result without the lock; with it the second sees the first.
+        assert received == [token]
     finally:
         checklist_completed.disconnect(receive, sender=Inspection)
 

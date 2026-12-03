@@ -7,7 +7,7 @@ from typing import Any
 from django.apps import apps
 from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
 from django_compose.models import Composable
-from rebac import system_context
+from rebac import actor_context, system_context
 
 from angee.workflows_checklists.steps import RunChecklistItem
 
@@ -16,10 +16,13 @@ class StandingChecklistQuestion(Composable, extends="decisions.Decision"):
     """Tell the person at once when the answer they are giving could not be applied.
 
     Two things can stand in its way: the record moved on from the question, or
-    the answer changes a record the person may not change, and a checklist
-    item's answer is applied as the person who gave it. The step tests the
-    question again, under the record's lock, before it applies an answer; that
-    test decides. This one spares the person an answer that would be discarded.
+    the answer changes something the person may not change, and a checklist
+    item's answer is applied as the person who gave it. The second test is the
+    one applying makes: write on each record a chosen action changes, and the
+    action's own resolution as that person, which covers a gated field and a
+    related record they cannot read. The step tests the question again, under
+    the record's lock, before it applies an answer; that test decides. This one
+    spares the person an answer that would be discarded.
     """
 
     class Meta:
@@ -46,6 +49,8 @@ class StandingChecklistQuestion(Composable, extends="decisions.Decision"):
         try:
             for alternative in chosen:
                 for identity, actions in alternative.actions.items():
-                    self.action_record(links.get(identity), actions, actor=actor)
+                    record = self.action_record(links.get(identity), actions, actor=actor)
+                    with actor_context(actor):
+                        actions.resolve(record, context={"actor": actor}, values=None)
         except (ValueError, ObjectDoesNotExist, PermissionDenied) as error:
             raise ValidationError("This answer changes a record you may not change.") from error
