@@ -75,7 +75,7 @@ def row(key, *, status="succeeded", index=0, items=None, output=None):
     """Provide only persisted facts consulted by definition planning/binding."""
     return SimpleNamespace(
         node_key=key, map_index=index, status=status, outcome="error" if status == "failed" else "done",
-        input={"items": items or []}, output=output or {}, waiting_kind="map" if status == "waiting" else "",
+        map_items=items or [], output=output or {}, waiting_kind="map" if status == "waiting" else "",
     )
 
 

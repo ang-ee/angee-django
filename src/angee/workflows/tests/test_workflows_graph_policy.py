@@ -3,6 +3,7 @@
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -23,7 +24,7 @@ class Row:
     status: str = "succeeded"
     outcome: str = "done"
     map_index: int = 0
-    input: Any = None
+    map_items: Sequence[Any] = ()
     waiting_kind: str | None = None
     payload: Any = None
 
@@ -150,7 +151,7 @@ def test_planner_bounds_open_items_and_reuses_map_rank_without_reading_outputs()
         "each": {"body": {"step": "external", "input": {"from": "item"}}},
     })
     items = [{"n": index} for index in range(4)]
-    parent = DeferredOutputRow("each", status="waiting", input={"items": items}, waiting_kind=MAP_WAIT_KIND)
+    parent = DeferredOutputRow("each", status="waiting", map_items=items, waiting_kind=MAP_WAIT_KIND)
     rows = [DeferredOutputRow("prepare"), parent]
     planned = workflow.ready_nodes(rows, map_concurrency=2)
     assert [(item.node_key, item.map_index, item.rank) for item in planned] == [
