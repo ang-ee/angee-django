@@ -10,6 +10,51 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`: **A ready step is sent once, not again at every commit
+  of its run.** Every release of a run's lock sent every ready row of that
+  run, whether or not a copy was already queued, because a copy that finds
+  its run at work elsewhere is dropped and relied on that re-send. A map of
+  many items was therefore sent whole each time one item settled, and a slow
+  queue filled with copies that found nothing to do, every other task
+  waiting behind them. A lock scope now notes its runs' ready rows as it
+  takes the lock and sends, at commit, only the rows it made ready and the
+  ones whose copy is older than the recovery interval. A copy that finds its
+  run at work hands its delivery back on the row
+  (`StepRunQuerySet.return_delivery`) and looks once more, so the holder's
+  commit sends that row again. The tick's recovery and its allowance are
+  unchanged.
+- `angee.base`, `angee.jobs`, `angee.workflows`, `angee.decisions_messaging`,
+  `angee.messaging`, `angee.knowledge_integrate_notion`: **A reader's work
+  outside a request has its evaluator scope.** A task had no REBAC evaluator
+  scope, and an empty `contextvars.Context` drops the caller's, so each read
+  there compiled the whole policy. `angee.jobs` opens a scope around every
+  task body (Celery's `task_prerun`/`task_postrun`) and keeps one already
+  current. A unit that reads as another actor than its caller opens a fresh
+  scope each time: a trigger's admission, each person's decision mail, a
+  message's declared delivery admission, the Notion binding pass. Work that
+  continues its caller's keeps the caller's scope through the new
+  `angee.base.permissions.ensure_evaluator_scope`, which the step runner now
+  uses in place of its own copy of the rule.
+- `angee.checklists`: **The status rule checks each result's `read` and no
+  longer states part of it itself.** It checked the record's `target_read`
+  once per record and, per result, `NOT EXISTS` over `evidence_hidden`,
+  after proving the effective policy still read `target_read -
+  evidence_hidden` (`read_decomposes`). Writing the exclusion itself hid from
+  the REBAC library that the evidence's read sits under two exclusions, so
+  the library compiled all of it for every result (about six times slower
+  on a real policy), and it put the rule outside the library's guarantee
+  that a stale fact may deny and never grant. `read_decomposes`, the record
+  gate and the two partial scopes are removed; the policy file is unchanged.
+  With `REBAC_ENABLED` off every recorded result still shows.
+- `angee.workflows`: **A retryable database failure is told to a reader in
+  the engine's words.** A step that failed on a canceled statement, a
+  deadlock or an unavailable lock kept the driver's text ("canceling
+  statement due to statement timeout") as its reader-facing error. The
+  reader is now told "The database took too long to answer." or "Records
+  this step needs were in use." (`RETRYABLE_REASONS`); the driver's text
+  stays on the attempt.
+- `angee.workflows`: **A run's name gives its start in the reader's time
+  zone**, not the stored UTC instant.
 - `angee.base`, `angee.graphql`, `@angee/metadata`, `@angee/app`, `@angee/ui`: **A share
   relation is labelled beside its grant.** A `rebac_grantable` value may be a
   `RecordGrant(permission, gettext_noop("Label"))` (`angee.base.permissions`); a bare
