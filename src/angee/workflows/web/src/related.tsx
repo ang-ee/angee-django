@@ -7,6 +7,7 @@ import { useMemo, useState, type ReactElement } from "react";
 
 import { DecisionStepsDocument, RecordRelatedRunsDocument, RUN_MODEL, RUN_MODELS, RunRelatedDocument, STEP_RUN_MODEL } from "./documents.console";
 import { enWorkflowsMessages, useWorkflowsT } from "./i18n";
+import { runOutcomeTone } from "./status-tones";
 
 const DECISION_MODEL = "decisions.Decision";
 const RELATED_MODELS = [...RUN_MODELS, DECISION_MODEL] as const;
@@ -180,7 +181,7 @@ function RecordRunsGroup({ context, label }: { context: ChatterViewContext; labe
   const rows = (runs: typeof current) => <PaneRows>{runs.map((run) => <li key={run.id}>
     <PaneRow icon="workflow" title={runTitle(run)}
       detail={run.summary || undefined}
-      meta={<StatusBadge value={run.status} options={statuses} display="dot" />}
+      meta={<StatusBadge value={run.status} options={statuses} display="dot" tone={runOutcomeTone(run, run.status)} />}
       sub={<AbsoluteTime value={run.created_at} display="datetime" />}
       href={recordHref(RUN_MODEL, run.id)} />
   </li>)}</PaneRows>;

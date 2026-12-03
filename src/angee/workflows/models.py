@@ -397,6 +397,11 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         return str(name)
 
     @property
+    def outcome_reads_as(self) -> str:
+        """How a reader takes this run's terminal result, as its publication froze it; ``success`` while open."""
+        return self.policy_version.definition.run_outcome_reads_as(self.outcome) if self.outcome else "success"
+
+    @property
     def outcome_label(self) -> str:
         """Use the frozen publication's reader vocabulary for a terminal result."""
         return self.policy_version.definition.run_outcome_label(self.outcome) if self.outcome else ""

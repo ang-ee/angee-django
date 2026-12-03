@@ -10,6 +10,15 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows`: **A workflow can say a result is not a plain success.**
+  A result entry of the declaration takes `reads_as`: `success` (the
+  default), `neutral` when nothing came of the run, `attention` when it ended
+  well but leaves something to look at. Publication freezes it beside the
+  outcome labels (`outcome_reads_as` in the published document, only when not
+  every result is a success), the run reads it as `outcome_reads_as`, and its
+  badge takes the tone wherever a record's runs are shown: the timeline, the
+  Links group and the run status cell (`runOutcomeTone`). A succeeded run that
+  created nothing no longer shows green.
 - `angee.workflows`: **A record's Links fold its replaced runs for every
   reader.** The Runs group folded a finished run under a newer one of the
   same workflow by the workflow's name, read through the run's version; a

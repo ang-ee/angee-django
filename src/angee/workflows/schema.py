@@ -185,6 +185,10 @@ class WorkflowRunType(RecordReferenceNode):
     outcome_label: str = strawberry_django.field(
         only=["outcome", "version_id"], prefetch_related=[_RUN_POLICY_VERSION],
     )
+    outcome_reads_as: str = strawberry_django.field(
+        only=["outcome", "version_id"], prefetch_related=[_RUN_POLICY_VERSION],
+    )
+    """How a reader takes the run's result: ``success``, ``neutral`` or ``attention``, as the workflow declares it."""
     error: str | None
     failure_reason: str | None = strawberry_django.field(only=["outcome", "error", "output"])
 

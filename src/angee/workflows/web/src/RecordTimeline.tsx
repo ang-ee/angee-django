@@ -9,6 +9,7 @@ import { useWorkflowsT } from "./i18n";
 import { useStepRetryActions } from "./step-retry";
 import { useRunCancelActions } from "./run-cancel";
 import { joinStepRuns } from "./run-graph";
+import { runOutcomeTone } from "./status-tones";
 
 export interface TimelineRecord { model: string; id: string }
 export interface RecordTimelineProps {
@@ -181,7 +182,7 @@ function RunStatus({ run, compact = false }: { run: TimelineRun; compact?: boole
   const state = status === "canceled" || status === "interrupted" ? "stopped" : status === "failed" ? "error"
     : status === "succeeded" ? "plan_complete" : status === "running" ? "plan_running"
     : status === "waiting" ? run.hold ?? "waiting" : "unknown";
-  const badge = <StatusBadge value={state} tone={UNKNOWN_STATE_TONE}>{state === "plan_complete" && run.outcome_label || t(`timeline.status.${state}`)}</StatusBadge>;
+  const badge = <StatusBadge value={state} tone={{ ...UNKNOWN_STATE_TONE, ...runOutcomeTone(run, state) }}>{state === "plan_complete" && run.outcome_label || t(`timeline.status.${state}`)}</StatusBadge>;
   if (compact) return badge;
   return <div className="grid gap-1">{badge}
     {status === "failed" && run.failure_reason ? <Alert tone="danger">{run.failure_reason}</Alert> : null}</div>;

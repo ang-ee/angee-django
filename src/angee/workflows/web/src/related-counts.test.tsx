@@ -11,6 +11,7 @@ vi.mock("@angee/refine", async (original) => ({
 
 import { DecisionStepsDocument, RecordRelatedRunsDocument, RunRelatedDocument } from "./documents.console";
 import { currentAndEarlierRuns, decisionRunGroup, recordRunsGroup, runDecisionsGroup, runRecordsGroup } from "./related";
+import { runOutcomeTone } from "./status-tones";
 
 afterEach(() => { cleanup(); query.mockReset(); });
 
@@ -79,4 +80,11 @@ test("a run without a workflow is listed by its own name, so two of them never f
   const { current, earlier } = currentAndEarlierRuns([listedRun("2", null), listedRun("1", null)]);
   expect(current.map((run) => run.id)).toEqual(["2", "1"]);
   expect(earlier).toEqual([]);
+});
+
+test("a succeeded run's badge takes its tone from how its workflow says a reader takes the result", () => {
+  expect(runOutcomeTone({ status: "SUCCEEDED", outcome_reads_as: "neutral" }, "SUCCEEDED")).toEqual({ SUCCEEDED: "neutral" });
+  expect(runOutcomeTone({ status: "succeeded", outcome_reads_as: "attention" }, "plan_complete")).toEqual({ plan_complete: "warning" });
+  expect(runOutcomeTone({ status: "SUCCEEDED", outcome_reads_as: "success" }, "SUCCEEDED")).toBeUndefined();
+  expect(runOutcomeTone({ status: "FAILED", outcome_reads_as: "neutral" }, "FAILED")).toBeUndefined();
 });

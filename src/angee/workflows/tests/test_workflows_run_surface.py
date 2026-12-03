@@ -417,6 +417,27 @@ def test_map_body_fact_uses_node_identity_including_first_item(node_key, map_ind
     assert row.is_mapped is expected
 
 
+@pytest.mark.parametrize("reads_as", ["neutral", "attention", None])
+def test_a_result_says_how_a_reader_takes_its_outcome(schema, execution, reads_as):
+    """Frozen at publication beside the outcome's label; a plain success declares nothing and stores nothing."""
+    actor, _sent = execution
+    result = {"from": "source_facts", "as": "nothing_found", **({"reads_as": reads_as} if reads_as else {})}
+    workflow = load_workflow(
+        {"nodes": {"source_facts": {"step": "route", "config": {"outcome": "left"}}}, "results": [result]},
+        key=f"reads_as_{reads_as}", name="Reading flow", actor=actor,
+    )
+    published = workflow.published.document
+    assert published.get("outcome_reads_as") == ({"nothing_found": reads_as} if reads_as else None)
+    run = start_run(workflow, actor=actor)
+    run_until(run)
+    assert (run.status, run.outcome_reads_as) == ("succeeded", reads_as or "success")
+    data = result_data(execute_schema(
+        schema, "query($id: String!) { workflowrun_by_pk(id: $id) { outcome_label outcome_reads_as } }",
+        {"id": run.sqid}, user=actor,
+    ))
+    assert data["workflowrun_by_pk"] == {"outcome_label": "Nothing found", "outcome_reads_as": reads_as or "success"}
+
+
 def test_published_labels_describe_node_and_run_outcomes(schema, execution):
     actor, _sent = execution
     workflow = load_workflow(
