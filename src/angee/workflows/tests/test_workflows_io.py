@@ -17,6 +17,7 @@ from angee.base.signals import change_observed, change_published
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
 from angee.workflows import models as models_module
+from angee.workflows import runner as runner_module
 from angee.workflows.managers import StepRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.states import RunStatus, StepRunStatus
@@ -145,6 +146,35 @@ def test_a_step_body_reads_inside_one_evaluator_scope(execution, register_step, 
     with evaluator_scope() as held:
         assert runner.execute(step_row(WorkflowRun.objects.start(workflow, actor=actor)).pk)
     assert seen[1] is held
+
+
+def test_a_database_body_waits_for_a_row_lock_only_as_long_as_its_step_says(execution, register_step, monkeypatch):
+    """A step that declares a lock timeout gets it beside its statement limit; any other step gets none."""
+    actor, _ = execution
+    limits = []
+    database_timeout = runner_module.database_timeout
+
+    @contextmanager
+    def noted(timeout, *, setting="statement_timeout"):
+        limits.append((setting, timeout))
+        with database_timeout(timeout, setting=setting):
+            yield
+
+    monkeypatch.setattr(runner_module, "database_timeout", noted)
+
+    class Brisk(Echo):
+        lock_timeout = timedelta(seconds=5)
+
+    register_step(Brisk)
+    workflow = load_workflow(document("entry"), key="lock_timeout_declared", actor=actor)
+    assert runner.execute(step_row(WorkflowRun.objects.start(workflow, actor=actor)).pk)
+    assert limits == [("statement_timeout", Brisk.timeout), ("lock_timeout", timedelta(seconds=5))]
+
+    limits.clear()
+    register_step(Echo)
+    workflow = load_workflow(document("entry"), key="lock_timeout_undeclared", actor=actor)
+    assert runner.execute(step_row(WorkflowRun.objects.start(workflow, actor=actor)).pk)
+    assert limits == [("statement_timeout", Echo.timeout)]
 
 
 def test_io_refuses_an_enclosing_transaction(execution, register_step):

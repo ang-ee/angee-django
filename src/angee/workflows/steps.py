@@ -279,6 +279,13 @@ class Step[I, O, C](ImplBase):
     while inheriting the same mode. IO deadlines must remain strictly below the
     worker's soft and hard limits minus the jobs owner's settlement reserve.
     """
+    lock_timeout: ClassVar[timedelta | None] = None
+    """How long a DATABASE body waits for a row lock; ``None`` waits as long as a statement may run.
+
+    A body that contends for a lock others hold for long declares a short one
+    with a retry policy: the wait then ends as a failure the step may retry,
+    instead of a statement that ran into :attr:`timeout`.
+    """
     retry: ClassVar[RetryPolicy] = RetryPolicy()
     effect_idempotent: ClassVar[bool] = False
     internal: ClassVar[bool] = False

@@ -135,7 +135,11 @@ def _selects(info: strawberry.Info, *path: str) -> bool:
 
 
 def _project(record: ChecklistMixin, *, evidence: bool, waiting: bool) -> ChecklistType:
-    """Project a row's checklist; its cited records and its waits are read only when the query shows them."""
+    """Project a row's checklist; its cited records and its waits are read only when the query shows them.
+
+    A cited record is read for its label: a query that selects a citation's
+    model and id alone gets them from the assessment.
+    """
 
     assessed: ChecklistAssessment = record._checklist_projection()
     cited = record._checklist_cited(assessed) if evidence else {}
@@ -229,7 +233,7 @@ class ChecklistNode:
 
         return _project(
             cast(ChecklistMixin, self),
-            evidence=_selects(info, "items", "evidence"), waiting=_selects(info, "items", "waiting"),
+            evidence=_selects(info, "items", "evidence", "label"), waiting=_selects(info, "items", "waiting"),
         )
 
 
