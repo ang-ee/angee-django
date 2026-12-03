@@ -740,13 +740,13 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         outermost = held is None
         if held is None:
             held = {}
-            token = _held_runs.set(held)
-        else:
-            token = None
         previous = held.copy()
         steps = apps.get_model("workflows", "StepRun").objects
         try:
-            with transaction.atomic():
+            with transaction.atomic(), ExitStack() as scope:
+                if outermost:
+                    # Commit callbacks may acquire a run lock in their own transaction.
+                    scope.callback(_held_runs.reset, _held_runs.set(held))
                 with system_context(reason="workflows.lock_run"), (
                     database_timeout(timeout, setting="lock_timeout") if timeout is not None else nullcontext()
                 ), (transaction.atomic() if timeout is not None else nullcontext()):
@@ -768,9 +768,6 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
             held.clear()
             held.update(previous)
             raise
-        finally:
-            if token is not None:
-                _held_runs.reset(token)
 
     @contextmanager
     def lock_owned_runs(
@@ -1305,8 +1302,12 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         return self.filter(status=StepRunStatus.READY).exclude(run__status__in=RunStatus.terminal_values())
 
     def overdue_deliveries(self, age: timedelta) -> Any:
-        """Select overdue deliveries from oldest to newest on the database clock."""
-        return self.ready_for_delivery().filter(dispatched_at__lte=Now() - age).order_by("dispatched_at", "pk")
+        """Lock eligible runs before the oldest-first candidate limit is applied."""
+        return (
+            self.ready_for_delivery().filter(dispatched_at__lte=Now() - age)
+            .select_related("run").only("pk", "run_id", "dispatched_at", "run__status")
+            .order_by("dispatched_at", "pk").lock_if_supported(of=("run",), no_key=True, skip_locked=True)
+        )
 
     def reserve_delivery(self, step_run_id: int, stamp: datetime, *, age: timedelta | None = None) -> bool:
         """Reserve an initial send once, or advance an overdue stamp with its run locked."""
@@ -1530,6 +1531,10 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
 
 class StepAttemptQuerySet[T: StepAttempt](AngeeQuerySet[T]):
     """Own the one-way closure of an execution attempt."""
+
+    def mark_effect_started(self) -> int:
+        """Retain when a live attempt first reaches a possible external effect."""
+        return self.filter(effect_started_at__isnull=True).update(effect_started_at=Now(), updated_at=Now())
 
     def close(self, result: str, error: str = "", stacktrace: str = "") -> int:
         """Close unfinished attempts once, sanitizing their diagnostic columns."""

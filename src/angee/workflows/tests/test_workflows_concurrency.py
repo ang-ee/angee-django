@@ -316,7 +316,7 @@ def test_t7_reentrant_fence_fault_rolls_back_database_body(execution, register_s
 
 
 @pytest.mark.parametrize("first_holder", ["worker", "tick"])
-def test_t16_redispatch_and_settlement_follow_both_lock_orders(execution, register_step, monkeypatch, first_holder):
+def test_t16_redispatch_and_settlement_follow_both_lock_orders(execution, register_step, first_holder):
     """Both candidate orders skip a busy run and commit without a lock inversion."""
     actor, sent = execution
     workflow = load_workflow(document("entry"), key="tick_race", actor=actor)
@@ -325,20 +325,16 @@ def test_t16_redispatch_and_settlement_follow_both_lock_orders(execution, regist
     with system_context(reason="test.old_delivery"):
         StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - timedelta(seconds=61))
     entered, release = Event(), Event()
-    role = local()
-    original_hold = WorkflowRunQuerySet.lock_run
-
-    @contextmanager
-    def lock_run(self, run_id, *, skip_locked=False, **kwargs):
-        with original_hold(self, run_id, skip_locked=skip_locked, **kwargs) as held:
-            if getattr(role, "tick", False) and held is not None:
-                entered.set()
-                assert release.wait(10)
-            yield held
+    def after_run_selection(execute, sql, params, many, context):
+        result = execute(sql, params, many, context)
+        if f'FOR NO KEY UPDATE OF "{WorkflowRun._meta.db_table}" SKIP LOCKED' in sql:
+            entered.set()
+            assert release.wait(10)
+        return result
 
     def tick():
-        role.tick = True
-        return runner.redispatch()
+        with connection.execute_wrapper(after_run_selection):
+            return runner.redispatch()
 
     class BlockingWorker(Echo):
         def run(self, ctx):
@@ -348,7 +344,6 @@ def test_t16_redispatch_and_settlement_follow_both_lock_orders(execution, regist
             return ctx.done(ctx.input)
 
     register_step(BlockingWorker)
-    monkeypatch.setattr(WorkflowRunQuerySet, "lock_run", lock_run)
     with ThreadPoolExecutor(max_workers=2) as pool:
         action = tick if first_holder == "tick" else lambda: runner.execute(step_run.pk)
         first = pool.submit(in_connection, action)
@@ -363,7 +358,13 @@ def test_t16_redispatch_and_settlement_follow_both_lock_orders(execution, regist
             release.set()
         assert first.result(timeout=10) == (1 if first_holder == "worker" else 0)
     if first_holder == "tick":
-        # The hand-back replaced the scan's stamp. Only the lock release sends it.
+        # Hand-back invalidates the sweep's snapshot and stays recoverable by age.
+        returned = row(run)
+        assert returned.dispatched_at > step_run.dispatched_at and returned.dispatches == 0
+        assert runner.redispatch() == 0
+        with system_context(reason="test age a returned delivery"):
+            StepRun.objects.filter(pk=returned.pk).update(dispatched_at=Now() - timedelta(minutes=2))
+        assert runner.redispatch() == 1
         assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
             step_run.pk, step_run.pk,
         ]
@@ -664,6 +665,35 @@ def test_recovery_cannot_change_stamps_under_another_run_lock(execution):
         free_row.pk, held_row.pk,
     ]
     assert runner.redispatch() == 0
+
+
+def test_busy_map_rows_do_not_consume_the_delivery_batch(execution, settings):
+    """A thousand older rows on a locked run cannot hide a newer free run."""
+    actor, sent = execution
+    settings.ANGEE_WORKFLOW_MAP_CONCURRENCY = 1000
+    workflow = load_workflow(
+        {"nodes": {"items": {"step": "map", "body": {"step": "echo"}}}},
+        key="busy_prefix", actor=actor,
+    )
+    held = WorkflowRun.objects.start(workflow, actor=actor, input={"items": [{"value": n} for n in range(1000)]})
+    assert runner.execute(row(held, "items").pk)
+    ready_items = StepRun.system_queryset().filter(run=held, node_key="items.body", status=StepRunStatus.READY)
+    assert ready_items.count() == 1000
+
+    free = WorkflowRun.objects.start(load_workflow(document("entry"), key="free_run", actor=actor), actor=actor)
+    free_step = row(free)
+    with system_context(reason="test age busy prefix"):
+        StepRun.objects.filter(pk__in=ready_items.values("pk")).update(dispatched_at=Now() - timedelta(minutes=3))
+        StepRun.objects.filter(pk=free_step.pk).update(dispatched_at=Now() - timedelta(minutes=2))
+    sent.clear()
+
+    with WorkflowRun.objects.lock_run(held.pk), ThreadPoolExecutor(max_workers=1) as pool:
+        assert pool.submit(in_connection, runner.redispatch).result(timeout=10) == 1
+    assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
+        free_step.pk,
+    ]
+    assert runner.execute(free_step.pk)
+    assert ready_items.count() == 1000
 
 
 class WorkerDied(BaseException):

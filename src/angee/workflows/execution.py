@@ -14,7 +14,6 @@ from typing import Any
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import OperationalError, connection, transaction
-from django.db.models.functions import Now
 from django.utils import timezone
 from rebac import actor_context, current_evaluator, evaluator_scope, generic_target, system_context
 from rebac.actors import is_sudo
@@ -236,9 +235,7 @@ class WorkflowExecutor:
     def begin_effect(self, step_run: Any) -> None:
         """Mark the first possible effect under the same row lock used by the reaper."""
         with self._fenced(step_run) as current:
-            current.attempts.filter(number=step_run.attempt, effect_started_at__isnull=True).update(
-                effect_started_at=Now(), updated_at=Now(),
-            )
+            current.attempts.filter(number=step_run.attempt).mark_effect_started()
 
     def heartbeat(self, step_run: Any, *, until: datetime | None = None) -> None:
         """Extend a live claim from database time, retaining the context's deadline."""

@@ -159,7 +159,7 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
 - External I/O (HTTP, SMTP, a bridge call) inside a `DATABASE` body: an `IO` step keyed on `ctx.idempotency_key` ([Workflow contracts](../../../../../docs/backend/guidelines.md#workflow-contracts)).
 - An addon-local step table, dotted-path resolver or `import_string` of a step: `ANGEE_WORKFLOW_STEP_CLASSES` plus `resolve_step` (`steps.py`; [Autoconfig](../../../../../docs/composer.md#autoconfig)).
 - Business branching on the subject's columns inside `run`: a model or queryset method the step calls ([put behavior on the owning object](../../../../../docs/guidelines.md#put-behavior-on-the-owning-object)).
-- `Workflow.objects.create(...)`, a hand-set `published`, or an edited `WorkflowVersion.document`: `install_definition` / `save_draft` / `publish` ([Workflow contracts](../../../../../docs/backend/guidelines.md#workflow-contracts), "`Definition` owns graph policy").
+- `Workflow.objects.create(...)`, a hand-set `published`, or an edited `WorkflowVersion.document`: `install_definition` / `save_draft` / `publish` (`WorkflowManager` in `managers.py`, [Workflow contracts](../../../../../docs/backend/guidelines.md#workflow-contracts)).
 - Catching retries, timeouts or validating settlement values in the body: `Retryable`, `RetryPolicy`, `timeout` and `Step.check` own them (`steps.py`).
 - Applying a verdict's actions yourself in `continue_with`: `apply_proposals` already ran in the body transaction (`DecisionStep.run` in `decision_steps.py`).
 - Reading a record in a body through `Model.objects` or `system_context`: `ctx.load` / `ctx.subject` under the run actor (`context.py`).

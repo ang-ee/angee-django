@@ -44,22 +44,16 @@ class CeleryScheduler:
             executor.step_model.objects.return_delivery(step_run_id, wait=DELIVERY_RETURN_WAIT)
 
     def redispatch(self) -> int:
-        """Reserve one oldest-first batch while taking the run lock before each step."""
+        """Reserve the oldest available deliveries under run then step locks."""
         count = 0
-        with system_context(reason="workflows.delivery.redispatch"):
+        with transaction.atomic(), system_context(reason="workflows.delivery.redispatch"):
             steps = executor.step_model.objects
-            candidates = list(
-                steps.overdue_deliveries(DELIVERY_AGE)
-                .values_list("pk", "run_id", "dispatched_at")[:DELIVERY_BATCH_LIMIT]
-            )
-            for step_run_id, run_id, stamp in candidates:
-                with isolate_failure(f"delivery recovery for step {step_run_id}"):
-                    with executor.run_model.objects.lock_run(run_id, skip_locked=True) as run:
-                        if run is not None and not run.is_terminal and steps.reserve_delivery(
-                            step_run_id, stamp, age=DELIVERY_AGE,
-                        ):
-                            self._enqueue_execute(step_run_id)
-                            count += 1
+            candidates = list(steps.overdue_deliveries(DELIVERY_AGE)[:DELIVERY_BATCH_LIMIT])
+            for candidate in candidates:
+                with isolate_failure(f"delivery recovery for step {candidate.pk}"):
+                    if steps.reserve_delivery(candidate.pk, candidate.dispatched_at, age=DELIVERY_AGE):
+                        self._enqueue_execute(candidate.pk)
+                        count += 1
         return count
 
     @staticmethod
