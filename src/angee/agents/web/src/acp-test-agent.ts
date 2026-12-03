@@ -15,7 +15,7 @@ interface FakeSession {
   updatedAt: string;
   stopReason?: string;
   configOptions: v1.SessionConfigOption[];
-  finishPrompt?: (response: v1.PromptResponse) => void;
+  finishPrompt?: (outcome: v1.PromptResponse | v1.RequestError) => void;
 }
 
 interface Peer {
@@ -184,7 +184,12 @@ export class FakeAcpAgent {
           session.state = "running";
           peer.sessionId = session.id;
           for (const content of params.prompt) session.v1History.push({ sessionId: session.id, update: { sessionUpdate: "user_message_chunk", content } });
-          return new Promise<v1.PromptResponse>((resolve) => { session.finishPrompt = resolve; });
+          return new Promise<v1.PromptResponse>((resolve, reject) => {
+            session.finishPrompt = (outcome) => {
+              if (outcome instanceof v1.RequestError) reject(outcome);
+              else resolve(outcome);
+            };
+          });
         })
         .onNotification(v1.methods.agent.session.cancel, ({ params }) => this.finish(params.sessionId, "cancelled"))
         .connect(v1.ndJsonStream(toClient.writable, toAgent.readable));
@@ -237,7 +242,9 @@ export class FakeAcpAgent {
       await this.emitV2({ sessionId, update: { sessionUpdate: "agent_message", messageId: `error-${this.get(sessionId).v2History.length}`, content: [{ type: "text", text: errorText }] } });
     }
     await this.state(sessionId, "idle", stopReason);
-    this.get(sessionId).finishPrompt?.({ stopReason: stopReason === "_angee/failed" ? "refusal" : stopReason });
+    this.get(sessionId).finishPrompt?.(stopReason === "_angee/failed"
+      ? new v1.RequestError(v1.RequestError.internalError().code, errorText ?? "The agent turn failed.", { code: "AGENT_TURN_FAILED" })
+      : { stopReason });
     this.get(sessionId).finishPrompt = undefined;
     this.get(sessionId).messageIds.shift();
     if (this.get(sessionId).messageIds.length) await this.state(sessionId, "running");
