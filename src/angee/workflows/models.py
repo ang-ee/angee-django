@@ -258,9 +258,12 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
                     previous_name = current["name"]
                     self.publication_hold = current["publication_hold"]
                     if self.publication_hold is not None and any(
-                        getattr(self, attname) != current[attname]
-                        for field, attname in (("published", "published_id"), ("key", "key"),
-                                               ("subject_model", "subject_model"))
+                        getattr(self, attname) != retained
+                        for field, attname, retained in (
+                            ("published", "published_id", current["published_id"]),
+                            ("key", "key", current["key"]),
+                            ("subject_model", "subject_model", current["subject_model"]),
+                        )
                         if (attname in self.__dict__ if update_fields is None else
                             field in update_fields or attname in update_fields)
                     ):
