@@ -152,6 +152,16 @@ class RecordUncheckedItems(Step[UncheckedInput, None, None]):
     key = "checklist_unchecked"
     label = "Record unchecked items"
 
+    @classmethod
+    def row_label(cls, input: Any, *, subject_model: Any) -> str:
+        """Name the row by what it did: how many checks it was handed that could not be completed."""
+        del subject_model
+        results = input.get("results") if isinstance(input, dict) else None
+        failed = sum(isinstance(result, dict) and result.get("outcome") == ERROR_OUTCOME for result in results or ())
+        if not failed:
+            return ""
+        return "1 check could not be completed" if failed == 1 else f"{failed} checks could not be completed"
+
     def run(self, ctx: Any) -> Settlement:
         record = checked_record(ctx)
         for item, result in zip(ctx.input.items, ctx.input.results, strict=True):

@@ -251,11 +251,17 @@ function RunSteps({ run, recordId, card, link, retry }: {
   };
   const append = (node: typeof ordered[number]) => {
     const step = node.step_run;
+    // A row is named as its step names it from what it was given (`StepRun.label`), else as its node.
+    const name = step?.label || node.label;
     const outcome = step?.outcome_label && step.outcome_label !== titleCase(step.outcome) ? step.outcome_label : null;
     const title = optionToken(step?.status) === "succeeded" && !step?.decision
-      ? outcome || node.label : node.label;
+      ? outcome || name : name;
     const status = optionToken(step?.status);
-    items.push({ id: node.key, state: stepState(status), title,
+    // A mapping step whose items are listed is no row of its own: its items stand in its place. It keeps
+    // its row while it has none yet, and when it holds something itself: an error, a note, a record.
+    const own = Boolean(step && (step.hold || step.decision || step.records.length || step.child_runs.length
+      || step.notes.some((note) => note.message !== title)));
+    if (!step?.map_steps.length || own) items.push({ id: node.key, state: stepState(status), title,
       timestamp: step?.updated_at, tone: ["ready", "running", "waiting", "succeeded", "failed", "canceled", "skipped"].includes(status) ? resolveTone(status) : "neutral",
       children: details(step, title) });
     for (const mapped of step?.map_steps ?? []) {

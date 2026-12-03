@@ -148,3 +148,39 @@ test("an unknown note tone renders with the information treatment", async () => 
   const note = await screen.findByText("A new note tone");
   expect(note.closest('[role="status"]')?.classList.contains("bg-info-soft")).toBe(true);
 });
+
+test("a mapping step's items stand in its place, and a step row reads by the name its step gives it", async () => {
+  const data = timelineFixture("clean");
+  const steps = data.records[0]!.runs[0]!.graph_step_runs;
+  const items = steps.find((step) => step.id === "wsr_read1")!;
+  const item = (id: string, label: string, map_index: number): (typeof items.map_steps)[number] => ({
+    id, label, node_label: "Read source", map_index, status: "SUCCEEDED", hold: null, outcome_label: "Checked",
+    failure_reason: null, wait_reason: "", notes: [], can_retry: false, requires_duplicate_acknowledgement: false,
+    updated_at: "2026-10-03T10:00:00Z", awaited_run: null, child_runs: [], records: [], decision: null,
+  });
+  items.map_steps = [item("wsr_item_0", "Supplier known", 0), item("wsr_item_1", "Totals agree", 1)];
+  steps.find((step) => step.id === "wsr_read2")!.label = "3 checks could not be completed";
+  render(<TimelineStory state="clean" data={data} />);
+  expect(await screen.findByText("Supplier known")).toBeTruthy();
+  expect(screen.getByText("Totals agree")).toBeTruthy();
+  // The mapping step is no row of its own, and the collecting step says what it did.
+  expect(screen.queryByText("Read source")).toBeNull();
+  expect(screen.getByText("3 checks could not be completed")).toBeTruthy();
+  expect(screen.queryByText("Identify record")).toBeNull();
+});
+
+test("a mapping step that holds a note of its own keeps its row above its items", async () => {
+  const data = timelineFixture("clean");
+  const items = data.records[0]!.runs[0]!.graph_step_runs.find((step) => step.id === "wsr_read1")!;
+  items.map_steps = [{
+    id: "wsr_item_0", label: "Supplier known", node_label: "Read source", map_index: 0, status: "SUCCEEDED", hold: null,
+    outcome_label: "Checked", failure_reason: null, wait_reason: "", notes: [], can_retry: false,
+    requires_duplicate_acknowledgement: false, updated_at: "2026-10-03T10:00:00Z", awaited_run: null, child_runs: [],
+    records: [], decision: null,
+  }];
+  items.notes = [{ tone: "warning", message: "Two items were left out." }];
+  render(<TimelineStory state="clean" data={data} />);
+  expect(await screen.findByText("Read source")).toBeTruthy();
+  expect(screen.getByText("Two items were left out.")).toBeTruthy();
+  expect(screen.getByText("Supplier known")).toBeTruthy();
+});

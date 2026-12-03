@@ -40,7 +40,7 @@ export const RecordTimelineDocument = graphql(`
           }
         }
         graph_step_runs {
-          id status hold outcome outcome_label failure_reason wait_reason notes { tone message }
+          id label status hold outcome outcome_label failure_reason wait_reason notes { tone message }
           attempt page_index map_total map_settled created_at updated_at
           can_retry requires_duplicate_acknowledgement
           awaited_run { id display_name status }

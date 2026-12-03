@@ -298,6 +298,8 @@ def test_a_failing_item_is_recorded_as_unchecked_and_does_not_stop_the_others(wo
     assert (run.status, run.outcome) == (RunStatus.SUCCEEDED, "failed")
     assert [item["outcome"] for item in run.output] == ["error", ItemOutcome.DONE]
     assert _results(survey, "title") == [("unresolved", UNCHECKED_DETAIL)]
+    # The collecting step's row says what it did; a reader need not know its name.
+    assert StepRun.system_queryset().get(run=run, node_key="unchecked").label == "1 check could not be completed"
 
     for _ in range(3):
         _refresh(world, survey)
