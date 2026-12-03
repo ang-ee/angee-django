@@ -120,14 +120,14 @@ test("routine history folds while waiting and record references link to the main
 
 test("form marks reveal the Timeline and highlight the inline decision card", async () => {
   render(<TimelineStory />);
-  await screen.findByRole("button", { name: "Unconfirmed: Name" });
-  expect(screen.getByRole("button", { name: "Unconfirmed: Name" }).closest("label")).toBeNull();
+  await screen.findByRole("button", { name: "Question open: Name" });
+  expect(screen.getByRole("button", { name: "Question open: Name" }).closest("label")).toBeNull();
   const current = screen.getByText("Review the record").closest("li")!;
   expect(current.getAttribute("aria-current")).toBe("step");
   expect(current.textContent).toContain("Current step");
   expect(screen.getByTestId("timeline-aside").getAttribute("data-state")).toBe("false:timeline.rail");
   expect(screen.getByRole("region", { name: "Confirm the name" }).className).toBeTruthy();
-  fireEvent.click(await screen.findByRole("button", { name: "Unconfirmed: Name" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Question open: Name" }));
   await waitFor(() => expect(document.querySelector('[data-decision="dcn_review"]')?.className).toContain("ring-2"));
 });
 

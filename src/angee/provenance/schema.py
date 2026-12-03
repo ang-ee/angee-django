@@ -139,6 +139,7 @@ class FieldProvenanceType:
 
     field: str
     authority: FactAuthority
+    source_kind: SourceKind
     origin: str
     cited: HistoryReferenceType | None
     statement_model: str
@@ -246,6 +247,7 @@ def field_provenance(record: StatementsMixin, actor: Any) -> list[FieldProvenanc
                 FieldProvenanceType(
                     field=name,
                     authority=cast(Any, row.fact_authority),
+                    source_kind=cast(Any, SourceKind(row.source_kind)),
                     origin=_statement_origin(row, actor),
                     cited=_statement_cited(row, actor),
                     statement_model=statement_model._meta.label,

@@ -90,7 +90,7 @@ mutation Revert($model: String!, $id: ID!, $changeset: ID!) {
 FIELD_PROVENANCE = """
 query FieldProvenance($model: String!, $id: ID!) {
   field_provenance(model: $model, id: $id) {
-    field authority origin cited { model id label } statement_model statement_id changeset_id
+    field authority source_kind origin cited { model id label } statement_model statement_id changeset_id
   }
 }
 """
@@ -518,6 +518,7 @@ def test_field_provenance_decorates_a_partys_stated_field_through_the_statement_
         {
             "field": "display_name",
             "authority": "CORRECTION",
+            "source_kind": "PERSON",
             "origin": f"Set by {record_display_label(person)}",
             "cited": None,
             "statement_model": "parties.PartyStatement",
