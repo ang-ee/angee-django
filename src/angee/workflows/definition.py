@@ -355,14 +355,24 @@ class PublishedContribution(BaseModel):
     """Authored routes of this fragment's nodes that a splice at one of its points rewrote."""
 
 
+ReadsAs = Literal["success", "neutral", "attention"]
+"""How a reader takes a run that ended with an outcome: done, done with nothing to show, or done and to be looked at."""
+
+
 class ResultBinding(BaseModel):
-    """A producer eligible to supply the terminal run result."""
+    """A producer eligible to supply the terminal run result.
+
+    ``reads_as`` says how a reader takes the run when it ends with this
+    result: ``success`` (the default), ``neutral`` when nothing came of it,
+    ``attention`` when it ended well but leaves something to look at.
+    """
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
     source: str = Field(alias="from")
     when: list[Outcome] | None = None
     outcome: Outcome | None = Field(default=None, alias="as")
     output: InputBinding | None = None
+    reads_as: ReadsAs = Field(default="success", exclude_if=lambda value: value == "success")
 
     def eligible(self, outcome: str) -> bool:
         """Require an explicit selection to report a producer's failure."""
@@ -427,6 +437,8 @@ class Definition(BaseModel):
     nodes: dict[NodeKey, Node] = Field(default_factory=dict)
     results: list[ResultBinding] = Field(default_factory=list)
     outcome_labels: dict[str, str] = Field(default_factory=dict)
+    outcome_reads_as: dict[str, ReadsAs] = Field(default_factory=dict, exclude_if=lambda reads: not reads)
+    """How a reader takes each run outcome that is not a plain success, frozen at publication."""
     blocks: tuple[str, ...] = ()
     points: dict[NodeKey, ExtensionPoint] = Field(default_factory=dict)
     contributions: tuple[PublishedContribution, ...] = ()
@@ -625,6 +637,10 @@ class Definition(BaseModel):
         """Name a terminal result using its published result vocabulary."""
         return self.outcome_labels.get(outcome) or outcome.replace("_", " ").capitalize()
 
+    def run_outcome_reads_as(self, outcome: str) -> ReadsAs:
+        """How a reader takes a run that ended with ``outcome``, as its publication froze it."""
+        return self.outcome_reads_as.get(outcome, "success")
+
     def published_document(self) -> dict[str, Any]:
         """Freeze reader labels with the validated graph and step outcome contracts."""
         document = self.model_dump(mode="json", by_alias=True)
@@ -637,6 +653,7 @@ class Definition(BaseModel):
                 node.implementation.available_outcomes(node.parsed_config).items()
             ))
         labels: dict[str, str] = {}
+        reads: dict[str, ReadsAs] = {}
         for result in self.results:
             node = self.node(result.source)
             for outcome in sorted(node.implementation.available_outcomes(node.parsed_config)):
@@ -644,7 +661,13 @@ class Definition(BaseModel):
                     label = (result.outcome.replace("_", " ").capitalize() if result.outcome
                              else self.node_outcome_label(result.source, outcome))
                     labels.setdefault(result.outcome or outcome, label)
+                    reads.setdefault(result.outcome or outcome, result.reads_as)
         document["outcome_labels"] = dict(sorted(labels.items()))
+        unusual = {outcome: read for outcome, read in sorted(reads.items()) if read != "success"}
+        if unusual:
+            document["outcome_reads_as"] = unusual
+        else:
+            document.pop("outcome_reads_as", None)
         return document
 
     def with_extensions(self, sourced: Sequence[SourcedWorkflowExtension]) -> Definition:

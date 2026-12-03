@@ -158,6 +158,8 @@ class WorkflowRunType(RecordReferenceNode):
     display_name: str = strawberry_django.field(
         resolver=AngeeNode.display_name, annotate=_RUN_LABEL, only=["created_at", "version_id"],
     )
+    workflow_name: str = strawberry_django.field(annotate=_RUN_LABEL, only=["version_id"])
+    """The run's workflow by name, readable with the run, as its own name carries it."""
     version: WorkflowVersionType | None = actor_scoped_to_one("version")
     parent_step: StepRunType | None = actor_scoped_to_one("parent_step")
     reprocess_of: WorkflowRunType | None = actor_scoped_to_one("reprocess_of")
@@ -183,6 +185,10 @@ class WorkflowRunType(RecordReferenceNode):
     outcome_label: str = strawberry_django.field(
         only=["outcome", "version_id"], prefetch_related=[_RUN_POLICY_VERSION],
     )
+    outcome_reads_as: str = strawberry_django.field(
+        only=["outcome", "version_id"], prefetch_related=[_RUN_POLICY_VERSION],
+    )
+    """How a reader takes the run's result: ``success``, ``neutral`` or ``attention``, as the workflow declares it."""
     error: str | None
     failure_reason: str | None = strawberry_django.field(only=["outcome", "error", "output"])
 
