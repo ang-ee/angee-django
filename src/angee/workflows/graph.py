@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from graphlib import TopologicalSorter
@@ -88,7 +88,7 @@ class StepRow(Protocol):
     def outcome(self) -> str: ...
 
     @property
-    def input(self) -> Any: ...
+    def map_items(self) -> Sequence[Any]: ...
 
     @property
     def output(self) -> Any: ...
@@ -253,7 +253,7 @@ class WorkflowGraph[N: NodeDeclaration = NodeDeclaration](BaseModel):
                 if (self.nodes[key].body is not None and parent.status == StepStatus.WAITING
                         and parent.waiting_kind == MAP_WAIT_KIND):
                     bodies = {row.map_index: row for row in rows if row.node_key == map_body_key(key)}
-                    total = len(parent.input["items"])
+                    total = len(parent.map_items)
                     open_count = sum(row.status not in terminal for row in bodies.values())
                     if len(bodies) == total and not open_count:
                         planned.append(PlannedNode(key, "ready", rank, existing=True))
@@ -299,7 +299,8 @@ class WorkflowGraph[N: NodeDeclaration = NodeDeclaration](BaseModel):
         outputs = self._outputs(rows)
         parent, separator, _ = key.partition(".")
         if separator:
-            outputs[ITEM_SOURCE] = next(row for row in rows if row.node_key == parent).input["items"][map_index]
+            map_row = next(row for row in rows if row.node_key == parent)
+            outputs[ITEM_SOURCE] = map_row.map_items[map_index]
         if node.input is not None:
             value = resolve_bindings(
                 node.input,
