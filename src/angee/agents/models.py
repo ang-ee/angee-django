@@ -21,7 +21,7 @@ from contextlib import AbstractAsyncContextManager, nullcontext
 from copy import copy
 from dataclasses import dataclass
 from datetime import datetime
-from itertools import islice
+from itertools import groupby, islice
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NotRequired, Protocol, Self, TypedDict, cast, overload
 
@@ -3365,26 +3365,78 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         """
 
         self.require_access("read", actor)
+        for _, position, update in self._project_updates(actor, after=after, inspection=False):
+            yield position, update
+
+    def acp_updates(self, actor: Any, *, after: int = 0) -> tuple[bool, list[tuple[int, int, dict[str, Any]]]]:
+        """Return the audience and visible updates with first and last raw journal offsets."""
+
+        actor = self.require_access("read", actor)
+        inspection = self.has_access("read__updates")
+        return inspection, list(self._project_updates(actor, after=after, inspection=inspection))
+
+    def _project_updates(
+        self, actor: Any, *, after: int, inspection: bool,
+    ) -> Iterator[tuple[int, int, dict[str, Any]]]:
         updates = self._retained_updates()
         calls: dict[str, str] = {}
-        for position, call, status, published in self._tool_updates(updates):
-            opening = call not in calls
-            safe_id = calls.setdefault(call, message_id(self.sqid, f"tool:{position}"))
+        for thinking, group in groupby(
+            enumerate(updates), key=lambda item: item[1].get("sessionUpdate") == "agent_thought_chunk",
+        ):
+            if thinking:
+                if inspection:
+                    yield from self._thought_run(group, after=after)
+                continue
+            for position, raw in group:
+                tool = self._tool_update(raw)
+                if tool is None:
+                    continue
+                call, status, published = tool
+                opening = call not in calls
+                safe_id = calls.setdefault(call, message_id(self.sqid, f"tool:{position}"))
+                if position < after:
+                    continue
+                update: dict[str, Any] = {
+                    "sessionUpdate": "tool_call" if opening else "tool_call_update",
+                    "toolCallId": safe_id,
+                    "status": status,
+                }
+                if opening:
+                    update["title"] = "Tool"
+                if inspection:
+                    tool_fields = ("title", "name", "kind", "rawInput", "rawOutput", "content", "locations")
+                    update.update({key: raw[key] for key in tool_fields if key in raw})
+                if sources := self._public_sources(published, actor):
+                    update["_meta"] = {PUBLIC_SOURCES_META: sources}
+                yield position, position, update
+
+        if self.status == TurnStatus.COMPLETED and self.text and after <= len(updates):
+            yield len(updates), len(updates), {
+                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": self.text},
+            }
+
+    @staticmethod
+    def _thought_run(
+        entries: Iterator[tuple[int, dict[str, Any]]], *, after: int,
+    ) -> Iterator[tuple[int, int, dict[str, Any]]]:
+        """Coalesce one contiguous run, retaining its identity across delivery batches."""
+
+        start = end = None
+        chunks: list[str] = []
+        for position, update in entries:
+            if start is None:
+                start = position
             if position < after:
                 continue
-            public: dict[str, Any] = {
-                "sessionUpdate": "tool_call" if opening else "tool_call_update",
-                "toolCallId": safe_id,
-                "status": status,
-            }
-            if opening:
-                public["title"] = "Tool"
-            if sources := self._public_sources(published, actor):
-                public["_meta"] = {PUBLIC_SOURCES_META: sources}
-            yield position, public
-        if self.status == TurnStatus.COMPLETED and self.text and after <= len(updates):
-            yield len(updates), {
-                "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": self.text},
+            content = update.get("content")
+            if isinstance(content, dict) and content.get("type") == "text":
+                text = content.get("text")
+                if isinstance(text, str) and text:
+                    chunks.append(text)
+                    end = position
+        if start is not None and end is not None:
+            yield start, end, {
+                "sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "".join(chunks)},
             }
 
     def _retained_updates(self) -> list[dict[str, Any]]:
@@ -3393,22 +3445,19 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         return type(self)._base_manager.using(self._state.db).values_list("updates", flat=True).get(pk=self.pk)
 
     @staticmethod
-    def _tool_updates(updates: Iterable[dict[str, Any]]) -> Iterator[tuple[int, str, str, Any]]:
-        """Read tool progress and source metadata explicitly published by completed calls."""
+    def _tool_update(update: dict[str, Any]) -> tuple[str, str, Any] | None:
+        """Parse tool progress and source metadata explicitly published by a completed call."""
 
-        for position, update in enumerate(updates):
-            kind = update.get("sessionUpdate")
-            call = update.get("toolCallId")
-            status = update.get("status")
-            if kind not in ("tool_call", "tool_call_update") or not isinstance(call, str):
-                continue
-            if status not in ("pending", "in_progress", "completed", "failed"):
-                continue
-            metadata = update.get("_meta")
-            sources = (
-                metadata.get(PUBLIC_SOURCES_META) if status == "completed" and isinstance(metadata, dict) else None
-            )
-            yield position, call, status, sources
+        kind = update.get("sessionUpdate")
+        call = update.get("toolCallId")
+        status = update.get("status")
+        if kind not in ("tool_call", "tool_call_update") or not isinstance(call, str):
+            return None
+        if status not in ("pending", "in_progress", "completed", "failed"):
+            return None
+        metadata = update.get("_meta")
+        sources = metadata.get(PUBLIC_SOURCES_META) if status == "completed" and isinstance(metadata, dict) else None
+        return call, status, sources
 
     @staticmethod
     def _source_references(references: Any) -> list[tuple[EvidenceReference, str]]:
@@ -3506,8 +3555,9 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
 
         session_key = EvidenceReference(model=session["model"], id=session["id"]).named_record
         candidates: dict[tuple[str, str], tuple[EvidenceReference, str]] = {}
-        for _, _, _, sources in self._tool_updates(self._retained_updates()):
-            if isinstance(sources, dict):
+        for update in self._retained_updates():
+            tool = self._tool_update(update)
+            if tool is not None and isinstance(sources := tool[2], dict):
                 for ref, label in self._source_references(sources.get("references")):
                     if ref.named_record != session_key:
                         candidates.setdefault(ref.named_record, (ref, label))

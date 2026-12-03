@@ -183,6 +183,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const endpointRef = React.useRef<AgentChatEndpoint | null>(null);
   const sessionRef = React.useRef(emptySession);
   const bindingRef = React.useRef<SessionBinding | null>(null);
+  const runtimeRef = React.useRef<AcpRuntime["runtime"] | null>(null);
   const operationRef = React.useRef<SessionOperation | null>(null);
   const optionsRef = useLatestRef(options);
   const pendingPermissions = React.useRef(new Map<number, { version: 1 | 2; resolve: (answer: RequestPermissionResponse) => void }>());
@@ -245,6 +246,9 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     bindingRef.current = binding;
     setActiveSessionId(binding.sessionId);
     setMessages([]);
+    // The native repository keeps previously seen branches after an adapter update.
+    // Replace it when the binding changes so old inspection details cannot be revisited.
+    runtimeRef.current?.thread.import({ messages: [] });
     setRecordOverride(null);
     resetSession();
     dismissPermissions();
@@ -350,10 +354,11 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       const delay = Math.min(1000 * 2 ** retry++, MAX_RECONNECT_MS);
       reconnectTimer = setTimeout(() => void connect(), delay);
     };
-    const connect = async (silent = false): Promise<void> => {
+    const connect = async ({ silent = false, accessChanged = false } = {}): Promise<void> => {
       if (readOnlyRef.current || optionsRef.current.agentId !== agentId) return;
       ++generation;
-      tearDown(true);
+      tearDown(!accessChanged);
+      if (accessChanged) bindSession({ ...bindingRef.current! });
       const currentGeneration = generation;
       const binding = bindingRef.current!;
       const current = () => active && generation === currentGeneration && !readOnlyRef.current
@@ -376,7 +381,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       if (!silent) {
         setStatus("connecting");
         setClient(null);
-        resetSession();
+        if (!accessChanged) resetSession();
       }
       setError(binding.unavailableId ? t("sessions.selectionUnavailable") : null);
       try {
@@ -421,6 +426,13 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
             } else {
               refreshSessionAccess(sessionId);
               void invalidateAuthoredQueries(queryClient, [AGENT_SESSION_MODEL]);
+              if (sessionId === bindingRef.current?.sessionId) {
+                replayLog = null;
+                // The server projects for the new grant. Drop the old log and
+                // generation before accepting any more transport callbacks.
+                void connect({ accessChanged: true });
+                return;
+              }
             }
             refreshRef.current();
             return;
@@ -489,7 +501,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
           const delay = expires - Date.now() - TOKEN_REFRESH_MARGIN_MS;
           if (!Number.isFinite(delay)) return;
           if (delay > MAX_TIMER_MS) refreshTimer = setTimeout(refresh, MAX_TIMER_MS);
-          else if (delay > 0) refreshTimer = setTimeout(() => void connect(connection.protocolVersion === 1), delay);
+          else if (delay > 0) refreshTimer = setTimeout(() => void connect({ silent: connection.protocolVersion === 1 }), delay);
         };
         refresh();
       } catch (caught) {
@@ -547,7 +559,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     const userText = textOf(message);
     const restoreComposer = () => {
       const binding = bindingRef.current;
-      const composer = runtimeRef.current.thread.composer;
+      const composer = runtimeRef.current?.thread.composer;
+      if (!composer) return;
       if (!composer.getState().text) composer.setText(userText);
       for (const attachment of message.attachments ?? []) {
         if (!composer.getState().attachments.some((item) => item.id === attachment.id)) {
@@ -751,7 +764,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
     },
     queue: client?.protocolVersion === 2 ? queue.adapter : undefined,
   });
-  const runtimeRef = useLatestRef(runtime);
+  runtimeRef.current = runtime;
   const loadMore = React.useCallback(() => {
     const query = queryRef.current;
     if (readOnlyRef.current || operationRef.current || !query.hasNextPage || query.isFetching) return;

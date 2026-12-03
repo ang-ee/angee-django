@@ -28,8 +28,11 @@ Home offers setup to people with write access. An active person needs Chat
 access to a running Angee to open a conversation. Angee's owner or a platform
 administrator can share Chat access. Call opens a new session. A reader or
 contributor can open a shared session from the same Django login. A session's
-inspector grant controls its raw execution data. Container chat requires
-platform-admin membership.
+Inspect access reveals emitted reasoning and named tool activity, including
+inputs and outputs, in live and replayed native chat. Other readers see tool
+progress and the settled reply. Source links require read access to the
+underlying records in either projection. Container chat requires platform-admin
+membership.
 [Agent permissions](permissions.zed)
 
 Session settings apply to one native conversation. The creator or an agent
