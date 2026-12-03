@@ -25,7 +25,7 @@ from channels.db import database_sync_to_async
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from rebac import evaluator_scope
+from rebac import evaluator_scope, permission_expression
 
 from angee.agents.models import TurnStatus
 from angee.agents.protocol import (
@@ -90,11 +90,16 @@ class _Delivery:
 @dataclass
 class _Attachment:
     session: Any
+    inspection: bool
     turns: dict[str, _Delivery] = field(default_factory=dict)
     pending: dict[str, Any] = field(default_factory=dict)
     state: tuple[str, str | None] | None = None
     config_options: list[dict[str, Any]] | None = None
-    inspection: bool | None = None
+
+    def update_inspection(self, inspection: bool) -> bool:
+        changed = self.inspection != inspection
+        self.inspection = inspection
+        return changed
 
     def observe(self, turn: Any) -> None:
         turn_id = str(turn.sqid)
@@ -337,7 +342,11 @@ class SessionAgent(ABC):
             session_id = str(session.sqid)
             if session_id in self.attachments and not replay and not current_state:
                 return
-            self.attachments.setdefault(session_id, _Attachment(session))
+            if session_id not in self.attachments:
+                inspection = await self._db(
+                    lambda: session.with_actor(self.user).has_access("inspect"), thread_sensitive=False,
+                )
+                self.attachments[session_id] = _Attachment(session, inspection)
             await self._restore(session_id, self._turn_batches(session_id), replay=replay)
             if current_state and session_id in self.attachments:
                 await self._report_state(session_id)
@@ -483,23 +492,28 @@ class SessionAgent(ABC):
             if not candidates:
                 return
             visible = await self._db(
-                lambda: set(self._sessions().filter(pk__in=candidates.values()).values_list("pk", flat=True)),
+                lambda: dict(
+                    self._sessions().filter(pk__in=candidates.values()).annotate(
+                        inspection=permission_expression(self.session_model, "inspect", actor=self.user),
+                    ).values_list("pk", "inspection")
+                ),
                 thread_sensitive=False,
             )
             for sid, pk in candidates.items():
                 if pk in visible:
-                    # This notification already invalidates the previous projection.
-                    self.attachments[sid].inspection = None
-                    await self._notify_access(sid, "changed")
+                    changed = self.attachments[sid].update_inspection(visible[pk])
+                    await self._notify_access(sid, "changed" if changed else None)
                     await self._report_configuration(sid)
                 else:
                     await self._revoke_attachment(sid)
 
-    async def _notify_access(self, session_id: str, access: str) -> None:
-        await self._update(session_id, {
-            "sessionUpdate": "session_info_update",
-            "_meta": {ANGEE_META_KEY: {"access": access}},
-        })
+    async def _notify_access(self, session_id: str, access: str | None) -> None:
+        """Refresh session access, marking changes that invalidate the transcript."""
+
+        update: dict[str, Any] = {"sessionUpdate": "session_info_update"}
+        if access is not None:
+            update["_meta"] = {ANGEE_META_KEY: {"access": access}}
+        await self._update(session_id, update)
 
     async def _revoke_attachment(self, session_id: str) -> None:
         attachment = self.attachments.pop(session_id, None)
@@ -521,9 +535,7 @@ class SessionAgent(ABC):
         except PermissionDenied:
             await self._revoke_attachment(session_id)
             return None
-        attachment = self.attachments[session_id]
-        previous, attachment.inspection = attachment.inspection, inspection
-        if previous is not None and previous != inspection:
+        if self.attachments[session_id].update_inspection(inspection):
             await self._notify_access(session_id, "changed")
         return updates
 
