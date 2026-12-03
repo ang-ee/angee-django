@@ -151,18 +151,17 @@ against the current content. It does not wait for whichever process records the
 results to finish. A consumer that needs "the process is done" gates on that
 process (a run, a verb), not on the checklist.
 
-The record's `target_read` and token are computed once per row; each item reads
-its latest row and checks only its evidence (`checklists/result#evidence_hidden`).
-That stands in for `read` only while the effective policy states
-`read = target_read - evidence_hidden` with every `target_read` arm walking an
-unfiltered `record`-backed relation (`read_decomposes`, read when the statement
-compiles); an override that breaks it makes each result check `read` instead.
+The record's token is computed once per row; each item reads its latest row and
+checks that the reader holds `checklists/result#read` on it. The rule states no
+part of `read` itself: the whole permission is the REBAC library's to compile,
+so an override of the policy is followed as it stands, and the library keeps
+its own rule for what it may assume about a permission that `read` excludes.
 
-The proof and the result scopes are built as the statement compiles, inside the
-policy snapshot REBAC pins for the fetch of a scoped queryset, so they read no
-revision of their own. Each status-bearing statement shares one revision guard,
+The reader's result scope is built once as the statement compiles, inside the
+policy snapshot REBAC pins for the fetch of a scoped queryset, so it reads no
+revision of its own. Each status-bearing statement shares one revision guard,
 however many records and checklist expressions it holds. Compiled outside such a
-fetch, each scope reads its own.
+fetch, the scope reads its own.
 
 These readers share the rule:
 - The `checklist_status`, `checklist_<category>` and `checklist_next_blocking`
