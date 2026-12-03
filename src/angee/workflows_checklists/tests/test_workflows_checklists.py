@@ -1016,6 +1016,29 @@ def test_a_sweep_leaves_out_the_records_its_model_does_not_offer(world: Any, mon
     assert (len(_runs(offered)), len(_runs(closed))) == (1, 0)
 
 
+def test_a_refresh_starts_nothing_for_a_record_its_model_no_longer_offers(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A refresh asked for while the record was offered and run after it left: the population decides for both."""
+
+    survey = world.survey()
+    _refresh(world, survey)
+    (first,) = _runs(survey)
+    monkeypatch.setattr(
+        Survey, "checklist_sweep_records", classmethod(lambda cls: cls._base_manager.exclude(basis_note="closed")),
+    )
+    _revise(survey, basis_note="closed", title="Harbour survey, closed")
+    _refresh(world, survey)
+    first.refresh_from_db()
+    # The run at the token it left is ended; nothing is started at the new one, and nothing recorded.
+    assert first.status == RunStatus.CANCELED and len(_runs(survey)) == 1
+    assert ChecklistResult._base_manager.filter(object_id=survey.pk).count() == 0
+
+    _revise(survey, basis_note="", title="Harbour survey, reopened")
+    _refresh(world, survey)
+    assert len(_runs(survey)) == 2
+
+
 @pytest.mark.parametrize("error", [RuntimeError("The record cannot be read."), ChecklistRunBusy("At work.")])
 def test_one_record_a_sweep_cannot_refresh_does_not_stop_the_others(
     world: Any, monkeypatch: pytest.MonkeyPatch, error: Exception,

@@ -140,6 +140,11 @@ def refresh_record(record: ChecklistRunSubject) -> bool:
     for it, since every item would be refused the same way, and its open runs
     are ended, because no token is that user's to check.
 
+    A record its model leaves out of ``checklist_sweep_records()`` gets no new
+    run and no result, whoever asked for the refresh: that population says
+    whose checklist may run, for a sweep and for one record alike. A run it
+    has open at another token is still ended.
+
     Call it outside a transaction, as the task does. The lock that orders
     refreshes is the database session's, which a caller's failed transaction
     could not release, and on SQLite it is seen by one process only; there the
@@ -184,13 +189,14 @@ def _refresh(record: Any) -> tuple[bool, list[int]]:
         return False, [run.pk for run in opened if not _end(run, principal)]
     if token is None:
         return True, []
+    offered = type(record).checklist_sweep_records().filter(pk=record.pk).exists()
     cap = settings.ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS
     # Read before the open runs: a run this refresh then misses was started with the key it would use.
     recent = list(history.order_by("-pk")[: cap * 2 + 1])
     opened = list(history.exclude(status__in=RunStatus.terminal_values()).order_by("pk"))
     current = any(_run_token(run) == token for run in opened)
     left = [run.pk for run in opened if _run_token(run) != token and not _end(run, principal)]
-    if not current:
+    if offered and not current:
         latest = results.objects.latest_results(record)
         waiting = [key for key in type(record).checklist().keys if key not in latest or latest[key].revision != token]
         # No run is open at this token, so a run started at it ended and left its waiting items without a result.

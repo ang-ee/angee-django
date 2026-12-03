@@ -149,12 +149,15 @@ class ChecklistRunSubject:
 
     @classmethod
     def checklist_sweep_records(cls) -> models.QuerySet[Any]:
-        """Return the records a sweep considers: every record, unless the model narrows it.
+        """Return the records whose checklist may run: every record, unless the model narrows it.
 
-        Leave out the records whose checklist must not run again, closed ones
-        say, by a condition on the record's own columns. The sweep reads the
-        result as the system, so return it unscoped, as the default does. The
-        default leaves out a record merged into another.
+        Leave out the records whose checklist must not run (again), closed
+        ones say, or one still being written, by a condition on the record's
+        own columns. A sweep selects from it, and a refresh of one record
+        starts no run for a record it leaves out, so a refresh asked for while
+        a record was in and run after it left starts nothing. It is read as the
+        system, so return it unscoped, as the default does. The default leaves
+        out a record merged into another.
         """
 
         return cast(Any, cls)._base_manager.canonical()

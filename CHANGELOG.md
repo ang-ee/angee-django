@@ -10,6 +10,13 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows_checklists`: **A refresh of one record honours the
+  records its model offers.** `checklist_sweep_records()` narrowed only the
+  sweep; a refresh of one record started a run whatever it said, so a
+  refresh asked for while a record was offered and run after it left (a
+  draft since posted) checked it again. It now starts no run and records
+  nothing for a record its model leaves out; a run open at another token is
+  still ended.
 - `angee.workflows_checklists`, `angee.checklists`: **A check reads before
   it takes its record's lock.** The record's lock is its owner's and may be
   wider than the record. An asking item computed its question's basis after
