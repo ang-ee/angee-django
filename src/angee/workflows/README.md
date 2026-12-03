@@ -55,6 +55,9 @@ tick recovers a failed or skipped wake.
 [`apply_proposals`](decision_steps.py) is the shared application path: as the run actor
 it sets fields through normal validated model saves, resolves relation sets through
 public identities, and invokes methods the model declares through `DecisionTargetMixin.decision_methods`.
+On a record that keeps [statements](../provenance/README.md), the fields a chosen
+action sets are the applying person's statement, whether or not a value changed,
+and cite the decision; an applying actor who is no person states nothing.
 It returns the sole selected outcome, or `done` for several distinct outcomes.
 Application and continuation share the worker's body transaction;
 failure rolls back record actions and retains final answers for operator retry.

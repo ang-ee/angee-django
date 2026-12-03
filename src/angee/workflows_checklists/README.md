@@ -89,6 +89,13 @@ what the answer changes. An answer that changes a record or a gated field its
 giver may not write, or names a related record they cannot read, is refused
 when it is given.
 
+On a record that keeps statements, an applied answer is that person's statement
+of every field it set, changed or not, and cites the decision; see
+[provenance](../provenance/README.md). The citation shows only to those who can
+read the decision. The framework's own schema lets its assignees, its requester
+and administrators read a decision, so a product whose record's readers should
+see where a value came from grants them read on the decisions that concern it.
+
 ## Refresh a record's checklist
 
 Call `record.refresh_checklist()` when a record is created and whenever

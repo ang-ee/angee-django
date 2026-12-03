@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.provenance`, `angee.workflows`: **An applied decision answer is its
+  giver's statement and cites the decision.** `StatementsMixin.save` takes
+  `statement_evidence`, cited by each statement the save asserts, and
+  `state_unchanged`, which asserts the aspects of the saved fields whether or
+  not a value changed. `apply_proposals` passes both, with the decision, when
+  the record it writes keeps statements, so a person's applied statement that
+  cites a decision is an override by that decision and one that cites nothing
+  is an edit by hand. The rows are normal-rank, as an edit's are. An applying
+  actor who is no person states nothing, as before. A reader who cannot read
+  the decision sees the statement without its citation.
 - `angee.workflows_checklists` (new), `angee.checklists`, `angee.decisions`, `angee.base`: **A record's
   checklist items can run in one workflow run per content token.** A model
   composes `ChecklistRunSubject`, names its check workflow and implements
