@@ -121,7 +121,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
   if (!open) {
     const withdrawn = verdict.success && verdict.output.length === 0;
     const supplied = v.safeParse(VerdictValuesSchema, decision.verdict_values);
-    const summary = <p ref={closedRef} tabIndex={-1} className={textRoleVariants({ role: "caption" })}>{decision.kind_label}{" · "}
+    const summary = <p ref={closedRef} tabIndex={-1} className={textRoleVariants({ role: detail ? "value" : "caption" })}>{decision.kind_label}{" · "}
       {!withdrawn && decision.answered_by ? <><span>{decision.answered_by.display_name}</span>{" · "}</> : null}<span>{withdrawn
       ? t("decision.withdrawn", { name: decision.answered_by?.display_name ?? t("decision.operator") })
       : supplied.success && verdict.success && proposal.success ? <>{t("decision.chose", { labels: "" })}{alternatives.filter((alternative) => verdict.output.includes(alternative.key)).map((alternative, index) =>
@@ -195,8 +195,14 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
         </div>
       </div>
       <DecisionContext context={context} reasonOnly />
+      {/* What the question is about comes before the choices: read, then decide. */}
+      {!compact ? <div className="mt-3">
+        <div className="flex min-w-0 flex-wrap gap-1">{decision.records.map((record) => record.record_id && record.record_id !== selfId && !inStep?.records.includes(record.record_id)
+          ? <span key={record.id}>{recordLink(record.record_id)}</span> : null)}</div>
+        <DecisionContext context={context} representedRecords={decision.records.flatMap((record) => record.record_id ? [record.record_id] : [])} />
+      </div> : null}
       {proposal.success ? <>
-        <div className="mt-3">{proposal.output.multiple ? <div role="group" aria-label={t("decision.multipleAlternatives")} className="grid gap-1.5">
+        <div className={cn("mt-3", !compact && "border-t border-border-subtle pt-3")}>{proposal.output.multiple ? <div role="group" aria-label={t("decision.multipleAlternatives")} className="grid gap-1.5">
           {alternatives.map((alternative) => {
             const selected = chosen.includes(alternative.key); const styles = radioGroupVariants();
             const id = `${domId}-${alternative.key}`;
@@ -218,12 +224,11 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
         {onEditField && editField ? <Button size="sm" variant="ghost" onClick={() => onEditField(editField)}>{t("decision.editOnForm")}</Button> : null}
         {actions}
       </div>
-      {decision.assignees.length ? <p className={cn(textRoleVariants({ role: "caption" }), "mt-2")}>{t("decision.mayAnswer", { names: decision.assignees.map(({ display_name }) => display_name).join(", ") })}</p> : null}
-      {!compact ? <div className="mt-3 border-t border-border-subtle pt-2">
-        <div className="flex min-w-0 flex-wrap gap-1">{decision.records.map((record) => record.record_id && record.record_id !== selfId && !inStep?.records.includes(record.record_id)
-          ? <span key={record.id}>{recordLink(record.record_id)}</span> : null)}</div>
-        <DecisionContext context={context} representedRecords={decision.records.flatMap((record) => record.record_id ? [record.record_id] : [])} />
-      </div> : null}
+      {/* Someone who cannot answer is told who can, never left with disabled choices and no reason. */}
+      {!canAnswer ? <p className={cn(textRoleVariants({ role: "meta" }), "mt-2")}>{decision.assignees.length
+        ? t("decision.waitingOn", { names: decision.assignees.map(({ display_name }) => display_name).join(", ") })
+        : t("decision.cannotAnswer")}</p>
+        : decision.assignees.length ? <p className={cn(textRoleVariants({ role: "caption" }), "mt-2")}>{t("decision.mayAnswer", { names: decision.assignees.map(({ display_name }) => display_name).join(", ") })}</p> : null}
     </section>
   </Card></DecisionProvider>;
 }
