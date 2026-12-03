@@ -620,15 +620,20 @@ test("a late current-view check cannot supply a verdict for a different selected
   const subject = { subject: "auth/user:usr_scout", subject_type: "auth/user", subject_relation: "" };
   let resolveFirst!: (read: { current_view: "READABLE" } & typeof subject) => void;
   const late = new Promise<{ current_view: "READABLE" } & typeof subject>((resolve) => { resolveFirst = resolve; });
-  const dataAccess = vi.fn(async ({ sessionId }: { sessionId: string }) =>
+  const dataAccess = vi.fn<NonNullable<AcpProviderOptions["dataAccess"]>>(async ({ sessionId }) =>
     sessionId === firstId ? late : { ...subject, current_view: "DENIED" as const });
-  const { Provider } = native(agent, { sessionBootstrap: { session_id: null }, dataAccess });
-  const chat = (sessionId: string) => <Provider><AgentChat agentId="agt-1" sessionId={sessionId} view={props.view} /></Provider>;
-  const connected = render(chat(firstId));
+  const { Provider } = native(agent, { sessionBootstrap: { session_id: firstId }, dataAccess });
+  render(<Provider><AgentChat agentId="agt-1" view={props.view} renderSessionNavigation={(sessions) =>
+    <button type="button" disabled={!sessions.ready} onClick={() => sessions.select(secondId)}>Open second conversation</button>
+  } /></Provider>);
   await waitFor(() => expect(dataAccess).toHaveBeenCalledWith({ sessionId: firstId, view: props.view }));
 
-  connected.rerender(chat(secondId));
+  const selectSecond = screen.getByRole<HTMLButtonElement>("button", { name: "Open second conversation" });
+  await waitFor(() => expect(selectSecond.disabled).toBe(false));
+  fireEvent.click(selectSecond);
+  await screen.findByText("Second answer");
   await screen.findByText("The agent cannot read this record.");
+  expect(dataAccess).toHaveBeenCalledWith({ sessionId: secondId, view: props.view });
   await act(async () => { resolveFirst({ ...subject, current_view: "READABLE" }); await late; });
   expect(screen.queryByText("The agent can read this record.")).toBeNull();
   expect(screen.getByText("The agent cannot read this record.")).toBeTruthy();
