@@ -91,14 +91,14 @@ live in code docstrings.
  once more, so the holder's commit sends that row again. The tick's
  recovery and its allowance are unchanged.
 - `angee.checklists`, `angee.workflows_checklists`: **A list of records
- reads its checklist details once per page.** The node projection read the
- page's statuses in one statement, but then resolved each row's cited
- records and asked each row what its items wait on, a handful of statements
- per row. Both are now read once for the page, and only when the query
- selects `items.evidence` or `items.waiting`; a list that shows statuses
- alone costs the one assessment statement. `ChecklistMixin` gains
- `checklist_waiting_page(records, actor=...)`, which the bridge answers for
- a whole page in a flat number of statements.
+  reads its checklist details once per page.** The node projection read the
+  page's statuses in one statement, but then resolved each row's cited
+  records and asked each row what its items wait on, a handful of statements
+  per row. Both are now read once for the page, and only when the query
+  selects `items.evidence` or `items.waiting`; a list that shows statuses
+  alone costs the one assessment statement. `ChecklistMixin` gains
+  `checklist_waiting_page(records, actor=...)`, which the bridge answers for
+  a whole page in a flat number of statements.
 - `angee.workflows_checklists`, `angee.checklists`: **A check reads before
   it takes its record's lock.** The record's lock is its owner's and may be
   wider than the record. An asking item computed its question's basis after
