@@ -228,6 +228,32 @@ An item records and asks only at the content token its run was started for.
 Every alternative of a question carries the outcome `done`. Only an item that
 ended `done` is finished; the run's output lists each item's outcome.
 
+## Act when the checks are complete
+
+The checklist owner sends `checklist_completed` when the last result commits.
+In a check run that is inside a step: the run is still open then, and an
+action its workflow's `blocks` names is still blocked. So when a record's
+check run ends, however it ends, the bridge asks the owner to announce again,
+after the run's last write has committed. The owner's test decides; a run
+that ended with the checklist incomplete announces nothing.
+
+A receiver therefore hears a token its run completed once while the run is
+open and again after it has ended. One whose work waits for the run returns
+the first time and acts the second:
+
+```python
+@receiver(checklist_completed, sender=Inspection)
+def summarise(sender, *, object_id, revision, **facts):
+    inspection = Inspection.system_queryset().get(pk=object_id)
+    if WorkflowRun.objects.blocking(inspection, "publish").exists():
+        return                                         # its check run is still open
+    ...
+```
+
+As for every receiver of that signal, its effect is idempotent by content.
+Nothing is read when a run ends while no subject model's completion has a
+receiver.
+
 ## Limits
 
 - **At most `ANGEE_WORKFLOW_MAP_CONCURRENCY` items of one run are unfinished at

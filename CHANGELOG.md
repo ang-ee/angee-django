@@ -10,6 +10,15 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `angee.workflows_checklists`: **A completed checklist is announced again
+  once its check run has ended.** The checklist owner announces when the
+  last result commits, which in a check run is inside a step: receivers were
+  told while the run was still open and what its workflow `blocks` was still
+  blocked, and nothing told them again. The bridge now receives the engine's
+  `run_state_changed` and, when the root run of a subject's check workflow
+  ends, asks the owner to announce through `announce_completion`. A receiver
+  whose work waits for the run returns the first time and acts the second; a
+  run that ends with the checklist incomplete announces nothing.
 - `angee.decisions`, `angee.workflows`, `angee.workflows_checklists`: **A
   declared decision method can say what its caller needs.** A model names a
   guard for a method in `DecisionTargetMixin.decision_guards`: a method with
