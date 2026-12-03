@@ -1672,7 +1672,11 @@ class RecordLinkType(AngeeNode):
         return cast(str | None, cast(Any, self).source_url)
 
     @strawberry_django.field(
-        only=["stream_id", "external_key", "source_payload"], select_related=["stream__integration"],
+        only=[
+            "stream_id", "external_key", "source_payload", "metadata",
+            "parent__external_key", "parent__source_payload", "parent__metadata",
+        ],
+        select_related=["stream__integration", "parent"],
     )
     def source_label(self) -> str:
         """Connector-owned human label, shared by record sources and failures."""

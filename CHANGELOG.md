@@ -18,6 +18,7 @@ live in code docstrings.
   could not render. `RecordLink.root_link` names the aggregate's root (its
   parent, or the link itself); Notion builds the URL from it, and the stream
   driver's re-read of due failures uses it instead of its own copy of the rule.
+  A child link without a label of its own reads as its root's page.
 - `angee.checklists`, `angee.workflows_checklists`, `@angee/checklists`: **A
   closed record keeps the checks it was decided on.** A posted bill's token
   moves on posting and the record is no longer checked, so every check read

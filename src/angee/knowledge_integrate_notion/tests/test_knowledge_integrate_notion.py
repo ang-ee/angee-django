@@ -863,6 +863,7 @@ def test_a_part_of_a_mapped_row_opens_the_row_page(bridge, api, source_binding):
 
     assert part.root_link == row and row.root_link == row
     assert part.source_url == row.source_url == f"https://www.notion.so/{UUID(row_id).hex}"
+    assert part.source_label == row.source_label == "Row"
 
 
 def test_mapping_import_reuses_identity_and_resolves_forward_reference(bridge, api, source_binding):

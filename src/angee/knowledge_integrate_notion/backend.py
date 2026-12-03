@@ -1338,8 +1338,13 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
         return notion_url(UUID(link.root_link.external_key))
 
     def source_label(self, link: Any) -> str:
-        """Project the retained Notion title through its existing payload schema."""
+        """Project the retained Notion title; a child link without one of its own reads as its root's page."""
 
-        if link.stream.key.startswith(_MAPPED_STREAM_PREFIX) or not link.source_payload:
-            return link.metadata.get("label") or super().source_label(link)
-        return NotionSnapshot.model_validate(link.source_payload).node.label
+        mapped = link.stream.key.startswith(_MAPPED_STREAM_PREFIX)
+        root = link.root_link
+        for candidate in (link,) if root is link else (link, root):
+            if not mapped and candidate.source_payload:
+                return NotionSnapshot.model_validate(candidate.source_payload).node.label
+            if label := candidate.metadata.get("label"):
+                return str(label)
+        return super().source_label(root)
