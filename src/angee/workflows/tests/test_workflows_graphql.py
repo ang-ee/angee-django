@@ -4,7 +4,6 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from billiard.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -398,7 +397,7 @@ def test_duplicate_retry_action_records_requesting_operator(schema, callers, reg
             """Finish only the explicitly retried attempt."""
             if ctx.attempt.number == 1:
                 ctx.begin_effect()
-                raise SoftTimeLimitExceeded()
+                raise TimeoutError()
             return ctx.done(ctx.input)
 
     register_step(UncertainStep)
