@@ -386,6 +386,6 @@ test("a cross-page heading link scrolls after the destination read finishes", as
   expect(screen.queryByRole("heading", { name: "Café Setup" })).toBeNull();
   revealDestination();
   const heading = await screen.findByRole("heading", { name: "Café Setup" });
-  expect(heading.id).toBe(`markdown-heading-${slug}`);
+  expect(heading.id).toMatch(new RegExp(`^markdown-heading-.+-${slug}$`));
   expect(scroll.mock.contexts).toContain(heading);
 });

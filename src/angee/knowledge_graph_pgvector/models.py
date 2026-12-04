@@ -8,7 +8,8 @@ from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField
-from django.db import models
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db import models, router
 from django_compose.models import Composable
 from pgvector.django import VectorField
 from rebac import current_actor, system_context
@@ -17,6 +18,7 @@ from angee.agents.models import InferenceModelUse
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.refs import RecordRefMixin
+from angee.knowledge_graph_pgvector.checks import require_database
 from angee.knowledge_graph_pgvector.constants import EMBEDDING_ROLE, PGVECTOR_BACKEND
 from angee.knowledge_graph_pgvector.managers import PassageEmbeddingManager, PassageManager
 from angee.knowledge_graph_pgvector.sources import (
@@ -84,6 +86,14 @@ class OptInSearchSelection(SearchSelection):
 
     def search_enabled(self) -> bool:
         return self.search_index_enabled
+
+    def clean(self) -> None:
+        if self.search_index_enabled:
+            try:
+                require_database(router.db_for_write(type(self), instance=self))
+            except ImproperlyConfigured as error:
+                raise ValidationError({"search_index_enabled": str(error)}) from error
+        super().clean()
 
     class Meta:
         abstract = True
@@ -260,7 +270,18 @@ class Passage(RecordRefMixin, AngeeDataModel, concrete=True):
 
         if not self.matches_source(source, declaration=declaration):
             raise ValueError("The passage is stale; its source has changed.")
-        return source.body[self.start : self.end] or source.title
+        return source.title if self.title_only else source.body[self.start : self.end]
+
+    @property
+    def title_only(self) -> bool:
+        """An empty stored body range carries title-only evidence."""
+
+        return self.start == self.end == 0
+
+    def locator(self, source: SourceSnapshot) -> SourceSection:
+        if self.title_only:
+            return SourceSection("title", 0, len(source.title))
+        return SourceSection(self.field, self.start, self.end, tuple(self.heading_path))
 
     def embedding_text(self, source: SourceSnapshot) -> str:
         prefix = " › ".join((source.title, *self.heading_path))

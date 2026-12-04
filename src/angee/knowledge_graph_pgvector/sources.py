@@ -143,7 +143,9 @@ class IndexRetry(TransientInferenceError):
     """A transient provider failure with a persisted, short-delay retry deadline."""
 
     def __init__(self, retry_at: datetime, error: TransientInferenceError) -> None:
-        super().__init__(retry_at, error)
+        super().__init__(str(error), diagnostic=error.diagnostic)
+        # Exception pickling reconstructs this subclass from its positional arguments.
+        self.args = (retry_at, error)
         self.retry_at = retry_at
         self.error = error
 

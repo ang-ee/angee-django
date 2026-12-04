@@ -33,21 +33,46 @@ needs an administrator to install `vector` before migrations. The
 prepare template1 because `--nomigrations` bypasses pre_migrate. Selecting and
 serving the pgvector backend requires PostgreSQL.
 
-Hosts own their native migrations. Preserve the addon label, passage source
-references and surviving passage and embedding rows when upgrading. Hosts
-retiring experimental graph storage should archive those tables before applying
-explicit removals, rename the opt-in field to preserve its values, and remove
-`extraction_model`, `extraction_deployment` and `kinds` keys from the stored
-embedding failure input on sources. The historical
-[generic source migration template](compose_migrations/knowledge_graph_pgvector/generic_sources.py)
-preserves passage identity when adopting older Page/Vault references.
-The [extraction retirement template](compose_migrations/knowledge_graph_pgvector/retire_extraction.py)
-and its Knowledge, Messaging and Parties companions perform the archived
-experiment's irreversible cutover while retaining embeddings and retry state.
-Run the host's native migration drift check across every composed app afterward:
-consumer subclasses can have their own historical models carrying the same
-selection and retry fields. Preserve their opt-in values with a rename and
-normalize their retained retry snapshots before removing extraction fields.
+Hosts own their native migrations. Archive the pre-upgrade database before
+retiring graph storage. Pin each copied migration's placeholder dependencies to
+the host's explicit leaves and keep the copy in its native history.
+
+### Published Page/Vault schema
+
+If `Passage` has `page` and `source_vault_id`, copy the
+[Page graph retirement](compose_migrations/knowledge_graph_pgvector/retire_page_graph.py)
+into the pgvector history and the
+[Vault retirement](compose_migrations/knowledge/retire_extraction.py) into the
+Knowledge history. Pin the Vault retirement's pgvector dependency to the
+copied Page graph retirement. The upgrade adopts the passage source and
+namespace, preserves passage and embedding IDs, and removes the graph tables,
+Passage extraction fields and live and historical Vault extraction selection.
+
+After copying both migrations, author the remaining schema changes with the
+host's native `makemigrations`, review them, and apply the plan with `migrate`.
+The new Channel and Party opt-ins default to disabled. Page retry snapshots
+remain as recorded. Old embeddings lack deployment provenance, so their
+deployment fields start empty and the current indexer reconciles them before
+current evidence can be served.
+
+### Experimental generic-source schema
+
+If `Passage` already has generic source references and the experimental
+extraction fields, use the
+[generic graph retirement](compose_migrations/knowledge_graph_pgvector/retire_extraction.py),
+the Vault retirement above, and its
+[Messaging](compose_migrations/messaging/retire_extraction.py) and
+[Parties](compose_migrations/parties/retire_extraction.py) companions.
+These migrations preserve existing embedding deployment identities and rename
+`graph_index_enabled` to `search_index_enabled` to keep live and historical
+opt-ins. They remove `extraction_model`, `extraction_deployment` and `kinds`
+from retained embedding failures.
+
+Run the host's native migration drift check across every composed app.
+Experimental consumer subclasses can have their own historical models carrying
+the selection and retry fields. Preserve their opt-in values with a rename
+and normalize retained retry snapshots before removing extraction fields.
+Restore the archived database if a rollback is needed.
 
 ## Incremental indexing
 

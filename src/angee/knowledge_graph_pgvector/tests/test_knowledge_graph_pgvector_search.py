@@ -127,6 +127,35 @@ def test_passage_source_predicates_stay_actor_bound_under_lazy_system_read(passa
         assert search("Alpha").hits == ()
 
 
+def test_public_title_only_passage_cites_the_title_text(passage_records):
+    owner = passage_records.owner
+    title = "Lighthouse rendezvous é"
+    with system_context(reason="tests.pgvector.title_only"):
+        party = Party.objects.create(display_name=title, owner=owner, search_index_enabled=True)
+    rebuild_source(party)
+
+    schema = GraphQLSchemas.from_discovery().build("console")
+    result = result_data(execute_schema(
+        schema,
+        """query {
+          search_sources(query: "Lighthouse rendezvous") {
+            hits { citation { id title } field text start end }
+            failures { message }
+          }
+        }""",
+        {},
+        user=owner,
+    ))["search_sources"]
+    assert result["failures"] == []
+    assert result["hits"] == [{
+        "citation": {"id": str(party.sqid), "title": title},
+        "field": "title",
+        "text": title,
+        "start": 0,
+        "end": len(title),
+    }]
+
+
 def test_source_search_ranks_hits_without_adding_linked_pages(passage_records):
     records = passage_records
     with actor_context(records.owner):

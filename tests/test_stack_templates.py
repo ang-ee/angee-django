@@ -1231,6 +1231,7 @@ def test_project_template_addon_profiles_and_workspace_dirs() -> None:
         "angee.proposals",
         "angee.proposals_work",
         "angee.portfolio",
+        "angee.storage_integrate_iphone",
         # Top-level bridge web fragments: CI typechecks them against the full profile's documents.
         "angee.messaging_integrate_whatsapp",
         "angee.messaging_integrate_telegram",
@@ -1238,6 +1239,7 @@ def test_project_template_addon_profiles_and_workspace_dirs() -> None:
         "example.notes",
     ):
         assert app in full["INSTALLED_APPS"]
+    assert "angee.integrate_iphone" not in full["INSTALLED_APPS"]
     assert "ANGEE_ADDON_DIRS" not in full
     base_ws = _render_project_settings(framework_workspace=True)
     assert "ANGEE_ADDON_DIRS" not in base_ws

@@ -83,6 +83,7 @@ from angee.base.querysets import (
     AngeeUnscopedQuerySet,
     MergeableQuerySet,
     MergeableUnscopedQuerySet,
+    by_key,
     query_batch_size,
     row_lock_queryset,
 )
@@ -100,8 +101,11 @@ from angee.jobs.timeouts import task_claim_lease
 from angee.messaging.authorship import (
     PART_CONTENT_FIELDS,
     _assemble_new_content,
+    clear_locked_author_proof,
     invalidate_author_proof,
     lock_content_files,
+    lock_content_messages,
+    part_parent_messages,
 )
 from angee.messaging.backends import (
     DeliveryOutcome,
@@ -5547,56 +5551,108 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
 class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
     """Serialize Part collection mutations with native Message authorship."""
 
+    BODY_FIELDS = frozenset({"message", "parent", "position", "role", "type", "fragment"})
+
     def update(self, **kwargs: Any) -> int:
-        if PART_CONTENT_FIELDS.isdisjoint(kwargs):
+        if self.query.is_sliced or self.query.combinator or PART_CONTENT_FIELDS.isdisjoint(kwargs):
             return super().update(**kwargs)
 
         def related_key(name: str) -> Any:
-            value = kwargs.get(name, kwargs.get(f"{name}_id", models.F(f"{name}_id")))
+            value = kwargs.get(name, kwargs.get(f"{name}_id"))
             if isinstance(value, models.Model):
                 value = value.pk
             return value if hasattr(value, "resolve_expression") else models.Value(
                 value, output_field=self.model._meta.pk,
             )
 
+        columns = ("pk", "message_id", "parent_id", "file_id")
+        requested = {
+            f"proof_{name}": related_key(name) for name in ("message", "parent", "file")
+            if name in kwargs or f"{name}_id" in kwargs
+        }
+        projection = self.order_by("pk").values(*columns)
+        locks = row_lock_queryset(self.model).using(self.db).order_by("pk")
+
         with transaction.atomic(using=self.db):
-            selected = list(self.order_by().annotate(
-                proof_message=related_key("message"),
-                proof_parent=related_key("parent"),
-                proof_file=related_key("file"),
-            ).values("pk", "message_id", "parent_id", "file_id", "proof_message", "proof_parent", "proof_file"))
-            if "file" in kwargs or "file_id" in kwargs:
-                lock_content_files(
-                    using=self.db,
-                    file_ids=(row["proof_file"] for row in selected if row["proof_file"] != row["file_id"]),
-                )
-            invalidate_author_proof(
-                using=self.db,
-                message_ids=(key for row in selected for key in (row["message_id"], row["proof_message"])),
-                parent_ids=(key for row in selected for key in (row["parent_id"], row["proof_parent"])),
-            )
-            if not selected:
-                return 0
-            for name in ("message", "parent", "file"):
-                for argument in (name, f"{name}_id"):
-                    if hasattr(kwargs.get(argument), "resolve_expression"):
-                        relation = self.model._meta.get_field(name)
-                        if not isinstance(relation, models.ForeignKey):
-                            raise TypeError(f"{self.model._meta.label}.{name} must be a foreign key.")
-                        target_field = relation.target_field
-                        kwargs[argument] = models.Case(*[
-                            models.When(
-                                pk=row["pk"],
-                                then=models.Value({
-                                    "message": row["proof_message"],
-                                    "parent": row["proof_parent"],
-                                    "file": row["proof_file"],
-                                }[name], output_field=target_field),
-                            )
-                            for row in selected
-                        ], output_field=target_field)
-            selected_rows = self.filter(pk__in=[row["pk"] for row in selected])
-            return super(_PartContentWrites, selected_rows).update(**kwargs)
+            # Volatile assignments belong to the initial selection. Retry only the stored owners.
+            proposals = {row["pk"]: row for row in projection.annotate(**requested)}
+            selected = {pk: {name: row[name] for name in columns} for pk, row in proposals.items()}
+
+            def proposed_id(row: dict[str, Any], name: str) -> Any:
+                return proposals[row["pk"]].get(f"proof_{name}", row[f"{name}_id"])
+
+            while selected:
+                with transaction.atomic(using=self.db):
+                    parent_ids = {
+                        key for row in selected.values() for key in (row["parent_id"], proposed_id(row, "parent"))
+                        if key is not None
+                    }
+                    parents = part_parent_messages(using=self.db, parent_ids=parent_ids)
+                    if "proof_file" in requested:
+                        lock_content_files(
+                            using=self.db,
+                            file_ids=(
+                                proposals[pk]["proof_file"] for pk, row in selected.items()
+                                if proposals[pk]["proof_file"] != row["file_id"]
+                            ),
+                        )
+                    message_ids = set(parents.values())
+                    message_ids.update(
+                        key for row in selected.values() for key in (row["message_id"], proposed_id(row, "message"))
+                    )
+                    proved = lock_content_messages(using=self.db, message_ids=message_ids)
+                    for batch in by_key(locks, sorted(selected.keys() | parent_ids)):
+                        list(batch.values_list("pk", flat=True))
+                    current = {
+                        row["pk"]: row for batch in by_key(projection, list(selected)) for row in batch
+                    }
+                    if current != selected or part_parent_messages(using=self.db, parent_ids=parent_ids) != parents:
+                        # Release stale locks before retrying with the refreshed owner set.
+                        transaction.set_rollback(True, using=self.db)
+                        selected = current
+                        continue
+                    clear_locked_author_proof(using=self.db, proved=proved)
+                    return self._update_locked_content(selected, kwargs, proposals)
+        return 0
+
+    def _update_locked_content(
+        self, selected: dict[Any, dict[str, Any]], fields: dict[str, Any], proposals: dict[Any, dict[str, Any]],
+    ) -> int:
+        """Apply verified relation values and publish the affected message bodies once."""
+
+        relations = {}
+        for name in ("message", "parent", "file"):
+            for argument in (name, f"{name}_id"):
+                if hasattr(fields.get(argument), "resolve_expression"):
+                    relation = self.model._meta.get_field(name)
+                    if not isinstance(relation, models.ForeignKey):
+                        raise TypeError(f"{self.model._meta.label}.{name} must be a foreign key.")
+                    relations[argument] = (f"proof_{name}", relation.target_field)
+        publish = self.BODY_FIELDS.intersection(name.removesuffix("_id") for name in fields)
+        stored = self.model._base_manager.using(self.db)
+        messages = set()
+        count = 0
+        for ids in batched(selected, query_batch_size(self, width=1 + 2 * len(relations))):
+            updates = dict(fields)
+            for argument, (column, target) in relations.items():
+                updates[argument] = models.Case(*(
+                    models.When(pk=pk, then=models.Value(proposals[pk][column], output_field=target))
+                    for pk in ids
+                ), output_field=target)
+            rows = self.filter(pk__in=ids)
+            changed = super(_PartContentWrites, rows).update(**updates)
+            count += changed
+            if changed and publish:
+                messages.update(selected[pk]["message_id"] for pk in ids)
+                messages.update(stored.filter(pk__in=ids).values_list("message_id", flat=True))
+        if messages:
+            message_model = self.model.message.field.related_model
+            assert message_model is not None
+            owners = message_model._base_manager.using(self.db).order_by("pk")
+            for batch in by_key(owners, sorted(messages)):
+                for message in batch:
+                    publish_change(message, action="update", update_fields=("parts",), broadcast=False)
+        return count
 
     def delete(self) -> tuple[int, dict[str, int]]:
         with transaction.atomic(using=self.db):
@@ -5637,36 +5693,6 @@ PartUnscopedManager = AngeeUnscopedManager.from_queryset(PartUnscopedQuerySet)
 
 class PartQuerySet[PartT: Part](_PartContentWrites[PartT], AngeeQuerySet[PartT]):
     """Chainable read scopes for message body parts."""
-
-    BODY_FIELDS = frozenset({"message", "parent", "position", "role", "type", "fragment"})
-
-    def update(self, **fields: Any) -> int:
-        """Publish both parents of each changed Part, including native bulk-update batches."""
-
-        if self.query.is_sliced or self.query.combinator or not (
-            self.BODY_FIELDS.intersection(name.removesuffix("_id") for name in fields)
-        ):
-            return super().update(**fields)
-        limit = query_batch_size(self)
-        stored = self.model._base_manager.using(self.db)
-        message_model = self.model.message.field.related_model
-        assert message_model is not None
-        count = 0
-        with transaction.atomic(using=self.db):
-            eligible = self.scoped_for_aggregate()
-            old = eligible.order_by("pk").select_for_update().values_list("pk", "message_id")
-            for batch in batched(old.iterator(chunk_size=limit), limit):
-                ids, parents = zip(*batch, strict=True)
-                selected = self.filter(pk__in=ids)
-                changed = super(PartQuerySet, selected).update(**fields)
-                count += changed
-                if not changed:
-                    continue
-                messages = set(parents)
-                messages.update(stored.filter(pk__in=ids).values_list("message_id", flat=True))
-                for message in message_model._base_manager.using(self.db).filter(pk__in=messages).order_by("pk"):
-                    publish_change(message, action="update", update_fields=("parts",), broadcast=False)
-        return count
 
     def inbox(self) -> Self:
         """Return the parts of ``MessageQuerySet.inbox`` messages.

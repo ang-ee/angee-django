@@ -9,7 +9,7 @@ from itertools import batched
 from typing import TYPE_CHECKING, Any, Self
 
 from django.apps import apps
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied
 from django.db import connections, models, transaction
 from django.db.models.functions import Coalesce, JSONArray
 from django.utils import timezone
@@ -376,6 +376,10 @@ class PassageManager[T: Passage](_PassageManager[T]):
     def reconcile(self, *, vault_id: int | None = None, namespace: SourceKey | None = None) -> int:
         """Recheck bounded batches of live sources and collect unused vectors."""
 
+        try:
+            require_database(self.db)
+        except ImproperlyConfigured:
+            return 0
         count = 0
         with system_context(reason="knowledge_graph_pgvector.reconcile"):
             for cls in search_source_models():

@@ -321,7 +321,10 @@ def search(
     limit = max(0, min(first, MAX_SEARCH_PAGE_SIZE))
     if not limit or not query.strip():
         return SourceSearchResult()
-    require_database()
+    try:
+        require_database()
+    except ImproperlyConfigured as error:
+        return SourceSearchResult(failures=(SourceSearchFailure(PGVECTOR_BACKEND, "database", str(error)),))
     scope = _readable_scope(source_models=source_models, vault_ids=vault_ids)
     arms, failures, truncated = _direct_arms(
         scope, query, first=_candidate_limit(limit),
@@ -338,6 +341,7 @@ def search(
         if not row.matches_source(snapshot, declaration=declaration):
             continue
         citation = SourceCitation.from_snapshot(snapshot)
+        locator = row.locator(snapshot)
         hits.append(
             SourceHit(
                 str(row.sqid),
@@ -345,10 +349,10 @@ def search(
                 snapshot.kind,
                 citation,
                 row.text(snapshot, declaration=declaration),
-                row.field,
-                tuple(row.heading_path),
-                row.start,
-                row.end,
+                locator.field,
+                locator.heading_path,
+                locator.start,
+                locator.end,
             )
         )
     return SourceSearchResult(
@@ -380,12 +384,9 @@ def _page_results(
             declaration = scope.sources[row.source_content_type_id]
             if snapshot is None or not row.matches_source(snapshot, declaration=declaration):
                 continue
-            fields = {
-                "heading_path": tuple(row.heading_path),
-                "start": row.start,
-                "end": row.end,
-                "text": row.text(snapshot, declaration=declaration),
-            }
+            fields = {"text": row.text(snapshot, declaration=declaration)}
+            if not row.title_only:
+                fields.update(heading_path=tuple(row.heading_path), start=row.start, end=row.end)
         hits.append(RetrievalHit(page=page, rank=len(hits) + 1, score=hit.score, **fields))
         if len(hits) == first:
             break
