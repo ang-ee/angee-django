@@ -53,7 +53,7 @@ class ExtractionRequestConfig(BaseModel):
 
 
 class ExtractionConfig(BaseModel):
-    """Bounded page acquisition settings."""
+    """Bounds for file pages and text from all acquired sources."""
 
     model_config = ConfigDict(extra="forbid")
     max_pages: int = Field(default=10, ge=1, le=100)
@@ -184,22 +184,28 @@ def prepare_pages(
     actor: Any,
     heartbeat: Callable[[], None],
 ) -> PreparedDocument:
-    """Read verified sources, prefer native text, and rasterize only missing text."""
+    """Read verified sources, keeping body fragments as text carriers without file pages."""
     snapshots: list[SourceSnapshot] = []
     parts: list[DocumentPart] = []
     pages: list[PageCarrier] = []
     holds: list[str] = []
     limit, text_limit, dpi, max_edge = config.max_pages, config.max_text_bytes, config.dpi, config.max_edge
+    max_source_bytes = settings.ANGEE_EXTRACTION_MAX_BYTES
+    message_bytes = text_bytes = 0
     for position, row in enumerate([*files, *message_parts]):
         heartbeat()
+        part_start = len(parts)
         is_file = position < len(files)
         if is_file:
-            content = row.read_verified(max_bytes=settings.ANGEE_EXTRACTION_MAX_BYTES)
+            content = row.read_verified(max_bytes=max_source_bytes)
             digest, mime = str(row.content_hash), str(row.mime_type.mime_type)
         else:
             if row.fragment is None:
                 raise ValidationError("A message source requires a retained text fragment.")
             content = str(row.fragment.text).encode()
+            message_bytes += len(content)
+            if message_bytes > max_source_bytes:
+                raise ValidationError("Message sources exceed their byte limit.")
             digest, mime = str(row.fragment.hash), str(row.type)
         if not is_file and hashlib.sha256(content).hexdigest() != digest:
             raise ValidationError("Document source bytes changed.")
@@ -225,7 +231,8 @@ def prepare_pages(
                 parser.feed(text)
                 text = "\n".join(parser.chunks)
             parts.append(text_part(position, 0, text, "native_text"))
-            pages.append(PageCarrier(source_position=position, page_position=0))
+            if is_file:
+                pages.append(PageCarrier(source_position=position, page_position=0))
         elif mime == "application/pdf":
             with pdfium.PdfDocument(content) as document:
                 if len(document) + len(pages) > limit:
@@ -251,7 +258,8 @@ def prepare_pages(
                 pages.append(_raster(image, row, position, 0, dpi, max_edge, actor))
         else:
             holds.append(f"unsupported_media_type:{position}")
-        if len(pages) > limit or sum(len(json.dumps(p.value).encode()) for p in parts) > text_limit:
+        text_bytes += sum(len(json.dumps(part.value).encode()) for part in parts[part_start:])
+        if len(pages) > limit or text_bytes > text_limit:
             raise ValidationError("Document exceeds its page or text limit.")
     carriers = []
     for part in parts:
