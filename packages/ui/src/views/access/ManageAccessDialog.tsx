@@ -306,7 +306,11 @@ function PeopleContents({
       <div className={ACCESS_SECTION_HEADING_CLASS}>{t("access.people")} · {people.length}</div>
       {fetching && people.length === 0 ? <div className="grid gap-2" aria-label={t("access.people")}>
         <Skeleton className="h-10 w-full" /><Skeleton className="h-10 w-full" />
-      </div> : people.length === 0 ? <InlineEmpty label={t("access.noReaders")} /> : people.map((person, index) => {
+      </div> : people.length === 0 ? (
+        // People lists person readers only; a direct share to a group or a service account
+        // still shows below, so "No readers yet" would be false there.
+        entries.length > 0 ? null : <InlineEmpty label={t("access.noReaders")} />
+      ) : people.map((person, index) => {
         return <div key={person.subject || `${person.roleId}:${index}`} className="flex items-center gap-3 border-b border-border-subtle py-2 last:border-b-0">
           <span aria-hidden="true" className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-sheet-2 font-semibold">
             {person.label.charAt(0).toUpperCase()}

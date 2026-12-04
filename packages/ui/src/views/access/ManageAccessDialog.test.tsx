@@ -200,6 +200,15 @@ test("a direct-only grant revokes through the direct share owner", async () => {
   await waitFor(() => expect(onRevoke).toHaveBeenCalledExactlyOnceWith(direct));
   expect(onRemovePerson).not.toHaveBeenCalled();
   expect(screen.getByText("editor")).toBeTruthy();
+  // The direct share is a reader, though not a person: the People list does not call the record unread.
+  expect(screen.queryByText("No readers yet.")).toBeNull();
+});
+
+test("People says there are no readers only while nothing is shared directly", () => {
+  render(<ManageAccessDialog open onOpenChange={vi.fn()} targetIds={["one"]}
+    grantable={[]} entries={[]} fetching={false} error={null} onRetry={vi.fn()}
+    onGrant={vi.fn()} onRevoke={vi.fn()} people={[]} />);
+  expect(screen.getByText("No readers yet.")).toBeTruthy();
 });
 
 test("the People add choice uses a declared relation label and retains the relation id", async () => {

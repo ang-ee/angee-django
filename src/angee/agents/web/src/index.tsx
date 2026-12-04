@@ -66,6 +66,11 @@ const agents = defineBaseAddon({
   dashboardWidgetKinds: [angeeWidget],
   menus: agentsMenu,
   i18n: { agents: enAgentsMessages },
+  // Data-access verdicts, prefixed so they claim no generic status word.
+  statusTones: {
+    agent_access_readable: "success", agent_access_denied: "warning",
+    agent_access_restricted: "warning", agent_access_failed: "danger",
+  },
   forms: { "agents.InferenceProvider": inferenceProviderForm },
   icons: {
     // `agent` is a shared glyph owned by the base icon registry — reference it, don't
@@ -79,12 +84,16 @@ const agents = defineBaseAddon({
     "inference-model": Box,
   },
   containers: {
-    "shell#drawers-right": {
-      "agents.chat": {
-        sequence: 10,
-        content: { title: "Agents", icon: "agent", render: () => <AgentDrawer /> },
+    "shell#drawers-right": [
+      {
+        "agents.chat": {
+          sequence: 10,
+          content: { title: "Agents", icon: "agent", render: () => <AgentDrawer /> },
+        },
       },
-    },
+      // The Sessions page is already a full chat; a second chat drawer beside it only duplicates it.
+      { when: { route: ["agents.sessions", "agents.session"] }, except: ["agents.chat"] },
+    ],
   },
 });
 

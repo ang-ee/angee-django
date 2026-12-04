@@ -208,7 +208,20 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       return next && next !== pageParam && !pageParams.includes(next) ? next : undefined;
     },
   };
-  const navigationAvailable = client?.canList === true && client.canRestore;
+  // A session switch reconnects; keep the last connection's list capability so the
+  // cached list stays mounted instead of collapsing to the live-session placeholder.
+  // Only a reconnect in progress borrows it: a failed connection drops it, so the rail shows
+  // the error and retry instead of a list that never becomes ready.
+  const [lastNavigation, setLastNavigation] = React.useState<{ agentId: string; available: boolean } | null>(null);
+  const clientNavigation = client ? client.canList && client.canRestore : undefined;
+  if (clientNavigation !== undefined && (lastNavigation?.agentId !== agentId || lastNavigation.available !== clientNavigation)) {
+    setLastNavigation({ agentId, available: clientNavigation });
+  } else if (clientNavigation === undefined && lastNavigation !== null && status === "error") {
+    setLastNavigation(null);
+  }
+  // View As tears the transport down on purpose; its preview must not list the real user's sessions.
+  const navigationAvailable = !readOnly && (clientNavigation
+    ?? (lastNavigation?.agentId === agentId && lastNavigation.available));
   const sessionQuery = useInfiniteQuery({
     ...listOptions,
     subscribed: showSessions && !readOnly,
@@ -679,7 +692,13 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
       }
       const result = await response;
       if (!operationIsCurrent(operation)) return;
-      if (result.messageId !== undefined) setMessages((log) => reconcileUserMessage(log, optimisticId, result.messageId));
+      if (result.messageId !== undefined) {
+        setMessages((log) => reconcileUserMessage(log, optimisticId, result.messageId));
+        // The server titles a session from its first prompt: refresh only while the listed row is untitled.
+        const listed = queryClient.getQueryData<{ pages: SessionListPage[] }>(queryKey)?.pages
+          .flatMap((page) => page.sessions).find((item) => item.sessionId === sessionId);
+        if (!listed?.title) refreshRef.current();
+      }
       else setMessages((log) => settleLog(log, result.stopReason, result.failureMessage || t("chat.turnFailed"), t("chat.turnStopped"), optimisticId));
     } catch {
       if (operationIsCurrent(operation)) failDelivery();
@@ -689,7 +708,7 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
         if (connection.protocolVersion === 1) { setV1Running(false); dismissPermissions(); refreshRef.current(); }
       }
     }
-  }, [actionsRef, agentId, beginOperation, createSession, dismissPermissions, finishOperation, operationIsCurrent, optionsRef, publishCreated, readOnlyRef, renderPrompt, setMessages, setRecordOverride, t, viewRef]);
+  }, [actionsRef, agentId, beginOperation, createSession, dismissPermissions, finishOperation, operationIsCurrent, optionsRef, publishCreated, queryClient, queryKey, readOnlyRef, refreshRef, renderPrompt, setMessages, setRecordOverride, t, viewRef]);
   const onCancel = React.useCallback(async (): Promise<void> => {
     const connection = connectionRef.current;
     const binding = bindingRef.current;
@@ -812,7 +831,8 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const currentCwd = activeSessionId === null ? undefined : binding?.cwd;
   const sessions = React.useMemo<AcpSessionNavigation>(() => ({
     currentId: activeSessionId, currentCwd, native: nativeSession, unavailableId, available: navigationAvailable,
-    ready: ready && !operationPending, canCreate: canStart, items: sessionQuery.data?.pages.flatMap((page) => page.sessions) ?? [],
+    // The endpoint grants creation; `ready` only disables the button, so it stays put across reconnects.
+    ready: ready && !operationPending, canCreate: endpoint?.can_start === true, items: sessionQuery.data?.pages.flatMap((page) => page.sessions) ?? [],
     loading: sessionQuery.isFetching && !sessionQuery.data,
     hasMore: navigationAvailable && sessionQuery.hasNextPage, fetching: sessionQuery.isFetching,
     loadMore,

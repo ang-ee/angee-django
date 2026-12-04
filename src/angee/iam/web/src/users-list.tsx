@@ -10,6 +10,8 @@ export const USER_MODEL = "iam.User";
  */
 export const USER_LIST_COLUMNS = {
   "iam.username": { sequence: 10, content: <Column field="username" /> },
+  // First and last name: a service account's username is generated; its name tells what it serves.
+  "iam.full-name": { sequence: 15, content: <Column field="full_name" /> },
   "iam.email": { sequence: 20, content: <Column field="email" /> },
   "iam.is-staff": { sequence: 30, content: <Column field="is_staff" /> },
   "iam.is-active": { sequence: 40, content: <Column field="is_active" /> },

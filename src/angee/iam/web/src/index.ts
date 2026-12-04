@@ -31,7 +31,7 @@ export {
   IAM_LOGIN_BACKGROUND_IMAGE_URLS,
   type IamLoginPageProps,
 } from "./IamLoginPage";
-export { ShareAccessTarget } from "./ShareAccessTarget";
+export { ShareAccessTarget, ShareRecordButton } from "./ShareAccessTarget";
 export { userDisplayName, type UserDisplayNameInput } from "./identity-labels";
 export { USER_SUBJECT_PREFIX, subjectUserId, userSubject } from "./subjects";
 export { ShareAccessCompact, ShareAccessDialog, ShareAccessRailGroup, useAccessRole, useAccessVisibility,
