@@ -42,4 +42,3 @@ def fanout(actor, key):
     run = apps.get_model("workflows", "WorkflowRun").objects.start(workflow, actor=actor, input={"value": 12})
     assert runner.execute(row(run).pk)
     return run
-
