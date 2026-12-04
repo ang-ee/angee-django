@@ -583,7 +583,9 @@ function rehypePlaceholderLinks() {
 }
 
 const assistantRehypePlugins = Object.entries(defaultRehypePlugins).flatMap(([name, plugin]) =>
-  name === "harden" ? [rehypePlaceholderLinks, plugin] : [plugin],
+  name === "harden"
+    ? [rehypePlaceholderLinks, [plugin, { allowedImagePrefixes: [], allowDataImages: false }]]
+    : [plugin],
 );
 
 const AssistantText: TextMessagePartComponent = ({ text }) => (

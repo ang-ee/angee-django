@@ -813,9 +813,9 @@ def require_actor_tool(tool: Tool) -> bool:
     request-scoped ``Context`` injection and ``get_access_token`` are unavailable.
     A tool admitted there declares :data:`ACTOR_EXECUTION_META` in its native
     ``Tool.meta``; the declaration, never an inspection of the callable, carries
-    that fact, and a tool without it fails closed. ``ToolAnnotations.readOnlyHint``
-    is the one read/write fact; a compiled GraphQL tool's hint must also agree with
-    its root operation type.
+    that fact, and a tool without it fails closed. A hand-written tool explicitly
+    declares both ``ToolAnnotations.readOnlyHint`` and ``openWorldHint``; a
+    compiled GraphQL tool's read hint must also agree with its root operation type.
     """
 
     annotations = tool.annotations
@@ -829,6 +829,10 @@ def require_actor_tool(tool: Tool) -> bool:
     elif annotations is None or annotations.readOnlyHint is None:
         raise ImproperlyConfigured(
             f"Non-GraphQL built-in MCP tool {tool.name!r} must explicitly declare ToolAnnotations.readOnlyHint."
+        )
+    elif annotations.openWorldHint is None:
+        raise ImproperlyConfigured(
+            f"Non-GraphQL built-in MCP tool {tool.name!r} must explicitly declare ToolAnnotations.openWorldHint."
         )
     contract = (tool.meta or {}).get("angee")
     if not isinstance(contract, dict) or contract.get("execution_context") != "actor":

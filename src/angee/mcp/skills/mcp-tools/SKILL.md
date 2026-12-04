@@ -43,8 +43,9 @@ through the same ambient actor.
   only for a projection, write or search the generated pair cannot express.
 - Hand-written FastMCP tools (`server.add_tool(Tool.from_function(...))`) are reserved for data no GraphQL
   operation owns (the catalogue reader `list_resources`, `src/angee/mcp/resource_tools.py`); they read
-  through model verbs and the actor-scoped querysets `ActorMiddleware` pins, set `ToolAnnotations(readOnlyHint=...)`
-  and declare native `meta=ACTOR_EXECUTION_META` instead of using request-scoped FastMCP context (`ToolRegistrar`
+  through model verbs and the actor-scoped querysets `ActorMiddleware` pins, set
+  `ToolAnnotations(readOnlyHint=..., openWorldHint=...)` explicitly and declare native
+  `meta=ACTOR_EXECUTION_META` instead of using request-scoped FastMCP context (`ToolRegistrar`
   in `src/angee/mcp/server.py`, validated by `require_actor_tool` in `src/angee/mcp/graphql.py`).
 
 ## Steps
@@ -164,7 +165,9 @@ against console-schema drift (`check_resource_tool_specs` in `src/angee/mcp/reso
   approvals. Restricted Pydantic sessions use selected native reads and have no bearer.
   The actor's ordinary record and field permissions also apply to each tool body.
 - The MCP path has no request lifecycle; `_execute_sync` recycles connections itself, so do not add signals or middleware for it (`src/angee/mcp/graphql.py`).
-- `readOnlyHint` is derived from the root `op_type`; a hand-written tool must declare it and `meta=ACTOR_EXECUTION_META`, or the pydantic runtime refuses to advertise it (`require_actor_tool` in `src/angee/mcp/graphql.py`).
+- `readOnlyHint` is derived from the root `op_type`; a hand-written tool must explicitly declare both
+  `readOnlyHint` and `openWorldHint`, plus `meta=ACTOR_EXECUTION_META`, or the pydantic runtime refuses to
+  advertise it (`require_actor_tool` in `src/angee/mcp/graphql.py`).
 - Both `GraphQLTool` and hand-written FastMCP tools accept `tags`. `RESOURCE_READER_TOOL_TAG` drives generated-reader grant sync (`sync_resource_reader_grants` in `src/angee/agents/grants.py`).
 - Use `ALWAYS_LOADED_TOOL_TAG` for a small set of built-in shortcuts that granted agents see before Pydantic tool discovery. Both tag constants live in `src/angee/mcp/tool_tags.py`.
 - Pydantic AI reserves `search_tools` for tool discovery. Choose a different name for MCP tools.

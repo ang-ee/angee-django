@@ -15,6 +15,18 @@ live in code docstrings.
   `angee.decisions_celery`. Decision mail enables the reminder addon through its own
   requirements. See the [deployment steps](docs/stack.md#stack-serve-mode).
 
+- `angee.mcp_integrate_tavily`: **A host can opt an agent into bounded web
+  search.** The new addon registers `web_search`, sends a fixed Tavily REST
+  request through `angee.integrate.HttpClient`, and returns only bounded titles,
+  normalized HTTP(S) URLs and text extracts. The deployment supplies its Tavily
+  key through `ANGEE_TAVILY_API_KEY`; no fetch tool or per-user credential is
+  added.
+- `angee.agents`, `angee.mcp`: **The restricted in-process runtime refuses
+  open-world tools.** A selected native tool whose `openWorldHint` is true is
+  excluded from that runtime. Hand-written actor tools must explicitly declare
+  both read/write and open/closed-world posture; compiled GraphQL tools retain
+  their compiler-owned posture.
+
 - `angee.knowledge_graph_pgvector` retires derived graph storage and extends
   passage and embedding search to Messaging and Parties.
   **Upgrade:** archive the database and copy the native templates for your

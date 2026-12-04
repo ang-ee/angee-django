@@ -10,6 +10,11 @@ context and instructions found in injected web text. Queries and returned
 results are stored on the agent turn and can be read by anyone allowed to
 inspect that session. Each call also consumes Tavily provider credits.
 
+Before granting search to an agent that reads private content, either mark its
+catalogue row as requiring approval per call or accept that every call can send
+up to 500 characters of anything the agent has read to Tavily. Injected web text
+can steer that query, and this addon imposes no per-turn call limit.
+
 There is deliberately no fetch tool. Search summaries provide the bounded
 grounding seam this addon owns; fetching arbitrary pages is a separate network,
 content-size, and hostile-content capability and is not enabled by installing
@@ -33,12 +38,21 @@ To enable search:
    this sync, as does loading agent resources that select tools.
 4. Select `web_search` on a general in-process agent.
 
-Do not grant or select the tool before configuring the key. The runner allows
-one tool retry, so two consecutive configuration refusals fail the whole turn.
-The tool remains registered without a key so catalogue sync does not delete its
-row or an agent's selection.
+Do not grant or select the tool before configuring the key. Any two consecutive
+failures from this tool fail the whole turn: the runner allows one retry per
+tool and resets it only after a success. That includes two missing-key refusals,
+two queries containing `://`, two empty results or two provider errors. The
+`://` refusal only avoids handing Tavily a query containing a URL; it is not a
+security boundary, because bare domains and encoded forms still pass. The tool
+remains registered without a key so catalogue sync does not delete its row or
+an agent's selection.
 
 Search is excluded from the restricted in-process runtime because it is marked
 open-world. A deployment that wants a person to inspect every query can mark the
 catalogue row as requiring approval per call. The tool is also available at
-`/mcp` to any bearer agent granted that catalogue tool.
+`/mcp` to any bearer agent granted that catalogue tool. Platform administrators
+hold `use` on every tool, so an agent whose service user has the administrator
+role receives search without an explicit selection. A host that configures a
+bearer verifier without installing `angee.agents` offers every registered tool
+to every authenticated bearer when `ANGEE_MCP_TOOL_ACCESS` is unset; do not
+enable this addon on such a host.

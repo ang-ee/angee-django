@@ -33,6 +33,8 @@ from angee.mcp_integrate_tavily.mcp_tools import (
     RESPONSE_MAX_BYTES,
     RESULT_COUNT,
     TAVILY_SEARCH_ENDPOINT,
+    TITLE_MAX_LENGTH,
+    URL_MAX_LENGTH,
     register,
     web_search,
 )
@@ -86,11 +88,14 @@ def test_search_projects_bounded_results_and_sends_only_the_fixed_request(settin
             "raw_content": "private raw page",
             "favicon": "https://bad.example/icon.png",
         },
+        {"title": None, "url": "https://example.com/no-title", "content": "drop"},
+        {"title": "No content", "url": "https://example.com/no-content", "content": None},
+        {"title": "Long URL", "url": "https://example.com/" + "x" * URL_MAX_LENGTH, "content": "drop"},
         *(
             {
-                "title": f"Result {index}",
-                "url": f"https://example.com/{index}",
-                "content": long_extract if index == 0 else f"Extract {index}",
+                "title": "T" * (TITLE_MAX_LENGTH + 20) if index == 0 else f"Result\0 {index}",
+                "url": "HTTPS://example.com/0" if index == 0 else f"https://example.com/{index}",
+                "content": long_extract if index == 0 else f"Extract\0 {index}",
                 "score": 0.9,
                 "raw_content": "must not pass",
                 "images": ["must not pass"],
@@ -112,14 +117,22 @@ def test_search_projects_bounded_results_and_sends_only_the_fixed_request(settin
         results = web_search("bounded search")
 
     assert len(results) == RESULT_COUNT
+    assert results[0].title == "T" * TITLE_MAX_LENGTH
+    assert results[0].url == "https://example.com/0"
     assert results[0].extract == long_extract[:EXTRACT_MAX_LENGTH]
-    assert [result.title for result in results] == [f"Result {index}" for index in range(RESULT_COUNT)]
+    assert results[1].title == "Result 1"
+    assert results[1].extract == "Extract 1"
+    assert all("\0" not in field for result in results for field in result.model_dump().values())
     assert all(set(result.model_dump()) == {"title", "url", "extract"} for result in results)
     assert len(requests) == 1
     request = requests[0]
     assert (request.method, str(request.url)) == ("POST", TAVILY_SEARCH_ENDPOINT)
     assert request.headers["authorization"] == f"Bearer {API_KEY}"
+    assert request.headers["accept-encoding"] == "identity"
     assert request.extensions["allow_private"] is False
+    assert request.extensions["timeout"] == dict.fromkeys(
+        ("connect", "read", "write", "pool"), REQUEST_TIMEOUT_SECONDS,
+    )
     assert request_fields(request) == {
         "query": "bounded search",
         "search_depth": "basic",
@@ -136,7 +149,6 @@ def test_search_projects_bounded_results_and_sends_only_the_fixed_request(settin
         "include_domains": [],
         "exclude_domains": [],
     }
-    assert (REQUEST_TIMEOUT_SECONDS, RESPONSE_MAX_BYTES) == (15, 128 * 1024)
 
 
 def test_missing_key_refuses_without_hiding_the_registered_tool(settings: Any) -> None:
@@ -162,6 +174,16 @@ def test_provider_failure_uses_only_public_http_facts(settings: Any) -> None:
     assert message == "Web search refused the request (HTTP 401)."
     assert API_KEY not in message
     assert provider_text not in message
+
+
+def test_oversized_provider_response_is_refused_at_the_http_boundary(settings: Any) -> None:
+    settings.ANGEE_TAVILY_API_KEY = API_KEY
+
+    with mock_transport(lambda request: httpx2.Response(200, content=b" " * (RESPONSE_MAX_BYTES + 1))):
+        with pytest.raises(ToolError, match="oversized response") as raised:
+            web_search("anything")
+
+    assert API_KEY not in str(raised.value)
 
 
 def test_empty_or_unusable_results_refuse_grounding(settings: Any) -> None:

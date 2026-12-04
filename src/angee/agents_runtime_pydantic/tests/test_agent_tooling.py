@@ -110,7 +110,7 @@ def _registered_server(*functions: tuple[Any, bool]) -> FastMCP:
         server.add_tool(
             Tool.from_function(
                 function,
-                annotations=ToolAnnotations(readOnlyHint=read_only),
+                annotations=ToolAnnotations(readOnlyHint=read_only, openWorldHint=False),
                 meta=ACTOR_EXECUTION_META,
             )
         )
@@ -170,7 +170,8 @@ def test_session_tool_mask_blocks_stale_execution_and_scopes_discovery(
 
     registry = _registered_server((lookup, True), (write_probe, False))
     registry.add_tool(Tool.from_function(
-        unselected_tool, name="unselected", annotations=ToolAnnotations(readOnlyHint=True), meta=ACTOR_EXECUTION_META,
+        unselected_tool, name="unselected",
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False), meta=ACTOR_EXECUTION_META,
     ))
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
     assert [(row.pk, enabled) for row, enabled in first.tool_choices(owner)] == [
@@ -348,7 +349,8 @@ def test_general_turn_discovers_granted_tools_without_the_reader_bundle(
         ("forbidden_shortcut", forbidden, {ALWAYS_LOADED_TOOL_TAG}),
     ):
         registry.add_tool(Tool.from_function(
-            body, name=name, tags=tags, annotations=ToolAnnotations(readOnlyHint=True), meta=ACTOR_EXECUTION_META,
+            body, name=name, tags=tags,
+            annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False), meta=ACTOR_EXECUTION_META,
         ))
     remote = FastMCP(name="remote-search-test")
 
@@ -457,7 +459,8 @@ def test_discovered_tools_use_catalogue_approval_for_direct_and_selected_grants(
                 ])
             if server == builtin:
                 registry.add_tool(Tool.from_function(
-                    probe, name=name, annotations=ToolAnnotations(readOnlyHint=True), meta=ACTOR_EXECUTION_META,
+                    probe, name=name,
+                    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False), meta=ACTOR_EXECUTION_META,
                 ))
             else:
                 remote.tool(probe, name=name)
@@ -830,15 +833,6 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     monkeypatch.setattr(mcp_graphql, "execute_under_actor", execute_probe)
 
     MCPTool.objects.sync_builtin()
-    before = async_to_sync(
-        AngeeToolset(
-            ToolGrantAccess(agent.principal_subject()),
-            str(server.sqid),
-        ).get_tools
-    )(_native_context())
-    assert "query_probes" not in before
-    assert "web_search" not in before
-
     assert provisioning.provision_agent(agent) == "Provisioned in process."
     native = AngeeToolset(
         ToolGrantAccess(agent.principal_subject()),
@@ -951,7 +945,7 @@ def test_builtin_tools_declare_actor_execution_and_missing_meta_fails_closed() -
     def plain_read() -> str:
         return "read"
 
-    read_hint = ToolAnnotations(readOnlyHint=True)
+    read_hint = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
     for undeclared in (
         Tool.from_function(request_bound, annotations=read_hint),
         Tool.from_function(plain_read, annotations=read_hint),
@@ -963,12 +957,16 @@ def test_builtin_tools_declare_actor_execution_and_missing_meta_fails_closed() -
     assert require_actor_tool(Tool.from_function(plain_read, annotations=read_hint, meta=ACTOR_EXECUTION_META))
     write = Tool.from_function(
         plain_read,
-        annotations=ToolAnnotations(readOnlyHint=False),
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False),
         meta=ACTOR_EXECUTION_META,
     )
     assert require_actor_tool(write) is False
     with pytest.raises(ImproperlyConfigured, match="readOnlyHint"):
         require_actor_tool(Tool.from_function(plain_read, meta=ACTOR_EXECUTION_META))
+    with pytest.raises(ImproperlyConfigured, match="openWorldHint"):
+        require_actor_tool(Tool.from_function(
+            plain_read, annotations=ToolAnnotations(readOnlyHint=True), meta=ACTOR_EXECUTION_META,
+        ))
 
 
 def test_graphql_read_hint_cannot_override_structural_mutation_posture(

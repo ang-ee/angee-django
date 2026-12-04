@@ -34,11 +34,11 @@ def test_native_read_eligible_filter_keeps_only_selectable_catalogue_rows(
         builtin = MCPServer.objects.builtin(create=True)
         external = MCPServer.objects.create(name="external catalogue")
         for name, read_only, open_world, enabled, approval in (
-            ("read_probe", True, None, True, False),
+            ("read_probe", True, False, True, False),
             ("web_search", True, True, True, False),
-            ("write_probe", False, None, True, False),
-            ("disabled_probe", True, None, False, False),
-            ("approval_probe", True, None, True, True),
+            ("write_probe", False, False, True, False),
+            ("disabled_probe", True, False, False, False),
+            ("approval_probe", True, False, True, True),
         ):
             registry.add_tool(Tool.from_function(
                 probe,
