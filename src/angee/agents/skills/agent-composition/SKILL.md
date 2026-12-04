@@ -81,8 +81,10 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 
    Use `pydantic_restricted` for selected native read tools and bounded execution
    on an explicitly approved model. This profile excludes HTTP bearers, remote
-   tools, writes and tools requiring per-call approval. Declare the
-   deployment's `model`, `provider`, `backend`, `native_model` and
+   tools, writes, tools requiring per-call approval, and native tools whose
+   `openWorldHint` is `true`. Hand-written native tools must explicitly declare
+   the hint; compiled GraphQL tools retain their compiler-owned posture. Declare
+   the deployment's `model`, `provider`, `backend`, `native_model` and
    `endpoint` under `protected_chat` in
    `ANGEE_INFERENCE_APPROVED_DEPLOYMENTS`. Runtime
    `inference_approval_role` chooses that policy. The worker and every tool

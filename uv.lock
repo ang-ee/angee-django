@@ -44,6 +44,7 @@ members = [
     "angee-knowledge-graph-pgvector",
     "angee-knowledge-integrate-notion",
     "angee-mcp",
+    "angee-mcp-integrate-tavily",
     "angee-messaging",
     "angee-messaging-integrate-imap",
     "angee-messaging-integrate-slack",
@@ -179,6 +180,7 @@ dependencies = [
     { name = "angee-knowledge-graph-pgvector" },
     { name = "angee-knowledge-integrate-notion" },
     { name = "angee-mcp" },
+    { name = "angee-mcp-integrate-tavily" },
     { name = "angee-messaging" },
     { name = "angee-messaging-integrate-imap" },
     { name = "angee-messaging-integrate-slack" },
@@ -316,6 +318,7 @@ requires-dist = [
     { name = "angee-knowledge-graph-pgvector", editable = "src/angee/knowledge_graph_pgvector" },
     { name = "angee-knowledge-integrate-notion", editable = "src/angee/knowledge_integrate_notion" },
     { name = "angee-mcp", editable = "src/angee/mcp" },
+    { name = "angee-mcp-integrate-tavily", editable = "src/angee/mcp_integrate_tavily" },
     { name = "angee-messaging", editable = "src/angee/messaging" },
     { name = "angee-messaging-integrate-imap", editable = "src/angee/messaging_integrate_imap" },
     { name = "angee-messaging-integrate-slack", editable = "src/angee/messaging_integrate_slack" },
@@ -1272,6 +1275,21 @@ requires-dist = [
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "fastmcp", specifier = ">=3.4.7,<4" },
     { name = "mcp", specifier = ">=1.2" },
+]
+
+[[package]]
+name = "angee-mcp-integrate-tavily"
+version = "3.0.0"
+source = { editable = "src/angee/mcp_integrate_tavily" }
+dependencies = [
+    { name = "angee-integrate" },
+    { name = "angee-mcp" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-integrate", editable = "src/angee/integrate" },
+    { name = "angee-mcp", editable = "src/angee/mcp" },
 ]
 
 [[package]]

@@ -1511,24 +1511,32 @@ class MCPToolManager[ToolT: MCPTool](AngeeHistoryManager[ToolT]):
     async def registered_native_tool(self, name: str, *, read_only: bool) -> Tool | None:
         """Resolve a live built-in tool and revalidate its native posture before execution."""
 
-        from angee.mcp.graphql import require_actor_tool
-
         server = await sync_to_async(mcp_server, thread_sensitive=True)()
         tool = await server.get_tool(name)
-        return tool if tool is not None and (require_actor_tool(tool) or not read_only) else None
+        return tool if tool is not None and self._native_tool_admitted(tool, read_only=read_only) else None
 
     async def registered_native_tools(self, *, read_only: bool) -> list[Tool]:
         """Read the live native registry and enforce the actor-only execution contract."""
 
-        # The GraphQL tool compiler imports Django's auth backend, which needs the user model loaded.
-        from angee.mcp.graphql import require_actor_tool
-
         server = await sync_to_async(mcp_server, thread_sensitive=True)()
         registered = await server.list_tools(run_middleware=False)
         return sorted(
-            (tool for tool in registered if require_actor_tool(tool) or not read_only),
+            (tool for tool in registered if self._native_tool_admitted(tool, read_only=read_only)),
             key=lambda tool: tool.name,
         )
+
+    @staticmethod
+    def _native_tool_admitted(tool: Tool, *, read_only: bool) -> bool:
+        """Require actor execution, and keep restricted runtimes closed-world."""
+
+        # The GraphQL tool compiler imports Django's auth backend, which needs the user model loaded.
+        from angee.mcp.graphql import require_actor_tool
+
+        actor_read_only = require_actor_tool(tool)
+        if not read_only:
+            return True
+        annotations = tool.annotations
+        return actor_read_only and annotations is not None and annotations.openWorldHint is not True
 
     def sync_builtin(self) -> int:
         """Mirror the live built-in registry into its deterministic pinning catalogue.
