@@ -57,7 +57,7 @@ vi.mock("@angee/ui", async (original) => ({
 const party = testDataResource("parties.Party", {
   roots: { list: "parties", detail: "parties_by_pk" }, recordRepresentation: "display_name",
   query: testResourceQuery({ fields: { display_name: testQueryField("display_name", {
-    filter: { field: "display_name", scalar: "String", values: [], operators: ["contains"] },
+    filter: { field: "display_name", scalar: "String", values: [], operators: ["contains", "iContains"] },
   }) } }),
 });
 const circle = testDataResource("parties.Circle", { recordRepresentation: "name" });
