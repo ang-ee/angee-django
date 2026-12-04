@@ -22,6 +22,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import connection, transaction
+from django.db.models import F
 from django.db.models.deletion import ProtectedError
 from django.db.models.signals import post_save
 from django.test import TransactionTestCase, override_settings
@@ -1703,6 +1704,7 @@ class FeedDeliveryContracts(DeliveryFixtures):
                                             sender=self.feed.handle, actor=self.operator)
         with system_context(reason="nested plain-body projection"):
             Part = apps.get_model("messaging", "Part")
+            bodies = Message.objects.annotate(plain_body=Part.objects.plain_body_expression(F("pk")))
             for message in (row, other):
                 # Each reply keeps its composer pinned, and a related manager would scope to it.
                 Part.objects.filter(message=message).delete()
@@ -1711,10 +1713,7 @@ class FeedDeliveryContracts(DeliveryFixtures):
                         ParsedPart(text="Two"), ParsedPart(type="text/html", text="<p>Two</p>"),
                     )),
                 )), parent=None, position=0, created_by_id=self.operator.pk)
-                sql, params = Part.objects.plain_body_sql("%s", connection=connection)
-                with connection.cursor() as cursor:
-                    cursor.execute(f"SELECT {sql}", [message.pk, *params])
-                    self.assertEqual(cursor.fetchone()[0], message.body_text())
+                self.assertEqual(bodies.values_list("plain_body", flat=True).get(pk=message.pk), message.body_text())
             self.assertTrue(row.has_ambiguous_delivery_reply(since=timezone.now() - timedelta(days=1)))
 
     def test_sql_ambiguity_window_includes_the_exact_creation_or_claim_boundary(self):
