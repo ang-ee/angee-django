@@ -1,12 +1,14 @@
 """Native migration preparation and commit-deferred passage indexing."""
 
+from __future__ import annotations
+
 from collections import defaultdict
 from functools import partial
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any
 
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
-from django.db import DEFAULT_DB_ALIAS, DatabaseError, connections, transaction
+from django.db import DEFAULT_DB_ALIAS, DatabaseError, connections, models, transaction
 from django.db.models.signals import pre_delete, pre_save
 from rebac import system_context
 
@@ -15,8 +17,12 @@ from angee.base.signals import ModelChange, change_published, changes_muted, con
 from angee.jobs.enqueue import enqueue_task
 from angee.knowledge_graph_pgvector.checks import require_database
 from angee.knowledge_graph_pgvector.constants import EMBED_SOURCE_TASK, RECONCILE_SECONDS, RECONCILE_TASK
+from angee.knowledge_graph_pgvector.models import SearchSelection
 from angee.knowledge_graph_pgvector.sources import SearchSourceMixin, SourceKey, source_models
 from angee.messaging.managers import PartQuerySet
+
+if TYPE_CHECKING:
+    from angee.messaging.models import Part
 
 
 def prepare_vector_extension(sender: Any, using: str, **kwargs: Any) -> None:
@@ -63,6 +69,8 @@ def connect() -> None:
 
     for label, fields in namespaces.items():
         namespace = apps.get_model(label)
+        if not issubclass(namespace, SearchSelection):
+            raise ImproperlyConfigured(f"{label} does not declare a passage search selection.")
         watched = frozenset(fields)
         for sender in models:
             if issubclass(sender, namespace):
@@ -105,7 +113,8 @@ def remove_channel_passages(sender: Any, instance: Any, using: str, **kwargs: An
 
 
 def remember_previous_message(
-    sender: Any, instance: Any, using: str, raw: bool, update_fields: Any, **kwargs: Any
+    sender: type[Part], instance: Part, using: str, raw: bool, update_fields: frozenset[str] | None,
+    **kwargs: object,
 ) -> None:
     """Django's saved-row observation carries only the new Part parent."""
 
@@ -115,7 +124,7 @@ def remember_previous_message(
         return
     previous = sender._base_manager.using(using).filter(pk=instance.pk).values_list("message_id", flat=True).first()
     if previous is not None and previous != instance.message_id:
-        instance._search_previous_message_id = previous
+        instance.__dict__["_search_previous_message_id"] = previous
 
 
 class _CommitWork:
@@ -139,10 +148,12 @@ class _CommitWork:
             if task == EMBED_SOURCE_TASK:
                 by_model[key.model].append(key.pk)
 
-        eligible = set()
+        eligible: set[SourceKey] = set()
         with system_context(reason="knowledge_graph_pgvector.source_changed"):
             for label, ids in by_model.items():
-                source = cast(type[SearchSourceMixin], apps.get_model(label))
+                source = apps.get_model(label)
+                if not issubclass(source, SearchSourceMixin):
+                    raise ImproperlyConfigured(f"{label} does not declare a passage source.")
                 selected = source.search_rows(using=self.using).order_by()
                 for batch in by_key(selected, ids):
                     eligible.update(SourceKey(label, pk) for pk in batch.values_list("pk", flat=True))
@@ -163,7 +174,8 @@ def _after_commit(using: str, task: str, key: SourceKey) -> None:
     sent: set[tuple[str, SourceKey]] = set()
     # Django removes callbacks registered inside rolled-back savepoints.
     # Share only the sent set across savepoints; each callback owns its live work.
-    for registered, callback, _ in reversed(connection.run_on_commit):
+    for registration in reversed(connection.run_on_commit):
+        registered, callback = registration[:2]
         if isinstance(callback, _CommitWork):
             if registered == savepoints:
                 callback.work.add((task, key))
@@ -174,17 +186,17 @@ def _after_commit(using: str, task: str, key: SourceKey) -> None:
     transaction.on_commit(callback, using=using, robust=True)
 
 
-def observe_part_change(sender: Any, payload: ModelChange, **kwargs: Any) -> None:
+def observe_part_change(sender: type[Part], payload: ModelChange, **kwargs: object) -> None:
     """Schedule complete committed messages for individual Part writes."""
 
     row = payload.instance
+    assert isinstance(row, sender)
     using = row._state.db or DEFAULT_DB_ALIAS
-    previous = getattr(row, "_search_previous_message_id", None)
-    if previous is not None:
-        del row._search_previous_message_id
+    previous: int | None = row.__dict__.pop("_search_previous_message_id", None)
     if _touches(payload, PartQuerySet.BODY_FIELDS):
-        for pk in {row.message_id, previous} - {None}:
-            _after_commit(using, EMBED_SOURCE_TASK, SourceKey("messaging.message", pk))
+        for pk in {row.message_id, previous}:
+            if pk is not None:
+                _after_commit(using, EMBED_SOURCE_TASK, SourceKey("messaging.message", pk))
 
 
 def _touches(payload: ModelChange, watched: frozenset[str]) -> bool:
@@ -194,7 +206,7 @@ def _touches(payload: ModelChange, watched: frozenset[str]) -> bool:
 
 
 def observe_source_change(
-    sender: Any, payload: ModelChange, *, label: str, watched: frozenset[str], **kwargs: Any,
+    sender: type[models.Model], payload: ModelChange, *, label: str, watched: frozenset[str], **kwargs: object,
 ) -> None:
     if payload.action != "delete" and _touches(payload, watched):
         row = payload.instance
@@ -202,8 +214,9 @@ def observe_source_change(
 
 
 def observe_namespace_change(
-    sender: Any, payload: ModelChange, *, label: str, watched: frozenset[str], **kwargs: Any,
+    sender: type[SearchSelection], payload: ModelChange, *, label: str, watched: frozenset[str], **kwargs: object,
 ) -> None:
     row = payload.instance
+    assert isinstance(row, sender)
     if payload.action != "delete" and _touches(payload, watched) and row.search_enabled():
         _after_commit(row._state.db or DEFAULT_DB_ALIAS, RECONCILE_TASK, SourceKey(label, row.pk))

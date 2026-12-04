@@ -121,17 +121,7 @@ def _links(pages: Any, seeds: Sequence[int]) -> Any:
     )
 
 
-def _readable_scope(*, source_models: tuple[str, ...], vault_ids: tuple[int, ...]) -> PassageReadScope[Passage]:
-    """Bind caller scope first, then allow internal reads of the derived rows."""
-
-    scope = apps.get_model("knowledge_graph_pgvector", "Passage").objects.readable_scope(
-        source_models=source_models,
-        vault_ids=vault_ids,
-    )
-    return replace(scope, passages=scope.passages.system_context(reason="knowledge_graph_pgvector.retrieve_passages"))
-
-
-def _ranked_passages(scope: PassageReadScope[Passage], ids: Iterable[int]) -> list[RankedEvidence]:
+def _ranked_passages[T: Passage](scope: PassageReadScope[T], ids: Iterable[int]) -> list[RankedEvidence]:
     ids = list(ids)
     rows = scope.passages.in_bulk(ids)
     return [
@@ -141,7 +131,7 @@ def _ranked_passages(scope: PassageReadScope[Passage], ids: Iterable[int]) -> li
     ]
 
 
-def _lexical_arm(scope: PassageReadScope[Passage], query: str, *, first: int) -> list[RankedEvidence]:
+def _lexical_arm[T: Passage](scope: PassageReadScope[T], query: str, *, first: int) -> list[RankedEvidence]:
     terms = SearchQuery(query, search_type="websearch", config=SEARCH_CONFIG)
     ids = (
         scope.passages.filter(search=terms)
@@ -162,8 +152,8 @@ def _embedded_passages(passages: Any) -> Any:
     ).exclude(embedding_deployment="")
 
 
-def _vector_arm(
-    scope: PassageReadScope[Passage], space: Any, vector: list[float], *, first: int,
+def _vector_arm[T: Passage](
+    scope: PassageReadScope[T], space: Any, vector: list[float], *, first: int,
 ) -> list[RankedEvidence]:
     """Exact cosine ranking within one current deployed space."""
 
@@ -181,8 +171,8 @@ def _vector_arm(
     return _ranked_passages(scope, ids)
 
 
-def _vector_arms(
-    scope: PassageReadScope[Passage],
+def _vector_arms[T: Passage](
+    scope: PassageReadScope[T],
     query: str,
     *,
     first: int,
@@ -217,7 +207,7 @@ def _vector_arms(
                 arms.append(_vector_arm(scope, space, vector, first=first))
         except Exception:
             logging.getLogger(__name__).exception("Dropping failed query vector arm", extra={"model_id": model_id})
-            vaults = ()
+            vaults: tuple[str, ...] = ()
             if report_vaults:
                 ids = space.order_by().values_list("namespace_id", flat=True).distinct()
                 vaults = tuple(
@@ -235,8 +225,8 @@ def _page_passages(passages: Any) -> Any:
     return passages.filter(source_content_type_id=page_type.pk)
 
 
-def _link_arm(
-    scope: PassageReadScope[Passage],
+def _link_arm[T: Passage](
+    scope: PassageReadScope[T],
     pages: Any,
     seeds: Sequence[RankedEvidence],
     *,
@@ -288,8 +278,8 @@ def _link_arm(
     return ranked
 
 
-def _direct_arms(
-    scope: PassageReadScope[Passage],
+def _direct_arms[T: Passage](
+    scope: PassageReadScope[T],
     query: str,
     *,
     first: int,
@@ -325,13 +315,15 @@ def search(
         require_database()
     except ImproperlyConfigured as error:
         return SourceSearchResult(failures=(SourceSearchFailure(PGVECTOR_BACKEND, "database", str(error)),))
-    scope = _readable_scope(source_models=source_models, vault_ids=vault_ids)
+    scope = apps.get_model("knowledge_graph_pgvector", "Passage").objects.readable_scope(
+        source_models=source_models, vault_ids=vault_ids,
+    ).read_evidence()
     arms, failures, truncated = _direct_arms(
         scope, query, first=_candidate_limit(limit),
     )
     ranked = reciprocal_rank_fusion(*arms, first=limit + 1)
     snapshots = snapshots_for({hit.key for hit in ranked})
-    hits = []
+    hits: list[SourceHit] = []
     for hit in ranked[:limit]:
         snapshot = snapshots.get(hit.key)
         if snapshot is None or hit.passage is None:
@@ -362,8 +354,8 @@ def search(
     )
 
 
-def _page_results(
-    scope: PassageReadScope[Passage],
+def _page_results[T: Passage](
+    scope: PassageReadScope[T],
     ranked: Sequence[RankedEvidence],
     pages: dict[int, Any],
     snapshots: dict[SourceKey, SourceSnapshot],
@@ -372,7 +364,7 @@ def _page_results(
 ) -> list[RetrievalHit]:
     """Preserve Knowledge's page and passage result shapes at the boundary."""
 
-    hits = []
+    hits: list[RetrievalHit] = []
     for hit in ranked:
         page = pages.get(hit.key.pk)
         if page is None:
@@ -421,7 +413,9 @@ class PgvectorRetrievalBackend(RetrievalBackend):
         if not limit or not query.strip() or not ids:
             return {arm: RetrievalResult() for arm in RETRIEVAL_ARMS}
         cls.require_database()
-        scope = _readable_scope(source_models=(PAGE_SOURCE,), vault_ids=ids)
+        scope = apps.get_model("knowledge_graph_pgvector", "Passage").objects.readable_scope(
+            source_models=(PAGE_SOURCE,), vault_ids=ids,
+        ).read_evidence()
         arms, failures, _ = _direct_arms(scope, query, first=_candidate_limit(limit), report_vaults=True)
         rankings = {
             "vector": reciprocal_rank_fusion(*arms[1:], first=limit + 1),
@@ -448,7 +442,9 @@ class PgvectorRetrievalBackend(RetrievalBackend):
         if not limit or not query.strip() or not ids:
             return RetrievalResult()
         cls.require_database()
-        scope = _readable_scope(source_models=(PAGE_SOURCE,), vault_ids=ids)
+        scope = apps.get_model("knowledge_graph_pgvector", "Passage").objects.readable_scope(
+            source_models=(PAGE_SOURCE,), vault_ids=ids,
+        ).read_evidence()
         arms, failures, _ = _direct_arms(scope, query, first=_candidate_limit(limit), report_vaults=True)
         ranked = reciprocal_rank_fusion(*arms, first=limit + 1)
         pages = _pages(ids).in_bulk({hit.key.pk for hit in ranked})
@@ -477,7 +473,9 @@ class PgvectorRetrievalBackend(RetrievalBackend):
             return []
         cls.require_database()
         pages = _pages((vault.pk,))
-        scope = _readable_scope(source_models=(PAGE_SOURCE,), vault_ids=(vault.pk,))
+        scope = apps.get_model("knowledge_graph_pgvector", "Passage").objects.readable_scope(
+            source_models=(PAGE_SOURCE,), vault_ids=(vault.pk,),
+        ).read_evidence()
         candidates = _candidate_limit(limit)
         vectors = []
         embedded = _embedded_passages(scope.passages)

@@ -182,7 +182,7 @@ class _DirectoryLinks:
                 replacement = f"<{url}>"
             edits.append((span.start, span.end, replacement))
 
-        pieces = []
+        pieces: list[str] = []
         cursor = 0
         for start, end, replacement in sorted(edits):
             pieces.extend((body[cursor:start], replacement))
@@ -232,7 +232,7 @@ def _claim_pages(
             vault=vault, is_trashed=False,
         ).values_list("title", flat=True))
 
-        live = {}
+        live: dict[str, Page] = {}
         folder_paths = set(folders)
         for path in [*folders, *paths]:
             entry = entries.get(path)
@@ -244,7 +244,7 @@ def _claim_pages(
                 report.conflicts.append(path)
                 continue
             if entry is not None:
-                page = readable.get(entry.page_id)
+                page = readable.get(entry.page_id) if entry.page_id is not None else None
                 if page is not None and page.kind == kind:
                     live[path] = page
                 else:
@@ -271,6 +271,8 @@ def _apply_body(entry: MarkdownImportEntry, body: str) -> str:
     pages = apps.get_model("knowledge", "Page")
     with transaction.atomic():
         locked = type(entry).objects.select_for_update().get(pk=entry.pk)
+        if locked.page_id is None:
+            return "conflict"
         page = pages.system_queryset(lock=("self",)).filter(
             pk=locked.page_id, vault_id=locked.source.vault_id, vault__is_trashed=False,
         ).untrashed().first()

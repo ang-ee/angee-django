@@ -57,7 +57,7 @@ class SearchSelection(models.Model):
         super().clean()
         pk = self.embedding_model_id
         if pk is None or (
-            not self._state.adding and type(self).objects.filter(pk=self.pk, embedding_model_id=pk).exists()
+            not self._state.adding and type(self)._default_manager.filter(pk=self.pk, embedding_model_id=pk).exists()
         ):
             return
         actor = current_actor()
@@ -141,11 +141,11 @@ class MarkdownPageSearchSource(SearchSourceMixin, Composable, extends="knowledge
 
 
 class MessageSearchSource(IndexState, SearchSourceMixin, Composable, extends="messaging.Message"):
-    search_source_label = "messaging.message"
+    search_source_label: ClassVar[str] = "messaging.message"
     search_source = SearchSourceSpec(("body",), "message", "_title_text", "messaging.message")
-    search_namespace_model = "messaging.channel"
-    search_namespace_field = "channel_id"
-    search_selection_prefix = "channel__"
+    search_namespace_model: ClassVar[str] = "messaging.channel"
+    search_namespace_field: ClassVar[str] = "channel_id"
+    search_selection_prefix: ClassVar[str] = "channel__"
     search_change_fields = frozenset({"status", "is_trashed", "parts"})
     search_namespace_change_fields = frozenset({"search_index_enabled", "backend_class"})
 
@@ -173,10 +173,10 @@ class MessageSearchSource(IndexState, SearchSourceMixin, Composable, extends="me
 
 
 class PartySearchSource(IndexState, OptInSearchSelection, SearchSourceMixin, Composable, extends="parties.Party"):
-    search_source_label = "parties.party"
+    search_source_label: ClassVar[str] = "parties.party"
     search_source = SearchSourceSpec(("notes",), "party", "display_name", "parties.party")
-    search_namespace_model = "parties.party"
-    search_namespace_field = "pk"
+    search_namespace_model: ClassVar[str] = "parties.party"
+    search_namespace_field: ClassVar[str] = "pk"
     search_change_fields = frozenset({"merged_into", "is_trashed", "search_index_enabled"})
 
     class Meta:
