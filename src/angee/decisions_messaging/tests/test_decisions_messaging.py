@@ -38,6 +38,7 @@ from rebac import (
 from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 
+from angee.decisions import managers as decision_managers
 from angee.decisions.contracts import (
     DecisionContext,
     DecisionFact,
@@ -259,6 +260,58 @@ def test_a_question_is_mailed_to_its_deciders(world: Any) -> None:
     question = ask(world, world.reviewer)
     assert mail_decision(question.pk, "asked") == 2
     assert mailed(question) == [(world.reviewer.pk, "asked"), (world.admin.pk, "asked")]
+
+
+def test_addressed_mail_and_digest_use_named_people_even_for_administrator_kinds(
+    world: Any, settings: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "administrators"}
+    addressed = ask(world, world.reviewer, assigned_only=True)
+    empty = ask(world, assigned_only=True)
+    legacy = ask(world, world.reviewer, world.reader)
+    holders = decision_managers._holders
+
+    def legacy_holders(question: Any, action: str) -> set[Any]:
+        assert question.pk == legacy.pk
+        return holders(question, action)
+
+    monkeypatch.setattr(decision_managers, "_holders", legacy_holders)
+    assert mail_decision(addressed.pk, "asked") == 1
+    assert mail_decision(addressed.pk, "reminder") == 1
+    assert mail_decision(empty.pk, "asked") == 0
+    assert mail_decision(empty.pk, "reminder") == 0
+    assert mail_decision(legacy.pk, "asked") == 1
+    assert mailed(addressed) == [(world.reviewer.pk, "asked"), (world.reviewer.pk, "reminder")]
+    assert mailed(legacy) == [(world.admin.pk, "asked")]
+
+    now = timezone.now() + timedelta(days=2)
+    assert DigestNotice.objects.mail_digests(now=now) == 2
+    ((_subject, addressed_digest),) = mails(DigestNotice, world.reviewer)
+    ((_subject, admin_digest),) = mails(DigestNotice, world.admin)
+    assert link(addressed) in addressed_digest and link(legacy) not in addressed_digest
+    assert link(legacy) in admin_digest and link(addressed) not in admin_digest
+    assert admin_digest.count(link(legacy)) == 1
+    assert link(empty) not in addressed_digest and link(empty) not in admin_digest
+
+
+def test_addressed_notice_rechecks_audience_after_the_recipient_list_is_read(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    question = ask(world, world.reviewer, assigned_only=True)
+    start = decision_mail._Run.start
+
+    def after_selection(people: list[Any], keys: list[str]) -> Any:
+        assert people == [world.reviewer]
+        write_relationships([
+            RelationshipTuple(to_object_ref(question), "managed_user", to_subject_ref(world.reviewer)),
+        ])
+        assert question.with_actor(world.reviewer).has_access("read")
+        assert not question.with_actor(world.reviewer).has_access("act")
+        return start(people, keys)
+
+    monkeypatch.setattr(decision_mail._Run, "start", after_selection)
+    assert mail_decision(question.pk, "asked") == 0
+    assert mailed(question) == []
 
 
 def test_each_persons_mail_reads_inside_an_evaluator_scope_of_its_own(
