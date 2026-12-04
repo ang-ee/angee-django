@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter, type RouteComponent } from "@tanstack/react-router";
-import type { DataResourceFieldMetadata } from "@angee/metadata";
+import { ResourceQuery, type DataResourceFieldMetadata } from "@angee/metadata";
+import type { RefineTestDataProvider } from "@angee/refine/testing";
 import { testDataResource } from "@angee/metadata/testing";
 import { AppRuntimeProvider, ToastProvider, createRouteHref, defaultWidgets, useRouteParam } from "@angee/ui";
 import { createUiTestProviders } from "@angee/ui/testing";
@@ -35,7 +36,9 @@ const handle = testDataResource("parties.Handle", {
   fields: [scalar("id"), scalar("value"), scalar("platform")],
 });
 const statement = testDataResource("parties.PartyStatement", {
-  roots: { list: "party_statements", detail: "party_statements_by_pk", create: null },
+  roots: { list: "party_statements", detail: "party_statements_by_pk", aggregate: "party_statements_aggregate", create: null },
+  typeNames: { filter: "PartyStatementBoolExp", order: "PartyStatementOrderBy" },
+  query: ResourceQuery.forRows({ fields: { id: { scalar: "ID" }, subject: { scalar: "ID" } } }).contract,
   fields: [
     scalar("id"), scalar("subject"), scalar("confidence"), scalar("source_kind"), scalar("evidence_truncated"),
     scalar("is_confirmed"), scalar("is_dismissed"),
@@ -43,16 +46,21 @@ const statement = testDataResource("parties.PartyStatement", {
   ],
 });
 const { Provider, clearClients } = createUiTestProviders({ resources: [party, handle, statement] });
-const getOne = vi.fn(async ({ id }: { id: string | number }) => ({ data: {
+const getOne = vi.fn<NonNullable<RefineTestDataProvider["getOne"]>>(async ({ id }) => ({ data: {
   id, display_name: `Bare party ${id}`, notes: "Bare party notes", redacted_fields: [], permissions: ["read"],
 } }));
-const getList = vi.fn(async () => ({
-  data: [{
-    id: "handle-1", handle: { value: "retained@example.test", platform: "EMAIL" },
-    confidence: 1, source_kind: "MANUAL", is_confirmed: true, is_dismissed: false,
-  }],
-  total: 1,
-}));
+const statementWhere = { id: { _eq: "handle-1" }, subject: { _eq: "party-1" } };
+const getList = vi.fn<NonNullable<RefineTestDataProvider["getList"]>>(async ({ meta }) => {
+  const filter = meta?.gqlVariables?.where;
+  if (filter?.subject?._eq !== "party-1" || filter?.id?._eq !== "handle-1") return { data: [], total: 0 };
+  return {
+    data: [{
+      id: "handle-1", handle: { value: "retained@example.test", platform: "EMAIL" },
+      confidence: 1, source_kind: "MANUAL", is_confirmed: true, is_dismissed: false,
+    }],
+    total: 1,
+  };
+});
 
 afterEach(() => {
   cleanup();
@@ -210,6 +218,10 @@ test("a retained statement opens the bare Party's routed Identity tab and focuse
   const router = renderRedirects();
   await router.navigate({ href: routeHref("parties.statements.record", { id: "handle-1" }, { view: "all" }) });
   expect(await screen.findByText("retained@example.test")).toBeTruthy();
+  expect(getList).toHaveBeenCalledWith(expect.objectContaining({
+    resource: "party_statements",
+    meta: expect.objectContaining({ gqlVariables: expect.objectContaining({ where: statementWhere }) }),
+  }));
   expect(screen.getByRole("tab", { name: "Identity" }).getAttribute("aria-selected")).toBe("true");
   expect(router.state.location.search).toEqual({ view: "all", recordTab: "identity", partyStatement: "handle-1" });
 
