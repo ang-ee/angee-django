@@ -1,15 +1,19 @@
-import type { Parent, PhrasingContent, Root, RootContent, Text } from "mdast";
-import { decodeString } from "micromark-util-decode-string";
-import { useMemo, type ReactElement } from "react";
+import { slug } from "github-slugger";
+import type { Root } from "hast";
+import { useEffect, useMemo, useRef, type ReactElement } from "react";
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
+  type Options,
 } from "react-markdown";
+import rehypeSlug from "rehype-slug";
 import remarkGfm from "remark-gfm";
+import { visit } from "unist-util-visit";
 
 import { cn } from "../lib/cn";
 import { NavLink } from "../ui/nav-link";
-import { useWikilinkResolver, type WikilinkResolver } from "./wikilink";
+import { decodeWikilinkPart, remarkWikilinks, splitWikilinkDestination, WIKILINK_PREFIX } from "./markdown-wikilinks";
+import { useMarkdownFragment, useWikilinkResolver, type WikilinkResolver } from "./wikilink";
 
 // Rendered markdown prose: the one prose class and heading scale for every
 // read-only markdown surface (the widget read side, the file preview). Kept apart
@@ -37,92 +41,40 @@ const PROSE_CLASS = cn(
   "[&_td]:border [&_td]:border-border-subtle [&_td]:px-2 [&_td]:py-1",
 );
 
-const WIKILINK_PREFIX = "wikilink:";
-const WIKILINK_PATTERN = /\[\[([^\[\]|\n]+?)(?:\|([^\[\]\n]+?))?\]\]/g;
-const LINE_BREAK = /\r\n?|\n/;
+// Prefix user-authored IDs so headings cannot shadow globals or application anchors.
+const HEADING_PREFIX = "markdown-heading-";
 
-/** Transform only source bracket pairs that CommonMark parsed as prose. */
-function remarkWikilinks() {
-  return (tree: Root, file: { toString(): string }): void => transformWikilinks(tree, file.toString());
+function headingId(fragment: string): string {
+  return HEADING_PREFIX + slug(decodeWikilinkPart(fragment));
 }
 
-function transformWikilinks(node: Parent, source: string): void {
-  node.children = node.children.flatMap<RootContent>((child) => {
-    if (child.type === "text") return splitWikilinks(child, source);
-    if (child.type !== "link" && child.type !== "linkReference" && "children" in child) {
-      transformWikilinks(child, source);
-    }
-    return [child];
-  });
+function rehypeHeadingLinks() {
+  return (tree: Root): void => {
+    const ids = new Set<string>();
+    visit(tree, "element", (node) => {
+      const id = node.properties.id;
+      if (/^h[1-6]$/.test(node.tagName) && typeof id === "string" && id.startsWith(HEADING_PREFIX)) ids.add(id);
+    });
+    visit(tree, "element", (node) => {
+      const { href, dataFootnoteRef, dataFootnoteBackref } = node.properties;
+      if (dataFootnoteRef || dataFootnoteBackref) return;
+      if (node.tagName !== "a" || typeof href !== "string" || !href.startsWith("#") || href === "#") return;
+      const id = headingId(href.slice(1));
+      if (ids.has(id)) node.properties.href = `#${encodeURIComponent(id)}`;
+    });
+  };
 }
 
-function escapedAt(source: string, position: number): boolean {
-  let start = position;
-  while (source[start - 1] === "\\") start--;
-  return (position - start) % 2 === 1;
-}
-
-function splitWikilinkDestination(value: string): [string, string] {
-  const hash = value.indexOf("#");
-  return hash === -1 ? [value, ""] : [value.slice(0, hash), value.slice(hash + 1)];
-}
-
-function decodeWikilinkPart(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    return value;
-  }
-}
-
-function splitWikilinks(node: Text, source: string): PhrasingContent[] {
-  const startOffset = node.position?.start.offset;
-  const endOffset = node.position?.end.offset;
-  if (!node.value.includes("[[") || startOffset === undefined || endOffset === undefined) return [node];
-  const sourceLines = source.slice(startOffset, endOffset).split(LINE_BREAK);
-  const lines = node.value.split(LINE_BREAK);
-  const value = lines.join("\n");
-  const out: PhrasingContent[] = [];
-  let cursor = 0;
-  let lineOffset = 0;
-  for (const [lineIndex, line] of lines.entries()) {
-    const raw = sourceLines[lineIndex] ?? "";
-    const decoded = decodeString(raw);
-    if (decoded.endsWith(line)) {
-      // Parsed continuation lines can omit quote/list prefixes. Align the
-      // parsed suffix before translating the raw match into text offsets.
-      const prefixLength = decoded.length - line.length;
-      for (const match of raw.matchAll(WIKILINK_PATTERN)) {
-        if (escapedAt(raw, match.index)) continue;
-        const start = decodeString(raw.slice(0, match.index)).length - prefixLength;
-        const spelling = decodeString(match[0]);
-        if (start < 0 || !line.startsWith(spelling, start)) continue;
-        const absolute = lineOffset + start;
-        if (absolute > cursor) out.push({ type: "text", value: value.slice(cursor, absolute) });
-        const target = decodeString(match[1] ?? "").trim();
-        const display = decodeString(match[2] ?? match[1] ?? "").trim();
-        const [title, fragment] = splitWikilinkDestination(target);
-        const suffix = fragment ? `#${encodeURIComponent(fragment)}` : "";
-        out.push({
-          type: "link",
-          url: `${WIKILINK_PREFIX}${encodeURIComponent(title.trim())}${suffix}`,
-          children: [{ type: "text", value: display }],
-        });
-        cursor = absolute + spelling.length;
-      }
-    }
-    lineOffset += line.length + 1;
-  }
-  if (out.length === 0) return [node];
-  if (cursor < value.length) out.push({ type: "text", value: value.slice(cursor) });
-  return out;
-}
+const HEADING_PLUGINS: NonNullable<Options["rehypePlugins"]> = [
+  [rehypeSlug, { prefix: HEADING_PREFIX }],
+  rehypeHeadingLinks,
+];
 
 function wikilinkComponents(resolve: WikilinkResolver): Components {
   return {
-    a({ href, children }) {
+    a({ href, children, node: _node, ...props }) {
       if (typeof href !== "string" || !href.startsWith(WIKILINK_PREFIX)) {
-        return <a href={href}>{children}</a>;
+        return <a href={href} {...props}>{children}</a>;
       }
       const [rawTitle, rawFragment] = splitWikilinkDestination(href.slice(WIKILINK_PREFIX.length));
       const title = decodeWikilinkPart(rawTitle);
@@ -162,16 +114,26 @@ export function Markdown({
   className?: string;
 }): ReactElement {
   const resolve = useWikilinkResolver();
+  const fragment = useMarkdownFragment();
+  const prose = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!fragment) return;
+    const resolved = decodeWikilinkPart(fragment);
+    const id = resolved.startsWith(HEADING_PREFIX) ? resolved : headingId(fragment);
+    // The record read can finish after the router has already tried to scroll.
+    prose.current?.querySelector<HTMLElement>(`#${CSS.escape(id)}`)?.scrollIntoView?.();
+  }, [fragment, value]);
   const components = useMemo(() => resolve ? wikilinkComponents(resolve) : undefined, [resolve]);
   return (
-    <div className={cn(PROSE_CLASS, className)}>
+    <div ref={prose} className={cn(PROSE_CLASS, className)}>
       <ReactMarkdown
         remarkPlugins={resolve ? [...PREVIEW_PLUGINS, remarkWikilinks] : PREVIEW_PLUGINS}
+        rehypePlugins={HEADING_PLUGINS}
         components={components}
         urlTransform={
           resolve
-            ? (url) =>
-                url.startsWith(WIKILINK_PREFIX) ? url : defaultUrlTransform(url)
+            ? (url, key) =>
+                key === "href" && url.startsWith(WIKILINK_PREFIX) ? url : defaultUrlTransform(url)
             : undefined
         }
       >

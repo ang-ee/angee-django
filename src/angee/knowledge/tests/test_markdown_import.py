@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import os
 from io import StringIO
-from typing import TYPE_CHECKING
+from pathlib import Path
+from typing import TypedDict
 
 import pytest
 from django.apps import apps
@@ -26,13 +27,24 @@ from angee.knowledge.import_markdown import (
 from angee.knowledge.markdown import parse_wikilink_url, parse_wikilinks, wikilink_url
 from angee.knowledge.testing import vault_for
 
-if TYPE_CHECKING:
-    from pathlib import Path
-
 Entry = apps.get_model("knowledge", "MarkdownImportEntry")
 MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
 Page = apps.get_model("knowledge", "Page")
 Link = apps.get_model("knowledge", "Link")
+
+class WikilinkFixture(TypedDict):
+    markdown: str
+    links: list[dict[str, str]]
+
+
+WIKILINK_FIXTURES = Path(__file__).resolve().parents[4] / "packages/ui/src/widgets/fixtures/wikilinks.json"
+
+
+@pytest.mark.parametrize("fixture", json.loads(WIKILINK_FIXTURES.read_text()), ids=lambda case: case["markdown"])
+def test_wikilink_backlinks_match_the_shared_markdown_contract(fixture: WikilinkFixture) -> None:
+    assert parse_wikilinks(fixture["markdown"]) == {
+        link["title"]: link["display"] for link in fixture["links"]
+    }
 
 
 def test_rewrites_only_matched_markdown_destinations_and_keeps_original_source() -> None:

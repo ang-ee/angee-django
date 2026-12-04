@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import wikilinks from "./fixtures/wikilinks.json";
 import { markdownEditorWidget, markdownPreviewWidget } from "./markdown";
 import { WikilinkProvider } from "./wikilink";
 
@@ -115,6 +116,34 @@ describe("markdown widgets", () => {
     expect(resolve).toHaveBeenCalledWith("Guide # [one]", "topic one");
     expect(screen.getByRole("link", { name: "A bold guide" }).getAttribute("href")).toBe("/knowledge/guide");
     expect(screen.getByText("bold").tagName).toBe("STRONG");
+  });
+
+  test.each(wikilinks)("renders the wikilink contract for $markdown", ({ markdown, links }) => {
+    const resolve = vi.fn((_title: string, _fragment?: string) => ({ href: "/knowledge/target", broken: false }));
+    const Preview = markdownPreviewWidget.read;
+    render(<WikilinkProvider resolve={resolve}><Preview value={markdown} /></WikilinkProvider>);
+    expect(resolve.mock.calls).toEqual(links.map(({ title, fragment }) => fragment ? [title, fragment] : [title]));
+    for (const link of links) {
+      expect(screen.getByRole("link", { name: link.label }).getAttribute("href")).toBe("/knowledge/target");
+    }
+  });
+
+  test("heading links use native GitHub slugs with stable duplicate suffixes", () => {
+    const Preview = markdownPreviewWidget.read;
+    render(<WikilinkProvider resolve={() => ({ broken: true })}>
+      <Preview value={[
+        "[First](<#Café Setup>)",
+        "[Second](#café-setup-1)",
+        "[[#Café Setup|Local heading]]",
+        "## Café *Setup*",
+        "## Café Setup",
+      ].join("\n\n")} />
+    </WikilinkProvider>);
+    const headings = screen.getAllByRole("heading", { name: "Café Setup" });
+    expect(headings.map(({ id }) => id)).toEqual(["markdown-heading-café-setup", "markdown-heading-café-setup-1"]);
+    expect(decodeURIComponent(screen.getByRole("link", { name: "First" }).getAttribute("href") ?? "")).toBe(`#${headings[0]!.id}`);
+    expect(decodeURIComponent(screen.getByRole("link", { name: "Second" }).getAttribute("href") ?? "")).toBe(`#${headings[1]!.id}`);
+    expect(decodeURIComponent(screen.getByRole("link", { name: "Local heading" }).getAttribute("href") ?? "")).toBe(`#${headings[0]!.id}`);
   });
 
   test("wikilinks honor authored link boundaries and escaped or synthesized brackets", () => {
