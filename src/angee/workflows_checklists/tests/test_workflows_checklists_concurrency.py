@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from django.db import close_old_connections, connection, connections, transaction
+from django.db import connection, transaction
 from rebac import system_context, to_object_ref, to_subject_ref
 from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
@@ -23,6 +23,7 @@ from rebac.types import RelationshipFilter
 from angee.base.models.locks import StaleRevisionError
 from angee.decisions.signals import decision_answered
 from angee.workflows.states import RunStatus
+from angee.workflows.testing.concurrency import in_connection
 from angee.workflows.testing.drivers import decide, run_until
 from angee.workflows_celery.testing import deliver_decision_wakes
 from angee.workflows_checklists.refresh import ChecklistRunBusy
@@ -38,15 +39,6 @@ pytestmark = [
     pytest.mark.django_db(transaction=True),
     pytest.mark.skipif(connection.vendor != "postgresql", reason="Real PostgreSQL row locks are required."),
 ]
-
-
-def in_connection(fn: Any, *args: Any) -> Any:
-    """Run a worker on its own connection and close it even after a failed assertion."""
-    close_old_connections()
-    try:
-        return fn(*args)
-    finally:
-        connections.close_all()
 
 
 def _runs(survey: Any) -> list[Any]:

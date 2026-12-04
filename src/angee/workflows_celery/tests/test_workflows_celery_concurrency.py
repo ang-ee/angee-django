@@ -32,9 +32,9 @@ pytestmark = [
 ]
 
 
-def test_t2_serialized_branch_settlements_plan_one_join(execution, register_step):
+def test_t2_serialized_branch_settlements_plan_one_join(celery_execution, register_step):
     """Deliver overlapping branches and consume only their actual commit messages."""
-    actor, sent = execution
+    actor, sent = celery_execution
     run = fanout(actor, "join")
     sent.clear()
     entered, release = Event(), Event()
@@ -74,9 +74,9 @@ def test_t2_serialized_branch_settlements_plan_one_join(execution, register_step
 
 
 
-def test_t15_busy_branch_is_dispatched_on_holder_commit_without_tick(execution, register_step, monkeypatch):
+def test_t15_busy_branch_is_dispatched_on_holder_commit_without_tick(celery_execution, register_step, monkeypatch):
     """A busy sibling gets a fresh commit-time send from its successful lock holder."""
-    actor, _ = execution
+    actor, _ = celery_execution
     run = fanout(actor, "prompt_branch")
     left, right = row(run, "left"), row(run, "right")
     entered, release = Event(), Event()
@@ -115,9 +115,9 @@ def test_t15_busy_branch_is_dispatched_on_holder_commit_without_tick(execution, 
 
 
 @pytest.mark.parametrize("first_holder", ["worker", "tick"])
-def test_t16_redispatch_and_settlement_follow_both_lock_orders(execution, register_step, first_holder):
+def test_t16_redispatch_and_settlement_follow_both_lock_orders(celery_execution, register_step, first_holder):
     """Both candidate orders skip a busy run and commit without a lock inversion."""
-    actor, sent = execution
+    actor, sent = celery_execution
     workflow = load_workflow(document("entry"), key="tick_race", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step_run = row(run)
@@ -174,9 +174,9 @@ def test_t16_redispatch_and_settlement_follow_both_lock_orders(execution, regist
 
 
 
-def test_t15_duplicate_delivery_holder_restores_busy_sibling(execution, monkeypatch):
+def test_t15_duplicate_delivery_holder_restores_busy_sibling(celery_execution, monkeypatch):
     """A duplicate that became stale before locking still restores a busy sibling."""
-    actor, sent = execution
+    actor, sent = celery_execution
     run = fanout(actor, "duplicate_holder")
     left, right = row(run, "left"), row(run, "right")
     pending, allow_lock, locked, release = Event(), Event(), Event(), Event()
@@ -222,9 +222,9 @@ def test_t15_duplicate_delivery_holder_restores_busy_sibling(execution, monkeypa
 
 
 
-def test_a_returned_delivery_leaves_a_row_someone_is_claiming(execution):
+def test_a_returned_delivery_leaves_a_row_someone_is_claiming(celery_execution):
     """Handing a delivery back waits a moment for the row, then leaves it and keeps the connection usable."""
-    actor, sent = execution
+    actor, sent = celery_execution
     workflow = load_workflow(document("entry"), key="return_locked_row", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step_run = row(run)
@@ -257,9 +257,9 @@ def test_a_returned_delivery_leaves_a_row_someone_is_claiming(execution):
 
 
 
-def test_commit_dispatch_skips_a_locked_row_and_reserves_its_stamp_once(execution):
+def test_commit_dispatch_skips_a_locked_row_and_reserves_its_stamp_once(celery_execution):
     """The adapter neither waits for a row lock nor reserves the same stamp twice."""
-    actor, sent = execution
+    actor, sent = celery_execution
     workflow = load_workflow(document("entry"), key="dispatch_locked_row", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     # Its first copy is old enough to count as lost, so a scope that passes by would send another.
@@ -300,9 +300,9 @@ def test_commit_dispatch_skips_a_locked_row_and_reserves_its_stamp_once(executio
 
 
 
-def test_recovery_cannot_change_stamps_under_another_run_lock(execution):
+def test_recovery_cannot_change_stamps_under_another_run_lock(celery_execution):
     """An overdue row is only sent by a sweep that can lock its run."""
-    actor, sent = execution
+    actor, sent = celery_execution
     workflow = load_workflow(document("entry"), key="sweep_and_scope", actor=actor)
     held_run = WorkflowRun.objects.start(workflow, actor=actor)
     free_run = WorkflowRun.objects.start(workflow, actor=actor)
@@ -326,9 +326,9 @@ def test_recovery_cannot_change_stamps_under_another_run_lock(execution):
 
 
 
-def test_busy_map_rows_do_not_consume_the_delivery_batch(execution, settings):
+def test_busy_map_rows_do_not_consume_the_delivery_batch(celery_execution, settings):
     """A thousand older rows on a locked run cannot hide a newer free run."""
-    actor, sent = execution
+    actor, sent = celery_execution
     settings.ANGEE_WORKFLOW_MAP_CONCURRENCY = 1000
     workflow = load_workflow(
         {"nodes": {"items": {"step": "map", "body": {"step": "echo"}}}},
@@ -356,9 +356,9 @@ def test_busy_map_rows_do_not_consume_the_delivery_batch(execution, settings):
 
 
 
-def test_one_broker_failure_preserves_other_callbacks_and_recovers(execution, monkeypatch, caplog):
+def test_one_broker_failure_preserves_other_callbacks_and_recovers(celery_execution, monkeypatch, caplog):
     """A broker error on one committed branch leaves its sibling's send intact."""
-    actor, sent = execution
+    actor, sent = celery_execution
     workflow = load_workflow(
         {"nodes": {"entry": {"step": "echo", "next": {"done": ["left", "right"]}},
                    "left": {"step": "echo"}, "right": {"step": "echo"}}},

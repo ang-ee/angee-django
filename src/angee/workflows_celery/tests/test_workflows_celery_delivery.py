@@ -29,6 +29,12 @@ WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("workflow_step_classes")]
 
 
+@pytest.fixture
+def execution(celery_execution):
+    """Bind the shared child graph to real delivery in this module."""
+    return celery_execution
+
+
 class RetainedBody(Echo):
     """Make a domain write that a later settlement timeout must preserve."""
 
@@ -38,9 +44,9 @@ class RetainedBody(Echo):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_publish_precedes_failing_commit_send(execution, caplog):
+def test_publish_precedes_failing_commit_send(celery_execution, caplog):
     """One explicit run publication survives a logged commit-time enqueue failure."""
-    actor, _ = execution
+    actor, _ = celery_execution
     workflow = load_workflow(document("entry", "last"), key="publish_before_send", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step_run = StepRun.system_queryset().get(run=run)
@@ -52,9 +58,9 @@ def test_publish_precedes_failing_commit_send(execution, caplog):
     assert StepRun.system_queryset().get(run=run, node_key="last").status == StepRunStatus.READY
 
 
-def test_soft_time_limit_records_timed_out_and_keeps_input(execution, register_step):
+def test_soft_time_limit_records_timed_out_and_keeps_input(celery_execution, register_step):
     """A Celery soft timeout rolls back body writes and records its distinct result."""
-    actor, _ = execution
+    actor, _ = celery_execution
     workflow = load_workflow(document("entry"), key="soft_limit", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor, input={"value": 14})
 
@@ -73,9 +79,9 @@ def test_soft_time_limit_records_timed_out_and_keeps_input(execution, register_s
 
 
 @pytest.mark.django_db(transaction=True)
-def test_sustained_backlog_retains_the_oldest_delivery_without_an_attempt(execution, settings):
+def test_sustained_backlog_retains_the_oldest_delivery_without_an_attempt(celery_execution, settings):
     """Broker recovery remains bounded by age, and the oldest queued copy can still claim."""
-    actor, sent = execution
+    actor, sent = celery_execution
     settings.ANGEE_WORKFLOW_QUEUE = "workflows"
     workflow = load_workflow(
         {
@@ -121,9 +127,9 @@ def test_sustained_backlog_retains_the_oldest_delivery_without_an_attempt(execut
 
 
 @pytest.mark.django_db(transaction=True)
-def test_ready_stamp_reserves_each_generation_once(execution):
+def test_ready_stamp_reserves_each_generation_once(celery_execution):
     """Database-generated stamps survive reservation without accepting a stale callback."""
-    actor, sent = execution
+    actor, sent = celery_execution
     workflow = load_workflow(document("entry", step="pause"), key="ready_stamp", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step_run = StepRun.system_queryset().get(run=run)
@@ -150,9 +156,9 @@ def test_ready_stamp_reserves_each_generation_once(execution):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_tick_commits_delivery_recovery_before_a_late_lifecycle_failure(execution, monkeypatch):
+def test_tick_commits_delivery_recovery_before_a_late_lifecycle_failure(celery_execution, monkeypatch):
     """A failing prune does not prevent sending an older READY step."""
-    actor, sent = execution
+    actor, sent = celery_execution
     workflow = load_workflow(document("entry"), key="tick_lifecycle_failure", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step_run = StepRun.system_queryset().get(run=run)
@@ -173,9 +179,9 @@ def test_tick_commits_delivery_recovery_before_a_late_lifecycle_failure(executio
     assert runner.redispatch() == 0
 
 
-def test_soft_time_limit_during_settlement_belongs_to_open_attempt(execution, register_step, monkeypatch):
+def test_soft_time_limit_during_settlement_belongs_to_open_attempt(celery_execution, register_step, monkeypatch):
     """A timeout before closing the invocation stays on that invocation's attempt."""
-    actor, _ = execution
+    actor, _ = celery_execution
     workflow = load_workflow(document("entry"), key="settlement_timeout", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step_run = StepRun.system_queryset().get(run=run)
@@ -195,10 +201,10 @@ def test_soft_time_limit_during_settlement_belongs_to_open_attempt(execution, re
 
 
 @pytest.mark.django_db(transaction=True)
-def test_terminal_siblings_do_not_starve_later_tick_candidates(execution):
+def test_terminal_siblings_do_not_starve_later_tick_candidates(celery_execution):
     """The tick excludes preserved terminal-run rows before its bounded batch."""
 
-    actor, sent = execution
+    actor, sent = celery_execution
     siblings = [f"preserved_{index}" for index in range(101)]
     workflow = load_workflow({"nodes": {
         "entry": {"step": "echo", "next": {"done": ["failure", *siblings]}},
@@ -227,9 +233,9 @@ def test_terminal_siblings_do_not_starve_later_tick_candidates(execution):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_io_soft_limit_records_a_timed_out_attempt(execution, register_step):
+def test_io_soft_limit_records_a_timed_out_attempt(celery_execution, register_step):
     """The worker's soft time limit keeps its real cause on the attempt."""
-    actor, _ = execution
+    actor, _ = celery_execution
 
     class LimitedIO(Echo):
         mode = StepMode.IO
@@ -247,8 +253,8 @@ def test_io_soft_limit_records_a_timed_out_attempt(execution, register_step):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_robust_delivery_failure_keeps_commit_and_later_callbacks(execution, monkeypatch, caplog):
-    actor, _sent = execution
+def test_robust_delivery_failure_keeps_commit_and_later_callbacks(celery_execution, monkeypatch, caplog):
+    actor, _sent = celery_execution
     workflow = load_workflow(document("entry"), actor=actor)
     target = WorkflowRun.objects.start(workflow, actor=actor)
     observed = []
@@ -286,8 +292,8 @@ def test_child_delivery_failures_cannot_suppress_parent_publication(child_graph,
 
 
 @pytest.mark.django_db(transaction=True)
-def test_settling_one_map_item_never_resends_its_overdue_siblings(execution, map_steps, settings):
-    actor, sent = execution
+def test_settling_one_map_item_never_resends_its_overdue_siblings(celery_execution, map_steps, settings):
+    actor, sent = celery_execution
     settings.ANGEE_WORKFLOW_MAP_CONCURRENCY = 24
     run, _map = start_map(actor, list(range(25)))
     first, *siblings = list(body_rows(run))

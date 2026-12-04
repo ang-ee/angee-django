@@ -20,9 +20,8 @@ from angee.storage.archives import (
     safe_member_name,
     stage_subtree,
 )
-from angee.workflows_integrate.archive_steps import (
-    ArchiveExtractor,
-)
+from angee.workflows_integrate.archive_steps import ArchiveExtractor
+from angee.workflows_integrate.autoconfig import SETTINGS
 
 
 class FileExtractor(ArchiveExtractor):
@@ -78,6 +77,12 @@ def test_bounded_zip_reader_refuses_unbounded_and_excess_reads():
     assert bounded.read(2) == b"ab"
     with pytest.raises(ArchiveError):
         bounded.read(2)
+
+
+def test_integration_workflow_setting_surface() -> None:
+    assert {name for name in SETTINGS if name.startswith("ANGEE_WORKFLOW_") and "." not in name} == {
+        "ANGEE_WORKFLOW_ARCHIVE_EXTRACTOR_CLASSES",
+    }
 
 
 @override_settings(ANGEE_WORKFLOW_ARCHIVE_EXTRACTOR_CLASSES={"file_test": f"{__name__}.FileExtractor"})
