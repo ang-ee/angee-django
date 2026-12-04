@@ -582,10 +582,18 @@ function rehypePlaceholderLinks() {
   };
 }
 
-const assistantRehypePlugins = Object.entries(defaultRehypePlugins).flatMap(([name, plugin]) =>
-  name === "harden"
-    ? [rehypePlaceholderLinks, [plugin, { allowedImagePrefixes: [], allowDataImages: false }]]
-    : [plugin],
+type RehypePlugin = (typeof defaultRehypePlugins)[string];
+
+// The library ships `harden` as [plugin, defaults]. Keep its link policy and take
+// away images: a reply is untrusted text, and an image address can carry what the
+// agent has read to another host with no click.
+const assistantRehypePlugins: RehypePlugin[] = Object.entries(defaultRehypePlugins).flatMap(
+  ([name, plugin]): RehypePlugin[] => {
+    if (name !== "harden") return [plugin];
+    const [harden, defaults] = Array.isArray(plugin) ? plugin : [plugin, {}];
+    const closed = { ...(defaults as object), allowedImagePrefixes: [], allowDataImages: false };
+    return [rehypePlaceholderLinks as RehypePlugin, [harden, closed] as RehypePlugin];
+  },
 );
 
 const AssistantText: TextMessagePartComponent = ({ text }) => (
