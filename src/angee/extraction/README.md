@@ -12,7 +12,13 @@ The base evidence admission check authorizes the source set at retention and
 again before inference. Profiles supply interpretation through
 `ExtractionProfile`;
 `ExtractionManager.prepare_pages` acquires bytes, and recognition and mapping
-use `agents.InferenceModel.infer`. Consumers hold a protected reference to
+use `agents.InferenceModel.infer`. Message body fragments retain separate text
+carriers and source references. The acquisition page limit applies to file
+pages, and both raw message bytes and prepared text have size limits. Bounded acquisition
+reports verified source reads, decoder failures, page and text limits, and derived
+carrier storage failures with the fixed Django validation codes in
+`AcquisitionFailure`. Access denial retains the native permission outcome.
+Consumers hold a protected reference to
 `Extraction` and read documents, lines and facts through
 its typed accessors. An absent fact raises `KeyError`; a retained JSON null stays
 `None`. Candidates awaiting identity correspondence cannot be read by identity.

@@ -37,7 +37,7 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
 - The subject model's own verbs for domain work (`Note.publish`, `Note.publication_summary`,
   `examples/src/example/notes/models.py`); a step dispatches, it does not decide.
 - `DecisionRequest`, `DecisionProposal`, `DecisionContext`, `DecisionFact` (`src/angee/decisions/contracts.py`);
-  `ImplBase` registry mechanics (`Step.registry_setting`); `angee.jobs.timeouts.task_time_budget` for IO bounds.
+  `ImplBase` registry mechanics (`Step.registry_setting`); `Step.validate_execution_timeout` for the selected scheduler's IO budget.
 - Existing addon steps as shapes: `src/angee/workflows_parties/steps.py`, `workflows_integrate/steps.py`, `workflows_agents/steps.py`.
 
 ## Steps
@@ -75,7 +75,7 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
    (5 min default) runs after the claim commits, outside every transaction: key external calls on `ctx.idempotency_key`,
    call `ctx.begin_effect()` before the first effect and `ctx.heartbeat()` during long work, declare `effect_idempotent = True`
    only when a repeat is safe, and set `retry = RetryPolicy(max_attempts=, backoff=)` with `raise Retryable(...)` for
-   transient failures; an IO `timeout` must stay below `task_time_budget()` (`resolve_step` in `steps.py`). **Owner rule:**
+   transient failures; an IO `timeout` must stay below the selected scheduler's IO budget (`Step.validate_execution_timeout` in `steps.py`). **Owner rule:**
    [Workflow contracts](../../../../../docs/backend/guidelines.md#workflow-contracts) fixes the boundary: database steps
    keep external I/O out; IO bodies cannot roll back their writes.
 
@@ -123,7 +123,9 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
 
    A `map` node takes `body: {step: …}`; `await_run` takes `config: {expects: <child key>}` and routes the child's outcomes.
    Another addon extends a graph additively through a `workflows.workflowextension` entry (`WORKFLOW_EXTENSION_KIND` in `resources.py`), never by editing
-   the base row. **Owner rule:** `WorkflowDefinitionResource.save_instance` delegates to `install_definition`, the same
+   the base row. Leave a deployment's own choice out of a declared `config` (which model, which agent): its operator sets
+   it in the editor, and a re-applied row keeps what the declaration does not itself change (`keep_operator_config` in `definition.py`).
+   **Owner rule:** `WorkflowDefinitionResource.save_instance` delegates to `install_definition`, the same
    `save_draft`/`publish` verbs as the console (`managers.py`); `Definition` validates the graph ([README](../../README.md)).
 
 7. **Trigger it on record changes (optional).** The subject opts in with `RecordChangedOptIn` and declares its grant scope:
@@ -159,7 +161,7 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
 - External I/O (HTTP, SMTP, a bridge call) inside a `DATABASE` body: an `IO` step keyed on `ctx.idempotency_key` ([Workflow contracts](../../../../../docs/backend/guidelines.md#workflow-contracts)).
 - An addon-local step table, dotted-path resolver or `import_string` of a step: `ANGEE_WORKFLOW_STEP_CLASSES` plus `resolve_step` (`steps.py`; [Autoconfig](../../../../../docs/composer.md#autoconfig)).
 - Business branching on the subject's columns inside `run`: a model or queryset method the step calls ([put behavior on the owning object](../../../../../docs/guidelines.md#put-behavior-on-the-owning-object)).
-- `Workflow.objects.create(...)`, a hand-set `published`, or an edited `WorkflowVersion.document`: `install_definition` / `save_draft` / `publish` ([Workflow contracts](../../../../../docs/backend/guidelines.md#workflow-contracts), "`Definition` owns graph policy").
+- `Workflow.objects.create(...)`, a hand-set `published`, or an edited `WorkflowVersion.document`: `install_definition` / `save_draft` / `publish` (`WorkflowManager` in `managers.py`, [Workflow contracts](../../../../../docs/backend/guidelines.md#workflow-contracts)).
 - Catching retries, timeouts or validating settlement values in the body: `Retryable`, `RetryPolicy`, `timeout` and `Step.check` own them (`steps.py`).
 - Applying a verdict's actions yourself in `continue_with`: `apply_proposals` already ran in the body transaction (`DecisionStep.run` in `decision_steps.py`).
 - Reading a record in a body through `Model.objects` or `system_context`: `ctx.load` / `ctx.subject` under the run actor (`context.py`).
@@ -172,6 +174,10 @@ Done means: system checks are clean (`check_step_registry`, `workflows.E001`, `w
 leaves `Workflow.published` set, `run_until` reaches a terminal `WorkflowRun` with the expected outcome and output,
 and a decision test answers through `decide` and resumes the step.
 
+- In a lane, before anything loads: `uv run --locked python -m angee.base.testing.host <addon> --checks-only`. Its
+  `resources` check refuses each declared workflow as its install would (`workflows.E003`: binding, routing and
+  unregistered step keys, with the addon whose autoconfig registers the key), reading an awaited workflow's outcomes
+  from its declaration beside it; an await of an undeclared workflow is `workflows.W001`, left to the load.
 - In a lane (jj workspace: no host, database or JS install): the focused pytest module, ruff and mypy on touched files,
   `tests/test_layering.py` — [Python and composition contracts](../../../../../docs/checks.md#python-and-composition-contracts).
 - Only on integrated `src`: the composed-host run of consumer tests (`tests/test_composed_examples.py`), the stack
@@ -181,9 +187,9 @@ and a decision test answers through `decide` and resumes the step.
 
 ## Pitfalls
 
-- Changing `mode` without `timeout` selects that mode's default; an IO timeout at or above the worker budget is refused at resolve time (`Step.mode`, `resolve_step` in `steps.py`).
+- Changing `mode` without `timeout` selects that mode's default; publication and claim refuse an IO timeout at or above the selected budget (`Step.validate_execution_timeout` in `steps.py`).
 - A `Done` with an outcome missing from `outcomes` fails the attempt at the body boundary (`Done.check` in `steps.py`).
-- Delivery is at least once; bodies must tolerate repeated execution and a non-idempotent uncertain effect waits for an operator ([README](../../README.md)); a wait deadline must be an aware datetime (`Wait.__post_init__` in `steps.py`).
+- The scheduler can deliver a step more than once; the claim fence admits one attempt at a time. Bodies must tolerate retries and a non-idempotent uncertain effect waits for an operator ([README](../../README.md)); a wait deadline must be an aware datetime (`Wait.__post_init__` in `steps.py`).
 - A changed child outcome contract requires affected parents to be republished (`await_run`; [Workflow contracts](../../../../../docs/backend/guidelines.md#workflow-contracts)).
 - A human-published version runs as the workflow principal only while its publisher can delegate every enabled trigger grant ([Glossary: Workflow principal](../../../../../docs/glossary.md#backend)).
 

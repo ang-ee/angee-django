@@ -282,6 +282,10 @@ export type CollapsiblePane = {
   toggle: () => void;
   collapse: () => void;
   expand: () => void;
+  /** The expanded pane's share of the group, in percent; null while it is collapsed or not mounted. */
+  size: () => number | null;
+  /** Give the expanded pane this share of the group, in percent; a collapsed pane stays collapsed. */
+  resize: (percent: number) => void;
 };
 
 /**
@@ -338,6 +342,14 @@ export function useCollapsiblePane(
     if (current.isCollapsed()) expand();
     else current.collapse();
   }, [expand]);
+  const size = React.useCallback(() => {
+    const current = handleRef.current;
+    return !current || current.isCollapsed() ? null : current.getSize().asPercentage;
+  }, []);
+  const resize = React.useCallback((percent: number) => {
+    const current = handleRef.current;
+    if (current && !current.isCollapsed()) current.resize(`${percent}`);
+  }, []);
 
   // Stable object identity (changes only when `collapsed` flips) so a consumer
   // that publishes the controller through an effect does not re-fire every render.
@@ -350,7 +362,9 @@ export function useCollapsiblePane(
       toggle,
       collapse,
       expand,
+      size,
+      resize,
     }),
-    [stablePanelRef, onResize, collapsed, handle, toggle, collapse, expand],
+    [stablePanelRef, onResize, collapsed, handle, toggle, collapse, expand, size, resize],
   );
 }

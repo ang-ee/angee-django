@@ -682,6 +682,7 @@ def test_console_resource_metadata_declares_integration_surface() -> None:
     assert "integrations_delete" not in mutation_fields
     assert {name for name, field in metadata.query.fields.items() if field.filter} == {
         "has_open_decisions",
+        "waits_on_me",
         "display_name",
         "runtime_status",
         "lifecycle",

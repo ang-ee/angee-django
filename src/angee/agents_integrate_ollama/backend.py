@@ -17,6 +17,9 @@ from angee.agents.sdk_backends import SDKInferenceBackend
 from angee.agents_integrate_openai.backend import OpenAIInferenceBackend
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from pydantic_ai.embeddings import EmbeddingResult, EmbeddingSettings, EmbedInputType
     from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
     from pydantic_ai.models.openai import OpenAIChatModel
     from typesafe_sdk import Content, Question, SystemOneResponse
@@ -271,13 +274,38 @@ class OllamaInferenceBackend(OpenAIInferenceBackend):
         ) as client:
             return client.system_one(state=state, questions=questions, model=self.native_model_handle(handle))
 
+    @staticmethod
+    def _native_embedding_task_prefixes(handle: str) -> dict[EmbedInputType, str]:
+        if handle.partition(":")[0] == "nomic-embed-text":
+            return {"document": "search_document: ", "query": "search_query: "}
+        return {}
+
+    def embedding_task_prefixes(self, handle: str) -> dict[EmbedInputType, str]:
+        return self._native_embedding_task_prefixes(self.native_model_handle(handle))
+
     def _build_embedding_model(self, handle: str, client: Any) -> OpenAIEmbeddingModel:
         """Use Ollama's native provider identity over its OpenAI-compatible embeddings API."""
 
         from pydantic_ai.embeddings.openai import OpenAIEmbeddingModel
         from pydantic_ai.providers.ollama import OllamaProvider
 
-        return OpenAIEmbeddingModel(handle, provider=OllamaProvider(openai_client=client))
+        provider = OllamaProvider(openai_client=client)
+        prefixes = self._native_embedding_task_prefixes(handle)
+        if not prefixes:
+            return OpenAIEmbeddingModel(handle, provider=provider)
+
+        class TaskPrefixedEmbeddingModel(OpenAIEmbeddingModel):
+            """Apply the deployed text contract through the native input role."""
+
+            async def embed(
+                self, inputs: str | Sequence[str], *, input_type: EmbedInputType,
+                settings: EmbeddingSettings | None = None,
+            ) -> EmbeddingResult:
+                batch = [inputs] if isinstance(inputs, str) else inputs
+                prefix = prefixes[input_type]
+                return await super().embed([prefix + text for text in batch], input_type=input_type, settings=settings)
+
+        return TaskPrefixedEmbeddingModel(handle, provider=provider)
 
     def _build_model(self, handle: str, client: Any) -> OpenAIChatModel:
         """Bind the native Ollama provider and extend its profile with the schema-in-instructions envelope."""

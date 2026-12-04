@@ -8,6 +8,11 @@ run starts without composing again::
 
     uv run --locked python -m angee.base.testing.host angee.uom [pytest arguments]
 
+``--checks-only`` stops after the host's Django checks, which need no database and
+include the ``resources`` declaration check: every workflow or other declared row of
+the composed addons, checked as its load would check it. An addon without tests may
+run it; ``pytest.ini`` then only adds its companion apps when present.
+
 The run uses SQLite unless ``DATABASE_URL`` names a PostgreSQL server, which then gets a
 test database of the addon's own. An addon-local pytest.ini owns collection,
 and pytest loads no conftest above the addon's package.
@@ -174,6 +179,7 @@ def _check() -> None:
     import django
     from django.apps import apps
     from django.core.management import call_command
+    from django.core.management.base import SystemCheckError
     django.setup()
     if apps.is_installed("rebac"):
         from rebac import backend
@@ -195,7 +201,11 @@ def _check() -> None:
             caveats=[caveat for schema in schemas for caveat in schema.caveats],
         ))
     # Django probes backend field capabilities when the database list is absent.
-    call_command("check", databases=[])
+    try:
+        call_command("check", databases=[])
+    except SystemCheckError as error:
+        sys.stderr.write(f"{error}\n")
+        raise SystemExit(1) from None
 
 
 def test_apps(config: Path) -> tuple[str, ...]:
@@ -208,29 +218,30 @@ def test_apps(config: Path) -> tuple[str, ...]:
 
 def run(
     addon: str, pytest_args: Sequence[str], *, hosts_dir: Path, apps: Sequence[str] = (), timeout: int = 1500,
+    checks_only: bool = False,
 ) -> int:
-    """Compose the addon and explicit extra roots, then run pytest in the addon directory."""
+    """Compose the addon and explicit extra roots, check them, then run pytest in the addon directory."""
 
     spec = importlib.util.find_spec(addon)
     if spec is None or not spec.submodule_search_locations:
         raise ImproperlyConfigured(f"{addon} is not an importable package")
     package = Path(next(iter(spec.submodule_search_locations)))
     config = package / "pytest.ini"
-    if not config.is_file():
+    if not config.is_file() and not checks_only:
         raise ImproperlyConfigured(f"{addon} has no addon-local pytest.ini declaring its tests")
     host_root = (hosts_dir / addon).resolve()
     database_url = os.environ.get("DATABASE_URL")
     database = postgres_database(database_url, host_root) if database_url else sqlite_database(
         host_root / "test.sqlite3",
     )
-    roots = tuple(dict.fromkeys((addon, *test_apps(config), *apps)))
+    roots = tuple(dict.fromkeys((addon, *(test_apps(config) if config.is_file() else ()), *apps)))
     write(host_root, roots, database)
     environ = host_environ(host_root, os.environ)
     compose(host_root, environ, if_stale=True, timeout=timeout)
     checks = subprocess.run([
         sys.executable, "-c", "from angee.base.testing.host import _check; _check()",
     ], cwd=host_root, env=environ, check=False, timeout=timeout)
-    if checks.returncode:
+    if checks.returncode or checks_only:
         return checks.returncode
     environ.update({name: os.environ[name] for name in PYTEST_ENV_OPTIONS if name in os.environ})
     return subprocess.run([
@@ -253,8 +264,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("addon", help="the addon's app name, such as angee.uom")
     parser.add_argument("--app", action="append", default=[], help="explicit extra app root (repeatable)")
     parser.add_argument("--hosts-dir", type=Path, default=Path(".test-hosts"), help="where hosts are written")
+    parser.add_argument("--checks-only", action="store_true", help="stop after the host's checks; run no tests")
     options, pytest_args = parser.parse_known_args(argv)
-    return run(options.addon, pytest_args, hosts_dir=options.hosts_dir, apps=options.app)
+    return run(
+        options.addon, pytest_args, hosts_dir=options.hosts_dir, apps=options.app, checks_only=options.checks_only,
+    )
 
 
 if __name__ == "__main__":

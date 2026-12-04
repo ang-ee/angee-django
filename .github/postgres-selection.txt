@@ -57,6 +57,9 @@ src/angee/decisions/tests/test_decisions_lifecycle.py
 src/angee/decisions/tests/test_decisions_concurrency.py
 src/angee/decisions_messaging/tests/test_decisions_messaging_concurrency.py
 src/angee/checklists/tests/test_checklists.py
+src/angee/checklists/tests/test_checklists_concurrency.py
+src/angee/workflows_checklists/tests/test_workflows_checklists.py
+src/angee/workflows_checklists/tests/test_workflows_checklists_concurrency.py
 src/angee/calendar/tests/test_calendar_concurrency.py
 src/angee/brandkit/tests/test_brandkit_concurrency.py
 src/angee/messaging_templates/tests/test_messaging_templates_concurrency.py
@@ -109,13 +112,13 @@ src/angee/knowledge/tests/test_knowledge_search.py
 tests/test_postgresql_extensions.py
 tests/test_postgresql_jit.py
 src/angee/server/tests/test_prepared_statements.py
-src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_extraction.py
-src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_local.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_index.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_jobs.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_evaluation.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_postgres.py
-src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_resolution.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_search.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_retirement_upgrade.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_upgrade.py
 src/angee/messaging/tests/test_messaging.py
 src/angee/messaging/tests/test_messaging_concurrency_campaign.py
 src/angee/messaging/tests/test_messaging_channel_concurrency.py

@@ -318,7 +318,8 @@ def test_expired_attempt_rejects_every_context_fence_before_reaping(execution, r
     attempt = StepAttempt.system_queryset().get(step_run=step)
     assert attempt.effect_started_at is None and attempt.finished_at is None
     assert runner.reap() == 1
-    assert retained_step(run).output == {"error": "The attempt deadline expired."}
+    # An expired deadline is a failure the step may retry: out of attempts, it says the work may yet succeed.
+    assert retained_step(run).output == {"error": "The attempt deadline expired.", "transient": True}
 
 
 @pytest.mark.django_db(transaction=True)
@@ -499,21 +500,20 @@ def test_cancel_authorizes_once_before_acquiring_the_run_lock(execution, monkeyp
 
 @pytest.mark.django_db(transaction=True)
 def test_heartbeat_preserves_the_absolute_worker_settlement_window(execution, register_step, settings):
-    """Repeated lease extensions cannot consume the reserved time before the worker limit."""
+    """A heartbeat keeps the original claim cap after attempt metadata changes."""
     actor, _ = execution
     settings.CELERY_TASK_SOFT_TIME_LIMIT = 120
     settings.CELERY_TASK_TIME_LIMIT = 180
 
     class BoundedHeartbeat(Echo):
         mode = StepMode.IO
-        timeout = timedelta(seconds=30)
+        timeout = timedelta(seconds=90, microseconds=-1)
 
         def run(self, ctx):
             with system_context(reason="test elapsed worker execution time"):
                 StepAttempt.objects.filter(pk=ctx.attempt.pk).update(started_at=Now() - timedelta(seconds=70))
-            started_at = StepAttempt.system_queryset().get(pk=ctx.attempt.pk).started_at
             ctx.heartbeat()
-            assert ctx.now < ctx.step_run.deadline_at <= started_at + timedelta(seconds=90)
+            assert ctx.step_run.deadline_at == ctx.now + timedelta(seconds=90)
             return ctx.done(ctx.input)
 
     register_step(BoundedHeartbeat)

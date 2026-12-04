@@ -148,6 +148,8 @@ export function RunStory({ appearance, list = false, waiting = false, redacted =
       workflow_aggregate: () => ({ aggregate: { count: 1 } }),
       workflowrun: runRows,
       workflowrun_aggregate: (args) => count(runRows(args)),
+      // The Progress tab's read. These stories tell the run through its sheet and tabs, so it lists no steps.
+      record_timeline: () => ({ open_decision_count: 0, has_runs: false, records: [] }),
     }, { schema: "console", onRequest, resources: [
       runResourceFixture, recordResourceFixture, stepRunResourceFixture, workflowResourceFixture, runSubjectFixture,
       workflowVersionFixture, attemptResourceFixture, userResourceFixture,

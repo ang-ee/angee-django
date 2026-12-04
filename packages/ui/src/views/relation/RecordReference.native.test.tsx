@@ -2,11 +2,12 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { testDataResource, testQueryField, testResourceQuery } from "@angee/metadata/testing";
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { useEffect, type ReactNode } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 
 import { AppRuntimeProvider, createRouteHref } from "../../runtime";
 import { createUiTestProviders } from "../../testing";
+import { ChatterProvider, useChatter } from "../../communication/chatter-context";
 import { InAppLinkProvider, routerNavigator } from "../../lib/in-app-link";
 import { RecordReference, RecordReferenceRow } from "./RecordReference";
 
@@ -75,6 +76,40 @@ test("uses a supplied label without a record read and follows the exact tab and 
   await waitFor(() => expect(router.state.location.href).toBe("/notes/note-1?recordTab=source&query=passage"));
   expect(getOne).not.toHaveBeenCalled();
   expect(screen.queryByRole("button")).toBeNull();
+});
+
+/** What the aside publishes for a view that has a drill-in for notes. */
+function AsideTakesNotes(): null {
+  const { setReferenceTabs } = useChatter();
+  useEffect(() => { setReferenceTabs({ "notes.note": "notes.peek" }); }, [setReferenceTabs]);
+  return null;
+}
+
+test("opens beside the view where its aside takes references to the model, and keeps the record's page as the link", async () => {
+  const router = renderInRouter(<Provider dataProvider={{ getOne: vi.fn() }}><AppRuntimeProvider runtime={runtime}><ChatterProvider>
+    <AsideTakesNotes />
+    <RecordReference model="notes.Note" id="note-1" label="Retained note" tab="source" search={{ query: "passage" }} />
+  </ChatterProvider></AppRuntimeProvider></Provider>);
+  const link = await screen.findByRole("link", { name: "Retained note" });
+  // Copying the link, or opening it in another tab, still gives the record's own page.
+  expect(link.getAttribute("href")).toBe("/notes/note-1?recordTab=source&query=passage");
+  expect(fireEvent.click(link)).toBe(false);
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ chatterTab: "notes.peek", chatterTarget: "note-1", query: "passage" }));
+  expect(router.state.location.pathname).toBe("/home");
+});
+
+test("a reference row opens beside the view as a reference link does", async () => {
+  const getList = vi.fn(async () => ({ data: [{ id: "note-1", title: "First note" }], total: 1 }));
+  const references = [{ model: "notes.Note", id: "note-1" }];
+  const router = renderInRouter(<Provider dataProvider={{ getList, getOne: vi.fn() }}><AppRuntimeProvider runtime={runtime}><ChatterProvider>
+    <AsideTakesNotes />
+    <RecordReferenceRow model="notes.Note" id="note-1" references={references} />
+  </ChatterProvider></AppRuntimeProvider></Provider>);
+  const link = await screen.findByRole("link", { name: "First note" });
+  expect(link.getAttribute("href")).toBe("/notes/note-1");
+  expect(fireEvent.click(link)).toBe(false);
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ chatterTab: "notes.peek", chatterTarget: "note-1" }));
+  expect(router.state.location.pathname).toBe("/home");
 });
 
 test.each([

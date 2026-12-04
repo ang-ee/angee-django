@@ -23,12 +23,15 @@ export interface GroupProps {
   /**
    * This section holds the form's editable lines. Declared, the lines render here,
    * titled by `label`, and only while this group is shown, so a `#sections` child
-   * carrying it is narrowed like any section; undeclared, they trail the form.
+   * carrying it is narrowed like any section; undeclared, they trail the form as
+   * its first pane. With `pane` the lines are that pane, in this group's place
+   * among the form's pane groups.
    */
   lines?: boolean;
   /**
    * The group is its own pane beneath the sheet, with this id, titled by `label`,
-   * instead of a sheet section. Its fields stay bound to the record's form.
+   * instead of a sheet section. Its fields stay bound to the record's form. Pane
+   * groups follow the saved-record tabs in their declared order.
    */
   pane?: string;
   children?: ReactNode;

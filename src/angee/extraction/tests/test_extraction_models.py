@@ -24,13 +24,14 @@ from angee.agents.backends import InferenceDiagnostic
 from angee.base.fields.state import StateField
 from angee.base.models.derived import DerivedFrom
 from angee.base.testing.locks import submit, wait_for_lock
-from angee.extraction.acquisition import PageCarrier, PartCarrier
+from angee.extraction.acquisition import AcquisitionFailure, ExtractionConfig, PageCarrier, PartCarrier, prepare_pages
 from angee.extraction.contracts import PipelineError, Source
 from angee.extraction.managers import StaleExtraction
 from angee.extraction.testing.fixtures import SCHEMA
 from angee.extraction.testing.fixtures import evidence as evidence
 from angee.extraction.testing.profiles import NotesProfile as NotesProfile
 from angee.iam.testing import create_platform_admin
+from angee.messaging.testing.fixtures import part_tree as part_tree
 from angee.provenance.evidence import FactAuthority
 from angee.storage.models import FileManager
 from angee.storage.testing import drive as drive
@@ -94,6 +95,48 @@ def test_retention_preserves_sources_parts_pages_and_typed_missing_values(eviden
     with pytest.raises(KeyError):
         row.selected_line(reference.identity, "unknown")
     assert ExtractionLineage.objects.get(pk=row.lineage_id).head_id == row.pk
+
+
+def test_message_body_fragments_keep_their_sources_without_consuming_file_pages(evidence, part_tree, settings):
+    _, values = evidence
+    message, tree = part_tree
+    parts = apps.get_model("messaging", "Part").objects.body_text_parts(message, html_fallback=True)
+    assert parts == (tree["plain"], tree["forwarded_plain"], tree["empty_plain"])
+    config = ExtractionConfig(max_pages=1)
+    prepare = dict(profile=NotesProfile(), config=config, actor=values["actor"], heartbeat=lambda: None)
+
+    prepared = prepare_pages((values["target"],), parts, **prepare)
+
+    assert [(page.source_position, page.page_position) for page in prepared.pages] == [(0, 0)]
+    assert [source.public_id for source in prepared.sources[1:]] == [str(part.sqid) for part in parts]
+    assert [source.content_hash for source in prepared.sources[1:]] == [part.fragment.hash for part in parts]
+    for position, (carrier, part) in enumerate(zip(prepared.parts[1:], parts, strict=True), start=1):
+        file = File.objects.from_public_id(carrier.file_id)
+        assert file is not None
+        restored = carrier.read(file)
+        assert (restored.source_position, restored.source_page, restored.value) == (position, 0, part.fragment.text)
+
+    with pytest.raises(ValidationError, match="page or text limit"):
+        prepare_pages((), parts, **{**prepare, "config": ExtractionConfig(max_pages=1, max_text_bytes=1)})
+    settings.ANGEE_EXTRACTION_MAX_BYTES = len(parts[0].fragment.text.encode())
+    with pytest.raises(ValidationError, match="Message sources exceed their byte limit"):
+        prepare_pages((), parts, **prepare)
+
+
+def test_acquisition_codes_raw_and_prepared_text_limits(evidence, part_tree, settings):
+    _, values = evidence
+    message, _ = part_tree
+    parts = apps.get_model("messaging", "Part").objects.body_text_parts(message, html_fallback=True)
+    prepare = dict(profile=NotesProfile(), actor=values["actor"], heartbeat=lambda: None)
+
+    with pytest.raises(ValidationError, match="page or text limit") as caught:
+        prepare_pages((), parts, config=ExtractionConfig(max_text_bytes=1), **prepare)
+    assert caught.value.code == AcquisitionFailure.TEXT_LIMIT
+
+    settings.ANGEE_EXTRACTION_MAX_BYTES = len(parts[0].fragment.text.encode())
+    with pytest.raises(ValidationError, match="Message sources exceed their byte limit") as caught:
+        prepare_pages((), parts, config=ExtractionConfig(), **prepare)
+    assert caught.value.code == AcquisitionFailure.TEXT_LIMIT
 
 
 def test_revision_reuses_one_protected_part_carrier(evidence):

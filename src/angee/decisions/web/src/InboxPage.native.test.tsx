@@ -19,8 +19,8 @@ test("records an answer using the shared generated mutation and renders its reta
   render(<DecisionStory inbox />);
   fireEvent.click(await screen.findByRole("link", { name: "Open Review" }));
   fireEvent.click(await screen.findByRole("radio", { name: /Accept/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Answer" })).toBeNull());
   expect(screen.getByText("Chose: Accept and archive")).toBeTruthy();
   expect(screen.queryByRole("radio")).toBeNull();
 });
@@ -30,29 +30,29 @@ test("a closed card shows its chosen answer without an editing path", async () =
   expect(await screen.findByText("Chose: Accept and archive")).toBeTruthy();
   expect(screen.getAllByText("Reviewer").length).toBeGreaterThan(0);
   expect(screen.queryByRole("radio")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
   expect(screen.queryByRole("textbox", { name: "Note" })).toBeNull();
 });
 
 test("a reader sees alternatives with no submitting path", async () => {
   render(<DecisionStory readOnly />);
   expect(await screen.findByText("Accept and archive")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
 });
 
 test("a stale snapshot reports the native conflict", async () => {
   render(<DecisionStory conflict />);
   fireEvent.click(await screen.findByRole("radio", { name: /Accept/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   expect(await screen.findByText("This decision has changed. Reload the page to review the current question.")).toBeTruthy();
 });
 
 test("invalid answers retain their field errors and leave the card answerable", async () => {
   render(<DecisionStory invalidAttempt />);
   fireEvent.click(await screen.findByRole("radio", { name: /Accept/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   expect(await screen.findByText(/Choose an offered alternative/)).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Confirm" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Answer" })).toBeTruthy();
 });
 
 
@@ -62,8 +62,8 @@ test("multiple alternatives use checkboxes and retain both chosen keys", async (
   fireEvent.click(screen.getByRole("checkbox", { name: "Keep what is on the record" }));
   expect(screen.getByRole("checkbox", { name: /Accept/ }).getAttribute("aria-checked")).toBe("true");
   expect(screen.getByRole("checkbox", { name: "Keep what is on the record" }).getAttribute("aria-checked")).toBe("true");
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Answer" })).toBeNull());
   expect(screen.getByText("Chose: Accept and archive; Keep what is on the record")).toBeTruthy();
   expect(screen.queryByRole("checkbox")).toBeNull();
 });

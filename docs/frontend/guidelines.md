@@ -1095,9 +1095,12 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   status and long-text hero placement; a pane's description must not jump above
   the sheet. Addon contributions place occasional settings in panes instead of
   extending the primary sheet indefinitely. Panes come in strip order: the editable lines when no
-  `<Group lines>` places them in the sheet, then the saved-record tabs left after
-  `visibleWhen`, permissions and the record's implementation, then pane groups; all
-  share one id namespace. Two or more panes get one measured strip: excess panes
+  `<Group lines>` places them, then the saved-record tabs left after
+  `visibleWhen`, permissions and the record's implementation, then pane groups in
+  their declared order; all share one id namespace. A form whose lines should not
+  lead declares them as a pane group, `<Group lines pane="lines" label=…>`: the
+  lines are that pane, where it is declared among the pane groups. A `lines`
+  group without `pane` places them in the sheet. Two or more panes get one measured strip: excess panes
   move into More, and the selected pane stays visible when it fits. Reuse
   `useOverflowCount` and native Tabs/DropdownMenu behavior, never a local clipping
   or overflow algorithm. One pane renders without a strip,
@@ -1320,6 +1323,15 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   trail, while the routed record surface replaces the generic action leaf with
   the model's `recordRepresentation`. A resource with no routed page simply shows
   the retained label without a link.
+- **A field's value quoted outside its form reads as on its form.** A question's
+  facts, a statement in History and any other surface that quotes a record's
+  field render it through
+  [`FieldValue`](../../packages/ui/src/views/relation/FieldValue.tsx) with the
+  field's `model` and `field`: the related record by name as a link, a choice by
+  its label, a date in the reader's locale, an amount through the field's own
+  widget with the values beside it as its `row`, a flag as yes or no. Never
+  print a stored token, a public id or an ISO date, and never format a value
+  again in an addon.
 - Register a resource's complete form once with
   [`registerForm`](../../packages/ui/src/views/form/registered-form.ts), and
   contribute that registration through `defineAddon`'s `forms` dictionary.
@@ -2303,7 +2315,13 @@ child shows on saved model-backed record views; the shared create-route sentinel
 does not identify a record. A model-level child shows on that
 model's pages and may narrow itself further with its content's `when`. A
 `ChatterTabContent` carries `label`, `icon`, `render` and `strip`, and
-optionally `when`, `count`/`useCount`, `target` and `panelClassName`. Every
+optionally `when`, `count`/`useCount`, `target`, `panelClassName`, `fill` (the
+pane takes the aside's height and scrolls inside itself) and `width` (the share
+of the window a drill-in needs to be read). A drill-in that declares `width`
+has a width of its own beside the strip's: the aside takes it when the drill-in
+opens and returns to the strip's when it closes, and remembers in the browser
+the width a person sets for either, so a wider document never widens the
+Timeline. Every
 pane renders into the shell's `PaneToolbar` band (scope · selector · search ·
 actions · overflow; back and title first on a drill-in) instead of its own
 header row; the same band heads explorer panes on the left.
@@ -2339,6 +2357,33 @@ shows an unavailable state with Back when the target cannot be read. Hiding a
 destination from the strip never unregisters its drill-in. The record's own
 state belongs in the header and sheet; a drill-in acts on the record's process
 (answer, stop, revert) and never edits its content.
+
+The address is the aside's request: the path and the four `chatter*` keys. A
+form's tab or a list's filter changing beside them asks nothing of the aside,
+so a pane the person closed stays closed. A page that opens a tab as its own
+default, not as the person's step, passes `replace` to `setActiveTab` and adds
+no Back step; `search` writes the opened tab's declared detail keys with the
+choice.
+
+A drill-in whose `target` sets `references` shows any record of its model, not
+only the open record's. Where a view's aside offers one, a plain click on a
+[`RecordReference`](../../packages/ui/src/views/relation/RecordReference.tsx)
+to that model opens it there with the reference's own detail keys
+(`useOpenBeside`), and the view stays. The link still names the record's page,
+which a modified click, a copied link and a reference inside a dialog follow.
+A host that opens a record on another gesture calls `useBesideOpener` and shows
+the record its own way when it returns `false`: the Message form's reader opens
+an attachment in the File drill-in that way, and inline where none is offered.
+A `RecordReferenceRow` in a pane does the same through `PaneRow`'s `onClick`,
+which runs before the row's link is followed. Run and History do not take
+references: they show the open record's own runs and changes.
+
+Storage's [`storage.file`](../../src/angee/storage/web/src/FileBeside.tsx)
+drill-in is the one that does: a file in the storage preview, on the page
+`previewPage` names for it. A form whose record has a file to read beside it
+declares `FileBesideControl` under its model's `#chrome`; the control opens the
+file, and on a first visit to a record opens it as the form's default unless
+the address already names an aside tab.
 
 Messaging's [`messaging.conversation`](../../src/angee/messaging/web/src/index.tsx)
 drill-in targets a `ThreadAttachment`. Its pane resolves the thread through the
@@ -2687,7 +2732,8 @@ choices and help, and `readOnlyWhen` locks a cell on the rows the domain says
 carry no such fact (a section row has no price). `<Group label lines />` places the lines as a section; carried
 by a `<model>#sections` child it narrows like any section, so a product keeps only
 the lines on its route with `only` under `when`, and narrowed away they are gone.
-Undeclared, the lines trail the form. A record with a life of its own (its own verbs, revision,
+With `pane` the group is the lines pane, in its declared place among the form's
+pane groups. Undeclared, the lines trail the form as its first pane. A record with a life of its own (its own verbs, revision,
 pages or references from elsewhere) is an associated record and stays an
 embedded list, however small or ordered it is. Never split one owned collection
 into several lists to protect some of its rows; lock those rows instead. See

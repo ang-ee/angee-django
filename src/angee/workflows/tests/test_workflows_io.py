@@ -19,7 +19,8 @@ from angee.knowledge.testing import vault_for
 from angee.workflows import models as models_module
 from angee.workflows.managers import StepRunQuerySet
 from angee.workflows.runner import runner
-from angee.workflows.states import RunStatus, StepRunStatus
+from angee.workflows.scheduling import ExecutionLimits
+from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind
 from angee.workflows.steps import Retryable, RetryPolicy, StepMode, Superseded
 from angee.workflows.testing.drivers import load_workflow, observe, register_steps, run_until
 from angee.workflows.testing.steps import Echo, document
@@ -145,6 +146,43 @@ def test_a_step_body_reads_inside_one_evaluator_scope(execution, register_step, 
     with evaluator_scope() as held:
         assert runner.execute(step_row(WorkflowRun.objects.start(workflow, actor=actor)).pk)
     assert seen[1] is held
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL owns per-statement and lock timeouts")
+def test_a_database_body_waits_for_a_row_lock_only_as_long_as_its_step_says(execution, register_step):
+    """Read the actual session settings in DATABASE bodies and after settlement."""
+    actor, _ = execution
+    observed = []
+
+    def timeouts():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_setting('statement_timeout'), current_setting('lock_timeout')")
+            return cursor.fetchone()
+
+    baseline = timeouts()
+    statement_seconds = 11 if baseline[0] != "11s" else 12
+    lock_seconds = 5 if baseline[1] != "5s" else 6
+
+    class Observed(Echo):
+        timeout = timedelta(seconds=statement_seconds)
+
+        def run(self, ctx):
+            observed.append(timeouts())
+            return ctx.done(ctx.input)
+
+    class Brisk(Observed):
+        lock_timeout = timedelta(seconds=lock_seconds)
+
+    for name, step in (("declared", Brisk), ("undeclared", Observed)):
+        register_step(step)
+        workflow = load_workflow(document("entry"), key=f"lock_timeout_{name}", actor=actor)
+        run = WorkflowRun.objects.start(workflow, actor=actor)
+        assert runner.execute(step_row(run).pk)
+        assert step_row(run).status == StepRunStatus.SUCCEEDED
+        assert timeouts() == baseline
+
+    statement_limit = f"{statement_seconds}s"
+    assert observed == [(statement_limit, f"{lock_seconds}s"), (statement_limit, baseline[1])]
 
 
 def test_io_refuses_an_enclosing_transaction(execution, register_step):
@@ -419,19 +457,20 @@ def test_operator_cannot_retry_a_routed_failure(execution, register_step):
         StepRun.objects.retry_step(failed, actor=actor)
 
 
-def test_operator_wait_can_retry_even_when_the_node_declares_an_error_edge(execution, settings):
+def test_legacy_delivery_incident_can_retry_even_with_an_error_edge(execution):
     """Infrastructure waits never took the error edge and remain retryable in place."""
     actor, _ = execution
-    settings.ANGEE_WORKFLOW_MAX_DISPATCHES = 1
     workflow = load_workflow({"nodes": {
         "entry": {"step": "echo", "next": {"error": "recover"}},
         "recover": {"step": "echo", "input": {"value": {"value": 1}}},
     }}, key="unrouted_operator_wait", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     row = step_row(run)
-    with system_context(reason="test operator wait after lost delivery"):
-        StepRun.objects.filter(pk=row.pk).update(dispatched_at=Now() - timedelta(seconds=61))
-    assert runner.redispatch() == 1
+    with WorkflowRun.objects.lock_run(run.pk) as locked, system_context(reason="legacy delivery incident"):
+        StepRun.objects.filter(pk=row.pk).to_waiting(
+            kind=WaitingKind.ERROR, reason="Task delivery exhausted its retry allowance.",
+        )
+        runner.advance(locked)
     assert step_row(run).waiting_kind == "error"
 
     ready = StepRun.objects.retry_step(row, actor=actor)
@@ -578,8 +617,8 @@ def test_reaper_retains_missing_implementation_cause_and_requests_operator_help(
     assert retained.status == RunStatus.WAITING and retained.error == ""
 
 
-def test_soft_limit_during_settlement_lock_wait_is_recorded_as_timeout(execution, register_step, monkeypatch):
-    """The soft limit is handled while waiting for the result lock as well as inside the body."""
+def test_explicit_limit_during_io_settlement_lock_wait_is_recorded_as_timeout(execution, register_step, monkeypatch):
+    """A timeout from the supplied limits survives a rollback while waiting for the result lock."""
     actor, _ = execution
     original = StepRunQuerySet.settle
     lock_run = WorkflowRun.objects.lock_run
@@ -602,7 +641,7 @@ def test_soft_limit_during_settlement_lock_wait_is_recorded_as_timeout(execution
     def interrupted_hold(run_id, **kwargs):
         waits.append(run_id)
         if len(waits) == 2:
-            raise SoftTimeLimitExceeded()  # the worker's soft limit fires while waiting for the run lock
+            raise TimeoutError("Interrupted while waiting for the run lock.")
         with lock_run(run_id, **kwargs) as run:
             yield run
 
@@ -612,11 +651,12 @@ def test_soft_limit_during_settlement_lock_wait_is_recorded_as_timeout(execution
     workflow = load_workflow(document("entry"), key="settlement_soft_limit", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
 
-    assert runner.execute(step_row(run).pk)
+    limits = ExecutionLimits(timedelta(minutes=10), timedelta(minutes=8), (TimeoutError,))
+    assert runner.execute(step_row(run).pk, limits=limits)
 
     assert bodies == [1] and len(settlements) == 2
     attempt = StepAttempt.system_queryset().get(step_run__run=run)
-    assert attempt.result == "timed_out" and "SoftTimeLimitExceeded" in attempt.stacktrace
+    assert attempt.result == "timed_out" and "TimeoutError" in attempt.stacktrace
     assert step_row(run).status == StepRunStatus.FAILED
 
 

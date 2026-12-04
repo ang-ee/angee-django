@@ -108,6 +108,17 @@ describe("DescriptorFieldList", () => {
     expect(screen.getByRole("textbox", { name: "Original Text" })).toBeTruthy();
   });
 
+  test("a checkbox shows left of its label, with its description below both", () => {
+    render(<FormHarness fields={[{ name: "confirm", widget: "boolean", label: "Confirm buyer",
+      description: "Applies to new documents" }]} defaultValues={{ confirm: false }} />);
+    const checkbox = screen.getByRole("checkbox", { name: "Confirm buyer" });
+    const label = screen.getByText("Confirm buyer");
+    const row = label.closest("label")!.parentElement!.parentElement!;
+    expect(row.contains(checkbox)).toBe(true);
+    expect(checkbox.compareDocumentPosition(label) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(row.contains(screen.getByText("Applies to new documents"))).toBe(false);
+  });
+
   test("registry widgets receive live sibling values in descriptor forms", () => {
     const read: WidgetDefinition["read"] = ({ row }) => <output aria-label="Sibling model">{row && typeof row === "object" && "model" in row ? String(row.model) : ""}</output>;
     function Harness() {

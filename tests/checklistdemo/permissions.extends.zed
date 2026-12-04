@@ -1,13 +1,14 @@
 // The checklist type's results and the evidence it records, as a consumer declares them.
 // @rebac_package: checklistdemo
-// @rebac_schema_revision: 2
+// @rebac_schema_revision: 3
 
 definition checklists/result {
     relation inspection: checklistdemo/inspection // rebac:field=record
     relation notice: checklistdemo/notice // rebac:field=record
+    relation shipment: checklistdemo/shipment // rebac:field=record
 
-    permission target_read  = inspection->read + notice->read
-    permission target_write = inspection->write + notice->write
+    permission target_read  = inspection->read + notice->read + shipment->read
+    permission target_write = inspection->write + notice->write + shipment->write
 }
 
 definition checklists/evidence {

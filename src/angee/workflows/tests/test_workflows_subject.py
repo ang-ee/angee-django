@@ -8,7 +8,7 @@ from typing import Annotated
 import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import connection, models
+from django.db import IntegrityError, connection, models, transaction
 from django.test.utils import CaptureQueriesContext
 from pydantic import BaseModel, Field
 from rebac import (
@@ -95,6 +95,8 @@ def test_context_preserves_concrete_mti_subject(execution, register_step, monkey
     retained = WorkflowRun.system_queryset().get(pk=run.pk)
     assert retained.status == RunStatus.SUCCEEDED
     assert retained.subject_content_type.model_class() is MtiParent
+    # The generic reference names the parent row; the declared read returns the child the steps act on.
+    assert (type(retained.subject), type(retained.declared_subject())) == (MtiParent, MtiChild)
     assert MtiChild.system_queryset().get(pk=subject.pk).detail == "Updated child state"
     replacement = WorkflowRun.objects.reprocess(retained, actor=actor)
     assert replacement.reprocess_of_id == retained.pk
@@ -146,7 +148,7 @@ def test_undeclared_subject_uses_the_canonical_record_type(execution):
     )
     run = WorkflowRun.objects.start(workflow, actor=actor, subject=child)
     assert WorkflowRun.objects.with_actor(actor).for_subject(child).get().pk == run.pk
-    assert run.subject_model_class is MtiParent
+    assert run.subject_model_class is MtiParent and type(run.declared_subject()) is MtiParent
     WorkflowRun.objects.cancel(run, actor=actor)
     with system_context(reason="test.workflow_subject_deleted"):
         MtiChild.objects.filter(pk=child.pk).delete()
@@ -190,6 +192,27 @@ def test_subject_loading_requires_current_access_to_the_declared_child(execution
     with system_context(reason="test.workflow_subject_ambient") if ambient_system else nullcontext():
         with pytest.raises(PermissionDenied, match="referenced record"):
             WorkflowRun.objects.reprocess(run, actor=actor)
+
+
+def test_a_run_its_record_starts_has_the_record_origin_and_no_other_cause(execution):
+    """The record's own owner starting a run for it is a cause of its own: it takes the record and nothing else."""
+    admin, _ = execution
+    subject = Workflow.objects.install_definition(
+        key="record_origin_subject", name="Record origin subject", draft=document("entry"), actor=admin,
+    )
+    workflow = Workflow.objects.install_definition(
+        key="record_origin", name="Record origin", subject_model="workflows.workflow",
+        draft=document("entry"), actor=admin,
+    )
+    run = WorkflowRun.objects.start(workflow, actor=admin, subject=subject, by_record=True)
+    assert run.origin == RunOrigin.RECORD
+    with pytest.raises(ValidationError, match="needs that record"):
+        WorkflowRun.objects.start(workflow, actor=admin, by_record=True)
+    with pytest.raises(ValidationError, match="only one cause"):
+        WorkflowRun.objects.start(workflow, actor=admin, subject=subject, by_record=True, reprocess_of=run)
+    # The database holds the origin to its cause too.
+    with pytest.raises(IntegrityError), transaction.atomic(), system_context(reason="test.record_origin"):
+        WorkflowRun.objects.filter(pk=run.pk).update(subject_object_id=None, subject_content_type=None)
 
 
 @pytest.mark.parametrize("ambient_system", [False, True])

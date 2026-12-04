@@ -28,6 +28,9 @@ export const enStorageMessages: Record<string, string> = {
   "preview.pdfPrev": "Previous page",
   "preview.pdfNext": "Next page",
   "preview.decodeFailed": "The photo could not be decoded.",
+  // A file shown beside a record, in the side panel.
+  "beside.show": "Show file",
+  "beside.openPage": "Open file page",
 
   // Primary-pane folder navigator landmark.
   "nav.label": "Files",

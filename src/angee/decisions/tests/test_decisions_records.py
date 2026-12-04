@@ -411,6 +411,11 @@ def test_attention_is_actor_scoped_for_unrelated_resources_and_open_record_read(
     assert {row["id"]: row["has_open_decisions"] for row in result["all_records"]} == {
         record.sqid: record is not targets[1] for record in targets
     }
+    # The reader's own queue: of the two records with an open question, only one is theirs to answer.
+    mine = result_data(execute_schema(schema, """query {
+      attention_records(where: {waits_on_me: {_eq: true}}) { id waits_on_me }
+    }""", {}, user=reviewer))
+    assert mine["attention_records"] == [{"id": targets[0].sqid, "waits_on_me": True}]
     with actor_context(outsider):
         # Pinning the target actor must win over the ambient outsider.
         scoped = model.objects.with_actor(reviewer)

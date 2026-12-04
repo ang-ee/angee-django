@@ -91,6 +91,43 @@ def test_an_owner_eligible_writer_is_a_decider_and_a_reader_of_the_record_is_not
     assert put == [admin, writer]
 
 
+def test_addressed_decision_rechecks_owner_eligibility_without_rewriting_the_roster(concerned_question):
+    admin, former, remaining, outside, record, legacy = concerned_question
+    former_grant = RelationshipTuple(to_object_ref(record), "writer", to_subject_ref(former))
+    write_relationships([
+        RelationshipTuple(to_object_ref(record), "writer", to_subject_ref(person))
+        for person in (remaining, outside)
+    ])
+    question = Decision.objects.ask(DecisionRequest(
+        kind=legacy.kind, records=(record,), assigned_only=True, assignees=(former, remaining),
+        proposal=DecisionProposal.model_validate(legacy.proposal),
+    ), actor=admin)
+    write_relationships([
+        RelationshipTuple(to_object_ref(question), "managed_user", to_subject_ref(person))
+        for person in (former, remaining)
+    ])
+    rows = Decision.system_queryset().filter(pk=question.pk)
+    assert rows.deciders() == {question.pk: [former, remaining]}
+    assert not question.with_actor(outside).has_access("act")
+
+    delete_relationship(former_grant)
+    assert question.with_actor(former).has_access("read")
+    assert not question.with_actor(former).has_access("act")
+    assert rows.deciders() == {question.pk: [remaining]}
+    assert not Decision.objects.put_to(former).filter(pk=question.pk).exists()
+    with pytest.raises(PermissionDenied):
+        question.decide(actor=former, chosen=["confirm"])
+    # An active former assignee no longer reads the evidence, and cannot block
+    # the remaining eligible person's answer. The original roster is retained.
+    answered = question.decide(
+        actor=remaining, chosen=["confirm"], evidence=[{"model": record._meta.label, "id": record.sqid}],
+    )
+    assert answered.answered_by_id == remaining.pk
+    assert answered.answer_evidence[0]["id"] == record.sqid
+    with system_context(reason="verify retained addressed assignment"):
+        assert set(answered.assignees.all()) == {former, remaining}
+
+
 def test_a_holder_of_act_who_may_not_read_the_question_is_no_decider(db):
     actor = create_user("act-without-read-decider")
     Need = apps.get_model("intake", "Need")

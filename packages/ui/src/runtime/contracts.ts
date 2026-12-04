@@ -212,14 +212,27 @@ export interface ChatterTabContent {
   count?: number;
   useCount?: (context: ChatterViewContext) => number | undefined;
   panelClassName?: string;
+  /** The pane takes the aside's whole height and scrolls inside itself (a document), instead of growing with its content. */
+  fill?: boolean;
   /**
    * In the tab strip (the default), or a drill-in: reached from a line with a
    * `target` (the object's public id), shown in the strip's place with a way
    * back, addressable through the URL. Layers admit drill-ins like any child.
    */
   strip?: boolean;
-  /** What a drill-in's target names: the model the id belongs to. */
-  target?: { model: string };
+  /**
+   * What a drill-in's target names: the model the id belongs to. With `references`
+   * the drill-in shows any record of that model, so a `RecordReference` to one
+   * opens here, beside the view, instead of leaving it.
+   */
+  target?: { model: string; references?: boolean };
+  /**
+   * The share of the window, in percent, a drill-in needs to be read (a document).
+   * The drill-in then has a width of its own: the aside takes it when the drill-in
+   * opens and returns to the strip's when it closes, and a width the person sets
+   * for either is remembered in the browser.
+   */
+  width?: number;
   render?: (context: ChatterViewContext, selection?: ChatterSelection) => ReactNode;
 }
 

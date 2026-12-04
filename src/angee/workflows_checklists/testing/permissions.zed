@@ -1,0 +1,45 @@
+// A checked record whose check workflow's principal reads and writes it.
+// @rebac_package: workflows_checklists_testing
+// @rebac_schema_revision: 1
+
+definition workflows_checklists_testing/survey {
+    relation reader: auth/user
+    relation writer: auth/user
+    // The workflow that runs this survey's checklist. Its service user gets its
+    // reach here, through the workflow's own `principal` relation.
+    relation checker: workflows/workflow
+    relation admin: angee/role // rebac:const=admin
+
+    permission create = admin->member
+    permission read = reader + writer + checker->principal + admin->member
+    permission write = writer + checker->principal + admin->member
+    // A question may only propose what its asker may write, so the checker passes this gate too.
+    permission write__sealed_note = checker->principal + admin->member
+    permission delete = admin->member
+}
+
+// A typed record another model extends. A generic reference to a permit names
+// the filing, so the check workflow's reach and the readers are declared here.
+definition workflows_checklists_testing/filing {
+    relation writer: auth/user
+    relation assigner: auth/user
+    relation checker: workflows/workflow
+    relation admin: angee/role // rebac:const=admin
+
+    permission create = admin->member
+    permission read = writer + checker->principal + admin->member
+    permission write = writer + checker->principal + admin->member
+    // What the permit's own method asks for, beyond write.
+    permission assign = assigner + admin->member
+    permission delete = admin->member
+}
+
+definition workflows_checklists_testing/permit {
+    relation filing: workflows_checklists_testing/filing // rebac:field=filing_ptr
+
+    permission create = filing->write
+    permission read = filing->read
+    permission write = filing->write
+    permission assign = filing->assign
+    permission delete = filing->delete
+}

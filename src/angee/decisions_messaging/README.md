@@ -56,6 +56,11 @@ so a question's mail and a person's digest always agree (`MailAudience`):
   question (an owner's `owner_managed` takes the administrator arm's `act` away) is
   never mailed about it.
 
+An explicitly addressed decision uses its current deciders for asked mail,
+reminders, and the digest. This takes precedence over the per-kind audience.
+Asked mail and reminders recheck that same audience for each person's mail
+before rendering, including on a retry.
+
 A deployment that has its administrators set things up while one kind still goes to
 the people who decide it maps its default to administrators and that kind to its
 deciders. A deployment whose kinds are sentences names each by the kind exactly as
@@ -92,12 +97,15 @@ decides it. How the facts read depends on the mail:
   questions would pass a render's budget.
 
 A value is its text form (`DecisionFact.as_text`), and a fact a widget reads gives
-its bare value. A value that is not the source's is followed by its word in
-parentheses, "(correction)" or "(unverified)" (`DecisionFact.authority_word`, the
-words the card shows), on a table fact's caption too. The word is a gettext string,
-and no translation ships, so it reads in English in every mail until a deployment
-provides a catalog (`LOCALE_PATHS`); an override of the question part cannot reword
-it. Each text is cut with an ellipsis (`cut`) to what it prints in the HTML, escaped
+its bare value. A value is printed as a value and a caption as a caption. Where a
+value came from, when not from the source, is said in lines under the facts, one per
+origin, each naming its facts (`fact_origins`, as `question.origins`): "Set by a
+person: Amount, Total" and "Not confirmed: Paid". The phrases are
+`DecisionFact.authority_note`, the words the card shows. They are gettext strings,
+and no translation ships, so they read in English in every mail until a deployment
+provides a catalog (`LOCALE_PATHS`); an override of the question part can leave the
+lines out but cannot reword them. `FactPacket.origins` carries the same lines for a
+product's own packet mail. Each text is cut with an ellipsis (`cut`) to what it prints in the HTML, escaped
 as the engine escapes it and every code point counted, combining marks among them,
 so a value's characters and the render's output stay inside the budgets these cuts
 share: a plain fact's label and value and a table fact's caption to

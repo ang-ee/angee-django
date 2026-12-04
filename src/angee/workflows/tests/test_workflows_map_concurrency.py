@@ -134,9 +134,8 @@ def test_thousand_items_stay_within_concurrency_and_query_bound(
             # Since REBAC 0.31 the advance block and the pinned related read it
             # opens (``run.step_runs.system_context(...)``) are two bypass entries,
             # so the item that settles the map writes a second ``workflows.advance``
-            # audit row: 101 statements, 100 before. Dispatch then reads the claimed
-            # rows' database ``dispatched_at`` back to anchor each execution copy's
-            # expiry on it (one ``SELECT`` per dispatch): 102.
+            # audit row. The run lock snapshots READY stamps and the adapter
+            # reserves only new or changed stamps after commit.
             witnesses = sum(is_rebac_revision_read(query["sql"]) for query in queries)
             assert witnesses <= 11, (item.map_index, witnesses)
             assert 0 < len(queries) - witnesses <= 102, (item.map_index, len(queries) - witnesses)

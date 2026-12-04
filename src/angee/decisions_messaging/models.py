@@ -17,7 +17,7 @@ from __future__ import annotations
 import logging
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Self
 
@@ -31,7 +31,7 @@ from django.db.models import F, prefetch_related_objects
 from django.utils import timezone, translation
 from django.utils.html import escape
 from django.views.decorators.debug import sensitive_variables
-from rebac import system_context
+from rebac import evaluator_scope, system_context
 
 from angee.base.fields.state import StateField
 from angee.base.managers import AngeeManager
@@ -292,26 +292,32 @@ class MailAudience(models.TextChoices):
         return named, cls(audiences.get("*", cls.DECIDERS))
 
     @classmethod
-    def of(cls, kind: str) -> MailAudience:
-        """The audience the setting gives ``kind``: its own entry, else every other kind's."""
+    def of(cls, kind: str, *, assigned_only: bool = False) -> MailAudience:
+        """Use an addressed question's deciders, else the configured kind audience."""
 
+        if assigned_only:
+            return cls.DECIDERS
         named, others = cls._table()
         return named.get(kind, others)
 
     @classmethod
     def used(cls) -> list[MailAudience]:
-        """The audiences the setting gives some kind, in declaration order; under the default, ``deciders`` alone."""
+        """The kind audiences in declaration order, including deciders for addressed questions."""
 
         named, others = cls._table()
-        return [audience for audience in cls if audience is others or audience in named.values()]
+        used = {cls.DECIDERS, others, *named.values()}
+        return [audience for audience in cls if audience in used]
 
     def kinds(self) -> models.Q:
-        """The decision kinds :meth:`of` gives this audience, as a filter on questions."""
+        """The decisions :meth:`of` gives this audience, as a queryset filter."""
 
         named, others = type(self)._table()
         if others is self:
-            return ~models.Q(kind__in=sorted(kind for kind, audience in named.items() if audience is not self))
-        return models.Q(kind__in=sorted(kind for kind, audience in named.items() if audience is self))
+            kinds = ~models.Q(kind__in=sorted(kind for kind, audience in named.items() if audience is not self))
+        else:
+            kinds = models.Q(kind__in=sorted(kind for kind, audience in named.items() if audience is self))
+        legacy = models.Q(assigned_only=False) & kinds
+        return legacy | models.Q(assigned_only=True) if self is self.DECIDERS else legacy
 
     def people(self, questions: Any) -> dict[Any, list[Any]]:
         """Each of ``questions``' people in this audience, keyed by primary key, from the question's side."""
@@ -425,14 +431,24 @@ def cut(text: str, limit: int) -> str:
     return text[:kept] + "…"
 
 
-def authority_note(fact: DecisionFact) -> str:
-    """What follows a fact's value in mail when it is not the source's: its word (``DecisionFact.authority_word``)."""
+def fact_origins(facts: Sequence[DecisionFact], *, text_limit: int) -> list[dict[str, Any]]:
+    """Where the values of ``facts`` come from when not from the source, as lines a mail prints under them.
 
-    return f" ({fact.authority_word})" if fact.authority_word else ""
+    One entry per origin, in the order the facts first show it: its phrase
+    (``DecisionFact.authority_note``) as ``note`` and the labels of its facts, each cut to
+    ``text_limit``, as ``labels``. A value is printed as a value; this is the only place a
+    mail says a person set it or nobody confirmed it. Empty when every fact is the source's.
+    """
+
+    origins: dict[str, list[str]] = {}
+    for fact in facts:
+        if fact.authority_note:
+            origins.setdefault(fact.authority_note, []).append(cut(fact.label, text_limit))
+    return [{"note": note, "labels": labels} for note, labels in origins.items()]
 
 
 def fact_text(fact: DecisionFact, *, text_limit: int) -> str:
-    """A fact's value as mail writes it: ``DecisionFact.as_text`` cut to ``text_limit``, then :func:`authority_note`."""
+    """A fact's value as mail writes it: ``DecisionFact.as_text`` cut to ``text_limit``."""
 
     return _limited_fact_text(fact, text_limit)[0]
 
@@ -440,7 +456,7 @@ def fact_text(fact: DecisionFact, *, text_limit: int) -> str:
 def _limited_fact_text(fact: DecisionFact, limit: int) -> tuple[str, bool]:
     source = fact.as_text()
     shown = cut(source, limit)
-    return shown + authority_note(fact), shown != source
+    return shown, shown != source
 
 
 def fact_values(fact: DecisionFact, *, text_limit: int) -> dict[str, Any]:
@@ -479,6 +495,8 @@ class _FactTable:
     rows: list[list[str]]
     row_count: int
     scalar_shortened: tuple[int, ...] = ()
+    facts: tuple[DecisionFact, ...] = ()
+    """The facts the rows show, in order: one per row of plain facts, or the one table fact."""
 
     @property
     def scalar(self) -> bool:
@@ -501,7 +519,7 @@ def _fact_table(
             value, value_shortened = _limited_fact_text(fact, text_limit)
             rows.append([label, value])
             shortened.append(int(label != fact.label) + int(value_shortened))
-        return _FactTable("", [], rows, len(run), tuple(shortened))
+        return _FactTable("", [], rows, len(run), tuple(shortened), tuple(run[:max_rows]))
 
     # DecisionFact validates a table's value as a list of rows. Normalize only
     # the rows that have a chance of fitting, through the same text API.
@@ -509,7 +527,7 @@ def _fact_table(
     count = len(run.value)
     if max_rows is not None and max_rows < count:
         run = run.model_copy(update={"value": run.value[:max_rows]})
-    return _FactTable(cut(run.label, text_limit) + authority_note(run), list(run.columns or ()), run.text_rows(), count)
+    return _FactTable(cut(run.label, text_limit), list(run.columns or ()), run.text_rows(), count, facts=(run,))
 
 
 def fact_tables(facts: Sequence[DecisionFact], *, text_limit: int) -> tuple[list[dict[str, Any]], int]:
@@ -517,7 +535,7 @@ def fact_tables(facts: Sequence[DecisionFact], *, text_limit: int) -> tuple[list
 
     ``decisions.contracts.fact_runs`` groups them: each run of plain facts is a table of
     two columns without headings, each fact's label then its value (:func:`fact_text`);
-    each table fact is its own, captioned by its label and authority note, with its
+    each table fact is its own, captioned by its label, with its
     headings and its first rows as :data:`QUESTION_CELL_LIMIT` and
     :data:`TABLE_ROW_LIMIT` allow; ``more_rows`` counts the rows it leaves out. A table
     fact with no rows shows its headings over the ``table`` block's empty row, "—", as
@@ -565,6 +583,8 @@ class FactPacket[SupplementT]:
     shortened_cells: int
     supplements: tuple[SupplementT, ...]
     omitted_supplements: int
+    origins: list[dict[str, Any]] = field(default_factory=list)
+    """Where the shown facts' values come from when not from the source (:func:`fact_origins`)."""
 
 
 @sensitive_variables()
@@ -609,6 +629,7 @@ def fact_packet[SupplementT](
 
     def prefix(units: int) -> dict[str, Any]:
         shown_tables = []
+        shown_facts: list[DecisionFact] = []
         omitted_facts, omitted_rows, omitted_cells = tail_facts, tail_rows, tail_cells
         shortened_cells = 0
         for table in tables:
@@ -621,6 +642,7 @@ def fact_packet[SupplementT](
                 omitted_rows += rows - shown
                 omitted_cells += (rows - shown) * len(table.columns)
             if units:
+                shown_facts.extend(table.facts[:shown] if table.scalar else table.facts)
                 table_values = table.values(shown)
                 if table.scalar:
                     shortened_cells += sum(table.scalar_shortened[:shown])
@@ -637,7 +659,8 @@ def fact_packet[SupplementT](
                 shown_tables.append(table_values)
                 units -= max(1, shown)
         return values(FactPacket(shown_tables, omitted_facts, omitted_rows, omitted_cells, shortened_cells,
-                                 tuple(supplements[:units]), max(0, len(supplements) - units)))
+                                 tuple(supplements[:units]), max(0, len(supplements) - units),
+                                 fact_origins(shown_facts, text_limit=text_limit)))
 
     return fit_template_values(render, prefix, units=capacity)
 
@@ -660,6 +683,8 @@ def question_values(
     are ``facts``, one line each (:func:`fact_values`), and ``tables`` is empty. Each
     text is cut to ``text_limit`` (:data:`FACT_TEXT_LIMIT` or
     :data:`DIGEST_FACT_TEXT_LIMIT`), and ``more_facts`` counts the facts left out.
+    ``origins`` says, under either form, which of the shown facts a person set and
+    which nobody confirmed (:func:`fact_origins`); a value itself carries no such mark.
     Nothing here is secret: the values are kept with the message, which administrators
     read.
     """
@@ -675,6 +700,7 @@ def question_values(
         "more_records": max(len(labels) - QUESTION_RECORD_LIMIT, 0),
         "facts": [] if tables else [fact_values(fact, text_limit=text_limit) for fact in shown],
         "tables": grouped,
+        "origins": fact_origins(shown, text_limit=text_limit),
         "more_facts": len(facts) - len(shown) + dropped,
         "asked_by": row.requester_name(reader),
     }
@@ -782,6 +808,7 @@ def _refused(user: Any, key: str, codes: frozenset[str]) -> Mailed:
 
 
 @sensitive_variables()
+@evaluator_scope()
 def _mail_one(
     ledger: MailNoticeManager[Any], user: Any, *, key: str, run: _Run,
     values: Callable[[], dict[str, Any] | None], replacing: Any = None, **identity: Any,
@@ -805,7 +832,9 @@ def _mail_one(
     next run mails the person; a notice another run wrote or replaced first is
     ``already``, and this run's message rolls back with this notice. The transaction
     is durable, never a savepoint: inside an outer transaction the send's delivery
-    would wait for it, and one person's failure would roll the others back.
+    would wait for it, and one person's failure would roll the others back. One
+    person's mail is one unit of that reader's work: its permission reads share an
+    evaluator scope of their own, fresh for every person a run mails.
     """
 
     messages = apps.get_model("messaging", "Message").objects
@@ -1099,7 +1128,7 @@ class DecisionNoticeManager[NoticeT: DecisionNotice](
             notices = self.filter(decision=decision, occasion=occasion)
             mailed = set(notices.standing().values_list("user_id", flat=True))
             failed = dict(notices.failed().values_list("user_id", "message_id"))
-            audience = MailAudience.of(decision.kind)
+            audience = MailAudience.of(decision.kind, assigned_only=decision.assigned_only)
             people = [user for user in audience.people(rows).get(decision.pk, []) if user.pk not in mailed]
         if not people:
             return 0
@@ -1108,7 +1137,7 @@ class DecisionNoticeManager[NoticeT: DecisionNotice](
 
         @sensitive_variables()
         def values_for(user: Any) -> dict[str, Any] | None:
-            row = questions.objects.with_actor(user).open().filter(pk=decision.pk).prefetch_related(
+            row = audience.put_to(questions.objects.filter(pk=decision.pk), user).prefetch_related(
                 *mail_hints(questions, user),
             ).first()
             return None if row is None else {"question": question_values(

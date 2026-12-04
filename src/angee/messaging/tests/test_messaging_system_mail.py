@@ -30,7 +30,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.utils.log import AdminEmailHandler, configure_logging
 from kombu.exceptions import OperationalError
-from rebac import PermissionDenied, actor_context, is_sudo, system_context, to_subject_ref
+from rebac import PermissionDenied, actor_context, current_evaluator, is_sudo, system_context, to_subject_ref
 from rebac.models import PermissionAuditEvent, active_relationship_model
 
 from angee.base.fields.implementation import impl_choices_enum
@@ -1518,7 +1518,8 @@ class ReportDeliveryAdmission(DeliveryAdmission):
 
     @classmethod
     def admit(cls, message, context):
-        assert not is_sudo()
+        # Outside the delivery's system scope, and with an evaluator scope of its own for the policy's reads.
+        assert not is_sudo() and current_evaluator() is not None
         match context["result"]:
             case "pending":
                 raise DeliveryDeferred

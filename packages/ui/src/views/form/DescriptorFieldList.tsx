@@ -7,7 +7,7 @@ import { canonicalModelLabelOrNull, modelMetadataForLabel, useSchemaFieldMetadat
 import type { CrudFilter } from "@refinedev/core";
 import type { ListQueryFieldArgument } from "@angee/refine";
 
-import { FieldDescription, FieldError, FieldLabel, FieldRoot } from "../../ui/field";
+import { FieldDescription, FieldError, FieldItem, FieldLabel, FieldRoot } from "../../ui/field";
 import { relationValueId, type WidgetFocusTarget } from "../../widgets/types";
 import { relationSelectedOption } from "../relation/relation-options";
 import { FieldDescriptorControl } from "./field-descriptor-control";
@@ -16,7 +16,7 @@ import { relationFieldInfoForResource } from "../resource/model-metadata-default
 import { RelationPicker, type RelationCreateConfig } from "../relation/RelationPicker";
 import { RelationFieldWidget } from "../relation/RelationFieldWidget";
 import { RelationMultiFieldWidget } from "../relation/RelationMultiFieldWidget";
-import type { FieldDescriptor } from "../page";
+import { fieldWidgetId, type FieldDescriptor } from "../page";
 import { directDottedPathMessages } from "./validation-errors";
 import { fieldErrorMessages, isCompositeFieldDescriptor, missingDraftValues, pathHolding, seedPreset, visibleFields, type FormValues } from "./form-view-model";
 import { usePresetMemory } from "./ActionFormProvider";
@@ -273,67 +273,73 @@ export function LabeledDescriptorField({
     [descriptionId, explanation && explainsBeside(explanation, displayedMessages) ? explanation.id : null, errorId]
       .filter(Boolean).join(" ") || undefined;
 
+  const label = showLabel ? (
+    <div className="flex items-center gap-1"><FieldLabel
+      id={groupLabel ? labelId : undefined}
+      htmlFor={isCompositeField || groupLabel ? undefined : controlId}
+      required={field.required && !readOnly}
+    >
+      {field.label ?? field.name}
+    </FieldLabel>
+    <RecordFieldMarkControl field={field.name} label={field.label} /></div>
+  ) : null;
+  const control = (
+    <DescriptorPresenceControl field={field} value={value} readOnly={readOnly || disabled} onChange={onChange} onCommit={onCommit} controlRef={controlRef}>
+    {field.control ? (
+      field.control({
+        id: controlId,
+        value,
+        readOnly: Boolean(readOnly || disabled),
+        invalid,
+        controlRef,
+        describedBy,
+        labelledBy: groupLabel ? labelId : undefined,
+        onChange,
+        onCommit,
+        dialogValues: dialogValues ?? {},
+      })
+    ) : field.relation && (!field.widget || field.widget === "many2one" || field.widget === "many2many") ? (
+      <DescriptorRelationControl
+        controlId={controlId}
+        describedBy={describedBy}
+        invalid={invalid}
+        field={field}
+        relation={field.relation}
+        value={value}
+        readOnly={readOnly || disabled}
+        onChange={onChange}
+        onCommit={onCommit}
+        controlRef={controlRef}
+      />
+    ) : (
+      <FieldDescriptorControl
+        field={field}
+        value={value}
+        row={dialogValues}
+        messages={messages}
+        readOnly={readOnly}
+        disabled={disabled}
+        controlProps={{
+          id: controlId,
+          "aria-invalid": invalid || undefined,
+          ...(describedBy ? { "aria-describedby": describedBy } : {}),
+          ...(groupLabel ? { "aria-labelledby": labelId } : {}),
+          ...(field.required && !readOnly ? { "aria-required": true } : {}),
+          ...(loading ? { loading: true } : {}),
+        }}
+        onChange={onChange}
+        onCommit={onCommit}
+        controlRef={controlRef}
+      />
+    )}
+    </DescriptorPresenceControl>
+  );
+
   return (
     <FieldRoot invalid={invalid}>
-      {showLabel ? (
-        <div className="flex items-center gap-1"><FieldLabel
-          id={groupLabel ? labelId : undefined}
-          htmlFor={isCompositeField || groupLabel ? undefined : controlId}
-          required={field.required && !readOnly}
-        >
-          {field.label ?? field.name}
-        </FieldLabel>
-        <RecordFieldMarkControl field={field.name} label={field.label} /></div>
-      ) : null}
-      <DescriptorPresenceControl field={field} value={value} readOnly={readOnly || disabled} onChange={onChange} onCommit={onCommit} controlRef={controlRef}>
-      {field.control ? (
-        field.control({
-          id: controlId,
-          value,
-          readOnly: Boolean(readOnly || disabled),
-          invalid,
-          controlRef,
-          describedBy,
-          labelledBy: groupLabel ? labelId : undefined,
-          onChange,
-          onCommit,
-          dialogValues: dialogValues ?? {},
-        })
-      ) : field.relation && (!field.widget || field.widget === "many2one" || field.widget === "many2many") ? (
-        <DescriptorRelationControl
-          controlId={controlId}
-          describedBy={describedBy}
-          invalid={invalid}
-          field={field}
-          relation={field.relation}
-          value={value}
-          readOnly={readOnly || disabled}
-          onChange={onChange}
-          onCommit={onCommit}
-          controlRef={controlRef}
-        />
-      ) : (
-        <FieldDescriptorControl
-          field={field}
-          value={value}
-          row={dialogValues}
-          messages={messages}
-          readOnly={readOnly}
-          disabled={disabled}
-          controlProps={{
-            id: controlId,
-            "aria-invalid": invalid || undefined,
-            ...(describedBy ? { "aria-describedby": describedBy } : {}),
-            ...(groupLabel ? { "aria-labelledby": labelId } : {}),
-            ...(field.required && !readOnly ? { "aria-required": true } : {}),
-            ...(loading ? { loading: true } : {}),
-          }}
-          onChange={onChange}
-          onCommit={onCommit}
-          controlRef={controlRef}
-        />
-      )}
-      </DescriptorPresenceControl>
+      {label && labelBesideControl(field, readOnly)
+        ? <FieldItem className="items-center">{control}{label}</FieldItem>
+        : <>{label}{control}</>}
       <UnregisteredImplementationExplanation explanation={explanation} messages={displayedMessages} />
       {showDescription && field.description ? (
         <FieldDescription id={descriptionId}>{field.description}</FieldDescription>
@@ -345,6 +351,17 @@ export function LabeledDescriptorField({
       ) : null}
     </FieldRoot>
   );
+}
+
+/**
+ * Whether a checkbox or switch shows left of its label, as one row with the description below.
+ * Only the bare check control: a custom control, a read-only switch (its "On"/"Off" text) and a
+ * nullable or omittable value (its presence actions) keep the stacked layout.
+ */
+function labelBesideControl(field: DescriptorField, readOnly?: boolean): boolean {
+  if (field.control || field.nullable || field.omittable) return false;
+  const widget = fieldWidgetId(field);
+  return widget === "boolean" || (widget === "switch" && !readOnly);
 }
 
 /**

@@ -1,6 +1,7 @@
 import {
   createContext,
   useContext,
+  useMemo,
   type ReactElement,
   type ReactNode,
 } from "react";
@@ -15,10 +16,16 @@ export interface WikilinkTarget {
   broken: boolean;
 }
 
-/** Resolve a `[[target]]` to its navigation, supplied by the host. */
-export type WikilinkResolver = (target: string) => WikilinkTarget;
+/** Resolve the title and optional fragment of a native wikilink. */
+export type WikilinkResolver = (target: string, fragment?: string) => WikilinkTarget;
 
-const WikilinkContext = createContext<WikilinkResolver | null>(null);
+interface WikilinkContextValue {
+  resolve: WikilinkResolver;
+  fragment: string;
+  documentId?: string;
+}
+
+const WikilinkContext = createContext<WikilinkContextValue | null>(null);
 
 /**
  * Make `[[wikilinks]]` in any descendant `Markdown` clickable by supplying a
@@ -31,21 +38,29 @@ const WikilinkContext = createContext<WikilinkResolver | null>(null);
  */
 export function WikilinkProvider({
   resolve,
+  fragment = "",
+  documentId,
   children,
 }: {
   resolve: WikilinkResolver;
+  /** The current location fragment, without the leading hash. */
+  fragment?: string;
+  /** Stable identity of the routed Markdown document, unique on the page. */
+  documentId?: string;
   children: ReactNode;
 }): ReactElement {
-  return (
-    <WikilinkContext.Provider value={resolve}>
-      {children}
-    </WikilinkContext.Provider>
-  );
+  const context = useMemo(() => ({ resolve, fragment, documentId }), [resolve, fragment, documentId]);
+  return <WikilinkContext.Provider value={context}>{children}</WikilinkContext.Provider>;
 }
 
 /**
  * @owner WikilinkProvider
  */
 export function useWikilinkResolver(): WikilinkResolver | null {
+  return useWikilinkContext()?.resolve ?? null;
+}
+
+/** @owner WikilinkProvider */
+export function useWikilinkContext(): WikilinkContextValue | null {
   return useContext(WikilinkContext);
 }

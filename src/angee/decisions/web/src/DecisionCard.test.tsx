@@ -19,7 +19,7 @@ test("choices reset with the revision and an external answer leaves focus alone"
   const view = render(<Provider><button>Elsewhere</button><DecisionCard decision={decision} /></Provider>);
   fireEvent.click(screen.getByRole("radio", { name: /^Accept/ }));
   view.rerender(<Provider><button>Elsewhere</button><DecisionCard decision={{ ...decision, revision: 4 }} /></Provider>);
-  expect((screen.getByRole("button", { name: "Confirm" }) as HTMLButtonElement).disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "Answer" }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getByRole("radio", { name: /^Accept/ }).getAttribute("aria-checked")).toBe("false");
   screen.getByRole("button", { name: "Elsewhere" }).focus();
   view.rerender(<Provider><button>Elsewhere</button><DecisionCard decision={{ ...decision, revision: 4, is_open: false, verdict: ["accept"], verdict_label: "Accept" }} /></Provider>);
@@ -31,9 +31,9 @@ test.each([{ decision: null }, {}])("a locally accepted answer focuses its summa
   const decision = decisionFixture();
   const view = render(<Provider><DecisionCard decision={decision} /></Provider>);
   fireEvent.click(screen.getByRole("radio", { name: /^Accept/ }));
-  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Confirm" })); });
-  expect((screen.getByRole("button", { name: "Confirm" }) as HTMLButtonElement).disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Answer" })); });
+  expect((screen.getByRole("button", { name: "Answer" }) as HTMLButtonElement).disabled).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   expect(decide).toHaveBeenCalledOnce();
   view.rerender(<Provider><DecisionCard decision={{ ...decision, revision: 4, is_open: false, verdict: ["accept"], verdict_label: "Accept" }} /></Provider>);
   expect(document.activeElement?.textContent).toContain("Chose: Accept");
@@ -47,9 +47,9 @@ test("a refusal summary shows overlapping form and field messages once while ret
   } });
   render(<Provider><DecisionCard decision={decisionFixture()} /></Provider>);
   fireEvent.click(screen.getByRole("radio", { name: /^Accept/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   expect(await screen.findByText(`${duplicate} ${distinct}`)).toBeTruthy();
-  expect((screen.getByRole("button", { name: "Confirm" }) as HTMLButtonElement).disabled).toBe(false);
+  expect((screen.getByRole("button", { name: "Answer" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
 const contact = testDataResource("contacts.Contact", {
@@ -86,7 +86,7 @@ function ChooseHarness({ initial = chooseDecision(), dataProvider = {} }: { init
     </ToastProvider></ModalsHost></AppRuntimeProvider>
   </Provider></RouterContextProvider>;
 }
-const confirmDisabled = () => (screen.getByRole("button", { name: "Confirm" }) as HTMLButtonElement).disabled;
+const confirmDisabled = () => (screen.getByRole("button", { name: "Answer" }) as HTMLButtonElement).disabled;
 
 test("a relation choose uses server search and filters, gates Confirm, sends public ids, and resets values on revision", async () => {
   decide.mockResolvedValue({ decide: { ok: true, message: "" } });
@@ -111,7 +111,7 @@ test("a relation choose uses server search and filters, gates Confirm, sends pub
   expect(confirmDisabled()).toBe(true);
   fireEvent.click(screen.getByRole("combobox", { name: "Contact" }));
   fireEvent.click(await screen.findByRole("option", { name: selected.name }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   await waitFor(() => expect(decide).toHaveBeenCalledExactlyOnceWith({ id: "dcn_review",
     revision: 4, chosen: ["other"], values: { nte_7: { contact: selected.id } },
   }));
@@ -136,7 +136,7 @@ test.each([false, true])("a many-to-many choose renders the multi widget and sub
   }
   if (clear) for (const contact of contacts) fireEvent.click(screen.getByRole("button", { name: `Remove ${contact.name}` }));
   expect(confirmDisabled()).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   await waitFor(() => expect(decide).toHaveBeenCalledExactlyOnceWith({ id: initial.id, revision: initial.revision,
     chosen: ["select"], values: { nte_7: { contacts: clear ? [] : contacts.map(({ id }) => id) } },
   }));
@@ -160,7 +160,7 @@ test("inline create saves immediately and selects the returned record for the an
   await screen.findByRole("combobox", { name: `Contact: ${created.name}` });
   expect(confirmDisabled()).toBe(false);
   expect(decide).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   await waitFor(() => expect(decide).toHaveBeenCalledWith({ id: "dcn_review",
     revision: 3, chosen: ["other"], values: { nte_7: { contact: created.id } },
   }));
@@ -184,7 +184,7 @@ test("every chosen field gates Confirm and unchosen values are omitted", async (
   expect(confirmDisabled()).toBe(false);
   fireEvent.click(screen.getByRole("checkbox", { name: "Another contact" }));
   expect(confirmDisabled()).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   await waitFor(() => expect(decide).toHaveBeenCalledWith({ id: "dcn_review",
     revision: 3, chosen: ["rename"], values: { nte_7: { title: "New title", enabled: false } },
   }));
@@ -245,7 +245,7 @@ test("the decision's page shows an answered question's alternatives with the cho
   expect(within(alternatives).getByText("Proposed name")).toBeTruthy();
   expect(screen.getByText("Bill number")).toBeTruthy();
   expect(screen.queryByRole("radio")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
 });
 
 test.each([{ detail: false, is_open: true }, { detail: true, is_open: false }])(

@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-from collections.abc import Callable, Sequence
-from contextlib import closing
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing, contextmanager
 from dataclasses import asdict
 from email import policy
 from email.parser import BytesParser
+from enum import StrEnum
 from html.parser import HTMLParser
 from typing import Any, cast
 
@@ -53,13 +54,33 @@ class ExtractionRequestConfig(BaseModel):
 
 
 class ExtractionConfig(BaseModel):
-    """Bounded page acquisition settings."""
+    """Bounds for file pages and text from all acquired sources."""
 
     model_config = ConfigDict(extra="forbid")
     max_pages: int = Field(default=10, ge=1, le=100)
     max_text_bytes: int = Field(default=2_000_000, ge=1, le=2_000_000)
     dpi: int = Field(default=200, ge=36, le=600)
     max_edge: int = Field(default=3500, ge=1, le=3500)
+
+
+class AcquisitionFailure(StrEnum):
+    """Safe Django validation codes emitted by bounded acquisition."""
+
+    SOURCE_READ = "acquisition_source_read"
+    DECODE = "acquisition_decode"
+    PAGE_LIMIT = "acquisition_page_limit"
+    TEXT_LIMIT = "acquisition_text_limit"
+    CARRIER_STORAGE = "acquisition_carrier_storage"
+
+
+@contextmanager
+def _acquisition_error(
+    code: AcquisitionFailure, message: str, expected: tuple[type[Exception], ...],
+) -> Iterator[None]:
+    try:
+        yield
+    except expected as error:
+        raise ValidationError(message, code=code) from error
 
 
 class PartCarrier(BaseModel):
@@ -184,80 +205,103 @@ def prepare_pages(
     actor: Any,
     heartbeat: Callable[[], None],
 ) -> PreparedDocument:
-    """Read verified sources, prefer native text, and rasterize only missing text."""
+    """Read verified sources, keeping body fragments as text carriers without file pages."""
     snapshots: list[SourceSnapshot] = []
     parts: list[DocumentPart] = []
     pages: list[PageCarrier] = []
     holds: list[str] = []
     limit, text_limit, dpi, max_edge = config.max_pages, config.max_text_bytes, config.dpi, config.max_edge
+    max_source_bytes = settings.ANGEE_EXTRACTION_MAX_BYTES
+    message_bytes = text_bytes = 0
     for position, row in enumerate([*files, *message_parts]):
         heartbeat()
+        part_start = len(parts)
         is_file = position < len(files)
         if is_file:
-            content = row.read_verified(max_bytes=settings.ANGEE_EXTRACTION_MAX_BYTES)
+            with _acquisition_error(
+                AcquisitionFailure.SOURCE_READ, "The document bytes could not be verified.", (ValidationError, OSError),
+            ):
+                content = row.read_verified(max_bytes=max_source_bytes)
             digest, mime = str(row.content_hash), str(row.mime_type.mime_type)
         else:
             if row.fragment is None:
                 raise ValidationError("A message source requires a retained text fragment.")
             content = str(row.fragment.text).encode()
+            message_bytes += len(content)
+            if message_bytes > max_source_bytes:
+                raise ValidationError("Message sources exceed their byte limit.", code=AcquisitionFailure.TEXT_LIMIT)
             digest, mime = str(row.fragment.hash), str(row.type)
         if not is_file and hashlib.sha256(content).hexdigest() != digest:
             raise ValidationError("Document source bytes changed.")
         kind = ExtractionSourceKind.FILE if is_file else ExtractionSourceKind.MESSAGE_PART
         snapshots.append(SourceSnapshot(kind=kind, public_id=str(row.sqid), content_hash=digest, mime_type=mime))
         source = Source(position, digest, mime, content if is_file else content.decode(), **{kind: row})
-        detected = profile.detect_carriers(source) if is_file else ()
-        if detected:
-            parts.extend(detected)
-            pages.extend(
-                PageCarrier(source_position=position, page_position=page)
-                for page in sorted({p.source_page or 0 for p in detected})
-            )
-        elif mime in {"text/plain", "text/html", "message/rfc822"} or not is_file:
-            text = content.decode("utf-8-sig")
-            if mime == "message/rfc822":
-                message = BytesParser(policy=policy.default).parsebytes(content)
-                body = message.get_body(preferencelist=("plain", "html"))
-                text = str(body.get_content()) if body else ""
-                mime = body.get_content_type() if body else "text/plain"
-            if mime == "text/html":
-                parser = _Text()
-                parser.feed(text)
-                text = "\n".join(parser.chunks)
-            parts.append(text_part(position, 0, text, "native_text"))
-            pages.append(PageCarrier(source_position=position, page_position=0))
-        elif mime == "application/pdf":
-            with pdfium.PdfDocument(content) as document:
-                if len(document) + len(pages) > limit:
-                    raise ValidationError("Document exceeds its page limit.")
-                for number in range(len(document)):
-                    heartbeat()
-                    with closing(document[number]) as page, closing(page.get_textpage()) as textpage:
-                        text = textpage.get_text_range().strip()
-                        if text:
-                            parts.append(text_part(position, number, text, "pdf_text"))
-                            pages.append(PageCarrier(source_position=position, page_position=number))
-                        else:
-                            dimensions = page.get_size()
-                            if min(dimensions) <= 0:
-                                raise ValidationError("A PDF page requires positive dimensions.")
-                            scale = min(dpi / 72, max_edge / max(dimensions))
-                            with closing(page.render(scale=scale)) as bitmap:
-                                pages.append(
-                                    _raster(bitmap.to_pil(), row, position, number, dpi, max_edge, actor)
-                                )
-        elif mime.startswith("image/"):
-            with Image.open(io.BytesIO(content)) as image:
-                pages.append(_raster(image, row, position, 0, dpi, max_edge, actor))
-        else:
-            holds.append(f"unsupported_media_type:{position}")
-        if len(pages) > limit or sum(len(json.dumps(p.value).encode()) for p in parts) > text_limit:
-            raise ValidationError("Document exceeds its page or text limit.")
+        with _acquisition_error(
+            AcquisitionFailure.DECODE, "The document carrier could not be decoded.",
+            (UnicodeError, pdfium.PdfiumError, Image.DecompressionBombError),
+        ):
+            detected = profile.detect_carriers(source) if is_file else ()
+            if detected:
+                parts.extend(detected)
+                pages.extend(
+                    PageCarrier(source_position=position, page_position=page)
+                    for page in sorted({p.source_page or 0 for p in detected})
+                )
+            elif mime in {"text/plain", "text/html", "message/rfc822"} or not is_file:
+                text = content.decode("utf-8-sig")
+                if mime == "message/rfc822":
+                    message = BytesParser(policy=policy.default).parsebytes(content)
+                    body = message.get_body(preferencelist=("plain", "html"))
+                    text = str(body.get_content()) if body else ""
+                    mime = body.get_content_type() if body else "text/plain"
+                if mime == "text/html":
+                    parser = _Text()
+                    parser.feed(text)
+                    text = "\n".join(parser.chunks)
+                parts.append(text_part(position, 0, text, "native_text"))
+                if is_file:
+                    pages.append(PageCarrier(source_position=position, page_position=0))
+            elif mime == "application/pdf":
+                with pdfium.PdfDocument(content) as document:
+                    if len(document) + len(pages) > limit:
+                        raise ValidationError("Document exceeds its page limit.", code=AcquisitionFailure.PAGE_LIMIT)
+                    for number in range(len(document)):
+                        heartbeat()
+                        with closing(document[number]) as page, closing(page.get_textpage()) as textpage:
+                            text = textpage.get_text_range().strip()
+                            if text:
+                                parts.append(text_part(position, number, text, "pdf_text"))
+                                pages.append(PageCarrier(source_position=position, page_position=number))
+                            else:
+                                dimensions = page.get_size()
+                                if min(dimensions) <= 0:
+                                    raise ValidationError("A PDF page requires positive dimensions.", code=AcquisitionFailure.DECODE)
+                                scale = min(dpi / 72, max_edge / max(dimensions))
+                                with closing(page.render(scale=scale)) as bitmap:
+                                    pages.append(
+                                        _raster(bitmap.to_pil(), row, position, number, dpi, max_edge, actor)
+                                    )
+            elif mime.startswith("image/"):
+                with _acquisition_error(
+                    AcquisitionFailure.DECODE, "The image carrier could not be decoded.", (OSError,),
+                ), Image.open(io.BytesIO(content)) as image:
+                    pages.append(_raster(image, row, position, 0, dpi, max_edge, actor))
+            else:
+                holds.append(f"unsupported_media_type:{position}")
+        text_bytes += sum(len(json.dumps(part.value).encode()) for part in parts[part_start:])
+        if len(pages) > limit:
+            raise ValidationError("Document exceeds its page or text limit.", code=AcquisitionFailure.PAGE_LIMIT)
+        if text_bytes > text_limit:
+            raise ValidationError("Document exceeds its page or text limit.", code=AcquisitionFailure.TEXT_LIMIT)
     carriers = []
     for part in parts:
         heartbeat()
         drive_id = str(files[part.source_position].drive.sqid) if part.source_position < len(files) else ""
-        carriers.append(PartCarrier.retain(part, actor=actor, drive_id=drive_id)[0])
+        with _acquisition_error(
+            AcquisitionFailure.CARRIER_STORAGE, "Prepared document text could not be retained.",
+            (ValidationError, OSError),
+        ):
+            carriers.append(PartCarrier.retain(part, actor=actor, drive_id=drive_id)[0])
     return PreparedDocument(sources=snapshots, pages=pages, parts=carriers, hold_reasons=holds)
 
 
@@ -267,12 +311,16 @@ def _raster(
     image.thumbnail((maximum, maximum))
     output = io.BytesIO()
     image.convert("RGB").save(output, format="JPEG", quality=90)
-    carrier, _created = apps.get_model("storage.File").objects.ingest_bytes(
-        output.getvalue(),
-        filename=f"extraction-{position}-{number}.jpg",
-        owner_id=actor_user_id(to_subject_ref(actor)),
-        drive_id=str(source.drive.sqid),
-    )
+    with _acquisition_error(
+        AcquisitionFailure.CARRIER_STORAGE, "A prepared document image could not be retained.",
+        (ValidationError, OSError),
+    ):
+        carrier, _created = apps.get_model("storage.File").objects.ingest_bytes(
+            output.getvalue(),
+            filename=f"extraction-{position}-{number}.jpg",
+            owner_id=actor_user_id(to_subject_ref(actor)),
+            drive_id=str(source.drive.sqid),
+        )
     return PageCarrier(
         source_position=position,
         page_position=number,

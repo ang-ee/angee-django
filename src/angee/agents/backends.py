@@ -312,6 +312,11 @@ class InferenceBackend(OAuthConnectIntent, ImplBase):
         ):
             raise ValueError("Inference timeout must be positive and finite, or None.")
 
+    def embedding_task_prefixes(self, handle: str) -> dict[EmbedInputType, str]:
+        """Declare the wire text prefixes this embedding deployment applies by task."""
+
+        return {}
+
     def embed(
         self, handle: str, texts: Sequence[str], *, input_type: EmbedInputType, credential: Any | None = None,
     ) -> EmbeddingResult:

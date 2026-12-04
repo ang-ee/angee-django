@@ -17,6 +17,7 @@ from django.db import DatabaseError, models, router, transaction
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Coalesce, Concat, Length, Now, Substr
 from django.db.models.lookups import IsNull
+from django.utils import timezone
 from django.utils.functional import cached_property
 from django_compose.models import Composable
 from rebac import system_context, to_subject_ref
@@ -42,7 +43,6 @@ from angee.base.signals import publish_change
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.graphql.schema import GraphQLSchemas
 from angee.iam.models import ServiceUserMixin
-from angee.jobs.enqueue import enqueue_task
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
@@ -62,6 +62,7 @@ from angee.workflows.managers import (
     WorkflowUnscopedManager,
 )
 from angee.workflows.resources import TriggerResource, WorkflowDefinitionResource
+from angee.workflows.scheduling import get_scheduler
 from angee.workflows.signals import notify_run_state_after_commit, run_stopping
 from angee.workflows.states import (
     CANCELED_OUTCOME,
@@ -218,8 +219,17 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
     )
 
     publication_hold = models.UUIDField(null=True, editable=False)
+    declared_draft = models.JSONField(default=dict, blank=True, editable=False)
+    """The draft a declaration installed last; empty for a workflow no declaration installed.
 
-    history = ModelHistory(inherit=True, excluded_fields=("publication_hold",))
+    ``WorkflowManager.install_definition`` writes it and compares the next
+    declaration with it, so the configuration an operator set on a step
+    since then is told apart from what the declaration said.
+    """
+    declaration_notice = DiagnosticTextField(blank=True, default="", editable=False)
+    """Which configuration an operator set that a re-applied declaration replaced, until a draft is saved."""
+
+    history = ModelHistory(inherit=True, excluded_fields=("publication_hold", "declared_draft", "declaration_notice"))
     objects = WorkflowManager()
     unscoped_objects = WorkflowUnscopedManager()
 
@@ -258,9 +268,12 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
                     previous_name = current["name"]
                     self.publication_hold = current["publication_hold"]
                     if self.publication_hold is not None and any(
-                        getattr(self, attname) != current[attname]
-                        for field, attname in (("published", "published_id"), ("key", "key"),
-                                               ("subject_model", "subject_model"))
+                        getattr(self, attname) != retained
+                        for field, attname, retained in (
+                            ("published", "published_id", current["published_id"]),
+                            ("key", "key", current["key"]),
+                            ("subject_model", "subject_model", current["subject_model"]),
+                        )
                         if (attname in self.__dict__ if update_fields is None else
                             field in update_fields or attname in update_fields)
                     ):
@@ -370,12 +383,30 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         """Identify an execution by its workflow and start time."""
         if self.version_id is None:
             return str(self._meta.verbose_name)
+        name = self.workflow_name
+        # In the reader's active time zone, as every other time on the page is; the stored instant is UTC.
+        started = (
+            timezone.localtime(self.created_at).strftime("%Y-%m-%d %H:%M") if self.created_at else "not started"
+        )
+        return f"{name} · {started}"
+
+    @property
+    def workflow_name(self) -> str:
+        """The name of the workflow this run belongs to, as the run's own name says it.
+
+        A reader of the run reads it, whether or not they may read the workflow:
+        the run's name already carries it. Read as the system, as that name is.
+        """
         name = self.__dict__.get("_workflow_name", None)
         if name is None:
             with system_context(reason="workflows.run_label"):
                 name = self.policy_version.workflow.name
-        started = self.created_at.strftime("%Y-%m-%d %H:%M") if self.created_at else "not started"
-        return f"{name} · {started}"
+        return str(name)
+
+    @property
+    def outcome_reads_as(self) -> str:
+        """How a reader takes this run's terminal result, as its publication froze it; ``success`` while open."""
+        return self.policy_version.definition.run_outcome_reads_as(self.outcome) if self.outcome else "success"
 
     @property
     def outcome_label(self) -> str:
@@ -415,6 +446,21 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         with system_context(reason="workflows.subject_policy"):
             label = self.policy_version.workflow.subject_model or self.record_model_label
         return apps.get_model(label)
+
+    def declared_subject(self) -> models.Model | None:
+        """Return this run's subject as a row of its workflow's declared model, read as the system.
+
+        The generic ``subject`` reference names the canonical row. For a model
+        that extends another model's table that is the parent, which carries
+        none of the declared model's behaviour, so a caller that acts on the
+        record from outside a step reads it here. A step reads it as its own
+        actor through its context. ``None`` when the run has no subject; the
+        model's ``DoesNotExist`` when the record is gone.
+        """
+        model = self.subject_model_class
+        if model is None:
+            return None
+        return cast(Any, model).system_queryset().get(pk=self.subject_object_id)
 
     @property
     def is_terminal(self) -> bool:
@@ -536,14 +582,20 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
             except DatabaseError:
                 logger.exception("Workflow run cleanup left the transaction unusable; its cleanup was rolled back.")
             decisions = apps.get_model("decisions", "Decision").objects
+            # A question a step of another open run took over is that run's now: it stays open.
+            held_elsewhere = apps.get_model("workflows", "StepRun")._base_manager.filter(
+                status=StepRunStatus.WAITING, decision_id=models.OuterRef("pk"),
+            ).exclude(run_id=self.pk)
             with system_context(reason="workflows.terminal.withdraw"):
-                for decision in decisions.filter(requesting_steps__run=self).open().order_by("pk"):
+                for decision in decisions.filter(requesting_steps__run=self).open().exclude(
+                    models.Exists(held_elsewhere),
+                ).distinct().order_by("pk"):
                     decision.withdraw(actor=actor or self.run_as)
             if (subject := self._lock_run_subject(required=False)) is not None:
                 subject.settle_run(runs.get(pk=self.pk), status)
             if status != RunStatus.CANCELED:
                 transaction.on_commit(lambda: runs.cancel_abandoned(self.pk), robust=True)
-            enqueue_task("workflows.wake_run", kwargs={"run_id": self.pk}, robust=True)
+            get_scheduler().wake_run(self.pk)
         self._publish_update()
         if status != previous_status:
             notify_run_state_after_commit(
@@ -569,7 +621,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         Settlement and planning have their own savepoints, so a bad plan cannot
         poison the transaction that records the failure. A terminal run only keeps
         a preserved IO sibling's late settlement and republishes its evidence; its
-        plan and state stay untouched. Failures propagate to the runner, which
+        plan and state stay untouched. Failures propagate to the executor, which
         classifies them for :meth:`fail_advance`.
         """
         terminal = self.is_terminal
@@ -636,7 +688,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
             subject.admit_run(self)
 
     def reopen(self) -> None:
-        """Clear this locked run's terminal facts and readmit its subject; the runner replans it."""
+        """Clear this locked run's terminal facts and readmit its subject; the executor replans it."""
         self.admit_subject()
         self._write_state(status=str(RunStatus.RUNNING), outcome="", output={})
 
@@ -673,10 +725,10 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         actor = self.require_access("write", actor)
         if actor is None:
             raise PermissionDenied("Deferred cancellation requires an actor.")
-        enqueue_task("workflows.cancel", kwargs={"run_id": self.pk, "actor": str(to_subject_ref(actor))}, robust=True)
+        get_scheduler().cancel(self.pk, str(to_subject_ref(actor)))
 
     def fail_advance(self, step_run: Any, settlement: AttemptRecord | None, failure: AttemptRecord) -> None:
-        """Record an advancement failure the runner classified, each write in its own savepoint.
+        """Record an advancement failure the executor classified, each write in its own savepoint.
 
         A planning failure follows a completed settlement and cannot replace it; a
         settlement that failed still owns its fence and records the failure on its
@@ -927,6 +979,8 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
                            trigger_event__isnull=True)
                 | models.Q(origin=RunOrigin.TRIGGER, parent_step__isnull=True, reprocess_of__isnull=True,
                            trigger_event__isnull=False)
+                | models.Q(origin=RunOrigin.RECORD, parent_step__isnull=True, reprocess_of__isnull=True,
+                           trigger_event__isnull=True, subject_object_id__isnull=False)
             ), name="workflows_run_origin_cause"),
             models.CheckConstraint(
                 condition=(
@@ -998,6 +1052,7 @@ class StepRun(AngeeDataModel, concrete=True):
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
         help_text="Pending duplicate-effect acknowledgement, transferred to the next committed attempt.",
     )
+    # Transport reservations for the current READY episode, cleared by a claim or hand-back.
     dispatches = models.PositiveIntegerField(default=0)
     deadline_at = models.DateTimeField(null=True, blank=True)
     wake_at = models.DateTimeField(null=True, blank=True)
@@ -1046,19 +1101,6 @@ class StepRun(AngeeDataModel, concrete=True):
         self.watches.all().delete()
         return True
 
-    def redispatch(self) -> bool:
-        """Count one tick redelivery of this held ready row.
-
-        Return whether exhausting the delivery allowance parked it for an operator,
-        which replans its run.
-        """
-        rows = self.run.step_runs.filter(pk=self.pk)
-        rows.count_redispatch()
-        if self.dispatches + 1 < settings.ANGEE_WORKFLOW_MAX_DISPATCHES:
-            return False
-        rows.to_waiting(kind=WaitingKind.ERROR, reason="Task delivery exhausted its retry allowance.")
-        return True
-
     def reap(self) -> bool:
         """Fail this held expired claim as a retryable timeout; its run replans.
 
@@ -1085,8 +1127,34 @@ class StepRun(AngeeDataModel, concrete=True):
     }
 
     def __str__(self) -> str:
-        """Distinguish mapped items while preserving the authored node name."""
-        return f"{self.node_key} [{self.map_index}]" if self.is_mapped else self.node_key
+        """Name the row as a reader meets it (:attr:`label`), never by its key."""
+        return self.label
+
+    @property
+    def label(self) -> str:
+        """This row's name for a reader: what its step calls it from its input, else its node's label.
+
+        A map's item rows share one node. The step names each from its input
+        (``Step.row_label``); an item it does not name is its body's label, or
+        its map's label when the body has none of its own, with its position
+        counted from one. An item row no worker has claimed yet has no input of
+        its own; it is named from its map's admitted item, which is its input
+        when its body takes the item as it is. A row whose step class is gone
+        keeps the published label.
+        """
+        try:
+            named = self.step.row_label(self._label_input(), subject_model=self.run.subject_model_class)
+        except ImproperlyConfigured:
+            named = ""
+        if named:
+            return named
+        shared = self.node_label
+        if not self.is_mapped:
+            return shared
+        if shared == self.node_key.replace("_", " ").capitalize():
+            # A body published without a label carries its key's; the map's own says more.
+            shared = self.run.policy_version.definition.node_label(self.node_key[:-len(MAP_BODY_SUFFIX)])
+        return f"{shared} {self.map_index + 1}"
 
     @property
     def hold(self) -> str | None:
@@ -1136,6 +1204,30 @@ class StepRun(AngeeDataModel, concrete=True):
             return self.output["error"]
         return None
 
+    @property
+    def failed_transiently(self) -> bool:
+        """Whether this row failed by running out of attempts on a failure its step may retry.
+
+        A timeout, a lock it could not take or a deadlock, each time: the same
+        work run again later may succeed. Any other failure says something
+        about the work itself.
+        """
+        return (self.status == StepRunStatus.FAILED and isinstance(self.output, dict)
+                and self.output.get("transient") is True)
+
+    def _label_input(self) -> Any:
+        """The input a reader's name for this row is read from: its own, or its map's item while it is unclaimed."""
+        if self.input or not self.is_mapped:
+            return self.input
+        definition = self.run.policy_version.definition
+        if definition.node(self.node_key).input is not None:
+            return self.input
+        planned = self.run.step_runs.system_context(reason="workflows.row_label").filter(
+            node_key=self.node_key[:-len(MAP_BODY_SUFFIX)],
+        ).values_list("input", flat=True).first()
+        items = planned.get("items") if isinstance(planned, dict) else None
+        return items[self.map_index] if isinstance(items, list) and self.map_index < len(items) else self.input
+
     @classmethod
     def failure_reason_expression(cls) -> models.Case:
         """Read a failed row's retained error without selecting its payload."""
@@ -1165,13 +1257,18 @@ class StepRun(AngeeDataModel, concrete=True):
         return self.map_rows().with_actor(actor).order_by("map_index")
 
     @property
+    def map_items(self) -> list[Any]:
+        """Return the admitted items of this map, empty before admission."""
+        return self.input["items"] if self.is_map and self.input else []
+
+    @property
     def map_total(self) -> int:
         """Count admitted items for a map, including after its wait has ended."""
         if not self.is_map:
             return 0
         if "_map_total" in self.__dict__:
             return int(self.__dict__["_map_total"])
-        return len(self.input["items"]) if self.input else 0
+        return len(self.map_items)
 
     @classmethod
     def map_total_expression(cls) -> Coalesce:

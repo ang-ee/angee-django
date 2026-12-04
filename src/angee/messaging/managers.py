@@ -60,6 +60,7 @@ from rebac import (
     SubjectRef,
     actor_context,
     current_actor,
+    evaluator_scope,
     generic_target,
     system_context,
     to_subject_ref,
@@ -76,19 +77,27 @@ from angee.base.models.identity import instances_from_public_ids
 from angee.base.models.ownership import OwnerQuerySet
 from angee.base.models.trash import TrashQuerySet
 from angee.base.pagination import InvalidKeysetCursor, KeysetOrder, KeysetPage
-from angee.base.permissions import actor_user_id, purpose_read_holds, reader_queryset, require_rebac_queryset
+from angee.base.permissions import (
+    actor_user_id,
+    purpose_read_holds,
+    reader_queryset,
+    relation_read_queryset,
+    require_rebac_queryset,
+)
 from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched_objects
 from angee.base.querysets import (
     AngeeQuerySet,
     AngeeUnscopedQuerySet,
     MergeableQuerySet,
     MergeableUnscopedQuerySet,
+    by_key,
+    query_batch_size,
     row_lock_queryset,
 )
 from angee.base.refs import generic_pointer_model, generic_pointer_target
 from angee.base.search import SEARCH_CONFIG, stamp_search_vector
 from angee.base.serialization import STRINGIFIED_JSON, canonical_json, strip_null_bytes
-from angee.base.signals import mute_changes
+from angee.base.signals import mute_changes, publish_change
 from angee.graphql.actions import ActionResult, ActionSelectionInput, many_actions, validate_action_selection
 from angee.integrate.errors import IntegrationError, doubling_backoff, safe_integration_failure
 from angee.integrate.impl import LiveBridgeImpl
@@ -99,8 +108,11 @@ from angee.jobs.timeouts import task_claim_lease
 from angee.messaging.authorship import (
     PART_CONTENT_FIELDS,
     _assemble_new_content,
+    clear_locked_author_proof,
     invalidate_author_proof,
     lock_content_files,
+    lock_content_messages,
+    part_parent_messages,
 )
 from angee.messaging.backends import (
     DeliveryOutcome,
@@ -136,6 +148,8 @@ from angee.provenance.evidence import EvidenceReference
 from angee.storage.uploads import attachment_extension, fallback_attachment_name, truncate_filename
 
 if TYPE_CHECKING:
+    from django.db.backends.base.base import BaseDatabaseWrapper
+    from django.db.models.sql.compiler import SQLCompiler, _AsSqlType
     from django_stubs_ext import WithAnnotations
 
     from angee.messaging.backends import ParsedMessage, ParsedThread
@@ -301,6 +315,12 @@ class ChannelQuerySet[ChannelT: Channel](IntegrationQuerySet[ChannelT]):
         return models.Q(
             backend_class__in=self._outbound_email_backends(backend_class), lifecycle=IntegrationLifecycle.CONNECTED,
         )
+
+    def public_backend_keys(self) -> tuple[str, ...]:
+        """Channel implementations intended for user-visible messages."""
+
+        field = self.model.backend_class.field
+        return tuple(key for key in field.registered_keys() if not field.resolve_class(key).system_only)
 
     def _outbound_email_backends(self, backend_class: str | None) -> list[str]:
         """Configured email implementations people send from, in the channel's declared registry."""
@@ -3969,9 +3989,10 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 return None
             implementation = type(message).delivery_admission_kind.field.resolve_class(admission.key)
             # A delivery system scope must not grant its policy's recipient access.
+            # The empty context drops the evaluator scope with it, so the policy's reads share a fresh one.
             # A successful savepoint retains the guard's locks in the claim transaction.
             with transaction.atomic():
-                Context().run(implementation.admit, message, admission.context)
+                Context().run(evaluator_scope()(implementation.admit), message, admission.context)
         except DeliveryDeferred:
             return "deferred"
         except (ImproperlyConfigured, PermissionDenied, ValidationError, KeyError, TypeError):
@@ -5540,56 +5561,108 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
 class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
     """Serialize Part collection mutations with native Message authorship."""
 
+    BODY_FIELDS = frozenset({"message", "parent", "position", "role", "type", "fragment"})
+
     def update(self, **kwargs: Any) -> int:
-        if PART_CONTENT_FIELDS.isdisjoint(kwargs):
+        if self.query.is_sliced or self.query.combinator or PART_CONTENT_FIELDS.isdisjoint(kwargs):
             return super().update(**kwargs)
 
         def related_key(name: str) -> Any:
-            value = kwargs.get(name, kwargs.get(f"{name}_id", models.F(f"{name}_id")))
+            value = kwargs.get(name, kwargs.get(f"{name}_id"))
             if isinstance(value, models.Model):
                 value = value.pk
             return value if hasattr(value, "resolve_expression") else models.Value(
                 value, output_field=self.model._meta.pk,
             )
 
+        columns = ("pk", "message_id", "parent_id", "file_id")
+        requested = {
+            f"proof_{name}": related_key(name) for name in ("message", "parent", "file")
+            if name in kwargs or f"{name}_id" in kwargs
+        }
+        projection = self.order_by("pk").values(*columns)
+        locks = row_lock_queryset(self.model).using(self.db).order_by("pk")
+
         with transaction.atomic(using=self.db):
-            selected = list(self.order_by().annotate(
-                proof_message=related_key("message"),
-                proof_parent=related_key("parent"),
-                proof_file=related_key("file"),
-            ).values("pk", "message_id", "parent_id", "file_id", "proof_message", "proof_parent", "proof_file"))
-            if "file" in kwargs or "file_id" in kwargs:
-                lock_content_files(
-                    using=self.db,
-                    file_ids=(row["proof_file"] for row in selected if row["proof_file"] != row["file_id"]),
-                )
-            invalidate_author_proof(
-                using=self.db,
-                message_ids=(key for row in selected for key in (row["message_id"], row["proof_message"])),
-                parent_ids=(key for row in selected for key in (row["parent_id"], row["proof_parent"])),
-            )
-            if not selected:
-                return 0
-            for name in ("message", "parent", "file"):
-                for argument in (name, f"{name}_id"):
-                    if hasattr(kwargs.get(argument), "resolve_expression"):
-                        relation = self.model._meta.get_field(name)
-                        if not isinstance(relation, models.ForeignKey):
-                            raise TypeError(f"{self.model._meta.label}.{name} must be a foreign key.")
-                        target_field = relation.target_field
-                        kwargs[argument] = models.Case(*[
-                            models.When(
-                                pk=row["pk"],
-                                then=models.Value({
-                                    "message": row["proof_message"],
-                                    "parent": row["proof_parent"],
-                                    "file": row["proof_file"],
-                                }[name], output_field=target_field),
-                            )
-                            for row in selected
-                        ], output_field=target_field)
-            selected_rows = self.filter(pk__in=[row["pk"] for row in selected])
-            return super(_PartContentWrites, selected_rows).update(**kwargs)
+            # Volatile assignments belong to the initial selection. Retry only the stored owners.
+            proposals = {row["pk"]: row for row in projection.annotate(**requested)}
+            selected = {pk: {name: row[name] for name in columns} for pk, row in proposals.items()}
+
+            def proposed_id(row: dict[str, Any], name: str) -> Any:
+                return proposals[row["pk"]].get(f"proof_{name}", row[f"{name}_id"])
+
+            while selected:
+                with transaction.atomic(using=self.db):
+                    parent_ids = {
+                        key for row in selected.values() for key in (row["parent_id"], proposed_id(row, "parent"))
+                        if key is not None
+                    }
+                    parents = part_parent_messages(using=self.db, parent_ids=parent_ids)
+                    if "proof_file" in requested:
+                        lock_content_files(
+                            using=self.db,
+                            file_ids=(
+                                proposals[pk]["proof_file"] for pk, row in selected.items()
+                                if proposals[pk]["proof_file"] != row["file_id"]
+                            ),
+                        )
+                    message_ids = set(parents.values())
+                    message_ids.update(
+                        key for row in selected.values() for key in (row["message_id"], proposed_id(row, "message"))
+                    )
+                    proved = lock_content_messages(using=self.db, message_ids=message_ids)
+                    for batch in by_key(locks, sorted(selected.keys() | parent_ids)):
+                        list(batch.values_list("pk", flat=True))
+                    current = {
+                        row["pk"]: row for batch in by_key(projection, list(selected)) for row in batch
+                    }
+                    if current != selected or part_parent_messages(using=self.db, parent_ids=parent_ids) != parents:
+                        # Release stale locks before retrying with the refreshed owner set.
+                        transaction.set_rollback(True, using=self.db)
+                        selected = current
+                        continue
+                    clear_locked_author_proof(using=self.db, proved=proved)
+                    return self._update_locked_content(selected, kwargs, proposals)
+        return 0
+
+    def _update_locked_content(
+        self, selected: dict[Any, dict[str, Any]], fields: dict[str, Any], proposals: dict[Any, dict[str, Any]],
+    ) -> int:
+        """Apply verified relation values and publish the affected message bodies once."""
+
+        relations = {}
+        for name in ("message", "parent", "file"):
+            for argument in (name, f"{name}_id"):
+                if hasattr(fields.get(argument), "resolve_expression"):
+                    relation = self.model._meta.get_field(name)
+                    if not isinstance(relation, models.ForeignKey):
+                        raise TypeError(f"{self.model._meta.label}.{name} must be a foreign key.")
+                    relations[argument] = (f"proof_{name}", relation.target_field)
+        publish = self.BODY_FIELDS.intersection(name.removesuffix("_id") for name in fields)
+        stored = self.model._base_manager.using(self.db)
+        messages: set[int] = set()
+        count = 0
+        for ids in batched(selected, query_batch_size(self, width=1 + 2 * len(relations))):
+            updates = dict(fields)
+            for argument, (column, target) in relations.items():
+                updates[argument] = models.Case(*(
+                    models.When(pk=pk, then=models.Value(proposals[pk][column], output_field=target))
+                    for pk in ids
+                ), output_field=target)
+            rows = self.filter(pk__in=ids)
+            changed = super(_PartContentWrites, rows).update(**updates)
+            count += changed
+            if changed and publish:
+                messages.update(selected[pk]["message_id"] for pk in ids)
+                messages.update(stored.filter(pk__in=ids).values_list("message_id", flat=True))
+        if messages:
+            message_model = self.model.message.field.related_model
+            assert message_model is not None
+            owners = message_model._base_manager.using(self.db).order_by("pk")
+            for batch in by_key(owners, sorted(messages)):
+                for message in batch:
+                    publish_change(message, action="update", update_fields=("parts",), broadcast=False)
+        return count
 
     def delete(self) -> tuple[int, dict[str, int]]:
         with transaction.atomic(using=self.db):
@@ -5718,6 +5791,73 @@ class PartQuerySet[PartT: Part](_PartContentWrites[PartT], AngeeQuerySet[PartT])
 _PartManagerBase = AngeeManager.from_queryset(PartQuerySet)
 
 
+class _PlainMessageBody(models.Func):
+    """Depth-first reading order, including orphan components and cycles."""
+
+    output_field = models.TextField()
+    arity = 1
+
+    def __init__(self, message_id: models.Expression, parts_table: str, fragments_table: str) -> None:
+        super().__init__(message_id)
+        self.parts_table = parts_table
+        self.fragments_table = fragments_table
+
+    def as_sql(
+        self, compiler: SQLCompiler, connection: BaseDatabaseWrapper,
+        function: str | None = None, template: str | None = None, arg_joiner: str | None = None,
+        **extra_context: Any,
+    ) -> _AsSqlType:
+        message, params = compiler.compile(self.source_expressions[0])
+        quote = connection.ops.quote_name
+        parts = quote(self.parts_table)
+        fragments = quote(self.fragments_table)
+        if connection.vendor == "postgresql":
+            rank = "LPAD(CAST(s.rank AS text), 20, '0')"
+            unseen = "STRPOS(t.visited, '/' || CAST(s.id AS text) || '/') = 0"
+        elif connection.vendor == "sqlite":
+            rank = "printf('%%020d', s.rank)"
+            unseen = "INSTR(t.visited, '/' || CAST(s.id AS text) || '/') = 0"
+        else:
+            raise NotSupportedError("The plain message body supports PostgreSQL and SQLite.")
+        content = f"""
+            SELECT f.text, p.path FROM evidence p
+            JOIN siblings s ON s.id = p.id
+            JOIN {fragments} f ON f.id = s.fragment_id
+            WHERE s.role = %s AND s.type = %s
+        """
+        aggregate = (
+            f"SELECT STRING_AGG(text, %s ORDER BY path) FROM ({content}) body"
+            if connection.vendor == "postgresql"
+            else f"SELECT GROUP_CONCAT(text, %s) FROM ({content} ORDER BY p.path) body"
+        )
+        return f"""(
+            WITH RECURSIVE siblings AS (
+                SELECT id, parent_id, fragment_id, role, type,
+                    ROW_NUMBER() OVER (ORDER BY COALESCE(parent_id, -1), position, id) AS rank
+                FROM {parts} WHERE message_id = {message}
+            ), rooted(id, path) AS (
+                SELECT s.id, {rank} FROM siblings s WHERE s.parent_id IS NULL
+                UNION ALL
+                SELECT s.id, t.path || '/' || {rank}
+                FROM siblings s JOIN rooted t ON t.id = s.parent_id
+            ), remaining AS (
+                SELECT s.* FROM siblings s
+                WHERE NOT EXISTS (SELECT 1 FROM rooted WHERE rooted.id = s.id)
+            ), unrooted(id, path, visited) AS (
+                SELECT s.id, {rank}, '/' || CAST(s.id AS text) || '/' FROM remaining s
+                UNION ALL
+                SELECT s.id, t.path || '/' || {rank}, t.visited || CAST(s.id AS text) || '/'
+                FROM remaining s JOIN unrooted t ON t.id = s.parent_id
+                WHERE {unseen}
+            ), evidence AS (
+                SELECT id, path FROM rooted
+                UNION ALL
+                SELECT id, MIN(path) FROM unrooted GROUP BY id
+            )
+            SELECT COALESCE(({aggregate}), '')
+        )""", [*params, PartManager.BODY_SEPARATOR, "body", PartManager.PLAIN_BODY_TYPE]
+
+
 class PartManager[PartT: Part](_PartManagerBase[PartT]):
     """Owns bounded part creation and message-scoped navigation over body-part rows.
 
@@ -5728,6 +5868,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
     parts and related rows are fully loaded.
     Incomplete caches fall back to that single joined read. Prefetch the relation with
     those joins for repeated queries without SQL; no separate tree cache is kept.
+    Explicit reader-scoped tree reads always load fresh Parts through their read policy.
     """
 
     def attach_file(
@@ -5797,50 +5938,48 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         )
 
     BODY_SEPARATOR = "\n\n"
+    PLAIN_BODY_TYPE = "text/plain"
+
+    def unreadable_text_parts(self, messages: models.QuerySet[Any]) -> models.Exists:
+        """Whether a complete title and plain body would include unreadable Part text."""
+        readable = relation_read_queryset(self.model, messages).using(messages.db).scoped_for_aggregate()
+        contributing = self.model._base_manager.using(messages.db).filter(
+            models.Q(role=self.model.PartRole.TITLE)
+            | models.Q(role=self.model.PartRole.BODY, type=self.PLAIN_BODY_TYPE),
+            message_id=models.OuterRef("pk"),
+            fragment_id__isnull=False,
+        )
+        return models.Exists(contributing.exclude(pk__in=readable.order_by().values("pk")))
+
+    def body_text_parts(
+        self, message: Message, *, actor: Any = None, html_fallback: bool = False,
+    ) -> tuple[Part, ...]:
+        """Select retained BODY text in tree order for an already-authorized message."""
+        plain = []
+        html = []
+        for part in self.reading_order_for_message(message, actor=actor):
+            if part.role != self.model.PartRole.BODY or part.fragment_id is None:
+                continue
+            if part.type == self.PLAIN_BODY_TYPE:
+                plain.append(part)
+            elif html_fallback and part.type == "text/html":
+                html.append(part)
+        return tuple(plain or html)
 
     def plain_body_text(self, message: Message) -> str:
         """Join plain BODY fragments in the same depth-first order as the tree reader."""
 
         return self.BODY_SEPARATOR.join(
-            fragment.text for part in self.reading_order_for_message(message)
-            if part.role == self.model.PartRole.BODY and part.type == "text/plain"
-            and (fragment := part.fragment) is not None
+            fragment.text for part in self.body_text_parts(message)
+            if (fragment := part.fragment) is not None
         )
 
-    def plain_body_sql(self, message_id_sql: str, *, connection: Any) -> tuple[str, list[Any]]:
-        """Project the tree reader's plain body in SQL for a trusted message-id expression.
+    def plain_body_expression(self, message_id: models.Expression) -> models.Expression:
+        """Correlate the canonical plain BODY document with a Message query."""
 
-        Sibling ranks order each depth-first path by (position, pk). Only rooted
-        parts of this message participate, matching reading_order_for_message's
-        treatment of foreign parents and unrooted cycles. SQL consumers supply
-        identifiers/expressions, never user text; the separator is a bound value.
-        The aggregate's own ORDER BY fixes the join order on every backend,
-        which needs Django's aggregate ORDER BY feature (SQLite 3.44+).
-        """
-
-        if not connection.features.supports_aggregate_order_by_clause:
-            raise NotSupportedError("The plain-body projection needs ordered string aggregation.")
-        quote = connection.ops.quote_name
-        parts = quote(self.model._meta.db_table)
-        fragment_model = self.model.fragment.field.related_model
-        assert fragment_model is not None
-        fragments = quote(fragment_model._meta.db_table)
-        rank = "printf('%%020d', sibling_rank)" if connection.vendor == "sqlite" else (
-            "LPAD(CAST(sibling_rank AS text), 20, '0')"
-        )
-        aggregate = (
-            f"SELECT STRING_AGG(f.text, %s ORDER BY t.path) FROM tree t "
-            f"JOIN {fragments} f ON f.id = t.fragment_id WHERE t.role = 'body' AND t.type = 'text/plain'"
-        )
-        return f"""(WITH RECURSIVE siblings AS (
-            SELECT p.*, ROW_NUMBER() OVER (PARTITION BY parent_id ORDER BY position, id) AS sibling_rank
-            FROM {parts} p WHERE message_id = {message_id_sql}
-        ), tree AS (
-            SELECT id, fragment_id, role, type, {rank} AS path FROM siblings WHERE parent_id IS NULL
-            UNION ALL
-            SELECT s.id, s.fragment_id, s.role, s.type, t.path || '/' || {rank}
-            FROM siblings s JOIN tree t ON s.parent_id = t.id
-        ) SELECT COALESCE(({aggregate}), ''))""", [self.BODY_SEPARATOR]
+        fragment = self.model.fragment.field.related_model
+        assert fragment is not None
+        return _PlainMessageBody(message_id, self.model._meta.db_table, fragment._meta.db_table)
 
     def create(self, **fields: Any) -> PartT:
         """Bound source text and discard malformed Content-IDs before writing.
@@ -5865,21 +6004,21 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
             fields["cid"] = cid if len(cid) <= max_cid_length else ""
         return super().create(**fields)
 
-    def reading_order_for_message(self, message: Message) -> list[Part]:
+    def reading_order_for_message(self, message: Message, *, actor: Any = None) -> list[Part]:
         """Return ``message`` parts flattened in depth-first reading order.
 
-        Roots and siblings sort by ``(position, str(sqid))``. Unreachable
-        orphan/cycle components follow in ``(parent_id, position, str(sqid))``
+        Roots and siblings sort by ``(position, pk)``. Unreachable
+        orphan/cycle components follow in ``(parent_id, position, pk)``
         order, visiting each row once. See the manager's read/cache contract.
         """
 
-        by_id, siblings = self._parts_for_message(message)
+        by_id, siblings = self._parts_for_message(message, actor=actor)
         roots = sorted(
             by_id.values(),
             key=lambda part: (
                 -1 if part.parent_id is None else part.parent_id,
                 part.position,
-                str(part.sqid),
+                part.pk,
             ),
         )
         return self._walk_parts(roots, siblings, seen=set())
@@ -5947,7 +6086,9 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
             return []
         return self._walk_parts(siblings.get(part_id, []), siblings, seen={part_id}, stop_at=stop_at)
 
-    def _parts_for_message(self, message: Message) -> tuple[dict[Any, Part], dict[Any | None, list[Part]]]:
+    def _parts_for_message(
+        self, message: Message, *, actor: Any = None,
+    ) -> tuple[dict[Any, Part], dict[Any | None, list[Part]]]:
         """Index one message read by primary key and ordered siblings.
 
         Each part's parent inside the message is linked from these same rows, so
@@ -5956,7 +6097,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         follows a forward FK descriptor onto another message.
         """
 
-        parts = prefetched_objects(message, "parts")
+        parts = prefetched_objects(message, "parts") if actor is None else None
         if parts is not None:
             fragment_field = self.model.fragment.field
             file_field = self.model.file.field
@@ -5978,8 +6119,9 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
                     parts = None
                     break
         if parts is None:
+            rows = self.model._base_manager.all() if actor is None else reader_queryset(self.model, actor)
             parts = list(
-                self.model._base_manager.filter(message=message)
+                rows.filter(message=message)
                 .select_related("fragment", "file", "file__mime_type")
                 .order_by("parent_id", "position", "sqid")
             )
@@ -5994,7 +6136,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
             if parent is not None:
                 parent_field.set_cached_value(part, parent)
         for rows in siblings.values():
-            rows.sort(key=lambda part: (part.position, str(part.sqid)))
+            rows.sort(key=lambda part: (part.position, part.pk))
         return by_id, siblings
 
     @staticmethod

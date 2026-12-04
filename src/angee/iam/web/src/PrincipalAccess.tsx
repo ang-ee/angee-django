@@ -1,3 +1,4 @@
+import { modelLabelSegment } from "@angee/metadata";
 import { useAuthoredQuery } from "@angee/refine";
 import {
   Code,
@@ -7,6 +8,9 @@ import {
   RowsListView,
   RecordReference,
   SectionHeading,
+  Tooltip,
+  textRoleVariants,
+  titleCase,
   useRecordChromeContext,
   useResourceRecordHref,
   useResourceRoute,
@@ -68,11 +72,20 @@ export function PrincipalGrants({ grants, fetching, recordLabels = false, emptyC
       field: "resource",
       header: t("principalAccess.target"),
       render: (row) => recordLabels && row.target_model && row.target_id
-        ? <RecordReference model={row.target_model} id={row.target_id} references={references} />
+        ? <span className="grid min-w-0">
+          <RecordReference model={row.target_model} id={row.target_id} references={references} />
+          <span className={textRoleVariants({ role: "caption" })}>{titleCase(modelLabelSegment(row.target_model))}</span>
+        </span>
         : <AccessTarget row={row} />,
     },
     { field: "relation", header: t("principalAccess.relation") },
-    { field: "source_label", header: t("principalAccess.source"), subline: "source" },
+    recordLabels ? {
+      // Embedded lists are narrow: truncate on one line (never split words); hover shows the whole label.
+      field: "source_label", header: t("principalAccess.source"),
+      render: (row) => <Tooltip label={row.source_label}>
+        <span tabIndex={0} className="block max-w-full truncate rounded-6 outline-none focus-visible:focus-ring">{row.source_label}</span>
+      </Tooltip>,
+    } : { field: "source_label", header: t("principalAccess.source"), subline: "source" },
     { field: "direct", header: t("principalAccess.scope"), render: (row) => t(row.direct ? "principalAccess.direct" : "principalAccess.inherited") },
     { field: "caveat_name", header: t("principalAccess.condition") },
   ], [recordLabels, references, t]);

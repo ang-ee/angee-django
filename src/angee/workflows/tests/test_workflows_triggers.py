@@ -10,7 +10,16 @@ from django.core.exceptions import ImproperlyConfigured, PermissionDenied, Valid
 from django.db import IntegrityError, OperationalError, connection, models, transaction
 from django.db.models.functions import Now, Upper
 from django.db.models.signals import post_save
-from rebac import RelationshipTuple, actor_context, current_actor, system_context, to_object_ref, to_subject_ref
+from rebac import (
+    RelationshipTuple,
+    actor_context,
+    current_actor,
+    current_evaluator,
+    evaluator_scope,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+)
 from rebac.actors import is_sudo
 from rebac.models import active_relationship_model
 from rebac.relationships import delete_relationship
@@ -95,6 +104,34 @@ def test_disabled_triggers_write_nothing_and_native_save_skips_raw(trigger_setup
     with actor_context(actor):
         record.save()
     assert TriggerEvent.system_queryset().count() == 1
+
+
+def test_each_admission_reads_inside_an_evaluator_scope_of_its_own(trigger_setup, monkeypatch):
+    """Whether its caller holds a scope, holds none or is elevated: nothing decided for one event serves another."""
+    actor, _workflow, record, trigger = trigger_setup
+    Trigger.objects.enable(trigger, actor=actor)
+    seen = []
+    check = triggers.RecordChanged.check_access
+
+    def checked(*args):
+        seen.append(current_evaluator())
+        return check(*args)
+
+    monkeypatch.setattr(triggers.RecordChanged, "check_access", staticmethod(checked))
+
+    def event(about):
+        capture(about)
+        return TriggerEvent.system_queryset().get(trigger=trigger, record_object_id=about.pk)
+
+    second, third = (vault_for(create_user(name), name="Ready") for name in ("second", "third"))
+    assert current_evaluator() is None
+    assert Trigger.objects.admit(event(record))
+    with evaluator_scope() as held:
+        assert Trigger.objects.admit(event(second))
+        with system_context(reason="tests.workflows.admission_scope"):
+            assert Trigger.objects.admit(event(third))
+    assert len(seen) == 3 and None not in seen
+    assert len({id(scope) for scope in (*seen, held)}) == 4
 
 
 def test_enable_cannot_persist_an_actorless_system_trigger(trigger_setup):

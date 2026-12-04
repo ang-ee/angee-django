@@ -32,30 +32,13 @@ test("answers inline with the observed revision and refreshes the stepper", asyn
   const requests: GraphQLWireRequest[] = [];
   render(<TimelineStory onRequest={(request) => requests.push(request)} />);
   fireEvent.click(await screen.findByRole("radio", { name: /Use proposed name/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   await screen.findByText("Plan complete");
   expect(requests.find(({ fields }) => fields.includes("decide"))?.variables).toMatchObject({
     id: "dcn_review", revision: 3, chosen: ["accept"],
   });
   expect(screen.queryByRole("radio")).toBeNull();
   expect(screen.getByText("Chose: Use proposed name")).toBeTruthy();
-});
-
-test("only records with runs select the timeline initially", async () => {
-  const view = render(<TimelineStory state="empty" />);
-  await waitFor(() => expect(screen.getByTestId("timeline-aside").getAttribute("data-state")).toBe("false:"));
-  view.unmount();
-  render(<TimelineStory />);
-  await screen.findByText("Started manually by River");
-  expect((await screen.findByTestId("timeline-aside")).getAttribute("data-state")).toBe("false:timeline.rail");
-});
-
-test("a first visit opens a collapsed pane only when a decision is waiting", async () => {
-  const view = render(<TimelineStory collapsed />);
-  await waitFor(() => expect(screen.getByTestId("timeline-aside").getAttribute("data-state")).toBe("false:timeline.rail"));
-  view.unmount();
-  render(<TimelineStory collapsed state="clean" />);
-  await waitFor(() => expect(screen.getByTestId("timeline-aside").getAttribute("data-state")).toBe("true:timeline.rail"));
 });
 
 test("answered cards do not nest list items outside a list", async () => {
@@ -103,7 +86,7 @@ test("answering refreshes the concerned form without a socket", async () => {
   const requests: GraphQLWireRequest[] = [];
   render(<TimelineStory onRequest={(request) => requests.push(request)} />);
   fireEvent.click(await screen.findByRole("radio", { name: /Use proposed name/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   await waitFor(() => expect((screen.getByRole("textbox", { name: "Name" }) as HTMLInputElement).value,
     JSON.stringify(requests.map(({ query }) => query.slice(0, 100)))).toBe("Reviewed notes"));
 });
@@ -115,20 +98,20 @@ test("routine history folds while waiting and record references link to the main
   expect(screen.getByText("Receive record")).toBeTruthy();
   expect(screen.getByRole("link", { name: /Review notes/ }).getAttribute("href")).toBe("/notes/nte_7");
   expect(screen.queryByRole("navigation", { name: "Related records" })).toBeNull();
-  expect(screen.getByTestId("timeline-aside").getAttribute("data-state")).toBe("false:timeline.rail");
 });
 
 test("form marks reveal the Timeline and highlight the inline decision card", async () => {
   render(<TimelineStory />);
-  await screen.findByRole("button", { name: "Unconfirmed: Name" });
-  expect(screen.getByRole("button", { name: "Unconfirmed: Name" }).closest("label")).toBeNull();
+  await screen.findByRole("button", { name: "Question open: Name" });
+  expect(screen.getByRole("button", { name: "Question open: Name" }).closest("label")).toBeNull();
   const current = screen.getByText("Review the record").closest("li")!;
   expect(current.getAttribute("aria-current")).toBe("step");
   expect(current.textContent).toContain("Current step");
-  expect(screen.getByTestId("timeline-aside").getAttribute("data-state")).toBe("false:timeline.rail");
   expect(screen.getByRole("region", { name: "Confirm the name" }).className).toBeTruthy();
-  fireEvent.click(await screen.findByRole("button", { name: "Unconfirmed: Name" }));
+  // The side panel is the person's: it turns to the Timeline when they press the mark, not before.
+  fireEvent.click(await screen.findByRole("button", { name: "Question open: Name" }));
   await waitFor(() => expect(document.querySelector('[data-decision="dcn_review"]')?.className).toContain("ring-2"));
+  expect(screen.getByTestId("timeline-aside").getAttribute("data-state")).toBe("false:timeline.rail");
 });
 
 test.each(["error", "unknown"] as const)("the %s run has its own explicit status and a neutral fallback", async (state) => {
@@ -164,4 +147,40 @@ test("an unknown note tone renders with the information treatment", async () => 
   render(<TimelineStory data={data} />);
   const note = await screen.findByText("A new note tone");
   expect(note.closest('[role="status"]')?.classList.contains("bg-info-soft")).toBe(true);
+});
+
+test("a mapping step's items stand in its place, and a step row reads by the name its step gives it", async () => {
+  const data = timelineFixture("clean");
+  const steps = data.records[0]!.runs[0]!.graph_step_runs;
+  const items = steps.find((step) => step.id === "wsr_read1")!;
+  const item = (id: string, label: string, map_index: number): (typeof items.map_steps)[number] => ({
+    id, label, node_label: "Read source", map_index, status: "SUCCEEDED", hold: null, outcome_label: "Checked",
+    failure_reason: null, wait_reason: "", notes: [], can_retry: false, requires_duplicate_acknowledgement: false,
+    updated_at: "2026-10-03T10:00:00Z", awaited_run: null, child_runs: [], records: [], decision: null,
+  });
+  items.map_steps = [item("wsr_item_0", "Supplier known", 0), item("wsr_item_1", "Totals agree", 1)];
+  steps.find((step) => step.id === "wsr_read2")!.label = "3 checks could not be completed";
+  render(<TimelineStory state="clean" data={data} />);
+  expect(await screen.findByText("Supplier known")).toBeTruthy();
+  expect(screen.getByText("Totals agree")).toBeTruthy();
+  // The mapping step is no row of its own, and the collecting step says what it did.
+  expect(screen.queryByText("Read source")).toBeNull();
+  expect(screen.getByText("3 checks could not be completed")).toBeTruthy();
+  expect(screen.queryByText("Identify record")).toBeNull();
+});
+
+test("a mapping step that holds a note of its own keeps its row above its items", async () => {
+  const data = timelineFixture("clean");
+  const items = data.records[0]!.runs[0]!.graph_step_runs.find((step) => step.id === "wsr_read1")!;
+  items.map_steps = [{
+    id: "wsr_item_0", label: "Supplier known", node_label: "Read source", map_index: 0, status: "SUCCEEDED", hold: null,
+    outcome_label: "Checked", failure_reason: null, wait_reason: "", notes: [], can_retry: false,
+    requires_duplicate_acknowledgement: false, updated_at: "2026-10-03T10:00:00Z", awaited_run: null, child_runs: [],
+    records: [], decision: null,
+  }];
+  items.notes = [{ tone: "warning", message: "Two items were left out." }];
+  render(<TimelineStory state="clean" data={data} />);
+  expect(await screen.findByText("Read source")).toBeTruthy();
+  expect(screen.getByText("Two items were left out.")).toBeTruthy();
+  expect(screen.getByText("Supplier known")).toBeTruthy();
 });

@@ -70,7 +70,8 @@ How the ontology maps to this addon.
   A model inherits `decisions.mixins.DecisionTargetMixin` and declares callable
   proposal methods once in its `decision_methods` tuple. Ask-time validation requires a declared method with
   arguments supplied by the proposal, rejects `delete`, and checks declared keyword
-  `arguments`. Field values, readable foreign-key identities and editability are
+  `arguments`. What a method requires of its caller is a guard beside it, named in
+  `decision_guards` and asked before the act as whoever applies; asking tests nobody. Field values, readable foreign-key identities and editability are
   validated when asking; state and server-owned fields cannot be written, and
   declared per-field write permissions apply to the asking actor. A field action
   of `{}` confirms its current value without writing; `{"set": value}` proposes a value;

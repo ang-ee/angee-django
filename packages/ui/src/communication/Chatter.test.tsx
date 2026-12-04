@@ -10,7 +10,10 @@ import {
   createRootRoute,
   createRoute,
   createRouter,
+  useNavigate,
+  useRouterState,
 } from "@tanstack/react-router";
+import { Storage as TestStorage } from "happy-dom";
 import { describe, expect, test, vi } from "vitest";
 
 import { baseIcons } from "../chrome/icon-registry";
@@ -28,7 +31,9 @@ import {
 } from "../runtime";
 import { Chatter, useChatterPresentation } from "./Chatter";
 import { CHATTER_CONTAINERS } from "./chatter-containers";
-import { ChatterProvider, useChatter, useChatterContent, type ChatterContent } from "./chatter-context";
+import {
+  ChatterProvider, useBesideOpener, useChatter, useChatterContent, useOpenBeside, type ChatterContent,
+} from "./chatter-context";
 
 const NOTE_RECORD: ChatterRoute = { name: "notes.record", path: "/records/$id", viewType: "notes/note", modelLabel: "notes.Note", recordParam: "id" };
 const NOTE_LIST: ChatterRoute = { name: "notes.all", path: "/records", viewType: "notes/note", modelLabel: "notes.Note" };
@@ -331,6 +336,128 @@ describe("Chatter", () => {
 
 });
 
+/** A drill-in that shows any file, takes references to files, fills the pane and asks for room. */
+const FILE_DRILL_IN: Readonly<Record<string, Tabs>> = { "record#aside": { "files.file": tab({
+  label: "File", strip: false, fill: true, width: 45, target: { model: "files.File", references: true },
+  render: (_context, selection) => selection?.target ? <span>File {selection.target}</span> : null,
+}) } };
+
+/** What a record link does with a reference: the click the aside gives it, when the view offers one. */
+function FileReference({ search }: { search?: Readonly<Record<string, string | null>> }): React.ReactElement {
+  const openBeside = useOpenBeside("files.file", "fil_1", search);
+  return openBeside ? <button type="button" onClick={openBeside}>Evidence</button> : <span>Leaves the page</span>;
+}
+
+/** A host that opens a file on its own gesture (an attachment chip), and shows it itself when the view cannot. */
+function AttachmentChip(): React.ReactElement {
+  const openBeside = useBesideOpener();
+  const [inline, setInline] = React.useState(false);
+  return <>
+    <button type="button" onClick={() => { if (!openBeside("files.file", "fil_1")) setInline(true); }}>invoice.pdf</button>
+    {inline ? <span>Shown inline</span> : null}
+  </>;
+}
+
+describe("a drill-in that takes references", () => {
+  test("a host opens a referenced record beside the view on its own gesture, or learns it cannot", async () => {
+    const router = renderChatter({ containers: aside(FILE_DRILL_IN) }, { children: <AttachmentChip /> });
+    fireEvent.click(await screen.findByRole("button", { name: "invoice.pdf" }));
+    expect(await screen.findByText("File fil_1")).toBeTruthy();
+    expect(router.state.location.search).toMatchObject({ chatterTab: "files.file", chatterTarget: "fil_1" });
+    expect(screen.queryByText("Shown inline")).toBeNull();
+    cleanup();
+
+    renderChatter({ containers: aside() }, { children: <AttachmentChip /> });
+    fireEvent.click(await screen.findByRole("button", { name: "invoice.pdf" }));
+    expect(await screen.findByText("Shown inline")).toBeTruthy();
+  });
+
+  test("a reference to its model opens beside the view, with the reference's own detail keys", async () => {
+    const router = renderChatter({ containers: aside(FILE_DRILL_IN) }, { children: <FileReference search={{ filePage: "fil_1:2" }} /> });
+    fireEvent.click(await screen.findByRole("button", { name: "Evidence" }));
+    expect(await screen.findByText("File fil_1")).toBeTruthy();
+    expect(router.state.location.pathname).toBe("/records/rec_1");
+    expect(router.state.location.search).toMatchObject({ chatterTab: "files.file", chatterTarget: "fil_1", filePage: "fil_1:2" });
+    // A person's step: Back returns to the view as it was.
+    expect(router.history.length).toBe(2);
+  });
+
+  test("a modified click, and a reference inside a dialog, are left to the link", async () => {
+    const router = renderChatter({ containers: aside(FILE_DRILL_IN) }, { children: <>
+      <FileReference />
+      <div role="dialog" aria-label="Peek"><FileReference /></div>
+    </> });
+    const [inView, inDialog] = await screen.findAllByRole("button", { name: "Evidence" });
+    expect(fireEvent.click(inView!, { ctrlKey: true })).toBe(true);
+    // The aside is behind a dialog, so opening it there would show the person nothing.
+    expect(fireEvent.click(inDialog!)).toBe(true);
+    expect(router.state.location.search).toEqual({});
+    expect(screen.queryByText("File fil_1")).toBeNull();
+  });
+
+  test("a view whose aside has no such drill-in leaves the reference a link to the record's page", async () => {
+    renderChatter({ containers: aside() }, { children: <FileReference /> });
+    expect(await screen.findByText("Leaves the page")).toBeTruthy();
+  });
+
+  test("the drill-in fills the pane and has a width of its own beside the strip's", async () => {
+    // Pin the DOM storage instead of falling through to Node's global accessor.
+    Object.defineProperty(window, "localStorage", { configurable: true, value: new TestStorage() });
+    const state = { width: 26 };
+    const resize = vi.fn((percent: number) => { state.width = percent; });
+    function Pane(): null {
+      const { registerSecondaryController } = useChatter();
+      React.useEffect(() => {
+        registerSecondaryController({ collapsed: false, ready: true, collapse: vi.fn(), expand: vi.fn(), toggle: vi.fn(), size: () => state.width, resize });
+        return () => registerSecondaryController(null);
+      }, [registerSecondaryController]);
+      return null;
+    }
+    renderChatter({ containers: aside(FILE_DRILL_IN) }, { search: "?chatterTab=files.file&chatterTarget=fil_1", children: <Pane /> });
+    const content = (await screen.findByText("File fil_1")).closest<HTMLElement>('[role="presentation"]');
+    expect(content?.className).toContain("h-full");
+    // The address names the drill-in, so the pane is fitted to it once, never to the strip first.
+    await waitFor(() => expect(resize).toHaveBeenCalledExactlyOnceWith(45));
+    // A strip tab returns the pane to the strip's width.
+    fireEvent.click(screen.getByRole("tab", { name: "Comments" }));
+    expect(await screen.findByText("Comments content")).toBeTruthy();
+    await waitFor(() => expect(resize).toHaveBeenLastCalledWith(26));
+  });
+
+  test("a page's own default replaces the history entry", async () => {
+    function Default(): React.ReactElement {
+      const { setActiveTab } = useChatter();
+      return <button type="button" onClick={() => setActiveTab("files.file", { target: "fil_1", replace: true })}>Default</button>;
+    }
+    const router = renderChatter({ containers: aside(FILE_DRILL_IN) }, { children: <Default /> });
+    fireEvent.click(await screen.findByRole("button", { name: "Default" }));
+    expect(await screen.findByText("File fil_1")).toBeTruthy();
+    expect(router.history.length).toBe(1);
+  });
+});
+
+test("a change beside the aside's own keys does not reopen a pane the person closed", async () => {
+  function Beside(): React.ReactElement {
+    const { collapsed, setCollapsed } = useChatter();
+    const navigate = useNavigate();
+    const recordTab = useRouterState({ select: (state) => (state.location.search as Record<string, unknown>).recordTab });
+    return <>
+      <span>{collapsed ? "Pane closed" : "Pane open"}</span>
+      <span>Form tab {String(recordTab)}</span>
+      <button type="button" onClick={() => setCollapsed(true)}>Close pane</button>
+      <button type="button" onClick={() => { void navigate({ to: ".", search: (previous: Record<string, unknown>) => ({ ...previous, recordTab: "lines" }) } as never); }}>Other form tab</button>
+    </>;
+  }
+  renderChatter({ containers: aside() }, { search: "?chatterTab=notes.history", defaultCollapsed: true, children: <Beside /> });
+  // The address names a tab, so the aside opens on it.
+  expect(await screen.findByText("Pane open")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Close pane" }));
+  expect(await screen.findByText("Pane closed")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Other form tab" }));
+  expect(await screen.findByText("Form tab lines")).toBeTruthy();
+  expect(screen.getByText("Pane closed")).toBeTruthy();
+});
+
 function PublishedContent({ content }: { content: ChatterContent }): null {
   useChatterContent(content);
   return null;
@@ -349,7 +476,7 @@ type TestRuntime = Partial<AppRuntime>;
 function renderChatter(
   runtime: TestRuntime,
   { record = true, recordId = "rec_1", search = "", defaultTab = "agents", defaultCollapsed = false, children }: { record?: boolean; recordId?: string; search?: string; defaultTab?: string; defaultCollapsed?: boolean; children?: React.ReactNode } = {},
-): void {
+) {
   function VisibilityProbe() { return <span>{useChatterPresentation().visible ? "Aside available" : "Aside hidden"}</span>; }
   const rootRoute = createRootRoute({ component: () => <Outlet /> });
   const recordRoute = createRoute({
@@ -371,6 +498,7 @@ function renderChatter(
   });
 
   render(<RouterProvider router={router} />);
+  return router;
 }
 
 function chatterContentView(children: React.ReactNode, defaultTab: string, runtime: TestRuntime = {}): React.ReactElement {

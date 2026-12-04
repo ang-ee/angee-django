@@ -1,6 +1,7 @@
 """Question admission and the decision selections."""
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -8,7 +9,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import BooleanField, Exists, ExpressionWrapper, OuterRef, Q
+from django.db.models import BooleanField, Exists, ExpressionWrapper, OuterRef, Q, Value
 from django.db.models.functions import Now
 from rebac import (
     check_permission,
@@ -74,7 +75,8 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         question (an owner arm that grants answering alone, as intake's sharers hold)
         is left out, as are service users and inactive accounts (``active_people``).
         Unlike :meth:`waiting_on` it has no "assigned to me or unassigned" clause, so
-        an administrator is among the deciders of a question assigned to others. Each
+        an administrator can be among the deciders of a question assigned to others
+        unless it restricts answers to its assignees. Each
         list is in primary-key order; a question nobody can be put to maps to an empty
         list. :meth:`put_to` is the same rule read from the person's side. Two reverse
         lookups per question, read as decisions' own named system work: it suits one
@@ -185,6 +187,27 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         )
 
 
+    def waiting_expression(self, queryset: Any, actor: Any) -> Any:
+        """Whether an open question about the row is one ``actor`` may answer.
+
+        A reader's own queue across any record list: :meth:`waiting_on`, an open
+        question put to them or to nobody in particular that they may act on.
+        Unlike :meth:`attention_expression` it is the reader's, not the record's;
+        without a reader no row waits on anyone.
+        """
+
+        if actor is None:
+            return Value(False)
+        model = generic_pointer_model(queryset.model)
+        mine = self.waiting_on(actor).filter(
+            records__content_type__app_label=model._meta.app_label,
+            records__content_type__model=model._meta.model_name,
+            records__object_id=OuterRef("pk"),
+        )
+        # Scoped now: a lazily scoped queryset embedded as a subquery would compile without the reader's scope.
+        return Exists(mine.scoped())
+
+
 def _holders(decision: Any, action: str) -> set[Any]:
     """The user ids REBAC's reverse lookup finds holding ``action`` on ``decision``; the caller is system work."""
 
@@ -255,8 +278,14 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                     logger.warning("Reminder for decision %s failed (%s).", decision.pk, type(error).__name__)
         return reminded
 
-    def ask(self, request: DecisionRequest, *, actor: Any) -> Any:
+    def ask(
+        self, request: DecisionRequest, *, actor: Any, evidence_readers: Sequence[Any] = (),
+    ) -> Any:
         """Admit one question after checking its participants' standing read access.
+
+        Named system work may supply evidence readers for an actorless question
+        without a requester or assignees. These readers prove standing access
+        at admission and acquire no role or attribution on the question.
 
         ``decision_asked`` fires once the question is admitted, inside this transaction
         and outside decisions' own system context; a refused ask sends nothing.
@@ -264,10 +293,13 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
         request = DecisionRequest.model_validate(request)
         if actor is None and not is_sudo():
             raise PermissionDenied("Actorless admission requires a named system context.")
+        if evidence_readers and (actor is not None or request.requester is not None or request.assignees):
+            raise PermissionDenied("Evidence readers are for actorless questions without a requester or assignees.")
         supplied = (
-            *request.assignees,
             *((actor,) if actor is not None else ()),
             *((request.requester,) if request.requester is not None else ()),
+            *request.assignees,
+            *evidence_readers,
         )
         ids = [identity for person in supplied if (identity := actor_user_id(to_subject_ref(person))) is not None]
         if len(ids) != len(supplied):
@@ -286,7 +318,6 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
             )
         except ValueError as error:
             raise ValidationError({"proposal": str(error)}) from error
-        participants = tuple(person for person in (asking, requester, *assignees) if person is not None)
         references = (
             *request.context.records(),
             *(
@@ -294,7 +325,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                 for record in (*request.records, *related_records)
             ),
         )
-        readable_records(references, participants)
+        readable_records(references, tuple(users[identity] for identity in ids))
         targets = {generic_target(record) for record in request.records}
         with transaction.atomic():
             with system_context(reason="decisions.ask"):
@@ -303,6 +334,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                     decision = self.create(
                         kind=request.kind,
                         requester=requester,
+                        assigned_only=request.assigned_only,
                         proposal=request.proposal.model_dump(mode="json"),
                         context=request.context.model_dump(mode="json"),
                         due_at=request.due_at,
@@ -325,7 +357,10 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
             decision_asked.send(sender=type(decision), decision=asked)
         return asked
 
-    def supersede(self, decision: Any, request: DecisionRequest, *, actor: Any, reason: str) -> Any:
+    def supersede(
+        self, decision: Any, request: DecisionRequest, *, actor: Any, reason: str,
+        evidence_readers: Sequence[Any] = (),
+    ) -> Any:
         """Replace one open question with ``request`` in one transaction; the asking owner's system context.
 
         The replaced question closes withdrawn by ``actor`` with ``reason`` and links
@@ -333,6 +368,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
         answer to the old one meets the revision refusal. A question a requesting record
         retains (a workflow step's) belongs to that asker and is refused. Escalation is
         a supersede naming the escalation's assignees; no question changes in place.
+        Evidence readers, if supplied, apply only to the replacement's admission.
         """
         if not is_sudo():
             raise PermissionDenied("Superseding requires the authorized asking owner's system context.")
@@ -345,7 +381,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                 raise ValidationError({"revision": "The decision has changed; reload it."})
             if rows.filter(rows.held_by_requesting_records_filter()).exists():
                 raise ValidationError({"decision": "Its requesting owner retains this question; replace it there."})
-            replacement = self.ask(request, actor=actor)
+            replacement = self.ask(request, actor=actor, evidence_readers=evidence_readers)
             _row, _withdrawing, closed = row._withdraw(actor=actor, reason=reason, superseded_by=replacement)
             if not closed:
                 raise ValidationError({"revision": "The decision has changed; reload it."})

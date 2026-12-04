@@ -17,8 +17,8 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import StrEnum
 from graphlib import CycleError, TopologicalSorter
+from itertools import batched
 from typing import Any, ClassVar, Self, cast
-from urllib.parse import quote, unquote
 
 from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey
@@ -28,7 +28,6 @@ from django.db import models, transaction
 from django.db.models.signals import post_save
 from django.utils import timezone
 from django_compose.models import Composable
-from markdown_it import MarkdownIt
 from rebac import (
     PermissionDenied,
     SubjectRef,
@@ -58,6 +57,8 @@ from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.permissions import actor_user_id, require_save_allowed, scoped_relation_read
 from angee.base.querysets import row_lock_queryset
 from angee.base.signals import send_created_batch
+from angee.knowledge.markdown import MARKDOWN, wikilink_url
+from angee.knowledge.markdown import parse_wikilinks as parse_wikilinks
 from angee.knowledge.retrieval import MAX_SEARCH_PAGE_SIZE, RetrievalBackend, RetrievalHit, RetrievalResult
 from angee.messaging.models import ThreadedModelMixin
 from angee.provenance.context import changeset, changeset_model, require_changeset, write_group
@@ -66,14 +67,9 @@ from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
 from angee.tags.models import TaggedModel
 
-_WIKILINK_RE = re.compile(r"\[\[([^\[\]\n]+?)\]\]")
-_WIKILINK_PREFIX = "wikilink:"
 logger = logging.getLogger(__name__)
 
 MAX_SEARCH_VAULTS = 100
-
-# CommonMark owns code, link syntax and outline tokens for the derived indexes.
-_MD = MarkdownIt("commonmark")
 
 # Slug shaping for heading anchors: drop punctuation, collapse whitespace/
 # underscores to single hyphens (GitHub-ish). Anchors are advisory — section
@@ -106,35 +102,6 @@ class MarkdownSection:
     heading_path: tuple[str, ...]
     line: int
     end_line: int
-
-
-def parse_wikilinks(body: str) -> dict[str, str]:
-    """Index native wikilinks and Markdown links to ``wikilink:encoded-title``.
-
-    Markdown owns code and link syntax. Wiki brackets strip a heading fragment;
-    encoded link destinations preserve literal title punctuation. First wins.
-    """
-
-    found: dict[str, str] = {}
-    for block in _MD.parse(body):
-        children = block.children or []
-        for index, token in enumerate(children):
-            if token.type == "text":
-                for raw in _WIKILINK_RE.findall(token.content):
-                    target, _, display = raw.partition("|")
-                    target = target.split("#", 1)[0].strip()
-                    if target:
-                        found.setdefault(target, display.strip())
-            elif token.type == "link_open" and (href := str(token.attrGet("href") or "")).startswith(_WIKILINK_PREFIX):
-                target = unquote(href[len(_WIKILINK_PREFIX):])
-                label = []
-                for child in children[index + 1:]:
-                    if child.type == "link_close":
-                        break
-                    label.append(child.content)
-                if target:
-                    found.setdefault(target, "".join(label))
-    return found
 
 
 class VaultQuerySet[VaultT: Vault](TrashQuerySet[VaultT], AngeeHistoryQuerySet[VaultT]):
@@ -579,7 +546,7 @@ class Page(
     def wikilink_url(self) -> str:
         """Portable Markdown destination for this page within its own vault."""
 
-        return f"{_WIKILINK_PREFIX}{quote(self.title, safe='')}"
+        return wikilink_url(self.title)
 
     @property
     def kind(self) -> str:
@@ -631,6 +598,35 @@ class Page(
             super().restore()
             together.restore()
 
+
+
+class MarkdownImportSource(Composable, models.Model, concrete=True):
+    """Operator-named filesystem source; only the vault and source name are stored."""
+
+    vault = models.ForeignKey("knowledge.Vault", on_delete=models.CASCADE, related_name="+")
+    name = models.CharField(max_length=200)
+
+    class Meta:
+        abstract = True
+        constraints = (
+            models.UniqueConstraint(fields=("vault", "name"), name="uniq_knowledge_markdown_import_source"),
+        )
+
+
+class MarkdownImportEntry(Composable, models.Model, concrete=True):
+    """Stable path binding and CAS baseline for a directory-imported page."""
+
+    source = models.ForeignKey("knowledge.MarkdownImportSource", on_delete=models.CASCADE, related_name="entries")
+    path = models.TextField()
+    page = models.OneToOneField("knowledge.Page", on_delete=models.SET_NULL, null=True, related_name="+")
+    body_hash = models.CharField(max_length=64, blank=True, default="")
+
+    class Meta:
+        abstract = True
+        verbose_name_plural = "markdown import entries"
+        constraints = (
+            models.UniqueConstraint(fields=("source", "path"), name="uniq_knowledge_markdown_import_path"),
+        )
 
 
 class SourcedWrite(StrEnum):
@@ -1295,7 +1291,7 @@ class MarkdownPage(HistoryMixin, Composable, metaclass=RebacModelBase, inherits=
         headings.
         """
 
-        tokens = _MD.parse(MarkdownPage._normalize_newlines(body))
+        tokens = MARKDOWN.parse(MarkdownPage._normalize_newlines(body))
         return [
             OutlineEntry(
                 level=int(token.tag[1:]),
@@ -1530,35 +1526,38 @@ class LinkManager[LinkT: Link](_LinkManagerBase[LinkT]):
     def rebuild_many(self, bodies: Iterable[MarkdownPage]) -> None:
         """Replace a batch's wikilinks, resolving titles once per source vault."""
 
-        batch = list(bodies)
-        if not batch:
-            return
-        page_model = apps.get_model("knowledge", "Page")
-        vault_ids = {body.vault_id for body in batch}
-        links = self.model._base_manager
-        with system_context(reason="knowledge.backlinks"), transaction.atomic():
-            resolved = {
-                (vault_id, title): pk
-                for vault_id, title, pk in page_model._base_manager.filter(
-                    vault_id__in=vault_ids, is_trashed=False,
-                )
-                .values_list("vault_id", "title", "pk")
-            }
-            links.filter(source_page_id__in=[body.pk for body in batch]).delete()
-            rows = []
-            for body in batch:
-                for target, display in parse_wikilinks(body.body).items():
-                    target_id = resolved.get((body.vault_id, target))
-                    if target_id == body.pk:
-                        target_id = None
-                    rows.append(self.model(
-                        source_page_id=body.pk,
-                        target_page_id=target_id,
-                        target_text=target,
-                        display_text=display,
-                        is_resolved=target_id is not None,
-                    ))
-            links.bulk_create(rows)
+        page_model = self.model._meta.apps.get_model("knowledge", "Page")
+        pages = page_model._base_manager.using(self.db)
+        links = self.model._base_manager.using(self.db)
+        with system_context(reason="knowledge.backlinks"), transaction.atomic(using=self.db):
+            for batch in batched(bodies, 256):
+                outgoing = [(body, parse_wikilinks(body.body)) for body in batch]
+                titles_by_vault: dict[Any, set[str]] = {}
+                for body, references in outgoing:
+                    titles_by_vault.setdefault(body.vault_id, set()).update(references)
+                resolved = {
+                    (vault_id, title): pk
+                    for vault_id, titles in titles_by_vault.items()
+                    for title_batch in batched(sorted(titles), 256)
+                    for title, pk in pages.filter(
+                        vault_id=vault_id, is_trashed=False, title__in=title_batch,
+                    ).values_list("title", "pk")
+                }
+                links.filter(source_page_id__in=[body.pk for body in batch]).delete()
+                rows = []
+                for body, references in outgoing:
+                    for target, display in references.items():
+                        target_id = resolved.get((body.vault_id, target))
+                        if target_id == body.pk:
+                            target_id = None
+                        rows.append(self.model(
+                            source_page_id=body.pk,
+                            target_page_id=target_id,
+                            target_text=target,
+                            display_text=display,
+                            is_resolved=target_id is not None,
+                        ))
+                links.bulk_create(rows, batch_size=256)
 
     def refresh_targets(self, pages: Iterable[Page]) -> None:
         """Re-resolve incoming titles after target creation, rename or trash changes."""

@@ -25,6 +25,7 @@ that owns the state change. Reference examples are `src/angee/parties/tasks.py` 
 | `<addon>/autoconfig.py` | `CELERY_BEAT_SCHEDULE:append` entries for the addon's own task names | `SETTINGS` in `src/angee/parties/autoconfig.py` and `src/angee/work/autoconfig.py` |
 | `angee.jobs.enqueue` | `enqueue_task`: on-commit send, `queue`, `expires`, `robust` | `src/angee/jobs/enqueue.py` |
 | `angee.jobs.celery` | The one `Celery("angee")` app and autodiscovery; consumes provenance's optional `ANGEE_CELERY_TASK_CLASS`, otherwise Celery's native `DjangoTask` | `app` in `src/angee/jobs/celery.py` |
+| `angee.jobs.signals` | The REBAC evaluator scope around every task body (Celery's `task_prerun`/`task_postrun`); a task that walks many records or readers opens a fresh `evaluator_scope()` per item | `open_evaluator_scope` in `src/angee/jobs/signals.py` |
 | `angee.jobs.timeouts` | `task_time_budget`, `task_claim_lease`, the settlement reserve | `TASK_SETTLEMENT_RESERVE_SECONDS`, `task_time_budget`, `task_claim_lease` in `src/angee/jobs/timeouts.py` |
 | `angee.base.locks` | `LockKey`, `task_lock` (try, or `blocking=True` to wait), `record_lock_key`, `task_locks_are_cross_process` | `task_lock` in `src/angee/base/locks.py` |
 | `angee.jobs.scheduler` | `DatabaseScheduler`: code-declared schedule written to `PeriodicTask` rows, stale rows pruned | `src/angee/jobs/scheduler.py` |
@@ -114,8 +115,8 @@ that owns the state change. Reference examples are `src/angee/parties/tasks.py` 
 5. **Budget time, choose the queue.** Worker limits are `CELERY_TASK_SOFT_TIME_LIMIT=840` / `CELERY_TASK_TIME_LIMIT=900`
    (`SETTINGS` in `src/angee/jobs/autoconfig.py`). A bounded body stops at `task_time_budget()` and a persisted claim
    fence outlives both limits by `task_claim_lease()` (`src/angee/jobs/timeouts.py`; users:
-   `sync_bridge` in `src/angee/integrate/streams.py`, `heartbeat` in `src/angee/workflows/runner.py`). If the task outlives a tick
-   (a live connection) → a dedicated queue name on the owning impl, `time_limit=None` on the task, and the
+   `sync_bridge` in `src/angee/integrate/streams.py` and `WorkflowExecutor.heartbeat` in `src/angee/workflows/execution.py`).
+   If the task outlives a tick (a live connection) → a dedicated queue name on the owning impl, `time_limit=None` on the task, and the
    three-check wake loop (`run_bridge_session` in `src/angee/integrate/tasks.py`, [Task pitfalls](references/pitfalls.md) "A long-lived Celery task needs the three-check wake loop"); the stack
    runs those queues on a threads-pool worker that enforces no limits (the `celery-{{ role }}` services in `templates/stacks/_shared/stack-body.yaml.jinja`).
    Everything else stays on the default queue consumed by the shared `worker --beat`. **Owner rule:** the stack

@@ -45,6 +45,11 @@ export interface PaneRowProps {
   selected?: boolean;
   /** A destination makes the row a native link, with the host's navigation and preload behavior. */
   href?: string;
+  /**
+   * Runs when the row's link is pressed, before it is followed. Preventing the event's default
+   * keeps the page, for a row that opens its record beside it; the link still names the record's page.
+   */
+  onClick?: React.MouseEventHandler<HTMLElement>;
   target?: React.HTMLAttributeAnchorTarget;
   rel?: string;
   /** For rows that open an action without a destination. Otherwise the row is non-interactive. */
@@ -74,10 +79,10 @@ const UNAVAILABLE_TARGET_CLASS = "cursor-not-allowed text-fg-muted";
  * @kind fragment
  */
 export function PaneRow({
-  icon, avatar, tone = "muted", leading, title, detail, meta, sub, verb, needsMe = false, selected, href, target, rel, onOpen, label,
+  icon, avatar, tone = "muted", leading, title, detail, meta, sub, verb, needsMe = false, selected, href, target, rel, onClick, onOpen, label,
   disabled = false, disabledReason, className,
 }: PaneRowProps): React.ReactElement {
-  const link = useInAppLink(href);
+  const link = useInAppLink(href, { onClick });
   const reasonId = React.useId();
   const reason = shownContent(disabledReason);
   const unavailable = disabled || reason !== null;

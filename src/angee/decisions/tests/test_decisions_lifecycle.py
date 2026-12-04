@@ -9,7 +9,15 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from pydantic import ValidationError as ContractError
-from rebac import RelationshipTuple, current_actor, system_context, to_object_ref, to_subject_ref, write_relationships
+from rebac import (
+    RelationshipTuple,
+    current_actor,
+    delete_relationship,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+    write_relationships,
+)
 from rebac.actors import is_sudo
 
 import angee.decisions
@@ -153,6 +161,33 @@ def test_administrators_and_for_administrator_are_one_rule_read_from_each_side(p
     assert put == [admin], "the assignee is no administrator, and an administrator is put a question assigned to others"
 
 
+def test_addressed_questions_are_restricted_to_the_active_named_people(people):
+    requester, reviewer, _other, _outsider, subject = people
+    admin = create_platform_admin("addressed-admin")
+    service = get_user_model().objects.create_user(username="addressed-service", kind="service")
+    write_relationships([RelationshipTuple(to_object_ref(subject), "viewer", to_subject_ref(service))])
+    addressed = request_for(people, assigned_only=True, assignees=(reviewer, service))
+    question = Decision.objects.ask(addressed, actor=requester)
+    empty = Decision.objects.ask(request_for(people, assigned_only=True, assignees=()), actor=requester)
+    rows = Decision.system_queryset().filter(pk__in=(question.pk, empty.pk))
+    assert rows.deciders() == {question.pk: [reviewer], empty.pk: []}
+    assert list(Decision.objects.put_to(reviewer).filter(pk__in=rows.values("pk"))) == [question]
+    assert list(Decision.objects.waiting_on(reviewer).filter(pk__in=rows.values("pk"))) == [question]
+    assert rows.administrators() == {question.pk: [], empty.pk: []}
+    assert not Decision.objects.for_administrator(admin).filter(pk__in=rows.values("pk")).exists()
+    assert empty.is_open and empty.with_actor(admin).has_access("read")
+    for actor in (requester, service, admin):
+        with pytest.raises(PermissionDenied):
+            question.decide(actor=actor, chosen=["complete"])
+    assert question.asks_the_same(addressed)
+    assert not question.asks_the_same(addressed.model_copy(update={"assigned_only": False}))
+    assert not question.asks_the_same(addressed.model_copy(update={"requester": reviewer}))
+    with system_context(reason="test.addressed_replacement"):
+        replacement = question.replacement_request(due_at=None, remind_after=None)
+    assert replacement.assigned_only
+    assert question.decide(actor=reviewer, chosen=["complete"]).verdict == ["complete"]
+
+
 def test_the_console_path_is_the_record_route_the_decisions_fragment_declares(people):
     requester, *_ = people
     question = Decision.objects.ask(request_for(people), actor=requester)
@@ -219,6 +254,73 @@ def test_unassigned_actorless_question_still_requires_an_admission_reader(people
     with system_context(reason="test.actorless_question"), pytest.raises(ValidationError, match="requires a reader"):
         Decision.objects.ask(request, actor=None)
     assert not Decision.system_queryset().exists()
+
+
+def test_evidence_reader_admits_without_becoming_a_decision_participant(people, asked):
+    _, reader, *_ = people
+    admin = create_platform_admin("evidence-admin")
+    request = request_for(people, requester=None, assignees=())
+
+    with system_context(reason="test.actorless_question.reader"):
+        question = Decision.objects.ask(request, actor=None, evidence_readers=(reader,))
+        assert question.requester_id is None and not question.assignees.exists()
+
+    assert question.actor() is None
+    assert asked == [(question.pk, None, True)]
+    assert Decision.objects.waiting_on(admin).filter(pk=question.pk).exists()
+    assert not Decision.objects.with_actor(reader).filter(pk=question.pk).exists()
+
+
+@pytest.mark.parametrize("participant", ["actor", "requester", "assignee"])
+def test_evidence_readers_cannot_be_added_to_a_question_with_participants(people, participant):
+    requester, reviewer, reader, *_ = people
+    actor = requester if participant == "actor" else None
+    request = request_for(
+        people,
+        requester=requester if participant == "requester" else None,
+        assignees=(reviewer,) if participant == "assignee" else (),
+    )
+
+    with system_context(reason="test.actorless_question.participants"), pytest.raises(
+        PermissionDenied, match="without a requester or assignees",
+    ):
+        Decision.objects.ask(request, actor=actor, evidence_readers=(reader,))
+
+    assert not Decision.system_queryset().exists()
+
+
+def test_evidence_reader_does_not_authorize_an_actorless_ask_outside_system_work(people):
+    _, reader, *_ = people
+    request = request_for(people, requester=None, assignees=())
+
+    with pytest.raises(PermissionDenied, match="named system context"):
+        Decision.objects.ask(request, actor=None, evidence_readers=(reader,))
+
+    assert not Decision.system_queryset().exists()
+
+
+def test_inactive_evidence_reader_cannot_admit_a_question(people, asked):
+    _, reader, *_ = people
+    request = request_for(people, requester=None, assignees=())
+
+    with system_context(reason="test.actorless_question.inactive_reader"):
+        get_user_model().objects.filter(pk=reader.pk).update(is_active=False)
+        with pytest.raises(PermissionDenied, match="An active user is required"):
+            Decision.objects.ask(request, actor=None, evidence_readers=(reader,))
+
+    assert asked == [] and not Decision.system_queryset().exists()
+
+
+def test_every_evidence_reader_requires_current_standing_read(people, asked):
+    requester, reader, _, _, subject = people
+    request = request_for(people, requester=None, assignees=())
+
+    with system_context(reason="test.actorless_question.revoked_reader"):
+        delete_relationship(RelationshipTuple(to_object_ref(subject), "viewer", to_subject_ref(reader)))
+        with pytest.raises(PermissionDenied, match="Every participant requires"):
+            Decision.objects.ask(request, actor=None, evidence_readers=(requester, reader))
+
+    assert asked == [] and not Decision.system_queryset().exists()
 
 
 def test_ask_returns_no_assignee_pin(people):

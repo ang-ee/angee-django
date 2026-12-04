@@ -2588,6 +2588,14 @@
   },
   {
     "package": "@angee/ui",
+    "name": "FieldValue",
+    "source": "packages/ui/src/views/relation/FieldValue.tsx",
+    "kind": "fragment",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "FilePickerButton",
     "source": "packages/ui/src/ui/file-picker.tsx",
     "kind": "primitive",
@@ -5468,6 +5476,15 @@
   },
   {
     "package": "@angee/ui",
+    "name": "appLabelTitle",
+    "source": "packages/ui/src/lib/titleCase.ts",
+    "kind": null,
+    "reason": "Format utility: converts data to display text.",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "appRailTreeVariants",
     "source": "packages/ui/src/chrome/AppRailTree.tsx",
     "kind": "token",
@@ -8028,6 +8045,15 @@
   },
   {
     "package": "@angee/ui",
+    "name": "useBesideOpener",
+    "source": "packages/ui/src/communication/chatter-context.tsx",
+    "kind": "surface",
+    "owner": "@angee/ui:Chatter",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "useBreadcrumbCollectionLink",
     "source": "packages/ui/src/chrome/Breadcrumb.tsx",
     "kind": "region",
@@ -8571,6 +8597,15 @@
     "source": "packages/ui/src/views/resource/resource-view-kinds.tsx",
     "kind": "surface",
     "owner": "@angee/ui:ResourceList",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
+    "name": "useOpenBeside",
+    "source": "packages/ui/src/communication/chatter-context.tsx",
+    "kind": "surface",
+    "owner": "@angee/ui:Chatter",
     "status": "stable",
     "storyId": null
   },

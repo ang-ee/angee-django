@@ -1,161 +1,110 @@
-"""Passage evidence, per-model vectors and vault-local graph identities."""
+"""Opted-in sources, passages and their embeddings."""
 
 from __future__ import annotations
 
-from datetime import timedelta
-from typing import Any, ClassVar, Self, cast
+from typing import ClassVar
 
 from django.apps import apps
+from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField
-from django.core.exceptions import ValidationError
-from django.db import models, transaction
-from django.db.models.functions import JSONObject
-from django.utils import timezone
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db import models, router
 from django_compose.models import Composable
 from pgvector.django import VectorField
-from pydantic import ValidationError as OutputValidationError
-from pydantic_ai.exceptions import UnexpectedModelBehavior
 from rebac import current_actor, system_context
 
-from angee.agents.models import InferenceModelUse, InferenceOutputError
-from angee.base.fields.text import DiagnosticTextField
+from angee.agents.models import InferenceModelUse
 from angee.base.models.base import AngeeDataModel
-from angee.base.querysets import AngeeQuerySet
-from angee.base.validators import validate_value
-from angee.integrate.errors import doubling_backoff
-from angee.knowledge.retrieval import RetrievalHit
-from angee.knowledge_graph_pgvector.constants import EMBEDDING_ROLE
-from angee.knowledge_graph_pgvector.extraction import EXTRACTION_ROLE, Kind
-from angee.knowledge_graph_pgvector.managers import EntityManager, PassageEmbeddingManager, PassageManager
-from angee.knowledge_graph_pgvector.options import default_entity_kinds
-from angee.knowledge_graph_pgvector.retrieval import PgvectorRetrievalBackend
+from angee.base.models.merge_references import MergePolicy
+from angee.base.models.refs import RecordRefMixin
+from angee.knowledge_graph_pgvector.checks import require_database
+from angee.knowledge_graph_pgvector.constants import EMBEDDING_ROLE, PGVECTOR_BACKEND
+from angee.knowledge_graph_pgvector.managers import PassageEmbeddingManager, PassageManager
+from angee.knowledge_graph_pgvector.sources import (
+    IndexState,
+    SearchSourceMixin,
+    SearchSourceSpec,
+    SourceKey,
+    SourceSection,
+    SourceSnapshot,
+    source_for_citation,
+)
 
 
-class VaultEmbeddingModel(Composable, extends="knowledge.Vault"):
-    """Opt a vault into document egress to one approved embedding deployment."""
+class SearchSelection(models.Model):
+    """Opt in to indexing and separately admit each selected deployment."""
 
     embedding_model = models.ForeignKey(
         "agents.InferenceModel",
         null=True,
         blank=True,
         on_delete=models.PROTECT,
-        related_name="embedding_vaults",
+        related_name="+",
         limit_choices_to={"model_use": InferenceModelUse.EMBEDDING},
     )
     hasura_filterable_fields: ClassVar[tuple[str, ...]] = ("embedding_model",)
     hasura_insertable_fields: ClassVar[tuple[str, ...]] = ("embedding_model",)
-    hasura_updatable_fields: ClassVar[tuple[str, ...]] = ("embedding_model",)
+    hasura_updatable_fields: ClassVar[tuple[str, ...]] = hasura_insertable_fields
 
     class Meta:
         abstract = True
 
+    def search_enabled(self) -> bool:
+        raise NotImplementedError
+
     def clean(self) -> None:
-        """Admit the selected deployment as the writer and reject SQLite selection."""
-
         super().clean()
-        if self.embedding_model_id is not None and (
-            self._state.adding or not type(self).objects.filter(
-                pk=self.pk, embedding_model_id=self.embedding_model_id,
-            ).exists()
+        pk = self.embedding_model_id
+        if pk is None or (
+            not self._state.adding and type(self)._default_manager.filter(pk=self.pk, embedding_model_id=pk).exists()
         ):
-            actor = current_actor()
-            with system_context(reason="knowledge_graph_pgvector.vault.model_admission"):
-                model = apps.get_model("agents", "InferenceModel").objects.get(pk=self.embedding_model_id)
-            model.require_usable(
-                actor,
-                EMBEDDING_ROLE,
-                uses={InferenceModelUse.EMBEDDING},
-            )
+            return
+        actor = current_actor()
+        with system_context(reason="knowledge_graph_pgvector.selection_admission"):
+            model = apps.get_model("agents", "InferenceModel").objects.get(pk=pk)
+        model.require_usable(actor, EMBEDDING_ROLE, uses={InferenceModelUse.EMBEDDING})
 
 
-class VaultGraphExtraction(Composable, extends="knowledge.Vault"):
-    """Selecting a CHAT deployment opts this vault into passage graph extraction."""
+class VaultSearchSelection(SearchSelection, Composable, extends="knowledge.Vault"):
+    """Preserve the vault's native retrieval selection and storage fields."""
 
-    extraction_model = models.ForeignKey(
-        "agents.InferenceModel",
-        null=True,
-        blank=True,
-        on_delete=models.PROTECT,
-        related_name="graph_vaults",
-        limit_choices_to={"model_use": InferenceModelUse.CHAT},
+    def search_enabled(self) -> bool:
+        return self.retrieval_class == PGVECTOR_BACKEND
+
+    class Meta:
+        abstract = True
+
+
+class OptInSearchSelection(SearchSelection):
+    search_index_enabled = models.BooleanField(default=False)
+    hasura_insertable_fields: ClassVar[tuple[str, ...]] = (
+        *SearchSelection.hasura_insertable_fields,
+        "search_index_enabled",
     )
-    graph_entity_kinds = models.JSONField(default=default_entity_kinds)
-    hasura_filterable_fields: ClassVar[tuple[str, ...]] = ("extraction_model",)
-    hasura_insertable_fields: ClassVar[tuple[str, ...]] = ("extraction_model", "graph_entity_kinds")
-    hasura_updatable_fields: ClassVar[tuple[str, ...]] = ("extraction_model", "graph_entity_kinds")
+    hasura_updatable_fields: ClassVar[tuple[str, ...]] = hasura_insertable_fields
 
-    class Meta:
-        abstract = True
+    def search_enabled(self) -> bool:
+        return self.search_index_enabled
 
     def clean(self) -> None:
+        if self.search_index_enabled:
+            try:
+                require_database(router.db_for_write(type(self), instance=self))
+            except ImproperlyConfigured as error:
+                raise ValidationError({"search_index_enabled": str(error)}) from error
         super().clean()
-        kinds = validate_value(list[Kind], self.graph_entity_kinds, field="graph_entity_kinds")
-        if not 1 <= len(kinds) <= 20 or len(set(kinds)) != len(kinds):
-            raise ValidationError({"graph_entity_kinds": "Declare 1 to 20 distinct entity kinds."})
-        self.graph_entity_kinds = sorted(kinds)
-        if self.extraction_model_id is not None and self.retrieval_class != PgvectorRetrievalBackend.key:
-            raise ValidationError({"extraction_model": "Graph extraction requires the pgvector retrieval backend."})
-        if self.extraction_model_id is not None and (
-            self._state.adding or not type(self).objects.filter(
-                pk=self.pk, extraction_model_id=self.extraction_model_id,
-            ).exists()
-        ):
-            actor = current_actor()
-            with system_context(reason="knowledge_graph_pgvector.vault.extraction_admission"):
-                model = apps.get_model("agents", "InferenceModel").objects.get(pk=self.extraction_model_id)
-            model.require_usable(actor, EXTRACTION_ROLE, uses={InferenceModelUse.CHAT})
-
-    def save(self, *args: Any, **kwargs: Any) -> None:
-        kinds = sorted(self.graph_entity_kinds)
-        if kinds != self.graph_entity_kinds and kwargs.get("update_fields") is not None:
-            kwargs["update_fields"] = set(kwargs["update_fields"]) | {"graph_entity_kinds"}
-        self.graph_entity_kinds = kinds
-        super().save(*args, **kwargs)
-
-
-class IndexState(models.Model):
-    """Failure state shared by the owning page index and passage graph work.
-
-    The exact input snapshot invalidates a failure when source or selection
-    changes. Invalid output completes that input with an error; other failures
-    wait with doubling backoff, capped at one day.
-    """
-
-    index_failure = models.JSONField(default=dict, blank=True, editable=False)
-    index_attempts = models.PositiveIntegerField(default=0, editable=False)
-    index_retry_at = models.DateTimeField(null=True, blank=True, editable=False)
-    index_error = DiagnosticTextField(blank=True, default="")
 
     class Meta:
         abstract = True
 
-    @staticmethod
-    def index_due(**snapshot: Any) -> models.Q:
-        return (
-            models.Q(index_attempts=0) | ~models.Q(index_failure=JSONObject(**snapshot))
-            | models.Q(index_retry_at__lte=timezone.now())
-        )
 
-    @staticmethod
-    def cleared_index_failure() -> dict[str, Any]:
-        return {"index_failure": {}, "index_attempts": 0, "index_retry_at": None, "index_error": ""}
+class ChannelSearchSelection(OptInSearchSelection, Composable, extends="messaging.Channel"):
+    def search_enabled(self) -> bool:
+        return super().search_enabled() and not self.system_only
 
-    def record_index_failure(self, snapshot: dict[str, Any], error: Exception) -> None:
-        """Retain only failure type and input identity, never provider text or secrets."""
-
-        with transaction.atomic():
-            rows = cast(AngeeQuerySet[Self], type(self)._default_manager.get_queryset()).filter(pk=self.pk)
-            row = rows.lock_if_supported(no_key=True).first()
-            if row is None:
-                return
-            attempts = row.index_attempts + 1 if row.index_failure == snapshot else 1
-            invalid_output = isinstance(error, (OutputValidationError, InferenceOutputError, UnexpectedModelBehavior))
-            retry_at = None if invalid_output else timezone.now() + doubling_backoff(attempts, cap=timedelta(days=1))
-            rows.update(
-                index_failure=snapshot, index_attempts=attempts, index_retry_at=retry_at,
-                index_error=type(error).__name__,
-            )
+    class Meta:
+        abstract = True
 
 
 class PageIndexState(IndexState, Composable, extends="knowledge.Page"):
@@ -165,16 +114,94 @@ class PageIndexState(IndexState, Composable, extends="knowledge.Page"):
         abstract = True
 
 
-class Passage(IndexState, AngeeDataModel, concrete=True):
-    """Current body coordinates; unchanged text retains its evidence identity.
+class MarkdownPageSearchSource(SearchSourceMixin, Composable, extends="knowledge.MarkdownPage"):
+    search_source_label = "knowledge.markdownpage"
+    search_source = SearchSourceSpec(("body",), "page", "title", "knowledge.page")
+    search_namespace_model = "knowledge.vault"
+    search_namespace_field = "vault_id"
+    search_selection_prefix = "vault__"
+    search_change_fields = frozenset({"is_trashed"})
+    search_namespace_change_fields = frozenset({"retrieval_class", "is_trashed"})
 
-    Offsets are Python character indices into the original body, including CRLF.
-    Source metadata comes from knowledge; ``text_hash`` identifies the embedding
-    input (title, heading path and slice). A vault move invalidates old graph evidence.
-    """
+    class Meta:
+        abstract = True
+
+    @classmethod
+    def search_selection(cls, rows):
+        return rows.untrashed().filter(vault__is_trashed=False, vault__retrieval_class=PGVECTOR_BACKEND)
+
+    @classmethod
+    def search_revision(cls):
+        return models.F("body_hash")
+
+    def search_sections(self):
+        return tuple(
+            SourceSection("body", item.start, item.end, item.heading_path) for item in self.sections(self._search_body)
+        )
+
+
+class MessageSearchSource(IndexState, SearchSourceMixin, Composable, extends="messaging.Message"):
+    search_source_label: ClassVar[str] = "messaging.message"
+    search_source = SearchSourceSpec(("body",), "message", "_title_text", "messaging.message")
+    search_namespace_model: ClassVar[str] = "messaging.channel"
+    search_namespace_field: ClassVar[str] = "channel_id"
+    search_selection_prefix: ClassVar[str] = "channel__"
+    search_change_fields = frozenset({"status", "is_trashed", "parts"})
+    search_namespace_change_fields = frozenset({"search_index_enabled", "backend_class"})
+
+    class Meta:
+        abstract = True
+
+    @classmethod
+    def search_selection(cls, rows):
+        channels = apps.get_model("messaging", "Channel").objects
+        parts = apps.get_model("messaging", "Part").objects
+        return rows.published().filter(
+            ~parts.unreadable_text_parts(rows),
+            channel__search_index_enabled=True,
+            channel__backend_class__in=channels.public_backend_keys(),
+        )
+
+    @classmethod
+    def search_content(cls, rows):
+        parts = apps.get_model("messaging", "Part").objects
+        return rows.with_title_text().annotate(_search_field_0=parts.plain_body_expression(models.F("pk")))
+
+    @classmethod
+    def search_lock(cls, key, namespace, *, using):
+        super().search_lock(key, namespace, using=using)
+        parts = apps.get_model("messaging", "Part")._base_manager.using(using)
+        list(parts.filter(message_id=key.pk).order_by("pk").select_for_update())
+
+
+class PartySearchSource(IndexState, OptInSearchSelection, SearchSourceMixin, Composable, extends="parties.Party"):
+    search_source_label: ClassVar[str] = "parties.party"
+    search_source = SearchSourceSpec(("notes",), "party", "display_name", "parties.party")
+    search_namespace_model: ClassVar[str] = "parties.party"
+    search_namespace_field: ClassVar[str] = "pk"
+    search_change_fields = frozenset({"merged_into", "is_trashed", "search_index_enabled"})
+
+    class Meta:
+        abstract = True
+
+    @classmethod
+    def search_selection(cls, rows):
+        notes = rows.with_action("read__notes").scoped_for_aggregate().order_by().values("pk")
+        return rows.untrashed().filter(merged_into__isnull=True, search_index_enabled=True, pk__in=notes)
+
+
+class Passage(RecordRefMixin, AngeeDataModel, concrete=True):
+    """Offsets into a canonical source revision. Unchanged evidence retains its ID."""
 
     sqid_prefix = "psg_"
-    page = models.ForeignKey("knowledge.Page", on_delete=models.CASCADE, related_name="passages")
+    on_target_delete = models.CASCADE
+    merge_policy = MergePolicy.KEEP
+    source_content_type = models.ForeignKey("contenttypes.ContentType", on_delete=models.PROTECT, related_name="+")
+    source_id = models.PositiveBigIntegerField()
+    source = GenericForeignKey("source_content_type", "source_id")
+    namespace_content_type = models.ForeignKey("contenttypes.ContentType", on_delete=models.PROTECT, related_name="+")
+    namespace_id = models.PositiveBigIntegerField()
+    field = models.CharField(max_length=64, default="body")
     ordinal = models.PositiveIntegerField()
     heading_path = models.JSONField(default=list, blank=True)
     start = models.PositiveIntegerField()
@@ -182,60 +209,85 @@ class Passage(IndexState, AngeeDataModel, concrete=True):
     text_hash = models.CharField(max_length=64)
     source_body_hash = models.CharField(max_length=64)
     source_title = models.TextField()
-    source_vault_id = models.BigIntegerField()
+    embedding_model_id = models.BigIntegerField(null=True, editable=False)
+    embedding_deployment = models.CharField(max_length=64, blank=True, default="", editable=False)
     search = SearchVectorField(null=True, editable=False)
-    graph_model = models.ForeignKey(
-        "agents.InferenceModel",
-        null=True,
-        blank=True,
-        editable=False,
-        on_delete=models.SET_NULL,
-        related_name="extracted_passages",
-    )
-    graph_kinds = models.JSONField(default=list, blank=True, editable=False)
     objects = PassageManager()
 
     class Meta:
         abstract = True
-        ordering = ("page_id", "ordinal")
+        ordering = ("source_content_type_id", "source_id", "ordinal")
         rebac_resource_type = "knowledge_graph_pgvector/passage"
         constraints = (
-            models.UniqueConstraint(fields=("page", "ordinal"), name="pgv_passage_page_ordinal"),
+            models.UniqueConstraint(
+                fields=("source_content_type", "source_id", "ordinal"),
+                name="pgv_passage_source_ordinal",
+            ),
             models.CheckConstraint(condition=models.Q(end__gte=models.F("start")), name="pgv_passage_offsets"),
         )
         indexes = (GinIndex(fields=("search",), name="pgv_passage_search"),)
 
-    def matches_source(self, markdown: Any) -> bool:
-        """Compare the canonical metadata, without rehashing the body."""
+    @property
+    def source_model(self) -> str:
+        return self.source_key.model
 
-        return (self.page_id, self.source_body_hash, self.source_title, self.source_vault_id) == (
-            markdown.pk, markdown.body_hash, markdown.title, markdown.vault_id,
+    @property
+    def _source_declaration(self) -> type[SearchSourceMixin]:
+        citation = SourceKey.from_content_type(self.source_content_type, self.source_id)
+        return source_for_citation(citation.model)
+
+    @property
+    def source_key(self) -> SourceKey:
+        return self.source_key_for(self._source_declaration)
+
+    def source_key_for(self, declaration: type[SearchSourceMixin]) -> SourceKey:
+        """Resolve the stored source through its already-bound declaration."""
+
+        return SourceKey(declaration.search_source_label, self.source_id)
+
+    @property
+    def namespace_model(self) -> str:
+        return self.namespace_key.model
+
+    @property
+    def namespace_key(self) -> SourceKey:
+        return self._namespace_key_for(self._source_declaration)
+
+    def _namespace_key_for(self, declaration: type[SearchSourceMixin]) -> SourceKey:
+        return SourceKey(declaration.search_namespace_model, self.namespace_id)
+
+    def matches_source(self, source: SourceSnapshot, *, declaration: type[SearchSourceMixin] | None = None) -> bool:
+        declaration = declaration or self._source_declaration
+        return (
+            self.source_key_for(declaration) == source.key
+            and self._namespace_key_for(declaration) == source.namespace
+            and self.source_body_hash == source.body_hash
+            and self.source_title == source.title
+            and self.embedding_model_id == source.embedding_model_id
+            and self.embedding_deployment == source.embedding_deployment
         )
 
-    def text(self, markdown: Any) -> str:
-        """Read the canonical slice only from the source revision it describes."""
+    def text(self, source: SourceSnapshot, *, declaration: type[SearchSourceMixin] | None = None) -> str:
+        """Read the cited slice from the exact current document."""
 
-        if not self.matches_source(markdown):
+        if not self.matches_source(source, declaration=declaration):
             raise ValueError("The passage is stale; its source has changed.")
-        return markdown.body[self.start : self.end] or markdown.title
+        return source.title if self.title_only else source.body[self.start : self.end]
 
-    def embedding_text(self, markdown: Any) -> str:
-        """The same contextual text owns the content hash and provider input."""
+    @property
+    def title_only(self) -> bool:
+        """An empty stored body range carries title-only evidence."""
 
-        prefix = " › ".join((markdown.title, *self.heading_path))
-        return f"{prefix}\n{markdown.body[self.start : self.end]}".strip()
+        return self.start == self.end == 0
 
-    def to_hit(self, page: Any, markdown: Any, *, rank: int) -> RetrievalHit:
-        """Project current evidence after the caller has scoped both source rows."""
+    def locator(self, source: SourceSnapshot) -> SourceSection:
+        if self.title_only:
+            return SourceSection("title", 0, len(source.title))
+        return SourceSection(self.field, self.start, self.end, tuple(self.heading_path))
 
-        return RetrievalHit(
-            page=page,
-            rank=rank,
-            heading_path=tuple(self.heading_path),
-            start=self.start,
-            end=self.end,
-            text=self.text(markdown),
-        )
+    def embedding_text(self, source: SourceSnapshot) -> str:
+        prefix = " › ".join((source.title, *self.heading_path))
+        return f"{prefix}\n{source.body[self.start : self.end]}".strip()
 
 
 class PassageEmbedding(AngeeDataModel, concrete=True):
@@ -245,6 +297,7 @@ class PassageEmbedding(AngeeDataModel, concrete=True):
     passage = models.ForeignKey("knowledge_graph_pgvector.Passage", on_delete=models.CASCADE, related_name="embeddings")
     model = models.ForeignKey("agents.InferenceModel", on_delete=models.CASCADE, related_name="passage_embeddings")
     embedding = VectorField()
+    deployment = models.CharField(max_length=64, blank=True, default="", editable=False)
     objects = PassageEmbeddingManager()
 
     class Meta:
@@ -252,66 +305,3 @@ class PassageEmbedding(AngeeDataModel, concrete=True):
         rebac_resource_type = "knowledge_graph_pgvector/passage_embedding"
         constraints = (models.UniqueConstraint(fields=("passage", "model"), name="pgv_embedding_passage_model"),)
         indexes = (models.Index(fields=("model", "passage"), name="pgv_embedding_model_passage"),)
-
-
-class Entity(AngeeDataModel, concrete=True):
-    """A vault-local identity; only readable mentions expose its name. No summaries."""
-
-    sqid_prefix = "kge_"
-    vault = models.ForeignKey("knowledge.Vault", on_delete=models.CASCADE, related_name="graph_entities")
-    key = models.CharField(max_length=200)
-    kind = models.CharField(max_length=64)
-    objects = EntityManager()
-
-    class Meta:
-        abstract = True
-        verbose_name_plural = "entities"
-        ordering = ("key", "kind", "pk")
-        rebac_resource_type = "knowledge_graph_pgvector/entity"
-        constraints = (models.UniqueConstraint(fields=("vault", "key", "kind"), name="pgv_entity_vault_key_kind"),)
-        indexes = (GinIndex(fields=("key",), opclasses=("gin_trgm_ops",), name="pgv_entity_key_trgm"),)
-
-
-class EntityMention(AngeeDataModel, concrete=True):
-    """One passage's evidence about an entity; never a cross-page description."""
-
-    sqid_prefix = "kgm_"
-    passage = models.ForeignKey(
-        "knowledge_graph_pgvector.Passage", on_delete=models.CASCADE, related_name="entity_mentions"
-    )
-    entity = models.ForeignKey("knowledge_graph_pgvector.Entity", on_delete=models.CASCADE, related_name="mentions")
-    name = models.CharField(max_length=200)
-    description = models.TextField(blank=True)
-
-    class Meta:
-        abstract = True
-        rebac_resource_type = "knowledge_graph_pgvector/entity_mention"
-        constraints = (models.UniqueConstraint(fields=("passage", "entity"), name="pgv_mention_passage_entity"),)
-
-
-
-class EntityEdge(AngeeDataModel, concrete=True):
-    """One supporting passage per relationship; weights combine only at query time."""
-
-    sqid_prefix = "kgr_"
-    passage = models.ForeignKey(
-        "knowledge_graph_pgvector.Passage", on_delete=models.CASCADE, related_name="entity_edges"
-    )
-    subject = models.ForeignKey(
-        "knowledge_graph_pgvector.Entity", on_delete=models.CASCADE, related_name="outgoing_edges"
-    )
-    predicate = models.CharField(max_length=128)
-    object = models.ForeignKey(
-        "knowledge_graph_pgvector.Entity", on_delete=models.CASCADE, related_name="incoming_edges"
-    )
-    description = models.TextField(blank=True)
-    weight = models.FloatField(default=1)
-
-    class Meta:
-        abstract = True
-        rebac_resource_type = "knowledge_graph_pgvector/entity_edge"
-        constraints = (
-            models.UniqueConstraint(fields=("passage", "subject", "predicate", "object"), name="pgv_edge_evidence"),
-            models.CheckConstraint(condition=models.Q(weight__gt=0, weight__lte=1), name="pgv_edge_weight"),
-            models.CheckConstraint(condition=~models.Q(subject=models.F("object")), name="pgv_edge_distinct_ends"),
-        )

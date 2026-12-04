@@ -26,7 +26,15 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models.signals import pre_save
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
+from rebac import (
+    RelationshipTuple,
+    actor_context,
+    current_evaluator,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+    write_relationships,
+)
 from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 
@@ -251,6 +259,68 @@ def test_a_question_is_mailed_to_its_deciders(world: Any) -> None:
     question = ask(world, world.reviewer)
     assert mail_decision(question.pk, "asked") == 2
     assert mailed(question) == [(world.reviewer.pk, "asked"), (world.admin.pk, "asked")]
+
+
+def test_addressed_mail_and_digest_use_named_people_even_for_administrator_kinds(world: Any, settings: Any) -> None:
+    settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "administrators"}
+    addressed = ask(world, world.reviewer, assigned_only=True)
+    empty = ask(world, assigned_only=True)
+    legacy = ask(world, world.reviewer)
+    assert mail_decision(addressed.pk, "asked") == 1
+    assert mail_decision(addressed.pk, "reminder") == 1
+    assert mail_decision(empty.pk, "asked") == 0
+    assert mail_decision(empty.pk, "reminder") == 0
+    assert mail_decision(legacy.pk, "asked") == 1
+    assert mailed(addressed) == [(world.reviewer.pk, "asked"), (world.reviewer.pk, "reminder")]
+    assert mailed(legacy) == [(world.admin.pk, "asked")]
+
+    now = timezone.now() + timedelta(days=2)
+    assert DigestNotice.objects.mail_digests(now=now) == 2
+    ((_subject, addressed_digest),) = mails(DigestNotice, world.reviewer)
+    ((_subject, admin_digest),) = mails(DigestNotice, world.admin)
+    assert link(addressed) in addressed_digest and link(legacy) not in addressed_digest
+    assert link(legacy) in admin_digest and link(addressed) not in admin_digest
+    assert link(empty) not in addressed_digest and link(empty) not in admin_digest
+
+
+def test_addressed_notice_rechecks_audience_after_the_recipient_list_is_read(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    question = ask(world, world.reviewer, assigned_only=True)
+    start = decision_mail._Run.start
+
+    def after_selection(people: list[Any], keys: list[str]) -> Any:
+        assert people == [world.reviewer]
+        write_relationships([
+            RelationshipTuple(to_object_ref(question), "managed_user", to_subject_ref(world.reviewer)),
+        ])
+        assert question.with_actor(world.reviewer).has_access("read")
+        assert not question.with_actor(world.reviewer).has_access("act")
+        return start(people, keys)
+
+    monkeypatch.setattr(decision_mail._Run, "start", after_selection)
+    assert mail_decision(question.pk, "asked") == 0
+    assert mailed(question) == []
+
+
+def test_each_persons_mail_reads_inside_an_evaluator_scope_of_its_own(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The task that mails has no scope, so each person's reads would compile the whole policy."""
+
+    seen: list[Any] = []
+    values = decision_mail.mail_values
+
+    def read(user: Any, content: dict[str, Any]) -> dict[str, Any]:
+        seen.append(current_evaluator())
+        return values(user, content)
+
+    monkeypatch.setattr(decision_mail, "mail_values", read)
+    question = ask(world, world.reviewer)
+    assert current_evaluator() is None
+    assert mail_decision(question.pk, "asked") == 2
+    first, second = seen
+    assert first is not None and second is not None and first is not second
 
 
 def test_a_holder_of_act_who_may_not_read_the_question_is_not_mailed(world: Any) -> None:
@@ -1165,9 +1235,11 @@ def test_a_mail_shows_the_facts_its_reader_may_see(world: Any) -> None:
     assert mail_decision(question.pk, "asked") == 2
     ((_subject, admin_text),) = mails(DecisionNotice, world.admin, decision=question)
     ((_subject, reviewer_text),) = mails(DecisionNotice, world.reviewer, decision=question)
-    assert "Supplier | Acme Ltd\nAmount | 1234.5 (correction)\nPaid | no (unverified)" in admin_text
-    assert "Supplier | Acme Ltd\nAmount | 1234.5 (correction)" in reviewer_text
+    assert "Supplier | Acme Ltd\nAmount | 1234.5\nPaid | no" in admin_text
+    assert "Set by a person: Amount" in admin_text and "Not confirmed: Paid" in admin_text
+    assert "Supplier | Acme Ltd\nAmount | 1234.5" in reviewer_text and "Set by a person: Amount" in reviewer_text
     assert "Paid" not in reviewer_text, "its evidence is unreadable now"
+    assert "(" not in admin_text.split("Supplier | Acme Ltd")[1].split("Set by a person")[0], "a value is a value"
 
 
 def test_one_overlong_fact_is_cut_and_its_question_still_mailed(world: Any) -> None:
@@ -1284,16 +1356,17 @@ def test_an_asked_mail_shows_its_facts_in_order_as_two_column_tables_and_caption
     )
     assert data_tables(html) == [
         {"caption": "", "columns": [], "rows": [["Supplier", "Acme Ltd"], ["Number", "INV-7"]]},
-        {"caption": "Lines (unverified)", "columns": ["Description", "Quantity"],
+        {"caption": "Lines", "columns": ["Description", "Quantity"],
          "rows": [["Tuning", "1"], ["Strings", "—"]]},
-        {"caption": "", "columns": [], "rows": [["Total", "135.00 (correction)"]]},
+        {"caption": "", "columns": [], "rows": [["Total", "135.00"]]},
     ]
     lines = [line for line in text.splitlines() if line]
     start = lines.index("Supplier | Acme Ltd")
-    assert lines[start:start + 7] == [
+    assert lines[start:start + 9] == [
         "Supplier | Acme Ltd", "Number | INV-7",
-        "Lines (unverified)", "Description | Quantity", "Tuning | 1", "Strings | —",
-        "Total | 135.00 (correction)",
+        "Lines", "Description | Quantity", "Tuning | 1", "Strings | —",
+        "Total | 135.00",
+        "Not confirmed: Lines", "Set by a person: Total",
     ]
     assert "more row" not in text and "more fact" not in text
 
@@ -1548,7 +1621,8 @@ def test_a_digest_lists_a_table_fact_as_one_line_of_its_text_form(world: Any) ->
     assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2)) == 2
     ((_subject, text),) = mails(DigestNotice, world.reviewer)
     (html,) = html_of(DigestNotice, world.reviewer)
-    assert "- Supplier: Acme Ltd" in text and "- Lines: Tuning · 1; Strings · 2 (correction)" in text
+    assert "- Supplier: Acme Ltd" in text and "- Lines: Tuning · 1; Strings · 2\n" in text
+    assert "Set by a person: Lines" in text
     (notes,) = [line for line in text.splitlines() if line.startswith("- Notes: ")]
     assert notes == f"- Notes: {('; '.join(['z' * 100] * 50))[:DIGEST_FACT_TEXT_LIMIT - 1]}…"
     assert "- Deliveries: —" in text, "a table with no rows reads a dash"

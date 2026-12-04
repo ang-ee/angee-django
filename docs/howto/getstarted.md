@@ -132,9 +132,10 @@ Concretely, today:
 - **Also landed.** Agents, integrations, knowledge, storage, communications,
   and MCP are available as addons. Knowledge's optional
   [`knowledge_graph_pgvector`](../../src/angee/knowledge_graph_pgvector/README.md)
-  addon adds passage embeddings, hybrid search and graph RAG over readable
-  evidence. It requires PostgreSQL with pgvector and a vault-selected embedding
-  model; entity extraction is opt-in per vault. See the
+  addon adds hybrid full-text and vector search over readable passages.
+  Knowledge's search pane accepts questions across readable vaults or the
+  selected vault. It requires PostgreSQL with pgvector; vaults select an
+  embedding model to enable vector search. See the
   [PostgreSQL prerequisites](../checks.md#local-postgresql-prerequisites).
 
 The shared owners let addons compose existing behavior and permission rules.
@@ -223,6 +224,36 @@ materializes its framework sources and boots the complete stack.
 For a host without `angee.jobs`, or one using separately managed workers, set
 the stack template input `enable_celery=false`. This omits worker services and
 their dependency holds; app activation still belongs to `INSTALLED_APPS`.
+
+### Configure workflow worker capacity
+
+For a stack running `angee.workflows` and local Celery workers, set
+`celery_workflow_concurrency` to a positive number of dedicated prefork processes.
+With the default of zero, workflow executions use the shared worker. A positive
+value reserves the `workflows` queue for `celery-workflows`, so remove that entry
+from `celery_queues` before enabling it.
+
+Pass `--input celery_workflow_concurrency=2` at init, or preview the template
+update on an existing stack:
+
+```sh
+angee --root "$ANGEE_ROOT" stack update --template --dry-run --input celery_workflow_concurrency=2
+```
+
+Apply the update without `--dry-run` and restart the application through the
+operator. [Restart the running stack](#restart-the-running-stack).
+
+To disable the dedicated worker on an existing stack, apply the template update
+with `celery_workflow_concurrency=0`. Restart Django and `celery-worker` through
+the operator, including `celery-queues` if configured, so new workflow work uses
+the shared capacity. The update retains the old service entry. Keep its worker
+running until the `workflows` queue and its in-flight executions have drained,
+then stop and remove the service:
+
+```sh
+angee --root "$ANGEE_ROOT" stop celery-workflows
+angee --root "$ANGEE_ROOT" service destroy celery-workflows
+```
 
 ### A consumer product's dev stack in one command
 

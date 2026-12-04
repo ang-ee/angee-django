@@ -719,6 +719,34 @@ def test_party_network_applies_pair_intersection_to_every_edge(
     assert "handle_count" not in node["meta"]
 
 
+def test_party_graph_requires_a_readable_canonical_party_root(db: None) -> None:
+    """A direct root id uses the same operational Party scope as the picker."""
+
+    owner = User.objects.create_user(username="graph-canonical-owner")
+    reader = User.objects.create_user(username="graph-canonical-reader")
+    with system_context(reason="seed canonical graph roots"):
+        kept, merged, trashed, hidden = (
+            Party._base_manager.create(display_name=name, created_by=owner)
+            for name in ("Kept", "Merged", "Trashed", "Hidden")
+        )
+        trashed.trash(reason="No longer an operational record.")
+    with actor_context(owner):
+        kept.with_actor(owner).merge(records=[merged.public_id])
+    for party in (kept, merged, trashed):
+        _grant(party, "reader", reader)
+
+    with actor_context(reader):
+        assert Party.objects.all().scoped().from_public_id(trashed.public_id) is not None
+    query = "query PartyGraph($id: ID!) { party_graph(root_id: $id) { nodes } }"
+    schema = _schema()
+    graph = _data(execute_schema(schema, query, {"id": kept.public_id}, user=reader))["party_graph"]
+    assert [node["id"] for node in graph["nodes"]] == [kept.public_id]
+    for party in (merged, trashed, hidden):
+        result = execute_schema(schema, query, {"id": party.public_id}, user=reader)
+        assert result.data is None
+        assert result.errors and [error.message for error in result.errors] == ["party not found"]
+
+
 def test_party_graph_projects_visible_typed_relationships(db: Any) -> None:
     """Tracked and free-text relationships render using the current statement model."""
 
@@ -755,6 +783,7 @@ def test_party_graph_projects_visible_typed_relationships(db: Any) -> None:
     nodes = {node["id"]: node for node in graph["nodes"]}
     assert set(nodes) == {center.sqid, visible.sqid, untracked_target}
     assert nodes[untracked_target]["title"] == "Untracked mentor"
+    assert nodes[untracked_target]["meta"]["record_id"] == untracked.sqid
     edges = {edge["id"]: edge for edge in graph["edges"]}
     assert set(edges) == {tracked.sqid, untracked.sqid}
     assert edges[tracked.sqid]["target"] == visible.sqid

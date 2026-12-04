@@ -19,7 +19,7 @@ from angee.workflows.states import DONE_OUTCOME, NoteTone, RunRelation
 from angee.workflows.steps import Ask, Done, Fail, NextPage, Step, StepMode, Wait
 
 if TYPE_CHECKING:
-    from angee.workflows.runner import Runner
+    from angee.workflows.execution import WorkflowExecutor
 
 
 @dataclass
@@ -37,7 +37,8 @@ class StepContext:
     config: Any
     actor: Any
     now: datetime
-    runner: Runner = field(repr=False)
+    runner: WorkflowExecutor = field(repr=False)
+    _io_deadline_cap: datetime | None = field(default=None, repr=False, kw_only=True)
     pending_records: list[models.Model] = field(default_factory=list, init=False, repr=False)
     pending_notes: list[dict[str, str]] = field(default_factory=list, init=False, repr=False)
 
@@ -132,10 +133,15 @@ class StepContext:
         """Return a permanent failure; settlement owns its routing outcome."""
         return Fail(error=message)
 
-    def ask(self, request: DecisionRequest, *, state: Any = None) -> Ask:
-        """Construct one question; the body boundary owns validation and admission."""
+    def ask(self, request: DecisionRequest, *, state: Any = None, adopt: Any = None) -> Ask:
+        """Construct one question; the body boundary owns validation and admission.
+
+        ``adopt`` names an open question a step of another run waits on: when it
+        still asks exactly what ``request`` asks, this step waits on it too and
+        nothing is asked again; otherwise ``request`` is asked as usual.
+        """
         self._require_mode(StepMode.DATABASE)
-        return Ask(request=request, state=self.state if state is None else state)
+        return Ask(request=request, state=self.state if state is None else state, adopt=adopt)
 
     def decision(self, decision_ref: str) -> Any:
         """Read a prior decision asked by a step in this run."""
@@ -158,7 +164,7 @@ class StepContext:
     def heartbeat(self) -> None:
         """Extend this IO attempt's deadline through the fenced transition owner."""
         self._require_mode(StepMode.IO)
-        self.runner.heartbeat(self.step_run)
+        self.runner.heartbeat(self.step_run, until=self._io_deadline_cap)
 
     def raise_if_canceled(self) -> None:
         """Stop cooperative IO work when cancellation or a newer attempt won."""
