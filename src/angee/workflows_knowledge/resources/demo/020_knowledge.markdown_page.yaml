@@ -1,0 +1,15 @@
+_meta:
+  model: knowledge.MarkdownPage
+rows:
+  - xref: agentic_workflow_abstract
+    fields:
+      vault: knowledge.vault_handbook
+      parent: workflows_knowledge.workflow_examples
+      title: Reliable agentic workflows
+      created_by: iam.user_admin
+      body: |
+        Agentic workflows become dependable when each participant owns one
+        bounded decision, typed data moves between steps, and durable execution
+        preserves evidence for review and retry. A useful design should combine
+        model-assisted planning, parallel grounded work, transactional filing,
+        and explicit human approval without hiding those boundaries.
