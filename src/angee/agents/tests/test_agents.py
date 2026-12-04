@@ -28,7 +28,7 @@ from anthropic.types import (
 from asgiref.sync import async_to_sync
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from openai import AsyncOpenAI, DefaultHttpxClient
 from openai.types.chat import ChatCompletion, ChatCompletionMessage
 from openai.types.chat.chat_completion import Choice
@@ -58,14 +58,17 @@ from rebac import system_context
 from typesafe_sdk import Choice as DecisionChoice
 from typesafe_sdk import SystemOneResponse
 
-from angee.agents.backends import InferenceBackend
+from angee.agents.backends import InferenceBackend, InferenceDiagnostic, TransientInferenceError
 from angee.agents.models import (
     IMAGE_INFERENCE_MODEL_USES,
     INFERENCE_OUTPUT_TOOL,
     TEXT_INFERENCE_MODEL_USES,
+    InferenceFailure,
     InferenceModelStatus,
     InferenceModelUse,
     InferenceOutputError,
+    check_inference_output_schema,
+    classified_inference,
     decode_inference_output,
     normalize_inference_usage,
 )
@@ -1442,6 +1445,19 @@ def test_structured_decoder_rejects_missing_ambiguous_or_nonobject_output(parts)
         decode_inference_output(ModelResponse(parts=parts))
 
 
+def test_inference_output_schema_requires_an_object_root():
+    check_inference_output_schema({"type": "object", "properties": {}})
+    with pytest.raises(ValidationError, match="object root"):
+        check_inference_output_schema({"type": "array", "items": {}})
+
+
+def test_transient_inference_error_exposes_a_safe_diagnostic_without_changing_its_contract():
+    error = TransientInferenceError("private provider detail")
+    assert error.diagnostic is None
+    assert str(error) == "private provider detail"
+    assert error.safe_diagnostic is InferenceDiagnostic.TEMPORARY_FAILURE
+
+
 def test_infer_decoding_error_retains_usage(monkeypatch):
     model = InferenceModel(name="structured")
     response = ModelResponse(parts=[TextPart("[]")], usage=RequestUsage(input_tokens=3, output_tokens=2))
@@ -1455,6 +1471,110 @@ def test_infer_decoding_error_retains_usage(monkeypatch):
     assert error.value.response is response
     assert error.value.usage == {"input_tokens": 3, "output_tokens": 2, "tokens": 5, "requests": 1}
     assert model._state.db is None
+
+
+@pytest.mark.parametrize(("body", "expected"), [
+    ("prompt is longer than the context length: private page text", InferenceDiagnostic.CONTEXT_LIMIT),
+    ("unrecognised private rejection", InferenceDiagnostic.REQUEST_REJECTED),
+])
+def test_classified_inference_projects_reader_safe_http_diagnostics(monkeypatch, body, expected):
+    model = InferenceModel(name="classified")
+    rejected = ModelHTTPError(400, "private deployment", body)
+
+    def reject(messages, **kwargs):
+        raise rejected
+
+    monkeypatch.setattr(model, "chat", reject)
+    monkeypatch.setattr(model, "request_error_types", lambda: (ModelHTTPError,))
+    monkeypatch.setattr(model, "is_transient_error", lambda error: False)
+    with pytest.raises(InferenceFailure) as failed:
+        classified_inference(model, [])
+
+    assert failed.value.diagnostic is expected
+    assert failed.value.request_error is True
+    assert failed.value.detail == str(rejected)
+    assert str(failed.value) == expected.message
+    assert "private" not in str(failed.value)
+    assert failed.value.__cause__ is rejected
+
+
+def test_classified_inference_projects_a_vendor_declared_request_error(monkeypatch):
+    class VendorRequestError(Exception):
+        pass
+
+    model = InferenceModel(name="classified")
+    rejected = VendorRequestError("private vendor failure")
+
+    def reject(messages, **kwargs):
+        raise rejected
+
+    monkeypatch.setattr(model, "chat", reject)
+    monkeypatch.setattr(model, "request_error_types", lambda: (VendorRequestError,))
+    monkeypatch.setattr(model, "is_transient_error", lambda error: False)
+    with pytest.raises(InferenceFailure) as failed:
+        classified_inference(model, [])
+
+    assert failed.value.diagnostic is InferenceDiagnostic.REQUEST_FAILED
+    assert failed.value.request_error is True
+    assert failed.value.detail == "private vendor failure"
+    assert str(failed.value) == InferenceDiagnostic.REQUEST_FAILED.message
+
+
+def test_classified_inference_does_not_catch_an_undeclared_exception(monkeypatch):
+    class VendorRequestError(Exception):
+        pass
+
+    model = InferenceModel(name="classified")
+    unexpected = RuntimeError("unexpected integration defect")
+
+    def reject(messages, **kwargs):
+        raise unexpected
+
+    monkeypatch.setattr(model, "chat", reject)
+    monkeypatch.setattr(model, "request_error_types", lambda: (VendorRequestError,))
+    with pytest.raises(RuntimeError) as failed:
+        classified_inference(model, [])
+
+    assert failed.value is unexpected
+
+
+def test_classified_inference_reports_a_length_finish_with_response_accounting(monkeypatch):
+    model = InferenceModel(name="classified")
+    response = ModelResponse(
+        parts=[TextPart("private partial answer")],
+        finish_reason="length",
+        usage=RequestUsage(output_tokens=8),
+    )
+    monkeypatch.setattr(model, "chat", lambda messages, **kwargs: response)
+
+    with pytest.raises(InferenceFailure) as limited:
+        classified_inference(model, [])
+
+    assert limited.value.diagnostic is InferenceDiagnostic.OUTPUT_LIMIT
+    assert limited.value.request_error is False
+    assert limited.value.detail == "private partial answer"
+    assert limited.value.response is response
+    assert limited.value.usage["output_tokens"] == 8
+    assert limited.value.usage["requests"] == 1
+
+
+def test_classified_inference_reports_undecodable_output_with_response_accounting(monkeypatch):
+    model = InferenceModel(name="classified")
+    response = ModelResponse(
+        parts=[TextPart("private invalid output")],
+        usage=RequestUsage(input_tokens=3, output_tokens=2),
+    )
+    monkeypatch.setattr(model, "chat", lambda messages, **kwargs: response)
+
+    with pytest.raises(InferenceFailure) as failed:
+        classified_inference(model, [], output_schema={"type": "object"})
+
+    assert failed.value.diagnostic is InferenceDiagnostic.INVALID_RESPONSE
+    assert failed.value.request_error is False
+    assert failed.value.detail
+    assert failed.value.response is response
+    assert failed.value.usage == {"input_tokens": 3, "output_tokens": 2, "tokens": 5, "requests": 1}
+    assert str(failed.value) == InferenceDiagnostic.INVALID_RESPONSE.message
 
 
 @pytest.mark.parametrize(

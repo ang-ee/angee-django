@@ -69,7 +69,7 @@ from pydantic_core import PydanticCustomError
 from rebac import SubjectRef, actor_context, current_actor, system_context, to_subject_ref
 from rebac.mixins import RebacModelBase
 
-from angee.agents.backends import InferenceBackend, TransientInferenceError
+from angee.agents.backends import InferenceBackend, InferenceDiagnostic, TransientInferenceError
 from angee.agents.constants import BUILTIN_MCP_ANGEE as BUILTIN_MCP_ANGEE
 from angee.agents.constants import HOME_AGENT_XREF, InferenceDeploymentApproval
 from angee.agents.context import admitted_view_context
@@ -96,7 +96,7 @@ from angee.base.permissions import actor_user_id, instance_actor, reader_queryse
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet
 from angee.base.refs import RecordRef
 from angee.base.signals import publish_change
-from angee.base.validators import get_type_adapter
+from angee.base.validators import check_schema, get_type_adapter
 from angee.iam.identity import user_label
 from angee.iam.models import ServiceUserMixin
 from angee.iam.permissions import is_authenticated
@@ -262,6 +262,30 @@ class InferenceOutputError(ValueError):
         self.usage = usage
 
 
+class InferenceFailure(Exception):
+    """Reader-safe classification added by :func:`classified_inference` over raw ``infer``.
+
+    The provider's private detail and any paid response accounting stay available
+    to operators without becoming the exception text exposed to run readers.
+    """
+
+    def __init__(
+        self,
+        diagnostic: InferenceDiagnostic,
+        *,
+        detail: str,
+        response: ModelResponse | None = None,
+        usage: Mapping[str, int] | None = None,
+        request_error: bool = False,
+    ) -> None:
+        super().__init__(diagnostic.message)
+        self.diagnostic = diagnostic
+        self.detail = detail
+        self.response = response
+        self.usage = dict(usage or {})
+        self.request_error = request_error
+
+
 def inference_request_parameters(
     output_schema: InferenceOutputSchema | None,
 ) -> ModelRequestParameters:
@@ -297,6 +321,14 @@ def inference_request_parameters(
     if not all(isinstance(tool, ToolDefinition) for tool in function_tools):
         raise TypeError("Inference function tools must be native pydantic-ai ToolDefinition values.")
     return ModelRequestParameters(function_tools=function_tools)
+
+
+def check_inference_output_schema(schema: dict[str, Any]) -> None:
+    """Require a valid declaration whose decoded inference value is an object."""
+
+    check_schema(schema)
+    if schema.get("type") != "object":
+        raise ValidationError("An inference output schema requires an object root.")
 
 
 def decode_inference_output(response: ModelResponse) -> dict[str, Any]:
@@ -965,6 +997,61 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         except ValueError as error:
             raise InferenceOutputError(str(error), response=response, usage=usage) from error
         return InferenceResult(response=response, usage=usage, output=output)
+
+
+def classified_inference(
+    model: InferenceModel,
+    messages: Sequence[ModelMessage],
+    *,
+    output_schema: InferenceOutputSchema | None = None,
+    images: Sequence[BinaryContent] = (),
+    settings: ModelSettings | None = None,
+    credential: Any | None = None,
+) -> InferenceResult:
+    """Call raw ``infer`` and add stable diagnostics for framework adapters.
+
+    Unlike :meth:`InferenceModel.infer`, declared request failures and paid
+    responses that cannot be used become :class:`InferenceFailure`. Undeclared
+    exceptions and the raw method's existing public contracts remain unchanged.
+    """
+
+    try:
+        result = model.infer(
+            messages,
+            output_schema=output_schema,
+            images=images,
+            settings=settings,
+            credential=credential,
+        )
+    except TransientInferenceError as error:
+        diagnostic = InferenceBackend.failure_diagnostic(error, transient=True)
+        raise TransientInferenceError(diagnostic.message, diagnostic=diagnostic) from None
+    except InferenceOutputError as error:
+        response, usage = error.response, error.usage
+        detail = str(error)
+    except model.request_error_types() as error:
+        diagnostic = InferenceBackend.failure_diagnostic(error)
+        raise InferenceFailure(
+            diagnostic,
+            detail=str(error),
+            request_error=True,
+        ) from error
+    else:
+        response, usage = result.response, result.usage
+        if response.finish_reason != "length":
+            return result
+        detail = response.text or ""
+    diagnostic = (
+        InferenceDiagnostic.OUTPUT_LIMIT
+        if response.finish_reason == "length"
+        else InferenceDiagnostic.INVALID_RESPONSE
+    )
+    raise InferenceFailure(
+        diagnostic,
+        detail=detail,
+        response=response,
+        usage=usage,
+    )
 
 
 class SkillManager(VcsOutputManager, AngeeHistoryManager):
