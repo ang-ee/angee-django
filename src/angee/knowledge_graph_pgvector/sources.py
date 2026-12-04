@@ -7,7 +7,7 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self, TypedDict, cast
 
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
@@ -34,6 +34,8 @@ from angee.knowledge_graph_pgvector.constants import EMBEDDING_ROLE
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
+
+    from django_stubs_ext import WithAnnotations
 
     from angee.agents.models import InferenceModel
 
@@ -95,6 +97,17 @@ class SourceSnapshot:
         }
 
 
+class SearchEmbedding(TypedDict):
+    _search_embedding: int | None
+
+
+class SearchProjection(SearchEmbedding):
+    _search_title: str
+    _search_body: str
+    _search_namespace: int
+    _search_body_hash: str
+
+
 def deployment_fingerprint(model: InferenceModel) -> str:
     """Hash the non-secret inference deployment contract used to produce evidence."""
 
@@ -124,7 +137,7 @@ def embedding_deployments(
     )
     if lock:
         rows = rows.select_for_update(of=("self", "provider"))
-    deployments = {}
+    deployments: dict[int, tuple[InferenceModel, str]] = {}
     for model in rows:
         try:
             if admit:
@@ -252,10 +265,15 @@ class SearchSourceMixin(models.Model):
     def search_rows(cls, *, using: str | None = None) -> AngeeQuerySet[Self]:
         """Scope eagerly before supplying any subquery to internal evidence reads."""
 
-        return cls.search_selection(cls._default_manager.using(using).with_action("read")).scoped_for_aggregate()
+        rows = cls._default_manager.using(using)
+        if not isinstance(rows, AngeeQuerySet):
+            raise ImproperlyConfigured(f"{cls._meta.label} does not have a source authorization queryset.")
+        return cls.search_selection(rows.with_action("read")).scoped_for_aggregate()
 
     @classmethod
-    def search_queryset(cls, rows: AngeeQuerySet[Self] | None = None) -> AngeeQuerySet[Self]:
+    def search_queryset(
+        cls, rows: AngeeQuerySet[Self] | None = None,
+    ) -> AngeeQuerySet[WithAnnotations[Self, SearchProjection]]:
         """Apply the canonical document/selection projection to actor-bound rows."""
 
         if rows is None:
@@ -285,7 +303,7 @@ class SearchSourceMixin(models.Model):
         )
 
     @classmethod
-    def search_config(cls, rows: AngeeQuerySet[Self]) -> AngeeQuerySet[Self]:
+    def search_config(cls, rows: AngeeQuerySet[Self]) -> AngeeQuerySet[WithAnnotations[Self, SearchEmbedding]]:
         prefix = cls.search_selection_prefix
         return rows.annotate(
             _search_embedding=models.F(f"{prefix}embedding_model_id"),
@@ -317,29 +335,40 @@ class SearchSourceMixin(models.Model):
         for model, pk in dict.fromkeys(((namespace.model_class(), namespace.pk), (cls, key.pk))):
             list(model._base_manager.using(using).filter(pk=pk).order_by().select_for_update())
 
-    def search_snapshot(self, *, embedding_deployment: str = "") -> SourceSnapshot:
+    @classmethod
+    def index_state_model(cls) -> type[IndexState]:
+        """Return the installed source type after verifying its index-state contract."""
+
+        if not issubclass(cls, IndexState):
+            raise ImproperlyConfigured(f"Invalid search source declaration on {cls._meta.label}.")
+        return cls
+
+    @classmethod
+    def search_snapshot(
+        cls, row: WithAnnotations[Self, SearchProjection], *, embedding_deployment: str = "",
+    ) -> SourceSnapshot:
         """Read the exact projection used by the live SQL filter."""
 
-        spec = self.search_source
+        spec = cls.search_source
         return SourceSnapshot(
-            key=SourceKey(self._meta.label_lower, self.pk),
-            title=self._search_title,
-            body=self._search_body,
-            body_hash=self._search_body_hash,
-            namespace=SourceKey(self.search_namespace_model, self._search_namespace),
-            embedding_model_id=self._search_embedding,
+            key=SourceKey(cls._meta.label_lower, row.pk),
+            title=row._search_title,
+            body=row._search_body,
+            body_hash=row._search_body_hash,
+            namespace=SourceKey(cls.search_namespace_model, row._search_namespace),
+            embedding_model_id=row._search_embedding,
             embedding_deployment=embedding_deployment,
             citation_model=spec.citation_model,
-            citation_id=public_id_for(apps.get_model(spec.citation_model), self.pk),
+            citation_id=public_id_for(apps.get_model(spec.citation_model), row.pk),
             kind=spec.kind,
-            sections=self.search_sections(),
+            sections=row.search_sections(),
         )
 
 
 def source_models() -> dict[str, type[SearchSourceMixin]]:
     """Discover owning classes once per operation through Django's installed registry."""
 
-    participants = {}
+    participants: dict[str, type[SearchSourceMixin]] = {}
     citations = set()
     for model in sorted(apps.get_models(), key=lambda item: item._meta.label_lower):
         if not issubclass(model, SearchSourceMixin):
@@ -349,8 +378,7 @@ def source_models() -> dict[str, type[SearchSourceMixin]]:
             continue  # An MTI child inherits its owning participant's declaration.
         spec = model.search_source
         if (
-            not issubclass(model, IndexState)
-            or not spec.fields
+            not spec.fields
             or len(set(spec.fields)) != len(spec.fields)
             or any(not field or len(field) > 64 for field in spec.fields)
             or not spec.kind
@@ -359,6 +387,7 @@ def source_models() -> dict[str, type[SearchSourceMixin]]:
             or spec.citation_model in citations
         ):
             raise ImproperlyConfigured(f"Invalid search source declaration on {model._meta.label}.")
+        model.index_state_model()
         participants[label] = model
         citations.add(spec.citation_model)
     return participants
@@ -389,8 +418,8 @@ def snapshots_for(keys: Iterable[SourceKey], *, using: str | None = None) -> dic
             admit=False,
         )
         for row in sources:
-            snapshot = row.search_snapshot(
-                embedding_deployment=embedding.get(row._search_embedding, (None, ""))[1],
-            )
+            model_id = row._search_embedding
+            deployment = embedding.get(model_id) if model_id is not None else None
+            snapshot = cls.search_snapshot(row, embedding_deployment=deployment[1] if deployment else "")
             result[snapshot.key] = snapshot
     return result

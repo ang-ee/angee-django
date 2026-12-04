@@ -141,6 +141,8 @@ from angee.provenance.evidence import EvidenceReference
 from angee.storage.uploads import attachment_extension, fallback_attachment_name, truncate_filename
 
 if TYPE_CHECKING:
+    from django.db.backends.base.base import BaseDatabaseWrapper
+    from django.db.models.sql.compiler import SQLCompiler, _AsSqlType
     from django_stubs_ext import WithAnnotations
 
     from angee.messaging.backends import ParsedMessage, ParsedThread
@@ -5630,7 +5632,7 @@ class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
                     relations[argument] = (f"proof_{name}", relation.target_field)
         publish = self.BODY_FIELDS.intersection(name.removesuffix("_id") for name in fields)
         stored = self.model._base_manager.using(self.db)
-        messages = set()
+        messages: set[int] = set()
         count = 0
         for ids in batched(selected, query_batch_size(self, width=1 + 2 * len(relations))):
             updates = dict(fields)
@@ -5792,7 +5794,11 @@ class _PlainMessageBody(models.Func):
         self.parts_table = parts_table
         self.fragments_table = fragments_table
 
-    def as_sql(self, compiler: Any, connection: Any, **extra_context: Any) -> tuple[str, list[Any]]:
+    def as_sql(
+        self, compiler: SQLCompiler, connection: BaseDatabaseWrapper,
+        function: str | None = None, template: str | None = None, arg_joiner: str | None = None,
+        **extra_context: Any,
+    ) -> _AsSqlType:
         message, params = compiler.compile(self.source_expressions[0])
         quote = connection.ops.quote_name
         parts = quote(self.parts_table)
