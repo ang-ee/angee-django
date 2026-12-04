@@ -85,6 +85,24 @@ def test_only_a_real_waiter_requires_delivery_configuration(review):
     assert sent == []
 
 
+def test_invalid_scheduler_configuration_rolls_back_an_ordinary_decision(review, monkeypatch):
+    """Only absent selection permits an unrelated decision to commit without delivery."""
+    actor, people, sent, question = review
+    ordinary = Decision.objects.ask(independent_request(actor, people, question.review_subject), actor=actor)
+    sent.clear()
+
+    def refuse_configuration(self):
+        raise ImproperlyConfigured("Selected scheduler refused its configuration.")
+
+    monkeypatch.setattr(FakeScheduler, "__init__", refuse_configuration)
+    with pytest.raises(ImproperlyConfigured, match="Selected scheduler refused its configuration"):
+        answer(ordinary, people[0])
+
+    refreshed = Decision.system_queryset().get(pk=ordinary.pk)
+    assert refreshed.is_open and refreshed.revision == 1
+    assert sent == []
+
+
 def independent_request(actor, people, subject):
     return DecisionRequest(
         kind="independent_question", records=(subject,), assignees=people,
