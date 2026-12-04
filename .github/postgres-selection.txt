@@ -115,6 +115,7 @@ src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_evaluatio
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_postgres.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_search.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_retirement_upgrade.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_upgrade.py
 src/angee/messaging/tests/test_messaging.py
 src/angee/messaging/tests/test_messaging_concurrency_campaign.py
 src/angee/messaging/tests/test_messaging_channel_concurrency.py
