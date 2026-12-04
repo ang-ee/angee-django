@@ -17,9 +17,13 @@ from tests.composed_host import run_composed_tests
     pytest.param(
         ("angee.workflows_parties", "angee.workflows_celery"), "tests.native_workflows_parties", True, id="parties",
     ),
-    pytest.param("angee.workflows_extraction", "tests.native_extraction_workflow", True, id="extraction"),
     pytest.param(
-        ("angee.workflows_integrate", "angee.workflows_celery"), "tests.native_integrate_workflow", False, id="integrate",
+        ("angee.workflows_extraction", "angee.workflows_celery"),
+        "tests.native_extraction_workflow", True, id="extraction",
+    ),
+    pytest.param(
+        ("angee.workflows_integrate", "angee.workflows_celery"),
+        "tests.native_integrate_workflow", False, id="integrate",
     ),
     pytest.param(
         ("angee.messaging_integrate_imap", "angee.workflows_celery"), "tests.native_messaging_mbox", False, id="mbox",

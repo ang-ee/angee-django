@@ -5,15 +5,16 @@ from datetime import timedelta
 import pytest
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
+from django.db import transaction
 from django.test import override_settings
 from rebac import system_context
 
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.workflows.execution import executor
 from angee.workflows.scheduling import ExecutionLimits
-from angee.workflows.states import RunStatus, StepRunStatus
+from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind
 from angee.workflows.steps import StepMode
-from angee.workflows.testing.drivers import load_workflow, run_until, start_run
+from angee.workflows.testing.drivers import load_workflow, replay_decision_wakes, run_until, start_run
 from angee.workflows.testing.review import answer, questions, start_review
 from angee.workflows.testing.review import review as review
 from angee.workflows.testing.scheduling import FakeScheduler
@@ -64,18 +65,15 @@ def test_only_a_real_waiter_requires_delivery_configuration(review):
     actor, people, sent, question = review
     _run, step = start_review(review)
     waiting = questions(step)[0]
-    request = DecisionRequest(
-        kind="independent_question", records=(question.review_subject,), assignees=people,
-        requester=actor,
-        proposal=DecisionProposal(alternatives=[{"key": "approve", "label": "Approve", "outcome": "approved"}]),
-    )
+    request = independent_request(actor, people, question.review_subject)
     ordinary = Decision.objects.ask(request, actor=actor)
     to_replace = Decision.objects.ask(request, actor=actor)
     sent.clear()
 
     with override_settings(ANGEE_WORKFLOW_SCHEDULER=None):
         answer(ordinary, people[0])
-        replacement = Decision.objects.supersede(to_replace, request, actor=actor, reason="Escalated")
+        with system_context(reason="test asking owner replaces ordinary decision"):
+            replacement = Decision.objects.supersede(to_replace, request, actor=actor, reason="Escalated")
         with pytest.raises(ImproperlyConfigured, match="ANGEE_WORKFLOW_SCHEDULER"):
             answer(waiting, people[0])
 
@@ -85,6 +83,34 @@ def test_only_a_real_waiter_requires_delivery_configuration(review):
     assert waiting.is_open and waiting.revision == 1
     assert StepRun.system_queryset().get(pk=step.pk).status == StepRunStatus.WAITING
     assert sent == []
+
+
+def independent_request(actor, people, subject):
+    return DecisionRequest(
+        kind="independent_question", records=(subject,), assignees=people,
+        requester=actor,
+        proposal=DecisionProposal(alternatives=[{"key": "approve", "label": "Approve", "outcome": "approved"}]),
+    )
+
+
+def test_committed_wake_includes_a_waiter_linked_after_the_answer_signal(review):
+    """The answer's wake resolves waiters after the enclosing transaction commits."""
+    actor, people, sent, question = review
+    decision = Decision.objects.ask(independent_request(actor, people, question.review_subject), actor=actor)
+    workflow = load_workflow(document("entry"), actor=actor)
+    run = start_run(workflow, actor=actor, input={"value": 1})
+    step = StepRun.system_queryset().get(run=run)
+    sent.clear()
+
+    with transaction.atomic():
+        answer(decision, people[0])
+        assert sent == []
+        with system_context(reason="test waiter linking after decision signal"), WorkflowRun.objects.lock_run(run.pk):
+            rows = StepRun.objects.filter(pk=step.pk)
+            assert rows.to_waiting(kind=WaitingKind.DECISION, decision_id=decision.pk) == 1
+
+    assert replay_decision_wakes(sent, decision.pk) == [1]
+    assert StepRun.system_queryset().get(pk=step.pk).status == StepRunStatus.READY
 
 
 def test_unconfigured_delivery_rolls_back_a_ready_transition(execution):

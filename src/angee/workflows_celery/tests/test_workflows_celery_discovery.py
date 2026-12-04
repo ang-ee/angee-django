@@ -44,7 +44,7 @@ names = ("cancel", "execute", "tick", "wake_decisions", "wake_records", "wake_ru
 expected = {f"workflows.{name}" for name in names}
 found = {name for name in app.tasks if name.startswith("workflows.")}
 assert getattr(settings, "ANGEE_WORKFLOW_SCHEDULER", "") == sys.argv[2]
-assert ("workflows.tick" in settings.CELERY_BEAT_SCHEDULE) == (sys.argv[3] == "True")
+assert ("workflows.tick" in getattr(settings, "CELERY_BEAT_SCHEDULE", {})) == (sys.argv[3] == "True")
 if sys.argv[1] == "False":
     assert found == set(), found
     assert "angee.workflows.tasks" in sys.modules
