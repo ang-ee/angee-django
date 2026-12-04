@@ -59,7 +59,7 @@ from angee.workflows.definition import (
     resolve_await_contracts,
 )
 from angee.workflows.execution import executor
-from angee.workflows.scheduling import ExecutionLimits, get_scheduler
+from angee.workflows.scheduling import ExecutionLimits, MissingWorkflowScheduler, get_scheduler
 from angee.workflows.signals import notify_run_state_after_commit
 from angee.workflows.states import (
     ERROR_OUTCOME,
@@ -1238,7 +1238,12 @@ class StepWatchManager[T: StepWatch](AngeeHistoryManager[T]):
                 if rows.select_for_update(no_key=True, of=row_lock_paths(model)).first() is None:
                     return
                 if self.filter(**target.lookups(self.model, "record")).update(pending=True):
-                    get_scheduler().wake_records(target.content_type.pk, target.object_id)
+                    try:
+                        scheduler = get_scheduler()
+                    except MissingWorkflowScheduler:
+                        logger.exception("Workflow watch is pending without a scheduler.")
+                    else:
+                        scheduler.wake_records(target.content_type.pk, target.object_id)
         except Exception:
             logger.exception("Workflow watch capture failed.")
 
