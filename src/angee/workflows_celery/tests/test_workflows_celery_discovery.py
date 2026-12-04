@@ -7,10 +7,18 @@ import sys
 import pytest
 
 from angee.base.testing.host import compose, host_environ, write
+from angee.workflows_celery.autoconfig import SETTINGS
 
 LEGACY = "angee.workflows.delivery.CeleryScheduler"
 CANONICAL = "angee.workflows_celery.delivery.CeleryScheduler"
 FAKE = "angee.workflows.testing.scheduling.FakeScheduler"
+
+
+def test_celery_workflow_setting_surface() -> None:
+    assert {name for name in SETTINGS if name.startswith("ANGEE_WORKFLOW_")} == {
+        "ANGEE_WORKFLOW_QUEUE",
+        "ANGEE_WORKFLOW_SCHEDULER",
+    }
 
 
 @pytest.mark.parametrize(("adapter", "scheduler", "beat"), [

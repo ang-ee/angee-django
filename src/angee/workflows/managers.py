@@ -25,7 +25,7 @@ from django.db.models.functions import Cast, Concat, Greatest, Least, Now
 from django_cte import CTE, with_cte
 from pydantic import Field, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
-from rebac import actor_context, generic_target, system_context, to_subject_ref
+from rebac import GenericTarget, actor_context, generic_target, system_context, to_subject_ref
 from rebac.actors import is_sudo
 from rebac.errors import MissingActorError, NoActorResolvedError
 from rebac.managers import RebacQuerySet
@@ -1198,54 +1198,49 @@ class StepWatchManager[T: StepWatch](AngeeHistoryManager[T]):
             raise ValidationError("A wait requires a deadline or a watched record.")
         return cast(WaitingKind, WaitingKind.TIME)
 
-    def record_changes(self, records: tuple[Any, ...]) -> None:
-        """Bound the existence probe, then retain each watched target's capture."""
-        if len(records) > 1:
+    def record_changes(self, *, locked_targets: tuple[GenericTarget, ...]) -> None:
+        """Latch watched sources while dispatch holds their canonical record locks.
+
+        Registration takes the same locks, so an absent watch stays absent
+        through capture. A matching source keeps its own savepoint and wake,
+        including when that source occurs more than once.
+        """
+        if len(locked_targets) > 1:
             try:
-                groups: dict[int, set[Any]] = {}
-                for record in records:
-                    target = generic_target(record)
-                    groups.setdefault(target.content_type.pk, set()).add(target.object_id)
-                rows = self.get_queryset()
-                rows._for_write = True
-                with system_context(reason="workflows.watch_capture"):
+                with transaction.atomic(), system_context(reason="workflows.watch_capture"):
+                    prepare_id = self.model._meta.get_field("object_id").get_prep_value
+                    observations = [
+                        ((target.content_type.pk, prepare_id(target.object_id)), target)
+                        for target in locked_targets
+                    ]
+                    groups: dict[int, set[int]] = {}
+                    for (content_type_id, object_id), _target in observations:
+                        groups.setdefault(content_type_id, set()).add(object_id)
+                    watched: set[tuple[int, int]] = set()
                     for content_type_id, keys in sorted(groups.items()):
-                        watches = rows.filter(content_type_id=content_type_id).values_list("pk", flat=True)
-                        if any(
-                            watches.filter(object_id__in=chunk).first() is not None
-                            for chunk in batched(sorted(keys), query_batch_size(watches))
-                        ):
-                            break
-                    else:
-                        return
+                        matches = (self.filter(content_type_id=content_type_id).order_by()
+                                   .values_list("object_id", flat=True).distinct())
+                        for chunk in batched(sorted(keys), query_batch_size(matches)):
+                            watched.update(
+                                (content_type_id, object_id)
+                                for object_id in matches.filter(object_id__in=chunk)
+                            )
+                locked_targets = tuple(target for key, target in observations if key in watched)
             except Exception:
                 logger.exception("Workflow watch capture failed.")
                 return
-        for record in records:
-            self.record_change(record)
-
-    def record_change(self, record: Any) -> None:
-        """Capture under the record lock, isolating failure from the source write."""
-        try:
+        for target in locked_targets:
             try:
-                target = generic_target(record)
-            except ValueError:
-                return  # Unsaved or untyped records cannot have watches.
-            with transaction.atomic(), system_context(reason="workflows.watch_capture"):
-                model = target.content_type.model_class()
-                assert model is not None
-                rows = model._default_manager.filter(pk=target.object_id)
-                if rows.select_for_update(no_key=True, of=row_lock_paths(model)).first() is None:
-                    return
-                if self.filter(**target.lookups(self.model, "record")).update(pending=True):
-                    try:
-                        scheduler = get_scheduler()
-                    except MissingWorkflowScheduler:
-                        logger.exception("Workflow watch is pending without a scheduler.")
-                    else:
-                        scheduler.wake_records(target.content_type.pk, target.object_id)
-        except Exception:
-            logger.exception("Workflow watch capture failed.")
+                with transaction.atomic(), system_context(reason="workflows.watch_capture"):
+                    if self.filter(**target.lookups(self.model, "record")).update(pending=True):
+                        try:
+                            scheduler = get_scheduler()
+                        except MissingWorkflowScheduler:
+                            logger.exception("Workflow watch is pending without a scheduler.")
+                        else:
+                            scheduler.wake_records(target.content_type.pk, target.object_id)
+            except Exception:
+                logger.exception("Workflow watch capture failed.")
 
 
 class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):

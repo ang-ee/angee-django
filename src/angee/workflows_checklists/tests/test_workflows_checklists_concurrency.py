@@ -15,14 +15,15 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from django.db import close_old_connections, connection, connections, transaction
-from rebac import system_context, to_object_ref, to_subject_ref
-from rebac.relationships import delete_relationships
+from django.db import connection, transaction
+from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref
+from rebac.relationships import delete_relationship, delete_relationships
 from rebac.types import RelationshipFilter
 
 from angee.base.models.locks import StaleRevisionError
 from angee.decisions.signals import decision_answered
 from angee.workflows.states import RunStatus
+from angee.workflows.testing.concurrency import in_connection
 from angee.workflows.testing.drivers import decide, run_until
 from angee.workflows_celery.testing import deliver_decision_wakes
 from angee.workflows_checklists.refresh import ChecklistRunBusy
@@ -38,15 +39,6 @@ pytestmark = [
     pytest.mark.django_db(transaction=True),
     pytest.mark.skipif(connection.vendor != "postgresql", reason="Real PostgreSQL row locks are required."),
 ]
-
-
-def in_connection(fn: Any, *args: Any) -> Any:
-    """Run a worker on its own connection and close it even after a failed assertion."""
-    close_old_connections()
-    try:
-        return fn(*args)
-    finally:
-        connections.close_all()
 
 
 def _runs(survey: Any) -> list[Any]:
@@ -127,14 +119,16 @@ def test_a_second_refresh_of_a_record_waits_for_the_first(world: Any) -> None:
 
 def test_a_refresh_leaves_a_run_whose_lock_is_held_and_a_later_one_ends_it(world: Any) -> None:
     survey = world.survey()
-    waiting, decision = _waiting_on_its_question(survey)
+    refresh(Survey._meta.label, survey.pk)
+    (earlier,) = _runs(survey)
     with system_context(reason="tests.workflows_checklists.revise"):
         Survey.objects.filter(pk=survey.pk).update(title="Harbour survey, second edition")
     held, release = Event(), Event()
 
     def hold() -> None:
         # What a step at work looks like to anyone else: the run's lock is taken.
-        with transaction.atomic(), WorkflowRun.objects.lock_run(waiting.pk):
+        with transaction.atomic(), WorkflowRun.objects.lock_run(earlier.pk) as locked:
+            assert locked is not None
             held.set()
             assert release.wait(20)
 
@@ -144,23 +138,23 @@ def test_a_refresh_leaves_a_run_whose_lock_is_held_and_a_later_one_ends_it(world
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         holding = pool.submit(in_connection, hold)
-        starting = pool.submit(in_connection, start)
-        # The task raises without waiting for the lock, which is what makes its worker try again.
-        with pytest.raises(ChecklistRunBusy):
-            starting.result(timeout=30)
-        assert not release.is_set()
-        release.set()
+        try:
+            starting = pool.submit(in_connection, start)
+            # The task retries while the earlier run is still locked.
+            with pytest.raises(ChecklistRunBusy):
+                starting.result(timeout=30)
+            assert not holding.done()
+        finally:
+            release.set()
         holding.result(timeout=20)
     first, second = _runs(survey)
-    assert first.pk == waiting.pk and first.status == RunStatus.WAITING
+    assert first.pk == earlier.pk and first.status == RunStatus.RUNNING
     assert second.input["items"][0]["revision"] != first.input["items"][0]["revision"]
 
     refresh(Survey._meta.label, survey.pk)
-    first.refresh_from_db()
-    decision.refresh_from_db()
-    assert first.status == RunStatus.CANCELED
-    assert not decision.is_open and decision.verdict == []
-    assert len(_runs(survey)) == 2
+    assert [(run.pk, run.status) for run in _runs(survey)] == [
+        (first.pk, RunStatus.CANCELED), (second.pk, RunStatus.RUNNING),
+    ]
 
 
 def _a_question_asked_on_a_basis_then_another_change(world: Any) -> tuple[Any, Any, Any]:
@@ -219,6 +213,8 @@ def test_an_answer_given_while_its_run_is_being_cancelled_is_refused(world: Any)
 
 def test_a_refresh_leaves_a_run_whose_question_is_being_answered(world: Any) -> None:
     survey, run, decision = _a_question_asked_on_a_basis_then_another_change(world)
+    # Without checker access, ending the old run must withdraw its question.
+    delete_relationship(RelationshipTuple(to_object_ref(survey), "checker", to_subject_ref(world.workflow)))
     held, release = Event(), Event()
 
     def hold() -> None:
@@ -234,15 +230,24 @@ def test_a_refresh_leaves_a_run_whose_question_is_being_answered(world: Any) -> 
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         holding = pool.submit(in_connection, hold)
-        starting = pool.submit(in_connection, start)
-        with pytest.raises(ChecklistRunBusy):
-            starting.result(timeout=30)
-        assert not release.is_set()
-        release.set()
+        try:
+            starting = pool.submit(in_connection, start)
+            with pytest.raises(ChecklistRunBusy):
+                starting.result(timeout=30)
+            assert not holding.done()
+        finally:
+            release.set()
         holding.result(timeout=20)
-    run.refresh_from_db()
     decision.refresh_from_db()
-    assert run.status == RunStatus.WAITING and decision.is_open
+    assert [(row.pk, row.status) for row in _runs(survey)] == [(run.pk, RunStatus.WAITING)]
+    assert decision.is_open
+
+    refresh(Survey._meta.label, survey.pk)
+    decision.refresh_from_db()
+    survey.refresh_from_db()
+    assert [(row.pk, row.status) for row in _runs(survey)] == [(run.pk, RunStatus.CANCELED)]
+    assert not decision.is_open and decision.verdict == []
+    assert survey.title == "Harbour survey, second edition" and survey.owner_name == ""
 
 
 def test_no_edit_lands_between_testing_an_answer_and_applying_it(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:

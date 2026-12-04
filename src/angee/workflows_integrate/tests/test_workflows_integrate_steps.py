@@ -67,9 +67,9 @@ class WorkerLost(BaseException):
 
 
 @pytest.fixture
-def cycle(execution, register_step, monkeypatch):
+def cycle(celery_execution, register_step, monkeypatch):
     """A real owner-scoped bridge with deterministic bounded transport."""
-    administrator, sent = execution
+    administrator, sent = celery_execution
     bridge = make_integration("workflow-stream", model=SyncCycleTestBridge)
     extracted, applied, rescanned, declared, closed = [], [], [], [], []
     local_keys = set()

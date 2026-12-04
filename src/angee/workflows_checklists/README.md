@@ -150,9 +150,9 @@ statement, before any lock is taken. That statement only decides whether to
 take the lock: everything a refresh acts on is read again under it. Otherwise
 the task:
 
-1. cancels every run of the record still open at another token, whatever it is
-   doing, which withdraws its questions; outside the principal's reach it
-   cancels every open run and starts none;
+1. lets earlier runs [keep open questions for a run at the current token](#limits)
+   and attempts to cancel the other runs still open at earlier tokens. Outside
+   the principal's reach it attempts to cancel every open run and starts none;
 2. starts nothing while a run for the record's current token is open;
 3. otherwise starts one run carrying the items whose latest result is not at
    the current token, as the workflow's principal;
@@ -162,10 +162,10 @@ So a repeated call is harmless and an item recorded another way at the current
 token is left out. A record that returns to earlier content is run again once
 no run for that content is open.
 
-A run at another token is left alone while one of its steps is at work, while
-its question is being answered, or while it holds an answer its step has not
-applied yet. The task then fails and its worker tries it again after 5, 15 and
-45 seconds; the last falls after an item step's time limit.
+When refresh attempts to cancel a run, it leaves the run open while one of
+its steps is at work, while its question is being answered, or while it holds
+an answer its step has yet to apply. The worker retries the task after 5, 15
+and 45 seconds. The last retry falls after an item step's time limit.
 
 A resolution must converge: called again on unchanged facts it writes nothing.
 An item that `ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS` runs (default 10) started
