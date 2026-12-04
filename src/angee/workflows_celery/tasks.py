@@ -49,8 +49,7 @@ def wake_records(content_type_id: int, object_id: int) -> int:
 
 
 @shared_task(name=TICK_TASK)
-def tick(timestamp: int | None = None) -> dict[str, int]:
+def tick() -> dict[str, int]:
     """Recover due rows on the shared worker, using the database clock."""
-    del timestamp
     with task_lock(LockKey("workflows", ("tick",))) as acquired:
         return executor.tick() if acquired else {}
