@@ -129,9 +129,6 @@ export function formSections(
   if (groups.filter((group) => group.lines).length > 1) {
     throw new Error("A form declares its editable lines in one group.");
   }
-  if (groups.some((group) => group.lines && group.pane !== undefined)) {
-    throw new Error("A form's editable lines group cannot also be a pane.");
-  }
   const sections: FormSectionModel[] = groups.flatMap((group, index) => {
     if (!displays(group)) return [];
     if (group.fields.length === 0 && group.content === undefined && !group.lines) return [];

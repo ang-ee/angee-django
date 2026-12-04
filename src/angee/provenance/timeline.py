@@ -8,11 +8,32 @@ from typing import Any
 from django.apps import apps
 from django.db import models
 from django.db.models.functions import Cast
+from django.utils.translation import gettext as _
 from rebac import SubjectRef, resolve_subjects
 
 from angee.provenance.contrib.angee.history import HistoryDocumentMixin, record_history
 from angee.timeline.kinds import Presentation, RecordIdentity, TimelineKind
 
+
+def what_happened(action: str, activity: str) -> str:
+    """Say one change in a reader's words: what was done to the record, and by what kind of work.
+
+    The line's own actor says who, so a person's edit reads "Edited" beside
+    their name. Work no person did says what did it.
+    """
+
+    created, updated, deleted = {
+        "manual": (_("Created"), _("Edited"), _("Deleted")),
+        "run": (_("Created by a workflow"), _("Changed by a workflow"), _("Deleted by a workflow")),
+        "import": (_("Created from an import"), _("Updated from an import"), _("Removed by an import")),
+        "pull": (_("Synced in"), _("Synced in"), _("Removed by a sync")),
+        "push": (_("Synced out"), _("Synced out"), _("Synced out")),
+        "merge": (_("Merged"), _("Merged"), _("Merged away")),
+        "revert": (_("Restored by a revert"), _("Reverted"), _("Removed by a revert")),
+        "seed": (_("Installed"), _("Updated by an install"), _("Removed by an install")),
+        "system": (_("Created automatically"), _("Updated automatically"), _("Removed automatically")),
+    }.get(str(activity), (_("Created"), _("Changed"), _("Deleted")))
+    return str({"C": created, "U": updated, "D": deleted}.get(str(action), updated))
 
 class ChangeKind(TimelineKind):
     id = "provenance.change"
@@ -51,9 +72,7 @@ class ChangeKind(TimelineKind):
         labels = {value: str(resolved.get(actor, actor)) for value, actor in actors.items()}
         return {
             row.pk: Presentation(
-                f"{row.get_action_display()} · {row.get_activity_display()}",
-                row.reason_display,
-                labels.get(row.actor_ref, ""),
+                what_happened(row.action, row.activity), row.reason_display, labels.get(row.actor_ref, ""),
             )
             for row in rows
         }

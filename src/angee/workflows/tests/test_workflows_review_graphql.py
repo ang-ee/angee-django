@@ -164,6 +164,12 @@ def test_record_timeline_reads_the_asking_run_and_its_question(schema, linked_de
     entry = data["record_timeline"]["records"][0]
     assert data["record_timeline"]["open_decision_count"] == 1
     assert entry["runs"][0]["id"] == run.sqid
+    # A run's workflow name is the run's own fact, read with the run, as its name carries it.
+    named = """query($records: [TimelineRecordInput!]!) {
+      record_timeline(records: $records) { records { runs { id display_name workflow_name } } }
+    }"""
+    [listed] = result_data(execute_schema(schema, named, inputs, user=owner))["record_timeline"]["records"][0]["runs"]
+    assert listed["workflow_name"] == run.workflow_name and listed["display_name"].startswith(run.workflow_name)
     node = graph_nodes(entry["runs"][0])[0]
     assert node["plan"] == "current"
     assert node["step_run"]["hold"] == "decision"

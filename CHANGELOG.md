@@ -16,6 +16,421 @@ live in code docstrings.
   [retained schema](src/angee/knowledge_graph_pgvector/README.md#database-and-migration-ownership)
   before running the host's `makemigrations` and `migrate`.
 
+- `@angee/decisions`: **A dependent narrows the decisions inbox and adds to
+  its toolbar.** A mounted inbox took only its menu's static view, so an app
+  could not scope it by a choice the person made on the page. The inbox now
+  renders `decisions.inbox#toolbar` children beside its filter. It also combines
+  each `decisions.inbox#scope` child's filter into its list's base filter: the
+  child is a `DecisionInboxScope`, which takes the route search and returns a
+  filter or nothing. A toolbar picker that writes a search key and a scope that
+  reads it narrow every preset and the filter box.
+- `angee.workflows`: **A record's timeline keeps a line per subject of a
+  workflow.** Finished runs folded under the newest run of their workflow, so a
+  mail read as two sources by one workflow showed one line, and its text's "No
+  invoice found" hid its attachment's "found the bill". A finished run now folds
+  under the newest run of its workflow on the same subject; subjectless runs
+  still share one line.
+- `@angee/messaging`, `@angee/ui`: **The Message form's sections are named and
+  an attachment opens in the file panel.** The status, the tags, the reader, the
+  Content pane and the Envelope pane are children of `messaging.Message#sections`
+  (`messaging.status`, `messaging.tags`, `messaging.reader`, `messaging.content`,
+  `messaging.envelope`; `messageSections`), so an app hides one under its
+  condition as it adds its own; `messageRecordTabs` is gone with the Messages
+  page's second copy of the Content tab. The reader opens an attachment where the
+  page opens a file it references, through the new `useBesideOpener` (the
+  chatter owner `useOpenBeside` now composes): the record's 45% File drill-in,
+  else inline beside the body as before. **Consumer action:** a test or story
+  that renders the Message form composes `messageSections` into its containers.
+- `angee.resources`, `angee.workflows`, `angee.base.testing`, stack templates:
+  **Declarations are refused before a load, without the database.** A workflow
+  that its install refused (a map fed an untyped list; a step key no addon
+  registers) was found only by provision, after the chain had stopped the
+  services. The `resources` system check reads every installed addon's declared
+  rows and hands each resource class its groups
+  (`AngeeResource.check_declarations`, `DeclarationReading`); a query raises
+  `DatabaseRequired` and becomes `resources.W001`. Workflow definitions run their
+  publication path, with an awaited workflow's outcomes read from its declaration
+  (`resolve_await_contracts`, now shared with publication): `workflows.E003` in
+  the install's words, `workflows.W001`/`W002` for an await or a configuration row
+  the addons do not declare. `python -m angee.base.testing.host <addon>
+  --checks-only` runs it in a lane; framework stacks run it as the
+  `declaration-check` job between `deps` and `py-sync`, skipped while a dependency
+  or composition change is pending. **Consumer action:** an existing framework
+  stack adds the job to its `angee.yaml` and points `py-sync` at it.
+- `angee.integrate`, `angee.knowledge_integrate_notion`: **A child record link
+  opens its root's page.** A mapping that keeps an aggregate's parts as child
+  links (`RecordLink.objects.observe(stream, key, parent=root)`) gave them keys
+  such as `<page id>:<part>`, which Notion's `source_url` read as a page id
+  and failed on, so the Sources pane of a record bound through a child link
+  could not render. `RecordLink.root_link` names the aggregate's root (its
+  parent, or the link itself); Notion builds the URL from it, and the stream
+  driver's re-read of due failures uses it instead of its own copy of the rule.
+  A child link without a label of its own reads as its root's page.
+- `angee.checklists`, `angee.workflows_checklists`, `@angee/checklists`: **A
+  closed record keeps the checks it was decided on.** A posted bill's token
+  moves on posting and the record is no longer checked, so every check read
+  "This changed after it was checked … Not settled" for ever.
+  `ChecklistMixin.checklist_closed_expression()` (default: no record is
+  closed) marks a record whose results are history: the status rule reads
+  them as recorded, not against its token, and the assessment and the
+  GraphQL type say `closed`. The bridge defines it for its subjects as "not in
+  `checklist_sweep_records()`", so a record its model no longer offers keeps
+  its last results. The record section says "The checks it was decided on".
+  **Consumer action:** a typed `ChecklistFields` fixture, and a row's
+  `checklist` read by `checklistFromRow`, carries `closed`.
+- `angee.tags`: **A reader who cannot tag sees only the tag categories that
+  hold a tag.** The record tags widget showed every category's picker, empty
+  ones included, also read-only, so a record shown to a reader opened on a
+  block of empty headings. Without the right to tag (the read widget, no
+  write, a view-as preview) it shows the categories that hold a tag, the
+  uncategorised tags if any, and nothing when the record holds none.
+- `angee.workflows_checklists`: **A record says whether its checks are under
+  way.** `ChecklistRunSubject.checklist_in_flight()` and, for a page,
+  `checklist_in_flight_page(records)` answer `running` while a check run is
+  open, `pending` when none is but the record is offered and an item has no
+  result at its token (the scheduled sweep starts that run within a
+  minute), and nothing otherwise. A page costs two reads. Between one run
+  and the next a reader is told the checks are being run, not that they are
+  unsettled.
+- `angee.decisions`, `angee.workflows`, `angee.workflows_checklists`: **An
+  unchanged open question survives a new check run.** When a record's token
+  moved, the bridge cancelled its run, which withdrew the open question, and
+  the next run asked the same question again: the person lost the question
+  they had open and got a new mail for it. `Decision.asks_the_same(request)`
+  says whether an open question asks exactly what a request would; a step can
+  take over an open question another step waits on (`ctx.ask(...,
+  adopt=decision)`), and a run that ends no longer withdraws a question a
+  step of another open run waits on. The bridge keeps an earlier run that
+  waits on a question while a run at the current token is open or starting;
+  that run's item takes the question over when it is unchanged, or withdraws
+  it once when it asks something else or nothing, and the earlier run is then
+  cancelled. Only the newest run waiting on a question applies its answer.
+- `angee.workflows`: **A workflow can say a result is not a plain success.**
+  A result entry of the declaration takes `reads_as`: `success` (the
+  default), `neutral` when nothing came of the run, `attention` when it ended
+  well but leaves something to look at. Publication freezes it beside the
+  outcome labels (`outcome_reads_as` in the published document, only when not
+  every result is a success), the run reads it as `outcome_reads_as`, and its
+  badge takes the tone wherever a record's runs are shown: the timeline, the
+  Links group and the run status cell (`runOutcomeTone`). A succeeded run that
+  created nothing no longer shows green.
+- `angee.workflows`: **A record's Links fold its replaced runs for every
+  reader.** The Runs group folded a finished run under a newer one of the
+  same workflow by the workflow's name, read through the run's version; a
+  reader who may not read the workflow got nothing there, each run fell back
+  to its own dated name and nothing folded ("Checks" five times on a bill).
+  The run now carries its workflow's name as a fact of its own,
+  `WorkflowRun.workflow_name` and `workflow_name` on its GraphQL type, which
+  a reader of the run reads as its name already shows it; the group lists and
+  folds by it.
+- `angee.workflows`, `angee.workflows_checklists`: **A run its record starts
+  by itself has its own origin.** `RunOrigin.RECORD` ("record") marks a run
+  the subject record's own owner starts for it with no person asking;
+  `WorkflowRun.objects.start(..., by_record=True)` sets it, takes a subject
+  and no other cause, and the origin's check constraint holds it to that. The
+  checklist bridge starts its runs so, where they read "Started manually by
+  <the check workflow's user>"; the timeline says "Started automatically for
+  this record". A continuation now reads "Continued from an earlier run" in
+  place of naming the actor it runs as. **Host action:** the origin's choices
+  and its check constraint change, so the host authors a migration.
+- `angee.workflows`: **A map item no worker has claimed yet is named by its
+  item.** A row gets its input when it is claimed, so a planned item row
+  had none and read as its body's label and position ("Checklist item 2").
+  It is now named from its map's admitted item, which is its input when its
+  body takes the item as it is; execution is unchanged.
+- `angee.workflows`: **A retryable database failure is told to a reader in
+  the engine's words.** A step that failed on a canceled statement, a
+  deadlock or an unavailable lock kept the driver's text as its
+  reader-facing error, so a record's list of runs read "Failed: canceling
+  statement due to statement timeout". The reader is now told "The database
+  took too long to answer." or "Records this step needs were in use."
+  (`RETRYABLE_REASONS`); the driver's text stays on the attempt, for whoever
+  operates the run.
+- `angee.workflows_checklists`: **A refresh of one record honours the
+  records its model offers.** `checklist_sweep_records()` narrowed only the
+  sweep; a refresh of one record started a run whatever it said, so a
+  refresh asked for while a record was offered and run after it left (a
+  draft since posted) checked it again. It now starts no run and records
+  nothing for a record its model leaves out; a run open at another token is
+  still ended.
+- `angee.workflows`: **A run's name gives its start in the reader's time
+  zone.** `WorkflowRun.__str__` printed the stored UTC instant ("Checks ·
+  2026-12-03 14:12") beside local times on the same page; it now uses the
+  active time zone.
+- `angee.workflows`: **A step can say how long its DATABASE body waits for a
+  row lock.** `Step.lock_timeout` sets PostgreSQL's `lock_timeout` for the
+  body beside its statement limit; unset, a body waits as long as a
+  statement may run, as before. A wait that runs out is a failure the step
+  may retry (SQLSTATE 55P03), so a body that contends for a widely shared
+  lock retries after a few seconds instead of spending its whole statement
+  limit on every attempt.
+- `angee.jobs`: **Every task body runs inside one evaluator scope.** A task
+ had no REBAC evaluator scope unless its code opened one, so the permission
+ reads of any task that forgot compiled the whole policy each time. The
+ jobs addon now opens a scope around every task through Celery's
+ `task_prerun` and `task_postrun`, eager application included, and keeps a
+ scope that is already current. No task class changes, and jobs and
+ provenance stay independent. A scope keeps what it decided until it ends:
+ a task that walks many records or readers still opens a fresh one for
+ each, as the trigger drain, the checklist sweep and the decision mail do.
+- `angee.base`, `angee.workflows`, `angee.workflows_checklists`,
+ `angee.decisions_messaging`, `angee.messaging`,
+ `angee.knowledge_integrate_notion`: **A reader's work outside a request
+ opens its evaluator scope.** A task has no REBAC
+ evaluator scope, and an empty `contextvars.Context` drops the caller's, so
+ each read there compiled the whole policy. A unit that reads as another
+ actor than its caller now opens a fresh scope each time: a trigger's
+ admission, a record's checklist refresh, each person's decision mail, a
+ message's declared delivery admission and the Notion binding pass. Work
+ that continues its caller's keeps the caller's scope through the new
+ `angee.base.permissions.ensure_evaluator_scope`: enabling a trigger,
+ revoking its grant, and a step body, where the runner uses it in place of
+ its own copy of the rule. On the test policies a
+ decision mail to two people takes a tenth fewer statements of a sixth less
+ text, a checklist refresh's largest statement is less than half its size
+ and a trigger admission's statements are a third smaller in total, for a
+ few more small reads.
+- `angee.workflows`: **A ready step is sent once, not again at every commit
+ of its run.** Every release of a run's lock sent every ready row of that
+ run, whether or not a copy was already queued, because a copy that finds
+ its run at work elsewhere is dropped and relied on that re-send. A map of
+ many items was therefore sent whole each time one item settled, and a
+ slow queue filled with copies that found nothing to do: thousands of
+ tasks for a few hundred steps, with every other task waiting behind them.
+ A lock scope now notes its runs' ready rows as it takes the lock and
+ sends, at commit, only the rows it made ready and the ones whose copy is
+ older than the recovery interval. A copy that finds its run at work hands
+ its delivery back on the row (`StepRunQuerySet.return_delivery`) and looks
+ once more, so the holder's commit sends that row again. The tick's
+ recovery and its allowance are unchanged.
+- `angee.checklists`, `angee.workflows_checklists`: **A list of records
+  reads its checklist details once per page.** The node projection read the
+  page's statuses in one statement, but then resolved each row's cited
+  records and asked each row what its items wait on, a handful of statements
+  per row. Both are now read once for the page, and only when the query
+  selects `items.evidence` or `items.waiting`; a list that shows statuses
+  alone costs the one assessment statement. `ChecklistMixin` gains
+  `checklist_waiting_page(records, actor=...)`, which the bridge answers for
+  a whole page in a flat number of statements.
+- `angee.workflows_checklists`, `angee.checklists`: **A check reads before
+  it takes its record's lock.** The record's lock is its owner's and may be
+  wider than the record. An asking item computed its question's basis after
+  recording had taken that lock, an answering item took it before testing
+  that the question still stands, and the recorder checked a finding's
+  evidence under it. All three now read first. An answering item compares
+  the record's content token under the lock with the one its test read and
+  tests again there only if it moved, so an edit that lands while an answer
+  is being tested wins and the answer ends `stale`, where it used to wait
+  for the answer to be applied.
+- `angee.workflows`, `angee.workflows_checklists`: **A check that only ran
+  out of attempts is run again, not recorded.** A checklist item whose step
+  timed out or could not take a lock three times was collected as a failed
+  item like any other, recorded as "This item could not be checked." at the
+  record's token, and never tried again. A step that fails for good on a
+  failure it may retry now says so on its row (`StepRun.failed_transiently`)
+  and a map passes it on (`MapItem.transient`). `checklist_unchecked`
+  records nothing for such an item, so the next refresh of the record runs
+  it again, and the starter's limit of runs still ends one that never gets
+  through. A failed step's stored output gains `"transient": true` in that
+  case only.
+- `angee.checklists`: **The status rule checks each result's `read` and no
+  longer states part of it itself.** It used to check the record's
+  `target_read` once per record and, per result, `NOT EXISTS` over the
+  `evidence_hidden` scope, after proving that the effective policy still
+  read `target_read - evidence_hidden` (`read_decomposes`). Writing the
+  exclusion itself hid from the REBAC library that the evidence's read sits
+  under two exclusions, so the library compiled all of it for every result,
+  and it put the rule outside the library's guarantee that a stale fact may
+  deny and never grant. `read_decomposes`, the record gate and the
+  `target_read` and `evidence_hidden` scopes are removed; the policy file is
+  unchanged. Assessments, the checklist filters and the counts read the same
+  statuses from a smaller statement.
+- `angee.workflows_checklists`: **A completed checklist is announced again
+  once its check run has ended.** The checklist owner announces when the
+  last result commits, which in a check run is inside a step: receivers were
+  told while the run was still open and what its workflow `blocks` was still
+  blocked, and nothing told them again. The bridge now receives the engine's
+  `run_state_changed` and, when the root run of a subject's check workflow
+  ends, asks the owner to announce through `announce_completion`. A receiver
+  whose work waits for the run returns the first time and acts the second; a
+  run that ends with the checklist incomplete announces nothing.
+- `angee.decisions`, `angee.workflows`, `angee.workflows_checklists`: **A
+  declared decision method can say what its caller needs.** A model names a
+  guard for a method in `DecisionTargetMixin.decision_guards`: a method with
+  the same arguments that only reads, runs as the caller and refuses by
+  raising with a sentence written for that person. `RecordActions.guard`
+  asks it without doing the act; `apply_proposals` asks it before it writes
+  anything, and the checklist bridge asks it when an answer is given, as the
+  person answering. A checklist answer whose method would refuse that person
+  is now refused with the guard's sentence and its question stays open,
+  where it used to be taken, spent and left its item not checkable. Asking a
+  question tests nobody. `decisions.E001` to `E003` check the declarations.
+- `angee.workflows_checklists`, `angee.workflows`: **A check question about a
+  record that extends another model's table can be answered.** The test made
+  when an answer is given read the run's generic subject, which for such a
+  record is the parent row and has no item rules, so every answer raised
+  `AttributeError`. It now reads the record as the workflow's declared model,
+  through the new `WorkflowRun.declared_subject()`, which reprocessing uses
+  too. The bridge's tests gain a subject that extends a typed parent. The
+  README states what an action that calls a declared method does when the
+  method refuses the person who answered: the item fails and is recorded as
+  not checkable.
+- `angee.workflows_checklists`, `angee.checklists`: **A record outside its
+  check workflow's reach is not checked, and the log says so.** Where the
+  workflow's user could read a record but not record on it, every item of a
+  run failed, the run failed, and a run a minute followed until the cap; the
+  cap's own "could not be checked" result was refused too, so the record was
+  logged with a traceback every minute and never got a result. A refresh now
+  asks the checklist owner first, through the new
+  `ChecklistResult.objects.can_record(record)`, and for a record outside reach
+  starts nothing, records nothing and ends a run still open on it. The refresh
+  task logs one warning line for its record and a sweep one line with the
+  number of records it left out. `refresh_record` returns whether the record
+  was within reach.
+- `angee.checklists`: **A record's checks are one line on its timeline.** Each
+  recorded result was a line of its own, so one round of twenty checks filled a
+  timeline page and buried what else happened. The line is now the newest
+  result its reader may read: it counts the round's statuses in words and names
+  the checks that need attention, and every earlier result folds under it as a
+  count. A round of one result reads as that result. `ChecklistStatus`'s labels
+  are the words the checklist already shows a reader ("Worth a look", "Doesn't
+  match", "Not settled", "Not checked yet"), so the line and the checklist say
+  the same. The web fragment presents the kind as "Checks".
+- `angee.workflows`, `angee.workflows_checklists`: **A run's Progress lists
+  what was done, not its plumbing.** A mapping step whose items are listed is no
+  row of its own; it keeps one while it has no items yet or holds an error, a
+  note or a record itself. Every step row is named by `StepRun.label`, so a step
+  can say what it did: the checklist bridge's collecting step reads "3 checks
+  could not be completed" in place of its name.
+- `angee.workflows`: **An operator's step configuration survives a re-applied
+  declaration.** A changed workflow row used to install its draft over the stored
+  one, so a value an operator had set on a step in the editor (which model
+  reads, which agent answers) was gone at the next release, silently, and the
+  step fell back to its default. `install_definition` now remembers the draft a
+  declaration installed last (`Workflow.declared_draft`) and merges three ways
+  (`keep_operator_config`): a configuration key the operator set or removed is
+  kept on a step the declaration still has under the same key with the same
+  step; the declaration wins a key only where it now gives it another value
+  than before, and a key it stops setting goes. What was replaced, with a step
+  that is gone or is now another, is logged and kept as
+  `Workflow.declaration_notice` until a draft is next saved. Only configuration
+  is kept: the graph stays the declaration's. **Upgrade:** a host authors the
+  migration that adds the two columns to the workflow table. A workflow
+  installed before has no remembered declaration; at its first changed row the
+  stored keys the declaration does not set are kept, so choices made in the
+  editor survive the upgrade.
+- `angee.workflows_checklists`, `angee.checklists`: **A model's out-of-date
+  checklists are found by one sweep.** A caller that changed a row a content
+  token reads, and cannot say for which records, calls the class-level
+  `Model.refresh_checklists()`. After its commit one sweep reads every record's
+  token in one statement and refreshes only the records with a run open at
+  another token, or with no run open and an item without a result at the
+  current one. Requests made before a sweep begins share it (`ChecklistSweep`,
+  one internal row per subject model); sweeps of one model run one at a time
+  and stop at the worker's time budget. `checklist_sweep_records()` narrows the
+  records a sweep considers. The same sweep runs for every subject model once a
+  minute (`workflows_checklists.sweep_all`), which replaces a record owner's
+  own recovery of a lost refresh. `refresh_record` returns after one statement
+  when it has no run to end or start. Because the scheduled sweep starts runs
+  unasked, an item that runs keep leaving without a result at an unchanged
+  token (a run that fails as a whole, or is cancelled by hand) is recorded as
+  not checkable at the cap that already bounded `advanced` items;
+  `ANGEE_WORKFLOW_CHECKLIST_MAX_ADVANCES` is now
+  `ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS`. The checklist owner gains
+  `checklist_completion(rows)`: each record's token and whether every declared
+  item has a result at it, the token computed once per record. **Upgrade:** a
+  host authors the migration that creates `workflows_checklists.ChecklistSweep`;
+  an observer that refreshed every record on a change calls
+  `refresh_checklists()` instead, and a recovery task that did the same goes.
+- `angee.workflows`: **A record's Runs keep the current ones in sight.** The
+  Links tab's Runs group lists the newest run of each workflow and any run
+  still going; finished runs a newer one replaced fold under "N earlier runs",
+  as the record's timeline folds them.
+- `@angee/ui`, `angee.decisions`, `angee.provenance`: **A quoted field value
+  reads as on its form.** `FieldValue` shows a model field's value as a person
+  reads it: the related record by name as a link, a choice by its label, a date
+  in the reader's locale, an amount through the field's own widget with the
+  values beside it, a flag as yes or no. The decision card and History both use
+  it, History for its statement lines and for the before and after of a change;
+  the decisions fragment's `FactValue` and History's two formatters are gone,
+  so History no longer prints public ids, stored tokens or ISO dates.
+- `@angee/ui`: **A form places its lines tab.** A `lines` group may also be a
+  pane: `<Group lines pane="lines" label=…>` makes the editable lines that pane,
+  in the group's declared place among the form's pane groups, after the
+  saved-record tabs. A form that declares no lines group keeps them as its
+  first pane. The form surface reports the lines pane's id as `linesPane` in
+  place of `linesTrailing`.
+- `@angee/ui`, `angee.storage`: **A file opens beside the record.** Every
+  record view has a File drill-in in its context aside, showing one file in the
+  storage preview on the page the address names. A drill-in whose `target` sets
+  `references` takes `RecordReference` links to its model: a plain click opens
+  the record beside the view (`useOpenBeside`) and the link still names the
+  record's page. `FileBesideControl`, declared under a model's `#chrome`, is a
+  header control that opens the record's file and does so by itself on a first
+  visit. Reference rows in a pane and the Files group's rows open beside the
+  same way; `PaneRow` gains `onClick`, which runs before its link is followed.
+  `ChatterTabContent` gains `fill` and `width`; `setActiveTab` gains
+  `search` and `replace`; `CollapsiblePane` gains `size` and `resize`. A
+  drill-in that declares `width` keeps a width of its own beside the strip's,
+  each remembered in the browser as the person leaves it. The aside re-adopts
+  the address only when the path or its own keys change, so a form's tab
+  change no longer reopens a pane the person closed. `previewPage` is a
+  record search key.
+- `angee.workflows`, `angee.workflows_checklists`: **A run reads in words.**
+  A step row is named by `StepRun.label`, and by it everywhere a row's name
+  shows: what its step calls it from its input (the new `Step.row_label`), else
+  its node's label, never its key; a map item no step names is its map's label
+  and position. A checklist item's row is its check's own label, and its `done`
+  outcome reads "Checked". A run's line on a record's timeline is its outcome,
+  why it failed, or how far a mapped step is and what it waits on, such as
+  "3 of 5 done · Waiting for Ana Novak: Owner known"; the run type serves it as
+  `summary`. A finished run folds under the newest run of its workflow about
+  the record, shown as a count. The run type's `permissions` carries `write`.
+  **Upgrade:** a client or test that read a step row's `display_name` as its
+  node key reads its label now; recompose and regenerate SDL and codegen.
+- `angee.provenance`, `angee.workflows`: **An applied decision answer is its
+  giver's statement and cites the decision.** `StatementsMixin.save` takes
+  `statement_evidence`, cited by each statement the save asserts, and
+  `state_unchanged`, which asserts the aspects of the saved fields whether or
+  not a value changed. `apply_proposals` passes both, with the decision, when
+  the record it writes keeps statements, so a person's applied statement that
+  cites a decision is an override by that decision and one that cites nothing
+  is an edit by hand. The rows are normal-rank, as an edit's are. An applying
+  actor who is no person states nothing, as before. A reader who cannot read
+  the decision sees the statement without its citation.
+- `angee.decisions_messaging`, `angee.decisions`: **A decision mail prints a value
+  as a value and says where it came from on its own line.** The suffixes
+  "(correction)" and "(unverified)" are gone from values and table captions. Under
+  the facts the question part prints one line per origin, naming its facts: "Set by
+  a person: …" and "Not confirmed: …" (`fact_origins`, as `question.origins`;
+  `FactPacket.origins` for a product's own packet). "Set by a person" also covers a
+  value a person kept, which "correction" did not. `DecisionFact.authority_word` is
+  now `authority_note` and returns these phrases; the stored and served authority
+  values are unchanged. The card says the same words. The shipped samples describe
+  a venue booking and name no product's records. **Upgrade:** an override of the
+  question part or of a decision template shows the new lines once it prints
+  `question.origins`; reload resources to take the shipped rows.
+- `angee.workflows_checklists` (new), `angee.checklists`, `angee.decisions`, `angee.base`: **A record's
+  checklist items can run in one workflow run per content token.** A model
+  composes `ChecklistRunSubject`, names its check workflow and implements
+  `checklist_finding` (declared on `ChecklistMixin`), with `checklist_resolve`
+  and `checklist_question_basis` for items that settle themselves or ask a
+  person. The workflow is the engine's `map` over the items with the
+  `checklist_item` step as its body, and `checklist_unchecked` routed from the
+  map's `failed` outcome; the run reports every item's outcome. Each finding is
+  recorded against the token its run was started for through
+  `checklist_record(..., revision=)`, which locks the record through its lock
+  owner (`angee.base.models.persistence.lock_subject_of`), compares and raises
+  `StaleChecklistRevision`. An answer is applied as the person who gave it, and
+  refused when given if it changes a record that person may not write
+  (`Decision.action_record` names the record a chosen action changes).
+  `record.refresh_checklist()` starts a run for the items without a current
+  result, unless one is open for the current token, and cancels a run still
+  open at another one; refreshes of one record run one at a time. The checklist
+  owner sends `checklist_completed`
+  after commit when every declared item's latest result is at the current
+  token. No workflow ships with the addon; each record type declares its own
+  and grants its principal reach on its records.
 - `angee.base`, `angee.graphql`, `@angee/metadata`, `@angee/app`, `@angee/ui`: **A share
   relation is labelled beside its grant.** A `rebac_grantable` value may be a
   `RecordGrant(permission, gettext_noop("Label"))` (`angee.base.permissions`); a bare

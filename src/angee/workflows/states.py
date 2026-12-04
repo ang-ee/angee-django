@@ -23,6 +23,8 @@ class RunOrigin(models.TextChoices):
     WORKFLOW = "workflow", "Workflow"
     REPROCESS = "reprocess", "Reprocess"
     TRIGGER = "trigger", "Trigger"
+    RECORD = "record", "Record"
+    """Started by its subject record's own owner, for that record, with no person asking."""
 
 
 class RunStatus(models.TextChoices):

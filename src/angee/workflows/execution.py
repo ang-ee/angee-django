@@ -15,10 +15,11 @@ from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import OperationalError, connection, transaction
 from django.utils import timezone
-from rebac import actor_context, current_evaluator, evaluator_scope, generic_target, system_context
+from rebac import actor_context, generic_target, system_context
 from rebac.actors import is_sudo
 
 from angee.base.exceptions import exception_text
+from angee.base.permissions import ensure_evaluator_scope
 from angee.base.signals import publish_change
 from angee.provenance.context import changeset
 from angee.workflows.context import StepContext
@@ -29,7 +30,13 @@ from angee.workflows.states import (
     StepRunStatus,
 )
 from angee.workflows.steps import AttemptRecord, Fail, Retryable, StepMode, Superseded
-from angee.workflows.transactions import RETRYABLE_SQLSTATES, database_timeout, isolate_failure, sqlstate
+from angee.workflows.transactions import (
+    RETRYABLE_REASONS,
+    RETRYABLE_SQLSTATES,
+    database_timeout,
+    isolate_failure,
+    sqlstate,
+)
 
 logger = logging.getLogger(__name__)
 TICK_CANDIDATE_LIMIT = 1000
@@ -162,11 +169,14 @@ class WorkflowExecutor:
         each exception type along its cause chain, and its stacktrace keeps the trace.
         """
         retry_reason = failure.reader_reason if isinstance(failure, Retryable) else ""
-        database_retryable = isinstance(failure, OperationalError) and sqlstate(failure) in RETRYABLE_SQLSTATES
+        database_reason = (
+            RETRYABLE_REASONS.get(sqlstate(failure) or "") if isinstance(failure, OperationalError) else None
+        )
         return AttemptRecord.failure(
-            retry_reason or exception_text(failure), diagnostic_error=exception_text(failure, diagnostic=True),
-            timed_out=not database_retryable and isinstance(failure, limits.timeout_errors), retry_reason=retry_reason,
-            retryable=database_retryable or isinstance(failure, Retryable),
+            retry_reason or database_reason or exception_text(failure),
+            diagnostic_error=exception_text(failure, diagnostic=True),
+            timed_out=database_reason is None and isinstance(failure, limits.timeout_errors), retry_reason=retry_reason,
+            retryable=database_reason is not None or isinstance(failure, Retryable),
             stacktrace=traceback.format_exc(),
         )
 
@@ -180,9 +190,12 @@ class WorkflowExecutor:
         try:
             with (
                 database_timeout(ctx.step.timeout) if database else nullcontext()
-            ), (transaction.atomic() if database else nullcontext()), actor_context(ctx.actor), (
-                evaluator_scope() if current_evaluator() is None else nullcontext()
-            ), changeset(
+            ), (
+                database_timeout(ctx.step.lock_timeout, setting="lock_timeout")
+                if database and ctx.step.lock_timeout is not None else nullcontext()
+            ), (
+                transaction.atomic() if database else nullcontext()
+            ), actor_context(ctx.actor), ensure_evaluator_scope(), changeset(
                 fresh=True, activity="run", origin=ctx.run,
             ) as failed:
                 if is_sudo():

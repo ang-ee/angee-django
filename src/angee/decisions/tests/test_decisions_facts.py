@@ -196,12 +196,12 @@ def test_the_facts_run_in_order_plain_runs_together_and_each_table_alone():
 
 
 @pytest.mark.parametrize("authority", list(FactAuthority))
-def test_every_authority_has_its_word(authority):
-    """Every member, so a new one fails here until it has its word; only the source's value goes unmarked."""
+def test_every_authority_has_its_note(authority):
+    """Every member, so a new one fails here until it has its phrase; only the source's value has none."""
 
-    word = _fact("Amount", "1", authority=authority).authority_word
-    assert (word == "") is (authority is FactAuthority.SOURCE)
-    assert word in {"", "correction", "unverified"}, "the words the card says (context.correction, unverified)"
+    note = _fact("Amount", "1", authority=authority).authority_note
+    assert (note == "") is (authority is FactAuthority.SOURCE)
+    assert note in {"", "Set by a person", "Not confirmed"}, "what the card says (context.correction, unverified)"
 
 
 def test_a_plain_fact_stores_no_columns_and_a_context_stored_before_tables_still_validates():

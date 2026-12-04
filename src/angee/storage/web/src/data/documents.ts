@@ -108,6 +108,9 @@ export const StorageFileAttachments = graphql(`
   }
 `);
 
+/** One file attached to a record, as the record's Files group lists it. */
+export type RecordFileAttachment = DocumentType<typeof StorageRecordFiles>["record_files"]["attachments"][number];
+
 /** A stored file, independently fetched for preview by its public id. */
 export type StorageFile = NonNullable<
   DocumentType<typeof StorageFileById>["files_by_pk"]

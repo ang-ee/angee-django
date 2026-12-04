@@ -57,6 +57,9 @@ src/angee/decisions/tests/test_decisions_lifecycle.py
 src/angee/decisions/tests/test_decisions_concurrency.py
 src/angee/decisions_messaging/tests/test_decisions_messaging_concurrency.py
 src/angee/checklists/tests/test_checklists.py
+src/angee/checklists/tests/test_checklists_concurrency.py
+src/angee/workflows_checklists/tests/test_workflows_checklists.py
+src/angee/workflows_checklists/tests/test_workflows_checklists_concurrency.py
 src/angee/calendar/tests/test_calendar_concurrency.py
 src/angee/brandkit/tests/test_brandkit_concurrency.py
 src/angee/messaging_templates/tests/test_messaging_templates_concurrency.py

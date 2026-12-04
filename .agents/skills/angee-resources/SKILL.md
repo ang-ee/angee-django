@@ -185,6 +185,9 @@ new file and rows; `resources load` creates the rows and a second run reports 0 
 0 updated (the idempotency proof; a grants file reports only `skipped`). Commands and root:
 [composition and schema](../../../docs/checks.md#composition-and-schema).
 
+- In a lane, any addon's declarations: `uv run --locked python -m angee.base.testing.host <addon> --checks-only`
+  runs the `resources` system check, every declared row as its resource class's load would refuse it, without a
+  database ([checks](../../../docs/checks.md#python-and-composition-contracts)).
 - In a lane (jj workspace: no host, database or JS install): focused pytest against the
   `angee.resources.testing` ledger ([source-addon test models](../../../docs/checks.md#source-addon-test-models)),
   `src/angee/resources/tests/test_catalogue_trait.py`, ruff and mypy on touched files ([Python contracts](../../../docs/checks.md#python-and-composition-contracts)).

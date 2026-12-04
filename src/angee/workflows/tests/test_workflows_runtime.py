@@ -24,6 +24,7 @@ from angee.base.models.locks import StaleRevisionError
 from angee.iam.testing import create_user
 from angee.jobs.testing import capture_task_sends
 from angee.workflows import models as models_module
+from angee.workflows import transactions as transactions_module
 from angee.workflows.definition import Definition, DefinitionInvalid
 from angee.workflows.delivery import CeleryScheduler, execute
 from angee.workflows.managers import StepAttemptQuerySet, StepRunQuerySet, WorkflowRunManager
@@ -905,6 +906,32 @@ def test_retryable_database_failure_records_attempt_and_schedules_retry(executio
     attempt = StepAttempt.system_queryset().get(step_run=step_run)
     assert attempt.result == "failed" and "Transient database failure" in attempt.error
     assert Workflow.system_queryset().get(pk=workflow.pk).name != "Rolled back"
+
+
+@pytest.mark.parametrize("sqlstate", ["57014", "40P01", "55P03"])
+def test_a_retryable_database_failure_is_told_to_a_reader_in_the_engines_words(execution, register_step, sqlstate):
+    """The driver's text names statements and settings: it stays on the attempt, for whoever operates the run."""
+    actor, _ = execution
+    workflow = load_workflow(document("entry"), key=f"reader_words_{sqlstate}", actor=actor)
+    run = WorkflowRun.objects.start(workflow, actor=actor)
+
+    class Failing(Echo):
+        retry = RetryPolicy(max_attempts=1)
+
+        def run(self, ctx):
+            raise OperationalError("canceling statement due to statement timeout") from psycopg.errors.lookup(
+                sqlstate,
+            )("Injected failure.")
+
+    register_step(Failing)
+    step_run = StepRun.system_queryset().get(run=run)
+    assert runner.execute(step_run.pk)
+    retained = StepRun.system_queryset().get(pk=step_run.pk)
+    assert retained.status == StepRunStatus.FAILED
+    assert retained.output["error"] == transactions_module.RETRYABLE_REASONS[sqlstate]
+    assert retained.failure_reason == WorkflowRun.system_queryset().get(pk=run.pk).failure_reason
+    assert "canceling statement" not in retained.failure_reason
+    assert "canceling statement" in StepAttempt.system_queryset().get(step_run=step_run).error
 
 
 def test_soft_time_limit_records_timed_out_and_keeps_input(execution, register_step):

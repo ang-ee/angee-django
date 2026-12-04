@@ -279,7 +279,25 @@ jobs:
         if [ ! -f pnpm-lock.yaml ]; then
         pnpm install --lockfile-only --no-frozen-lockfile || exit; fi;
         exec pnpm install --frozen-lockfile
-{% endif %}{% endif %}
+{% endif %}
+
+  # Before the chain holds a service: every declared resource row, workflows among them,
+  # is checked as its load would check it, without the database. Only what the venv and
+  # the composition already carry can be checked here; a pending dependency or composition
+  # change skips it, and the load checks those rows itself.
+  declaration-check:
+{% include "../_shared/python-runtime.yaml.jinja" with pool_for_django="" %}
+    command:
+      - sh
+      - "-c"
+      - >-
+        if ! uv sync --locked --check >/dev/null 2>&1
+        || ! uv run --no-sync python manage.py compose --check >/dev/null 2>&1; then
+        echo "declaration-check: a dependency or composition change is pending; the load checks the declarations.";
+        exit 0; fi;
+        exec uv run --no-sync python manage.py check --tag resources --fail-level ERROR
+    depends_on: [deps]
+{% endif %}
 
   # A framework stack installs its slots editable even when it serves production:
   # its web build reads each fragment from the slot, where the fragment's tsconfig
@@ -299,7 +317,7 @@ jobs:
         exec "{{ job_dollar }}UV_PROJECT_ENVIRONMENT/bin/python" -m angee.platform_integrate_operator.preflight{% if effective_serve_mode == "production" and stack_flavor == "instance" %} --no-editable{% endif %}
         -- "{{ job_dollar }}ANGEE_DEPENDENCY_ACTION" "{{ job_dollar }}ANGEE_DEPENDENCY_REQUIREMENT"
     holds: &python-consumers [django{% for role in celery_roles|split:"," %}{% if role %}, celery-{{ role }}{% endif %}{% endfor %}]
-{% if stack_flavor == "framework" %}    depends_on: [deps]
+{% if stack_flavor == "framework" %}    depends_on: [declaration-check]
 {% endif %}
   compose:
 {% include "../_shared/python-runtime.yaml.jinja" with pool_for_django="" %}

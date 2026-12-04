@@ -605,11 +605,48 @@ def test_t19_database_result_error_preserves_final_body(execution, register_step
     assert Workflow.system_queryset().get(pk=workflow.pk).name == "Retained final write"
 
 
+def test_a_returned_delivery_leaves_a_row_someone_is_claiming(execution):
+    """Handing a delivery back waits a moment for the row, then leaves it and keeps the connection usable."""
+    actor, sent = execution
+    workflow = load_workflow(document("entry"), key="return_locked_row", actor=actor)
+    run = WorkflowRun.objects.start(workflow, actor=actor)
+    step_run = row(run)
+    locked, release = Event(), Event()
+
+    def claim_lock():
+        with transaction.atomic(), system_context(reason="test.concurrent_claim"):
+            StepRun.objects.filter(pk=step_run.pk).lock_if_supported().get()
+            locked.set()
+            assert release.wait(10)
+
+    def hand_back():
+        with system_context(reason="test.return_delivery"):
+            StepRun.objects.return_delivery(step_run.pk, wait=timedelta(milliseconds=100))
+            returned = row(run).dispatched_at != step_run.dispatched_at
+            # The connection is not left in a failed transaction or with the short lock timeout.
+            return returned, StepRun.objects.filter(pk=step_run.pk).count()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        claimant = pool.submit(in_connection, claim_lock)
+        assert locked.wait(5)
+        try:
+            assert pool.submit(in_connection, hand_back).result(timeout=5) == (0, 1)
+            assert row(run).dispatched_at == step_run.dispatched_at
+        finally:
+            release.set()
+        claimant.result(timeout=5)
+    assert hand_back() == (1, 1)
+    assert row(run).dispatched_at > step_run.dispatched_at
+
+
 def test_commit_dispatch_skips_a_locked_row_and_reserves_its_stamp_once(execution):
     """The adapter neither waits for a row lock nor reserves the same stamp twice."""
     actor, sent = execution
     workflow = load_workflow(document("entry"), key="dispatch_locked_row", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
+    # Its first copy is old enough to count as lost, so a scope that passes by would send another.
+    with system_context(reason="test.dispatch_locked_row"):
+        StepRun.objects.filter(run=run).update(dispatched_at=Now() - timedelta(seconds=61))
     step_run = row(run)
     with system_context(reason="test unreserved delivery"):
         rows = StepRun.objects.filter(pk=step_run.pk)
@@ -1141,6 +1178,6 @@ def test_io_settlement_stops_at_deadline_when_step_row_stays_locked(execution, r
         holder.result(timeout=5)
         assert pool.submit(in_connection, runner.reap).result(timeout=5) == 1
     assert bodies == [1]
-    assert row(run).output == {"error": "The attempt deadline expired."}
+    assert row(run).output == {"error": "The attempt deadline expired.", "transient": True}
     assert row(run).status == StepRunStatus.FAILED
     assert StepAttempt.system_queryset().get(step_run=step_run).result == "timed_out"

@@ -1,6 +1,6 @@
 // Checklist probes: a checked record and an evidence record with their own readers.
 // @rebac_package: checklistdemo
-// @rebac_schema_revision: 3
+// @rebac_schema_revision: 4
 
 definition checklistdemo/inspection {
     relation reader: auth/user
@@ -38,6 +38,25 @@ definition checklistdemo/notice {
 
     permission create = admin->member
     permission read = anonymous + authenticated + admin->member
+    permission write = writer + admin->member
+    permission delete = admin->member
+}
+
+definition checklistdemo/depot {
+    relation admin: angee/role // rebac:const=admin
+
+    permission create = admin->member
+    permission read = admin->member
+    permission write = admin->member
+    permission delete = admin->member
+}
+
+definition checklistdemo/shipment {
+    relation writer: auth/user
+    relation admin: angee/role // rebac:const=admin
+
+    permission create = admin->member
+    permission read = writer + admin->member
     permission write = writer + admin->member
     permission delete = admin->member
 }

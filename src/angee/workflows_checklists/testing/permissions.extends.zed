@@ -1,0 +1,11 @@
+// The survey's checklist results, as a consumer addon declares them.
+// @rebac_package: workflows_checklists_testing
+// @rebac_schema_revision: 1
+
+definition checklists/result {
+    relation survey: workflows_checklists_testing/survey // rebac:field=record
+    relation filing: workflows_checklists_testing/filing // rebac:field=record
+
+    permission target_read  = survey->read + filing->read
+    permission target_write = survey->write + filing->write
+}

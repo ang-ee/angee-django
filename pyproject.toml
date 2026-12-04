@@ -89,6 +89,7 @@ dependencies = [
     "angee-work==3.0.0",
     "angee-workflows==3.0.0",
     "angee-workflows-agents==3.0.0",
+    "angee-workflows-checklists==3.0.0",
     "angee-workflows-extraction==3.0.0",
     "angee-workflows-integrate==3.0.0",
     "angee-workflows-messaging==3.0.0",
@@ -116,7 +117,7 @@ dev = [
     {include-group = "checks"},
     "angee-base[testing]==3.0.0",
     "daphne>=4.0",
-    "django-zed-rebac[caveats]>=0.40.0,<0.41",
+    "django-zed-rebac[caveats]>=0.41.0,<0.42",
     "faker>=30.0",
     "hypothesis>=6.100",
     "html5lib>=1.1,<2",
@@ -222,6 +223,7 @@ angee-webforms-messaging = {workspace = true}
 angee-work = {workspace = true}
 angee-workflows = {workspace = true}
 angee-workflows-agents = {workspace = true}
+angee-workflows-checklists = {workspace = true}
 angee-workflows-extraction = {workspace = true}
 angee-workflows-integrate = {workspace = true}
 angee-workflows-messaging = {workspace = true}
@@ -315,8 +317,18 @@ name = "Integrate does not import workflows"
 type = "forbidden"
 source_modules = ["angee.integrate"]
 forbidden_modules = [
-  "angee.workflows", "angee.workflows_agents", "angee.workflows_extraction", "angee.workflows_integrate",
+  "angee.workflows", "angee.workflows_agents", "angee.workflows_checklists", "angee.workflows_extraction",
+  "angee.workflows_integrate",
   "angee.workflows_messaging", "angee.workflows_parties", "angee.workflows_posts",
+]
+
+[[tool.importlinter.contracts]]
+name = "The checklist run subject does not import the workflow engine"
+type = "forbidden"
+source_modules = ["angee.workflows_checklists.subjects"]
+forbidden_modules = [
+  "angee.workflows", "angee.workflows_checklists.models", "angee.workflows_checklists.refresh",
+  "angee.workflows_checklists.steps", "angee.workflows_checklists.tasks",
 ]
 
 [[tool.importlinter.contracts]]
@@ -324,7 +336,8 @@ name = "Checklists do not import workflows"
 type = "forbidden"
 source_modules = ["angee.checklists"]
 forbidden_modules = [
-  "angee.workflows", "angee.workflows_agents", "angee.workflows_extraction", "angee.workflows_integrate",
+  "angee.workflows", "angee.workflows_agents", "angee.workflows_checklists", "angee.workflows_extraction",
+  "angee.workflows_integrate",
   "angee.workflows_messaging", "angee.workflows_parties", "angee.workflows_posts",
 ]
 

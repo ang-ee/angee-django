@@ -55,6 +55,8 @@ from angee.workflows.definition import (
     DefinitionInvalid,
     Issue,
     SourcedWorkflowExtension,
+    keep_operator_config,
+    resolve_await_contracts,
 )
 from angee.workflows.execution import executor
 from angee.workflows.scheduling import ExecutionLimits, get_scheduler
@@ -327,39 +329,20 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         return published.definition.step_config(step) if published is not None else None
 
     def _resolve_awaits(self, declarations: list[tuple[str, Body, list[str | int]]], actor: Any) -> list[Issue]:
-        """Resolve all awaited contracts in one read-scoped query, with per-node failures."""
-        issues: list[Issue] = []
+        """Resolve all awaited contracts from the readable published versions, in one read-scoped query."""
         readable = self.model.objects.with_actor(actor) if actor is not None else self.model.system_queryset()
-        awaited = [(key, node, path) for key, node, path in declarations if node.step == "await_run"]
         expects_keys = {
-            expects for _, node, _ in awaited
-            if isinstance(expects := node.config.get("expects"), str) and expects
+            expects for _, node, _ in declarations
+            if node.step == "await_run" and isinstance(expects := node.config.get("expects"), str) and expects
         }
-        expected_by_key = {
-            expected.key: expected for expected in
+        published = {
+            expected.key: expected.published for expected in
             readable.select_related("published").filter(key__in=expects_keys, published__isnull=False)
+            if expected.published is not None
         } if expects_keys else {}
-        for key, node, path in awaited:
-            config = node.config
-            expects = config.get("expects")
-            config.pop("outcomes", None)
-            if not isinstance(expects, str) or not expects:
-                continue
-            expected = expected_by_key.get(expects)
-            if expected is None or expected.published is None:
-                issues.append(Issue(
-                    node=key, path=[*path, "config", "expects"], code="expected_workflow",
-                    message=f"Expected workflow {expects!r} must be readable and published.",
-                ))
-                continue
-            try:
-                config["outcomes"] = expected.published.definition.output_schemas
-            except (ImproperlyConfigured, ValidationError, PydanticValidationError):
-                issues.append(Issue(
-                    node=key, path=[*path, "config", "expects"], code="expected_workflow",
-                    message=f"Expected workflow {expects!r} has an invalid published contract.",
-                ))
-        return issues
+        return resolve_await_contracts(
+            declarations, lambda key: published[key].definition.output_schemas if key in published else None,
+        )
 
     def authoring_outcomes(
         self, configurations: list[dict[str, Any]], *, actor: Any
@@ -452,7 +435,11 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
             issues.extend(resolution_issues)
             if definition is None or any(issue.blocks_draft for issue in issues):
                 raise DefinitionInvalid(issues)
-            values = {"draft": draft, "draft_revision": F("draft_revision") + 1, "updated_at": Now()}
+            # Whoever saves the draft has it before them; a notice of what a declaration replaced has been met.
+            values = {
+                "draft": draft, "draft_revision": F("draft_revision") + 1, "updated_at": Now(),
+                "declaration_notice": "",
+            }
             if layout is not None:
                 values["layout"] = layout
             changed = self.filter(pk=workflow.pk, draft_revision=expected_revision).update(**values)
@@ -531,7 +518,14 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         actor: Any = None,
         extensions: Sequence[SourcedWorkflowExtension] | None = (),
     ) -> Any:
-        """Install a resource document through the same draft and publish verbs."""
+        """Install a declared document through the same draft and publish verbs.
+
+        A step's configuration that an operator set since the declaration was
+        last installed is kept (:func:`~angee.workflows.definition.keep_operator_config`).
+        What a changed declaration replaces is logged and kept as the workflow's
+        ``declaration_notice`` until a draft is next saved. A kept value the
+        document no longer validates with gives way to the declaration as written.
+        """
 
         with transaction.atomic(), actor_context(actor) if actor is not None else nullcontext():
             workflow = self.save_identity(
@@ -541,22 +535,40 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                 subject_model=subject_model,
                 actor=actor,
             )
-            saved = self.save_draft(
-                workflow,
-                draft=draft,
-                expected_revision=workflow.draft_revision,
-                layout=layout,
-                actor=actor,
-            )
-            if publish:
-                self.publish(
+            notice = workflow.declaration_notice
+
+            def install(document: Any) -> None:
+                saved = self.save_draft(
                     workflow,
-                    expected_revision=saved.revision,
+                    draft=document,
+                    expected_revision=workflow.draft_revision,
+                    layout=layout,
                     actor=actor,
-                    extensions=extensions,
                 )
-            elif extensions:
-                Definition.model_validate(draft).with_extensions(extensions)
+                if publish:
+                    self.publish(
+                        workflow,
+                        expected_revision=saved.revision,
+                        actor=actor,
+                        extensions=extensions,
+                    )
+                elif extensions:
+                    Definition.model_validate(document).with_extensions(extensions)
+
+            merged = keep_operator_config(draft, stored=workflow.draft, base=workflow.declared_draft)
+            try:
+                with transaction.atomic():
+                    install(merged.document)
+            except DefinitionInvalid:
+                if not merged.kept:
+                    raise
+                merged = merged.as_declared(draft)
+                install(draft)
+            if merged.replaced:
+                notice = merged.notice
+                logger.warning("Workflow %s: %s", key, notice)
+            with system_context(reason="workflows.install_definition declaration"):
+                self.filter(pk=workflow.pk).update(declared_draft=draft, declaration_notice=notice)
             workflow.refresh_from_db()
             return workflow
 
@@ -870,8 +882,13 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
         relation: str | None = None,
         trigger_event: Any = None,
         from_node: str | None = None,
+        by_record: bool = False,
     ) -> Any:
         """Insert the pinned version, origin and sole cause together, or replay the same request.
+
+        ``by_record`` says the subject record's own owner starts the run for that
+        record, with no person asking (origin ``record``); it is a cause of its
+        own, so it takes a subject and no other cause.
 
         A reprocess ``from_node`` runs on the reprocessed run's version and starts
         with copies of the rows ``Definition.reprocess_plan`` reuses; the first plan
@@ -887,11 +904,14 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             parent_step is not None and relation not in RunRelation.values
         ):
             raise ValidationError("A child requires an owned or continuation relation and a parent step.")
-        if sum(cause is not None for cause in (parent_step, reprocess_of, trigger_event)) > 1:
+        if sum(cause is not None for cause in (parent_step, reprocess_of, trigger_event)) + by_record > 1:
             raise ValidationError("A run can have only one cause.")
+        if by_record and subject is None:
+            raise ValidationError("A run its record starts needs that record as its subject.")
         origin = (RunOrigin.WORKFLOW if parent_step is not None else
                   RunOrigin.REPROCESS if reprocess_of is not None else
-                  RunOrigin.TRIGGER if trigger_event is not None else RunOrigin.MANUAL)
+                  RunOrigin.TRIGGER if trigger_event is not None else
+                  RunOrigin.RECORD if by_record else RunOrigin.MANUAL)
         payload = {} if input is None else input
         with transaction.atomic(), (
             self.lock_run(parent_step.run_id) if parent_step is not None else nullcontext(None)
@@ -1065,8 +1085,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 if self.filter(reprocess_of=retained).exclude(status__in=RunStatus.terminal_values()).exists():
                     raise ValidationError("A replacement of this run is still open; let it finish or stop it first.")
                 workflow = retained.version.workflow
-                model = retained.subject_model_class
-                subject = model.system_queryset().get(pk=retained.subject_object_id) if model is not None else None
+                subject = retained.declared_subject()
                 version = None
                 if from_node is not None:
                     step = retained.step_runs.filter(node_key=from_node, map_index=0).first()
@@ -1283,7 +1302,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         return [{
             "index": row.map_index, "outcome": row.outcome,
             **(
-                {"error": row.failure_reason or ""}
+                {"error": row.failure_reason or "", **({"transient": True} if row.failed_transiently else {})}
                 if row.status == StepRunStatus.FAILED else {"output": row.output}
             ),
         } for row in rows]
@@ -1456,9 +1475,11 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
                 until=Now() + step_run.step.retry.delay_for(retries), state=step_run.state, retries=retries,
             )
         error_field = apps.get_model("workflows", "StepAttempt")._meta.get_field("error")
+        # A failure the step may retry that ran out of attempts says so: running it again later may succeed.
+        transient = {"transient": True} if attempt.retryable else {}
         return self.update(
-            **self._cleared_wait(), status=StepRunStatus.FAILED,
-            outcome=ERROR_OUTCOME, output={"error": error_field.get_prep_value(error)}, retries=retries,
+            **self._cleared_wait(), status=StepRunStatus.FAILED, outcome=ERROR_OUTCOME,
+            output={"error": error_field.get_prep_value(error), **transient}, retries=retries,
         )
 
     def to_waiting(

@@ -123,7 +123,9 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
 
    A `map` node takes `body: {step: …}`; `await_run` takes `config: {expects: <child key>}` and routes the child's outcomes.
    Another addon extends a graph additively through a `workflows.workflowextension` entry (`WORKFLOW_EXTENSION_KIND` in `resources.py`), never by editing
-   the base row. **Owner rule:** `WorkflowDefinitionResource.save_instance` delegates to `install_definition`, the same
+   the base row. Leave a deployment's own choice out of a declared `config` (which model, which agent): its operator sets
+   it in the editor, and a re-applied row keeps what the declaration does not itself change (`keep_operator_config` in `definition.py`).
+   **Owner rule:** `WorkflowDefinitionResource.save_instance` delegates to `install_definition`, the same
    `save_draft`/`publish` verbs as the console (`managers.py`); `Definition` validates the graph ([README](../../README.md)).
 
 7. **Trigger it on record changes (optional).** The subject opts in with `RecordChangedOptIn` and declares its grant scope:
@@ -172,6 +174,10 @@ Done means: system checks are clean (`check_step_registry`, `workflows.E001`, `w
 leaves `Workflow.published` set, `run_until` reaches a terminal `WorkflowRun` with the expected outcome and output,
 and a decision test answers through `decide` and resumes the step.
 
+- In a lane, before anything loads: `uv run --locked python -m angee.base.testing.host <addon> --checks-only`. Its
+  `resources` check refuses each declared workflow as its install would (`workflows.E003`: binding, routing and
+  unregistered step keys, with the addon whose autoconfig registers the key), reading an awaited workflow's outcomes
+  from its declaration beside it; an await of an undeclared workflow is `workflows.W001`, left to the load.
 - In a lane (jj workspace: no host, database or JS install): the focused pytest module, ruff and mypy on touched files,
   `tests/test_layering.py` — [Python and composition contracts](../../../../../docs/checks.md#python-and-composition-contracts).
 - Only on integrated `src`: the composed-host run of consumer tests (`tests/test_composed_examples.py`), the stack

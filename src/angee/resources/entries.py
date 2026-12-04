@@ -632,6 +632,23 @@ class EntryGraph:
                 indegree[key] += 1
         return self._topological_order(by_key, position, outgoing, indegree)
 
+    def closed(self) -> tuple[ResourceEntry, ...]:
+        """Return the entries whose dependencies, and theirs in turn, are all selected, in their selected order.
+
+        A selection cut out of a larger set leaves out, with this, an entry that
+        leans on something outside the cut; :meth:`ordered` refuses such an entry.
+        """
+
+        by_key, _position, addon_names = self._index_entries()
+        kept = dict(by_key)
+        while leaning := [
+            key for key, entry in kept.items()
+            if any(self._dependency_key(entry, dependency, addon_names) not in kept for dependency in entry.depends_on)
+        ]:
+            for key in leaning:
+                del kept[key]
+        return tuple(kept.values())
+
     def _index_entries(
         self,
     ) -> tuple[dict[EntryKey, ResourceEntry], dict[EntryKey, int], dict[str, str]]:

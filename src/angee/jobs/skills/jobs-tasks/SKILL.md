@@ -25,6 +25,7 @@ that owns the state change. Reference examples are `src/angee/parties/tasks.py` 
 | `<addon>/autoconfig.py` | `CELERY_BEAT_SCHEDULE:append` entries for the addon's own task names | `SETTINGS` in `src/angee/parties/autoconfig.py` and `src/angee/work/autoconfig.py` |
 | `angee.jobs.enqueue` | `enqueue_task`: on-commit send, `queue`, `expires`, `robust` | `src/angee/jobs/enqueue.py` |
 | `angee.jobs.celery` | The one `Celery("angee")` app and autodiscovery; consumes provenance's optional `ANGEE_CELERY_TASK_CLASS`, otherwise Celery's native `DjangoTask` | `app` in `src/angee/jobs/celery.py` |
+| `angee.jobs.signals` | The REBAC evaluator scope around every task body (Celery's `task_prerun`/`task_postrun`); a task that walks many records or readers opens a fresh `evaluator_scope()` per item | `open_evaluator_scope` in `src/angee/jobs/signals.py` |
 | `angee.jobs.timeouts` | `task_time_budget`, `task_claim_lease`, the settlement reserve | `TASK_SETTLEMENT_RESERVE_SECONDS`, `task_time_budget`, `task_claim_lease` in `src/angee/jobs/timeouts.py` |
 | `angee.base.locks` | `LockKey`, `task_lock` (try, or `blocking=True` to wait), `record_lock_key`, `task_locks_are_cross_process` | `task_lock` in `src/angee/base/locks.py` |
 | `angee.jobs.scheduler` | `DatabaseScheduler`: code-declared schedule written to `PeriodicTask` rows, stale rows pruned | `src/angee/jobs/scheduler.py` |

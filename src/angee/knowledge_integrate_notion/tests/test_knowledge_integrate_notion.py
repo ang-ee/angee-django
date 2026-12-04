@@ -853,6 +853,19 @@ def selected_stream(bridge, binding):
     return bridge.sync_streams.current_for_bridge(bridge, "mapped:0010").get(partition=binding["data_source_id"])
 
 
+def test_a_part_of_a_mapped_row_opens_the_row_page(bridge, api, source_binding):
+    binding, _save = source_binding
+    row_id = add_mapped_row(api, binding, 83, "Row")
+    sync_bridge(bridge)
+    mapped = selected_stream(bridge, binding)
+    row = mapped.links.get(external_key=row_id)
+    part = apps.get_model("integrate", "RecordLink").objects.observe(mapped, f"{row_id}:part", parent=row)
+
+    assert part.root_link == row and row.root_link == row
+    assert part.source_url == row.source_url == f"https://www.notion.so/{UUID(row_id).hex}"
+    assert part.source_label == row.source_label == "Row"
+
+
 def test_mapping_import_reuses_identity_and_resolves_forward_reference(bridge, api, source_binding):
     binding, save = source_binding
     parent_id = str(UUID(int=82))

@@ -10,7 +10,15 @@ from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
+from rebac import (
+    RelationshipTuple,
+    actor_context,
+    generic_target,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+    write_relationships,
+)
 from tests.mtidemo.models import MtiChild, MtiParent
 
 from angee.base.models.identity import public_id_of
@@ -30,6 +38,7 @@ from angee.workflows.testing.steps import document
 from angee.workflows.timeline import RunKind, TimelineSelection
 
 Decision = apps.get_model('decisions', 'Decision')
+StepRecord = apps.get_model('workflows', 'StepRecord')
 StepRun = apps.get_model('workflows', 'StepRun')
 WorkflowRun = apps.get_model('workflows', 'WorkflowRun')
 
@@ -151,17 +160,43 @@ def test_run_follows_execution_without_an_explicit_projection(execution) -> None
     run = WorkflowRun.objects.start(workflow, actor=actor, subject=subject)
     event, = timeline_entries(subject, actor, kind="workflows.run")
     assert (event.target_model, event.target_id) == ("workflows.WorkflowRun", public_id_of(run))
-    assert event.title == "Timeline run" and event.detail == "Running"
+    assert event.title == "Timeline run" and event.detail == "In progress"
     assert all(line.target_id != public_id_of(run) for line in timeline_entries(run, actor))
     run_until(run)
     run.refresh_from_db()
     assert run.status == RunStatus.SUCCEEDED
     current, = timeline_entries(subject, actor, kind="workflows.run")
-    assert current.key == event.key and current.detail == "Succeeded"
+    assert current.key == event.key and current.detail == run.outcome_label == "Done"
     # Reading the subject is insufficient to see a run acting on it.
     data = read_timeline(subject, subject, kinds=["workflows.run"])
     assert data["timeline"]["entries"] == []
     assert next(kind["count"] for kind in data["timeline"]["kinds"] if kind["id"] == "workflows.run") == 0
+
+
+def test_a_workflows_finished_runs_keep_a_line_per_subject(execution) -> None:
+    """Two sources read by one workflow keep a line each; a source read again folds its earlier run."""
+    actor, _sent = execution
+    record = create_user("timeline-fold-record")
+    text, attachment = create_user("timeline-fold-text"), create_user("timeline-fold-attachment")
+    workflow = load_workflow(
+        document("entry"), key="timeline-fold", actor=actor, subject_model=actor._meta.label, name="Read a source",
+    )
+    runs = []
+    for subject in (text, attachment, text):
+        run = WorkflowRun.objects.start(workflow, actor=actor, subject=subject)
+        run_until(run)
+        with system_context(reason="test.timeline.fold_evidence"):
+            StepRecord.objects.create(
+                run=run, step_run=StepRun.system_queryset().filter(run=run).first(), operation="read",
+                **generic_target(record).lookups(StepRecord, "record"),
+            )
+        runs.append(run)
+
+    lines = read_timeline(record, actor, kinds=["workflows.run"])["timeline"]["entries"]
+
+    assert [line["target_id"] for line in lines] == [public_id_of(runs[2]), public_id_of(runs[1])]
+    assert {"kind": "workflows.run", "count": 1} in lines[0]["children"]
+    assert all(child["kind"] != "workflows.run" for child in lines[1]["children"])
 
 
 @pytest.mark.django_db(transaction=True)
@@ -215,7 +250,7 @@ def test_waiting_run_folds_readable_children_and_computes_attention(review) -> N
     decide(step.decision, actor=reviewer, chosen=["approve"])
     assert deliver_decision_wakes(sent, step.decision_id) == [1]
     run_until(run)
-    assert timeline_entries(subject, reviewer, kind="workflows.run")[0].detail == "Succeeded"
+    assert timeline_entries(subject, reviewer, kind="workflows.run")[0].detail == "Approved"
     assert read_timeline(subject, reviewer)["timeline_attention"] == 0
 
 
@@ -335,7 +370,7 @@ def test_each_committed_workflow_wait_refreshes_the_inherited_timeline(
             run_until(run)
             step = StepRun.system_queryset().get(run=run, node_key=node)
             event, = timeline_entries(subject, actor, kind="workflows.run")
-            assert event.detail == f"Waiting · {step.node_label}"
+            assert event.detail.startswith("Waiting for ") and event.detail.endswith(f": {step.label}")
             assert snapshots, "The child timeline must refresh after the source write commits."
             page = snapshots[-1]
             assert page["timeline_attention"] == page["timeline"]["needs_me"] == 1
@@ -346,4 +381,4 @@ def test_each_committed_workflow_wait_refreshes_the_inherited_timeline(
             assert deliver_decision_wakes(sent, step.decision_id) == [1]
         run_until(run)
         assert snapshots[-1]["timeline_attention"] == 0
-        assert snapshots[-1]["timeline"]["entries"][0]["detail"] == "Succeeded"
+        assert snapshots[-1]["timeline"]["entries"][0]["detail"] == "Done"

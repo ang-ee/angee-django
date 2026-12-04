@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any, ClassVar, Self
+
 from django.db import models
 from django.db.models.functions import Concat
 
 from angee.base.expressions import TextSHA256
 from angee.base.models.base import AngeeDataModel
+from angee.base.querysets import row_lock_queryset
 from angee.checklists.contracts import Checklist, ChecklistCategory, ChecklistItem
 from angee.checklists.models import ChecklistMixin
 
@@ -95,3 +99,46 @@ class Notice(ChecklistMixin, AngeeDataModel):
     @classmethod
     def checklist_revision_expression(cls) -> models.Expression:
         return TextSHA256(models.F("text"))
+
+
+class Depot(AngeeDataModel):
+    """A parent row that a shipment's lock owner takes before the shipment."""
+
+    sqid_prefix = "xdp_"
+    name = models.CharField(max_length=100)
+
+    class Meta(AngeeDataModel.Meta):
+        abstract = False
+        db_table = "test_checklistdemo_depot"
+        rebac_resource_type = "checklistdemo/depot"
+
+
+class Shipment(ChecklistMixin, AngeeDataModel):
+    """A checked record whose lock owner locks its depot first, as a record under a shared parent row does."""
+
+    sqid_prefix = "xsh_"
+    depot = models.ForeignKey(Depot, on_delete=models.PROTECT, related_name="shipments")
+    contents = models.TextField(blank=True, default="")
+    parent_locked: ClassVar[Callable[[], None] | None] = None
+    """A test's hook, called between the depot's lock and the shipment's."""
+
+    class Meta(AngeeDataModel.Meta):
+        abstract = False
+        db_table = "test_checklistdemo_shipment"
+        rebac_resource_type = "checklistdemo/shipment"
+
+    @classmethod
+    def checklist(cls) -> Checklist:
+        return super().checklist().extend(
+            items=(ChecklistItem("packed", "Packed"), ChecklistItem("weighed", "Weighed")),
+        )
+
+    @classmethod
+    def checklist_revision_expression(cls) -> models.Expression:
+        return TextSHA256(models.F("contents"))
+
+    def lock_subject(self, members: Any = None) -> Self:
+        row_lock_queryset(Depot).get(pk=self.depot_id)
+        if type(self).parent_locked is not None:
+            type(self).parent_locked()
+        return super().lock_subject(members)

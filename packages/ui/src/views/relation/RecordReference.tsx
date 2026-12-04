@@ -3,6 +3,7 @@ import { useModelMetadata } from "@angee/metadata";
 
 import { makeContext, useContainer, useResourceRecordHrefLookup, type CoreContainer } from "../../runtime";
 import { ContainerOutlet, containerHasContent } from "../../lib/container-outlet";
+import { useOpenBeside } from "../../communication/chatter-context";
 import { PaneRow, type PaneRowProps } from "../../communication/pane-list";
 import { ChipList } from "../../ui/chip";
 import { NavLink } from "../../ui/nav-link";
@@ -21,17 +22,22 @@ export interface RecordReferenceProps extends RecordTargetSearch {
 
 type RecordReferenceIdentity = Pick<RecordReferenceProps, "model" | "id">;
 
-/** Display a record through its metadata and follow its registered record route.
+/**
+ * Display a record through its metadata and follow its registered record route.
+ * Where the view's aside offers a drill-in for the record's model, a plain click
+ * opens the record there, beside the view; the link itself still names the
+ * record's own page.
  * @kind fragment
  */
 export function RecordReference({ model, id, label, references, tab, search }: RecordReferenceProps): ReactElement {
   const recordHref = useResourceRecordHrefLookup();
+  const openBeside = useOpenBeside(model, id, search);
   const content = label || (references
     ? <BatchedRecordReferenceLabel model={model} id={id} references={references} />
     : <RecordReferenceLabel model={model} id={id} />);
   const href = recordHref(model, id);
   const className = "max-w-full whitespace-normal text-left leading-snug [overflow-wrap:anywhere]";
-  return href ? <NavLink href={recordTargetHref(href, { tab, search })} variant="inline" className={className}>{content}</NavLink> : <span className={className}>{content}</span>;
+  return href ? <NavLink href={recordTargetHref(href, { tab, search })} variant="inline" className={className} onClick={openBeside}>{content}</NavLink> : <span className={className}>{content}</span>;
 }
 
 /** Opt-in record previews contributed by the record's addon.
@@ -68,14 +74,17 @@ export interface RecordReferenceRowProps extends Pick<RecordReferenceProps, "mod
   references: readonly RecordReferenceIdentity[];
 }
 
-/** A record pointer with metadata-owned labels, batched per model without changing list order.
+/**
+ * A record pointer with metadata-owned labels, batched per model without changing list order.
+ * Like `RecordReference`, it opens the record beside the view where the aside offers a drill-in for its model.
  * @owner RecordReference
  */
 export function RecordReferenceRow({ model, id, references, tab, search, icon = "link", ...props }: RecordReferenceRowProps): ReactElement {
   const label = useBatchedRecordReferenceLabel(model, id, references);
   const href = useResourceRecordHrefLookup()(model, id);
+  const openBeside = useOpenBeside(model, id, search);
   return <PaneRow {...props} icon={icon} title={label}
-    href={href ? recordTargetHref(href, { tab, search }) : undefined} />;
+    href={href ? recordTargetHref(href, { tab, search }) : undefined} onClick={openBeside} />;
 }
 
 /** Related records as one chip each, every chip a {@link RecordReference}. */

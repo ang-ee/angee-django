@@ -58,7 +58,7 @@ from angee.workflows.managers import StepRunQuerySet
 from angee.workflows.models import RunGraphNode
 from angee.workflows.states import RunOrigin, StepRunStatus, WaitingKind
 from angee.workflows.steps import Step
-from angee.workflows.timeline import RECORD_RUN_LIMIT, TimelineSelection
+from angee.workflows.timeline import RECORD_RUN_LIMIT, TimelineSelection, run_summary, waits_prefetch
 from angee.workflows.triggers import TriggerGrantTarget
 
 strawberry.enum(cast(Any, RunOrigin))
@@ -97,6 +97,11 @@ def _graph_step_runs(info: strawberry.Info) -> Prefetch:
 def _run_graphs(info: strawberry.Info) -> Prefetch:
     """Read the listed runs' topologies once for the reader."""
     return WorkflowRun.graphs_prefetch(get_current_user(info))
+
+
+def _run_waits(info: strawberry.Info) -> Prefetch:
+    """Read the listed runs' waiting rows once, with the questions the reader may read."""
+    return waits_prefetch(get_current_user(info))
 
 
 def _run_cancel(info: strawberry.Info) -> Prefetch:
@@ -153,6 +158,8 @@ class WorkflowRunType(RecordReferenceNode):
     display_name: str = strawberry_django.field(
         resolver=AngeeNode.display_name, annotate=_RUN_LABEL, only=["created_at", "version_id"],
     )
+    workflow_name: str = strawberry_django.field(annotate=_RUN_LABEL, only=["version_id"])
+    """The run's workflow by name, readable with the run, as its own name carries it."""
     version: WorkflowVersionType | None = actor_scoped_to_one("version")
     parent_step: StepRunType | None = actor_scoped_to_one("parent_step")
     reprocess_of: WorkflowRunType | None = actor_scoped_to_one("reprocess_of")
@@ -178,8 +185,22 @@ class WorkflowRunType(RecordReferenceNode):
     outcome_label: str = strawberry_django.field(
         only=["outcome", "version_id"], prefetch_related=[_RUN_POLICY_VERSION],
     )
+    outcome_reads_as: str = strawberry_django.field(
+        only=["outcome", "version_id"], prefetch_related=[_RUN_POLICY_VERSION],
+    )
+    """How a reader takes the run's result: ``success``, ``neutral`` or ``attention``, as the workflow declares it."""
     error: str | None
     failure_reason: str | None = strawberry_django.field(only=["outcome", "error", "output"])
+
+    @strawberry_django.field(
+        only=["status", "outcome", "error", "output", "version_id"],
+        prefetch_related=[_RUN_POLICY_VERSION, _run_waits],
+    )
+    def summary(self) -> str:
+        """Where the run stands in one line of words: its outcome, or what it waits on and how far it is."""
+        return run_summary(self)
+
+    permissions = permissions_field(("write",))
     hold: str | None = strawberry_django.field(annotate={"_hold": WorkflowRun.hold_expression()})
     request_key: auto
     created_at: auto
@@ -243,7 +264,13 @@ class StepNoteType:
 class StepRunType(AngeeNode):
     """A node's retained execution and wait state; transitions use actions."""
 
-    display_name: str = strawberry_django.field(resolver=AngeeNode.display_name, only=["node_key", "map_index"])
+    display_name: str = strawberry_django.field(
+        resolver=AngeeNode.display_name,
+        only=["node_key", "map_index", "input", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
+    )
+    label: str = strawberry_django.field(
+        only=["node_key", "map_index", "input", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
+    )
     run: WorkflowRunType | None = actor_scoped_to_one("run")
     child_runs: list[WorkflowRunType] = actor_scoped_to_many("child_runs")
     awaited_run: WorkflowRunType | None = actor_scoped_to_one("awaited_run")
@@ -1054,9 +1081,13 @@ class RecordTimelineQuery:
     @strawberry_django.field
     def record_timeline(
         self, info: strawberry.Info, records: list[TimelineRecordInput], include_runs: bool = True,
-        run_limit: int = RECORD_RUN_LIMIT,
+        run_limit: int = RECORD_RUN_LIMIT, run: str | None = None,
     ) -> RecordTimelineSelectionType:
-        """One read for a record or selection, through the record and run owners."""
+        """One read for a record or selection, through the record and run owners.
+
+        ``run`` names one run to list with the first record whatever its age: the one a
+        reader opened, which may be older than the newest ``run_limit``.
+        """
         if len(records) > 100:
             raise ValidationError("A timeline selection accepts at most 100 records.")
         actor = get_current_user(info)
@@ -1065,7 +1096,10 @@ class RecordTimelineQuery:
             model = apps.get_model(reference.model)
             record = require_instance_for_id(model, str(reference.id), queryset=model.objects.with_actor(actor))
             concerned.append(record)
-        selection = TimelineSelection(concerned, actor, run_limit=run_limit)
+        named = require_instance_for_id(
+            WorkflowRun, run, queryset=WorkflowRun.objects.with_actor(actor),
+        ) if run else None
+        selection = TimelineSelection(concerned, actor, run_limit=run_limit, run=named)
         runs = list(selection.runs) if include_runs else []
         selection_runs = _TimelineRuns(tuple(run.pk for run in runs))
         result = []

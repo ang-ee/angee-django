@@ -3,7 +3,9 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 
-const sdk = vi.hoisted(() => ({ query: vi.fn(), upload: vi.fn(), navigate: vi.fn(), mounted: vi.fn(), preview: { viewAs: null as string | null, pending: false } }));
+const sdk = vi.hoisted(() => ({ query: vi.fn(), upload: vi.fn(), navigate: vi.fn(), mounted: vi.fn(), preview: { viewAs: null as string | null, pending: false },
+  /** Whether the record's side panel shows files, and what a row then opened in it. */
+  beside: false, opened: vi.fn() }));
 
 vi.mock("@angee/refine", async (original) => ({
   ...(await original<typeof import("@angee/refine")>()), useAuthoredQuery: sdk.query,
@@ -12,6 +14,8 @@ vi.mock("@angee/ui", async (original) => ({
   ...(await original<typeof import("@angee/ui")>()),
   useRuntimeViewAs: () => sdk.preview,
   useResourceRecordHrefLookup: () => (model: string, id: string) => model === "storage.File" ? `/storage/${id}` : undefined,
+  useOpenBeside: (model: string, id: string) => sdk.beside
+    ? (event: { preventDefault: () => void }) => { event.preventDefault(); sdk.opened(model, id); } : undefined,
 }));
 vi.mock("./data/use-upload", async () => {
   const { useEffect, useState } = await import("react");
@@ -65,6 +69,8 @@ beforeEach(() => {
   sdk.upload.mockReset();
   sdk.navigate.mockReset();
   sdk.mounted.mockReset();
+  sdk.beside = false;
+  sdk.opened.mockReset();
 });
 
 test("the group counts its declared related count and each row links to its file page", () => {
@@ -78,6 +84,17 @@ test("the group counts its declared related count and each row links to its file
   expect(row.textContent).toContain("River");
   fireEvent.click(row);
   expect(sdk.navigate).toHaveBeenCalledWith("/storage/fil_1");
+});
+
+test("where the record's side panel shows files, a row opens its file beside and keeps the page", () => {
+  sdk.beside = true;
+  render(<FilesGroup />);
+  const row = screen.getByRole("link", { name: /Guide/ });
+  // The link still names the file's own page.
+  expect(row.getAttribute("href")).toBe("/storage/fil_1");
+  fireEvent.click(row);
+  expect(sdk.opened).toHaveBeenCalledExactlyOnceWith("storage.File", "fil_1");
+  expect(sdk.navigate).not.toHaveBeenCalled();
 });
 
 test("the Files badge counts its declared related count without requesting attachment rows", () => {
