@@ -1,5 +1,18 @@
-"""Discover the canonical Celery workflow tasks and retain historical imports."""
+"""Historical imports for the optional workflow Celery tasks.
 
-from angee.workflows.delivery import cancel, execute, tick, wake_decisions, wake_records, wake_run
+Celery imports this module during Django app discovery. The optional addon
+registers the tasks through its own app; only an explicit legacy import here
+loads those objects.
+"""
 
-__all__ = ["cancel", "execute", "tick", "wake_decisions", "wake_records", "wake_run"]
+from importlib import import_module
+from typing import Any
+
+_TASK_NAMES = ("cancel", "execute", "tick", "wake_decisions", "wake_records", "wake_run")
+__all__ = list(_TASK_NAMES)
+
+
+def __getattr__(name: str) -> Any:
+    if name in _TASK_NAMES:
+        return getattr(import_module("angee.workflows_celery.tasks"), name)
+    raise AttributeError(name)
