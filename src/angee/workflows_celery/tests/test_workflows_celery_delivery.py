@@ -52,7 +52,6 @@ def test_publish_precedes_failing_commit_send(execution, caplog):
     assert StepRun.system_queryset().get(run=run, node_key="last").status == StepRunStatus.READY
 
 
-
 def test_soft_time_limit_records_timed_out_and_keeps_input(execution, register_step):
     """A Celery soft timeout rolls back body writes and records its distinct result."""
     actor, _ = execution
@@ -71,7 +70,6 @@ def test_soft_time_limit_records_timed_out_and_keeps_input(execution, register_s
     assert retained.input == {"value": 14} and retained.status == StepRunStatus.FAILED
     assert StepAttempt.system_queryset().get(step_run=step_run).result == "timed_out"
     assert Workflow.system_queryset().get(pk=workflow.pk).name != "Rolled back"
-
 
 
 @pytest.mark.django_db(transaction=True)
@@ -122,7 +120,6 @@ def test_sustained_backlog_retains_the_oldest_delivery_without_an_attempt(execut
     assert cancellation["queue"] is None and cancellation["kwargs"]["run_id"] == queued.pk
 
 
-
 @pytest.mark.django_db(transaction=True)
 def test_ready_stamp_reserves_each_generation_once(execution):
     """Database-generated stamps survive reservation without accepting a stale callback."""
@@ -152,7 +149,6 @@ def test_ready_stamp_reserves_each_generation_once(execution):
     assert StepRun.system_queryset().get(pk=step_run.pk).dispatches == 1
 
 
-
 @pytest.mark.django_db(transaction=True)
 def test_tick_commits_delivery_recovery_before_a_late_lifecycle_failure(execution, monkeypatch):
     """A failing prune does not prevent sending an older READY step."""
@@ -177,7 +173,6 @@ def test_tick_commits_delivery_recovery_before_a_late_lifecycle_failure(executio
     assert runner.redispatch() == 0
 
 
-
 def test_soft_time_limit_during_settlement_belongs_to_open_attempt(execution, register_step, monkeypatch):
     """A timeout before closing the invocation stays on that invocation's attempt."""
     actor, _ = execution
@@ -197,7 +192,6 @@ def test_soft_time_limit_during_settlement_belongs_to_open_attempt(execution, re
     assert "SoftTimeLimitExceeded" in attempt.error and "SoftTimeLimitExceeded" in attempt.stacktrace
     retained_run = WorkflowRun.system_queryset().get(pk=run.pk)
     assert retained_run.status == RunStatus.FAILED and retained_run.error == ""
-
 
 
 @pytest.mark.django_db(transaction=True)
@@ -232,7 +226,7 @@ def test_terminal_siblings_do_not_starve_later_tick_candidates(execution):
     assert [payload["kwargs"]["step_run_id"] for _name, payload in sent] == [live_step.pk]
 
 
-
+@pytest.mark.django_db(transaction=True)
 def test_io_soft_limit_records_a_timed_out_attempt(execution, register_step):
     """The worker's soft time limit keeps its real cause on the attempt."""
     actor, _ = execution
@@ -252,7 +246,6 @@ def test_io_soft_limit_records_a_timed_out_attempt(execution, register_step):
     assert WorkflowRun.system_queryset().get(pk=run.pk).error == ""
 
 
-
 @pytest.mark.django_db(transaction=True)
 def test_robust_delivery_failure_keeps_commit_and_later_callbacks(execution, monkeypatch, caplog):
     actor, _sent = execution
@@ -269,7 +262,6 @@ def test_robust_delivery_failure_keeps_commit_and_later_callbacks(execution, mon
         transaction.on_commit(lambda: observed.append("committed"))
     assert observed == ["committed"]
     assert "Task transport unavailable" in caplog.text
-
 
 
 @pytest.mark.django_db(transaction=True)
@@ -291,7 +283,6 @@ def test_child_delivery_failures_cannot_suppress_parent_publication(child_graph,
         assert parent.status == "succeeded"
         assert sum(payload.id == str(parent.sqid) for payload in published) == 3
     assert "Broker unavailable during child delivery" in caplog.text
-
 
 
 @pytest.mark.django_db(transaction=True)
@@ -317,7 +308,6 @@ def test_settling_one_map_item_never_resends_its_overdue_siblings(execution, map
     ]
     assert runner.redispatch() == 0
     assert StepAttempt.system_queryset().filter(step_run__run=run).count() == 2
-
 
 
 @pytest.mark.parametrize("soft, hard", [(840, 900), (120, 90)])

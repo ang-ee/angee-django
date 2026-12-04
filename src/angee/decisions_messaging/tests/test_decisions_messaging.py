@@ -35,10 +35,10 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
+from rebac.backends import backend
 from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 
-from angee.decisions import managers as decision_managers
 from angee.decisions.contracts import (
     DecisionContext,
     DecisionFact,
@@ -269,13 +269,17 @@ def test_addressed_mail_and_digest_use_named_people_even_for_administrator_kinds
     addressed = ask(world, world.reviewer, assigned_only=True)
     empty = ask(world, assigned_only=True)
     legacy = ask(world, world.reviewer, world.reader)
-    holders = decision_managers._holders
+    store = backend()
+    lookup_subjects = store.lookup_subjects
+    decision_resources = {to_object_ref(question) for question in (addressed, empty, legacy)}
+    enumerated = set()
 
-    def legacy_holders(question: Any, action: str) -> set[Any]:
-        assert question.pk == legacy.pk
-        return holders(question, action)
+    def track_enumeration(*, resource: Any, **kwargs: Any) -> Any:
+        if resource in decision_resources:
+            enumerated.add(resource)
+        return lookup_subjects(resource=resource, **kwargs)
 
-    monkeypatch.setattr(decision_managers, "_holders", legacy_holders)
+    monkeypatch.setattr(store, "lookup_subjects", track_enumeration)
     assert mail_decision(addressed.pk, "asked") == 1
     assert mail_decision(addressed.pk, "reminder") == 1
     assert mail_decision(empty.pk, "asked") == 0
@@ -292,6 +296,7 @@ def test_addressed_mail_and_digest_use_named_people_even_for_administrator_kinds
     assert link(legacy) in admin_digest and link(addressed) not in admin_digest
     assert admin_digest.count(link(legacy)) == 1
     assert link(empty) not in addressed_digest and link(empty) not in admin_digest
+    assert enumerated == {to_object_ref(legacy)}
 
 
 def test_addressed_notice_rechecks_audience_after_the_recipient_list_is_read(
