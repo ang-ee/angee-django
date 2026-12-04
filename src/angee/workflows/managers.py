@@ -1216,7 +1216,7 @@ class StepWatchManager[T: StepWatch](AngeeHistoryManager[T]):
                     groups: dict[int, set[int]] = {}
                     for (content_type_id, object_id), _target in observations:
                         groups.setdefault(content_type_id, set()).add(object_id)
-                    watched = set()
+                    watched: set[tuple[int, int]] = set()
                     for content_type_id, keys in sorted(groups.items()):
                         matches = (self.filter(content_type_id=content_type_id).order_by()
                                    .values_list("object_id", flat=True).distinct())
