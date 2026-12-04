@@ -156,30 +156,182 @@ def test_create_in_reports_duplicate_title_as_validation(db: None, kind: str) ->
     vault = vault_for(alice)
     with actor_context(alice):
         Page.objects.create_in(vault, title="Existing", kind=kind)
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="A page with this title already exists in this vault"):
             Page.objects.create_in(vault, title="Existing", kind=kind)
 
 
-def test_vault_viewer_share_is_managed_by_share_holders(db: None) -> None:
-    """The vault's only grantable relation is ``viewer``, managed under ``share``."""
+def test_create_in_translates_the_database_title_constraint_after_its_savepoint(
+    db: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alice = create_user("database-duplicate-title")
+    vault = vault_for(alice)
+    with actor_context(alice):
+        Page.objects.create_in(vault, title="Existing")
+    monkeypatch.setattr(MarkdownPage, "full_clean", lambda _self: None)
+
+    with actor_context(alice), pytest.raises(
+        ValidationError,
+        match="A page with this title already exists in this vault",
+    ):
+        Page.objects.create_in(vault, title="Existing")
+
+
+def test_vault_sharing_manages_viewers_contributors_and_contributes_to(db: None) -> None:
+    """The share holder manages every direct vault-sharing relation and editors do not."""
 
     alice = create_user("alice")
     editor = create_user("editor")
-    bob = create_user("bob")
+    viewer = create_user("viewer")
+    contributor = create_user("contributor")
+    destination_writer = create_user("destination-writer")
     vault = vault_for(alice)
+    destination = vault_for(alice, name="Destination")
     _grant(vault, "editor", editor)
+    _grant(destination, "editor", destination_writer)
 
-    with actor_context(editor), pytest.raises(PermissionDenied):
-        vault.with_actor(editor).grant_record_access("viewer", bob)
-    assert list(Vault.objects.as_user(bob)) == []
+    for relation, subject in (
+        ("viewer", viewer),
+        ("contributor", contributor),
+        ("contributes_to", destination),
+    ):
+        with actor_context(editor), pytest.raises(PermissionDenied):
+            vault.with_actor(editor).grant_record_access(relation, subject)
+    assert Vault.get_rebac_grantable() == {
+        "viewer": "share",
+        "contributor": "share",
+        "contributes_to": "share",
+    }
 
     with actor_context(alice):
-        vault.with_actor(alice).grant_record_access("viewer", bob)
-        assert [row.name for row in Vault.objects.as_user(bob)] == ["Research"]
-        vault.revoke_record_access("viewer", bob)
-        assert list(Vault.objects.as_user(bob)) == []
+        vault.with_actor(alice).grant_record_access("viewer", viewer)
+        vault.with_actor(alice).grant_record_access("contributor", contributor)
+        vault.with_actor(alice).grant_record_access("contributes_to", destination)
+        with pytest.raises(ValidationError, match="RECORD_ACCESS_SUBJECT_REFUSED"):
+            vault.with_actor(alice).grant_record_access("contributes_to", vault)
+        with pytest.raises(ValidationError, match="RECORD_ACCESS_SUBJECT_REFUSED"):
+            vault.with_actor(alice).grant_record_access("contributes_to", alice)
+        assert [row.name for row in Vault.objects.as_user(viewer)] == ["Research"]
+        assert vault.with_actor(contributor).has_access("contribute")
+        assert vault.with_actor(destination_writer).has_access("read")
+        vault.with_actor(alice).revoke_record_access("viewer", viewer)
+        vault.with_actor(alice).revoke_record_access("contributor", contributor)
+        vault.with_actor(alice).revoke_record_access("contributes_to", destination)
+        assert list(Vault.objects.as_user(viewer)) == []
+        assert not vault.with_actor(contributor).has_access("read")
+        assert not vault.with_actor(destination_writer).has_access("read")
         with pytest.raises(ValueError):
-            vault.grant_record_access("editor", bob)
+            vault.grant_record_access("editor", viewer)
+
+
+def test_copy_origin_does_not_join_the_copy_and_source_permissions(db: None) -> None:
+    source_owner = create_user("copy-origin-source-owner")
+    destination_owner = create_user("copy-origin-destination-owner")
+    copy_writer = create_user("copy-origin-copy-writer")
+    source_reader = create_user("copy-origin-source-reader")
+    source_vault = vault_for(source_owner, name="Copy source")
+    destination_vault = vault_for(destination_owner, name="Copy destination")
+    with actor_context(source_owner):
+        source = Page.objects.create_in(source_vault, title="Source", body="Source body")
+    with actor_context(destination_owner):
+        destination = Page.objects.create_in(
+            destination_vault,
+            title="Destination",
+            kind=Page.PageKind.FOLDER,
+        )
+    _grant(destination_vault, "contributor", source_owner)
+    _grant(destination_vault, "editor", copy_writer)
+    _grant(source_vault, "viewer", source_reader)
+    with actor_context(source_owner):
+        expected = Page.objects.check_contribution(destination, (source,))
+        source_vault.grant_record_access("contributes_to", destination_vault)
+    with actor_context(destination_owner):
+        copy = Page.objects.copy_contribution(destination, expected)[0]
+    with actor_context(source_owner):
+        source_vault.revoke_record_access("contributes_to", destination_vault)
+
+    assert copy.copied_from_id == source.pk
+    assert copy.with_actor(copy_writer).has_access("write")
+    assert not source.with_actor(copy_writer).has_access("read")
+    assert source.with_actor(source_reader).has_access("read")
+    assert not copy.with_actor(source_reader).has_access("read")
+    assert Page.objects.with_actor(copy_writer).filter(pk=copy.pk).exists()
+    assert not Page.objects.with_actor(copy_writer).filter(pk=source.pk).exists()
+    assert Page.objects.with_actor(source_reader).filter(pk=source.pk).exists()
+    assert not Page.objects.with_actor(source_reader).filter(pk=copy.pk).exists()
+
+
+def test_copy_origin_never_blocks_actor_owned_source_or_destination_deletion(db: None) -> None:
+    contributor = create_user("copy-delete-contributor")
+    destination_owner = create_user("copy-delete-destination-owner")
+    page_vault = vault_for(contributor, name="Page deletion source")
+    folder_vault = vault_for(contributor, name="Folder deletion source")
+    vault_vault = vault_for(contributor, name="Vault deletion source")
+    destination_vault = vault_for(destination_owner, name="Deletable destination")
+    with actor_context(contributor):
+        page_folder = Page.objects.create_in(
+            page_vault,
+            title="Page source folder",
+            kind=Page.PageKind.FOLDER,
+        )
+        page_source = Page.objects.create_in(page_vault, parent=page_folder, title="Page source", body="Body")
+        folder = Page.objects.create_in(
+            folder_vault,
+            title="Folder source folder",
+            kind=Page.PageKind.FOLDER,
+        )
+        folder_source = Page.objects.create_in(
+            folder_vault,
+            parent=folder,
+            title="Folder source",
+            body="Body",
+        )
+        vault_folder = Page.objects.create_in(
+            vault_vault,
+            title="Vault source folder",
+            kind=Page.PageKind.FOLDER,
+        )
+        vault_source = Page.objects.create_in(
+            vault_vault,
+            parent=vault_folder,
+            title="Vault source",
+            body="Body",
+        )
+    with actor_context(destination_owner):
+        destination = Page.objects.create_in(
+            destination_vault,
+            title="Destination folder",
+            kind=Page.PageKind.FOLDER,
+        )
+    _grant(destination_vault, "contributor", contributor)
+    with actor_context(contributor):
+        expected = Page.objects.check_contribution(
+            destination,
+            (page_source, folder_source, vault_source),
+        )
+        for source_vault in (page_vault, folder_vault, vault_vault):
+            source_vault.grant_record_access("contributes_to", destination_vault)
+    with actor_context(destination_owner):
+        copies = Page.objects.copy_contribution(destination, expected)
+
+    with actor_context(contributor):
+        Page.objects.get(pk=page_source.pk).delete()
+        Page.objects.get(pk=page_folder.pk).delete()
+        Vault.objects.get(pk=page_vault.pk).delete()
+        Page.objects.get(pk=folder.pk).delete()
+        Vault.objects.get(pk=folder_vault.pk).delete()
+        Vault.objects.get(pk=vault_vault.pk).delete()
+    for copy in copies:
+        copy.refresh_from_db()
+        assert copy.copied_from_id is None
+    assert Page.system_queryset().filter(pk__in=[copy.pk for copy in copies]).count() == 3
+
+    with actor_context(destination_owner):
+        Page.objects.filter(pk__in=[copy.pk for copy in copies]).delete()
+        Page.objects.get(pk=destination.pk).delete()
+    assert not Page.system_queryset().filter(
+        pk__in=(*[copy.pk for copy in copies], destination.pk)
+    ).exists()
 
 
 def test_folder_delete_cascades_past_foreign_children(db: None) -> None:
@@ -255,7 +407,9 @@ def test_write_body_saves_title_atomically_and_validates_it(db: None) -> None:
         assert (stored.title, stored.body, stored.body_hash) == ("Saved", "Original", saved.body_hash)
 
 
-def test_page_title_writes_share_non_key_mti_row_locks(db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_markdown_title_write_uses_the_shared_non_key_mti_row_lock(
+    db: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     alice = create_user("knowledge-title-locks")
     vault = vault_for(alice)
     with actor_context(alice):
@@ -270,20 +424,16 @@ def test_page_title_writes_share_non_key_mti_row_locks(db: None, monkeypatch: py
 
     monkeypatch.setattr(queryset_class, "select_for_update", recording_select_for_update)
     with actor_context(alice):
-        renamed = Page.objects.rename(page, "Renamed", expected_revision=page.revision)
         markdown = MarkdownPage.objects.get(pk=page.pk)
         MarkdownPage.objects.write_body(
             markdown,
             "Body",
             title="Retitled",
-            expected_revision=renamed.revision,
+            expected_revision=page.revision,
         )
 
     no_key_locks = [lock for lock in observed if lock.get("no_key") is True]
-    assert no_key_locks == [
-        {"no_key": True, "of": row_lock_paths(Page)},
-        {"no_key": True, "of": row_lock_paths(MarkdownPage)},
-    ]
+    assert no_key_locks == [{"no_key": True, "of": row_lock_paths(MarkdownPage)}]
 
 
 def test_write_body_rejects_bodyless_kinds(db: None) -> None:
@@ -295,6 +445,22 @@ def test_write_body_rejects_bodyless_kinds(db: None) -> None:
         folder = Page.objects.create_in(vault, title="Projects", kind=Page.PageKind.FOLDER)
         with pytest.raises(UnsupportedPageKindError):
             MarkdownPage.objects.write_body(folder, "nope")
+
+
+def test_page_requires_its_structural_markdown_child(db: None) -> None:
+    """A canonical Page resolves Markdown once and refuses every other content shape."""
+
+    alice = create_user("markdown-child-owner")
+    vault = vault_for(alice)
+    with actor_context(alice):
+        note = Page.objects.create_in(vault, title="Note", body="Body")
+        folder = Page.objects.create_in(vault, title="Folder", kind=Page.PageKind.FOLDER)
+        note = Page.objects.get(pk=note.pk)
+        folder = Page.objects.get(pk=folder.pk)
+
+        assert note.require_markdown().body == "Body"
+        with pytest.raises(UnsupportedPageKindError, match="This page is not a Markdown page"):
+            folder.require_markdown()
 
 
 def test_excerpt_truncates_long_bodies(db: None) -> None:

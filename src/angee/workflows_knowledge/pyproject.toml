@@ -3,12 +3,20 @@ build-system = { requires = ["hatch-angee>=1.1,<2"], build-backend = "hatch_ange
 [project]
 name = "angee-workflows-knowledge"
 version = "3.0.0"
-description = "Knowledge page reads and writes through typed workflow steps"
+description = "Knowledge page contributions through typed workflow steps"
 keywords = ["knowledge", "workflows", "agents"]
-dependencies = ["angee-base>=3,<4", "angee-workflows>=3,<4", "angee-workflows-agents>=3,<4", "angee-agents>=3,<4", "angee-agents-runtime-pydantic>=3,<4", "angee-iam>=3,<4", "angee-knowledge>=3,<4"]
+dependencies = ["angee-base>=3,<4", "angee-workflows>=3,<4", "angee-workflows-agents>=3,<4", "angee-decisions>=3,<4", "angee-provenance>=3,<4", "angee-agents>=3,<4", "angee-agents-runtime-pydantic>=3,<4", "angee-iam>=3,<4", "angee-knowledge>=3,<4"]
 dynamic = ["entry-points"]
 
 [tool.angee]
+
+[[tool.angee.resources.install]]
+path = "install/030_agents.agent.yaml"
+
+[[tool.angee.resources.install]]
+path = "install/040_workflows.workflow.yaml"
+depends_on = "install/030_agents.agent.yaml"
+adopt = "key"
 
 [[tool.angee.resources.demo]]
 path = "demo/010_knowledge.page.yaml"
@@ -19,15 +27,6 @@ adopt = ["vault", "title"]
 path = "demo/020_knowledge.markdown_page.yaml"
 depends_on = "demo/010_knowledge.page.yaml"
 adopt = ["vault", "title"]
-
-[[tool.angee.resources.demo]]
-path = "demo/030_agents.agent.yaml"
-depends_on = "iam:demo/010_iam.user.yaml"
-
-[[tool.angee.resources.demo]]
-path = "demo/040_workflows.workflow.yaml"
-depends_on = "demo/030_agents.agent.yaml"
-adopt = "key"
 
 [tool.angee.platform]
 category = "Workflows"

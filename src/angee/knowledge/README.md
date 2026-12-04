@@ -25,6 +25,40 @@ result through GraphQL and MCP, including degradation when a provider arm fails.
 The optional pgvector addon supplies hybrid passage, link and graph retrieval;
 lexical backends return page-only hits.
 
+## Vault roles and contributions
+
+Vault access has four direct roles. Page reads and writes inherit from the
+vault; creating a page still requires vault `write`, never a folder-local grant.
+
+| Role | Read | Contribute pages for review | Write and create pages |
+|---|---:|---:|---:|
+| Owner | Yes | Yes | Yes |
+| Editor | Yes | Yes | Yes |
+| Contributor | Yes | Yes | No |
+| Viewer | Yes | No | No |
+
+`contributor` is a share-managed relation for a user or a group's members.
+`contribute` is `(contributor - withheld) + write` on a vault and inherits to
+its pages. An owner retains `contribute` on the trashed vault through `write`,
+but the page permission subtracts the vault's `withheld`: nobody contributes a
+page while its vault is trashed.
+
+A contributing vault can also hold the share-managed `contributes_to` relation
+to a destination vault. Every current and future active person who can write
+that destination may then read and clone the whole contributing vault, not only
+the pages named in a contribution. Service users do not gain that access. The
+`contributes_to` link is standing: a decline does not remove it, the destination
+side cannot end it, and a person removed from the contributing vault who still
+writes the destination keeps reading through the link. Only someone who may
+share the contributing vault can remove it, from that vault's sharing surface.
+Creating the link requires both that share authority and `contribute` on the
+destination, so its contributor grant is the destination's consent.
+
+An accepted copy stores its source in the nullable `Page.copied_from` field.
+Deleting the source page, a folder above it or its vault clears that origin and
+never blocks either side's deletion; the copy remains an ordinary page of its
+destination vault.
+
 Knowledge contributes a **Pages** group to the Related tab of record routes. It lists
 actor-readable page bindings as `PaneRow` links to each page's reader. Binding and
 unbinding use the existing role-keyed mutations, which require write access to
@@ -90,8 +124,6 @@ live invalidation and reconnect still refresh relations and permissions. Folders
 use the generated page update. Notes destinations use a public vault ID or a
 canonical resource handle (`vault: { resource: "addon.name.xref" }`), never a
 display name; the Knowledge owner resolves the ledger and rechecks current access.
-Callers that change only a title use `PageManager.rename`, which locks and
-validates the actor-writable page without touching its content.
 Backlinks and Bound to are Related groups using the shared pane rows; Bound to
 uses `RecordReferenceRow` for bounded labels and registered record links.
 
@@ -151,10 +183,10 @@ the vault, whose removal would refuse every importer its `for_resource`
 (`delete` in place of `page_delete` in the extension, one line a deployment's
 architect may flip, lets a contact admin remove the vault); share and
 transfer stay with its owner and platform admins. A deployment may grant more
-with a vault's ordinary grants: an operator shares it as viewers with a user
-or a group's members through the vault's share surface (`viewer` is the vault's
-grantable relation, managed by whoever may `share` it), and grants `editor`
-administratively, through the Permissions Hub or a consumer addon's
+with a vault's ordinary grants: an operator shares `viewer` or `contributor`
+with a user or a group's members, or links `contributes_to` to a destination
+vault, through the vault's share surface. Whoever may `share` manages all three;
+`editor` remains administrative through the Permissions Hub or a consumer addon's
 `kind = "grants"` install resource (`{resource: knowledge.vault_people,
 relation: editor, subject: <a user's xref, or auth/group:<id>#member>}`).
 

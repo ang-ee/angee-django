@@ -3,10 +3,21 @@
 from typing import Annotated, Any, cast
 
 from django.apps import apps
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from pydantic import MISSING, BaseModel, ConfigDict, Field, JsonValue
+from rebac import actor_context
 
 from angee.base.models.identity import public_id_for, public_id_of
+from angee.decisions.contracts import (
+    DecisionContext,
+    DecisionFact,
+    DecisionProposal,
+    DecisionRecordReference,
+    DecisionRequest,
+)
+from angee.knowledge.models import ContributionPageRevision
+from angee.provenance.evidence import FactAuthority
+from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.maps import MapItem
 from angee.workflows.steps import Settlement, Step, StepMode
 from angee.workflows_agents.steps import ConversationOutput, render_template
@@ -40,14 +51,15 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
 
     key = "knowledge_read_page"
     label = "Read knowledge page"
-    subject = "knowledge.MarkdownPage"
+    subject = "knowledge.Page"
     mode = StepMode.DATABASE
 
     def run(self, ctx: Any) -> Settlement:
         page_model = apps.get_model("knowledge", "Page")
         page = ctx.subject
         if page is None:
-            raise ValidationError("The workflow subject must be a Markdown page.")
+            raise ValidationError("The workflow subject must be a knowledge page.")
+        page = page.require_markdown()
         if page.parent_id is None:
             raise ValidationError("Put the page in a folder first.")
         if len(page.body) > ctx.config.max_body_length:
@@ -173,47 +185,223 @@ class FileKnowledgePages(Step[FilePagesInput, FilePagesOutput, FilePagesConfig])
         return ctx.done(FilePagesOutput(folder=public_id_of(folder), pages=created))
 
 
-class RenamePagesInput(BaseModel):
-    """Pages considered for one configured suffix replacement."""
+class ContributePagesInput(BaseModel):
+    """A destination folder and pages offered to it."""
 
     model_config = ConfigDict(extra="forbid")
-    pages: list[PageId]
+    destination: PageId
+    pages: list[PageId] = Field(default_factory=list)
 
 
-class RenamePagesConfig(BaseModel):
-    """The exact old title suffix and its replacement."""
-
-    model_config = ConfigDict(extra="forbid")
-    old_suffix: str = Field(min_length=1)
-    new_suffix: str = ""
-
-
-class RenamePagesOutput(BaseModel):
-    """Renamed and untouched page identities, each in input order."""
+class CheckContributionInput(BaseModel):
+    """A destination folder for an eventual contribution."""
 
     model_config = ConfigDict(extra="forbid")
-    pages: list[PageId]
-    unchanged: list[PageId]
+    destination: PageId
 
 
-class RenameKnowledgePages(Step[RenamePagesInput, RenamePagesOutput, RenamePagesConfig]):
-    """Replace one title suffix through the page owner's title-only write verb."""
+class CheckContributionOutput(BaseModel):
+    """The destination admitted before expensive workflow work begins."""
 
-    key = "knowledge_rename_pages"
-    label = "Rename knowledge pages"
+    model_config = ConfigDict(extra="forbid")
+    destination: PageId
+
+
+class CheckKnowledgeContribution(Step[CheckContributionInput, CheckContributionOutput, None]):
+    """Preflight the destination and subject vault through the knowledge owner."""
+
+    key = "knowledge_check_contribution"
+    label = "Check knowledge contribution"
+    subject = "knowledge.Page"
     mode = StepMode.DATABASE
 
     def run(self, ctx: Any) -> Settlement:
         page_model = apps.get_model("knowledge", "Page")
-        renamed: list[str] = []
-        unchanged: list[str] = []
-        for identity in ctx.input.pages:
-            page = ctx.load(page_model, identity, lock=True)
-            if not page.title.endswith(ctx.config.old_suffix):
-                unchanged.append(public_id_of(page))
-                continue
-            title = f"{page.title[:-len(ctx.config.old_suffix)]}{ctx.config.new_suffix}"
-            page = page_model.objects.rename(page, title, expected_revision=page.revision)
-            ctx.record(page, "Page", operation="changed")
-            renamed.append(public_id_of(page))
-        return ctx.done(RenamePagesOutput(pages=renamed, unchanged=unchanged))
+        vault_model = apps.get_model("knowledge", "Vault")
+        subject = ctx.subject
+        if subject is None:
+            raise ValidationError("The workflow subject must be a knowledge page.")
+        destination = ctx.load(page_model, ctx.input.destination)
+        source_vault = ctx.load(vault_model, public_id_for(vault_model, subject.vault_id))
+        page_model.objects.check_contribution(
+            destination,
+            contributing_vaults=(source_vault,),
+        )
+        return ctx.done(CheckContributionOutput(destination=public_id_of(destination)))
+
+
+class ContributePagesOutput(BaseModel):
+    """The destination folder and copies accepted into it."""
+
+    model_config = ConfigDict(extra="forbid")
+    destination: PageId
+    copies: list[PageId]
+
+
+class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePagesOutput, None]):
+    """Ask destination writers to copy contributed Markdown pages into their vault."""
+
+    key = "knowledge_contribute_pages"
+    label = "Contribute knowledge pages"
+    subject = "knowledge.Page"
+    mode = StepMode.DATABASE
+    kind = "knowledge_contribution"
+    outcomes = {"accepted": "Accepted", "declined": "Declined"}
+
+    def ask(self, ctx: Any) -> Settlement:
+        page_model = apps.get_model("knowledge", "Page")
+        vault_model = apps.get_model("knowledge", "Vault")
+        destination = ctx.load(page_model, ctx.input.destination)
+        destination_vault = ctx.load(vault_model, public_id_for(vault_model, destination.vault_id))
+
+        identities = list(ctx.input.pages)
+        if not identities:
+            subject = ctx.subject
+            if subject is None:
+                raise ValidationError("Contribute at least one Markdown page.")
+            identities = [public_id_of(subject)]
+        pages = []
+        for identity in identities:
+            pages.append(ctx.load(page_model, identity))
+
+        checked = page_model.objects.check_contribution(destination, pages)
+        source_vaults = {
+            item.page.vault_id: ctx.load(
+                vault_model,
+                public_id_for(vault_model, item.page.vault_id),
+            )
+            for item in checked
+        }
+        # Each grant locks its source vault. Primary-key order is the one lock
+        # order for two simultaneous contributions spanning the same vaults.
+        for source_vault in sorted(source_vaults.values(), key=lambda vault: vault.pk):
+            try:
+                source_vault.with_actor(ctx.actor).grant_record_access(
+                    "contributes_to",
+                    destination_vault,
+                )
+            except PermissionDenied as error:
+                raise ValidationError(
+                    f"Sharing {source_vault.name!r} is required before its pages can be contributed."
+                ) from error
+            ctx.record(source_vault, "Contributing vault", operation="changed")
+            ctx.note(
+                f"Active person writers of {destination_vault.name!r} can now read all of "
+                f"{source_vault.name!r} through its contributes_to link."
+            )
+
+        state = {
+            "destination": public_id_of(destination),
+            "pages": [
+                {
+                    "page": public_id_of(page),
+                    "title": page.title,
+                    "revision": page.revision,
+                }
+                for page in (item.page for item in checked)
+            ],
+        }
+        return ctx.ask(
+            DecisionRequest(
+                kind=self.kind,
+                records=(destination,),
+                requester=ctx.actor,
+                proposal=DecisionProposal.model_validate(
+                    {
+                        "alternatives": (
+                            {
+                                "key": "accept",
+                                "label": "Accept the contributed pages",
+                                "outcome": "accepted",
+                            },
+                            {
+                                "key": "decline",
+                                "label": "Decline the contributed pages",
+                                "outcome": "declined",
+                            },
+                        )
+                    }
+                ),
+                context=DecisionContext(
+                    reason=f"Review pages contributed to {destination.title}.",
+                    facts=tuple(
+                        DecisionFact(
+                            pointer=f"/pages/{index}",
+                            label=f"Page {index + 1}",
+                            value=page.title,
+                            authority=FactAuthority.SOURCE,
+                            evidence=(DecisionRecordReference.of(page),),
+                        )
+                        for index, page in enumerate(item.page for item in checked)
+                    ),
+                ),
+            ),
+            state=state,
+        )
+
+    def apply(self, ctx: Any, decision: Any) -> str:
+        verdict = tuple(decision.verdict or ())
+        if not verdict:
+            ctx.contribution_copies = []
+            return "declined"
+        selected = DecisionProposal.model_validate(decision.proposal).choose(
+            verdict,
+            values=decision.verdict_values,
+        )
+        outcome = selected[0].outcome
+        if outcome == "declined":
+            ctx.contribution_copies = []
+            return outcome
+        if outcome != "accepted":
+            raise ValidationError("Choose whether to accept or decline the contribution.")
+
+        answerer = (
+            apps.get_model("iam", "User")
+            .system_queryset()
+            .active_people()
+            .filter(pk=decision.answered_by_id)
+            .first()
+        )
+        if answerer is None:
+            raise ValidationError("Accepting a contribution requires an active person.")
+        page_model = apps.get_model("knowledge", "Page")
+        with actor_context(answerer):
+            destination = page_model.objects.from_public_id(ctx.state["destination"])
+            if destination is None:
+                raise PermissionDenied(
+                    "The destination folder is absent or inaccessible to the answerer."
+                )
+            expected_pages = []
+            for expected in ctx.state["pages"]:
+                source = page_model.objects.from_public_id(expected["page"])
+                if source is None:
+                    raise PermissionDenied(
+                        f"Contributed page {expected['title']!r} is absent or inaccessible to the answerer."
+                    )
+                expected_pages.append(ContributionPageRevision(
+                    page=source,
+                    revision=expected["revision"],
+                    title=expected["title"],
+                ))
+            copies = page_model.objects.copy_contribution(destination, expected_pages)
+
+        ctx.contribution_copies = [public_id_of(copy) for copy in copies]
+        readable = {
+            copy.pk: copy
+            for copy in page_model.objects.with_actor(ctx.actor).filter(
+                pk__in=[copy.pk for copy in copies]
+            )
+        }
+        for copy in copies:
+            if record := readable.get(copy.pk):
+                ctx.record(record, "Page", operation="created")
+        return outcome
+
+    def continue_with(self, ctx: Any, decision: Any, outcome: str) -> Settlement:
+        return ctx.done(
+            ContributePagesOutput(
+                destination=ctx.input.destination,
+                copies=ctx.contribution_copies,
+            ),
+            outcome=outcome,
+        )

@@ -10,10 +10,11 @@ from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from graphql import GraphQLInputObjectType
-from rebac import actor_context, system_context, to_subject_ref
+from rebac import SubjectRef, actor_context, system_context, to_subject_ref
 from rebac.roles import grant
 
 from angee.base.testing.permissions import grant_test_relation as _grant
+from angee.graphql import records as record_schemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
@@ -27,6 +28,72 @@ knowledge_schema = importlib.import_module("angee.knowledge.schema")
 MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
 Page = apps.get_model("knowledge", "Page")
 Vault = apps.get_model("knowledge", "Vault")
+
+
+def test_contributes_to_graphql_grant_requires_destination_consent_without_disclosing_hidden_ids(
+    db: None,
+) -> None:
+    owner = create_user("contributes-to-owner")
+    other = create_user("contributes-to-other")
+    source = vault_for(owner, name="Contributing vault")
+    destination = vault_for(owner, name="Consenting destination")
+    hidden = vault_for(other, name="Hidden destination")
+    schema = addon_schema(knowledge_schema.schemas, "console", record_schemas.schemas)
+    grant_document = """mutation Grant($targetType: String!, $targetIds: [ID!]!, $subject: String!) {
+      grant_record_access(
+        target_type: $targetType
+        target_ids: $targetIds
+        relation: "contributes_to"
+        subject: $subject
+      ) { ok message code }
+    }"""
+    revoke_document = """mutation Revoke($targetType: String!, $targetIds: [ID!]!, $subject: String!) {
+      revoke_record_access(
+        target_type: $targetType
+        target_ids: $targetIds
+        relation: "contributes_to"
+        subject: $subject
+      ) { ok message code }
+    }"""
+    base = {"targetType": "knowledge/vault", "targetIds": [_public_id(source)]}
+
+    granted = result_data(execute_schema(
+        schema,
+        grant_document,
+        {**base, "subject": str(to_subject_ref(destination))},
+        user=owner,
+    ))["grant_record_access"]
+    assert granted == {"ok": True, "message": "Record access granted.", "code": None}
+    assert [access.subject for access in source.with_actor(owner).direct_record_access(("contributes_to",))] == [
+        to_subject_ref(destination)
+    ]
+
+    revoked = result_data(execute_schema(
+        schema,
+        revoke_document,
+        {**base, "subject": str(to_subject_ref(destination))},
+        user=owner,
+    ))["revoke_record_access"]
+    assert revoked == {"ok": True, "message": "Record access revoked.", "code": None}
+    assert source.with_actor(owner).direct_record_access(("contributes_to",)) == ()
+
+    missing = SubjectRef.of(
+        to_subject_ref(hidden).subject_type,
+        Vault.public_id_from_pk(999_999),
+    )
+    refusals = []
+    for subject in (to_subject_ref(hidden), missing):
+        refusals.append(result_data(execute_schema(
+            schema,
+            grant_document,
+            {**base, "subject": str(subject)},
+            user=owner,
+        ))["grant_record_access"])
+    assert refusals == [
+        {"ok": False, "message": "RECORD_ACCESS_SUBJECT_REFUSED", "code": "RECORD_ACCESS_SUBJECT_REFUSED"},
+        {"ok": False, "message": "RECORD_ACCESS_SUBJECT_REFUSED", "code": "RECORD_ACCESS_SUBJECT_REFUSED"},
+    ]
+    assert source.with_actor(owner).direct_record_access(("contributes_to",)) == ()
 
 
 def test_navigation_roots_ancestors_and_wikilinks_follow_page_access(db: None) -> None:

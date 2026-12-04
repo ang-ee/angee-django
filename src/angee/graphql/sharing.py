@@ -116,7 +116,10 @@ class RecordAccessMutation:
                 authorized_permission_target(info, model, target_id, permission)
                 for target_id in target_ids
             ]
-            subject_ref = _grant_subject(subject)
+            subject_ref = _grant_subject(
+                subject,
+                admissions=tuple((target, relation) for target in targets),
+            )
             for target in targets:
                 target.grant_record_access(relation, subject_ref)
         return ActionResult(ok=True, message="Record access granted.")
@@ -158,12 +161,24 @@ def _shareable_model(target_type: str) -> type[AngeeModel]:
     return model
 
 
-def _grant_subject(value: str) -> SubjectRef:
-    """Return one concrete, existing subject for a new direct grant."""
+def _grant_subject(
+    value: str,
+    *,
+    admissions: tuple[tuple[AngeeModel, str], ...] = (),
+) -> SubjectRef:
+    """Return one concrete, existing subject admitted by every target owner.
+
+    Owner admission precedes the global existence lookup. A model whose policy
+    deliberately hides an inaccessible record subject can therefore give the
+    same refusal for that subject and for an absent one; the locked record grant
+    repeats the owner validation before it writes.
+    """
 
     subject = canonical_subject_ref(value)
     if subject.subject_id == "*":
         raise ValueError("Record access grants require a concrete subject.")
+    for target, relation in admissions:
+        target.validate_record_access_subject(relation, subject)
     if subject not in resolve_subjects((subject,)):
         raise ValueError(f"Subject {subject!s} was not found.")
     return subject

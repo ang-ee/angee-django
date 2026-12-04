@@ -2408,8 +2408,10 @@ dependencies = [
     { name = "angee-agents" },
     { name = "angee-agents-runtime-pydantic" },
     { name = "angee-base" },
+    { name = "angee-decisions" },
     { name = "angee-iam" },
     { name = "angee-knowledge" },
+    { name = "angee-provenance" },
     { name = "angee-workflows" },
     { name = "angee-workflows-agents" },
 ]
@@ -2419,8 +2421,10 @@ requires-dist = [
     { name = "angee-agents", editable = "src/angee/agents" },
     { name = "angee-agents-runtime-pydantic", editable = "src/angee/agents_runtime_pydantic" },
     { name = "angee-base", editable = "src/angee/base" },
+    { name = "angee-decisions", editable = "src/angee/decisions" },
     { name = "angee-iam", editable = "src/angee/iam" },
     { name = "angee-knowledge", editable = "src/angee/knowledge" },
+    { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-workflows", editable = "src/angee/workflows" },
     { name = "angee-workflows-agents", editable = "src/angee/workflows_agents" },
 ]
