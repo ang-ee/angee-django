@@ -1,4 +1,4 @@
-# Workflow conversations
+# Agent workflow steps
 
 ## One-shot inference
 
@@ -13,6 +13,20 @@ The deployment-approval role is exactly `workflow_inference`. It accepts the
 catalogue's text inference model uses and must be named by deployments whose
 approval lock is enabled.
 
+The request is a repeatable workflow effect: it changes no external state, so a
+transient failure retries without an operator duplicate-effect hold. A retry can
+repeat a paid provider request and consume tokens again. Each workflow request
+attempt is bounded to four minutes, inside the step's five-minute IO claim;
+retries performed inside a provider client are outside that workflow bound.
+
+The agents owner's raw `InferenceModel.infer` contract remains available to
+direct callers. Framework adapters use `classified_inference`, which adds a
+reader-safe diagnostic for declared request failures, output-limit responses and
+undecodable structured output while retaining private detail and paid response
+accounting for operators.
+
+## Conversations
+
 `start_conversation` is a DATABASE step over ACP's persisted session API. Config
 selects an agent by public id and a plain `prompt_template`. The engine binds
 JSON into input `data`; `str.format_map` exposes only `subject` (`type`, `sqid`)
@@ -25,7 +39,9 @@ Input may name a `session` to continue; omission opens a session whose user is
 the run actor. Continuations must have the same agent and subject context. Output
 names the exact `session` and completed `turn`, with `text` from `AgentTurn.text`.
 An empty or whitespace answer selects `no_reply`; other answers select `done`.
-In a map, a non-blank string `data.title` names that conversation's row.
+Input may bind an explicit `label`; a non-blank string names that conversation's
+row. An unclaimed map row with an explicit body binding has no prepared input yet,
+so it temporarily uses the body's numbered fallback label until a worker claims it.
 
 Config `grounding` may require evidence before a non-empty answer counts. For
 example, `grounding: {search: [web_search], fetch: [fetch_url]}` names, for each

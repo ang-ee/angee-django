@@ -49,8 +49,9 @@ rows:
               step: start_conversation
               input:
                 data: {from: item}
+                label: {from: item, path: [title]}
               config:
-                agent: workflows_knowledge.report_writer
+                agent: workflows_knowledge.agent_report_writer
                 prompt_template: >-
                   You are writing one section of a report. Its abstract is page
                   {subject[sqid]}: read it first with read_page. The section is
@@ -64,11 +65,11 @@ rows:
             step: knowledge_file_pages
             input:
               folder: {from: read, path: [folder]}
-              prefix: {from: read, path: [folder_title]}
-              sections: {from: plan, path: [sections]}
+              prefix: {from: read, path: [title]}
+              items: {from: plan, path: [sections]}
               answers: {from: write}
             config:
-              suffix: " - DRAFT"
+              title: "{prefix}: {number}. {title} - DRAFT"
             next: {done: review}
 
           review:

@@ -55,7 +55,7 @@ from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.permissions import actor_user_id, require_save_allowed, scoped_relation_read
-from angee.base.querysets import row_lock_queryset
+from angee.base.querysets import row_lock_paths, row_lock_queryset
 from angee.base.signals import send_created_batch
 from angee.knowledge.markdown import MARKDOWN, wikilink_url
 from angee.knowledge.markdown import parse_wikilinks as parse_wikilinks
@@ -434,6 +434,30 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         created = self.model._base_manager.get(pk=page.pk)
         return created.with_actor(actor) if actor is not None else created
 
+    def _locked_for_update(self, page: PageT) -> PageT:
+        """Reload one actor-scoped page with the framework's non-key MTI lock."""
+
+        actor = current_actor()
+        rows = self.with_actor(actor) if actor is not None else self.all()
+        return rows.select_for_update(
+            no_key=True,
+            of=row_lock_paths(self.model),
+        ).get(pk=page.pk)
+
+    @staticmethod
+    def _save_validated_fields(
+        page: PageT,
+        fields: set[str],
+        *,
+        expected_revision: int | None,
+    ) -> PageT:
+        """Authorize, validate and persist one locked partial page update."""
+
+        require_save_allowed(page, update_fields=fields)
+        page.full_clean()
+        page.save(update_fields=fields, expected_revision=expected_revision)
+        return page
+
     def rename(self, page: Any, title: str, *, expected_revision: int | None = None) -> PageT:
         """Rename one actor-writable page without touching its content.
 
@@ -442,15 +466,14 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         metadata while retaining the native optimistic-lock contract.
         """
 
-        actor = current_actor()
-        rows = self.with_actor(actor) if actor is not None else self.all()
         with transaction.atomic():
-            renamed = rows.select_for_update().get(pk=page.pk)
+            renamed = self._locked_for_update(page)
             renamed.title = title
-            require_save_allowed(renamed, update_fields={"title"})
-            renamed.full_clean()
-            renamed.save(update_fields={"title"}, expected_revision=expected_revision)
-            return renamed
+            return self._save_validated_fields(
+                renamed,
+                {"title"},
+                expected_revision=expected_revision,
+            )
 
     def _copy_tree_in(
         self, vault: Vault, pages: Mapping[Any, Page], *, actor: SubjectRef,
@@ -1141,11 +1164,8 @@ class MarkdownPageManager[MarkdownT: MarkdownPage](_MarkdownPageManager[Markdown
 
         if page.kind == Page.PageKind.FOLDER:
             raise UnsupportedPageKindError(f"Pages of kind {page.kind!r} carry no markdown body.")
-        actor = current_actor()
-        rows = self.with_actor(actor) if actor is not None else self.all()
-        locked = rows.select_for_update()
         with transaction.atomic():
-            markdown = locked.get(pk=page.pk)
+            markdown = self._locked_for_update(page)
             if expected_hash is not None and expected_hash != markdown.body_hash:
                 raise StaleBodyError("Body hash is stale; reload the page and retry.")
             markdown.body = body
@@ -1154,8 +1174,11 @@ class MarkdownPageManager[MarkdownT: MarkdownPage](_MarkdownPageManager[Markdown
                 markdown.title = title
                 fields.add("title")
                 # Decided first: a caller who may not write the page runs none of its field validators.
-                require_save_allowed(markdown, update_fields=fields)
-                markdown.full_clean()
+                return self._save_validated_fields(
+                    markdown,
+                    fields,
+                    expected_revision=expected_revision,
+                )
             markdown.save(update_fields=fields, expected_revision=expected_revision)
             return markdown
 

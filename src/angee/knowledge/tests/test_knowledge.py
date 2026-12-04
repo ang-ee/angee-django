@@ -20,6 +20,7 @@ from rebac import (
 
 from angee.base.models.locks import StaleRevisionError
 from angee.base.permissions import require_save_allowed
+from angee.base.querysets import row_lock_paths
 from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
@@ -252,6 +253,37 @@ def test_write_body_saves_title_atomically_and_validates_it(db: None) -> None:
             MarkdownPage.objects.write_body(page, "Stale body", title="Stale title", expected_hash="stale")
         stored = MarkdownPage.objects.get(pk=page.pk)
         assert (stored.title, stored.body, stored.body_hash) == ("Saved", "Original", saved.body_hash)
+
+
+def test_page_title_writes_share_non_key_mti_row_locks(db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    alice = create_user("knowledge-title-locks")
+    vault = vault_for(alice)
+    with actor_context(alice):
+        page = Page.objects.create_in(vault, title="Draft")
+    queryset_class = type(Page.objects.all())
+    native_select_for_update = queryset_class.select_for_update
+    observed: list[dict[str, Any]] = []
+
+    def recording_select_for_update(queryset: Any, *args: Any, **kwargs: Any) -> Any:
+        observed.append(kwargs)
+        return native_select_for_update(queryset, *args, **kwargs)
+
+    monkeypatch.setattr(queryset_class, "select_for_update", recording_select_for_update)
+    with actor_context(alice):
+        renamed = Page.objects.rename(page, "Renamed", expected_revision=page.revision)
+        markdown = MarkdownPage.objects.get(pk=page.pk)
+        MarkdownPage.objects.write_body(
+            markdown,
+            "Body",
+            title="Retitled",
+            expected_revision=renamed.revision,
+        )
+
+    no_key_locks = [lock for lock in observed if lock.get("no_key") is True]
+    assert no_key_locks == [
+        {"no_key": True, "of": row_lock_paths(Page)},
+        {"no_key": True, "of": row_lock_paths(MarkdownPage)},
+    ]
 
 
 def test_write_body_rejects_bodyless_kinds(db: None) -> None:

@@ -12,7 +12,7 @@ from rebac import actor_context
 
 from angee.base.models.identity import public_id_of
 from angee.workflows.definition import Definition
-from angee.workflows.testing.drivers import load_workflow, run_until
+from angee.workflows.testing.drivers import load_workflow, register_steps, run_until
 from angee.workflows_agents.steps import Infer
 from angee.workflows_knowledge.steps import (
     FileKnowledgePages,
@@ -84,7 +84,31 @@ def test_read_page_returns_markdown_and_records_its_folder(page_tree: tuple[Any,
     assert (record.object_id, record.operation, record.label) == (folder.pk, "read", "Folder")
 
 
-def test_file_pages_creates_ordered_markdown_only_after_complete_answers(
+def test_read_page_refuses_a_body_over_its_configured_retention_bound(
+    page_tree: tuple[Any, Any, Any, Any],
+) -> None:
+    actor, _vault, _folder, page = page_tree
+    run = execute(ReadKnowledgePage, actor, subject=page, config={"max_body_length": 5})
+
+    assert run.status == "failed"
+    assert run.failure_reason == "The page body exceeds the workflow read limit of 5 characters."
+
+
+def test_read_page_refuses_a_missing_run_subject_readably(execution: Any) -> None:
+    actor, _deliveries = execution
+
+    class SubjectlessReadKnowledgePage(ReadKnowledgePage):
+        key = "test_knowledge_read_page_without_subject"
+        subject = None
+
+    with register_steps(SubjectlessReadKnowledgePage):
+        run = execute(SubjectlessReadKnowledgePage, actor)
+
+    assert run.status == "failed"
+    assert run.failure_reason == "The workflow subject must be a Markdown page."
+
+
+def test_file_pages_creates_ordered_markdown_from_complete_answers(
     page_tree: tuple[Any, Any, Any, Any],
 ) -> None:
     actor, _vault, folder, _page = page_tree
@@ -94,7 +118,7 @@ def test_file_pages_creates_ordered_markdown_only_after_complete_answers(
         input={
             "folder": public_id_of(folder),
             "prefix": "Example folder",
-            "sections": [{"title": "Context"}, {"title": "Checks"}],
+            "items": [{"title": " Context "}, {"title": "Checks"}],
             "answers": [
                 {
                     "index": 0,
@@ -108,7 +132,7 @@ def test_file_pages_creates_ordered_markdown_only_after_complete_answers(
                 },
             ],
         },
-        config={"suffix": " - DRAFT"},
+        config={"title": "{prefix}: {number}. {title} - DRAFT"},
     )
 
     assert_succeeded(run)
@@ -123,6 +147,78 @@ def test_file_pages_creates_ordered_markdown_only_after_complete_answers(
     assert list(
         StepRecord.system_queryset().filter(step_run__run=run).values_list("operation", flat=True)
     ) == ["created", "created"]
+
+
+def test_file_pages_refuses_a_nonfolder_parent_before_creating_any_page(
+    page_tree: tuple[Any, Any, Any, Any],
+) -> None:
+    actor, _vault, _folder, page = page_tree
+    run = execute(
+        FileKnowledgePages,
+        actor,
+        input={
+            "folder": public_id_of(page),
+            "prefix": "Abstract",
+            "items": [{"title": "Context"}],
+            "answers": [{
+                "index": 0,
+                "outcome": "done",
+                "output": {"session": "ses", "turn": "trn", "text": "Body."},
+            }],
+        },
+        config={"title": "{prefix}: {number}. {title} - DRAFT"},
+    )
+
+    assert run.status == "failed"
+    assert run.failure_reason == "Knowledge pages can only be filed in a folder."
+    with actor_context(actor):
+        assert not MarkdownPage.objects.filter(parent=page).exists()
+
+
+def test_file_pages_reports_a_failed_item_error_before_creating_any_page(
+    page_tree: tuple[Any, Any, Any, Any],
+) -> None:
+    actor, _vault, folder, _page = page_tree
+    run = execute(
+        FileKnowledgePages,
+        actor,
+        input={
+            "folder": public_id_of(folder),
+            "prefix": "Abstract",
+            "items": [{"title": " Context "}],
+            "answers": [{"index": 0, "outcome": "error", "error": "Writer unavailable."}],
+        },
+        config={"title": "{prefix}: {number}. {title} - DRAFT"},
+    )
+
+    assert run.status == "failed"
+    assert run.failure_reason == "Item 'Context' did not finish: Writer unavailable."
+    with actor_context(actor):
+        assert MarkdownPage.objects.filter(parent=folder).count() == 1
+
+
+def test_file_pages_refuses_a_composed_title_over_the_page_limit(
+    page_tree: tuple[Any, Any, Any, Any],
+) -> None:
+    actor, _vault, folder, _page = page_tree
+    run = execute(
+        FileKnowledgePages,
+        actor,
+        input={
+            "folder": public_id_of(folder),
+            "prefix": "x" * 512,
+            "items": [{"title": "Overflow"}],
+            "answers": [{
+                "index": 0,
+                "outcome": "done",
+                "output": {"session": "ses", "turn": "trn", "text": "Body."},
+            }],
+        },
+        config={"title": "{prefix}: {title}"},
+    )
+
+    assert run.status == "failed"
+    assert run.failure_reason == "Item 1 produced a page title longer than 512 characters."
 
 
 def test_rename_pages_changes_only_matching_titles_and_keeps_bodies(
@@ -157,7 +253,7 @@ def test_rename_pages_changes_only_matching_titles_and_keeps_bodies(
     assert (record.object_id, record.operation) == (draft.pk, "changed")
 
 
-def test_shipped_workflow_definition_publishes_with_the_real_infer_step() -> None:
+def test_shipped_workflow_definition_has_no_issues_with_the_real_steps() -> None:
     resource = Path(__file__).parents[1] / "resources" / "demo" / "040_workflows.workflow.yaml"
     declaration = yaml.safe_load(resource.read_text())
     fields = declaration["rows"][0]["fields"]

@@ -5,7 +5,7 @@ name = "angee-workflows-knowledge"
 version = "3.0.0"
 description = "Knowledge page reads and writes through typed workflow steps"
 keywords = ["knowledge", "workflows", "agents"]
-dependencies = ["angee-base>=3,<4", "angee-workflows>=3,<4", "angee-workflows-agents>=3,<4", "angee-agents>=3,<4", "angee-agents-runtime-pydantic>=3,<4", "angee-knowledge>=3,<4"]
+dependencies = ["angee-base>=3,<4", "angee-workflows>=3,<4", "angee-workflows-agents>=3,<4", "angee-agents>=3,<4", "angee-agents-runtime-pydantic>=3,<4", "angee-iam>=3,<4", "angee-knowledge>=3,<4"]
 dynamic = ["entry-points"]
 
 [tool.angee]
