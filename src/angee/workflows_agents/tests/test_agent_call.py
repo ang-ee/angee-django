@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.profiles import ModelProfile
-from rebac import current_actor, system_context
+from rebac import RelationshipTuple, current_actor, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.agents.models import AgentLifecycle, RuntimeStatus
 from angee.agents.testing.providers import make_provider
@@ -230,6 +230,37 @@ def test_an_agent_without_a_usable_model_settles_the_fallback_without_a_request(
     assert rows["agent"].output == {"output": FALLBACK}
     assert reason in rows["agent"].notes[-1]["message"]
     assert run.status == RunStatus.SUCCEEDED
+
+
+@pytest.mark.parametrize("declared", [True, False], ids=["workflow-caller", "no-grant"])
+def test_a_declared_workflow_caller_lets_the_workflow_principal_call_the_agent(
+    execution: Any, model: Model, declared: bool,
+) -> None:
+    actor, _sent = execution
+    agent = make_agent(actor)
+    workflow = load_workflow(document(agent), key="agent-call", actor=actor, subject_model="agents.Agent")
+    principal = workflow.user
+    with system_context(reason="tests.agent_call.principal_subject"):
+        mail = Agent.objects.create(owner=actor, name="Invented mail record")
+        mail.system_grant_record_access("reader", principal)
+    if declared:
+        # The tuple a grants resource row writes: resource the agent, subject the workflow row.
+        write_relationships([RelationshipTuple(
+            resource=to_object_ref(agent), relation="workflow_caller", subject=to_subject_ref(workflow),
+        )])
+    model.script.append(json.dumps(ANSWER))
+
+    run = run_until(start_run(workflow, actor=principal, subject=mail, input={"text": "Invented invoice text."}))
+    rows = {row.node_key: row for row in StepRun.system_queryset().filter(run=run)}
+
+    if declared:
+        assert rows["agent"].outcome == "done"
+        assert len(model.requests) == 1
+        assert run.status == RunStatus.SUCCEEDED
+    else:
+        assert rows["agent"].status == StepRunStatus.FAILED
+        assert model.requests == []
+        assert run.status == RunStatus.FAILED
 
 
 def test_a_runtime_without_a_one_shot_call_fails_the_step(execution: Any, model: Model) -> None:

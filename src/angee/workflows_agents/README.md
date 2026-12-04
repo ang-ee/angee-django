@@ -54,8 +54,24 @@ execution deadline. Exhaustion or a claimed turn past its deadline cancels it as
 the run actor and fails readably. Provider failure and Stop also fail. Operator Retry posts another turn
 on the retained session while it remains open, or starts a new session after cleanup.
 
-Grant the workflow principal the agent's `caller` relation through
-`Agent.grant_record_access`. This allows opening and posting sessions without
+The workflow principal needs `call` on the agent, in either of two ways:
+
+- an operator shares Call with the workflow's user: the agent's `caller`
+  relation, through Share or `Agent.grant_record_access`;
+- an addon declares it: a grants resource row whose resource is the agent, whose
+  relation is `workflow_caller` and whose subject is the workflow row. This
+  addon's `permissions.extends.zed` adds that relation to `agents/agent` and
+  unions the workflow's principal into `call`, as `continues` admits one
+  workflow's principal to start another.
+
+  ```yaml
+  rows:
+    - resource: <addon>.<agent xref>
+      relation: workflow_caller
+      subject: <addon>.<workflow xref>
+  ```
+
+Either way the principal opens and posts sessions and calls the agent without
 agent-definition read or editing. Every execution also checks that the version's
 publisher still holds `call` on the selected agent; system-installed versions
 without a publisher follow the engine's trusted installation rule. Tool execution uses the
@@ -105,8 +121,8 @@ carries the fallback when the agent is not running, has no model or no approved
 deployment, the provider fails, the call times out, or the answer is not a JSON
 object or does not match `output`. A warning note on the step says which. The
 step fails instead when the run actor or the version's publisher lacks `call`
-on the agent (grant the workflow principal the agent's `caller` relation, as for
-conversations), or when the agent's runtime has no one-shot call.
+on the agent (the share or the declared `workflow_caller` row described under
+Conversations), or when the agent's runtime has no one-shot call.
 
 The call goes through the agent runtime's `CallRunner`
 (`AgentRuntime.call_runner_class`); the Pydantic AI runtimes provide it. It
