@@ -5,9 +5,8 @@ from datetime import timedelta
 from typing import Protocol
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.module_loading import import_string
-
-DEFAULT_WORKFLOW_SCHEDULER = "angee.workflows.delivery.CeleryScheduler"
 
 
 @dataclass(frozen=True)
@@ -52,4 +51,7 @@ class WorkflowScheduler(Protocol):
 
 def get_scheduler() -> WorkflowScheduler:
     """Instantiate the one scheduler selected by this deployment."""
-    return import_string(settings.ANGEE_WORKFLOW_SCHEDULER)()
+    path = getattr(settings, "ANGEE_WORKFLOW_SCHEDULER", None)
+    if not path:
+        raise ImproperlyConfigured("Set ANGEE_WORKFLOW_SCHEDULER to execute workflows.")
+    return import_string(path)()

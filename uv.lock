@@ -26,6 +26,7 @@ members = [
     "angee-checklists",
     "angee-dashboards",
     "angee-decisions",
+    "angee-decisions-celery",
     "angee-decisions-messaging",
     "angee-extraction",
     "angee-graphql",
@@ -90,6 +91,7 @@ members = [
     "angee-work",
     "angee-workflows",
     "angee-workflows-agents",
+    "angee-workflows-celery",
     "angee-workflows-checklists",
     "angee-workflows-extraction",
     "angee-workflows-integrate",
@@ -158,6 +160,7 @@ dependencies = [
     { name = "angee-checklists" },
     { name = "angee-dashboards" },
     { name = "angee-decisions" },
+    { name = "angee-decisions-celery" },
     { name = "angee-decisions-messaging" },
     { name = "angee-extraction" },
     { name = "angee-graphql" },
@@ -222,6 +225,7 @@ dependencies = [
     { name = "angee-work" },
     { name = "angee-workflows" },
     { name = "angee-workflows-agents" },
+    { name = "angee-workflows-celery" },
     { name = "angee-workflows-checklists" },
     { name = "angee-workflows-extraction" },
     { name = "angee-workflows-integrate" },
@@ -292,6 +296,7 @@ requires-dist = [
     { name = "angee-checklists", editable = "src/angee/checklists" },
     { name = "angee-dashboards", editable = "src/angee/dashboards" },
     { name = "angee-decisions", editable = "src/angee/decisions" },
+    { name = "angee-decisions-celery", editable = "src/angee/decisions_celery" },
     { name = "angee-decisions-messaging", editable = "src/angee/decisions_messaging" },
     { name = "angee-extraction", editable = "src/angee/extraction" },
     { name = "angee-graphql", editable = "src/angee/graphql" },
@@ -356,6 +361,7 @@ requires-dist = [
     { name = "angee-work", editable = "src/angee/work" },
     { name = "angee-workflows", editable = "src/angee/workflows" },
     { name = "angee-workflows-agents", editable = "src/angee/workflows_agents" },
+    { name = "angee-workflows-celery", editable = "src/angee/workflows_celery" },
     { name = "angee-workflows-checklists", editable = "src/angee/workflows_checklists" },
     { name = "angee-workflows-extraction", editable = "src/angee/workflows_extraction" },
     { name = "angee-workflows-integrate", editable = "src/angee/workflows_integrate" },
@@ -789,7 +795,6 @@ dependencies = [
     { name = "angee-base" },
     { name = "angee-graphql" },
     { name = "angee-iam" },
-    { name = "angee-jobs" },
     { name = "angee-provenance" },
     { name = "angee-timeline" },
     { name = "angee-web" },
@@ -800,10 +805,24 @@ requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-graphql", editable = "src/angee/graphql" },
     { name = "angee-iam", editable = "src/angee/iam" },
-    { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-timeline", editable = "src/angee/timeline" },
     { name = "angee-web", editable = "src/angee/web" },
+]
+
+[[package]]
+name = "angee-decisions-celery"
+version = "3.0.0"
+source = { editable = "src/angee/decisions_celery" }
+dependencies = [
+    { name = "angee-decisions" },
+    { name = "angee-jobs" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-decisions", editable = "src/angee/decisions" },
+    { name = "angee-jobs", editable = "src/angee/jobs" },
 ]
 
 [[package]]
@@ -814,6 +833,7 @@ dependencies = [
     { name = "angee-base" },
     { name = "angee-brandkit" },
     { name = "angee-decisions" },
+    { name = "angee-decisions-celery" },
     { name = "angee-iam" },
     { name = "angee-jobs" },
     { name = "angee-messaging" },
@@ -826,6 +846,7 @@ requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-brandkit", editable = "src/angee/brandkit" },
     { name = "angee-decisions", editable = "src/angee/decisions" },
+    { name = "angee-decisions-celery", editable = "src/angee/decisions_celery" },
     { name = "angee-iam", editable = "src/angee/iam" },
     { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-messaging", editable = "src/angee/messaging" },
@@ -2249,7 +2270,6 @@ dependencies = [
     { name = "angee-decisions" },
     { name = "angee-graphql" },
     { name = "angee-iam" },
-    { name = "angee-jobs" },
     { name = "angee-provenance" },
     { name = "angee-resources" },
     { name = "angee-scheduling" },
@@ -2265,7 +2285,6 @@ requires-dist = [
     { name = "angee-decisions", editable = "src/angee/decisions" },
     { name = "angee-graphql", editable = "src/angee/graphql" },
     { name = "angee-iam", editable = "src/angee/iam" },
-    { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-resources", editable = "src/angee/resources" },
     { name = "angee-scheduling", editable = "src/angee/scheduling" },
@@ -2289,6 +2308,23 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "angee-agents", editable = "src/angee/agents" },
+    { name = "angee-base", editable = "src/angee/base" },
+    { name = "angee-jobs", editable = "src/angee/jobs" },
+    { name = "angee-workflows", editable = "src/angee/workflows" },
+]
+
+[[package]]
+name = "angee-workflows-celery"
+version = "3.0.0"
+source = { editable = "src/angee/workflows_celery" }
+dependencies = [
+    { name = "angee-base" },
+    { name = "angee-jobs" },
+    { name = "angee-workflows" },
+]
+
+[package.metadata]
+requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-workflows", editable = "src/angee/workflows" },
