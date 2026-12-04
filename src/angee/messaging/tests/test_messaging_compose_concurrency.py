@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.db import connection, transaction
+from django.db.models.expressions import RawSQL
 from django.test import override_settings
 from rebac import actor_context, system_context, to_subject_ref
 
@@ -79,6 +80,25 @@ def test_bulk_part_edit_waits_for_the_message_before_locking_the_part(moves_whil
         assert part.message_id == source.pk
         assert part.position == old_position + 1
         assert destination.original_author_id == channel.owner_id
+
+
+def test_bulk_part_edit_evaluates_each_foreign_key_proposal_once() -> None:
+    with transaction.atomic(), system_context(reason="tests.messaging.volatile_part_assignment"):
+        source, first, later = (Message.objects.create() for _ in range(3))
+        part = Part.objects.create(message=source)
+        with connection.cursor() as cursor:
+            cursor.execute("CREATE TEMPORARY SEQUENCE part_fk_proposal")
+            proposal = RawSQL(
+                "CASE nextval('pg_temp.part_fk_proposal') WHEN 1 THEN %s ELSE %s END",
+                (first.pk, later.pk),
+                output_field=Message._meta.pk,
+            )
+            assert Part.objects.filter(pk=part.pk).update(message_id=proposal) == 1
+            cursor.execute("SELECT last_value FROM pg_temp.part_fk_proposal")
+            assert cursor.fetchone() == (1,)
+            cursor.execute("DROP SEQUENCE pg_temp.part_fk_proposal")
+        part.refresh_from_db()
+        assert part.message_id == first.pk
 
 
 def test_a_thread_is_opened_outside_any_transaction() -> None:

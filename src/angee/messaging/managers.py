@@ -5558,54 +5558,66 @@ class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
             return super().update(**kwargs)
 
         def related_key(name: str) -> Any:
-            value = kwargs.get(name, kwargs.get(f"{name}_id", models.F(f"{name}_id")))
+            value = kwargs.get(name, kwargs.get(f"{name}_id"))
             if isinstance(value, models.Model):
                 value = value.pk
             return value if hasattr(value, "resolve_expression") else models.Value(
                 value, output_field=self.model._meta.pk,
             )
 
-        projection = self.order_by("pk").annotate(
-            proof_message=related_key("message"),
-            proof_parent=related_key("parent"),
-            proof_file=related_key("file"),
-        ).values("pk", "message_id", "parent_id", "file_id", "proof_message", "proof_parent", "proof_file")
+        columns = ("pk", "message_id", "parent_id", "file_id")
+        requested = {
+            f"proof_{name}": related_key(name) for name in ("message", "parent", "file")
+            if name in kwargs or f"{name}_id" in kwargs
+        }
+        projection = self.order_by("pk").values(*columns)
         locks = row_lock_queryset(self.model).using(self.db).order_by("pk")
-        while True:
-            with transaction.atomic(using=self.db):
-                selected = {row["pk"]: row for row in projection.all()}
-                if not selected:
-                    return 0
-                parent_ids = {
-                    key for row in selected.values() for key in (row["parent_id"], row["proof_parent"])
-                    if key is not None
-                }
-                parents = part_parent_messages(using=self.db, parent_ids=parent_ids)
-                if "file" in kwargs or "file_id" in kwargs:
-                    lock_content_files(
-                        using=self.db,
-                        file_ids=(
-                            row["proof_file"] for row in selected.values() if row["proof_file"] != row["file_id"]
-                        ),
-                    )
-                message_ids = set(parents.values())
-                message_ids.update(
-                    key for row in selected.values() for key in (row["message_id"], row["proof_message"])
-                )
-                proved = lock_content_messages(using=self.db, message_ids=message_ids)
-                for batch in by_key(locks, sorted(selected.keys() | parent_ids)):
-                    list(batch.values_list("pk", flat=True))
-                current = {
-                    row["pk"]: row for batch in by_key(projection, list(selected)) for row in batch
-                }
-                if current != selected or part_parent_messages(using=self.db, parent_ids=parent_ids) != parents:
-                    # Retry with a fresh set of owners after releasing the stale locks.
-                    transaction.set_rollback(True, using=self.db)
-                    continue
-                clear_locked_author_proof(using=self.db, proved=proved)
-                return self._update_locked_content(selected, kwargs)
 
-    def _update_locked_content(self, selected: dict[Any, dict[str, Any]], fields: dict[str, Any]) -> int:
+        with transaction.atomic(using=self.db):
+            # Volatile assignments belong to the initial selection. Retry only the stored owners.
+            proposals = {row["pk"]: row for row in projection.annotate(**requested)}
+            selected = {pk: {name: row[name] for name in columns} for pk, row in proposals.items()}
+
+            def proposed_id(row: dict[str, Any], name: str) -> Any:
+                return proposals[row["pk"]].get(f"proof_{name}", row[f"{name}_id"])
+
+            while selected:
+                with transaction.atomic(using=self.db):
+                    parent_ids = {
+                        key for row in selected.values() for key in (row["parent_id"], proposed_id(row, "parent"))
+                        if key is not None
+                    }
+                    parents = part_parent_messages(using=self.db, parent_ids=parent_ids)
+                    if "proof_file" in requested:
+                        lock_content_files(
+                            using=self.db,
+                            file_ids=(
+                                proposals[pk]["proof_file"] for pk, row in selected.items()
+                                if proposals[pk]["proof_file"] != row["file_id"]
+                            ),
+                        )
+                    message_ids = set(parents.values())
+                    message_ids.update(
+                        key for row in selected.values() for key in (row["message_id"], proposed_id(row, "message"))
+                    )
+                    proved = lock_content_messages(using=self.db, message_ids=message_ids)
+                    for batch in by_key(locks, sorted(selected.keys() | parent_ids)):
+                        list(batch.values_list("pk", flat=True))
+                    current = {
+                        row["pk"]: row for batch in by_key(projection, list(selected)) for row in batch
+                    }
+                    if current != selected or part_parent_messages(using=self.db, parent_ids=parent_ids) != parents:
+                        # Release stale locks before retrying with the refreshed owner set.
+                        transaction.set_rollback(True, using=self.db)
+                        selected = current
+                        continue
+                    clear_locked_author_proof(using=self.db, proved=proved)
+                    return self._update_locked_content(selected, kwargs, proposals)
+        return 0
+
+    def _update_locked_content(
+        self, selected: dict[Any, dict[str, Any]], fields: dict[str, Any], proposals: dict[Any, dict[str, Any]],
+    ) -> int:
         """Apply verified relation values and publish the affected message bodies once."""
 
         relations = {}
@@ -5624,7 +5636,7 @@ class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
             updates = dict(fields)
             for argument, (column, target) in relations.items():
                 updates[argument] = models.Case(*(
-                    models.When(pk=pk, then=models.Value(selected[pk][column], output_field=target))
+                    models.When(pk=pk, then=models.Value(proposals[pk][column], output_field=target))
                     for pk in ids
                 ), output_field=target)
             rows = self.filter(pk__in=ids)
