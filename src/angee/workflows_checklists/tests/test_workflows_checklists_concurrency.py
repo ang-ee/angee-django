@@ -9,7 +9,7 @@ locks, so only PostgreSQL can show these.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from threading import Event, local
+from threading import Event
 from time import monotonic, sleep
 from typing import Any
 
@@ -19,6 +19,7 @@ from django.db import close_old_connections, connection, connections, transactio
 from rebac import system_context
 
 from angee.base.models.locks import StaleRevisionError
+from angee.decisions.signals import decision_answered
 from angee.workflows.states import RunStatus
 from angee.workflows.testing.drivers import decide, deliver_decision_wakes, run_until
 from angee.workflows_checklists.refresh import ChecklistRunBusy
@@ -168,43 +169,37 @@ def _a_question_asked_on_a_basis_then_another_change(world: Any) -> tuple[Any, A
     return survey, run, decision
 
 
-def test_an_answer_given_while_its_run_is_being_cancelled_is_refused(
-    world: Any, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_an_answer_given_while_its_run_is_being_cancelled_is_refused(world: Any) -> None:
     survey, run, decision = _a_question_asked_on_a_basis_then_another_change(world)
     cancelling, release = Event(), Event()
-    pausing = local()
-    manager = type(WorkflowRun.objects)
-    cancel = manager.cancel
 
-    def cancel_after_a_pause(self: Any, *args: Any, **kwargs: Any) -> Any:
-        # The refresh has decided to cancel and holds what it locked to decide.
-        if getattr(pausing, "on", False):
+    def pause_withdrawal(sender: Any, *, decision: Any, **kwargs: Any) -> None:
+        if decision.pk == question_pk and decision.verdict == []:
             cancelling.set()
             assert release.wait(20)
-        return cancel(self, *args, **kwargs)
-
-    monkeypatch.setattr(manager, "cancel", cancel_after_a_pause)
-
-    def start() -> None:
-        pausing.on = True
-        refresh(Survey._meta.label, survey.pk)
 
     def answer() -> None:
         assert cancelling.wait(15)
         decide(decision, actor=world.admin, chosen=["harbour"])
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        starting = pool.submit(in_connection, start)
-        answering = pool.submit(in_connection, answer)
-        assert cancelling.wait(15)
-        with pytest.raises(TimeoutError):
-            answering.result(timeout=1)
-        release.set()
-        starting.result(timeout=30)
-        # The question was withdrawn under the person: their copy of it is out of date.
-        with pytest.raises(StaleRevisionError):
-            answering.result(timeout=30)
+    question_pk = decision.pk
+    decision_answered.connect(pause_withdrawal, sender=type(decision))
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            starting = pool.submit(in_connection, refresh, Survey._meta.label, survey.pk)
+            answering = pool.submit(in_connection, answer)
+            try:
+                assert cancelling.wait(15)
+                with pytest.raises(TimeoutError):
+                    answering.result(timeout=1)
+            finally:
+                release.set()
+            starting.result(timeout=30)
+            # The question was withdrawn under the person: their copy of it is out of date.
+            with pytest.raises(StaleRevisionError):
+                answering.result(timeout=30)
+    finally:
+        decision_answered.disconnect(pause_withdrawal, sender=type(decision))
     run.refresh_from_db()
     decision.refresh_from_db()
     survey.refresh_from_db()
