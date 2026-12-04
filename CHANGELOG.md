@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and graph retrieval
 
+- `@angee/decisions`: **A dependent narrows the decisions inbox and adds to
+  its toolbar.** A mounted inbox took only its menu's static view, so an app
+  could not scope it by a choice the person made on the page. The inbox now
+  renders `decisions.inbox#toolbar` children beside its filter. It also combines
+  each `decisions.inbox#scope` child's filter into its list's base filter: the
+  child is a `DecisionInboxScope`, which takes the route search and returns a
+  filter or nothing. A toolbar picker that writes a search key and a scope that
+  reads it narrow every preset and the filter box.
 - `angee.workflows`: **A record's timeline keeps a line per subject of a
   workflow.** Finished runs folded under the newest run of their workflow, so a
   mail read as two sources by one workflow showed one line, and its text's "No

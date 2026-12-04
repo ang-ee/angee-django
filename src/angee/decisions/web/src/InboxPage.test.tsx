@@ -2,8 +2,9 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { GetListParams } from "@refinedev/core";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
-import { AppRuntimeProvider, baseIcons, defaultWidgets, ModalsHost, ToastProvider } from "@angee/ui";
-import { createRouteHref, routeSearchString } from "@angee/ui/runtime";
+import { composeAddons } from "@angee/app";
+import { AppRuntimeProvider, baseIcons, defaultWidgets, ModalsHost, routeSearchParam, ToastProvider } from "@angee/ui";
+import { createRouteHref, routeSearchString, type ComposedContainers } from "@angee/ui/runtime";
 import { createUiTestProviders } from "@angee/ui/testing";
 import { afterEach, expect, test, vi } from "vitest";
 
@@ -17,7 +18,7 @@ const { Provider, clearClients } = createUiTestProviders({
 });
 afterEach(() => { cleanup(); clearClients(); });
 
-function fixture(initialEntry = "/decisions", authenticated = true) {
+function fixture(initialEntry = "/decisions", authenticated = true, containers?: ComposedContainers) {
   const getList = vi.fn(async (_params: GetListParams) => ({ data: [{
     id: "decision-1", kind: "review", kind_label: "Review",
     requester: { display_name: "River" }, verdict: null,
@@ -32,6 +33,7 @@ function fixture(initialEntry = "/decisions", authenticated = true) {
       auth: { user: authenticated ? { id: "user-1", name: "Sky" } : null,
         status: authenticated ? "authenticated" : "resolving", hasRole: () => false },
       routeHref: createRouteHref([{ name: "decisions.inbox.record", path: "/decisions/$id" }]),
+      ...(containers ? { containers } : {}),
     }}><ModalsHost><ToastProvider><Outlet /></ToastProvider></ModalsHost></AppRuntimeProvider>,
   });
   const collection = createRoute({ getParentRoute: () => root, path: "/decisions", component: InboxPage });
@@ -108,4 +110,28 @@ test("does not issue an unscoped read while the current user resolves", async ()
   const { getList } = fixture("/decisions", false);
   expect(await screen.findByRole("status")).toBeTruthy();
   expect(getList).not.toHaveBeenCalled();
+});
+
+// A dependent's picker writes `asker` to the route search; its scope reads it back.
+const SCOPED = composeAddons([
+  { id: "timeline", containers: { "timeline#kinds": {} } },
+  decisions,
+  { id: "example", dependsOn: ["decisions"], containers: {
+    "decisions.inbox#toolbar": { "example.asker": { content: <button type="button">Choose asker</button> } },
+    "decisions.inbox#scope": { "example.asker": { content: (search) => {
+      const asker = routeSearchParam(search, "asker");
+      return asker ? { requester: { exact: asker } } : undefined;
+    } } },
+  } },
+], { canonicalModelLabel: (model) => model }).containers;
+
+test.each([
+  ["/decisions", { is_open: { _eq: true } }],
+  ["/decisions?asker=user-2", { _and: [{ is_open: { _eq: true } }, { requester: { _eq: "user-2" } }] }],
+  ["/decisions?preset=decisions.all&asker=user-2", { requester: { _eq: "user-2" } }],
+])("a dependent's scope narrows %s by its route search beneath the preset, beside its toolbar control", async (entry, where) => {
+  const { getList } = fixture(entry, true, SCOPED);
+  await screen.findByRole("link", { name: "Open Review" });
+  expect(getList.mock.calls[0]?.[0].meta?.gqlVariables?.where).toEqual(where);
+  expect(screen.getByRole("button", { name: "Choose asker" })).toBeTruthy();
 });

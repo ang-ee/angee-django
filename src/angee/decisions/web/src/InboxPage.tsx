@@ -1,8 +1,9 @@
 import { useAuthoredQuery } from "@angee/refine";
-import { rowValueAtPath, type Row } from "@angee/metadata";
-import type { ReactElement } from "react";
+import { Filter, rowValueAtPath, type QueryFilter, type Row } from "@angee/metadata";
+import { useMemo, type ReactElement } from "react";
 import {
-  AbsoluteTime, Column, ErrorBanner, Form, List, LoadingPanel, RecordReference, ResourceList, StatusBadge, useRuntimeAuth,
+  AbsoluteTime, Column, ContainerOutlet, ErrorBanner, Form, List, LoadingPanel, RecordReference, ResourceList, StatusBadge,
+  containerHasContent, useContainer, useRouteSearch, useRuntimeAuth,
   type RecordPanelContext, type RecordToolbarContext, type StringIdRow,
 } from "@angee/ui";
 
@@ -12,12 +13,38 @@ import { useDecisionsT } from "./i18n";
 
 const OPEN_TONE = "needs-decision";
 
-/** Inbox presets and record chrome compose the same card used by record timelines. */
+/**
+ * The filter a dependent adds to the inbox for the page's route search, or
+ * `undefined` to leave the inbox whole. The inbox combines every
+ * `decisions.inbox#scope` child's filter into its list's base filter, beneath
+ * the presets and the filter box. A control in `decisions.inbox#toolbar` sets
+ * the search key a scope reads.
+ */
+export type DecisionInboxScope = (search: Readonly<Record<string, unknown>>) => QueryFilter | undefined;
+
+declare module "@angee/ui/runtime" {
+  interface ContainerKinds {
+    /** The decisions inbox's narrowing by its route search (`decisions.inbox#scope`). */
+    scope: DecisionInboxScope;
+  }
+}
+
+/**
+ * Inbox presets and record chrome compose the same card used by record timelines.
+ * Dependents add toolbar controls (`decisions.inbox#toolbar`) and narrow the
+ * list by the route search (`decisions.inbox#scope`).
+ */
 export function InboxPage(): ReactElement {
   const t = useDecisionsT();
   const { user } = useRuntimeAuth();
+  const toolbar = useContainer("decisions.inbox#toolbar");
+  const scopes = useContainer<DecisionInboxScope>("decisions.inbox#scope");
+  const search = useRouteSearch();
+  const baseFilter = useMemo(() => scopes.reduce<QueryFilter | undefined>(
+    (filter, { content }) => Filter.combineOptional(filter, content(search)), undefined), [scopes, search]);
   if (!user) return <LoadingPanel />;
-  return <ResourceList<StringIdRow> resource={DECISION_MODEL} placement="inline" routed hideCreate
+  return <ResourceList<StringIdRow> resource={DECISION_MODEL} placement="inline" routed hideCreate baseFilter={baseFilter}
+    toolbarActions={containerHasContent(toolbar) ? <ContainerOutlet entries={toolbar} /> : undefined}
     filterOptions={[
       { id: "assigned", label: t("inbox.assigned"), group: t("inbox.scope"), filter: { assignees: { exact: user.id } } },
       { id: "can_act", label: t("inbox.canAct"), group: t("inbox.scope"), filter: { can_act: { exact: true } } },
