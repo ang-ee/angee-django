@@ -227,8 +227,9 @@ their dependency holds; app activation still belongs to `INSTALLED_APPS`.
 
 ### Configure workflow worker capacity
 
-For a stack running `angee.workflows` and local Celery workers, set
-`celery_workflow_concurrency` to a positive number of dedicated prefork processes.
+For a stack running [`angee.workflows_celery`](../../src/angee/workflows_celery/README.md)
+and local Celery workers, set `celery_workflow_concurrency` to a positive number
+of dedicated prefork processes.
 With the default of zero, workflow executions use the shared worker. A positive
 value reserves the `workflows` queue for `celery-workflows`, so remove that entry
 from `celery_queues` before enabling it.
