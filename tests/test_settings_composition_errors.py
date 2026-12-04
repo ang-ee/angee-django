@@ -84,3 +84,25 @@ def test_money_config_discovery_does_not_configure_settings(tmp_path: Path) -> N
         cwd=tmp_path, env=environment, capture_output=True, text=True, check=False,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_an_enabled_addon_source_without_its_installed_package_fails(tmp_path: Path) -> None:
+    """An addon importable only from source is refused, naming the package to install."""
+    addon = tmp_path / "source_only"
+    addon.mkdir()
+    (addon / "__init__.py").write_text("")
+    (addon / "pyproject.toml").write_text('[project]\nname = "source-only-addon"\nversion = "1.0.0"\n')
+    (tmp_path / "settings.py").write_text(
+        "from pathlib import Path\nfrom angee.base.conf import configure\n"
+        "COMPOSE_OUTPUT_DIR = Path(__file__).parent / 'runtime'\nconfigure(globals())\n",
+    )
+    (tmp_path / "settings.yaml").write_text(
+        "SECRET_KEY: isolated-composition-test\n"
+        "INSTALLED_APPS: [django.contrib.contenttypes, source_only]\n",
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", "from django_compose.management import execute; execute(['manage.py','compose'])"],
+        cwd=tmp_path, env=_environment(tmp_path), capture_output=True, text=True, check=False,
+    )
+    assert result.returncode != 0
+    assert "source_only is enabled from source, but its package 'source-only-addon' is not installed" in result.stderr
