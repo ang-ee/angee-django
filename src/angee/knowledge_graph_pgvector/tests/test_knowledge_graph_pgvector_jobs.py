@@ -8,11 +8,12 @@ from celery.exceptions import Retry
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from django.db import connection, transaction
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rebac import actor_context, system_context
 
 from angee.agents.backends import TransientInferenceError
-from angee.base.signals import mute_changes
+from angee.base.signals import mute_changes, publish_change
 from angee.integrate.testing.records import make_integration
 from angee.knowledge.testing import vault_for
 from angee.knowledge_graph_pgvector import tasks
@@ -54,6 +55,35 @@ def test_saves_coalesce_and_rollback_drops_registered_work(passage_records, monk
         records.page.save(update_fields=("title",))
         transaction.set_rollback(True)
     assert not send.called
+
+
+def test_source_eligibility_is_batched_and_savepoint_work_stays_commit_bound(monkeypatch):
+    with system_context(reason="test.pgvector.batch_sources"), mute_changes():
+        channel = make_integration(
+            "index-batched-channel", model=Channel, backend_class="manual", search_index_enabled=True
+        )
+        messages = [Message.objects.create(channel=channel) for _ in range(12)]
+    send = Mock()
+    monkeypatch.setattr("angee.jobs.enqueue.celery_app.send_task", send)
+    with system_context(reason="test.pgvector.commit_index"), CaptureQueriesContext(connection) as queries:
+        with transaction.atomic():
+            for row in messages[:10]:
+                publish_change(row, action="update", update_fields=("parts",), broadcast=False)
+            with transaction.atomic():
+                publish_change(messages[10], action="update", update_fields=("parts",), broadcast=False)
+                transaction.set_rollback(True)
+            with transaction.atomic():
+                for row in (messages[0], messages[11]):
+                    publish_change(row, action="update", update_fields=("parts",), broadcast=False)
+            send.assert_not_called()
+
+    messages_read = [
+        query["sql"] for query in queries if f'FROM "{Message._meta.db_table}"' in query["sql"]
+    ]
+    assert len(messages_read) == 2, messages_read  # One eligibility read per surviving savepoint batch.
+    assert [call.kwargs["kwargs"] for call in send.call_args_list] == [
+        {"model": "messaging.message", "pk": pk} for pk in sorted(row.pk for row in (*messages[:10], messages[11]))
+    ]
 
 
 @pytest.mark.parametrize("field", ["vault", "vault_id"])
