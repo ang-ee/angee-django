@@ -72,7 +72,14 @@ class Migration(migrations.Migration):
                 name="pgv_passage_source_ordinal",
             ),
         ),
-        migrations.AlterModelOptions("passage", {"ordering": ("source_content_type_id", "source_id", "ordinal")}),
+        migrations.AlterModelOptions(
+            "passage",
+            {
+                "base_manager_name": "_angee_base",
+                "default_manager_name": "objects",
+                "ordering": ("source_content_type_id", "source_id", "ordinal"),
+            },
+        ),
         IntendedRemoveField("passage", "page"),
         IntendedRemoveField("passage", "source_vault_id"),
         IntendedDeleteModel("EntityEdge"),
