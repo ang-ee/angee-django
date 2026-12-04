@@ -51,14 +51,15 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
 
     key = "knowledge_read_page"
     label = "Read knowledge page"
-    subject = "knowledge.MarkdownPage"
+    subject = "knowledge.Page"
     mode = StepMode.DATABASE
 
     def run(self, ctx: Any) -> Settlement:
         page_model = apps.get_model("knowledge", "Page")
         page = ctx.subject
         if page is None:
-            raise ValidationError("The workflow subject must be a Markdown page.")
+            raise ValidationError("The workflow subject must be a knowledge page.")
+        page = page.require_markdown()
         if page.parent_id is None:
             raise ValidationError("Put the page in a folder first.")
         if len(page.body) > ctx.config.max_body_length:
@@ -205,7 +206,7 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
 
     key = "knowledge_contribute_pages"
     label = "Contribute knowledge pages"
-    subject = "knowledge.MarkdownPage"
+    subject = "knowledge.Page"
     mode = StepMode.DATABASE
     kind = "knowledge_contribution"
     outcomes = {"accepted": "Accepted", "declined": "Declined"}
@@ -218,7 +219,6 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
 
     def ask(self, ctx: Any) -> Settlement:
         page_model = apps.get_model("knowledge", "Page")
-        markdown_model = apps.get_model("knowledge", "MarkdownPage")
         vault_model = apps.get_model("knowledge", "Vault")
         try:
             destination = ctx.load(page_model, ctx.input.destination, permission="contribute")
@@ -241,11 +241,12 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
         source_vaults: dict[Any, Any] = {}
         for identity in identities:
             try:
-                page = ctx.load(markdown_model, identity, permission="write")
+                page = ctx.load(page_model, identity, permission="write")
             except PermissionDenied as error:
                 raise ValidationError(
                     f"Page {identity!r} must be a writable Markdown page."
                 ) from error
+            page = page.require_markdown()
             if page.vault_id == destination.vault_id:
                 raise ValidationError(
                     f"Page {page.title!r} is already in the destination vault and needs no contribution."

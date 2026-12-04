@@ -6,7 +6,7 @@ rows:
       key: knowledge-research
       name: Research from a knowledge brief
       description: Plan grounded pages from a brief, draft them beside it, and contribute them to another vault.
-      subject_model: knowledge.MarkdownPage
+      subject_model: knowledge.Page
       publish: true
       draft:
         nodes:
@@ -88,7 +88,7 @@ rows:
       key: knowledge-contribution
       name: Contribute a knowledge page
       description: Ask the destination's writers to accept a copy of this page.
-      subject_model: knowledge.MarkdownPage
+      subject_model: knowledge.Page
       publish: true
       draft:
         nodes:

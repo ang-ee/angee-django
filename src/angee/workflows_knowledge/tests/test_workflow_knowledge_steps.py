@@ -23,6 +23,7 @@ from angee.workflows.testing.drivers import (
     register_steps,
     replay_decision_wakes,
     run_until,
+    start_run,
 )
 from angee.workflows_agents.steps import Infer, StartConversation
 from angee.workflows_knowledge.steps import (
@@ -32,16 +33,19 @@ from angee.workflows_knowledge.steps import (
 )
 
 Decision = apps.get_model("decisions", "Decision")
+Agent = apps.get_model("agents", "Agent")
 Group = apps.get_model("spaces", "Group")
 MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
 Membership = apps.get_model("spaces", "Membership")
 Page = apps.get_model("knowledge", "Page")
 PageDerivation = apps.get_model("knowledge", "PageDerivation")
 Person = apps.get_model("parties", "Person")
+Resource = apps.get_model("resources", "Resource")
 StepAttempt = apps.get_model("workflows", "StepAttempt")
 StepRecord = apps.get_model("workflows", "StepRecord")
 StepRun = apps.get_model("workflows", "StepRun")
 Vault = apps.get_model("knowledge", "Vault")
+Workflow = apps.get_model("workflows", "Workflow")
 WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -56,6 +60,23 @@ def page_tree(execution: Any) -> tuple[Any, Any, Any, Any]:
         page = Page.objects.create_in(vault, parent=folder, title="Brief", body="A bounded brief.")
         page = MarkdownPage.objects.get(pk=page.pk)
     return actor, vault, folder, page
+
+
+@pytest.fixture
+def installed_workflows(execution: Any) -> tuple[Any, dict[str, Any]]:
+    """Load the adapter's install tier with the agents alias its row references."""
+
+    actor, _deliveries = execution
+    Resource.objects.load_addons(
+        (apps.get_app_config("agents"), apps.get_app_config("workflows_knowledge")),
+        tiers=[Resource.Tier.INSTALL],
+    )
+    return actor, {
+        workflow.key: workflow
+        for workflow in Workflow.system_queryset().filter(
+            key__in=("knowledge-research", "knowledge-contribution")
+        )
+    }
 
 
 def execute(
@@ -106,7 +127,7 @@ def contribution_workflow(admin: Any, starter: Any, *, key: str = "test-knowledg
         contribution_graph(),
         key=key,
         actor=admin,
-        subject_model="knowledge.MarkdownPage",
+        subject_model="knowledge.Page",
     )
     workflow.with_actor(admin).grant_record_access("starter", starter)
     return workflow
@@ -214,7 +235,66 @@ def test_read_page_refuses_a_missing_run_subject_readably(execution: Any) -> Non
         run = execute(SubjectlessReadKnowledgePage, actor)
 
     assert run.status == "failed"
-    assert run.failure_reason == "The workflow subject must be a Markdown page."
+    assert run.failure_reason == "The workflow subject must be a knowledge page."
+
+
+def test_shipped_workflows_start_on_the_console_base_page_subject(
+    page_tree: tuple[Any, Any, Any, Any],
+    installed_workflows: tuple[Any, dict[str, Any]],
+) -> None:
+    actor, _vault, folder, markdown = page_tree
+    install_actor, workflows = installed_workflows
+    assert install_actor.pk == actor.pk
+    with actor_context(actor):
+        subject = Page.objects.get(pk=markdown.pk)
+    assert type(subject) is Page
+    assert set(workflows) == {"knowledge-research", "knowledge-contribution"}
+    assert Agent.system_queryset().get(name="Research writer").owner_id is None
+    assert {workflow.owner_id for workflow in workflows.values()} == {None}
+
+    ready_nodes = {}
+    for key, workflow in workflows.items():
+        run = start_run(
+            workflow,
+            actor=actor,
+            subject=subject,
+            input={"destination": public_id_of(folder)},
+        )
+        ready_nodes[key] = list(
+            StepRun.system_queryset().filter(run=run).values_list("node_key", flat=True)
+        )
+        assert run.status == "running"
+        assert run.subject_content_type.model_class() is Page
+        assert workflow.subject_model == "knowledge.Page"
+
+    assert ready_nodes == {
+        "knowledge-research": ["read"],
+        "knowledge-contribution": ["contribute"],
+    }
+
+
+def test_shipped_workflows_refuse_a_folder_subject_readably(
+    page_tree: tuple[Any, Any, Any, Any],
+    installed_workflows: tuple[Any, dict[str, Any]],
+) -> None:
+    actor, _vault, folder, _markdown = page_tree
+    _install_actor, workflows = installed_workflows
+
+    refusals = {}
+    for key, workflow in workflows.items():
+        run = start_run(
+            workflow,
+            actor=actor,
+            subject=folder,
+            input={"destination": public_id_of(folder)},
+        )
+        run_until(run)
+        refusals[key] = (run.status, run.failure_reason)
+
+    assert refusals == {
+        "knowledge-research": ("failed", "This page is not a Markdown page."),
+        "knowledge-contribution": ("failed", "This page is not a Markdown page."),
+    }
 
 
 def test_file_pages_creates_ordered_markdown_from_complete_answers(
@@ -549,7 +629,7 @@ def test_team_vault_writer_appears_in_the_contribution_inbox_and_deciders(execut
 
 
 def test_both_shipped_workflow_definitions_have_no_issues_with_the_real_steps() -> None:
-    resource = Path(__file__).parents[1] / "resources" / "demo" / "040_workflows.workflow.yaml"
+    resource = Path(__file__).parents[1] / "resources" / "install" / "040_workflows.workflow.yaml"
     rows = yaml.safe_load(resource.read_text())["rows"]
     definitions = {}
     for row in rows:

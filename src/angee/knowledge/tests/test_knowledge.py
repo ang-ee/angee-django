@@ -330,6 +330,22 @@ def test_write_body_rejects_bodyless_kinds(db: None) -> None:
             MarkdownPage.objects.write_body(folder, "nope")
 
 
+def test_page_requires_its_structural_markdown_child(db: None) -> None:
+    """A canonical Page resolves Markdown once and refuses every other content shape."""
+
+    alice = create_user("markdown-child-owner")
+    vault = vault_for(alice)
+    with actor_context(alice):
+        note = Page.objects.create_in(vault, title="Note", body="Body")
+        folder = Page.objects.create_in(vault, title="Folder", kind=Page.PageKind.FOLDER)
+        note = Page.objects.get(pk=note.pk)
+        folder = Page.objects.get(pk=folder.pk)
+
+        assert note.require_markdown().body == "Body"
+        with pytest.raises(UnsupportedPageKindError, match="This page is not a Markdown page"):
+            folder.require_markdown()
+
+
 def test_excerpt_truncates_long_bodies(db: None) -> None:
     """The excerpt keeps short bodies intact and ellipsizes long ones."""
 

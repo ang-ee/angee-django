@@ -602,6 +602,19 @@ class Page(
 
         return self.title
 
+    def require_markdown(self) -> MarkdownPage:
+        """Return this page's structural Markdown child or refuse another page kind.
+
+        The caller owns access to the canonical ``Page`` row; the Markdown child
+        delegates its permissions to that parent and adds only the content shape.
+        """
+
+        markdown_model = self._meta.apps.get_model("knowledge", "MarkdownPage")
+        markdown = concrete_child(self, markdown_model)
+        if markdown is None:
+            raise UnsupportedPageKindError("This page is not a Markdown page.")
+        return markdown
+
     @property
     def wikilink_url(self) -> str:
         """Portable Markdown destination for this page within its own vault."""
@@ -1138,7 +1151,7 @@ class StaleBodyError(ValueError):
 
 
 class UnsupportedPageKindError(ValueError):
-    """Raised when a body write targets a page without a markdown child."""
+    """Raised when an operation requires a page's absent Markdown child."""
 
 
 class StructuredEditError(ValueError):

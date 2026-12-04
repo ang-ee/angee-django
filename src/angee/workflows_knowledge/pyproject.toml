@@ -10,6 +10,14 @@ dynamic = ["entry-points"]
 
 [tool.angee]
 
+[[tool.angee.resources.install]]
+path = "install/030_agents.agent.yaml"
+
+[[tool.angee.resources.install]]
+path = "install/040_workflows.workflow.yaml"
+depends_on = "install/030_agents.agent.yaml"
+adopt = "key"
+
 [[tool.angee.resources.demo]]
 path = "demo/010_knowledge.page.yaml"
 depends_on = "knowledge:demo/010_knowledge.vault.yaml"
@@ -19,15 +27,6 @@ adopt = ["vault", "title"]
 path = "demo/020_knowledge.markdown_page.yaml"
 depends_on = "demo/010_knowledge.page.yaml"
 adopt = ["vault", "title"]
-
-[[tool.angee.resources.demo]]
-path = "demo/030_agents.agent.yaml"
-depends_on = "iam:demo/010_iam.user.yaml"
-
-[[tool.angee.resources.demo]]
-path = "demo/040_workflows.workflow.yaml"
-depends_on = "demo/030_agents.agent.yaml"
-adopt = "key"
 
 [tool.angee.platform]
 category = "Workflows"
