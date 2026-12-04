@@ -1,7 +1,13 @@
+# The workflow, this agent, and its abstract ship in the demo tier only. The
+# agent intentionally names no model: an operator must provision it and assign
+# one. The workflow planner separately needs a text model approved for
+# `workflow_inference` when deployment approvals are locked. No grants row can
+# name this agent row's derived service user, so an operator must grant that user
+# read access to the demo vault before the first run.
 _meta:
   model: agents.Agent
 rows:
-  - _xref: report_writer
+  - _xref: agent_report_writer
     fields:
       name: Report writer
       owner: iam.user_admin
