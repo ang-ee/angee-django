@@ -21,6 +21,7 @@ from angee.provenance.context import changeset_model
 Channel = apps.get_model("messaging", "Channel")
 Handle = apps.get_model("parties", "Handle")
 Message = apps.get_model("messaging", "Message")
+Part = apps.get_model("messaging", "Part")
 Recipient = apps.get_model("messaging", "Recipient")
 Thread = apps.get_model("messaging", "Thread")
 
@@ -31,6 +32,53 @@ pytestmark = [
 
 TRANSPORT = {"transport": {"BACKEND": "django.core.mail.backends.locmem.EmailBackend"}}
 """Delivery configured: the test mailer is the transport mailer messaging sends through."""
+
+
+@pytest.mark.parametrize("moves_while_waiting", [False, True])
+@override_settings(MAILERS=TRANSPORT)
+def test_bulk_part_edit_waits_for_the_message_before_locking_the_part(moves_while_waiting: bool) -> None:
+    """The holder can lock the Part, and a waiting edit rechecks its original membership."""
+
+    channel = make_integration(
+        "compose-part-lock", model=Channel, backend_class="email", config={"from_email": "Desk <desk@example.test>"},
+    )
+    source, destination = (
+        Message.objects.compose(
+            channel=channel, to=["reader@example.test"], text=text,
+            actor=channel.owner, authored_user=channel.owner,
+        )
+        for text in ("Original authored body", "Destination authored body")
+    )
+    assert source.original_author_id == destination.original_author_id == channel.owner_id
+    part = Part._base_manager.get(message=source, role="body")
+
+    def edit() -> int:
+        with system_context(reason="tests.messaging.part_lock.edit"):
+            return Part.objects.filter(pk=part.pk, message=source).update(position=part.position + 1)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic(), system_context(reason="tests.messaging.part_lock.publish"):
+            Message._base_manager.select_for_update(of=("self",)).get(pk=source.pk)
+            contender, pid = submit(pool, edit)
+            wait_for_lock(pid, contender)
+            Part._base_manager.select_for_update(of=("self",), nowait=True).get(pk=part.pk)
+            if moves_while_waiting:
+                assert Part.objects.filter(pk=part.pk).update(message=destination) == 1
+        assert contender.result(timeout=10) == (0 if moves_while_waiting else 1)
+
+    old_position = part.position
+    part.refresh_from_db()
+    source.refresh_from_db()
+    destination.refresh_from_db()
+    assert source.original_author_id is None
+    if moves_while_waiting:
+        assert part.message_id == destination.pk
+        assert part.position == old_position
+        assert destination.original_author_id is None
+    else:
+        assert part.message_id == source.pk
+        assert part.position == old_position + 1
+        assert destination.original_author_id == channel.owner_id
 
 
 def test_a_thread_is_opened_outside_any_transaction() -> None:
