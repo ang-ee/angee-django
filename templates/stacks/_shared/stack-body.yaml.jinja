@@ -585,19 +585,14 @@ services:
     ports:
       - "${ports.storybook}:{{ storybook_port }}"
 
-  # Remote Playwright browser server using the framework workspace's locked runner.
+  # Use the CLI installed by deps. The Playwright image may not ship Corepack.
   playwright-server:
     runtime: container
     image: {{ playwright_image }}
     mounts:
       - source://app:/app
     workdir: /app
-    command:
-      - sh
-      - "-c"
-      - >-
-        corepack enable pnpm;
-        exec pnpm --filter @angee/e2e exec playwright run-server --host 0.0.0.0 --port 3100
+    command: ["./workspaces/src/angee/packages/e2e/node_modules/.bin/playwright", "run-server", "--host", "0.0.0.0", "--port", "3100"]
     after: [frontend]
     route: { port: 3100, auth: forward }
 
