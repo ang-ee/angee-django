@@ -682,8 +682,8 @@ def test_refined_source_shares_the_one_capture_of_its_bases_event(
         record.name = "Ready"
         record.save(update_fields=("name",))
     monkeypatch.setattr(models.QuerySet, "select_for_update", lock)
-    # Admission and watch capture each enforce their own lock contract.
-    assert [kwargs for model, kwargs in locked if model is Vault] == [expected_lock, expected_lock]
+    # The native dispatcher locks the source once for admission and watch capture.
+    assert [kwargs for model, kwargs in locked if model is Vault] == [expected_lock]
     assert len(record_wakes(sent)) == 1
     assert set(TriggerEvent.system_queryset().values_list("trigger_id", flat=True)) == {trigger.pk, refined.pk}
     assert Trigger.objects.drain() == 2
