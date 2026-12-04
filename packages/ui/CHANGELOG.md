@@ -1,5 +1,52 @@
 # @angee/ui
 
+## 0.3.0
+
+### Minor Changes
+
+- d1ab1fc: The `password` widget's edit control (`PasswordEdit`) carries a toggle button
+  beside the masked input. Its accessible name is "Show <field label>" (the new
+  `password.show` message of the `ui` namespace, `Show {label}`), and its
+  `aria-pressed` state says whether the value is shown as typed. Every control
+  starts masked and is masked again before a dialog form's submit event (a record
+  form's Save dispatches none, so a value shown there stays shown); the field's
+  `autoComplete` hint is kept either way, and the input is never spell-checked,
+  autocorrected or capitalised (`spellCheck={false}`, `autoCapitalize="none"`,
+  `autoCorrect="off"`). Pressing the toggle keeps focus in the field, so the field
+  is not committed. The email, URL, phone and password widgets' fallback labels
+  are `ui` messages (`widget.email`, `widget.url`, `widget.phone`,
+  `widget.password`). A host that overrides `ui` messages can translate them; a
+  test that counts a password field's buttons meets one more.
+
+### Patch Changes
+
+- 20e2aed: `resolveSchemaReference` follows a pointer through nested definitions (`#/$defs/schema_0/$defs/Item`), as a
+  workflow's composed input schema writes them, so the Run workflow form opens for such a workflow instead of failing
+  with "unsupported reference". Pointers that leave the definitions are still refused.
+- 920418f: A grantable relation's label comes from its model: each `grantable` entry of the
+  resource metadata carries the `label` declared beside the grant in
+  `rebac_grantable` (`RecordGrant` in `angee.base.permissions`), and `label` is now
+  required. `ResourceVocabulary.relations` is removed, with the app vocabulary's
+  validation of it: an app no longer relabels a relation, so several addons label
+  their own relations of one model in every app. `ManageAccessDialog` shows the
+  label as given; it no longer lower-cases a relation name in its place.
+- 9ed3083: `@angee/app` and `@angee/ui` require `react-hook-form` `^7.92.0`, and `@angee/ui`
+  requires `@base-ui/react` `^1.9.0`; the earlier ranges admitted releases these
+  packages do not work with. React Hook Form 7.92.0 replaces a field array's errors
+  with its resolver's answer after a row operation, which a record form's lines rely
+  on to drop a server's reasons when a line is added, duplicated, removed or moved.
+  Base UI 1.9.0 accepts a readonly array as a multiple combobox's value, which the
+  resource search box passes; on 1.8.0 and earlier `@angee/ui` does not typecheck.
+- 200ba48: Keep selected search predicates specific to their field and render fixed board grouping without a misleading remove action. Keyboard removal continues to clear editable filters beside fixed grouping.
+
+  Make the reconnect control an immediate retry button with a reduced-motion-aware spinner, retaining the native recovery schedule and unsaved edits.
+
+- ea90e0a: `SurfaceHeader` aligns its actions to the bottom of the row, so a labelled control (a picker under its label) and
+  plain buttons share one line; a dashboard's Edit button no longer floats above a labelled picker beside it.
+- Updated dependencies [920418f]
+  - @angee/metadata@0.3.0
+  - @angee/refine@0.3.0
+
 ## 0.2.0
 
 ### Minor Changes
