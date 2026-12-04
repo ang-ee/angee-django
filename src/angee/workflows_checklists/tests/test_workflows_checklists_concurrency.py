@@ -23,11 +23,12 @@ from rebac.types import RelationshipFilter
 from angee.base.models.locks import StaleRevisionError
 from angee.decisions.signals import decision_answered
 from angee.workflows.states import RunStatus
-from angee.workflows.testing.drivers import decide, deliver_decision_wakes, run_until
+from angee.workflows.testing.drivers import decide, run_until
 from angee.workflows_checklists.refresh import ChecklistRunBusy
 from angee.workflows_checklists.steps import RunChecklistItem
 from angee.workflows_checklists.tasks import refresh
 from angee.workflows_checklists.testing.models import Survey
+from angee.workflows_celery.testing import deliver_decision_wakes
 
 ChecklistSweep = apps.get_model("workflows_checklists", "ChecklistSweep")
 Decision = apps.get_model("decisions", "Decision")

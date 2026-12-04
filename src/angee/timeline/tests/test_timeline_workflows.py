@@ -31,7 +31,7 @@ from angee.timeline.reading import Timeline
 from angee.timeline.testing import read_timeline, timeline_entries
 from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.states import RunStatus, WaitingKind
-from angee.workflows.testing.drivers import decide, deliver_decision_wakes, load_workflow, run_until
+from angee.workflows.testing.drivers import decide, replay_decision_wakes, load_workflow, run_until
 from angee.workflows.testing.review import review as review  # noqa: F401 -- shared real review driver
 from angee.workflows.testing.review import start_review
 from angee.workflows.testing.steps import document
@@ -248,7 +248,7 @@ def test_waiting_run_folds_readable_children_and_computes_attention(review) -> N
     assert hidden["timeline_attention"] == hidden["timeline"]["needs_me"] == 0
 
     decide(step.decision, actor=reviewer, chosen=["approve"])
-    assert deliver_decision_wakes(sent, step.decision_id) == [1]
+    assert replay_decision_wakes(sent, step.decision_id) == [1]
     run_until(run)
     assert timeline_entries(subject, reviewer, kind="workflows.run")[0].detail == "Approved"
     assert read_timeline(subject, reviewer)["timeline_attention"] == 0
@@ -273,7 +273,7 @@ def test_unreadable_or_missing_run_never_hides_a_readable_question_or_change(rev
     assert data["timeline"]["needs_me"] == data["timeline_attention"] == 1
     assert next(kind["count"] for kind in data["timeline"]["kinds"] if kind["id"] == "decisions.decision") == 1
     decide(step.decision, actor=reviewer, chosen=["reject"])
-    assert deliver_decision_wakes(sent, step.decision_id) == [1]
+    assert replay_decision_wakes(sent, step.decision_id) == [1]
     run_until(run)
     data = read_timeline(subject, reviewer, kinds=["decisions.decision"])
     assert len(data["timeline"]["entries"]) == 1
@@ -378,7 +378,7 @@ def test_each_committed_workflow_wait_refreshes_the_inherited_timeline(
             assert line["detail"] == event.detail and line["needs_me"]
             assert {"kind": "decisions.decision", "count": 1 if node == "first" else 2} in line["children"]
             decide(step.decision, actor=actor, chosen=["done"])
-            assert deliver_decision_wakes(sent, step.decision_id) == [1]
+            assert replay_decision_wakes(sent, step.decision_id) == [1]
         run_until(run)
         assert snapshots[-1]["timeline_attention"] == 0
         assert snapshots[-1]["timeline"]["entries"][0]["detail"] == "Done"
