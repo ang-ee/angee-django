@@ -69,7 +69,7 @@ export function KnowledgeSearch({ search, vaultName }: {
         </div>
         <SegmentedControl<SearchScope> aria-label={t("search.scope")} value={search.scope} onValueChange={search.setScope}
           options={[
-            { value: "all", label: t("search.allVaults") },
+            { value: "all", label: t("search.acrossVaults") },
             { value: "current", label: vaultName ? t("search.namedVault", { name: vaultName }) : t("search.currentVault"),
               disabled: !search.hasCurrentVault },
           ]} />

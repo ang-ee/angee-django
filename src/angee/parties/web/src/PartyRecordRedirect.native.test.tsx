@@ -1,7 +1,10 @@
 // @vitest-environment happy-dom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter, type RouteComponent } from "@tanstack/react-router";
-import { AppRuntimeProvider, createRouteHref, useRouteParam } from "@angee/ui";
+import type { DataResourceFieldMetadata } from "@angee/metadata";
+import { testDataResource } from "@angee/metadata/testing";
+import { AppRuntimeProvider, ToastProvider, createRouteHref, defaultWidgets, useRouteParam } from "@angee/ui";
+import { createUiTestProviders } from "@angee/ui/testing";
 import { afterEach, expect, test, vi } from "vitest";
 
 const query = vi.hoisted(() => ({ kind: "PERSON" as string | null, survivor: "party-1", none: false }));
@@ -13,16 +16,48 @@ vi.mock("@angee/refine", async (importOriginal) => ({
   }, isFetching: false, error: null }),
 }));
 
-vi.mock("./PartyDetailsForm", () => ({
-  PartyDetailsForm: ({ id }: { id: string }) => <div>{`Bare party ${id}`}</div>,
-}));
-
 import parties from "./index";
 import { PartyRecordRedirect, renderPartyUnavailable } from "./PartyRecordRedirect";
 import { PartyStatementRedirect } from "./PartyStatementRedirect";
 
+const scalar = (name: string): DataResourceFieldMetadata => ({
+  name, kind: "scalar", scalar: "String", readable: true, aggregatable: false,
+  creatable: false, updatable: name === "notes", requiredOnCreate: false,
+});
+const list = (name: string): DataResourceFieldMetadata => ({ ...scalar(name), kind: "list" });
+const party = testDataResource("parties.Party", {
+  roots: { list: "parties", detail: "parties_by_pk", create: null },
+  recordRepresentation: "display_name",
+  fields: [scalar("id"), scalar("display_name"), scalar("notes"), list("redacted_fields"), list("permissions")],
+});
+const handle = testDataResource("parties.Handle", {
+  roots: { list: "handles", detail: "handles_by_pk", create: null },
+  fields: [scalar("id"), scalar("value"), scalar("platform")],
+});
+const statement = testDataResource("parties.PartyStatement", {
+  roots: { list: "party_statements", detail: "party_statements_by_pk", create: null },
+  fields: [
+    scalar("id"), scalar("subject"), scalar("confidence"), scalar("source_kind"), scalar("evidence_truncated"),
+    scalar("is_confirmed"), scalar("is_dismissed"),
+    { ...scalar("handle"), kind: "relation", relationModelLabel: "parties.Handle", relationObject: true },
+  ],
+});
+const { Provider, clearClients } = createUiTestProviders({ resources: [party, handle, statement] });
+const getOne = vi.fn(async ({ id }: { id: string | number }) => ({ data: {
+  id, display_name: `Bare party ${id}`, notes: "Bare party notes", redacted_fields: [], permissions: ["read"],
+} }));
+const getList = vi.fn(async () => ({
+  data: [{
+    id: "handle-1", handle: { value: "retained@example.test", platform: "EMAIL" },
+    confidence: 1, source_kind: "MANUAL", is_confirmed: true, is_dismissed: false,
+  }],
+  total: 1,
+}));
+
 afterEach(() => {
   cleanup();
+  clearClients();
+  getList.mockClear();
   Object.assign(query, { kind: "PERSON", survivor: "party-1", none: false });
 });
 
@@ -57,7 +92,13 @@ function renderRedirects() {
     ]),
     history: createMemoryHistory({ initialEntries: ["/start"] }),
   });
-  render(<AppRuntimeProvider runtime={{ routeHref }}><RouterProvider router={router} /></AppRuntimeProvider>);
+  render(<Provider dataProvider={{ getOne, getList }}>
+    <ToastProvider>
+      <AppRuntimeProvider runtime={{ routeHref, widgets: defaultWidgets }}>
+        <RouterProvider router={router} />
+      </AppRuntimeProvider>
+    </ToastProvider>
+  </Provider>);
   return router;
 }
 
@@ -162,6 +203,19 @@ test("a bare Party opens its own record; an unreadable id stays unavailable", as
   query.none = true;
   await router.navigate({ href: routeHref("parties.records.record", { id: "unknown" }) });
   expect(await screen.findByText("Party record unavailable")).toBeTruthy();
+});
+
+test("a retained statement opens the bare Party's routed Identity tab and focuses its claim", async () => {
+  query.kind = null;
+  const router = renderRedirects();
+  await router.navigate({ href: routeHref("parties.statements.record", { id: "handle-1" }, { view: "all" }) });
+  expect(await screen.findByText("retained@example.test")).toBeTruthy();
+  expect(screen.getByRole("tab", { name: "Identity" }).getAttribute("aria-selected")).toBe("true");
+  expect(router.state.location.search).toEqual({ view: "all", recordTab: "identity", partyStatement: "handle-1" });
+
+  fireEvent.click(screen.getByRole("tab", { name: "Notes" }));
+  await waitFor(() => expect(router.state.location.search).toEqual({ view: "all", recordTab: "notes", partyStatement: "handle-1" }));
+  expect(screen.getByRole("tab", { name: "Notes" }).getAttribute("aria-selected")).toBe("true");
 });
 
 test("a merged-away bare Party resolves to its survivor's canonical URL", async () => {

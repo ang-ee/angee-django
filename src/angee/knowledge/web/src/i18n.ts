@@ -32,7 +32,7 @@ export const enKnowledgeMessages: Record<string, string> = {
   "search.placeholder": "Ask a question or enter keywords…",
   "search.submit": "Search",
   "search.scope": "Search scope",
-  "search.allVaults": "All readable vaults",
+  "search.acrossVaults": "Across vaults",
   "search.currentVault": "Current vault",
   "search.namedVault": "Current vault · {name}",
   "search.startDescription": "Search page contents by asking a question in your own words.",

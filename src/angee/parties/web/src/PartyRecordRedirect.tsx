@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useAuthoredQuery } from "@angee/refine";
-import { EmptyState, LoadingPanel, useRouteHref, useRouteParam } from "@angee/ui";
+import { EmptyState, LoadingPanel, useRouteHref, useRouteParam, useRoutedRecordTab } from "@angee/ui";
 import { useNavigate } from "@tanstack/react-router";
 
 import { PartyRecordRedirectDocument } from "./documents";
@@ -28,6 +28,7 @@ export function PartyRecordRedirect({ id: missed, unavailable }: PartyRecordRedi
   const query = useAuthoredQuery(PartyRecordRedirectDocument, { id }, { models: ["parties.Party"], enabled: Boolean(id) });
   const navigate = useNavigate();
   const routeHref = useRouteHref();
+  const routedTab = useRoutedRecordTab();
   // The live party the id names now: itself, or the survivor a merge folded it into. A missed id
   // that resolves to itself would only miss again.
   const resolved = query.data?.party_record;
@@ -53,7 +54,7 @@ export function PartyRecordRedirect({ id: missed, unavailable }: PartyRecordRedi
     });
   }, [id, navigate, party, route, routeHref]);
   if ((query.isFetching && !resolved) || (route && party)) return <LoadingPanel loadingLabel={t("partyRedirect.loading")} />;
-  if (party) return <PartyDetailsForm id={party.id} publishBreadcrumbLabel />;
+  if (party) return <PartyDetailsForm id={party.id} publishBreadcrumbLabel {...routedTab} />;
   return unavailable ?? <EmptyState icon="parties" title={t("partyRedirect.unavailable")} />;
 }
 

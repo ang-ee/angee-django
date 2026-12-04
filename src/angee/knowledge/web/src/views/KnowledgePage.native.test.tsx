@@ -224,7 +224,7 @@ test("all-vault search stays available when the selected vault is revoked", asyn
 
   await f.setVaults(vaults.slice(1));
   expect((await screen.findByRole("button", { name: "Current vault" })).hasAttribute("disabled")).toBe(true);
-  expect(screen.getByRole("button", { name: "All readable vaults", pressed: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Across vaults", pressed: true })).toBeTruthy();
   expect(screen.queryByRole("combobox", { name: "Vault: Research" })).toBeNull();
   expect(f.search).not.toHaveBeenCalled();
 
@@ -257,7 +257,7 @@ test("Knowledge keeps ranked search results and the draft when returning from a 
     return response;
   });
   const input = await screen.findByRole("searchbox", { name: "Search Knowledge" });
-  expect(screen.getByRole("button", { name: "All readable vaults", pressed: true })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Across vaults", pressed: true })).toBeTruthy();
   fireEvent.change(input, { target: { value: "  What were the plans for knowledge storage?  " } });
   expect(f.search).not.toHaveBeenCalled();
   fireEvent.submit(screen.getByRole("search", { name: "Search Knowledge" }));
