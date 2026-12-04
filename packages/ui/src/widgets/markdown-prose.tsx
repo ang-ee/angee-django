@@ -1,13 +1,19 @@
-import { useMemo, type ReactElement } from "react";
+import { slug } from "github-slugger";
+import type { Root } from "hast";
+import { useEffect, useId, useMemo, useRef, type ReactElement } from "react";
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
+  type Options,
 } from "react-markdown";
+import rehypeSlug from "rehype-slug";
 import remarkGfm from "remark-gfm";
+import { visit } from "unist-util-visit";
 
 import { cn } from "../lib/cn";
 import { NavLink } from "../ui/nav-link";
-import { useWikilinkResolver, type WikilinkResolver } from "./wikilink";
+import { decodeWikilinkPart, remarkWikilinks, splitWikilinkDestination, WIKILINK_PREFIX } from "./markdown-wikilinks";
+import { useWikilinkContext, type WikilinkResolver } from "./wikilink";
 
 // Rendered markdown prose: the one prose class and heading scale for every
 // read-only markdown surface (the widget read side, the file preview). Kept apart
@@ -35,74 +41,38 @@ const PROSE_CLASS = cn(
   "[&_td]:border [&_td]:border-border-subtle [&_td]:px-2 [&_td]:py-1",
 );
 
-const WIKILINK_PREFIX = "wikilink:";
-const WIKILINK_PATTERN = /\[\[([^\]|\n]+?)(?:\|([^\]\n]+?))?\]\]/g;
-
-interface MdastNode {
-  type: string;
-  value?: string;
-  url?: string;
-  children?: MdastNode[];
+function headingId(prefix: string, fragment: string): string {
+  return prefix + slug(fragment);
 }
 
-/**
- * A remark plugin that turns `[[target]]` / `[[target|display]]` in text into
- * link nodes whose href carries the target on a custom scheme (rendered by the
- * components map below). Operates on the parsed tree so code spans/blocks — where
- * `[[...]]` is a literal example — are left untouched.
- */
-function remarkWikilinks() {
-  return (tree: MdastNode): void => transformWikilinks(tree);
-}
-
-function transformWikilinks(node: MdastNode): void {
-  if (!node.children) return;
-  const next: MdastNode[] = [];
-  for (const child of node.children) {
-    if (child.type === "inlineCode" || child.type === "code") {
-      next.push(child);
-    } else if (
-      child.type === "text" &&
-      typeof child.value === "string" &&
-      child.value.includes("[[")
-    ) {
-      next.push(...splitWikilinks(child.value));
-    } else {
-      transformWikilinks(child);
-      next.push(child);
-    }
-  }
-  node.children = next;
-}
-
-function splitWikilinks(value: string): MdastNode[] {
-  const out: MdastNode[] = [];
-  let last = 0;
-  for (const match of value.matchAll(WIKILINK_PATTERN)) {
-    const start = match.index ?? 0;
-    if (start > last) out.push({ type: "text", value: value.slice(last, start) });
-    const target = (match[1] ?? "").trim();
-    const display = (match[2] ?? match[1] ?? "").trim();
-    out.push({
-      type: "link",
-      url: `${WIKILINK_PREFIX}${encodeURIComponent(target)}`,
-      children: [{ type: "text", value: display }],
+function rehypeHeadingLinks(prefix: string) {
+  return (tree: Root): void => {
+    const ids = new Set<string>();
+    visit(tree, "element", (node) => {
+      const id = node.properties.id;
+      if (/^h[1-6]$/.test(node.tagName) && typeof id === "string" && id.startsWith(prefix)) ids.add(id);
     });
-    last = start + match[0].length;
-  }
-  if (last < value.length) out.push({ type: "text", value: value.slice(last) });
-  return out;
+    visit(tree, "element", (node) => {
+      const { href, dataFootnoteRef, dataFootnoteBackref } = node.properties;
+      if (dataFootnoteRef || dataFootnoteBackref) return;
+      if (node.tagName !== "a" || typeof href !== "string" || !href.startsWith("#") || href === "#") return;
+      const id = headingId(prefix, decodeWikilinkPart(href.slice(1)));
+      if (ids.has(id)) node.properties.href = `#${encodeURIComponent(id)}`;
+    });
+  };
 }
 
 function wikilinkComponents(resolve: WikilinkResolver): Components {
   return {
-    a({ href, children }) {
+    a({ href, children, node: _node, ...props }) {
       if (typeof href !== "string" || !href.startsWith(WIKILINK_PREFIX)) {
-        return <a href={href}>{children}</a>;
+        return <a href={href} {...props}>{children}</a>;
       }
-      const { href: targetHref, onActivate, broken } = resolve(
-        decodeURIComponent(href.slice(WIKILINK_PREFIX.length)),
-      );
+      const [rawTitle, rawFragment] = splitWikilinkDestination(href.slice(WIKILINK_PREFIX.length));
+      const title = decodeWikilinkPart(rawTitle);
+      const { href: targetHref, onActivate, broken } = rawFragment
+        ? resolve(title, decodeWikilinkPart(rawFragment))
+        : resolve(title);
       if (targetHref && !broken) return <NavLink href={targetHref} variant="inline">{children}</NavLink>;
       return (
         <button
@@ -135,17 +105,35 @@ export function Markdown({
   value: string | null | undefined;
   className?: string;
 }): ReactElement {
-  const resolve = useWikilinkResolver();
+  const { resolve, documentId, fragment } = useWikilinkContext() ?? {};
+  const prose = useRef<HTMLDivElement>(null);
+  const instanceId = useId();
+  const prefix = documentId
+    ? `markdown-heading-document:${encodeURIComponent(documentId)}:`
+    : `markdown-heading-${instanceId}-`;
+  const headingPlugins = useMemo<NonNullable<Options["rehypePlugins"]>>(() => [
+    [rehypeSlug, { prefix }],
+    [rehypeHeadingLinks, prefix],
+  ], [prefix]);
+  useEffect(() => {
+    if (!fragment || !prose.current) return;
+    const resolved = decodeWikilinkPart(fragment);
+    const heading = prose.current.querySelector<HTMLElement>(`#${CSS.escape(headingId(prefix, resolved))}`)
+      ?? (resolved.startsWith(prefix) ? prose.current.querySelector<HTMLElement>(`#${CSS.escape(resolved)}`) : null);
+    // The record read can finish after the router has already tried to scroll.
+    heading?.scrollIntoView?.();
+  }, [fragment, prefix, value]);
   const components = useMemo(() => resolve ? wikilinkComponents(resolve) : undefined, [resolve]);
   return (
-    <div className={cn(PROSE_CLASS, className)}>
+    <div ref={prose} className={cn(PROSE_CLASS, className)}>
       <ReactMarkdown
         remarkPlugins={resolve ? [...PREVIEW_PLUGINS, remarkWikilinks] : PREVIEW_PLUGINS}
+        rehypePlugins={headingPlugins}
         components={components}
         urlTransform={
           resolve
-            ? (url) =>
-                url.startsWith(WIKILINK_PREFIX) ? url : defaultUrlTransform(url)
+            ? (url, key) =>
+                key === "href" && url.startsWith(WIKILINK_PREFIX) ? url : defaultUrlTransform(url)
             : undefined
         }
       >

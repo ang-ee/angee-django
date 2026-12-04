@@ -218,6 +218,12 @@ celery_concurrency:
   validator: '{% if celery_concurrency < 1 %}Run at least one worker process.{% endif %}'
   help: Number of prefork processes of the shared Celery worker; each loads the whole application.
 
+celery_workflow_concurrency:
+  type: int
+  default: 0
+  validator: '{% include "../_shared/celery-workflow-concurrency-validator.jinja" %}'
+  help: Number of dedicated workflow worker processes when Celery is enabled. Zero uses the shared worker.
+
 # Sentry error reporting. An empty DSN (the default) renders nothing.
 sentry_dsn:
   type: str

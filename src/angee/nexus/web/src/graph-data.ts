@@ -4,8 +4,10 @@ import {
   type GraphViewNode,
   graphNodeStyle,
 } from "@angee/ui";
+import * as v from "valibot";
 
-export type NodeKind = "root" | "party" | "circle" | "identity" | "relationship_target";
+const NodeKindSchema = v.picklist(["root", "party", "circle", "identity", "relationship_target"]);
+export type NodeKind = v.InferOutput<typeof NodeKindSchema>;
 export type EdgeKind =
   | "tie_weak"
   | "tie_medium"
@@ -15,22 +17,33 @@ export type EdgeKind =
   | "membership"
   | "identity";
 
-export interface NodeMeta extends Record<string, unknown> {
-  model?: string;
-  record_id?: string;
-  cadence?: { cadence_days?: number; touch_due_at?: string | null };
+const RecordPointerSchema = v.pipe(
+  v.object({
+    model: v.pipe(v.string(), v.nonEmpty()),
+    record_id: v.pipe(v.string(), v.nonEmpty()),
+  }),
+  v.transform(({ model, record_id }) => ({ model, id: record_id })),
+);
+type RecordPointer = v.InferOutput<typeof RecordPointerSchema>;
+type PartyRecordPointer = RecordPointer & { model: "parties.Person" | "parties.Organization" | "parties.Party" };
+const NodeMetaSchema = v.object({
+  cadence: v.fallback(v.optional(v.object({ cadence_days: v.optional(v.number()) })), undefined),
+});
+const EdgeMetaSchema = v.object({
+  gravity: v.fallback(v.optional(v.number()), undefined),
+  is_fading: v.fallback(v.optional(v.boolean()), undefined),
+  kind_name: v.fallback(v.optional(v.string()), undefined),
+  kind_inverse_name: v.fallback(v.optional(v.string()), undefined),
+});
+type NodeMeta = v.InferOutput<typeof NodeMetaSchema> & { record?: RecordPointer };
+type EdgeMeta = v.InferOutput<typeof EdgeMetaSchema> & { record?: RecordPointer };
+
+function recordPointer(value: unknown): RecordPointer | undefined {
+  const parsed = v.safeParse(RecordPointerSchema, value);
+  return parsed.success ? parsed.output : undefined;
 }
 
-export interface EdgeMeta extends Record<string, unknown> {
-  model?: string;
-  record_id?: string;
-  gravity?: number;
-  is_fading?: boolean;
-  kind_name?: string;
-  kind_inverse_name?: string;
-}
-
-export type NexusNode = GraphViewNode<NodeKind, NodeMeta>;
+export type NexusNode = GraphViewNode<NodeKind, NodeMeta> & { title: string };
 export type NexusEdge = GraphViewEdge<EdgeKind, EdgeMeta>;
 
 export const nodeStyles = {
@@ -54,15 +67,17 @@ export const edgeStyles = {
 export function graphNodes(value: unknown): NexusNode[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
-    if (!isObject(item) || typeof item.id !== "string" || typeof item.kind !== "string") return [];
-    if (!isNodeKind(item.kind)) return [];
+    if (!isObject(item) || typeof item.id !== "string") return [];
+    const kind = v.safeParse(NodeKindSchema, item.kind);
+    if (!kind.success) return [];
+    const meta = v.safeParse(NodeMetaSchema, item.meta);
     return [{
       id: item.id,
-      kind: item.kind,
+      kind: kind.output,
       title: typeof item.title === "string" ? item.title : item.id,
       code: typeof item.code === "string" ? item.code : undefined,
       detail: typeof item.detail === "string" ? item.detail : undefined,
-      meta: isObject(item.meta) ? item.meta as NodeMeta : undefined,
+      meta: meta.success ? { ...meta.output, record: recordPointer(item.meta) } : undefined,
     }];
   });
 }
@@ -71,7 +86,8 @@ export function graphEdges(value: unknown): NexusEdge[] {
   if (!Array.isArray(value)) return [];
   return value.flatMap((item) => {
     if (!isObject(item) || typeof item.id !== "string" || typeof item.source !== "string" || typeof item.target !== "string") return [];
-    const meta = isObject(item.meta) ? item.meta as EdgeMeta : undefined;
+    const parsed = v.safeParse(EdgeMetaSchema, item.meta);
+    const meta = parsed.success ? { ...parsed.output, record: recordPointer(item.meta) } : undefined;
     return [{
       id: item.id,
       source: item.source,
@@ -83,8 +99,8 @@ export function graphEdges(value: unknown): NexusEdge[] {
   });
 }
 
-export function isPartyNode(node: NexusNode): boolean {
-  return node.meta?.model === "parties.Person" || node.meta?.model === "parties.Organization" || node.meta?.model === "parties.Party";
+export function isPartyRecord(record: RecordPointer | undefined): record is PartyRecordPointer {
+  return record?.model === "parties.Person" || record?.model === "parties.Organization" || record?.model === "parties.Party";
 }
 
 function edgeKind(kind: string, meta: EdgeMeta | undefined): EdgeKind {
@@ -101,8 +117,4 @@ function edgeKind(kind: string, meta: EdgeMeta | undefined): EdgeKind {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-function isNodeKind(value: string): value is NodeKind {
-  return value === "root" || value === "party" || value === "circle" || value === "identity" || value === "relationship_target";
 }

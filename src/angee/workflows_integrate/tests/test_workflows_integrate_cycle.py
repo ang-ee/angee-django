@@ -348,31 +348,24 @@ def test_operator_retry_reclaims_the_same_cycle_and_settles_again(cycle_factory,
     assert WorkflowRun.system_queryset().for_subject(bridge).count() == 1
 
 
-def test_operator_retry_preserves_an_active_cycle_after_delivery_exhaustion(cycle_factory, settings):
-    """Retrying operator wait reuses the busy claim without resetting its telemetry."""
-    settings.ANGEE_WORKFLOW_MAX_DISPATCHES = 2
+def test_delivery_recovery_preserves_an_active_cycle(cycle_factory):
+    """Transport recovery keeps the cycle's active identity and telemetry."""
+
     _workflow, bridge = cycle_factory()
     run = dispatch(bridge)
     started_at = bridge.last_sync_started_at
     progress = bridge.sync_progress
     row = StepRun.system_queryset().get(run=run)
-    for _ in range(2):
-        with system_context(reason="test bridge cycle delivery exhaustion"):
+    for _ in range(22):
+        with system_context(reason="test missing bridge cycle delivery"):
             StepRun.objects.filter(pk=row.pk).update(dispatched_at=Now() - timedelta(seconds=61))
         assert runner.redispatch() == 1
     row.refresh_from_db()
     run.refresh_from_db()
     bridge.refresh_from_db()
-    assert row.waiting_kind == "error" and run.status == RunStatus.WAITING
-    assert bridge.sync_is_dispatched and bridge.sync_run_id == run.pk
-    assert bridge.sync_status == Bridge.SyncStatus.RUN_ACTIVE
+    assert row.status == StepRunStatus.READY and row.waiting_kind is None
+    assert not StepAttempt.system_queryset().filter(step_run=row).exists()
     assert bridge.scheduled_sync_at is None
-
-    ready = StepRun.objects.retry_step(row, actor=bridge.owner)
-
-    bridge.refresh_from_db()
-    run.refresh_from_db()
-    assert ready.dispatches == 0 and ready.status == StepRunStatus.READY
     assert run.status == RunStatus.RUNNING
     assert bridge.sync_is_dispatched and bridge.sync_run_id == run.pk
     assert bridge.last_sync_started_at == started_at and bridge.sync_progress == progress

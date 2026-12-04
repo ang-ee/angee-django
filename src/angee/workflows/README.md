@@ -155,16 +155,22 @@ inputs, and calls `start_workflow_run` with a client-generated UUID request key.
 The workflow resource's `subject_model`, `can_start` and `is_published` filters
 own discovery; run admission owns authorization, validation and replay.
 
-[`Runner`](runner.py) owns the tick, dispatch and failure classification. The run
-row owns its state: [`WorkflowRun`](models.py) settles, plans and writes its status
+[`WorkflowGraph`](graph.py) owns deterministic graph policy. [`Definition`](definition.py)
+adds registered step contracts, publication validation and reader projections.
+[`WorkflowExecutor`](execution.py) invokes bodies under the declared transaction
+mode, classifies failures and coordinates lifecycle recovery. The run row owns
+its state: [`WorkflowRun`](models.py) settles, plans and writes its status
 in `advance`, and its verbs `admit_subject`, `reopen`, `interrupt` and
 `cancel_owned_work` admit, retry, settle after a restart and cancel a locked run. The
 run and step managers and querysets in [`managers.py`](managers.py) own the run lock
 (`lock_run`, `lock_owned_runs`), admission, row-set transitions and retention, and act on a locked run only
 through those verbs. A database step holds its run lock for its
 whole transaction. The domain writes, fenced result and successor planning
-commit together. After commit, every ready row of an active run is sent to the job
-queue, including parallel branches whose earlier message encountered a busy run.
+commit together. The outermost run lock publishes only new or changed READY stamps
+after commit. A worker delivery that encounters a busy run hands its copy back
+under a bounded step-row lock and rechecks once. A workflow lock scope can send
+the returned stamp at commit. When the holder is a transport-only sweep, a
+later age sweep can recover that stamp.
 Run admission stores its origin and exactly one protected cause in the same
 insert: a parent step, a prior run, or a trigger event. Manual runs have no cause.
 A subject model may implement [`RunSubject`](subjects.py) to own admission and
@@ -219,27 +225,33 @@ label only while the reader retains access to that target.
 Retention prunes a cited run only after its continuations and reprocesses are
 pruned. An admitted record event survives pruning of its run, and retained events
 protect their trigger; the purge preview blocks deleting that trigger.
-IO bodies run after their claim commits, without a transaction. Their result is
-fenced by the attempt counter and deadline. IO timeouts leave a settlement window
-below the worker's soft and hard limits; [`Step`](steps.py) owns those bounds.
-Heartbeats retain that reserve against the current attempt's absolute lifetime.
-The shared-worker tick wakes due waits, reaps
-expired claims and redispatches undelivered ready rows. A ready row whose copy is
-older than the 60 s recovery interval gets a replacement, which consumes one of
-`ANGEE_WORKFLOW_MAX_DISPATCHES`; exhaustion parks the step for an operator. Every
-copy keeps its queue position: Celery expiry is the stored database dispatch time
-plus the whole allowance and one more recovery interval, so a saturated queue
-still runs the step from its oldest copy and the claim fences the rest. Expiry
-only sweeps copies a parked or settled step no longer needs; deferred publication
-never extends it. The worker compares that database-clock instant with its own
-clock: workers are assumed to run at most 45 s ahead of the database (one
-recovery interval less the 15 s tick). Larger skew shortens every copy's life by
-the excess. Message expiry is separate from a claimed attempt's execution deadline.
+IO bodies run outside a transaction after their claim commits. The attempt
+number and deadline fence the result, and heartbeats honor the absolute IO
+budget selected for that attempt. Publication and claims check the step's
+declared IO timeout against the scheduler's budget.
+
+`ANGEE_WORKFLOW_SCHEDULER` selects a [scheduler](scheduling.py) for the
+deployment. The default [Celery adapter](delivery.py) uses the shared jobs
+settlement reserve and contributes the 15-second beat tick. The tick wakes
+due waits, reaps expired claims, admits and drains trigger occurrences, and
+prunes retained runs and occurrences. The Celery adapter also sweeps overdue
+READY deliveries, oldest first in bounded batches. Only the sweep sends a
+replacement because of age, after 60 seconds. It skips locked runs before
+applying its batch limit.
+`ANGEE_WORKFLOW_QUEUE` optionally routes execution messages to the dedicated
+workflow worker. Tick, wake and cancellation messages use the general queue.
+
+The adapter keeps each execute message eligible to claim its READY row until
+it settles. The first valid claim wins, and duplicates cannot start a second
+attempt. Broker retries create no attempt, consume no body retries and leave the
+step eligible for delivery. `dispatches` counts reservations in the current
+READY episode, including the initial send. Rearming, hand-back and claims clear
+it. A canceled transaction discards pending sends. Cancellation requested for
+delivery after commit is best effort.
 An uncertain external
 effect requires operator acknowledgement unless the step declares
 `effect_idempotent`. A recorded effect takes precedence over `Retryable`;
 retries and time waits retain every attempt's effect marker for the current page.
-Dispatch exhaustion waits for operator recovery, preserving the body's checkpoint.
 Context operations stage readable record links until a successful
 settlement; failed and superseded attempts retain no staged record links.
 The first claim stores a random idempotency token. Each page uses
@@ -251,7 +263,7 @@ already-running IO siblings may record their results without planning.
 Retry refuses while other unrouted failures remain and names those nodes.
 Cancel also cancels open rows of a terminal run while preserving that run's
 terminal status, outcome, output and error.
-Delivery is at least once; step implementations must tolerate repeated execution.
+Delivery may repeat. Step implementations must tolerate repeated body attempts under the declared retry and effect policies.
 
 `WorkflowRun.objects.reprocess(run, from_node=key)` starts the replacement at a node
 instead of the entry, on the retained run's version, as

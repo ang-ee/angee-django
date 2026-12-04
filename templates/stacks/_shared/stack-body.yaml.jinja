@@ -19,6 +19,11 @@
 {# localhost_public_origin makes a process-mode stack's localhost UI origin its ANGEE_PUBLIC_ORIGIN (http is valid under DEBUG only). #}
 {# Process mode always renders development, even if a caller bypasses the Copier validator. #}
 {% set effective_serve_mode = "development" %}{% if runtime_mode == "docker" %}{% set effective_serve_mode = serve_mode %}{% endif %}{% set database_url = "postgres://"|add:postgres_user|add:":${secret.db-password}@"|add:postgres_address|add:"/"|add:postgres_db %}{% set redis_url = "redis://"|add:redis_address|add:"/"|add:redis_db %}{% set celery_broker_url = "redis://"|add:redis_address|add:"/"|add:redis_broker_db %}
+{# One role list drives services and dependency holds. The workflow queue also enables dispatch. #}
+{% set workflow_queue = "" %}{% if enable_celery and celery_workflow_concurrency > 0 %}{% set workflow_queue = "workflows" %}{% endif %}
+{% set celery_roles = "" %}{% if enable_celery %}{% set celery_roles = "worker" %}{% endif %}
+{% if enable_celery and celery_queues %}{% set celery_roles = celery_roles|add:",queues" %}{% endif %}
+{% if workflow_queue %}{% set celery_roles = celery_roles|add:","|add:workflow_queue %}{% endif %}
 {% set localhost_origin = "http://localhost:"|add:ui_port %}{% set public_origin = "" %}{% if ingress_domain_value == "localhost" %}{% if localhost_public_origin %}{% if runtime_mode == "process" %}{% set public_origin = localhost_origin %}{% endif %}{% endif %}{% else %}{% set public_origin = "https://"|add:ingress_domain_value %}{% endif %}
 version: 1
 kind: stack
@@ -293,7 +298,7 @@ jobs:
         exec uv sync --locked{% if effective_serve_mode == "production" and stack_flavor == "instance" %} --no-editable{% endif %}; fi;
         exec "{{ job_dollar }}UV_PROJECT_ENVIRONMENT/bin/python" -m angee.platform_integrate_operator.preflight{% if effective_serve_mode == "production" and stack_flavor == "instance" %} --no-editable{% endif %}
         -- "{{ job_dollar }}ANGEE_DEPENDENCY_ACTION" "{{ job_dollar }}ANGEE_DEPENDENCY_REQUIREMENT"
-    holds: &python-consumers [django{% if enable_celery %}, celery-worker{% if celery_queues %}, celery-queues{% endif %}{% endif %}]
+    holds: &python-consumers [django{% for role in celery_roles|split:"," %}{% if role %}, celery-{{ role }}{% endif %}{% endfor %}]
 {% if stack_flavor == "framework" %}    depends_on: [deps]
 {% endif %}
   compose:
@@ -471,37 +476,25 @@ services:
       retries: 900
     after: [provision{% if stack_flavor == "instance" %}, caddy{% else %}{% if effective_serve_mode == "production" %}, frontend{% endif %}{% endif %}]
 
-{% if enable_celery %}
-{# pongo2 has no list literals and takes Django-style filter args; split a string. #}
-{# The shared worker plus one `celery-queues` worker consuming every `celery_queues` entry: #}
-{# it isolates addons' long-lived tasks (threads pool — enforces no time limits, so queue #}
-{# isolation IS the protection) from the shared prefork worker, and inherits this block's #}
-{# env/command owner instead of duplicating it elsewhere. A live session holds one thread #}
-{# for its connection, so the pool keeps 8 threads per queue; one process loads the app #}
-{# once for every queue instead of once per queue. The shared worker embeds beat #}
-{# (`--beat`): never scale it, beat has no leader lock (one scheduler per stack); beat's #}
-{# Its prefork pool runs `celery_concurrency` children: each loads the whole app, so the #}
-{# CPU-count default (Celery's) costs a gigabyte-scale footprint on a many-core host. #}
-{# schedule lives in the database. A blank `queue_worker` skips the queue worker's item. #}
-{% if celery_queues %}{% set queue_worker = "queues" %}{% else %}{% set queue_worker = "" %}{% endif %}
-{% for role in "worker,"|add:queue_worker|split:"," %}{% if role %}
-  # The queue worker retains its own pool and concurrency policy.
+{# The general worker runs the stack's sole beat scheduler. Each prefork child loads the app. #}
+{# The threads role gives long-lived sessions eight threads per queue. Prefork preserves #}
+{# workflow execution time limits. Celery's "processes" alias selects prefork explicitly. #}
+{% for role in celery_roles|split:"," %}{% if role %}
   celery-{{ role }}:
 {% include "../_shared/python-runtime.yaml.jinja" with pool_for_django="" %}
     # Let Celery finish a warm shutdown, then bound native supervisor updates;
     # a local worker that hangs on shutdown costs the whole restart its grace.
     stop_grace_period: 10s
-{% if runtime_mode == "process" %}    command: ["uv", "run", "--no-sync", "python", "manage.py", "celery", "worker", {% if role == "worker" %}"--beat", "--concurrency", "{{ celery_concurrency }}"{% else %}"-Q", "{{ celery_queues }}", "--pool", "threads", "--concurrency", "{{ celery_queues|split:","|length * 8 }}"{% endif %}, "--loglevel=INFO"]
-    after: [provision]
-{% else %}    command:
-      - sh
-      - "-c"
-      - >-
-        exec uv run --no-sync python manage.py celery worker {% if role == "worker" %}--beat --concurrency {{ celery_concurrency }}{% else %}-Q {{ celery_queues }} --pool threads --concurrency {{ celery_queues|split:","|length * 8 }}{% endif %} --loglevel=INFO
-    after: [provision{% if redis_mode == "external" %}{% else %}, redis{% endif %}]
-{% endif %}
+    command: [
+      "uv", "run", "--no-sync", "python", "manage.py", "celery", "worker",
+{% if role == "worker" %}      "--beat", "--concurrency", "{{ celery_concurrency }}",
+{% if workflow_queue %}      "-X", "{{ workflow_queue }}",
+{% endif %}{% elif role == workflow_queue %}      "-Q", "{{ workflow_queue }}", "--pool", "processes", "--concurrency", "{{ celery_workflow_concurrency }}",
+{% else %}      "-Q", {{ celery_queues|to_json }}, "--pool", "threads", "--concurrency", "{{ celery_queues|split:","|length * 8 }}",
+{% endif %}      "--hostname", "celery-{{ role }}@%h", "--loglevel=INFO"
+    ]
+    after: [provision{% if runtime_mode == "docker" and redis_mode != "external" %}, redis{% endif %}]
 {% endif %}{% endfor %}
-{% endif %}
 
 {% if runtime_mode == "process" and stack_flavor == "framework" %}
   # Vite dev server for the SPA. It proxies the curated Django HTTP surfaces

@@ -1,0 +1,4 @@
+{% if celery_workflow_concurrency < 0 %}Use a nonnegative workflow worker concurrency.
+{% elif enable_celery and celery_workflow_concurrency > 0 %}
+{% for queue in celery_queues|split:"," %}{% if queue|trim == "workflows" %}Remove workflows from celery_queues when enabling the dedicated workflow worker.{% endif %}{% endfor %}
+{% endif %}
