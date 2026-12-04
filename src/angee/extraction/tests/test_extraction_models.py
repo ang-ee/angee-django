@@ -24,7 +24,7 @@ from angee.agents.backends import InferenceDiagnostic
 from angee.base.fields.state import StateField
 from angee.base.models.derived import DerivedFrom
 from angee.base.testing.locks import submit, wait_for_lock
-from angee.extraction.acquisition import ExtractionConfig, PageCarrier, PartCarrier, prepare_pages
+from angee.extraction.acquisition import AcquisitionFailure, ExtractionConfig, PageCarrier, PartCarrier, prepare_pages
 from angee.extraction.contracts import PipelineError, Source
 from angee.extraction.managers import StaleExtraction
 from angee.extraction.testing.fixtures import SCHEMA
@@ -121,6 +121,22 @@ def test_message_body_fragments_keep_their_sources_without_consuming_file_pages(
     settings.ANGEE_EXTRACTION_MAX_BYTES = len(parts[0].fragment.text.encode())
     with pytest.raises(ValidationError, match="Message sources exceed their byte limit"):
         prepare_pages((), parts, **prepare)
+
+
+def test_acquisition_codes_raw_and_prepared_text_limits(evidence, part_tree, settings):
+    _, values = evidence
+    message, _ = part_tree
+    parts = apps.get_model("messaging", "Part").objects.body_text_parts(message, html_fallback=True)
+    prepare = dict(profile=NotesProfile(), actor=values["actor"], heartbeat=lambda: None)
+
+    with pytest.raises(ValidationError, match="page or text limit") as caught:
+        prepare_pages((), parts, config=ExtractionConfig(max_text_bytes=1), **prepare)
+    assert caught.value.code == AcquisitionFailure.TEXT_LIMIT
+
+    settings.ANGEE_EXTRACTION_MAX_BYTES = len(parts[0].fragment.text.encode())
+    with pytest.raises(ValidationError, match="Message sources exceed their byte limit") as caught:
+        prepare_pages((), parts, config=ExtractionConfig(), **prepare)
+    assert caught.value.code == AcquisitionFailure.TEXT_LIMIT
 
 
 def test_revision_reuses_one_protected_part_carrier(evidence):

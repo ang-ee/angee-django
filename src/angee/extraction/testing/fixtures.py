@@ -2,7 +2,7 @@
 
 import pytest
 from django.apps import apps
-from rebac import actor_context
+from rebac import actor_context, system_context
 
 from angee.extraction.contracts import DocumentPart, ExtractionPartKind, Result, Source
 from angee.extraction.testing.profiles import NotesProfile
@@ -38,6 +38,10 @@ def evidence(drive):
     File = apps.get_model("storage", "File")
     Extraction = apps.get_model("extraction", "Extraction")
     content = b"Note\nFirst line\nSecond line"
+    with system_context(reason="catalogue the extraction fixture's native text"):
+        apps.get_model("storage", "MimeType").objects.get_or_create(
+            mime_type="text/plain", defaults={"category": "document", "label": "Plain text"},
+        )
     with actor_context(drive.alice):
         source, _created = File.objects.ingest_bytes(content, filename="note.txt", drive_id=str(drive.sqid))
     document_source = Source(0, source.content_hash, "text/plain", content, file=source)
