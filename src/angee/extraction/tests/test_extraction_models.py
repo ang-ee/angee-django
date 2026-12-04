@@ -15,7 +15,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import FieldDoesNotExist, PermissionDenied, ValidationError
 from django.db import close_old_connections, connection, connections, transaction
-from django.db.models import CharField
+from django.db.models import CharField, Manager, QuerySet
 from django.db.models.deletion import PROTECT
 from rebac import actor_context, generic_target, system_context
 from tests.mtidemo.models import MtiChild
@@ -27,7 +27,7 @@ from angee.base.testing.locks import submit, wait_for_lock
 from angee.extraction.acquisition import AcquisitionFailure, ExtractionConfig, PageCarrier, PartCarrier, prepare_pages
 from angee.extraction.autoconfig import SETTINGS
 from angee.extraction.contracts import PipelineError, Source
-from angee.extraction.managers import EvidenceQuerySet, ExtractionManager, StaleExtraction
+from angee.extraction.managers import StaleExtraction
 from angee.extraction.testing.fixtures import SCHEMA
 from angee.extraction.testing.fixtures import evidence as evidence
 from angee.extraction.testing.profiles import NotesProfile as NotesProfile
@@ -50,15 +50,35 @@ File = apps.get_model("storage", "File")
 def test_extraction_models_and_verbs() -> None:
     registered = set(apps.get_app_config("extraction").get_models())
     assert registered == {Extraction, ExtractionLineage, ExtractionPage, ExtractionPart, ExtractionSource}
-    for model in registered:
-        assert isinstance(model._default_manager.all(), EvidenceQuerySet)
-    assert {name for name in vars(EvidenceQuerySet) if not name.startswith("_")} == {"validate_insert"}
 
-    assert isinstance(Extraction._default_manager, ExtractionManager)
-    assert {name for name in vars(ExtractionManager) if not name.startswith("_")} == {
-        "authorized_document_sources", "current_for", "current_for_attempt", "current_revision_expression",
-        "inference_authority_base", "inference_candidate_selectors", "inference_current_head",
-        "lock_current_for_attempt", "prepare_pages", "retain_result", "reused_inference",
+    verbs = {}
+    for model in registered:
+        manager = model._default_manager
+        for kind, cls, base in (
+            ("manager", type(manager), Manager),
+            ("queryset", type(manager.all()), QuerySet),
+        ):
+            public = {
+                name
+                for owner in cls.__mro__
+                if owner.__module__.startswith("angee.extraction.") and issubclass(owner, base)
+                for name, member in vars(owner).items()
+                if not name.startswith("_") and (callable(member) or isinstance(member, (classmethod, staticmethod)))
+            }
+            if public:
+                verbs[f"{model.__name__}.{kind}"] = public
+
+    assert verbs == {
+        "Extraction.manager": {
+            "authorized_document_sources", "current_for", "current_for_attempt", "current_revision_expression",
+            "inference_authority_base", "inference_candidate_selectors", "inference_current_head",
+            "lock_current_for_attempt", "prepare_pages", "retain_result", "reused_inference",
+        },
+        "Extraction.queryset": {"validate_insert"},
+        "ExtractionLineage.queryset": {"validate_insert"},
+        "ExtractionPage.queryset": {"validate_insert"},
+        "ExtractionPart.queryset": {"validate_insert"},
+        "ExtractionSource.queryset": {"validate_insert"},
     }
 
 
