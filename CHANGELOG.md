@@ -8,7 +8,7 @@ keeps the load-bearing decisions and the deferred follow-ups that outlive the
 working plans that produced them. Principles live in `docs/`; concrete contracts
 live in code docstrings.
 
-## Unreleased — shared addon contracts, native embeddings and graph retrieval
+## Unreleased — shared addon contracts, native embeddings and passage search
 
 - `angee.knowledge_graph_pgvector` retires derived graph storage and extends
   passage and embedding search to Messaging and Parties.

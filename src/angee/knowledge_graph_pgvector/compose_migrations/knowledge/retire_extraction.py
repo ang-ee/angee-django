@@ -1,7 +1,8 @@
 """Retire live and historical Vault extraction selection after the pgvector cutover.
 
 Copy into the host's knowledge migration history and pin the dependencies to the
-retained knowledge leaf and the host copy of pgvector's retire_extraction.
+retained knowledge leaf and the copied pgvector retirement migration for your
+retained schema.
 Restore the pre-upgrade database archive to recover the retired selection.
 """
 
