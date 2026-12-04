@@ -13,12 +13,13 @@ import tablib
 import yaml
 from django.apps import AppConfig, apps
 from django.contrib.auth import get_user_model
-from django.db import connection
+from django.db import connection, models
 from django.db.models.fields import NOT_PROVIDED
 from import_export.results import RowResult
 from rebac import system_context
 
 from angee.base.models.transitions import StateTransitions
+from angee.base.testing.tables import model_tables
 from angee.integrate.testing.records import make_integration
 from angee.messaging.testing.chatter.models import TrackedRecordChild
 from angee.resources.entries import ResourceEntry
@@ -28,8 +29,6 @@ from angee.resources.tests.support import addon
 from angee.resources.widgets import split_xref
 
 Agent = apps.get_model("agents", "Agent")
-AgentSession = apps.get_model("agents", "AgentSession")
-AgentTurn = apps.get_model("agents", "AgentTurn")
 InferenceModel = apps.get_model("agents", "InferenceModel")
 InferenceProvider = apps.get_model("agents", "InferenceProvider")
 Repository = apps.get_model("integrate_vcs", "Repository")
@@ -248,47 +247,51 @@ def test_stale_content_hash_imports_once(
         assert (live.title, live.note, live.status) == ("Seed title", "Seed note", "closed")
 
 
-@pytest.mark.django_db
+@pytest.mark.django_db(transaction=True)
 def test_adopted_target_preserves_state_and_updates_other_fields(tmp_path: Path) -> None:
+    class AdoptableTrackedRecord(TrackedRecordChild):
+        key = models.SlugField(unique=True)
+
+        class Meta:
+            app_label = "chatterdemo"
+
     (tmp_path / "resources").mkdir(exist_ok=True)
-    path = tmp_path / "resources" / "turns.json"
-    model = AgentTurn._meta.label
+    path = tmp_path / "resources" / "records.json"
+    model = AdoptableTrackedRecord._meta.label
     owner = addon(tmp_path, manifest={"master": ({
-        "path": path.name, "model": model, "adopt": ("session", "index"),
+        "path": path.name, "model": model, "adopt": "key",
     },)})
-    with system_context(reason="test resources adopted state"):
-        user = get_user_model().objects.create_user(username="state-owner")
-        agent = Agent.objects.create(name="Test agent", owner=user)
-        session = AgentSession.objects.create(agent=agent, user=user)
-        turn = AgentTurn.objects.create(session=session, index=1, prompt="Original")
-        turn.mark_running()
-        Resource.objects.create(
-            source_addon=owner.name, source_path="session.yaml", tier="master", xref="session",
-            target_model=session._meta.label, target_id=session.public_id, content_hash="",
-        )
-        row = {"_xref": "turn", "session": "resource_addon.session", "index": 1,
-               "prompt": "Updated prompt", "status": "pending"}
+    with (
+        model_tables((AdoptableTrackedRecord, AdoptableTrackedRecord.history.model)),
+        system_context(reason="test resources adopted state"),
+    ):
+        record = AdoptableTrackedRecord.objects.create(key="record", title="Tracked", note="Original")
+        record.close()
+        row = {"_xref": "record", "key": "record", "title": "Tracked", "note": "Updated note", "status": "open"}
         _write_rows(path, model, [row])
         Resource.objects.validate_addons((owner,), tiers=["master"])
-        turn.refresh_from_db()
-        assert (turn.prompt, turn.status) == ("Original", "running")
+        record.refresh_from_db()
+        assert (record.note, record.status) == ("Original", "closed")
 
         adopted = Resource.objects.load_addons((owner,), tiers=["master"])
         assert (adopted.created, adopted.updated) == (0, 1)
-        turn.refresh_from_db()
-        assert (turn.prompt, turn.status) == ("Updated prompt", "running")
-        assert AgentTurn.objects.count() == 1
-        previous_hash = Resource.objects.get(source_addon=owner.name, xref="turn").content_hash
-        row["status"] = "canceled"
+        record.refresh_from_db()
+        assert (record.note, record.status) == ("Updated note", "closed")
+        assert AdoptableTrackedRecord.objects.count() == 1
+        ledger = Resource.objects.get(source_addon=owner.name, xref="record")
+        assert ledger.target_id == record.public_id
+        previous_hash = ledger.content_hash
+        row["status"] = "closed"
         _write_rows(path, model, [row])
         unchanged = Resource.objects.load_addons((owner,), tiers=["master"])
         assert (unchanged.loaded, unchanged.skipped) == (0, 1)
-        assert Resource.objects.get(source_addon=owner.name, xref="turn").content_hash == previous_hash
-        row["prompt"] = "Changed again"
+        ledger.refresh_from_db()
+        assert ledger.content_hash == previous_hash
+        row["note"] = "Changed again"
         _write_rows(path, model, [row])
         assert Resource.objects.load_addons((owner,), tiers=["master"]).updated == 1
-        turn.refresh_from_db()
-        assert (turn.prompt, turn.status) == ("Changed again", "running")
+        record.refresh_from_db()
+        assert (record.note, record.status) == ("Changed again", "closed")
 
 
 @pytest.mark.django_db
