@@ -443,6 +443,9 @@ class DecisionProposal(BaseModel):
 class DecisionRequest(BaseModel):
     """One immutable question with optional named assignees.
 
+    ``assigned_only`` restricts answers to named people who remain eligible. An
+    empty assignment retains an open question while nobody can act on it.
+
     ``due_at`` and ``remind_after`` are instants the asker supplies; decisions does no
     date arithmetic on them and they stay fixed once asked.
     """
@@ -451,6 +454,7 @@ class DecisionRequest(BaseModel):
     kind: str = Field(min_length=1, pattern=r"\S")
     records: tuple[SavedRow, ...] = Field(min_length=1)
     assignees: tuple[Any, ...] = ()
+    assigned_only: bool = False
     proposal: DecisionProposal
     requester: Any = None
     context: InstanceOf[DecisionContext] = Field(default_factory=DecisionContext)

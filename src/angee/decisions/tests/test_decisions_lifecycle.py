@@ -161,6 +161,33 @@ def test_administrators_and_for_administrator_are_one_rule_read_from_each_side(p
     assert put == [admin], "the assignee is no administrator, and an administrator is put a question assigned to others"
 
 
+def test_addressed_questions_are_restricted_to_the_active_named_people(people):
+    requester, reviewer, _other, _outsider, subject = people
+    admin = create_platform_admin("addressed-admin")
+    service = get_user_model().objects.create_user(username="addressed-service", kind="service")
+    write_relationships([RelationshipTuple(to_object_ref(subject), "viewer", to_subject_ref(service))])
+    addressed = request_for(people, assigned_only=True, assignees=(reviewer, service))
+    question = Decision.objects.ask(addressed, actor=requester)
+    empty = Decision.objects.ask(request_for(people, assigned_only=True, assignees=()), actor=requester)
+    rows = Decision.system_queryset().filter(pk__in=(question.pk, empty.pk))
+    assert rows.deciders() == {question.pk: [reviewer], empty.pk: []}
+    assert list(Decision.objects.put_to(reviewer).filter(pk__in=rows.values("pk"))) == [question]
+    assert list(Decision.objects.waiting_on(reviewer).filter(pk__in=rows.values("pk"))) == [question]
+    assert rows.administrators() == {question.pk: [], empty.pk: []}
+    assert not Decision.objects.for_administrator(admin).filter(pk__in=rows.values("pk")).exists()
+    assert empty.is_open and empty.with_actor(admin).has_access("read")
+    for actor in (requester, service, admin):
+        with pytest.raises(PermissionDenied):
+            question.decide(actor=actor, chosen=["complete"])
+    assert question.asks_the_same(addressed)
+    assert not question.asks_the_same(addressed.model_copy(update={"assigned_only": False}))
+    assert not question.asks_the_same(addressed.model_copy(update={"requester": reviewer}))
+    with system_context(reason="test.addressed_replacement"):
+        replacement = question.replacement_request(due_at=None, remind_after=None)
+    assert replacement.assigned_only
+    assert question.decide(actor=reviewer, chosen=["complete"]).verdict == ["complete"]
+
+
 def test_the_console_path_is_the_record_route_the_decisions_fragment_declares(people):
     requester, *_ = people
     question = Decision.objects.ask(request_for(people), actor=requester)

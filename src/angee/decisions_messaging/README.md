@@ -56,6 +56,11 @@ so a question's mail and a person's digest always agree (`MailAudience`):
   question (an owner's `owner_managed` takes the administrator arm's `act` away) is
   never mailed about it.
 
+An explicitly addressed decision uses its current deciders for asked mail,
+reminders, and the digest. This takes precedence over the per-kind audience.
+Asked mail and reminders recheck that same audience for each person's mail
+before rendering, including on a retry.
+
 A deployment that has its administrators set things up while one kind still goes to
 the people who decide it maps its default to administrators and that kind to its
 deciders. A deployment whose kinds are sentences names each by the kind exactly as

@@ -75,7 +75,8 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         question (an owner arm that grants answering alone, as intake's sharers hold)
         is left out, as are service users and inactive accounts (``active_people``).
         Unlike :meth:`waiting_on` it has no "assigned to me or unassigned" clause, so
-        an administrator is among the deciders of a question assigned to others. Each
+        an administrator can be among the deciders of a question assigned to others
+        unless it restricts answers to its assignees. Each
         list is in primary-key order; a question nobody can be put to maps to an empty
         list. :meth:`put_to` is the same rule read from the person's side. Two reverse
         lookups per question, read as decisions' own named system work: it suits one
@@ -333,6 +334,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                     decision = self.create(
                         kind=request.kind,
                         requester=requester,
+                        assigned_only=request.assigned_only,
                         proposal=request.proposal.model_dump(mode="json"),
                         context=request.context.model_dump(mode="json"),
                         due_at=request.due_at,
