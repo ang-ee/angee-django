@@ -13,9 +13,13 @@ When supplied, assignees must be active and at least one must be permitted to
 answer. The composed `act` permission governs answers, including an owning
 addon's `owner_eligible` contribution. Without such a contribution or named
 assignees, only active administrators may answer. Admission requires at least
-one participant and standing read access to concerns and context references for
-the asking actor, requester and assignees. It creates no grants. Concern links
-use canonical model identities. An owning addon may declare
+one standing reader. The asking actor, requester and assignees must each have
+standing read access to every concern and context reference. Named system work
+may supply temporary `evidence_readers` to `ask` or `supersede` when all three are
+absent. They prove standing read at admission and gain no role or attribution on
+the question.
+Admission creates no grants. Concern links use canonical model identities.
+An owning addon may declare
 `RetainedGenericRelation("decisions.DecisionRecord", related_query_name=...)` on the
 canonical concerned model and contribute typed `owner_eligible` and `read_granted` arms
 through that query path. Deleting the source preserves these retained links.

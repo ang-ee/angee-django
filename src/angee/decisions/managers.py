@@ -1,6 +1,7 @@
 """Question admission and the decision selections."""
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -276,8 +277,14 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                     logger.warning("Reminder for decision %s failed (%s).", decision.pk, type(error).__name__)
         return reminded
 
-    def ask(self, request: DecisionRequest, *, actor: Any) -> Any:
+    def ask(
+        self, request: DecisionRequest, *, actor: Any, evidence_readers: Sequence[Any] = (),
+    ) -> Any:
         """Admit one question after checking its participants' standing read access.
+
+        Named system work may supply evidence readers for an actorless question
+        without a requester or assignees. These readers prove standing access
+        at admission and acquire no role or attribution on the question.
 
         ``decision_asked`` fires once the question is admitted, inside this transaction
         and outside decisions' own system context; a refused ask sends nothing.
@@ -285,10 +292,13 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
         request = DecisionRequest.model_validate(request)
         if actor is None and not is_sudo():
             raise PermissionDenied("Actorless admission requires a named system context.")
+        if evidence_readers and (actor is not None or request.requester is not None or request.assignees):
+            raise PermissionDenied("Evidence readers are for actorless questions without a requester or assignees.")
         supplied = (
-            *request.assignees,
             *((actor,) if actor is not None else ()),
             *((request.requester,) if request.requester is not None else ()),
+            *request.assignees,
+            *evidence_readers,
         )
         ids = [identity for person in supplied if (identity := actor_user_id(to_subject_ref(person))) is not None]
         if len(ids) != len(supplied):
@@ -307,7 +317,6 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
             )
         except ValueError as error:
             raise ValidationError({"proposal": str(error)}) from error
-        participants = tuple(person for person in (asking, requester, *assignees) if person is not None)
         references = (
             *request.context.records(),
             *(
@@ -315,7 +324,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                 for record in (*request.records, *related_records)
             ),
         )
-        readable_records(references, participants)
+        readable_records(references, tuple(users[identity] for identity in ids))
         targets = {generic_target(record) for record in request.records}
         with transaction.atomic():
             with system_context(reason="decisions.ask"):
@@ -346,7 +355,10 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
             decision_asked.send(sender=type(decision), decision=asked)
         return asked
 
-    def supersede(self, decision: Any, request: DecisionRequest, *, actor: Any, reason: str) -> Any:
+    def supersede(
+        self, decision: Any, request: DecisionRequest, *, actor: Any, reason: str,
+        evidence_readers: Sequence[Any] = (),
+    ) -> Any:
         """Replace one open question with ``request`` in one transaction; the asking owner's system context.
 
         The replaced question closes withdrawn by ``actor`` with ``reason`` and links
@@ -354,6 +366,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
         answer to the old one meets the revision refusal. A question a requesting record
         retains (a workflow step's) belongs to that asker and is refused. Escalation is
         a supersede naming the escalation's assignees; no question changes in place.
+        Evidence readers, if supplied, apply only to the replacement's admission.
         """
         if not is_sudo():
             raise PermissionDenied("Superseding requires the authorized asking owner's system context.")
@@ -366,7 +379,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                 raise ValidationError({"revision": "The decision has changed; reload it."})
             if rows.filter(rows.held_by_requesting_records_filter()).exists():
                 raise ValidationError({"decision": "Its requesting owner retains this question; replace it there."})
-            replacement = self.ask(request, actor=actor)
+            replacement = self.ask(request, actor=actor, evidence_readers=evidence_readers)
             _row, _withdrawing, closed = row._withdraw(actor=actor, reason=reason, superseded_by=replacement)
             if not closed:
                 raise ValidationError({"revision": "The decision has changed; reload it."})
