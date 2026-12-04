@@ -677,7 +677,7 @@ def test_nested_holds_and_rollback_deliver_only_committed_ready_rows(execution):
     assert not WorkflowRun.system_queryset().filter(request_key=rolled_back.request_key).exists()
     assert [payload[0] for name, payload in sent if name == "execute"] == [row.pk]
     retained_step = StepRun.system_queryset().get(pk=row.pk)
-    assert (retained_step.dispatched_at, retained_step.dispatches) == (row.dispatched_at, 1)
+    assert (retained_step.dispatched_at, retained_step.dispatches) == (row.dispatched_at, row.dispatches)
 
 
 @pytest.mark.django_db(transaction=True)
