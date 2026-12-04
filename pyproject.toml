@@ -25,6 +25,7 @@ dependencies = [
     "angee-checklists==3.0.0",
     "angee-dashboards==3.0.0",
     "angee-decisions==3.0.0",
+    "angee-decisions-celery==3.0.0",
     "angee-decisions-messaging==3.0.0",
     "angee-extraction==3.0.0",
     "angee-graphql==3.0.0",
@@ -89,6 +90,7 @@ dependencies = [
     "angee-work==3.0.0",
     "angee-workflows==3.0.0",
     "angee-workflows-agents==3.0.0",
+    "angee-workflows-celery==3.0.0",
     "angee-workflows-checklists==3.0.0",
     "angee-workflows-extraction==3.0.0",
     "angee-workflows-integrate==3.0.0",
@@ -159,6 +161,7 @@ angee-calendar-integrate-ics = {workspace = true}
 angee-checklists = {workspace = true}
 angee-dashboards = {workspace = true}
 angee-decisions = {workspace = true}
+angee-decisions-celery = {workspace = true}
 angee-decisions-messaging = {workspace = true}
 angee-extraction = {workspace = true}
 angee-graphql = {workspace = true}
@@ -223,6 +226,7 @@ angee-webforms-messaging = {workspace = true}
 angee-work = {workspace = true}
 angee-workflows = {workspace = true}
 angee-workflows-agents = {workspace = true}
+angee-workflows-celery = {workspace = true}
 angee-workflows-checklists = {workspace = true}
 angee-workflows-extraction = {workspace = true}
 angee-workflows-integrate = {workspace = true}
@@ -317,8 +321,8 @@ name = "Integrate does not import workflows"
 type = "forbidden"
 source_modules = ["angee.integrate"]
 forbidden_modules = [
-  "angee.workflows", "angee.workflows_agents", "angee.workflows_checklists", "angee.workflows_extraction",
-  "angee.workflows_integrate",
+  "angee.workflows", "angee.workflows_agents", "angee.workflows_celery", "angee.workflows_checklists",
+  "angee.workflows_extraction", "angee.workflows_integrate",
   "angee.workflows_messaging", "angee.workflows_parties", "angee.workflows_posts",
 ]
 
@@ -336,8 +340,8 @@ name = "Checklists do not import workflows"
 type = "forbidden"
 source_modules = ["angee.checklists"]
 forbidden_modules = [
-  "angee.workflows", "angee.workflows_agents", "angee.workflows_checklists", "angee.workflows_extraction",
-  "angee.workflows_integrate",
+  "angee.workflows", "angee.workflows_agents", "angee.workflows_celery", "angee.workflows_checklists",
+  "angee.workflows_extraction", "angee.workflows_integrate",
   "angee.workflows_messaging", "angee.workflows_parties", "angee.workflows_posts",
 ]
 

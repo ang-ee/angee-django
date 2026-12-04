@@ -1201,6 +1201,7 @@ def test_project_template_addon_profiles_and_workspace_dirs() -> None:
     assert "angee.messaging_integrate_whatsapp" not in base["INSTALLED_APPS"]
     assert "angee.knowledge_integrate_notion" not in base["INSTALLED_APPS"]
     assert "angee.proposals_work" not in base["INSTALLED_APPS"]
+    assert "angee.workflows_celery" not in base["INSTALLED_APPS"]
     assert "angee.workflows_messaging" not in base["INSTALLED_APPS"]
     assert "angee.webforms" not in base["INSTALLED_APPS"]
     assert "angee.webforms_messaging" not in base["INSTALLED_APPS"]
@@ -1221,7 +1222,7 @@ def test_project_template_addon_profiles_and_workspace_dirs() -> None:
         "angee.agents",
         "angee.knowledge",
         "angee.knowledge_integrate_notion",
-        "angee.workflows",
+        "angee.workflows_celery",
         "angee.workflows_messaging",
         "angee.work",
         "angee.intake",

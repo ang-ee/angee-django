@@ -12,10 +12,8 @@ from rebac import RelationshipTuple, current_actor, to_object_ref, to_subject_re
 from rebac.actors import is_sudo
 
 from angee.decisions import schema as decision_schema
-from angee.decisions.autoconfig import SETTINGS
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.decisions.signals import decision_reminder_due
-from angee.decisions.tasks import remind_due
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
@@ -157,18 +155,6 @@ def test_the_sweep_selects_only_keys_and_correlates_the_retained_exclusion(peopl
     selection = next(query["sql"] for query in captured if query["sql"].startswith("SELECT") and table in query["sql"])
     assert '"proposal"' not in selection and '"context"' not in selection
     assert "EXISTS(" in selection and " IN (SELECT" not in selection
-
-
-def test_the_periodic_task_runs_the_sweep_at_its_instant(people, reminders):
-    requester, reviewer, subject = people
-    question = Decision.objects.ask(
-        request(subject, reviewer, remind_after=datetime(2027, 1, 1, tzinfo=UTC)), actor=requester
-    )
-    assert remind_due(timestamp=int(datetime(2026, 12, 31, tzinfo=UTC).timestamp())) == 0
-    assert remind_due(timestamp=int(datetime(2027, 1, 2, tzinfo=UTC).timestamp())) == 1
-    assert reminders == [question.pk]
-    entry = SETTINGS["CELERY_BEAT_SCHEDULE:append"]["decisions.remind_due"]
-    assert entry["task"] == remind_due.name == "decisions.remind_due"
 
 
 def test_the_sweep_leaves_a_workflow_held_question_to_its_step(execution, register_step, reminders):

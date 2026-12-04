@@ -129,8 +129,7 @@ and runs bodies with an immutable budget. Django run and step owners persist
 transitions under the run lock and attempt fence.
 
 The [scheduler](../scheduling.py) delivers committed identifiers.
-The [Celery adapter](../delivery.py) contributes the periodic task for the default
-deployment and recovers overdue READY rows by delivery age. Recovery acquires
-the run lock before reserving a replacement on the step row. New or rearmed
-rows retain their READY stamp when the lock's commit callback reserves their
-first send. Broker delivery stays separate from the attempt history.
+The [optional Celery addon](../../workflows_celery/README.md) contributes a
+periodic task and recovers overdue READY rows by delivery age. New or rearmed
+rows retain their READY stamp when the lock's commit callback offers them to
+the scheduler. Delivery stays separate from attempt history.

@@ -264,23 +264,15 @@ budget selected for that attempt. Publication and claims check the step's
 declared IO timeout against the scheduler's budget.
 
 `ANGEE_WORKFLOW_SCHEDULER` selects a [scheduler](scheduling.py) for the
-deployment. The default [Celery adapter](delivery.py) uses the shared jobs
-settlement reserve and contributes the 15-second beat tick. The tick wakes
-due waits, reaps expired claims, admits and drains trigger occurrences, and
-prunes retained runs and occurrences. The Celery adapter also sweeps overdue
-READY deliveries, oldest first in bounded batches. Only the sweep sends a
-replacement because of age, after 60 seconds. It skips locked runs before
-applying its batch limit.
-`ANGEE_WORKFLOW_QUEUE` optionally routes execution messages to the dedicated
-workflow worker. Tick, wake and cancellation messages use the general queue.
+deployment. Workflow core can be installed and composed on its own. To execute
+work, either author a dotted scheduler class in host settings or enable the
+[optional Celery addon](../workflows_celery/README.md) to supply the default.
+The executor's recovery wakes due waits, reaps expired claims, admits and
+drains trigger occurrences, and prunes retained runs and occurrences.
 
-The adapter keeps each execute message eligible to claim its READY row until
-it settles. The first valid claim wins, and duplicates cannot start a second
-attempt. Broker retries create no attempt, consume no body retries and leave the
-step eligible for delivery. `dispatches` counts reservations in the current
-READY episode, including the initial send. Rearming, hand-back and claims clear
-it. A canceled transaction discards pending sends. Cancellation requested for
-delivery after commit is best effort.
+The first valid claim of a READY row wins. Duplicate deliveries create no
+attempt and consume no body retries. A canceled transaction discards pending
+deliveries. Cancellation requested for delivery after commit is best effort.
 An uncertain external
 effect requires operator acknowledgement unless the step declares
 `effect_idempotent`. A recorded effect takes precedence over `Retryable`;

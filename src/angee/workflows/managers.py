@@ -775,7 +775,8 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
                             if snapshots.get(pk) != stamp
                         )
                     if ready:
-                        transaction.on_commit(lambda: get_scheduler().dispatch(ready), robust=True)
+                        scheduler = get_scheduler()
+                        transaction.on_commit(lambda: scheduler.dispatch(ready), robust=True)
         except BaseException:
             held.clear()
             held.update(previous)
@@ -1326,9 +1327,13 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             "pk", "_delivery_stamp",
         )
 
+    def in_active_runs(self) -> Any:
+        """Select step rows whose runs still accept execution work."""
+        return self.exclude(run__status__in=RunStatus.terminal_values())
+
     def ready_for_delivery(self) -> Any:
         """Select ready rows whose runs can still accept a claim."""
-        return self.filter(status=StepRunStatus.READY).exclude(run__status__in=RunStatus.terminal_values())
+        return self.in_active_runs().filter(status=StepRunStatus.READY)
 
     def overdue_deliveries(self, age: timedelta, *, limit: int) -> tuple[tuple[int, str], ...]:
         """Lock eligible runs before the oldest-first candidate limit is applied."""
@@ -1538,16 +1543,19 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             pending = pending.filter(content_type_id=content_type_id, object_id=object_id)
         return self.filter(Exists(pending), status=StepRunStatus.WAITING, waiting_kind=WaitingKind.RECORD)
 
-    def answered_decisions(self) -> Any:
+    def answered_decisions(self, *, decision_id: int | None = None) -> Any:
         """Wake an answered step without joining its question into the row lock."""
         answered = apps.get_model("decisions", "Decision").system_queryset().filter(
             pk=OuterRef("decision_id"),
         ).exclude(verdict__isnull=True)
-        return self.filter(
+        waiting = self.filter(
             Exists(answered),
             status=StepRunStatus.WAITING, waiting_kind=WaitingKind.DECISION,
             decision_id__isnull=False,
         )
+        if decision_id is not None:
+            waiting = waiting.filter(decision_id=decision_id)
+        return waiting
 
     def terminal_runs(self) -> Any:
         """Select run waiters whose protected target has reached a terminal state."""
