@@ -154,6 +154,10 @@ Use these owners instead of maintaining another contract in an addon:
   scope while permitting this membership test without container read access.
   Container-scope declarations also admit their keys as filters; do not declare
   them twice. Ordinary relation filters and projections retain their redaction guards.
+- A computed Hasura filter declares its comparison through the expression's
+  output field. Use [`HasuraFilterExpression`](../../src/angee/graphql/data/hasura.py)
+  when the native comparison's operand needs conversion, such as public IDs
+  inside JSON. Ordinary expressions take only the target queryset.
 - **Do not add a write API without a consumer.** Delete uncalled write commands;
   keep required writes on their owning manager/queryset.
 - Model methods own instance invariants, state transitions, validation, and
