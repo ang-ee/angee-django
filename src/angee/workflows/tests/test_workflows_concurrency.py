@@ -8,14 +8,14 @@ The tests name those boundaries explicitly instead of removing the run lock.
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
-from threading import Barrier, Event, Lock, local
+from threading import Barrier, Event, local
 from time import monotonic, sleep
 
 import psycopg
 import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db import OperationalError, close_old_connections, connection, connections, transaction
+from django.db import OperationalError, connection, transaction
 from django.db.models import F
 from django.db.models.functions import Now
 from rebac import actor_context, system_context
@@ -23,18 +23,15 @@ from rebac import actor_context, system_context
 from angee.base.models.identity import public_id_of
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.iam.testing import create_user
-from angee.jobs.enqueue import celery_app
 from angee.knowledge.testing import vault_for
-from angee.workflows import tasks as workflow_tasks
 from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.definition import Definition
-from angee.workflows.delivery import CeleryScheduler
 from angee.workflows.managers import StepAttemptQuerySet, StepRunQuerySet, WorkflowRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.steps import Retryable, RetryPolicy, StepMode
 from angee.workflows.testing.concurrency import fanout, in_connection, row
-from angee.workflows.testing.drivers import decide, replay_decision_wakes, load_workflow, run_until
+from angee.workflows.testing.drivers import decide, load_workflow, replay_decision_wakes, run_until
 from angee.workflows.testing.steps import Echo, document
 
 Decision = apps.get_model("decisions", "Decision")

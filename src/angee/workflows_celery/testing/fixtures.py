@@ -5,7 +5,6 @@ from typing import Any
 import pytest
 
 from angee.jobs.testing import capture_tasks as capture_tasks
-from angee.workflows.testing.fixtures import execution_actor as execution_actor
 
 
 @pytest.fixture

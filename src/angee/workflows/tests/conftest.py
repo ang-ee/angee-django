@@ -1,5 +1,7 @@
 """Load the support plugins for this addon test host."""
 
+import pytest
+
 pytest_plugins = [
     "angee.provenance.testing.fixtures",
     "angee.workflows.testing.fixtures",
@@ -7,9 +9,6 @@ pytest_plugins = [
     "angee.workflows.testing.review",
     "angee.workflows.testing.triggers",
 ]
-
-
-import pytest
 
 
 @pytest.fixture(autouse=True)

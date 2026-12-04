@@ -4,34 +4,32 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
 from threading import Event, Lock, local
-from time import monotonic
-
-from django.db import connection, transaction
-from django.db.models.functions import Now
-
-from angee.jobs.enqueue import celery_app
-from angee.workflows.managers import WorkflowRunQuerySet
-from angee.workflows.states import RunStatus, StepRunStatus
-from angee.workflows.testing.concurrency import fanout, in_connection, row
-from angee.workflows_celery import tasks as workflow_tasks
-from angee.workflows_celery.delivery import CeleryScheduler
 
 import pytest
 from django.apps import apps
+from django.db import connection, transaction
+from django.db.models.functions import Now
 from rebac import system_context
 
+from angee.jobs.enqueue import celery_app
+from angee.workflows.managers import WorkflowRunQuerySet
 from angee.workflows.runner import runner
-from angee.workflows.testing.drivers import load_workflow, run_until
+from angee.workflows.states import RunStatus, StepRunStatus
+from angee.workflows.testing.concurrency import fanout, in_connection, row
+from angee.workflows.testing.drivers import load_workflow
 from angee.workflows.testing.steps import Echo, document
+from angee.workflows_celery import tasks as workflow_tasks
+from angee.workflows_celery.delivery import CeleryScheduler
 
 StepAttempt = apps.get_model("workflows", "StepAttempt")
 StepRun = apps.get_model("workflows", "StepRun")
-Workflow = apps.get_model("workflows", "Workflow")
 WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 
-pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("workflow_step_classes")]
-
-pytestmark.append(pytest.mark.skipif(connection.vendor != "postgresql", reason="Real PostgreSQL row locks are required."))
+pytestmark = [
+    pytest.mark.django_db(transaction=True),
+    pytest.mark.usefixtures("workflow_step_classes"),
+    pytest.mark.skipif(connection.vendor != "postgresql", reason="Real PostgreSQL row locks are required."),
+]
 
 
 def test_t2_serialized_branch_settlements_plan_one_join(execution, register_step):

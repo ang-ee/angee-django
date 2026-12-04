@@ -8,9 +8,8 @@ import pytest
 from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.workflows.testing.drivers import load_workflow
-from angee.workflows_checklists.testing.models import Permit, Survey
-
 from angee.workflows_celery.testing.fixtures import execution as execution
+from angee.workflows_checklists.testing.models import Permit, Survey
 
 pytest_plugins = [
     "angee.provenance.testing.fixtures",

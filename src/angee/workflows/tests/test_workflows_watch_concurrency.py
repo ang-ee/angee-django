@@ -134,7 +134,8 @@ def test_native_save_racing_cancellation_cannot_resurrect_the_waiter(watched_sou
     assert not StepWatch.system_queryset().exists()
     deliveries = record_wakes(sent)
     assert len(deliveries) == 1
-    assert runner.wake_records(content_type_id=deliveries[0][0], object_id=deliveries[0][1]) == runner.wake_records() == 0
+    ((content_type_id, object_id),) = deliveries
+    assert runner.wake_records(content_type_id=content_type_id, object_id=object_id) == runner.wake_records() == 0
     assert not any(name == "execute" for name, _ in sent)
     run.refresh_from_db()
     assert (run.status, run.outcome, run.output, run.finished_at) == terminal

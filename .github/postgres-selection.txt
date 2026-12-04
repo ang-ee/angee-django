@@ -4,6 +4,9 @@
 # routes entries to the reached shared shard or addon test host.
 src/angee/workflows/tests/test_workflows_definition.py
 src/angee/workflows/tests/test_workflows_concurrency.py
+src/angee/workflows/tests/test_workflows_execution_boundary.py
+src/angee/workflows_celery/tests/test_workflows_celery_concurrency.py
+src/angee/workflows_celery/tests/test_workflows_celery_delivery.py
 tests/test_impl_concurrency.py
 src/angee/integrate/tests/test_integrate_graphql.py::test_authorize_update_called_alone_takes_no_row_lock_and_writes_nothing
 src/angee/workflows/tests/test_workflows_runtime.py

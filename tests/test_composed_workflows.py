@@ -14,10 +14,20 @@ from tests.composed_host import run_composed_tests
         "tests.native_workflows_posts", True, id="posts",
     ),
     pytest.param("angee.workflows_messaging", "tests.native_workflows_messaging", True, id="messaging"),
-    pytest.param(("angee.workflows_parties", "angee.workflows_celery"), "tests.native_workflows_parties", True, id="parties"),
-    pytest.param("angee.workflows_extraction", "tests.native_extraction_workflow", True, id="extraction"),
-    pytest.param(("angee.workflows_integrate", "angee.workflows_celery"), "tests.native_integrate_workflow", False, id="integrate"),
-    pytest.param(("angee.messaging_integrate_imap", "angee.workflows_celery"), "tests.native_messaging_mbox", False, id="mbox"),
+    pytest.param(
+        ("angee.workflows_parties", "angee.workflows_celery"), "tests.native_workflows_parties", True, id="parties",
+    ),
+    pytest.param(
+        ("angee.workflows_extraction", "angee.workflows_celery"),
+        "tests.native_extraction_workflow", True, id="extraction",
+    ),
+    pytest.param(
+        ("angee.workflows_integrate", "angee.workflows_celery"),
+        "tests.native_integrate_workflow", False, id="integrate",
+    ),
+    pytest.param(
+        ("angee.messaging_integrate_imap", "angee.workflows_celery"), "tests.native_messaging_mbox", False, id="mbox",
+    ),
 ])
 def test_composed_workflows(
     tmp_path: Path, subtests: pytest.Subtests, app: str | tuple[str, ...], label: str, on_postgresql: bool,

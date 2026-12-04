@@ -19,8 +19,8 @@ from angee.workflows.testing.drivers import (
     run_until,
     start_run,
 )
-from angee.workflows_parties.steps import IdentityReview, IdentityReviewConfig
 from angee.workflows_celery.testing import deliver_decision_wakes
+from angee.workflows_parties.steps import IdentityReview, IdentityReviewConfig
 
 Party = apps.get_model("parties", "Party")
 Address = apps.get_model("parties", "Address")

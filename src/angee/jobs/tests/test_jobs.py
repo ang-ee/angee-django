@@ -302,21 +302,15 @@ def test_beat_keeps_its_last_schedule_when_the_database_read_fails(monkeypatch: 
     assert recycled == [True]
 
 
-def test_addons_own_their_periodic_celery_schedules() -> None:
-    """Each addon contributes the beat entries for its own task names."""
+def test_integrate_owns_its_periodic_celery_schedule() -> None:
+    """Integrate contributes its bridge sweep to the shared beat scheduler."""
 
     from angee.integrate.autoconfig import SETTINGS as INTEGRATE_SETTINGS
-    from angee.workflows.autoconfig import SETTINGS as WORKFLOW_SETTINGS
-    from angee.workflows.autoconfig import settings as workflow_settings
 
     integrate_schedule = INTEGRATE_SETTINGS["CELERY_BEAT_SCHEDULE:append"]
-    workflow_schedule = workflow_settings(WORKFLOW_SETTINGS)["CELERY_BEAT_SCHEDULE:append"]
     assert isinstance(integrate_schedule, dict)
-    assert isinstance(workflow_schedule, dict)
 
     assert integrate_schedule["integrate.sync_due_bridges"]["task"] == "integrate.sync_due_bridges"
-    assert set(workflow_schedule) == {"workflows.tick"}
-    assert workflow_schedule["workflows.tick"]["task"] == "workflows.tick"
 
 
 @pytest.mark.parametrize(

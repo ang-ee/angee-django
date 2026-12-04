@@ -72,6 +72,7 @@ class MessageTriggerTests(TransactionTestCase):
     def setUp(self):
         """Use real owners, restoring registry overrides and transport after each test."""
         self.enterContext(patch.object(celery_app, "send_task"))
+        self.enterContext(override_settings(ANGEE_WORKFLOW_SCHEDULER="angee.workflows.testing.scheduling.FakeScheduler"))
         self.enterContext(register_steps(AcceptMessage, WatchMessage))
         call_command("rebac", "sync", verbosity=0)
         with system_context(reason="message source fixtures"):

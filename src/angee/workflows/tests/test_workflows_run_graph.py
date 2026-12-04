@@ -17,7 +17,7 @@ from angee.knowledge.testing import vault_for
 from angee.workflows import schema as workflow_schema
 from angee.workflows.runner import runner
 from angee.workflows.steps import Step
-from angee.workflows.testing.drivers import decide, replay_decision_wakes, load_workflow, run_until, start_run
+from angee.workflows.testing.drivers import decide, load_workflow, replay_decision_wakes, run_until, start_run
 from angee.workflows.testing.review import review as review
 from angee.workflows.testing.review import start_review
 from angee.workflows.testing.steps import Echo, Route

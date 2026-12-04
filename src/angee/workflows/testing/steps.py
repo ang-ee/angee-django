@@ -209,5 +209,6 @@ def start_map(actor, items, **kwargs):
 
 def body_rows(run):
     """Read body identities in the declared item order."""
-    return apps.get_model("workflows", "StepRun").system_queryset().filter(run=run, node_key="items.body").order_by("map_index")
+    rows = apps.get_model("workflows", "StepRun").system_queryset()
+    return rows.filter(run=run, node_key="items.body").order_by("map_index")
 
