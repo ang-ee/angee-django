@@ -434,6 +434,24 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         created = self.model._base_manager.get(pk=page.pk)
         return created.with_actor(actor) if actor is not None else created
 
+    def rename(self, page: Any, title: str, *, expected_revision: int | None = None) -> PageT:
+        """Rename one actor-writable page without touching its content.
+
+        The locked row owns validation and the partial-save permission decision.
+        ``expected_revision`` lets a caller refuse a title chosen from stale page
+        metadata while retaining the native optimistic-lock contract.
+        """
+
+        actor = current_actor()
+        rows = self.with_actor(actor) if actor is not None else self.all()
+        with transaction.atomic():
+            renamed = rows.select_for_update().get(pk=page.pk)
+            renamed.title = title
+            require_save_allowed(renamed, update_fields={"title"})
+            renamed.full_clean()
+            renamed.save(update_fields={"title"}, expected_revision=expected_revision)
+            return renamed
+
     def _copy_tree_in(
         self, vault: Vault, pages: Mapping[Any, Page], *, actor: SubjectRef,
     ) -> dict[Any, PageT]:
