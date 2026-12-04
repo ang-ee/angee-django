@@ -346,7 +346,6 @@ test("imported wikilinks distinguish the title hash from the URL fragment", asyn
 
 test("a cross-page heading link scrolls after the destination read finishes", async () => {
   const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
-  const slug = "café-setup";
   const source = detail({
     id: "pg_source", title: "Source",
     markdown: { body: "[Read setup](<wikilink:Guide#Caf%C3%A9%20Setup>)", body_hash: "source", word_count: 2 },
@@ -362,6 +361,39 @@ test("a cross-page heading link scrolls after the destination read finishes", as
     await delayed;
     return { data: { pages_by_pk: destination } };
   };
+  const { router } = renderRoutedKnowledge("/knowledge/pg_source", custom);
+
+  fireEvent.click(await screen.findByRole("link", { name: "Read setup" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/knowledge/pg_guide"));
+  expect(screen.queryByRole("heading", { name: "Café Setup" })).toBeNull();
+  revealDestination();
+  const heading = await screen.findByRole("heading", { name: "Café Setup" });
+  expect(heading.id.endsWith(":café-setup")).toBe(true);
+  expect(scroll.mock.contexts).toContain(heading);
+});
+
+test("a copied local heading href resolves after reopening the Knowledge document", async () => {
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  const page = detail({
+    markdown: { body: "[Jump to setup](#setup)\n\n## Setup", body_hash: "local", word_count: 4 },
+  });
+  const pathname = `/knowledge/${page.id}`;
+  const read: NonNullable<RefineTestDataProvider["custom"]> = async () => ({ data: { pages_by_pk: page } });
+  const first = renderRoutedKnowledge(pathname, read);
+  const copiedHref = (await screen.findByRole("link", { name: "Jump to setup" })).getAttribute("href")!;
+  const firstHeading = screen.getByRole("heading", { name: "Setup" });
+  expect(decodeURIComponent(copiedHref)).toBe(`#${firstHeading.id}`);
+
+  first.unmount();
+  scroll.mockClear();
+  renderRoutedKnowledge(pathname + copiedHref, read);
+  const reopenedHeading = await screen.findByRole("heading", { name: "Setup" });
+  expect(reopenedHeading).not.toBe(firstHeading);
+  expect(reopenedHeading.id).toBe(firstHeading.id);
+  expect(scroll.mock.contexts).toContain(reopenedHeading);
+});
+
+function renderRoutedKnowledge(initialHref: string, custom: NonNullable<RefineTestDataProvider["custom"]>) {
   const path = "/knowledge/$id";
   const root = createRootRoute();
   const page = createRoute({
@@ -370,9 +402,9 @@ test("a cross-page heading link scrolls after the destination read finishes", as
   });
   const router = createRouter({
     routeTree: root.addChildren([page]),
-    history: createMemoryHistory({ initialEntries: ["/knowledge/pg_source"] }),
+    history: createMemoryHistory({ initialEntries: [initialHref] }),
   });
-  render(<Provider dataProvider={{ custom }}>
+  const view = render(<Provider dataProvider={{ custom }}>
     <ModalsHost><ToastProvider><AppRuntimeProvider runtime={{
       routeHref: createRouteHref([{ name: "knowledge.page", path }]),
       widgets: { ...defaultWidgets, "markdown.editor": markdownPreviewWidget },
@@ -380,12 +412,5 @@ test("a cross-page heading link scrolls after the destination read finishes", as
       <InAppLinkProvider navigate={routerNavigator(router)}><RouterProvider router={router} /></InAppLinkProvider>
     </AppRuntimeProvider></ToastProvider></ModalsHost>
   </Provider>);
-
-  fireEvent.click(await screen.findByRole("link", { name: "Read setup" }));
-  await waitFor(() => expect(router.state.location.pathname).toBe("/knowledge/pg_guide"));
-  expect(screen.queryByRole("heading", { name: "Café Setup" })).toBeNull();
-  revealDestination();
-  const heading = await screen.findByRole("heading", { name: "Café Setup" });
-  expect(heading.id).toMatch(new RegExp(`^markdown-heading-.+-${slug}$`));
-  expect(scroll.mock.contexts).toContain(heading);
-});
+  return { ...view, router };
+}
