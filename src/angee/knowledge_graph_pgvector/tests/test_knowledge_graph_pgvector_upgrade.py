@@ -314,9 +314,10 @@ def test_published_page_vault_history_preserves_passages_and_vectors(passage_rec
         }
 
         assert Passage.objects.current_readable().filter(pk=records.passages[0].pk).exists()
+        # Commit the removal of current evidence before recreating the published tables.
+        Passage.objects.filter(pk__in=[row.pk for row in records.passages]).delete()
         # PostgreSQL restores both test tables and their original migration recorder.
         with transaction.atomic():
-            Passage.objects.all().delete()
             installed = ProjectState.from_apps(apps)
             before = _published_history(installed)
             old, vector, graph_tables = _seed_published_evidence(before.apps, records, records.passages[0], extraction)
@@ -328,6 +329,9 @@ def test_published_page_vault_history_preserves_passages_and_vectors(passage_rec
                     graph_entity_kinds=["concept"],
                 )
             assert graph_tables <= set(connection.introspection.table_names())
+            # The published writes would have committed before the upgrade starts.
+            # Check their foreign keys without committing the test's temporary schema.
+            connection.check_constraints()
 
             with project_history(tmp_path) as history:
                 history.start(before, *sorted({label for label, _ in before.models}))
