@@ -2,6 +2,7 @@
 
 import pytest
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection
@@ -166,40 +167,52 @@ def test_vault_roles_and_destination_writer_have_the_declared_contribution_acces
         name: create_user(f"knowledge-contribution-{name}")
         for name in ("owner", "editor", "contributor", "viewer", "stranger", "destination-writer")
     }
+    seats["destination-service"] = get_user_model().objects.create_user(
+        username="knowledge-contribution-destination-service",
+        kind="service",
+    )
     owner = seats["owner"]
     source = vault_for(owner, name="Contributing vault")
     destination = vault_for(owner, name="Destination vault")
     trashed = vault_for(owner, name="Trashed contributing vault")
     with actor_context(owner):
         page = Page.objects.create_in(source, title="Source page")
+        trashed_page = Page.objects.create_in(trashed, title="Trashed source page")
     for relation in ("editor", "contributor", "viewer"):
         _grant(source, relation, seats[relation])
     _grant(trashed, "contributor", seats["contributor"])
     _grant(destination, "editor", seats["destination-writer"])
+    _grant(destination, "editor", seats["destination-service"])
     with actor_context(owner):
         source.with_actor(owner).grant_record_access("contributes_to", destination)
+        trashed.with_actor(owner).grant_record_access("contributes_to", destination)
     with system_context(reason="test.knowledge.contribution.trash"):
         trashed.trash(reason="Withdrawn")
 
-    people = "owner editor contributor viewer stranger destination-writer"
+    people = "owner editor contributor viewer stranger destination-writer destination-service"
     cells = seat_cells(
         seats.__getitem__,
-        (source, "read", "owner editor contributor viewer destination-writer", "stranger"),
-        (source, "contribute", "owner editor contributor", "viewer stranger destination-writer"),
-        (source, "write", "owner editor", "contributor viewer stranger destination-writer"),
+        (source, "person_write", "owner editor", "contributor viewer destination-writer destination-service"),
+        (source, "read", "owner editor contributor viewer destination-writer", "stranger destination-service"),
+        (source, "contribute", "owner editor contributor", "viewer stranger destination-writer destination-service"),
+        (source, "write", "owner editor", "contributor viewer stranger destination-writer destination-service"),
         (source, "create", people, ""),
-        (page, "read", "owner editor contributor viewer destination-writer", "stranger"),
-        (page, "contribute", "owner editor contributor", "viewer stranger destination-writer"),
-        (page, "write", "owner editor", "contributor viewer stranger destination-writer"),
-        (page, "create", "owner editor", "contributor viewer stranger destination-writer"),
+        (page, "read", "owner editor contributor viewer destination-writer", "stranger destination-service"),
+        (page, "contribute", "owner editor contributor", "viewer stranger destination-writer destination-service"),
+        (page, "write", "owner editor", "contributor viewer stranger destination-writer destination-service"),
+        (page, "create", "owner editor", "contributor viewer stranger destination-writer destination-service"),
         (trashed, "contribute", "owner", "contributor"),
         (trashed, "write", "owner", "contributor"),
+        (trashed_page, "read", "owner", "destination-writer"),
+        (trashed_page, "contribute", "", "owner contributor destination-writer"),
     )
     assert_decisions(
         checks=cells,
         accessible=(
             (seats["destination-writer"], "read", Vault, (source, destination)),
             (seats["destination-writer"], "read", Page, (page,)),
+            (seats["destination-service"], "read", Vault, (destination,)),
+            (seats["destination-service"], "read", Page, ()),
             (seats["contributor"], "read", Vault, (source,)),
             (seats["stranger"], "read", Vault, ()),
         ),

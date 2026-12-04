@@ -10,6 +10,12 @@ rows:
       publish: true
       draft:
         nodes:
+          check:
+            step: knowledge_check_contribution
+            input:
+              destination: {from: input, path: [destination]}
+            next: {done: read}
+
           read:
             step: knowledge_read_page
             next: {done: plan}

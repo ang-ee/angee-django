@@ -1,7 +1,7 @@
 // Authorization schema for the knowledge addon.
 // @rebac_package: knowledge
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 12
+// @rebac_schema_revision: 13
 
 // Role namespace for knowledge-wide grants. Membership in a role object
 // (knowledge/role:vault_viewer, :vault_editor, :vault_admin,
@@ -20,8 +20,9 @@ definition knowledge/vault {
     relation editor: auth/user | auth/group#member
     relation contributor: auth/user | auth/group#member
     relation viewer: auth/user | auth/group#member
-    // A standing, share-managed link: current writers of the destination vault
-    // read this contributing vault and its pages.
+    relation person: iam/kind // rebac:const=person
+    // A standing, share-managed link: active person writers of the destination
+    // vault read this contributing vault and its pages.
     relation contributes_to: knowledge/vault
 
     // Const-backed role reach (synthetic — no stored tuple, no column):
@@ -35,7 +36,8 @@ definition knowledge/vault {
     // Per-row create cannot gate an id-less insert; VaultManager.create_for
     // preflights this expression with `check_new` before the elevated insert.
     permission create = authenticated
-    permission read_granted = owner + editor + contributor + viewer + contributes_to->write
+    permission person_write = write & person->active_member
+    permission read_granted = owner + editor + contributor + viewer + contributes_to->person_write
                       + vault_viewer->member + vault_editor->member
                       + vault_admin->member + knowledge_admin->member
                       + admin->member
@@ -109,18 +111,6 @@ definition knowledge/markdown_page {
     permission read   = page->read
     permission write  = page->write
     permission delete = page->write
-}
-
-// A retained copy edge is created with the copy and shown only to a reader of
-// both ends. The generic source pointer accepts knowledge pages only.
-definition knowledge/page_derivation {
-    relation copy: knowledge/page // rebac:field=copy
-    relation source: knowledge/page // rebac:field=record
-
-    permission create = copy->write & source->read
-    permission read = copy->read & source->read
-    permission write = nil
-    permission delete = nil
 }
 
 // Wikilink edges are indexer-authored; a backlink is visible only when its

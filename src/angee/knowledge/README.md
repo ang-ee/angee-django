@@ -39,18 +39,25 @@ vault; creating a page still requires vault `write`, never a folder-local grant.
 
 `contributor` is a share-managed relation for a user or a group's members.
 `contribute` is `(contributor - withheld) + write` on a vault and inherits to
-its pages, so a trashed vault withholds contributors while its owner retains the
-permission through `write`.
+its pages. An owner retains `contribute` on the trashed vault through `write`,
+but the page permission subtracts the vault's `withheld`: nobody contributes a
+page while its vault is trashed.
 
 A contributing vault can also hold the share-managed `contributes_to` relation
-to a destination vault. Current writers of that destination may then read the
-contributing vault and its pages. The link is standing: settling a contribution
-does not remove it, and whoever may share the contributing vault may revoke it
-through the ordinary sharing surface.
+to a destination vault. Every current and future active person who can write
+that destination may then read and clone the whole contributing vault, not only
+the pages named in a contribution. Service users do not gain that access. The
+`contributes_to` link is standing: a decline does not remove it, the destination
+side cannot end it, and a person removed from the contributing vault who still
+writes the destination keeps reading through the link. Only someone who may
+share the contributing vault can remove it, from that vault's sharing surface.
+Creating the link requires both that share authority and `contribute` on the
+destination, so its contributor grant is the destination's consent.
 
-`PageDerivation` is the durable knowledge-owned provenance edge for a copied
-page. It points from one copy to its canonical source page and is independent of
-the workflow run that requested the copy.
+An accepted copy stores its source in the nullable `Page.copied_from` field.
+Deleting the source page, a folder above it or its vault clears that origin and
+never blocks either side's deletion; the copy remains an ordinary page of its
+destination vault.
 
 Knowledge contributes a **Pages** group to the Related tab of record routes. It lists
 actor-readable page bindings as `PaneRow` links to each page's reader. Binding and
