@@ -2804,9 +2804,9 @@ bridge advisory lock as polling and delivery settlement.
 - **Reviews retain one current decision per step.**
   [`DecisionStep`](../../src/angee/workflows/decision_steps.py) asks through
   `ctx.ask(request, state=...)`; `StepRun.decision` retains the question.
-  The answer requests a wake through the selected scheduler when an active step
-  waits on that decision. The Celery adapter sends `workflows.wake_decisions` after
-  commit, and its tick recovers failed or skipped wakes.
+  The answer requests a wake through the selected scheduler; delivery wakes
+  active steps waiting on that decision. The Celery adapter sends
+  `workflows.wake_decisions` after commit, and its tick recovers failed or skipped wakes.
   A continuation may ask again after an answer when its reviewed facts changed;
   the previous question remains a native execution record associated with its run.
   Open questions cannot be replaced. Check the owning record's revision before
