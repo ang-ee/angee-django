@@ -6,12 +6,15 @@ import { ResourceQuery, type DataResourceFieldMetadata } from "@angee/metadata";
 import { testDataResource } from "@angee/metadata/testing";
 import { OperationDocumentsProvider } from "@angee/refine";
 import type { RefineTestDataProvider } from "@angee/refine/testing";
-import { ActionSelectionLimit, AppRuntimeProvider, ModalsHost, ToastProvider, ResourceViewProvider } from "@angee/ui";
+import {
+  ActionSelectionLimit, AppRuntimeProvider, FORM_CONTAINERS, ModalsHost, ToastProvider, ResourceViewProvider,
+  containersFromChildren,
+} from "@angee/ui";
 import { createUiTestProviders } from "@angee/ui/testing";
 import type { ReactElement } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { messageForm } from "./MessageForm";
+import { messageForm, messageSections } from "./MessageForm";
 import { HeldDraftActions, MessagesPage, type MessageListRow } from "./MessagesPage";
 
 const query = ResourceQuery.forRows({ fields: {
@@ -94,13 +97,16 @@ function dataProvider({ count = 2, limit = 100, fail = false, transportFailure =
   return { rows, custom, getList, groupReads, mutations: () => custom.mock.calls.filter(([request]) => request.meta?.gqlMutation) };
 }
 
+/** The messaging fragment's own Message sections, composed as the app composes them. */
+const RUNTIME = { containers: containersFromChildren(FORM_CONTAINERS, { "messaging.Message#sections": messageSections }) };
+
 /** Mount a component as the /messages route renders it: no ambient view above it. */
 function mount(component: () => ReactElement, provider: RefineTestDataProvider) {
   const root = createRootRoute();
   const route = createRoute({ getParentRoute: () => root, path: "/messages", validateSearch: (search) => search, component });
   const record = createRoute({ getParentRoute: () => route, path: "$id", component: () => null });
   const router = createRouter({ routeTree: root.addChildren([route.addChildren([record])]), history: createMemoryHistory({ initialEntries: ["/messages"] }) });
-  render(<Provider dataProvider={provider}><AppRuntimeProvider runtime={{}}>
+  render(<Provider dataProvider={provider}><AppRuntimeProvider runtime={RUNTIME}>
     <OperationDocumentsProvider documents={{ console: { groups: { "messaging.Message":
       "query MessageGroups { messages_groups { key { channel_id channel_name } aggregate { count } } totalCount }",
     } } }}><ModalsHost><ToastProvider><RouterProvider router={router} /></ToastProvider></ModalsHost></OperationDocumentsProvider>

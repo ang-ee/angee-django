@@ -305,6 +305,24 @@ def test_entry_graph_detects_cycles(tmp_path: Path) -> None:
         EntryGraph.from_entries([first, second]).ordered()
 
 
+def test_a_closed_selection_leaves_out_what_leans_on_an_unselected_entry(tmp_path: Path) -> None:
+    """An entry stays only while everything it depends on, however far, is selected."""
+
+    owner = addon(tmp_path)
+    kept, leaning, further, outside = (
+        ResourceEntry.from_declaration(owner, "install", declaration) for declaration in (
+            {"path": "a.csv"},
+            {"path": "b.csv", "depends_on": ("z.csv",)},
+            {"path": "c.csv", "depends_on": ("b.csv",)},
+            {"path": "d.csv", "depends_on": ("a.csv",)},
+        )
+    )
+
+    assert EntryGraph.from_entries([leaning, kept, further, outside]).closed() == (kept, outside)
+    with pytest.raises(ResourceLoadError, match="not selected"):
+        EntryGraph.from_entries([leaning, kept, further, outside]).ordered()
+
+
 def test_path_source_materializes_to_the_addon_file(tmp_path: Path) -> None:
     """The built-in ``path`` source materializes to the addon-relative local file."""
 

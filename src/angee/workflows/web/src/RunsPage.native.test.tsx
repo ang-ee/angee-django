@@ -12,8 +12,10 @@ beforeAll(() => {
   vi.stubGlobal("ResizeObserver", ResizeObserverStub);
 });
 
-test("the routed run defaults to its filling graph beneath its sheet", async () => {
+test("the routed run opens on its progress, and an operator's graph fills beneath its sheet", async () => {
   render(<RunStory />);
+  expect((await screen.findByRole("tab", { name: "Progress" })).getAttribute("aria-selected")).toBe("true");
+  fireEvent.click(await screen.findByRole("tab", { name: "Graph" }));
   // The file's first render pays the cold graph-module transform; under CI's parallel `pnpm -r test`
   // load that exceeds the default 1s wait (locally it is ~250ms).
   await screen.findByTestId("rf__node-inspect", undefined, { timeout: 5000 });

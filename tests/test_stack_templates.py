@@ -1409,10 +1409,18 @@ def test_dev_stack_has_explicit_lifecycle_job_graph() -> None:
     for render in (_render_dev_stack, _render_dev_docker_stack):
         stack = render(celery_queues="reports")
         jobs = stack["jobs"]
-        assert set(jobs) == {"deps", "py-sync", "compose", "makemigrations", "provision", "operator-schema"}
+        assert set(jobs) == {
+            "deps", "declaration-check", "py-sync", "compose", "makemigrations", "provision", "operator-schema",
+        }
         assert jobs["py-sync"]["holds"] == ["django", "celery-worker", "celery-queues"]
         assert jobs["compose"]["holds"] == ["django", "celery-worker", "celery-queues"]
-        assert jobs["py-sync"]["depends_on"] == ["deps"]
+        assert jobs["declaration-check"]["depends_on"] == ["deps"] and "holds" not in jobs["declaration-check"]
+        assert jobs["py-sync"]["depends_on"] == ["declaration-check"]
+        check = jobs["declaration-check"]["command"][-1]
+        assert check.index("uv sync --locked --check") < check.index("manage.py compose --check") < check.index(
+            "exec uv run --no-sync python manage.py check --tag resources --fail-level ERROR"
+        )
+        subprocess.run(["sh", "-n", "-c", check], check=True)
         assert jobs["compose"]["command"] == ["uv", "run", "--no-sync", "python", "manage.py", "compose", "--if-stale"]
         assert jobs["compose"]["depends_on"] == ["py-sync"]
         assert jobs["provision"]["command"] == [
@@ -1905,7 +1913,9 @@ def test_dev_stack_docker_mode_is_containerized_framework_dev() -> None:
     assert stack["sources"]["framework"]["path"] == "workspaces/src/angee"
     assert stack["workspaces"]["src"] == {"template": "workspaces/src"}
 
-    assert set(stack["jobs"]) == {"deps", "py-sync", "compose", "makemigrations", "provision", "operator-schema"}
+    assert set(stack["jobs"]) == {
+        "deps", "declaration-check", "py-sync", "compose", "makemigrations", "provision", "operator-schema",
+    }
     operator_svc = stack["services"]["operator"]
     assert operator_svc["runtime"] == "container"
     assert operator_svc["image"] == "ghcr.io/ang-ee/angee-operator:latest"
@@ -2913,7 +2923,8 @@ def test_staging_stack_is_the_containerized_dev_shape_with_production_serving() 
 
     jobs = stack["jobs"]
     assert set(jobs) == {
-        "deps", "py-sync", "compose", "makemigrations", "provision", "operator-schema", "frontend-build",
+        "deps", "declaration-check", "py-sync", "compose", "makemigrations", "provision", "operator-schema",
+        "frontend-build",
     }
     # Editable: the frontend build reads each fragment, its tsconfig chain and its pnpm dependencies from the slot.
     assert "--no-editable" not in jobs["py-sync"]["command"][-1]

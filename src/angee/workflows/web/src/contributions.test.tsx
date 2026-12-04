@@ -20,7 +20,7 @@ const { Provider, clearClients, clients } = createUiTestProviders({
 });
 afterEach(() => { cleanup(); clearClients(); });
 type WaitingRuns = DocumentType<typeof DecisionStepsDocument>;
-const visible: WaitingRuns = { steprun: [{ id: "wsr_review", node_label: "Review document", map_index: 0, is_mapped: false, status: "WAITING",
+const visible: WaitingRuns = { steprun: [{ id: "wsr_review", label: "Review document", status: "WAITING",
   run: { id: "wfr_review", display_name: "Record review · 2026-10-03 10:00", version: { workflow: { display_name: "Record review" } } },
 }] };
 
@@ -51,9 +51,9 @@ test("decision origin asks for the current decision and links the run and step t
   expect(query?.meta?.angeeBroadModels).toBeUndefined();
 });
 
-test("mapped waiting rows show item zero without inferring mapping from the node key", async () => {
-  origin({ steprun: visible.steprun.map((step) => ({ ...step, is_mapped: true })) });
-  expect(await screen.findByText(/· Review document · 1$/)).toBeTruthy();
+test("a mapped waiting row is named by what its item is, never by its position", async () => {
+  origin({ steprun: visible.steprun.map((step) => ({ ...step, label: "Owner known" })) });
+  expect(await screen.findByText(/· Owner known$/)).toBeTruthy();
 });
 
 test("the optional decision origin occupies no space while loading", () => {
@@ -62,7 +62,7 @@ test("the optional decision origin occupies no space while loading", () => {
   expect(screen.queryByRole("status")).toBeNull();
 });
 
-test.each([{ steprun: [] }, { steprun: [{ id: "wsr_hidden", node_label: "Hidden", map_index: 0, is_mapped: false, status: "WAITING" as const, run: null }] }])(
+test.each([{ steprun: [] }, { steprun: [{ id: "wsr_hidden", label: "Hidden", status: "WAITING" as const, run: null }] }])(
   "decisions without a visible asking run render no contribution: %j", async ({ steprun }) => {
     const { container, custom } = origin({ steprun });
     await vi.waitFor(() => expect(custom).toHaveBeenCalledOnce());

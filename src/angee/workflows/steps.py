@@ -14,6 +14,7 @@ from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, PydanticInvalidForJsonSchema
+from rebac import system_context
 
 from angee.base.implementations import ImplBase, check_impl_registry, resolve_impl_class
 from angee.base.serialization import strip_null_bytes
@@ -184,6 +185,8 @@ class Ask(Settlement):
     request: DecisionRequest
     decision_id: Any = None
     state: Any = field(default_factory=dict)
+    adopt: Any = None
+    """An open question another step waits on, which asks what ``request`` asks: this step waits on it too."""
 
     def check(self, step: type[Step], *, config: Any = None) -> Ask:
         request = DecisionRequest.model_validate(self.request)
@@ -201,10 +204,20 @@ class Ask(Settlement):
             if previous.is_open:
                 raise ValidationError("This step still has an open decision.")
             ctx.record(previous, operation="created")
-        decision = manager.ask(self.request, actor=ctx.actor)
+        adopted = None
+        if self.adopt is not None:
+            questions = apps.get_model("decisions", "Decision")
+            with system_context(reason="workflows.ask.adopt"):
+                adopted = cast(Any, questions).system_queryset().open().filter(
+                    pk=getattr(self.adopt, "pk", self.adopt),
+                ).first()
+            if adopted is not None and not adopted.asks_the_same(self.request):
+                adopted = None
+        # A question taken over is the one its people already have: it is not asked, or mailed, again.
+        decision = adopted if adopted is not None else manager.ask(self.request, actor=ctx.actor)
         for record in self.request.records:
             ctx.record(record)
-        return replace(self, decision_id=decision.pk)
+        return replace(self, decision_id=decision.pk, adopt=None)
 
     def transition(self, rows: Any, step_run: Any, attempt: Any) -> int:
         return rows.to_waiting(kind=WaitingKind.DECISION, state=self.state, decision_id=self.decision_id)
@@ -279,6 +292,13 @@ class Step[I, O, C](ImplBase):
     while inheriting the same mode. IO deadlines must remain strictly below the
     selected scheduler's IO budget.
     """
+    lock_timeout: ClassVar[timedelta | None] = None
+    """How long a DATABASE body waits for a row lock; ``None`` waits as long as a statement may run.
+
+    A body that contends for a lock others hold for long declares a short one
+    with a retry policy: the wait then ends as a failure the step may retry,
+    instead of a statement that ran into :attr:`timeout`.
+    """
     retry: ClassVar[RetryPolicy] = RetryPolicy()
     effect_idempotent: ClassVar[bool] = False
     internal: ClassVar[bool] = False
@@ -336,6 +356,19 @@ class Step[I, O, C](ImplBase):
     def outcomes_for(cls, config: Any) -> dict[Outcome, str]:
         """Return this step's outcomes for its parsed config."""
         return cls.outcomes
+
+    @classmethod
+    def row_label(cls, input: Any, *, subject_model: Any) -> str:
+        """Name one row of this step for a reader, from its stored input; ``""`` keeps the node's label.
+
+        A map's items share one node, so the node's label cannot tell them apart.
+        A step that runs once per item names each here, in the words of the record
+        the run is about: a checklist item by its own label, say. ``input`` is the
+        row's stored input, unparsed and possibly empty, and ``subject_model`` the
+        model of the run's subject or ``None``. It reads no database row, since it
+        is called for every row a list shows.
+        """
+        return ""
 
     @classmethod
     def required_outcomes(cls, config: Any) -> set[Outcome]:

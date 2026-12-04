@@ -148,6 +148,43 @@ def test_a_step_body_reads_inside_one_evaluator_scope(execution, register_step, 
     assert seen[1] is held
 
 
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL owns per-statement and lock timeouts")
+def test_a_database_body_waits_for_a_row_lock_only_as_long_as_its_step_says(execution, register_step):
+    """Read the actual session settings in DATABASE bodies and after settlement."""
+    actor, _ = execution
+    observed = []
+
+    def timeouts():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_setting('statement_timeout'), current_setting('lock_timeout')")
+            return cursor.fetchone()
+
+    baseline = timeouts()
+    statement_seconds = 11 if baseline[0] != "11s" else 12
+    lock_seconds = 5 if baseline[1] != "5s" else 6
+
+    class Observed(Echo):
+        timeout = timedelta(seconds=statement_seconds)
+
+        def run(self, ctx):
+            observed.append(timeouts())
+            return ctx.done(ctx.input)
+
+    class Brisk(Observed):
+        lock_timeout = timedelta(seconds=lock_seconds)
+
+    for name, step in (("declared", Brisk), ("undeclared", Observed)):
+        register_step(step)
+        workflow = load_workflow(document("entry"), key=f"lock_timeout_{name}", actor=actor)
+        run = WorkflowRun.objects.start(workflow, actor=actor)
+        assert runner.execute(step_row(run).pk)
+        assert step_row(run).status == StepRunStatus.SUCCEEDED
+        assert timeouts() == baseline
+
+    statement_limit = f"{statement_seconds}s"
+    assert observed == [(statement_limit, f"{lock_seconds}s"), (statement_limit, baseline[1])]
+
+
 def test_io_refuses_an_enclosing_transaction(execution, register_step):
     """A caller cannot accidentally hold its own transaction over an IO body."""
     actor, _ = execution

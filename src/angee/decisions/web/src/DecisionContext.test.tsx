@@ -2,11 +2,11 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { ShellPageTestProviders } from "@angee/app/testing";
-import { createRouteHref, defaultWidgets } from "@angee/ui";
+import { FieldValue, createRouteHref, defaultWidgets } from "@angee/ui";
 import { createUiTestProviders } from "@angee/ui/testing";
 import { testDataResource } from "@angee/metadata/testing";
 
-import { contextRecords, DecisionContext as DecisionContextView, FactValue, parseDecisionContext } from "./DecisionContext";
+import { contextRecords, DecisionContext as DecisionContextView, parseDecisionContext } from "./DecisionContext";
 
 /** The card checks a stored context once and passes the result; these tests check each one as it renders. */
 function DecisionContext({ context, ...props }: { context: unknown; reasonOnly?: boolean; representedRecords?: readonly string[] }) {
@@ -32,7 +32,7 @@ afterEach(() => { cleanup(); clearClients(); });
 
 describe("decision context", () => {
   test("a proposed relation retains its readable reference label", () => {
-    render(<Provider><ShellPageTestProviders runtime={runtime}><FactValue value="nte_related" relationModel="notes.Note"
+    render(<Provider><ShellPageTestProviders runtime={runtime}><FieldValue value="nte_related" relationModel="notes.Note"
       label="Related note" tab="details" search={{ query: "passage" }} /></ShellPageTestProviders></Provider>);
     expect(screen.getByRole("link", { name: "Related note" }).getAttribute("href")).toBe("/notes/nte_related?recordTab=details&query=passage");
     expect(screen.queryByText("nte_related")).toBeNull();
@@ -46,7 +46,7 @@ describe("decision context", () => {
     }} /></ShellPageTestProviders></Provider>);
     expect(await screen.findByText("7")).toBeTruthy();
     expect(screen.getByText("Count")).toBeTruthy();
-    expect(screen.queryByText("(correction)")).toBeNull();
+    expect(screen.queryByText("(set by a person)")).toBeNull();
     expect(screen.getByRole("heading", { name: "Facts", level: 2 })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Evidence for Count", level: 3 })).toBeTruthy();
     expect(screen.getByRole("heading", { name: "References", level: 2 })).toBeTruthy();
@@ -137,11 +137,11 @@ describe("decision context", () => {
       pointer: "/lines", label: "Order lines", authority: "correction", columns: ["Description", "Quantity", "Paid"],
       value: [["Piano tuning", 1, true], ["Travel", null, false]], widget: null, row: {},
     }] }} /></ShellPageTestProviders>);
-    const table = screen.getByRole("table", { name: "Order lines (correction)" });
-    const heading = screen.getByRole("heading", { name: "Order lines (correction)", level: 3 });
+    const table = screen.getByRole("table", { name: "Order lines (set by a person)" });
+    const heading = screen.getByRole("heading", { name: "Order lines (set by a person)", level: 3 });
     // The label's typography, without the grid column's width cap.
     expect(heading.className).not.toContain("max-w-");
-    expect(screen.getByRole("group", { name: "Order lines (correction)" }).contains(table)).toBe(true);
+    expect(screen.getByRole("group", { name: "Order lines (set by a person)" }).contains(table)).toBe(true);
     const heads = within(table).getAllByRole("columnheader");
     expect(heads.map((head) => head.textContent)).toEqual(["Description", "Quantity", "Paid"]);
     expect(heads.every((head) => head.getAttribute("scope") === "col")).toBe(true);
@@ -202,8 +202,8 @@ describe("decision context", () => {
       { pointer: "/amount", label: "Amount", authority: "correction", value: "120.00" },
       { pointer: "/paid", label: "Paid", authority: "unverified", value: false },
     ] }} /></ShellPageTestProviders>);
-    expect(screen.getByText("(correction)")).toBeTruthy();
-    expect(screen.getByText("(unverified)")).toBeTruthy();
+    expect(screen.getByText("(set by a person)")).toBeTruthy();
+    expect(screen.getByText("(not confirmed)")).toBeTruthy();
   });
 
   test.each([

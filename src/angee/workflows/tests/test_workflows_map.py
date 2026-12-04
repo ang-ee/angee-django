@@ -1,5 +1,6 @@
 """Map bodies use the ordinary planner, settlements, recovery and read resources."""
 
+from collections import Counter
 from datetime import timedelta
 
 import pytest
@@ -71,6 +72,25 @@ def start_map(actor, items, **kwargs):
 def body_rows(run):
     """Read body identities in the declared item order."""
     return StepRun.system_queryset().filter(run=run, node_key="items.body").order_by("map_index")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_map_sends_each_step_row_once_however_many_items_settle(execution, map_steps, settings):
+    """Each settled item sends what it made ready; its ready siblings already have their copy.
+
+    The map's own row is ready twice, to plan and to collect, and is sent once for each.
+    """
+    actor, sent = execution
+    settings.ANGEE_WORKFLOW_MAP_CONCURRENCY = 4
+    workflow = load_workflow(map_document(), key="map_sends_once", actor=actor)
+    run = start_run(workflow, actor=actor, input={"items": list(range(9))})
+    run_until(run)
+    rows = StepRun.system_queryset().filter(run=run)
+    assert rows.filter(node_key="items.body").count() == 9 and not rows.exclude(status="succeeded").exists()
+    copies = Counter(envelope["kwargs"]["step_run_id"] for name, envelope in sent if name == "workflows.execute")
+    assert set(copies) == set(rows.values_list("pk", flat=True))
+    assert copies.pop(rows.get(node_key="items").pk) == 2
+    assert set(copies.values()) == {1}, copies
 
 
 @pytest.mark.django_db(transaction=True)
@@ -237,6 +257,53 @@ def test_routed_body_failure_keeps_typed_partial_results(execution, map_steps, r
     assert "output" not in run.output[1]
 
 
+def test_a_failed_item_says_when_it_only_ran_out_of_attempts(execution, map_steps, register_step):
+    """A failure the step may retry that ran out of attempts is transient; one the body states is not."""
+    actor, _sent = execution
+
+    class Flaky(MapEcho):
+        key = "map_flaky"
+        retry = RetryPolicy(max_attempts=1)
+
+        def run(self, ctx):
+            if ctx.map_index == 1:
+                raise Retryable("The record is locked.")
+            return ctx.fail("Item unavailable.") if ctx.map_index == 2 else ctx.done(ctx.input)
+
+    register_step(Flaky)
+    run, mapped = start_map(actor, [{"value": index} for index in range(3)], body=Flaky.key, routed=True)
+    run_until(run)
+    mapped.refresh_from_db()
+    assert run.status == "succeeded" and mapped.outcome == "failed"
+    items = TypeAdapter(list[MapItem[dict[str, int]]]).validate_python(run.output)
+    assert [item.outcome for item in items] == ["done", "error", "error"]
+    assert [item.transient is True for item in items] == [False, True, False]
+    assert ["transient" in item for item in run.output] == [False, True, False]
+    assert [row.failed_transiently for row in body_rows(run)] == [False, True, False]
+    with pytest.raises(PydanticValidationError):
+        MapItem[dict[str, int]].model_validate({"index": 0, "outcome": "done", "output": {}, "transient": True})
+
+
+def test_an_item_no_worker_has_claimed_yet_is_named_from_its_maps_item(execution, map_steps, register_step):
+    """A row gets its input when claimed; before that a reader still meets it by the item it will run."""
+    actor, _sent = execution
+
+    class Named(MapEcho):
+        key = "map_named"
+
+        @classmethod
+        def row_label(cls, input, *, subject_model):
+            return f"Value {input['value']}" if isinstance(input, dict) and "value" in input else ""
+
+    register_step(Named)
+    run, _mapped = start_map(actor, [{"value": index} for index in range(3)], body=Named.key)
+    rows = list(body_rows(run))
+    assert [row.input for row in rows] == [{}, {}, {}]
+    assert [row.label for row in rows] == ["Value 0", "Value 1", "Value 2"]
+    run_until(run)
+    assert [row.label for row in body_rows(run)] == ["Value 0", "Value 1", "Value 2"]
+
+
 def test_map_collection_keeps_attempt_diagnostics_out_of_reader_output(execution, map_steps, register_step):
     actor, _sent = execution
 
@@ -383,12 +450,12 @@ def test_map_progress_and_body_identity_are_resource_owned(execution, map_steps,
     }""", {"run": run.sqid}, user=actor))["steprun"]
     parent = next(row for row in result if not row["is_mapped"])
     assert parent == {
-        "node_key": "items", "display_name": "items", "rank": mapped.rank, "map_index": 0,
+        "node_key": "items", "display_name": "Items", "rank": mapped.rank, "map_index": 0,
         "is_map": True, "is_mapped": False, "map_total": 3, "map_settled": 1,
     }
     bodies = [row for row in result if row["is_mapped"]]
     assert [row["map_index"] for row in bodies] == [0, 1, 2]
-    assert [row["display_name"] for row in bodies] == [f"items.body [{index}]" for index in range(3)]
+    assert [row["display_name"] for row in bodies] == [f"Items {index + 1}" for index in range(3)]
     assert all(not row["is_map"] for row in bodies)
     assert all(row["rank"] == mapped.rank and row["map_total"] == row["map_settled"] == 0 for row in bodies)
 

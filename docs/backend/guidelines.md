@@ -154,6 +154,10 @@ Use these owners instead of maintaining another contract in an addon:
   scope while permitting this membership test without container read access.
   Container-scope declarations also admit their keys as filters; do not declare
   them twice. Ordinary relation filters and projections retain their redaction guards.
+- A computed Hasura filter declares its comparison through the expression's
+  output field. Use [`HasuraFilterExpression`](../../src/angee/graphql/data/hasura.py)
+  when the native comparison's operand needs conversion, such as public IDs
+  inside JSON. Ordinary expressions take only the target queryset.
 - **Do not add a write API without a consumer.** Delete uncalled write commands;
   keep required writes on their owning manager/queryset.
 - Model methods own instance invariants, state transitions, validation, and
@@ -1048,6 +1052,21 @@ data through REBAC, never a queryset bypass.
   elevate to create a row returns that row bound to the requesting actor, so
   callers continue under the original actor, never the elevated one. Its
   deliberate exceptions, each with its guard: merge and system mail (below).
+- **A reader's work outside a request has its evaluator scope.** A GraphQL
+  operation has one, and so has every task: [`angee.jobs`](../../src/angee/jobs/signals.py)
+  opens it around each task body. A receiver that runs after commit outside
+  both, and code re-entered through an empty `contextvars.Context`, have
+  none, and REBAC then compiles each read from the whole policy. A scope
+  keeps what it decided until it ends, so one scope serves one unit of work,
+  never a loop over records or readers: a task that walks many of them opens
+  a fresh one for each. A unit that reads as another actor than its caller
+  opens a fresh `evaluator_scope()` each time, also inside a caller's scope:
+  one trigger admission, one record's checklist refresh, one person's mail,
+  and any callable handed to `Context().run`. Work that continues its
+  caller's keeps the caller's scope through
+  [`ensure_evaluator_scope`](../../src/angee/base/permissions.py), which opens
+  one only when none is current; a step body
+  ([`Runner._run_body`](../../src/angee/workflows/runner.py)) is the reference.
 - **Structural reads use Django's `_base_manager`, including in consumers.**
   It is the model's unscoped read manager (`Meta.base_manager_name`), with no
   REBAC scope and no audit row. Use it for membership predicates, existence
@@ -1854,6 +1873,16 @@ retains its native routing contract.
   to commit while the import locks re-applied rows in file order, such locks let the
   load hold a later row and wait for an earlier one a writer taking both in order
   already holds, a deadlock. A row's lock is taken where the row is saved, by its owner.
+- **A resource class that refuses rows at load refuses them before it, without the
+  database.** `AngeeResource.check_declarations` receives every group of its model
+  across the installed addons and tiers, with the whole
+  [`DeclarationReading`](../../src/angee/resources/loader.py), and returns system-check
+  messages in the words its load uses; the `resources` system check
+  (`check_resource_declarations`) runs it under `without_database`, where a query
+  raises `DatabaseRequired` and becomes a warning that the load checks that row. It
+  reuses the load's own validation (the [workflow definitions](../../src/angee/workflows/resources.py)
+  run their publication path with contracts read from the declarations), never a
+  copy of it.
   `AngeeResource.resolve_existing` resolves declared targets and retained ledgers
   through the same native instance loader; preflights compose this public owner.
   A row removed from an addon's files keeps its ledger row and its record; its xref
@@ -2260,7 +2289,12 @@ statement pair's two endpoints, locks them through
 default locks each subject in key order, and an owner whose subject lock takes
 prerequisite rows overrides it to take every subject's prerequisites before any
 subject row, so two subjects never interleave their lock order. Plain Django
-models retain native row locking.
+models retain native row locking. A caller that holds a record and must lock it
+before a write of its own, such as a checklist recording, calls
+[`lock_subject_of`](../../src/angee/base/models/persistence.py): it locks
+through the record's `lock_subject`, so it takes the same rows in the same
+order as every other writer, and takes the row `FOR NO KEY UPDATE` for a model
+with no lock owner.
 
 ### Direct record access
 
@@ -2776,7 +2810,8 @@ bridge advisory lock as polling and delivery settlement.
   Open questions cannot be replaced. Check the owning record's revision before
   applying an old answer; a fresh question must not certify changed facts.
   The resumed body applies the chosen alternatives through record write owners
-  as the run actor. A failure rolls the body back and retains the answer for
+  as the run actor, unless its step applies them as the person who answered. A
+  failure rolls the body back and retains the answer for
   retry. Non-workflow askers apply synchronously inside the
   verdict transaction; refused application rolls the answer back.
 

@@ -27,7 +27,15 @@ export const openDecisionFilter: ResourceToolbarFilterOption = {
   id: "open-decisions", label: <AttentionLabel needs />, filter: { has_open_decisions: { exact: true } },
 };
 
-function AttentionLabel({ needs = false }: { needs?: boolean }) { const t = useDecisionsT(); return <>{t(needs ? "attention.needs" : "attention.title")}</>; }
+/** The reader's own queue on any record list: records with an open question they may answer. */
+export const waitingOnMeFilter: ResourceToolbarFilterOption = {
+  id: "waiting-on-me", label: <AttentionLabel mine />, filter: { waits_on_me: { exact: true } },
+};
+
+function AttentionLabel({ needs = false, mine = false }: { needs?: boolean; mine?: boolean }) {
+  const t = useDecisionsT();
+  return <>{t(mine ? "attention.mine" : needs ? "attention.needs" : "attention.title")}</>;
+}
 
 function AttentionCell({ row }: { row: Row }) {
   const open = rowValueAtPath(row, "has_open_decisions") === true;

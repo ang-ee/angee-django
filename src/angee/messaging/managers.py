@@ -60,6 +60,7 @@ from rebac import (
     SubjectRef,
     actor_context,
     current_actor,
+    evaluator_scope,
     generic_target,
     system_context,
     to_subject_ref,
@@ -3988,9 +3989,10 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 return None
             implementation = type(message).delivery_admission_kind.field.resolve_class(admission.key)
             # A delivery system scope must not grant its policy's recipient access.
+            # The empty context drops the evaluator scope with it, so the policy's reads share a fresh one.
             # A successful savepoint retains the guard's locks in the claim transaction.
             with transaction.atomic():
-                Context().run(implementation.admit, message, admission.context)
+                Context().run(evaluator_scope()(implementation.admit), message, admission.context)
         except DeliveryDeferred:
             return "deferred"
         except (ImproperlyConfigured, PermissionDenied, ValidationError, KeyError, TypeError):
@@ -5866,6 +5868,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
     parts and related rows are fully loaded.
     Incomplete caches fall back to that single joined read. Prefetch the relation with
     those joins for repeated queries without SQL; no separate tree cache is kept.
+    Explicit reader-scoped tree reads always load fresh Parts through their read policy.
     """
 
     def attach_file(
@@ -5948,13 +5951,27 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         )
         return models.Exists(contributing.exclude(pk__in=readable.order_by().values("pk")))
 
+    def body_text_parts(
+        self, message: Message, *, actor: Any = None, html_fallback: bool = False,
+    ) -> tuple[Part, ...]:
+        """Select retained BODY text in tree order for an already-authorized message."""
+        plain = []
+        html = []
+        for part in self.reading_order_for_message(message, actor=actor):
+            if part.role != self.model.PartRole.BODY or part.fragment_id is None:
+                continue
+            if part.type == self.PLAIN_BODY_TYPE:
+                plain.append(part)
+            elif html_fallback and part.type == "text/html":
+                html.append(part)
+        return tuple(plain or html)
+
     def plain_body_text(self, message: Message) -> str:
         """Join plain BODY fragments in the same depth-first order as the tree reader."""
 
         return self.BODY_SEPARATOR.join(
-            fragment.text for part in self.reading_order_for_message(message)
-            if part.role == self.model.PartRole.BODY and part.type == self.PLAIN_BODY_TYPE
-            and (fragment := part.fragment) is not None
+            fragment.text for part in self.body_text_parts(message)
+            if (fragment := part.fragment) is not None
         )
 
     def plain_body_expression(self, message_id: models.Expression) -> models.Expression:
@@ -5987,7 +6004,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
             fields["cid"] = cid if len(cid) <= max_cid_length else ""
         return super().create(**fields)
 
-    def reading_order_for_message(self, message: Message) -> list[Part]:
+    def reading_order_for_message(self, message: Message, *, actor: Any = None) -> list[Part]:
         """Return ``message`` parts flattened in depth-first reading order.
 
         Roots and siblings sort by ``(position, pk)``. Unreachable
@@ -5995,7 +6012,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         order, visiting each row once. See the manager's read/cache contract.
         """
 
-        by_id, siblings = self._parts_for_message(message)
+        by_id, siblings = self._parts_for_message(message, actor=actor)
         roots = sorted(
             by_id.values(),
             key=lambda part: (
@@ -6069,7 +6086,9 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
             return []
         return self._walk_parts(siblings.get(part_id, []), siblings, seen={part_id}, stop_at=stop_at)
 
-    def _parts_for_message(self, message: Message) -> tuple[dict[Any, Part], dict[Any | None, list[Part]]]:
+    def _parts_for_message(
+        self, message: Message, *, actor: Any = None,
+    ) -> tuple[dict[Any, Part], dict[Any | None, list[Part]]]:
         """Index one message read by primary key and ordered siblings.
 
         Each part's parent inside the message is linked from these same rows, so
@@ -6078,7 +6097,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         follows a forward FK descriptor onto another message.
         """
 
-        parts = prefetched_objects(message, "parts")
+        parts = prefetched_objects(message, "parts") if actor is None else None
         if parts is not None:
             fragment_field = self.model.fragment.field
             file_field = self.model.file.field
@@ -6100,8 +6119,9 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
                     parts = None
                     break
         if parts is None:
+            rows = self.model._base_manager.all() if actor is None else reader_queryset(self.model, actor)
             parts = list(
-                self.model._base_manager.filter(message=message)
+                rows.filter(message=message)
                 .select_related("fragment", "file", "file__mime_type")
                 .order_by("parent_id", "position", "sqid")
             )

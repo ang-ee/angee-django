@@ -5,7 +5,8 @@ the ``provenance.Changeset`` table, just as it owns the resource testing ledger.
 Production settings and serving code must not depend on this composition.
 """
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
+from typing import Any
 
 from django.apps import apps as django_apps
 from django.conf import settings
@@ -13,13 +14,35 @@ from django.core.management import call_command
 from django.test import override_settings
 
 
+def statement_source_entries(install: Sequence[Any], principal_labels: Collection[str]) -> tuple[Any, ...]:
+    """The install entries a test host loads for statement sources, of one addon's ``install`` entries.
+
+    The entries of the principal models (``principal_labels``, lower-cased), and
+    the grants entries that depend on nothing but those. A grants entry that
+    depends on any other install row is the addon's ordinary install data, and
+    is left out with the row it leans on. Empty when the addon declares no principal.
+    """
+
+    from angee.resources.entries import GRANT_KIND, EntryGraph
+
+    principals = [
+        entry for entry in install
+        if entry.kind != GRANT_KIND and (entry.model or entry.infer_model_label()).lower() in principal_labels
+    ]
+    if not principals:
+        return ()
+    grants = [entry for entry in install if entry.kind == GRANT_KIND]
+    return EntryGraph.from_entries([*principals, *grants]).closed()
+
+
 def load_statement_sources() -> None:
     """Load the install-tier statement principals, and their grants, of installed addons.
 
     Every installed addon whose install tier declares a ``provenance.Rule`` or
     ``Seed`` loads, as a composed host's install tier would. Only the principals
-    and the addon's grants load, never its other install rows; an addon whose
-    principals are already in the ledger is skipped.
+    and the grants that depend on nothing else load (:func:`statement_source_entries`),
+    never the addon's other install rows; an addon whose principals are already
+    in the ledger is skipped.
     """
 
     from rebac import backend, system_context
@@ -34,14 +57,12 @@ def load_statement_sources() -> None:
     for addon in django_apps.get_app_configs():
         manifest = resource_manifest_for(addon)
         install = [ResourceEntry.from_declaration(addon, "install", declaration) for declaration in manifest["install"]]
-        others = [
-            ":".join(entry.key) for entry in install
-            if entry.kind != "grants" and (entry.model or entry.infer_model_label()).lower() not in principal_labels
-        ]
-        if len(others) == sum(entry.kind != "grants" for entry in install) or resources._base_manager.filter(
+        loaded = {entry.key for entry in statement_source_entries(install, principal_labels)}
+        if not loaded or resources._base_manager.filter(
             source_addon=addon.name, tier="install", target_model__in=principal_models,
         ).exists():
             continue
+        others = [":".join(entry.key) for entry in install if entry.key not in loaded]
         if backend().schema().get_definition("provenance/role") is None:
             call_command("rebac", "sync", verbosity=0)
         excluded = [

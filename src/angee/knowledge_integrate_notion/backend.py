@@ -17,7 +17,7 @@ from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, Per
 from django.db import transaction
 from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-from rebac import actor_context, system_context
+from rebac import actor_context, evaluator_scope, system_context
 
 from angee.base.implementations import resolve_impl_class
 from angee.base.models.merge import MergeableMixin
@@ -882,7 +882,8 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
             })
         if candidates:
             # Commit releases Integrate's target/Page locks. Django invokes the
-            # callback in the worker's context, so enter a fresh actor context.
+            # callback in the worker's context, so enter a fresh actor context;
+            # the binding pass opens the evaluator scope the empty context lacks.
             transaction.on_commit(
                 lambda: Context().run(self._bind_current_knowledge, stream.pk, candidates),
             )
@@ -894,6 +895,7 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
             or (isinstance(target, MergeableMixin) and target.merged_into_id is not None)
         )
 
+    @evaluator_scope()
     def _bind_current_knowledge(self, stream_id: int, candidates: Mapping[str, tuple[int, str]]) -> None:
         with system_context(reason="notion.knowledge_bindings.identities"):
             bridge = type(self.bridge)._base_manager.get(pk=self.bridge.pk)
@@ -1332,12 +1334,17 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
             )
 
     def source_url(self, link: Any) -> str:
-        """Use Notion's immutable page identity for the shared source-record link."""
-        return notion_url(UUID(link.external_key))
+        """Use Notion's immutable page identity: a child link's is its root's page."""
+        return notion_url(UUID(link.root_link.external_key))
 
     def source_label(self, link: Any) -> str:
-        """Project the retained Notion title through its existing payload schema."""
+        """Project the retained Notion title; a child link without one of its own reads as its root's page."""
 
-        if link.stream.key.startswith(_MAPPED_STREAM_PREFIX) or not link.source_payload:
-            return link.metadata.get("label") or super().source_label(link)
-        return NotionSnapshot.model_validate(link.source_payload).node.label
+        mapped = link.stream.key.startswith(_MAPPED_STREAM_PREFIX)
+        root = link.root_link
+        for candidate in (link,) if root is link else (link, root):
+            if not mapped and candidate.source_payload:
+                return NotionSnapshot.model_validate(candidate.source_payload).node.label
+            if label := candidate.metadata.get("label"):
+                return str(label)
+        return super().source_label(root)

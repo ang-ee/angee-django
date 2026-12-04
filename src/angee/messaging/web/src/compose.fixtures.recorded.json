@@ -1374,6 +1374,25 @@
      "creatable": false,
      "createOnly": false,
      "currencyField": null,
+     "kind": "scalar",
+     "name": "waits_on_me",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "Boolean",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
      "kind": "relation",
      "name": "intake_queue",
      "readable": false,
@@ -2831,6 +2850,31 @@
        "field": "updated_at"
       },
       "values": []
+     },
+     "waits_on_me": {
+      "filter": {
+       "field": "waits_on_me",
+       "operators": [
+        "exact",
+        "ne",
+        "isNull"
+       ],
+       "scalar": "Boolean",
+       "valueMap": [],
+       "values": []
+      },
+      "kind": "scalar",
+      "nullable": false,
+      "relation": null,
+      "row": {
+       "path": "waits_on_me",
+       "paths": [
+        "waits_on_me"
+       ]
+      },
+      "scalar": "Boolean",
+      "sort": null,
+      "values": []
      }
     },
     "identity": {
@@ -3889,6 +3933,25 @@
      "currencyField": null,
      "kind": "scalar",
      "name": "has_open_decisions",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "Boolean",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "waits_on_me",
      "readable": true,
      "relationModelLabel": null,
      "relationObject": false,
@@ -5825,6 +5888,31 @@
       "scalar": "DateTime",
       "sort": null,
       "values": []
+     },
+     "waits_on_me": {
+      "filter": {
+       "field": "waits_on_me",
+       "operators": [
+        "exact",
+        "ne",
+        "isNull"
+       ],
+       "scalar": "Boolean",
+       "valueMap": [],
+       "values": []
+      },
+      "kind": "scalar",
+      "nullable": false,
+      "relation": null,
+      "row": {
+       "path": "waits_on_me",
+       "paths": [
+        "waits_on_me"
+       ]
+      },
+      "scalar": "Boolean",
+      "sort": null,
+      "values": []
      }
     },
     "identity": {
@@ -6205,6 +6293,25 @@
      "currencyField": null,
      "kind": "scalar",
      "name": "has_open_decisions",
+     "readable": true,
+     "relationModelLabel": null,
+     "relationObject": false,
+     "requiredOnCreate": false,
+     "scalar": "Boolean",
+     "statusDisplay": null,
+     "trashable": false,
+     "updatable": false,
+     "values": [],
+     "widget": null
+    },
+    {
+     "aggregatable": false,
+     "archivable": false,
+     "creatable": false,
+     "createOnly": false,
+     "currencyField": null,
+     "kind": "scalar",
+     "name": "waits_on_me",
      "readable": true,
      "relationModelLabel": null,
      "relationObject": false,
@@ -6897,6 +7004,31 @@
        ]
       },
       "scalar": "String",
+      "sort": null,
+      "values": []
+     },
+     "waits_on_me": {
+      "filter": {
+       "field": "waits_on_me",
+       "operators": [
+        "exact",
+        "ne",
+        "isNull"
+       ],
+       "scalar": "Boolean",
+       "valueMap": [],
+       "values": []
+      },
+      "kind": "scalar",
+      "nullable": false,
+      "relation": null,
+      "row": {
+       "path": "waits_on_me",
+       "paths": [
+        "waits_on_me"
+       ]
+      },
+      "scalar": "Boolean",
       "sort": null,
       "values": []
      }

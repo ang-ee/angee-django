@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import copy
 from collections import Counter
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from graphlib import CycleError
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, ClassVar, cast
 
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
@@ -28,7 +28,7 @@ from angee.workflows.bindings import (
     ValueBinding,
 )
 from angee.workflows.graph import MAP_BODY_SUFFIX as MAP_BODY_SUFFIX
-from angee.workflows.graph import BodyDeclaration, NodeDeclaration, WorkflowGraph
+from angee.workflows.graph import BodyDeclaration, NodeDeclaration, ReadsAs, WorkflowGraph
 from angee.workflows.graph import PlannedNode as PlannedNode
 from angee.workflows.graph import ResultBinding as ResultBinding
 from angee.workflows.graph import StepRow as StepRow
@@ -84,6 +84,160 @@ class Issue(BaseModel):
     def blocks_draft(self) -> bool:
         """Whether this issue rejects a draft as well as a publication."""
         return self.code in {"parse", "unknown_step"}
+
+
+@dataclass(frozen=True)
+class ReplacedConfig:
+    """One configuration value an operator set on a step that a re-applied declaration did not keep."""
+
+    label: str
+    key: str
+    reason: str
+
+    GONE: ClassVar[str] = "the step is gone"
+    OTHER_STEP: ClassVar[str] = "the step is now another"
+    DECLARED: ClassVar[str] = "the declaration now sets it"
+    INVALID: ClassVar[str] = "the step no longer accepts it"
+
+
+def _step_declarations(document: Any) -> dict[str, dict[str, Any]]:
+    """Each step declaration of a raw document by its key: every node, and a map's body under its body key."""
+    nodes = document.get("nodes") if isinstance(document, dict) else None
+    found: dict[str, dict[str, Any]] = {}
+    for key, node in (nodes if isinstance(nodes, dict) else {}).items():
+        if not isinstance(node, dict):
+            continue
+        found[key] = node
+        if isinstance(node.get("body"), dict):
+            found[map_body_key(key)] = node["body"]
+    return found
+
+
+def _config(declaration: Mapping[str, Any] | None) -> dict[str, Any]:
+    config = declaration.get("config") if declaration is not None else None
+    return dict(config) if isinstance(config, dict) else {}
+
+
+@dataclass(frozen=True)
+class KeptConfig:
+    """A re-applied declaration with the operator's step configuration laid over it."""
+
+    document: Any
+    kept: tuple[tuple[str, str], ...]
+    """The step label and configuration key of each operator's value the document carries."""
+    replaced: tuple[ReplacedConfig, ...]
+
+    def as_declared(self, declared: Any) -> KeptConfig:
+        """The declaration as written, reporting every value this one carried as no longer accepted."""
+        refused = tuple(ReplacedConfig(label, key, ReplacedConfig.INVALID) for label, key in self.kept)
+        return KeptConfig(declared, (), (*self.replaced, *refused))
+
+    @property
+    def notice(self) -> str:
+        """Say what the declaration replaced, for the workflow's operator; empty when it replaced nothing."""
+        if not self.replaced:
+            return ""
+        lost = "; ".join(f"{item.label}: {item.key} ({item.reason})" for item in self.replaced)
+        return f"A re-applied declaration replaced configuration set here. {lost}."
+
+
+def keep_operator_config(declared: Any, *, stored: Any, base: Any) -> KeptConfig:
+    """Lay the step configuration an operator set on ``stored`` over a re-applied ``declared`` document.
+
+    ``base`` is the document the declaration installed last. A configuration key
+    whose stored value differs from ``base``, or that the operator removed, is
+    the operator's. It is kept on a step that ``declared`` still has under the
+    same key with the same step, unless ``declared`` itself now gives that key
+    another value than ``base`` did: then the declaration wins and the value is
+    reported. A step that is gone, or is now another, reports every value the
+    operator set on it. Only configuration is kept; the graph is the declaration's.
+
+    An empty ``base`` means no declaration is remembered. The stored keys
+    ``declared`` does not set are then kept, and nothing is reported: which
+    values were the operator's cannot be told.
+    """
+
+    merged = copy.deepcopy(declared)
+    now, before, was = _step_declarations(merged), _step_declarations(stored), _step_declarations(base)
+    kept: list[tuple[str, str]] = []
+    replaced: list[ReplacedConfig] = []
+    for key, old in before.items():
+        new, origin = now.get(key), was.get(key)
+        label = str((new or old).get("label") or key)
+        old_config, new_config = _config(old), _config(new)
+        if not base:
+            if new is not None and new.get("step") == old.get("step"):
+                extra = {name: value for name, value in old_config.items() if name not in new_config}
+                if extra:
+                    new["config"] = new_config | extra
+                    kept.extend((label, name) for name in extra)
+            continue
+        # A step the declaration did not have, or had as another, is the operator's as it stands.
+        origin_config = _config(origin) if origin is not None and origin.get("step") == old.get("step") else {}
+        set_here = {name: value for name, value in old_config.items()
+                    if name not in origin_config or origin_config[name] != value}
+        removed_here = [name for name in origin_config if name not in old_config]
+        if new is None or new.get("step") != old.get("step"):
+            reason = ReplacedConfig.GONE if new is None else ReplacedConfig.OTHER_STEP
+            replaced.extend(ReplacedConfig(label, name, reason) for name in (*set_here, *removed_here))
+            continue
+        config = dict(new_config)
+        # The declaration wins a key only where it now gives it another value than it gave before.
+        moved = {name for name in config if name not in origin_config or config[name] != origin_config[name]}
+        for name, value in set_here.items():
+            if name not in moved:
+                config[name] = value
+            elif config[name] != value:
+                replaced.append(ReplacedConfig(label, name, ReplacedConfig.DECLARED))
+        for name in removed_here:
+            if name in moved:
+                replaced.append(ReplacedConfig(label, name, ReplacedConfig.DECLARED))
+            else:
+                config.pop(name, None)
+        if config != new_config:
+            new["config"] = config
+            carried = (name for name in (*set_here, *removed_here) if config.get(name) != new_config.get(name))
+            kept.extend((label, name) for name in carried)
+    return KeptConfig(merged, tuple(kept), tuple(replaced))
+
+
+def resolve_await_contracts(
+    declarations: Iterable[tuple[str, Body, list[str | int]]],
+    contract: Callable[[str], dict[str, dict[str, Any]] | None],
+) -> list[Issue]:
+    """Replace each await's authored outcomes with the contract of the workflow it expects.
+
+    ``contract`` returns the expected workflow's outcome schemas, or ``None``
+    when it has none to offer: publication reads the readable published version,
+    the declaration check the definition declared beside it. An expected workflow
+    without a contract, or with one that does not validate, is the await's issue.
+    """
+
+    issues: list[Issue] = []
+    for key, node, path in declarations:
+        if node.step != "await_run":
+            continue
+        config = node.config
+        expects = config.get("expects")
+        config.pop("outcomes", None)
+        if not isinstance(expects, str) or not expects:
+            continue
+        try:
+            outcomes = contract(expects)
+        except (ImproperlyConfigured, ValidationError, PydanticValidationError):
+            issues.append(Issue(
+                node=key, path=[*path, "config", "expects"], code="expected_workflow",
+                message=f"Expected workflow {expects!r} has an invalid published contract.",
+            ))
+            continue
+        if outcomes is None:
+            issues.append(Issue(
+                node=key, path=[*path, "config", "expects"], code="expected_workflow",
+                message=f"Expected workflow {expects!r} must be readable and published.",
+            ))
+            continue
+        config["outcomes"] = outcomes
+    return issues
 
 
 class DefinitionInvalid(ValidationError):
@@ -253,6 +407,8 @@ class Definition(WorkflowGraph[Node]):
 
     _graph_error = ValidationError
     outcome_labels: dict[str, str] = Field(default_factory=dict)
+    outcome_reads_as: dict[str, ReadsAs] = Field(default_factory=dict, exclude_if=lambda reads: not reads)
+    """How a reader takes each run outcome that is not a plain success, frozen at publication."""
     blocks: tuple[str, ...] = ()
     points: dict[NodeKey, ExtensionPoint] = Field(default_factory=dict)
     contributions: tuple[PublishedContribution, ...] = ()
@@ -451,6 +607,10 @@ class Definition(WorkflowGraph[Node]):
         """Name a terminal result using its published result vocabulary."""
         return self.outcome_labels.get(outcome) or outcome.replace("_", " ").capitalize()
 
+    def run_outcome_reads_as(self, outcome: str) -> ReadsAs:
+        """How a reader takes a run that ended with ``outcome``, as its publication froze it."""
+        return self.outcome_reads_as.get(outcome, "success")
+
     def published_document(self) -> dict[str, Any]:
         """Freeze reader labels with the validated graph and step outcome contracts."""
         document = self.model_dump(mode="json", by_alias=True)
@@ -463,6 +623,7 @@ class Definition(WorkflowGraph[Node]):
                 node.implementation.available_outcomes(node.parsed_config).items()
             ))
         labels: dict[str, str] = {}
+        reads: dict[str, ReadsAs] = {}
         for result in self.results:
             node = self.node(result.source)
             for outcome in sorted(node.implementation.available_outcomes(node.parsed_config)):
@@ -470,7 +631,13 @@ class Definition(WorkflowGraph[Node]):
                     label = (result.outcome.replace("_", " ").capitalize() if result.outcome
                              else self.node_outcome_label(result.source, outcome))
                     labels.setdefault(result.outcome or outcome, label)
+                    reads.setdefault(result.outcome or outcome, result.reads_as)
         document["outcome_labels"] = dict(sorted(labels.items()))
+        unusual = {outcome: read for outcome, read in sorted(reads.items()) if read != "success"}
+        if unusual:
+            document["outcome_reads_as"] = unusual
+        else:
+            document.pop("outcome_reads_as", None)
         return document
 
     def with_extensions(self, sourced: Sequence[SourcedWorkflowExtension]) -> Definition:

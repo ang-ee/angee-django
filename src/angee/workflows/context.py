@@ -133,10 +133,15 @@ class StepContext:
         """Return a permanent failure; settlement owns its routing outcome."""
         return Fail(error=message)
 
-    def ask(self, request: DecisionRequest, *, state: Any = None) -> Ask:
-        """Construct one question; the body boundary owns validation and admission."""
+    def ask(self, request: DecisionRequest, *, state: Any = None, adopt: Any = None) -> Ask:
+        """Construct one question; the body boundary owns validation and admission.
+
+        ``adopt`` names an open question a step of another run waits on: when it
+        still asks exactly what ``request`` asks, this step waits on it too and
+        nothing is asked again; otherwise ``request`` is asked as usual.
+        """
         self._require_mode(StepMode.DATABASE)
-        return Ask(request=request, state=self.state if state is None else state)
+        return Ask(request=request, state=self.state if state is None else state, adopt=adopt)
 
     def decision(self, decision_ref: str) -> Any:
         """Read a prior decision asked by a step in this run."""

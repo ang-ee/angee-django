@@ -209,6 +209,7 @@ export {
   type RelationFieldWidgetProps,
 } from "./relation/RelationFieldWidget";
 export { RecordReference, RecordReferencePreview, useRecordReference, REFERENCE_CONTAINERS, RecordReferenceRow, type RecordReferenceProps, type RecordReferenceRowProps } from "./relation/RecordReference";
+export { FieldValue, type FieldValueProps } from "./relation/FieldValue";
 export {
   RelationMultiFieldWidget,
   type RelationMultiFieldWidgetProps,

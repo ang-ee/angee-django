@@ -195,7 +195,7 @@ def test_run_owner_reads_execution_evidence_but_another_starter_cannot(schema, c
             "workflow": [{"display_name": workflow.name}],
             "workflowversion": [{"display_name": "Version 1"}],
             "workflowrun": [{"display_name": run_label}],
-            "steprun": [{"display_name": "entry"}],
+            "steprun": [{"display_name": "Entry"}],
             "stepattempt": [{"display_name": "Attempt 1"}],
             "steprecord": [{"display_name": "Execution evidence"}],
         }
@@ -625,6 +625,7 @@ def test_origin_enum_has_native_choice_labels(schema):
         "WORKFLOW": "Workflow",
         "REPROCESS": "Reprocess",
         "TRIGGER": "Trigger",
+        "RECORD": "Record",
     }
 
 

@@ -318,7 +318,8 @@ def test_expired_attempt_rejects_every_context_fence_before_reaping(execution, r
     attempt = StepAttempt.system_queryset().get(step_run=step)
     assert attempt.effect_started_at is None and attempt.finished_at is None
     assert runner.reap() == 1
-    assert retained_step(run).output == {"error": "The attempt deadline expired."}
+    # An expired deadline is a failure the step may retry: out of attempts, it says the work may yet succeed.
+    assert retained_step(run).output == {"error": "The attempt deadline expired.", "transient": True}
 
 
 @pytest.mark.django_db(transaction=True)

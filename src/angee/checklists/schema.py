@@ -10,7 +10,7 @@ stored lowercase values on every surface, filters included.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from datetime import datetime
 from functools import partial
@@ -22,8 +22,12 @@ from django.apps import apps
 from django.db import models
 from rebac import ObjectRef, current_actor
 from rebac.field_visibility import check_field_access
+from strawberry.types.nodes import SelectedField
 
+from angee.base.models.identity import public_id_for
 from angee.base.permissions import require_rebac_queryset
+from angee.base.refs import generic_pointer_model
+from angee.checklists.contracts import ChecklistWait
 from angee.checklists.managers import (
     ChecklistAssessment,
     checklist_category_status,
@@ -42,10 +46,22 @@ _ASSESSMENT_ATTR = "_checklist_page_assessment"
 
 @strawberry.type(name="ChecklistEvidenceReference")
 class ChecklistEvidenceType:
-    """A readable record that produced a result, addressed publicly."""
+    """A readable record that produced a result, addressed publicly and named by its own label."""
 
     model: str
     id: str
+    label: str
+
+
+@strawberry.type(name="ChecklistItemWaiting")
+class ChecklistWaitingType:
+    """What an item waits on, as its reader meets it (``ChecklistWait``)."""
+
+    model: str | None
+    id: str | None
+    label: str
+    people: list[str]
+    mine: bool
 
 
 @strawberry.type(name="ChecklistItemAssessment")
@@ -61,6 +77,7 @@ class ChecklistItemType:
     stale: bool
     recorded_at: datetime | None
     evidence: list[ChecklistEvidenceType]
+    waiting: ChecklistWaitingType | None
 
 
 @strawberry.type(name="ChecklistGroupAssessment")
@@ -82,17 +99,64 @@ class ChecklistType:
     detail: str
     complete: bool
     stale: bool
+    closed: bool
+    """Closed: its results are the checks it was decided on, read as recorded and no longer run again."""
     recorded_at: datetime | None
     groups: list[ChecklistGroupType]
     items: list[ChecklistItemType]
 
 
-def _project(assessed: ChecklistAssessment) -> ChecklistType:
+def _waiting(wait: ChecklistWait | None) -> ChecklistWaitingType | None:
+    if wait is None:
+        return None
+    record = wait.record
+    return ChecklistWaitingType(
+        model=None if record is None else generic_pointer_model(type(record))._meta.label,
+        id=None if record is None else public_id_for(generic_pointer_model(type(record)), record.pk),
+        label="" if record is None else str(record),
+        people=list(wait.people),
+        mine=wait.mine,
+    )
+
+
+def _selects(info: strawberry.Info, *path: str) -> bool:
+    """Whether the query selects ``path`` below the field being resolved, looking through fragments."""
+
+    def below(selections: Iterable[Any], names: tuple[str, ...]) -> bool:
+        if not names:
+            return True
+        for selection in selections:
+            if not isinstance(selection, SelectedField):
+                if below(selection.selections, names):
+                    return True
+            elif selection.name == names[0] and below(selection.selections, names[1:]):
+                return True
+        return False
+
+    return any(below(field.selections, path) for field in info.selected_fields)
+
+
+def _project(record: ChecklistMixin, *, evidence: bool, waiting: bool) -> ChecklistType:
+    """Project a row's checklist; its cited records and its waits are read only when the query shows them.
+
+    A cited record is read for its label: a query that selects a citation's
+    model and id alone gets them from the assessment.
+    """
+
+    assessed: ChecklistAssessment = record._checklist_projection()
+    cited = record._checklist_cited(assessed) if evidence else {}
+    waits: Mapping[str, ChecklistWait] = record._checklist_waits() if waiting else {}
+
+    def label(model: str, public_id: str) -> str:
+        found = cited.get((model.lower(), public_id))
+        return "" if found is None else str(found)
+
     return ChecklistType(
         status=assessed.status,
         detail=assessed.detail,
         complete=assessed.complete,
         stale=assessed.stale,
+        closed=assessed.closed,
         recorded_at=assessed.recorded_at,
         groups=[
             ChecklistGroupType(
@@ -114,7 +178,11 @@ def _project(assessed: ChecklistAssessment) -> ChecklistType:
                 detail=item.detail,
                 stale=item.stale,
                 recorded_at=item.recorded_at,
-                evidence=[ChecklistEvidenceType(model=ref.model, id=ref.id) for ref in item.evidence],
+                evidence=[
+                    ChecklistEvidenceType(model=ref.model, id=ref.id, label=label(ref.model, ref.id))
+                    for ref in item.evidence
+                ],
+                waiting=_waiting(waits.get(item.key)),
             )
             for item in assessed.items
         ],
@@ -163,10 +231,13 @@ class ChecklistNode:
     """
 
     @strawberry_django.field(prefetch_related=[_assessment_prefetch])
-    def checklist(self) -> ChecklistType:
+    def checklist(self, info: strawberry.Info) -> ChecklistType:
         """Return the row's checklist: its summary, categories and items, as the reader sees them."""
 
-        return _project(cast(ChecklistMixin, self)._checklist_projection())
+        return _project(
+            cast(ChecklistMixin, self),
+            evidence=_selects(info, "items", "evidence", "label"), waiting=_selects(info, "items", "waiting"),
+        )
 
 
 def resource_filters(model: type[models.Model]) -> dict[str, Any]:

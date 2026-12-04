@@ -58,6 +58,9 @@ class NodeDeclaration(BodyDeclaration):
         return targets if isinstance(targets, list) else [targets]
 
 
+ReadsAs = Literal["success", "neutral", "attention"]
+
+
 class ResultBinding(BaseModel):
     """A producer eligible to supply the terminal run result."""
 
@@ -66,6 +69,7 @@ class ResultBinding(BaseModel):
     when: list[Outcome] | None = None
     outcome: Outcome | None = Field(default=None, alias="as")
     output: InputBinding | None = None
+    reads_as: ReadsAs = Field(default="success", exclude_if=lambda value: value == "success")
 
     def eligible(self, outcome: str) -> bool:
         """Require an explicit selection to report a producer's failure."""

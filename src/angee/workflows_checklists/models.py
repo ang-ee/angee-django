@@ -1,0 +1,136 @@
+"""The bridge's own rows: the mark that a model's records are due a sweep, and the refusal of a late answer."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from django.apps import apps
+from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
+from django.db import models
+from django_compose.models import Composable
+from rebac import actor_context, system_context
+
+from angee.base.fields import ModelLabelField
+from angee.base.managers import AngeeManager
+from angee.base.models.base import AngeeModel
+from angee.workflows_checklists.steps import RunChecklistItem
+from angee.workflows_checklists.subjects import ChecklistRunSubject
+
+MAY_NOT_CHANGE = "This answer changes a record you may not change."
+
+
+class ChecklistSweepManager[SweepT: ChecklistSweep](AngeeManager[SweepT]):
+    """Owns the one mark per subject model.
+
+    Not a GraphQL surface: the rows are internal bookkeeping, written whoever
+    the ambient actor is.
+    """
+
+    def request(self, model: type[models.Model]) -> bool:
+        """Mark ``model``'s records due a sweep; true when this call set the mark.
+
+        Only the caller that set it sends the sweep's task. A mark found set
+        was set for a sweep that has not begun, and a sweep clears it before it
+        reads, so that sweep also sees what this caller committed.
+        """
+
+        rows = self.model._base_manager.filter(model_label=model._meta.label)
+        due = rows.values_list("due", flat=True).first()
+        if due is None:
+            return bool(rows.get_or_create(model_label=model._meta.label, defaults={"due": True})[1])
+        return not due and bool(rows.filter(due=False).update(due=True))
+
+    def take(self, model: type[models.Model]) -> bool:
+        """Clear ``model``'s mark as a sweep begins; true when its records were due."""
+
+        return bool(self.model._base_manager.filter(model_label=model._meta.label, due=True).update(due=False))
+
+
+class ChecklistSweep(AngeeModel, concrete=True):
+    """Whether one subject model's records are due a sweep.
+
+    Internal to the bridge: no sqid, no GraphQL surface, no REBAC resource
+    type. It makes a burst of requests one sweep: the first request sets the
+    mark and sends the task, the rest find it set, and the sweep clears it
+    before it selects, so every request made until then is covered by it.
+    """
+
+    model_label = ModelLabelField(max_length=200, unique=True)
+    due = models.BooleanField(default=False)
+
+    objects = ChecklistSweepManager()
+
+    class Meta:
+        """Django model options for a sweep mark."""
+
+        abstract = True
+
+    def __str__(self) -> str:
+        """Return a readable label for Django displays."""
+
+        return f"{self.model_label}: {'due' if self.due else 'swept'}"
+
+
+class StandingChecklistQuestion(Composable, extends="decisions.Decision"):
+    """Tell the person at once when the answer they are giving could not be applied.
+
+    Two things can stand in its way: the record moved on from the question, or
+    the answer changes something the person may not change, and a checklist
+    item's answer is applied as the person who gave it. The second test is the
+    one applying makes: write on each record a chosen action changes, the
+    action's own resolution as that person, which covers a gated field and a
+    related record they cannot read, and the guard of a method the action
+    calls, whose own sentence the person is given. The step tests the question again, under
+    the record's lock, before it applies an answer; that test decides. This one
+    spares the person an answer that would be discarded.
+    """
+
+    class Meta:
+        abstract = True
+
+    def validate_verdict(self, chosen: tuple[Any, ...], *, actor: Any) -> None:
+        super().validate_verdict(chosen, actor=actor)
+        # Read as the system: the person answering need not be able to see the run that asked. Only the
+        # newest step waiting on the question applies its answer: an earlier run's step has handed it on.
+        steps = apps.get_model("workflows", "StepRun").system_queryset().filter(
+            decision_id=self.pk, status="waiting",
+        ).order_by("-run_id")[:1]
+        with system_context(reason="workflows_checklists.validate_verdict"):
+            asked = [
+                (step, self._asked_about(step.run)) for step in steps.select_related("run__run_as")
+                if issubclass(step.step, RunChecklistItem)
+            ]
+        if not asked:
+            return
+        for step, record in asked:
+            item = RunChecklistItem.parse_input(step.input)
+            if not isinstance(record, ChecklistRunSubject) or not record.checklist_question_stands(
+                item.key, revision=item.revision, basis=(step.state or {}).get("basis"), actor=step.run.run_as,
+            ):
+                raise ValidationError("The record changed after this question was asked. Answer its current question.")
+        links = {link.record_public_id: link for link in self.records.with_actor(actor).all()}
+        for alternative in chosen:
+            for identity, actions in alternative.actions.items():
+                try:
+                    record = self.action_record(links.get(identity), actions, actor=actor)
+                    with actor_context(actor):
+                        actions.resolve(record, context={"actor": actor}, values=None)
+                except (ValueError, ObjectDoesNotExist, PermissionDenied) as error:
+                    raise ValidationError(MAY_NOT_CHANGE) from error
+                try:
+                    actions.guard(record, actor=actor)
+                except PermissionDenied as refused:
+                    # The method's own guard wrote this sentence for the person answering.
+                    raise ValidationError(str(refused) or MAY_NOT_CHANGE) from refused
+
+    @staticmethod
+    def _asked_about(run: Any) -> Any:
+        """The record a run's items act on, as its workflow declares it; ``None`` once it is gone.
+
+        The run's generic reference names the canonical row, which for a model
+        that extends another model's table is the parent and has no item rules.
+        """
+        try:
+            return run.declared_subject()
+        except ObjectDoesNotExist:
+            return None

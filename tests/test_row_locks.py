@@ -8,7 +8,7 @@ from django.db import models
 from django.test.utils import isolate_apps
 
 from angee.base.models.base import AngeeModel
-from angee.base.models.persistence import PersistenceMixin
+from angee.base.models.persistence import PersistenceMixin, lock_subject_of
 from angee.base.querysets import row_lock_paths
 
 
@@ -139,3 +139,45 @@ def test_subject_lock_excludes_nullable_relations_added_by_the_base_manager(monk
     query = locked.pop()
     assert query.select_related == {"related": {}}
     assert query.select_for_update_of == ("self", "parent_ptr")
+
+
+@isolate_apps()
+def test_lock_subject_of_goes_through_the_records_own_lock_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Parent(models.Model):
+        class Meta:
+            app_label = "tests"
+
+    class Owned(PersistenceMixin, models.Model):
+        parent = models.ForeignKey(Parent, on_delete=models.CASCADE)
+
+        class Meta:
+            app_label = "tests"
+
+        def lock_subject(self, members=None):
+            locked.append(("parent", self.parent_id))
+            locked.append(("self", self.pk))
+            return self
+
+    class Plain(models.Model):
+        class Meta:
+            app_label = "tests"
+
+    locked: list[tuple[str, int]] = []
+    owned = Owned(pk=7, parent_id=3)
+    assert lock_subject_of(owned) is owned
+    assert locked == [("parent", 3), ("self", 7)]
+
+    selected: list[dict[str, object]] = []
+
+    class Rows:
+        def get(self, **lookup: object) -> str:
+            selected.append(lookup)
+            return "locked row"
+
+    def row_lock(model: type[models.Model], *, no_key: bool = False) -> Rows:
+        selected.append({"model": model, "no_key": no_key})
+        return Rows()
+
+    monkeypatch.setattr("angee.base.models.persistence.row_lock_queryset", row_lock)
+    assert lock_subject_of(Plain(pk=5)) == "locked row"
+    assert selected == [{"model": Plain, "no_key": True}, {"pk": 5}]

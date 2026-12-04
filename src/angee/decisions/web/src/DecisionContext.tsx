@@ -1,9 +1,9 @@
 import { useId, type ReactElement, type ReactNode } from "react";
 import * as v from "valibot";
 import {
-  EMPTY_VALUE, ErrorBanner, JsonScalarSchema, JsonValueSchema, MetaGrid, RecordReference, RecordReferencePreview, ScrollArea,
-  SectionEyebrow, definitionPairVariants, statusLabel, Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
-  textRoleVariants, titleCase, useResolvedWidget, useUiT, type JsonValue, type RecordTargetSearch,
+  EMPTY_VALUE, ErrorBanner, FieldValue, JsonScalarSchema, JsonValueSchema, MetaGrid, RecordReferencePreview, ScrollArea,
+  SectionEyebrow, definitionPairVariants, Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+  textRoleVariants,
 } from "@angee/ui";
 
 import { useDecisionsT } from "./i18n";
@@ -66,12 +66,13 @@ export function DecisionContext({ context, reasonOnly = false, representedRecord
 }): ReactElement | null {
   const t = useDecisionsT();
   if (!context.success) return reasonOnly ? <ErrorBanner description={t("context.invalid")} /> : null;
-  if (reasonOnly) return context.output.reason ? <p className={`${textRoleVariants({ role: "caption" })} mt-1`}>{context.output.reason}</p> : null;
+  // Why the question is asked is the first thing its reader needs: body text, not a caption.
+  if (reasonOnly) return context.output.reason ? <p className={`${textRoleVariants({ role: "value" })} mt-1`}>{context.output.reason}</p> : null;
   const facts = context.output.facts.filter((fact) => fact.value !== null && fact.value !== "");
   const references = context.output.references.filter((reference) => !representedRecords.includes(reference.id));
   if (!facts.length && !references.length) return null;
   const notes = { correction: t("context.correction"), unverified: t("context.unverified") };
-  // A value that is not the source's says so in words, as the mail does: "(correction)", "(unverified)".
+  // A value that is not the source's says so in words beside its label, the mail's words: "set by a person", "not confirmed".
   const label = (fact: Fact) => <>{fact.label}{fact.authority === "source" ? null : <span> {notes[fact.authority]}</span>}</>;
   const evidence = (fact: Fact, heading: "h3" | "h4") => {
     const shown = fact.evidence.filter((reference) => !representedRecords.includes(reference.id));
@@ -96,7 +97,7 @@ export function DecisionContext({ context, reasonOnly = false, representedRecord
             id: `${fact.pointer}:${index}`,
             label: label(fact),
             value: <>
-              <FactValue value={fact.value} widget={fact.widget} row={fact.row} />
+              <FieldValue value={fact.value} widget={fact.widget} row={fact.row} />
               {cited ? <div className="ml-1 inline-block align-baseline">{cited}</div> : null}
             </>,
           };
@@ -117,29 +118,12 @@ function FactTable({ fact, label, children }: { fact: TableFact; label: ReactNod
         <TableHeader><TableRow>{fact.columns.map((column, index) => <TableHead key={index} wrap>{column}</TableHead>)}</TableRow></TableHeader>
         <TableBody>{fact.value.length
           ? fact.value.map((row, rowIndex) => <TableRow key={rowIndex}>{row.map((cell, index) =>
-            <TableCell key={index} wrap><FactValue value={cell} /></TableCell>)}</TableRow>)
+            <TableCell key={index} wrap><FieldValue value={cell} /></TableCell>)}</TableRow>)
           : <TableRow><TableCell colSpan={fact.columns.length} wrap>{EMPTY_VALUE}</TableCell></TableRow>}</TableBody>
       </Table>
     </ScrollArea>
     {children}
   </div>;
-}
-
-export function FactValue({ value, widget, row, relationModel, label, tab, search, options, emptyLabel = EMPTY_VALUE }: {
-  value: JsonValue; widget?: string | null; row?: Record<string, JsonValue>; relationModel?: string | null; label?: string;
-  options?: readonly { value: string; description?: string | null }[]; emptyLabel?: string;
-} & RecordTargetSearch): ReactElement {
-  const t = useUiT();
-  const definition = useResolvedWidget(widget ?? "text");
-  if (relationModel && typeof value === "string") return <RecordReference model={relationModel} id={value} label={label} tab={tab} search={search} />;
-  if (widget && definition) return <definition.read value={value} row={row} />;
-  if (Array.isArray(value)) return <span>{value.map((item, index) => <span key={index}>{index ? "; " : ""}<FactValue value={item} /></span>)}</span>;
-  if (value !== null && typeof value === "object") return <span>{Object.entries(value).filter(([, item]) => item !== null && item !== "").map(([name, item], index) =>
-    <span key={name}>{index ? " · " : ""}<span className="text-fg-muted">{titleCase(name)} </span><FactValue value={item} /></span>,
-  )}</span>;
-  // A choice value outside its options reads as a humanized word, never the stored token.
-  return <span>{value === null ? emptyLabel : typeof value === "boolean" ? t(value ? "list.yes" : "list.no")
-    : options?.find((option) => option.value === value)?.description ?? (options && typeof value === "string" ? statusLabel(value) : value)}</span>;
 }
 
 function References({ title, references, heading: Heading = "h2" }: {

@@ -16,6 +16,7 @@ import {
 
 import { RecordRunStatusDocument, RUN_MODEL, RUN_MODELS } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
+import { runOutcomeTone } from "./status-tones";
 
 /** A render-only column showing the latest workflow run about each resource row. */
 export function runStatusColumn<TRow extends Row>(): ListColumn<TRow> {
@@ -71,7 +72,7 @@ function RunStatusCell({ row }: WidgetRenderProps<unknown, Row>) {
   if (!run) return <span aria-label={query.error ? t("run.statusUnavailable") : undefined}>—</span>;
   // The status is the run's: the pill opens the run, so a reader can follow what it is waiting on.
   const href = recordHref(RUN_MODEL, run.id);
-  const badge = <StatusBadge value={run.status} options={statusOptions} />;
+  const badge = <StatusBadge value={run.status} options={statusOptions} tone={runOutcomeTone(run, run.status)} />;
   return href ? <NavLink href={href} variant="inline" className="no-underline">{badge}</NavLink> : badge;
 }
 

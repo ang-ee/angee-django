@@ -23,6 +23,10 @@ class MapItem[O](BaseModel):
     Consumers declare ``list[MapItem[TheirOutput]]`` as their input or a field of
     it. Exactly one of output/error is present, and failed items use ``error``
     as their outcome. The absent alternative is omitted from serialized JSON.
+    ``transient`` is present, and true, on a failed item whose step ran out of
+    attempts on a failure it may retry (a timeout, a lock it could not take, a
+    deadlock): the same item run again later may succeed, where any other
+    failure says something about the item.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -30,6 +34,7 @@ class MapItem[O](BaseModel):
     outcome: Outcome
     output: O | MISSING = MISSING  # type: ignore[valid-type]
     error: str | MISSING = MISSING  # type: ignore[valid-type]
+    transient: bool | MISSING = MISSING  # type: ignore[valid-type]
 
     @model_validator(mode="after")
     def check_result(self) -> Self:
@@ -38,6 +43,8 @@ class MapItem[O](BaseModel):
             raise ValueError("A map item requires exactly one of output and error.")
         if self.error is not MISSING and self.outcome != ERROR_OUTCOME:
             raise ValueError("A failed map item requires the error outcome.")
+        if self.transient is not MISSING and (self.error is MISSING or self.transient is not True):
+            raise ValueError("Only a failed map item is transient, and it says so with true.")
         return self
 
 

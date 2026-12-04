@@ -70,10 +70,12 @@ fact's value: a plain value as the card writes it without a widget (object keys 
 card's placeholder), a widget fact's bare value, and a table, which the card draws as
 a table, as its own line: its rows joined by `;`, their cells by ` · `.
 `fact.text_rows()` is a table's rows with each cell in that form; only a table has
-rows. `fact.authority_word` is the word that marks a value that is not the source's
-("correction", "unverified"), one per `FactAuthority` member; the card says the same
-words. It is a gettext string and no catalog ships, so it reads in English until a
-deployment provides one.
+rows. `fact.authority_note` is what to say of a value that is not the source's: "Set
+by a person" for one a person stated, whether they changed it or kept it, and "Not
+confirmed" for one read or derived that nobody confirmed. There is one phrase per
+`FactAuthority` member, and the card says the same words. A value stays a value: the
+phrase goes beside it, never inside it. It is a gettext string and no catalog ships,
+so it reads in English until a deployment provides one.
 `decision.get_absolute_url()` is the question's console path,
 `/decisions/<public id>`: the [web fragment's](web/README.md) record route, which a
 link sent outside the app joins to the public origin.
@@ -98,6 +100,31 @@ the model's [`DecisionTargetMixin`](mixins.py) `decision_methods` tuple; the pro
 a method with required parameters (a strict `cancel(reason)`) is a valid call
 when the proposal names them and refused when it does not. `delete` is
 never permitted. JSON null values are retained.
+
+A declared method says what its caller needs through a guard beside it:
+
+```python
+class Inspection(DecisionTargetMixin, AngeeDataModel, concrete=True):
+    decision_methods = ("hand_over",)
+    decision_guards = {"hand_over": "check_hand_over"}
+
+    def check_hand_over(self, station):       # reads only; runs as the caller
+        if not ...:
+            raise PermissionDenied("You may not hand inspections over to that station.")
+
+    def hand_over(self, station):
+        self.check_hand_over(station)         # the same rule guards the act
+        ...
+```
+
+A guard takes its method's own arguments, only reads, and refuses by raising
+`PermissionDenied` or `ValidationError` with a sentence written for the person,
+so it can test a right on the record an argument names. `RecordActions.guard(record, actor=actor)`
+asks it as `actor` without doing the act. Asking a question tests nobody;
+whoever applies an action asks first, and an asker that applies as the person
+who answered asks when the answer is given. `decisions.E001` to `E003` reject a
+guard of an undeclared method, a guard that is no method, and one whose
+parameters differ from its method's.
 
 `decision.decide(actor=actor, chosen=keys, revision=revision)`
 validates distinct offered keys and the single/multiple choice rule, stores the

@@ -10,7 +10,7 @@ import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db import connection
-from django.db.models import Subquery
+from django.db.models import Prefetch, Subquery
 from django.test.utils import CaptureQueriesContext
 from rebac import (
     MissingActorError,
@@ -31,6 +31,7 @@ from angee.integrate.testing.records import make_integration
 from angee.messaging.inbox import InboxCoverage, InboxSearch
 from angee.messaging.inbox_results import InboxResultOptions, InboxResults
 from angee.messaging.testing.chatter.models import ChatterDoc
+from angee.messaging.testing.fixtures import part_tree as part_tree
 
 Channel = apps.get_model("messaging", "Channel")
 Fragment = apps.get_model("messaging", "Fragment")
@@ -243,6 +244,25 @@ def test_an_override_on_the_part_read_falls_back_to_the_scoped_population(
         assert _ids(inbox.parts) == {parts["kept"].pk}
         assert inbox.matching(inbox.messages, InboxSearch(text="kept_late.pdf")).count() == 0
     assert _scoped_population_parts(owner) == {parts["kept"].pk}
+
+
+def test_body_acquisition_honors_the_pinned_part_read_even_with_prefetched_rows(
+    part_tree: tuple[Any, dict[str, Any]], tightened_part_read: SchemaOverride,
+) -> None:
+    message, parts = part_tree
+    actor = create_user("body-acquisition-reader")
+    write_relationships([_tuple(message, "reader", actor)])
+    part_grant = _tuple(parts["plain"], "editor", actor)
+    write_relationships([part_grant])
+    message = Message._base_manager.prefetch_related(Prefetch(
+        "parts", queryset=Part._base_manager.select_related("fragment", "file", "file__mime_type"),
+    )).get(pk=message.pk)
+    message.require_access("read", actor=actor)
+
+    assert Part.objects.body_text_parts(message, actor=actor, html_fallback=True) == (parts["plain"],)
+    delete_relationship(part_grant)
+    message.require_access("read", actor=actor)
+    assert Part.objects.body_text_parts(message, actor=actor, html_fallback=True) == ()
 
 
 def test_inbox_parts_compile_the_message_graph_once(record_property) -> None:

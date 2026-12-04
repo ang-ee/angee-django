@@ -1663,14 +1663,20 @@ class RecordLinkType(AngeeNode):
     created_at: auto
     updated_at: auto
 
-    @strawberry_django.field(only=["stream_id", "external_key"], select_related=["stream__integration"])
+    @strawberry_django.field(
+        only=["stream_id", "external_key", "parent__external_key"], select_related=["stream__integration", "parent"],
+    )
     def source_url(self) -> str | None:
         """Return the selected connector's provider URL for this remote identity."""
 
         return cast(str | None, cast(Any, self).source_url)
 
     @strawberry_django.field(
-        only=["stream_id", "external_key", "source_payload"], select_related=["stream__integration"],
+        only=[
+            "stream_id", "external_key", "source_payload", "metadata",
+            "parent__external_key", "parent__source_payload", "parent__metadata",
+        ],
+        select_related=["stream__integration", "parent"],
     )
     def source_label(self) -> str:
         """Connector-owned human label, shared by record sources and failures."""
