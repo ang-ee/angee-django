@@ -1,24 +1,30 @@
-"""Queue ACP turns with scoped context, bounded waits and explicit closure."""
+"""Queue ACP turns with scoped context, bounded waits and explicit closure; call an agent once."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Annotated, Any
+from time import monotonic
+from typing import Annotated, Any, Self
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
+from django.utils import timezone
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
 from rebac import actor_context, generic_target, to_object_ref
 
 from angee.agents.context import record_view_context
 from angee.agents.models import ACTIVE_TURN_STATUSES, SessionStatus, TurnStatus
 from angee.agents.protocol import TURN_FAILURE_MESSAGE
 from angee.base.models.identity import public_id_of
+from angee.base.validators import validate
 from angee.jobs.timeouts import task_time_budget
-from angee.workflows.steps import Fail, Settlement, Step
+from angee.workflows.schemas import embed_schema
+from angee.workflows.steps import Done, Fail, Settlement, Step, StepMode
 from angee.workflows.triggers import TriggerGrantTarget
 
 QUEUEING_ALLOWANCE = timedelta(minutes=2)
 MAX_PENDING_REDISPATCHES = 2
+SETTLEMENT_ALLOWANCE = timedelta(seconds=10)
+"""Time an agent call leaves before its IO deadline for the fenced settlement."""
 
 ToolName = Annotated[str, StringConstraints(min_length=1)]
 """A tool's name as the agent calls it and its saved calls carry it in ``title``."""
@@ -67,14 +73,19 @@ class StartConversationConfig(BaseModel):
     grounding: GroundingPolicy = Field(default_factory=GroundingPolicy)
 
 
-class ConversationInput(BaseModel):
-    """The engine binds data; an explicit session continues the same subject."""
+class PromptInput(BaseModel):
+    """JSON the engine binds; the prompt template reads it as ``input``."""
 
     model_config = ConfigDict(extra="forbid")
+    data: JsonValue = Field(default_factory=dict)
+
+
+class ConversationInput(PromptInput):
+    """The engine binds data; an explicit session continues the same subject."""
+
     session: str | None = Field(
         default=None, min_length=1, json_schema_extra={"relation": {"resource": "agents.AgentSession"}},
     )
-    data: JsonValue = Field(default_factory=dict)
 
 
 class ConversationIdentity(BaseModel):
@@ -235,3 +246,98 @@ class CloseConversation(Step[ConversationOutput, ConversationOutput, None]):
         turn.session.close(actor=ctx.actor)
         ctx.record(turn.session, "Closed conversation", operation="changed")
         return ctx.done(ctx.input)
+
+
+class AgentCallConfig(BaseModel):
+    """Select an agent, plain format text, the object schema of its answer and the answer used without one."""
+
+    model_config = ConfigDict(extra="forbid")
+    agent: str = Field(min_length=1, json_schema_extra={"relation": {"resource": "agents.Agent"}})
+    prompt_template: str = Field(min_length=1)
+    output: dict[str, Any]
+    fallback: dict[str, Any]
+
+    @field_validator("output")
+    @classmethod
+    def object_schema(cls, schema: dict[str, Any]) -> dict[str, Any]:
+        """Require a checked JSON schema of type object that the step's output schema can embed."""
+        if schema.get("type") != "object":
+            raise ValueError("The output schema must have type object.")
+        try:
+            embed_schema(schema, {})
+        except ValidationError as error:
+            raise ValueError("; ".join(error.messages)) from None
+        return schema
+
+    @model_validator(mode="after")
+    def fallback_under_output(self) -> Self:
+        """Refuse, at publication, a fallback the output schema does not accept."""
+        try:
+            validate(self.output, self.fallback)
+        except ValidationError as error:
+            reasons = "; ".join(error.messages)
+            raise ValueError(f"The fallback is not valid under the output schema: {reasons}") from None
+        return self
+
+
+class AgentCall(Step[PromptInput, Any, AgentCallConfig]):
+    """Ask one agent once for an object valid under the configured schema, or settle the fallback.
+
+    ``done`` carries the model's answer and ``no_answer`` the configured fallback;
+    both are successful settlements. A caller or publisher without ``call`` on the
+    agent, or a runtime without a one-shot call, fails the step instead.
+    """
+
+    key = "agent_call"
+    label = "Call agent"
+    mode = StepMode.IO
+    outcomes = {"done": "Answered", "no_answer": "No answer"}
+    effect_idempotent = True
+
+    @classmethod
+    def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:
+        """Nest the configured schema under ``output`` so publication checks later bindings against it."""
+        if config is None:
+            return {}
+        definitions: dict[str, Any] = {}
+        return {
+            "type": "object",
+            "properties": {"output": embed_schema(config.output, definitions)},
+            "required": ["output"],
+            "additionalProperties": False,
+            "$defs": definitions,
+        }
+
+    def run(self, ctx: Any) -> Done:
+        """Check access as ``start_conversation`` does, then make one request as the agent's principal."""
+        subject = ctx.subject
+        if subject is None:
+            raise ValidationError("An agent call requires a workflow subject.")
+        prompt = render_prompt(ctx.config.prompt_template, context=record_view_context(subject), data=ctx.input.data)
+        agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission="call")
+        ctx.run.version.require_publisher_access((
+            TriggerGrantTarget(to_object_ref(agent), "caller", grant_permission="call"),
+        ))
+        runner = agent.runtime_backend.call_runner()
+        unavailable = agent.chat_blocker() or (None if agent.model_id else "Select an inference model for this agent.")
+        if unavailable:
+            return self.fallback(ctx, unavailable)
+        ctx.heartbeat()
+        ctx.begin_effect()
+        deadline = monotonic() + (ctx.step_run.deadline_at - timezone.now() - SETTLEMENT_ALLOWANCE).total_seconds()
+        with actor_context(agent.principal_subject()):
+            outcome = runner.run_call(agent, prompt, output_schema=ctx.config.output, deadline=deadline)
+        if outcome.output is None:
+            return self.fallback(ctx, outcome.error)
+        try:
+            validate(ctx.config.output, outcome.output)
+        except ValidationError:
+            return self.fallback(ctx, "The agent's answer does not match the output schema.")
+        ctx.note("The agent answered.")
+        return ctx.done({"output": outcome.output})
+
+    @staticmethod
+    def fallback(ctx: Any, reason: str) -> Done:
+        """Settle the configured fallback, noting why the model's answer is not used."""
+        ctx.note(f"{reason} The fallback was used.", tone="warning")
+        return ctx.done({"output": ctx.config.fallback}, outcome="no_answer")
