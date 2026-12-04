@@ -69,26 +69,30 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
     def deciders(self) -> dict[Any, list[Any]]:
         """The active people each of these questions can be put to, keyed by primary key: who may read and answer it.
 
-        The active people who hold both ``act`` and ``read`` on the question, through
-        REBAC's reverse lookups of each: the administrator arm and every owner's
-        ``owner_eligible`` arm count, while a holder of ``act`` who may not read the
-        question (an owner arm that grants answering alone, as intake's sharers hold)
-        is left out, as are service users and inactive accounts (``active_people``).
-        Unlike :meth:`waiting_on` it has no "assigned to me or unassigned" clause, so
-        an administrator can be among the deciders of a question assigned to others
-        unless it restricts answers to its assignees. Each
-        list is in primary-key order; a question nobody can be put to maps to an empty
-        list. :meth:`put_to` is the same rule read from the person's side. Two reverse
-        lookups per question, read as decisions' own named system work: it suits one
-        question or a few, not every open question at once.
+        Addressed questions start with their retained assignees and check each active
+        person's current ``act`` and ``read`` permissions. Other questions use REBAC's
+        reverse lookups, including any eligible owner or administrator. Service users
+        and inactive accounts are excluded in both modes. Each list is in primary-key
+        order. :meth:`put_to` reads the same rule from the person's side for open
+        questions in bulk.
         """
 
         with system_context(reason="decisions.deciders"):
+            decisions = tuple(self.only("pk", "assigned_only").order_by("pk"))
+            addressed = {decision.pk: decision for decision in decisions if decision.assigned_only}
             holders = {
-                decision.pk: _holders(decision, "act") & _holders(decision, "read")
-                for decision in self.only("pk").order_by("pk")
+                decision.pk: set() if decision.assigned_only else _holders(decision, "act") & _holders(decision, "read")
+                for decision in decisions
             }
-            return _active_people(holders)
+            names = self.model._base_manager.filter(pk__in=addressed, assignees__isnull=False)
+            for pk, person in names.values_list("pk", "assignees"):
+                holders[pk].add(person)
+            people = _active_people(holders)
+            for pk, decision in addressed.items():
+                people[pk] = [person for person in people[pk]
+                              if check_permission("act", decision, actor=person).allowed
+                              and check_permission("read", decision, actor=person).allowed]
+            return people
 
     def administrators(self) -> dict[Any, list[Any]]:
         """The platform administrators among each of these questions' :meth:`deciders`, keyed by primary key.
@@ -129,10 +133,9 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         :meth:`deciders` read from the person's side, the same rule: ``person`` is one of
         a question's deciders exactly when the question is in ``put_to(person)``, so a
         service user, an inactive account or no person at all is put no question. Unlike
-        :meth:`waiting_on` it has no "assigned to me or unassigned" clause. Rows come
-        back in ``person``'s ``act`` scope, filtered by their ``read`` scope; a few
-        statements whatever the number of questions, which suits every open question
-        at once.
+        :meth:`waiting_on` it restricts assignment only for explicitly addressed
+        questions. Rows come back in ``person``'s ``act`` scope, filtered by their
+        ``read`` scope, in a few statements for all open questions.
         """
 
         identity = actor_user_id(to_subject_ref(person)) if person is not None else None
@@ -141,7 +144,11 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         rows = self.with_actor(person)
         if identity not in _active_people_among({identity}):
             return rows.none()
-        return rows.with_action("act").open().filter(pk__in=self.model.objects.with_actor(person).values("pk"))
+        assigned = self.model._base_manager.filter(pk=OuterRef("pk"), assignees=identity)
+        return rows.with_action("act").open().filter(
+            Q(assigned_only=False) | Q(Exists(assigned)),
+            pk__in=self.model.objects.with_actor(person).values("pk"),
+        )
 
     def open_for(self, *records: Any) -> Any:
         return self.open().for_records(*records)

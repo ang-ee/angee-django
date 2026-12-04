@@ -38,6 +38,7 @@ from rebac import (
 from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 
+from angee.decisions import managers as decision_managers
 from angee.decisions.contracts import (
     DecisionContext,
     DecisionFact,
@@ -261,11 +262,20 @@ def test_a_question_is_mailed_to_its_deciders(world: Any) -> None:
     assert mailed(question) == [(world.reviewer.pk, "asked"), (world.admin.pk, "asked")]
 
 
-def test_addressed_mail_and_digest_use_named_people_even_for_administrator_kinds(world: Any, settings: Any) -> None:
+def test_addressed_mail_and_digest_use_named_people_even_for_administrator_kinds(
+    world: Any, settings: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "administrators"}
     addressed = ask(world, world.reviewer, assigned_only=True)
     empty = ask(world, assigned_only=True)
-    legacy = ask(world, world.reviewer)
+    legacy = ask(world, world.reviewer, world.reader)
+    holders = decision_managers._holders
+
+    def legacy_holders(question: Any, action: str) -> set[Any]:
+        assert question.pk == legacy.pk
+        return holders(question, action)
+
+    monkeypatch.setattr(decision_managers, "_holders", legacy_holders)
     assert mail_decision(addressed.pk, "asked") == 1
     assert mail_decision(addressed.pk, "reminder") == 1
     assert mail_decision(empty.pk, "asked") == 0
@@ -280,6 +290,7 @@ def test_addressed_mail_and_digest_use_named_people_even_for_administrator_kinds
     ((_subject, admin_digest),) = mails(DigestNotice, world.admin)
     assert link(addressed) in addressed_digest and link(legacy) not in addressed_digest
     assert link(legacy) in admin_digest and link(addressed) not in admin_digest
+    assert admin_digest.count(link(legacy)) == 1
     assert link(empty) not in addressed_digest and link(empty) not in admin_digest
 
 
