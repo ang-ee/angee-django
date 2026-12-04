@@ -19,23 +19,9 @@ from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import IntegrityError, OperationalError, connection, connections, transaction
-from django.db.models import (
-    NOT_PROVIDED,
-    BooleanField,
-    Count,
-    Exists,
-    ExpressionWrapper,
-    F,
-    Max,
-    Model,
-    OuterRef,
-    Q,
-    QuerySet,
-    Sum,
-    Value,
-)
+from django.db.models import NOT_PROVIDED, CharField, Count, Exists, F, Max, Model, OuterRef, Q, QuerySet, Sum, Value
 from django.db.models.deletion import ProtectedError, RestrictedError
-from django.db.models.functions import Concat, Least, Now
+from django.db.models.functions import Cast, Concat, Greatest, Least, Now
 from django_cte import CTE, with_cte
 from pydantic import Field, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
@@ -57,8 +43,6 @@ from angee.base.refs import RecordRef, generic_pointer_model, record_view_refs
 from angee.base.serialization import canonical_json_sha256
 from angee.base.signals import changes_muted, mute_changes, send_bulk_update
 from angee.base.validators import validate_value
-from angee.jobs.enqueue import enqueue_task
-from angee.jobs.timeouts import task_time_budget
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
@@ -74,7 +58,8 @@ from angee.workflows.definition import (
     keep_operator_config,
     resolve_await_contracts,
 )
-from angee.workflows.runner import runner
+from angee.workflows.execution import executor
+from angee.workflows.scheduling import ExecutionLimits, get_scheduler
 from angee.workflows.signals import notify_run_state_after_commit
 from angee.workflows.states import (
     ERROR_OUTCOME,
@@ -103,14 +88,9 @@ if TYPE_CHECKING:
     )
 
 logger = logging.getLogger(__name__)
-DISPATCH_RECOVERY_SECONDS = 60
-"""Database-clock delivery age after which the tick admits a replacement copy."""
-DELIVERY_RETURN_WAIT = timedelta(milliseconds=100)
-"""How long a used-up copy waits for its row's lock to hand its delivery back."""
 PRUNE_BATCH_LIMIT = 25
 """Prune examines at most 25 roots per tick; blocked roots retry after one day."""
-_held_runs: ContextVar[dict[int, dict[int, datetime]] | None] = ContextVar("workflows_held_runs", default=None)
-"""The runs the outermost lock scope holds, each with its ready rows' delivery stamps as the scope found them."""
+_held_runs: ContextVar[dict[int, dict[int, str]] | None] = ContextVar("workflows_held_runs", default=None)
 _BLOCK_ACTION: TypeAdapter[NodeKey] = TypeAdapter(NodeKey)
 
 
@@ -763,54 +743,43 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
 
     @contextmanager
     def lock_run(self, run_id: int, *, skip_locked: bool = False, timeout: timedelta | None = None) -> Iterator[Any]:
-        """Lock one run and dispatch once for the outermost lock after commit.
+        """Snapshot READY stamps under the run lock and deliver changes after commit.
 
-        Register at context exit. Robust callbacks log delivery failures without
-        suppressing later publications from enclosing parent/child transactions;
-        the tick recovers the durable ready rows. The scope notes each run's ready
-        rows as it takes the lock, so its dispatch sends what it made ready and
-        not again what an earlier scope already sent
-        (:meth:`StepRunQuerySet.dispatch`). A run's step rows are written only
-        under its lock, so the note is exact.
+        The outermost scope owns one dispatch for all its nested run locks.
+        A failed nested scope restores the snapshot before its savepoint.
         """
         held = _held_runs.get()
         outermost = held is None
         if held is None:
             held = {}
-            token = _held_runs.set(held)
-        else:
-            token = None
         previous = held.copy()
+        steps = apps.get_model("workflows", "StepRun").objects
         try:
-            with transaction.atomic():
+            with transaction.atomic(), ExitStack() as scope:
+                if outermost:
+                    # Commit callbacks may acquire a run lock in their own transaction.
+                    scope.callback(_held_runs.reset, _held_runs.set(held))
                 with system_context(reason="workflows.lock_run"), (
                     database_timeout(timeout, setting="lock_timeout") if timeout is not None else nullcontext()
                 ), (transaction.atomic() if timeout is not None else nullcontext()):
                     run = self.filter(pk=run_id).lock_if_supported(no_key=True, skip_locked=skip_locked).first()
-                if run is not None and run.pk not in held:
-                    steps = apps.get_model("workflows", "StepRun")._base_manager
-                    held[run.pk] = dict(
-                        steps.filter(run_id=run.pk, status=StepRunStatus.READY).values_list("pk", "dispatched_at"),
-                    )
-                try:
-                    yield run
-                finally:
-                    if outermost and held:
-                        ids = sorted(held)
-                        delivered = {pk: stamp for rows in held.values() for pk, stamp in rows.items()}
-                        transaction.on_commit(
-                            lambda: apps.get_model("workflows", "StepRun").objects.filter(
-                                run_id__in=ids,
-                            ).dispatch(delivered),
-                            robust=True,
+                    if run is not None and run.pk not in held:
+                        held[run.pk] = dict(steps.filter(run_id=run.pk).ready_stamps())
+                yield run
+                if outermost and held:
+                    snapshots = {pk: stamp for rows in held.values() for pk, stamp in rows.items()}
+                    with system_context(reason="workflows.lock_run.deliveries"):
+                        ready = tuple(
+                            (pk, stamp) for pk, stamp in steps.filter(run_id__in=sorted(held))
+                            .ready_for_delivery().ready_stamps()
+                            if snapshots.get(pk) != stamp
                         )
+                    if ready:
+                        transaction.on_commit(lambda: get_scheduler().dispatch(ready), robust=True)
         except BaseException:
             held.clear()
             held.update(previous)
             raise
-        finally:
-            if token is not None:
-                _held_runs.reset(token)
 
     @contextmanager
     def lock_owned_runs(
@@ -1034,7 +1003,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 ) for row in reused])
             with self.lock_run(run.pk) as locked:
                 locked.admit_subject()
-                runner.advance(locked)
+                executor.advance(locked)
                 if locked.status == RunStatus.RUNNING:
                     notify_run_state_after_commit(
                         type(locked), run_id=locked.pk, previous_status=None,
@@ -1268,8 +1237,7 @@ class StepWatchManager[T: StepWatch](AngeeHistoryManager[T]):
                 if rows.select_for_update(no_key=True, of=row_lock_paths(model)).first() is None:
                     return
                 if self.filter(**target.lookups(self.model, "record")).update(pending=True):
-                    payload = {"content_type_id": target.content_type.pk, "object_id": target.object_id}
-                    enqueue_task("workflows.wake_records", kwargs=payload, robust=True)
+                    get_scheduler().wake_records(target.content_type.pk, target.object_id)
         except Exception:
             logger.exception("Workflow watch capture failed.")
 
@@ -1344,77 +1312,67 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         """Clear the companion columns shared by every non-waiting transition."""
         return {"waiting_kind": None, "wait_reason": "", "wake_at": None, "deadline_at": None, "updated_at": Now()}
 
-    def dispatch(self, delivered: Mapping[int, datetime] | None = None) -> None:
-        """Send the ready rows that have no live copy; a copy stays executable while its step may still wait for it.
+    def _with_delivery_stamp(self) -> Self:
+        """Keep the database's stamp text across selection and reservation.
 
-        ``delivered`` holds the delivery stamps a lock scope found on its runs'
-        ready rows (:meth:`WorkflowRunQuerySet.lock_run`). A row still ready under
-        the stamp the scope found was sent by whoever made it ready; a row that is
-        new, or whose stamp changed, the scope made ready itself, and it is sent
-        under the stamp that made it ready. A scope that merely passes by sends a
-        row again only once its copy is older than one recovery interval, with a
-        fresh stamp: that refreshes a backlogged copy without spending the tick's
-        allowance, and keeps a run of many ready rows from being sent whole at
-        every step that settles. Without ``delivered`` every ready row is sent
-        with a fresh stamp.
-
-        Replacement admission (``undispatched``) recovers a lost copy after one
-        recovery interval, but an earlier copy keeps its place in the FIFO queue:
-        a copy expires only after the step's whole redelivery allowance plus one
-        recovery interval, which covers the tick period and a worker clock running
-        ahead of the database ``dispatched_at``. The claim fences the overlap.
+        SQLite's Now() stores milliseconds. A round trip through a Python
+        datetime can bind six fractional digits and miss the same stored value.
         """
-        recovery = timedelta(seconds=DISPATCH_RECOVERY_SECONDS)
-        lifetime = recovery * (settings.ANGEE_WORKFLOW_MAX_DISPATCHES + 1)
-        with transaction.atomic(), system_context(reason="workflows.dispatch"):
-            ready = self.filter(status=StepRunStatus.READY).exclude(run__status__in=RunStatus.terminal_values())
-            selected = ready.order_by("pk").lock_if_supported(no_key=True, skip_locked=True).annotate(
-                _overdue=ExpressionWrapper(Q(dispatched_at__lte=Now() - recovery), output_field=BooleanField()),
-            )
-            stale: list[int] = []
-            made_ready: list[int] = []
-            for pk, stamp, overdue in selected.values_list("pk", "dispatched_at", "_overdue"):
-                if overdue or delivered is None:
-                    stale.append(pk)
-                elif delivered.get(pk) != stamp:
-                    made_ready.append(pk)
-            if stale:
-                ready.filter(pk__in=stale).update(dispatched_at=Now(), updated_at=Now())
-            deliveries = ready.filter(pk__in=[*stale, *made_ready]).order_by("pk").values_list("pk", "dispatched_at")
-            for pk, dispatched_at in deliveries:
-                enqueue_task("workflows.execute", kwargs={"step_run_id": pk}, expires=dispatched_at + lifetime)
+        return self.annotate(_delivery_stamp=Cast("dispatched_at", CharField()))
 
-    def return_delivery(self) -> int:
-        """Say that a ready row's copy was used up without running it, so the next dispatch sends another.
+    def ready_stamps(self) -> Any:
+        """Project READY identifiers and stamps in deterministic order."""
+        return self.filter(status=StepRunStatus.READY)._with_delivery_stamp().order_by("pk").values_list(
+            "pk", "_delivery_stamp",
+        )
 
-        A copy that finds its run at work elsewhere does not wait for it. It
-        back-dates the row's delivery by one recovery interval: whoever holds the
-        run sends the row again when it commits (:meth:`dispatch`), and the tick
-        would otherwise. It waits :data:`DELIVERY_RETURN_WAIT` for the row, which
-        outlasts a dispatch that is looking at it; a row held longer is being
-        claimed and needs no other copy.
-        """
-        overdue = Now() - timedelta(seconds=DISPATCH_RECOVERY_SECONDS)
+    def ready_for_delivery(self) -> Any:
+        """Select ready rows whose runs can still accept a claim."""
+        return self.filter(status=StepRunStatus.READY).exclude(run__status__in=RunStatus.terminal_values())
+
+    def overdue_deliveries(self, age: timedelta, *, limit: int) -> tuple[tuple[int, str], ...]:
+        """Lock eligible runs before the oldest-first candidate limit is applied."""
+        locked = (
+            self.ready_for_delivery().filter(dispatched_at__lte=Now() - age)
+            .select_related("run").only("pk", "run_id", "run__status")._with_delivery_stamp()
+            .order_by("dispatched_at", "pk").lock_if_supported(of=("run",), no_key=True, skip_locked=True)
+        )
+        return tuple((row.pk, row._delivery_stamp) for row in locked[:limit])
+
+    def reserve_delivery(self, step_run_id: int, stamp: str, *, age: timedelta | None = None) -> bool:
+        """Reserve an initial send once, or advance an overdue stamp with its run locked."""
+        rows = self.ready_for_delivery()._with_delivery_stamp().filter(pk=step_run_id, _delivery_stamp=stamp)
+        values: dict[str, Any] = {"dispatches": F("dispatches") + 1}
+        if age is None:
+            rows = rows.filter(dispatches=0)
+        else:
+            rows = rows.filter(dispatched_at__lte=Now() - age)
+            values["dispatched_at"] = Now()
+        locked = rows.lock_if_supported(of=("self",), no_key=True, skip_locked=True)
+        return rows.filter(pk__in=locked.order_by().values("pk")).update(**values) == 1
+
+    @staticmethod
+    def _new_ready_stamp() -> Greatest:
+        """Change the stamp even when two writes land in the same clock tick."""
+        return Greatest(Now(), F("dispatched_at") + timedelta(microseconds=1))
+
+    def return_delivery(self, step_run_id: int, *, wait: timedelta) -> None:
+        """Mark a used-up copy under a bounded step lock so it can be sent again."""
         try:
-            # The write has a savepoint of its own: a wait that runs out aborts it, and the
-            # timeout is then restored in the transaction that set it, which is still usable.
-            with transaction.atomic(), system_context(reason="workflows.return_delivery"), database_timeout(
-                DELIVERY_RETURN_WAIT, setting="lock_timeout",
-            ), transaction.atomic():
-                return self.filter(status=StepRunStatus.READY).update(dispatched_at=overdue)
+            with transaction.atomic(), database_timeout(wait, setting="lock_timeout"), transaction.atomic():
+                self.filter(pk=step_run_id, status=StepRunStatus.READY).update(
+                    dispatched_at=self._new_ready_stamp(), dispatches=0,
+                )
         except OperationalError as error:
             if sqlstate(error) != "55P03":
                 raise
-            return 0
 
-    def count_redispatch(self) -> int:
-        """Count a tick redelivery without changing status or publishing a change."""
-        return self.filter(status=StepRunStatus.READY).update(dispatches=F("dispatches") + 1, updated_at=Now())
-
-    def claim(self, step_run: Any) -> Any:
+    def claim(self, step_run: Any, *, limits: ExecutionLimits | None = None) -> Any:
         """Claim a ready row, append its attempt and persist input before the body."""
         if not connection.in_atomic_block:
             raise RuntimeError("claim requires the caller's locked transaction.")
+        if limits is None:
+            limits = get_scheduler().execution_limits()
         values = dict(attempt=F("attempt") + 1, idempotency_token=step_run.idempotency_token or uuid4())
         acknowledged_by_id = step_run.retry_acknowledged_by_id
         changed = self.filter(pk=step_run.pk, status=StepRunStatus.READY).update(**values)
@@ -1424,15 +1382,16 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         attempt = step_run.attempts.create(
             number=step_run.attempt, page_index=step_run.page_index, acknowledged_by_id=acknowledged_by_id,
         )
-        deadline = timedelta(seconds=settings.CELERY_TASK_TIME_LIMIT)
+        deadline = limits.hard_limit
         until = attempt.started_at + deadline
         running = False
         try:
             with transaction.atomic():
                 step = step_run.step
+                step.validate_execution_timeout(limits)
                 if step.mode == StepMode.IO:
                     deadline = step.timeout
-                    until = attempt.started_at + task_time_budget()
+                    until = attempt.started_at + limits.io_budget
                 step_run.input = step_run.run.version.definition.input_for(
                     step_run.node_key, step_run.run.input, step_run.run.step_runs.all(),
                     map_index=step_run.map_index,
@@ -1541,16 +1500,16 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
 
     def to_ready(
         self, *, state: Any = None, reset_retries: bool = False,
-        acknowledged_by_id: Any = None, next_page: bool = False, reset_dispatches: bool = False,
+        acknowledged_by_id: Any = None, next_page: bool = False,
     ) -> int:
         """Wake waiting rows and clear wait/deadline state; delivery is commit-owned."""
         return self.filter(
             status__in=(StepRunStatus.WAITING, StepRunStatus.FAILED, StepRunStatus.RUNNING),
         )._write_transition(
-            **self._cleared_wait(), status=StepRunStatus.READY, dispatched_at=Now(),
+            **self._cleared_wait(), status=StepRunStatus.READY, dispatched_at=self._new_ready_stamp(),
             state=F("state") if state is None else state, retries=0 if reset_retries else F("retries"),
             outcome="", output={}, retry_acknowledged_by_id=acknowledged_by_id,
-            dispatches=0 if reset_dispatches else F("dispatches"),
+            dispatches=0,
             page_index=F("page_index") + 1 if next_page else F("page_index"),
         )
 
@@ -1595,12 +1554,6 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         return self.filter(status=StepRunStatus.WAITING, waiting_kind=WaitingKind.RUN,
                            awaited_run__status__in=RunStatus.terminal_values())
 
-    def undispatched(self) -> Any:
-        """Return ready rows whose most recent delivery is old enough to retry."""
-        return self.filter(
-            status=StepRunStatus.READY, dispatched_at__lte=Now() - timedelta(seconds=DISPATCH_RECOVERY_SECONDS),
-        )
-
     def expired(self) -> Any:
         """Return committed claims whose database deadline has expired."""
         return self.filter(status=StepRunStatus.RUNNING, deadline_at__lt=Now())
@@ -1608,6 +1561,10 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
 
 class StepAttemptQuerySet[T: StepAttempt](AngeeQuerySet[T]):
     """Own the one-way closure of an execution attempt."""
+
+    def mark_effect_started(self) -> int:
+        """Retain when a live attempt first reaches a possible external effect."""
+        return self.filter(effect_started_at__isnull=True).update(effect_started_at=Now(), updated_at=Now())
 
     def close(self, result: str, error: str = "", stacktrace: str = "") -> int:
         """Close unfinished attempts once, sanitizing their diagnostic columns."""
@@ -1656,9 +1613,8 @@ class StepRunManager[T: StepRun](_StepRunManagerBase[T]):
                     raise ValidationError("Retry requires accepting a possible duplicate effect.")
                 steps.filter(pk=current.pk).to_ready(
                     acknowledged_by_id=actor_user_id(to_subject_ref(actor)) if accept_duplicate else None,
-                    reset_dispatches=True,
                 )
                 run.reopen()
-                runner.advance(run)
+                executor.advance(run)
                 current.refresh_from_db()
                 return current.with_actor(actor)

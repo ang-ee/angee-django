@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from django.apps import apps
 from django.db import connection
-from django.db.models import Prefetch
+from django.db.models import F, Prefetch
 from django.test.utils import CaptureQueriesContext
 from rebac import system_context
 
@@ -18,6 +18,7 @@ from angee.messaging.testing.fixtures import part_tree as part_tree
 File = apps.get_model("storage", "File")
 Message = apps.get_model("messaging", "Message")
 Part = apps.get_model("messaging", "Part")
+Fragment = apps.get_model("messaging", "Fragment")
 
 
 @pytest.mark.parametrize("prefetched", [False, True])
@@ -125,10 +126,8 @@ def test_part_queries_never_follow_cross_message_parent_edges(
 
 
 @pytest.mark.parametrize("prefetched", [False, True])
-def test_part_ties_cycles_and_orphan_components_have_deterministic_order(
-    db: None, prefetched: bool
-) -> None:
-    """Sibling sqids break ties, and rootless cycles remain finite and visible."""
+def test_part_ties_cycles_and_orphan_components_have_deterministic_order(db: None, prefetched: bool) -> None:
+    """Sibling primary keys break ties, and rootless cycles remain finite and visible."""
 
     del db
     with system_context(reason="messaging cyclic part setup"), mute_changes():
@@ -149,12 +148,13 @@ def test_part_ties_cycles_and_orphan_components_have_deterministic_order(
             ).get(pk=message.pk)
     assert Part.objects.reading_order_for_message(message) == [
         root,
-        *sorted((left, right), key=lambda part: str(part.sqid)),
+        left,
+        right,
         second,
         first,
         alone,
     ]
-    assert Part.objects.children_for_message(message, root.pk) == sorted((left, right), key=lambda part: str(part.sqid))
+    assert Part.objects.children_for_message(message, root.pk) == [left, right]
     assert Part.objects.ancestors_for_message(message, first.pk) == [second]
     assert Part.objects.descendants_for_message(message, first.pk) == [second]
     assert Part.objects.ancestors_for_message(message, alone.pk) == []
@@ -290,3 +290,33 @@ def test_attach_file_appends_one_part_per_file_and_returns_it_again(
         "body",
     )
     assert attached.created_by_id == message.created_by_id
+
+
+def test_plain_body_expression_matches_message_reader_across_orphans_cycles_and_roles(db):
+    with system_context(reason="test.messaging.body_projection"), mute_changes():
+        message = Message.objects.create()
+        other = Message.objects.create()
+        foreign = Part.objects.create(message=other)
+        root = Part.objects.create(message=message, type="multipart/mixed", position=5)
+        first = Part.objects.create(message=message, parent=root, fragment=Fragment.objects.upsert(text="First"))
+        Part.objects.create(message=message, parent=root, fragment=Fragment.objects.upsert(text="Second"))
+        Part.objects.create(
+            message=message, parent=root, fragment=Fragment.objects.upsert(text="HTML"), type="text/html"
+        )
+        Part.objects.create(
+            message=message,
+            role=Part.PartRole.QUOTED,
+            fragment=Fragment.objects.upsert(text="Quoted elsewhere"),
+        )
+        orphan = Part.objects.create(message=message, parent=foreign, fragment=Fragment.objects.upsert(text="Orphan"))
+        Part.objects.create(message=message, parent=orphan, fragment=Fragment.objects.upsert(text="Under orphan"))
+        cycle = Part.objects.create(message=message, fragment=Fragment.objects.upsert(text="Cycle"))
+        Part.objects.filter(pk=cycle.pk).update(parent_id=cycle.pk)
+
+        rows = Message.objects.annotate(body=Part.objects.plain_body_expression(F("pk")))
+        assert rows.get(pk=message.pk).body == Part.objects.plain_body_text(message)
+        assert rows.get(pk=other.pk).body == ""
+        assert "HTML" not in rows.get(pk=message.pk).body
+        assert "Quoted elsewhere" not in rows.get(pk=message.pk).body
+        Part.objects.filter(pk=first.pk).delete()
+        assert rows.get(pk=message.pk).body == Part.objects.plain_body_text(message)

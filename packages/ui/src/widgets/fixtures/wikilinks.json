@@ -1,0 +1,100 @@
+[
+  {
+    "markdown": "[[A *Great* Guide]]",
+    "links": [
+      {
+        "title": "A *Great* Guide",
+        "label": "A *Great* Guide",
+        "display": ""
+      }
+    ]
+  },
+  {
+    "markdown": "[[Guide|*italic*]]",
+    "links": [
+      {
+        "title": "Guide",
+        "label": "*italic*",
+        "display": "*italic*"
+      }
+    ]
+  },
+  {
+    "markdown": "[[Guide|]]",
+    "links": [
+      {
+        "title": "Guide",
+        "label": "Guide",
+        "display": ""
+      }
+    ]
+  },
+  {
+    "markdown": "> - [[Guide#A heading|Quoted label]]",
+    "links": [
+      {
+        "title": "Guide",
+        "fragment": "A heading",
+        "label": "Quoted label",
+        "display": "Quoted label"
+      }
+    ]
+  },
+  {
+    "markdown": "[[R&amp;D|Plan &amp; review]] and [[R\\&amp;D|Plan \\&amp; review]]",
+    "links": [
+      {
+        "title": "R&D",
+        "label": "Plan & review",
+        "display": "Plan & review"
+      },
+      {
+        "title": "R&amp;D",
+        "label": "Plan &amp; review",
+        "display": "Plan &amp; review"
+      }
+    ]
+  },
+  {
+    "markdown": "Escaped \\[[Guide]] and &lbrack;[Guide]] and `[[Guide]]`.",
+    "links": []
+  },
+  {
+    "markdown": "[see [[Guide]]](https://example.org)\n\n[see [[Other]]][external]\n\n[external]: https://example.net",
+    "links": []
+  },
+  {
+    "markdown": "A wiki token cannot span [[multiple\nlines]].",
+    "links": []
+  },
+  {
+    "markdown": "[[Guide]](https://example.org/inline)",
+    "links": [],
+    "nativeLinks": [
+      {
+        "href": "https://example.org/inline",
+        "label": "[Guide]"
+      }
+    ]
+  },
+  {
+    "markdown": "[[Guide]][reference]\n\n[reference]: https://example.org/reference",
+    "links": [],
+    "nativeLinks": [
+      {
+        "href": "https://example.org/reference",
+        "label": "[Guide]"
+      }
+    ]
+  },
+  {
+    "markdown": "[[Guide]](unfinished",
+    "links": [
+      {
+        "title": "Guide",
+        "label": "Guide",
+        "display": ""
+      }
+    ]
+  }
+]

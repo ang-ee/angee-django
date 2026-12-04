@@ -8,7 +8,13 @@ keeps the load-bearing decisions and the deferred follow-ups that outlive the
 working plans that produced them. Principles live in `docs/`; concrete contracts
 live in code docstrings.
 
-## Unreleased — shared addon contracts, native embeddings and graph retrieval
+## Unreleased — shared addon contracts, native embeddings and passage search
+
+- `angee.knowledge_graph_pgvector` retires derived graph storage and extends
+  passage and embedding search to Messaging and Parties.
+  **Upgrade:** archive the database and copy the native templates for your
+  [retained schema](src/angee/knowledge_graph_pgvector/README.md#database-and-migration-ownership)
+  before running the host's `makemigrations` and `migrate`.
 
 - `@angee/decisions`: **A dependent narrows the decisions inbox and adds to
   its toolbar.** A mounted inbox took only its menu's static view, so an app

@@ -264,6 +264,10 @@ def test_public_resource_metadata_converts_related_parties_surfaces() -> None:
         "id",
         "party",
         "label",
+        "street",
+        "city",
+        "region",
+        "postal_code",
         "created_at",
     }
     assert address.create_fields[0] == "party"

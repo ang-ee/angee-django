@@ -23,7 +23,19 @@ from dataclasses import dataclass
 from datetime import datetime
 from itertools import groupby, islice
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Protocol, Self, TypedDict, cast, overload
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    ClassVar,
+    Literal,
+    NotRequired,
+    Protocol,
+    Self,
+    TypedDict,
+    cast,
+    overload,
+)
 
 import yaml
 from acp.schema import ToolCall
@@ -205,6 +217,7 @@ class InferenceDeploymentIdentity(TypedDict):
     backend: str
     native_model: str
     endpoint: str
+    embedding_task_prefixes: NotRequired[dict[EmbedInputType, str]]
 
 
 class MCPPlacement(models.TextChoices):
@@ -771,18 +784,23 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
             provider: Any = self.provider
             return provider.backend.request_error_types()
 
-    def deployment_identity(self) -> InferenceDeploymentIdentity:
-        """Return the non-secret endpoint binding used by role approval policy."""
+    def deployment_identity(self, *, include_embedding_input: bool = False) -> InferenceDeploymentIdentity:
+        """Return the approval binding, optionally including preparation for vector reuse."""
 
         provider: Any = self.provider
         backend = provider.backend
-        return {
+        identity: InferenceDeploymentIdentity = {
             "model": str(self.sqid),
             "provider": str(provider.sqid),
             "backend": str(provider.backend_class),
             "native_model": backend.native_model_handle(self.provider_model_name),
             "endpoint": backend.endpoint,
         }
+        if include_embedding_input and self.model_use == InferenceModelUse.EMBEDDING:
+            prefixes = backend.embedding_task_prefixes(self.provider_model_name)
+            if prefixes:
+                identity["embedding_task_prefixes"] = prefixes
+        return identity
 
     @staticmethod
     def approvals_for(role: str) -> tuple[InferenceDeploymentApproval, ...] | None:

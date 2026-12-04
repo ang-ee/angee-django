@@ -133,16 +133,16 @@ class NexusQuery:
         depth: int = 1,
         limit: int = 60,
     ) -> PartyGraphPayload:
-        """Delegate a bounded actor-scoped graph traversal to the Tie collection."""
+        """Delegate a bounded graph traversal from the actor's canonical root catalogue."""
 
         if (root_id is None) == (circle_id is None):
             raise ValueError("party_graph requires exactly one root_id or circle_id")
-        party = Party.objects.all().scoped().from_public_id(str(root_id)) if root_id is not None else None
-        circle = Circle.objects.all().scoped().from_public_id(str(circle_id)) if circle_id is not None else None
-        if root_id is not None and party is None:
-            raise ValueError("party not found")
-        if circle_id is not None and circle is None:
-            raise ValueError("circle not found")
+        party = require_instance_for_id(
+            Party, root_id, queryset=Party.objects.canonical().scoped(), not_found="party not found",
+        ) if root_id is not None else None
+        circle = require_instance_for_id(
+            Circle, circle_id, queryset=Circle.objects.all().scoped(), not_found="circle not found",
+        ) if circle_id is not None else None
         graph = Tie.objects.party_graph(
             root=party,
             circle=circle,

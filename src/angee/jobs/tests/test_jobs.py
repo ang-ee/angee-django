@@ -307,9 +307,10 @@ def test_addons_own_their_periodic_celery_schedules() -> None:
 
     from angee.integrate.autoconfig import SETTINGS as INTEGRATE_SETTINGS
     from angee.workflows.autoconfig import SETTINGS as WORKFLOW_SETTINGS
+    from angee.workflows.autoconfig import settings as workflow_settings
 
     integrate_schedule = INTEGRATE_SETTINGS["CELERY_BEAT_SCHEDULE:append"]
-    workflow_schedule = WORKFLOW_SETTINGS["CELERY_BEAT_SCHEDULE:append"]
+    workflow_schedule = workflow_settings(WORKFLOW_SETTINGS)["CELERY_BEAT_SCHEDULE:append"]
     assert isinstance(integrate_schedule, dict)
     assert isinstance(workflow_schedule, dict)
 

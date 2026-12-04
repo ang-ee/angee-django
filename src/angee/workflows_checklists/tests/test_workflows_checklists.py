@@ -24,6 +24,7 @@ from django.test.utils import CaptureQueriesContext
 from rebac import (
     RelationshipTuple,
     actor_context,
+    current_actor,
     current_evaluator,
     system_context,
     to_object_ref,
@@ -192,24 +193,26 @@ def test_a_refresh_starts_one_run_for_the_record_as_the_workflow_principal(world
     assert len(_runs(survey)) == 1
 
 
-def test_a_refresh_reads_as_the_principal_inside_one_evaluator_scope(
-    world: Any, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_refresh_reads_as_the_principal_inside_one_evaluator_scope(world: Any) -> None:
     """The task that refreshes has no scope, so the refresh opens the one its permission reads share."""
 
     survey = world.survey()
+    principal = to_subject_ref(world.workflow.user)
     seen: list[Any] = []
-    manager = type(ChecklistResult.objects)
-    can_record = manager.can_record
 
-    def asked(self: Any, record: Any) -> bool:
-        seen.append(current_evaluator())
-        return bool(can_record(self, record))
+    def observe(execute: Any, sql: str, params: Any, many: bool, context: Any) -> Any:
+        if current_actor() == principal and sql.lstrip().upper().startswith("SELECT"):
+            seen.append(current_evaluator())
+        return execute(sql, params, many, context)
 
-    monkeypatch.setattr(manager, "can_record", asked)
     assert current_evaluator() is None
-    _refresh(world, survey)
-    assert seen and seen[0] is not None and len(_runs(survey)) == 1
+    with connection.execute_wrapper(observe):
+        _refresh(world, survey)
+    assert current_evaluator() is None
+    assert seen and seen[0] is not None
+    assert all(evaluator is seen[0] for evaluator in seen)
+    (run,) = _runs(survey)
+    assert run.run_as_id == world.workflow.user_id
 
 
 def test_asking_for_a_refresh_sends_one_task_after_commit(world: Any) -> None:
@@ -1215,20 +1218,20 @@ def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was
     assert [run.status for run in _runs(survey)] == [RunStatus.RUNNING]
 
 
-def test_a_refresh_with_no_run_to_end_or_start_takes_no_lock_and_reads_no_history(
-    world: Any, monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_a_refresh_with_no_run_to_end_or_start_takes_no_lock_and_reads_no_history(world: Any) -> None:
     survey = world.survey(owner_name="Harbour Board")
     _refresh(world, survey)
     _execute(world, survey)
 
-    def unexpected(record: Any) -> list[int]:
-        raise AssertionError(f"Nothing is to do for {record}.")
-
-    monkeypatch.setattr(refresh_module, "_refresh", unexpected)
-    # The record's refresh lock is held here: a refresh that asked for it would be refused.
-    with task_lock(record_lock_key(Survey._meta.label_lower, survey.pk, "checklist")):
-        _refresh(world, survey)
+    # Blocking reacquisition of the same refresh lock would be refused.
+    key = record_lock_key(Survey._meta.label_lower, survey.pk, "checklist")
+    with task_lock(key) as acquired:
+        assert acquired
+        with CaptureQueriesContext(connection) as queries:
+            _refresh(world, survey)
+    # The due selector reads open runs in its survey query; no separate history lookup follows.
+    (statement,) = (query["sql"] for query in queries if WorkflowRun._meta.db_table in query["sql"])
+    assert Survey._meta.db_table in statement
     assert len(_runs(survey)) == 1
 
 

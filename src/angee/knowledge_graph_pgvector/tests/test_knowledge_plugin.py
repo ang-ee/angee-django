@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import importlib
 from typing import cast
+from unittest.mock import Mock
 
 import pytest
 from django.apps import apps
+from django.core.exceptions import ValidationError
+from django.db import connection
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
 from graphql import GraphQLObjectType
@@ -35,7 +38,12 @@ Vault = apps.get_model("knowledge", "Vault")
 def _merged_schemas() -> GraphQLSchemas:
     return GraphQLSchemas(
         [
-            SchemaAddon({"public": {key: tuple(module.schemas["public"].get(key, ())) for key in SCHEMA_PART_KEYS}})
+            SchemaAddon(
+                {
+                    schema: {key: tuple(module.schemas[schema].get(key, ())) for key in SCHEMA_PART_KEYS}
+                    for schema in ("public", "console")
+                }
+            )
             for module in (knowledge_schema, plugin_schema)
         ]
     )
@@ -81,11 +89,38 @@ def test_related_pages_and_vault_model_extend_the_knowledge_schema():
     schema = _merged_schemas().graphql_schema("public")
     assert "related_pages" not in cast(GraphQLObjectType, schema.type_map["PageType"]).fields
     assert "embedding_model" in cast(GraphQLObjectType, schema.type_map["VaultType"]).fields
-    assert {"extraction_model", "graph_entity_kinds"} <= cast(
-        GraphQLObjectType, schema.type_map["VaultType"]
-    ).fields.keys()
     assert {"search_pages", "search_passages", "related_pages"} <= schema.query_type.fields.keys()
     assert "semantic_search" not in schema.query_type.fields
+    assert "search_sources" not in schema.query_type.fields
+    console = _merged_schemas().graphql_schema("console")
+    assert "search_sources" in console.query_type.fields
+
+
+@pytest.mark.skipif(connection.vendor != "sqlite", reason="SQLite has no vector storage")
+def test_sqlite_refuses_search_selection_and_reports_unavailable_search(db, monkeypatch):
+    for label in ("messaging.Channel", "parties.Party"):
+        selected = apps.get_model(label)(search_index_enabled=True)
+        with pytest.raises(ValidationError) as raised:
+            selected.clean()
+        assert "PostgreSQL" in raised.value.message_dict["search_index_enabled"][0]
+
+    send = Mock()
+    monkeypatch.setattr("angee.knowledge_graph_pgvector.managers.enqueue_task", send)
+    assert apps.get_model("knowledge_graph_pgvector", "Passage").objects.reconcile() == 0
+    send.assert_not_called()
+
+    schema = _merged_schemas().build("console")
+    result = result_data(execute_schema(
+        schema,
+        '{ search_sources(query: "probe") { hits { id } truncated failures { backend arm message } } }',
+        {},
+        user=create_user("sqlite-search-owner"),
+    ))["search_sources"]
+    assert result["hits"] == []
+    assert result["truncated"] is False
+    (failure,) = result["failures"]
+    assert (failure["backend"], failure["arm"]) == ("pgvector", "database")
+    assert "PostgreSQL" in failure["message"]
 
 
 @pytest.fixture
@@ -99,7 +134,15 @@ def test_related_pages_tool_compiles_with_bounded_inputs():
     server = FastMCP(name="test-knowledge-pgvector")
     plugin_mcp_tools.register(server)
     tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
-    assert set(tools) == {"related_pages"}
+    assert set(tools) == {"related_pages", "search_sources"}
+    search_tool = tools["search_sources"]
+    assert search_tool.annotations.readOnlyHint is True
+    assert set(search_tool.parameters["properties"]) == {"query", "first"}
+    assert "search_sources(first: $first, query: $query)" in search_tool.document
+    assert search_tool.parameters["required"] == ["query"]
+    assert search_tool._variables({"query": "knowledge storage"})["first"] == DEFAULT_QUERY_LIMIT
+    with pytest.raises(ToolError, match="must not exceed"):
+        search_tool._variables({"query": "knowledge storage", "first": MAX_QUERY_LIMIT + 1})
     tool = tools["related_pages"]
     assert tool.annotations.readOnlyHint is True
     assert set(tool.parameters["properties"]) == {"page", "first"}

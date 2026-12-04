@@ -25,7 +25,8 @@
       REDIS_URL: "{{ redis_url }}"
       CACHE_URL: "{{ redis_url }}"
       CELERY_BROKER_URL: "{{ celery_broker_url }}"
-{% if mailpit_smtp_url %}      ANGEE_MAILPIT_SMTP_URL: "{{ mailpit_smtp_url }}"
+{% if workflow_queue %}      ANGEE_WORKFLOW_QUEUE: "{{ workflow_queue }}"
+{% endif %}{% if mailpit_smtp_url %}      ANGEE_MAILPIT_SMTP_URL: "{{ mailpit_smtp_url }}"
 {% endif %}{% if public_origin %}      ANGEE_PUBLIC_ORIGIN: "{{ public_origin }}"
 {% endif %}{% if ingress_domain_value == "localhost" %}{% else %}{% if effective_serve_mode == "production" %}      # A public production host overrides the project's development defaults: no
       # debug pages, and only its own names (plus the compose-internal ones the MCP

@@ -15,14 +15,14 @@ from rebac.resources import model_resource_type
 
 from angee.base.signals import connect_for_models
 from angee.decisions.signals import decision_answered
-from angee.jobs.enqueue import enqueue_task
+from angee.workflows.scheduling import get_scheduler
 
 logger = logging.getLogger(__name__)
 
 
 def wake_decision(sender: Any, *, decision: Any, **kwargs: Any) -> None:
     """Enqueue the wake once the verdict commits; the worker wakes the waiting step."""
-    enqueue_task("workflows.wake_decisions", kwargs={"decision_id": decision.pk}, robust=True)
+    get_scheduler().wake_decisions(decision.pk)
 
 
 def deactivate_workflow_principal(sender: Any, *, instance: Any, **kwargs: Any) -> None:

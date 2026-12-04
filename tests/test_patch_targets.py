@@ -13,7 +13,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_ROOTS = (ROOT / "tests", *sorted((ROOT / "src/angee").glob("*/tests")))
-RUNNER_MODULES = ("angee.workflows.runner",)
+RUNNER_MODULES = ("angee.workflows.runner", "angee.workflows.execution")
+RUNNER_EXPORTS = (*RUNNER_MODULES, "angee.workflows.runner.Runner", "angee.workflows.runner.runner",
+                  "angee.workflows.execution.WorkflowExecutor", "angee.workflows.execution.executor")
 ALLOWED = {
     # The ACP adapter's sync-to-async persistence boundary: one test fails a
     # follower read there, one measures each follower read's queries per thread.
@@ -53,10 +55,10 @@ def _runner_aliases(tree: ast.Module) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom) and node.module:
             for alias in node.names:
-                if f"{node.module}.{alias.name}" in RUNNER_MODULES:
+                if f"{node.module}.{alias.name}" in RUNNER_EXPORTS:
                     aliases.add(alias.asname or alias.name)
         elif isinstance(node, ast.Import):
-            aliases.update(alias.asname or alias.name for alias in node.names if alias.name in RUNNER_MODULES)
+            aliases.update(alias.asname or alias.name for alias in node.names if alias.name in RUNNER_EXPORTS)
     return aliases
 
 
