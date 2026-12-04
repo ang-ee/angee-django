@@ -21,13 +21,14 @@ from rebac import (
     to_subject_ref,
 )
 from rebac.actors import is_sudo
-from rebac.models import active_relationship_model
+from rebac.models import PermissionAuditEvent, active_relationship_model
 from rebac.relationships import delete_relationship
 from tests.mtidemo.models import MtiParent, TypedCaptureChild, UntypedCaptureParent
 
 from angee.base.fields.implementation import impl_choices_enum
 from angee.base.querysets import row_lock_paths
 from angee.base.testing.packages import make_addon
+from angee.base.testing.queries import statement_startswith
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.deletion import delete_by_public_id
 from angee.graphql.node import AngeeNode
@@ -530,13 +531,32 @@ def test_watch_capture_failure_preserves_the_native_save(trigger_setup, monkeypa
     def fail(*args, **kwargs):
         raise IntegrityError("watch capture failed")
 
-    monkeypatch.setattr(StepWatch.objects, "record_change", fail)
+    monkeypatch.setattr(StepWatch.objects, "record_changes", fail)
     with transaction.atomic(), actor_context(actor):
         record.name = "Retained despite capture failure"
         record.save()
         assert Vault.objects.filter(pk=record.pk, name=record.name).exists()
     assert not TriggerEvent.system_queryset().exists()
     assert "Workflow source capture failed" in caplog.text
+
+
+def test_watch_audit_failure_preserves_the_source_and_trigger_event(trigger_setup, caplog):
+    """Watch capture owns its audit write and leaves sibling admission intact."""
+    actor, _, record, trigger = trigger_setup
+    Trigger.objects.enable(trigger, actor=actor)
+
+    def fail_audit(execute, sql, params, many, context):
+        if (statement_startswith(sql, f'INSERT INTO "{PermissionAuditEvent._meta.db_table}"')
+                and "workflows.watch_capture" in (params or ())):
+            return execute("SELECT missing_watch_audit_column", None, many, context)
+        return execute(sql, params, many, context)
+
+    with transaction.atomic(), actor_context(actor), connection.execute_wrapper(fail_audit):
+        record.name = "Retained after watch audit failure"
+        record.save(update_fields=("name",))
+        assert Vault.objects.filter(pk=record.pk, name=record.name).exists()
+    assert TriggerEvent.system_queryset().filter(trigger=trigger, record_object_id=record.pk).exists()
+    assert "Workflow watch capture failed" in caplog.text and "missing_watch_audit_column" in caplog.text
 
 
 @pytest.mark.parametrize("model_label", ["workflows.workflow", "decisions.decision", "auth.user"])
