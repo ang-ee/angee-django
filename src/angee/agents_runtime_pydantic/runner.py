@@ -1,4 +1,4 @@
-"""pydantic-ai implementation of the runtime-neutral persisted session runner."""
+"""pydantic-ai implementations of the runtime-neutral session runner and one-shot call runner."""
 
 from __future__ import annotations
 
@@ -32,15 +32,16 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models import Model, ModelRequestContext
-from pydantic_ai.output import OutputSpec
+from pydantic_ai.output import OutputSpec, StructuredDict
 from pydantic_ai.settings import ModelSettings
-from pydantic_ai.usage import UsageLimits
+from pydantic_ai.usage import RunUsage, UsageLimits
 from rebac import system_context
 
 from angee.agents.backends import InferenceBackend
 from angee.agents.context import render_view_context
 from angee.agents.models import InferenceModel, normalize_inference_usage
 from angee.agents.runners import SessionRunner, SessionUpdateSink, TurnOutcome
+from angee.agents.runtimes import CallOutcome, CallRunner
 from angee.agents_runtime_pydantic.acp import (
     BufferedToolUpdates,
     approval_requests,
@@ -102,15 +103,7 @@ class PydanticAISessionRunner(SessionRunner):
                 return TurnOutcome(kind="failed", error=_DEFERRED_REPLAY_ERROR)
         toolsets = toolsets_for_session(session)
         inference_model = agent.inference_model(model)
-        requested: ModelSettings = {"thinking": False} if bounded else {}
-        model_settings = model.provider.backend.request_settings(requested) if model is not None else None
-        if bounded:
-            model_settings = model_settings or {}
-            model_settings["max_tokens"] = min(
-                model_settings.get("max_tokens") or MAX_RESTRICTED_OUTPUT_TOKENS,
-                model.max_output_tokens or MAX_RESTRICTED_OUTPUT_TOKENS,
-                MAX_RESTRICTED_OUTPUT_TOKENS,
-            )
+        model_settings = _model_settings(model, bounded=bounded)
         limits = _usage_limits(bounded=bounded)
         deferred = _deferred_tool_results(deferred_results)
         prompt: str | list[str] | None = None
@@ -234,6 +227,65 @@ class PydanticAISessionRunner(SessionRunner):
             for update in updates_for_part(TextPart(outcome.text)):
                 await sync_to_async(emit, thread_sensitive=True)(update)
         return outcome
+
+
+class PydanticAICallRunner(CallRunner):
+    """Ask the agent's bound model once for one object under a JSON schema, with no tools."""
+
+    def run_call(self, agent: Any, prompt: str, *, output_schema: dict[str, Any], deadline: float) -> CallOutcome:
+        """Bind the agent's model, make exactly one request and turn its failures into a public reason.
+
+        ``StructuredDict`` checks only that the answer is an object; the caller
+        validates it against ``output_schema``. Usage is recorded for every
+        request made, including an answer the caller later rejects.
+        """
+
+        model = agent.model
+        inference_model = agent.inference_model(model)
+        failures = model.request_error_types()
+        usage = RunUsage()
+        try:
+            output = async_to_sync(self._run_async)(
+                prompt=prompt,
+                instructions=agent.instructions.strip(),
+                inference_model=inference_model,
+                output_schema=output_schema,
+                model_settings=_model_settings(model, bounded=agent.runtime_backend.bounded_chat),
+                usage=usage,
+                deadline=deadline,
+            )
+        except TimeoutError:
+            return CallOutcome(error="The agent call exceeded its time limit.")
+        except UsageLimitExceeded:
+            return CallOutcome(error="The model did not answer within one request.")
+        except failures as error:
+            diagnostic = InferenceBackend.failure_diagnostic(error, transient=model.is_transient_error(error))
+            return CallOutcome(error=diagnostic.message)
+        finally:
+            model.record_usage(usage, operation="agent_call", role=agent.runtime_backend.inference_approval_role or "")
+        return CallOutcome(output=output)
+
+    @staticmethod
+    async def _run_async(
+        *,
+        prompt: str,
+        instructions: str,
+        inference_model: AbstractAsyncContextManager[Model],
+        output_schema: dict[str, Any],
+        model_settings: ModelSettings | None,
+        usage: RunUsage,
+        deadline: float,
+    ) -> dict[str, Any]:
+        async with asyncio.timeout(deadline - monotonic()), inference_model as model:
+            agent: Agent[None, dict[str, Any]] = Agent(
+                model=model,
+                model_settings=model_settings,
+                instructions=instructions,
+                output_type=StructuredDict(output_schema),
+                retries=0,
+            )
+            result = await agent.run(prompt, usage_limits=UsageLimits(request_limit=1), usage=usage)
+        return result.output
 
 
 @dataclasses.dataclass
@@ -392,6 +444,23 @@ def _without_binary_content(value: Any) -> Any:
         }
         return dataclasses.replace(value, **updates)
     return value
+
+
+def _model_settings(model: InferenceModel | None, *, bounded: bool) -> ModelSettings | None:
+    """Return the provider's request settings; a bounded runtime turns thinking off and caps output."""
+
+    if model is None:
+        return None
+    requested: ModelSettings = {"thinking": False} if bounded else {}
+    settings = model.provider.backend.request_settings(requested)
+    if bounded:
+        settings = settings or {}
+        settings["max_tokens"] = min(
+            settings.get("max_tokens") or MAX_RESTRICTED_OUTPUT_TOKENS,
+            model.max_output_tokens or MAX_RESTRICTED_OUTPUT_TOKENS,
+            MAX_RESTRICTED_OUTPUT_TOKENS,
+        )
+    return settings
 
 
 def _usage_limits(*, bounded: bool = False) -> UsageLimits:

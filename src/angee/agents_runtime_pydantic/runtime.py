@@ -7,13 +7,14 @@ from angee.integrate.credentials import CredentialKind
 
 
 class PydanticAIRuntime(AgentRuntime):
-    """Run persisted chat turns inside the task worker with pydantic-ai."""
+    """Run persisted chat turns and one-shot agent calls inside the worker with pydantic-ai."""
 
     key = "pydantic"
     label = "In-process (pydantic-ai)"
     icon = "robot"
     service_template_name = ""
     session_runner_class = "angee.agents_runtime_pydantic.runner.PydanticAISessionRunner"
+    call_runner_class = "angee.agents_runtime_pydantic.runner.PydanticAICallRunner"
     bounded_chat = False
     supported_credential_kinds = frozenset({CredentialKind.STATIC_TOKEN, CredentialKind.OAUTH})
 
