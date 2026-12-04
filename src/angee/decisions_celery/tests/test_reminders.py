@@ -20,10 +20,11 @@ Decision = apps.get_model("decisions", "Decision")
 def test_celery_discovers_the_task_and_composes_its_minute_schedule():
     app.autodiscover_tasks(force=True)
     name = "decisions.remind_due"
+    task = app.tasks[name]
     from angee.decisions_celery.tasks import remind_due
 
     assert legacy_tasks.remind_due is remind_due
-    assert app.tasks[name].name == remind_due.name == name
+    assert task.name == remind_due.name == name
     assert settings.CELERY_BEAT_SCHEDULE[name] == {"task": name, "schedule": 60.0, "options": {"expires": 60}}
     with pytest.raises(AttributeError):
         getattr(legacy_tasks, "unknown_task")
