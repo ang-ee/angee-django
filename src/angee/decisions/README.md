@@ -40,18 +40,20 @@ ambient one. A receiver with an external effect schedules it after commit.
 to, in primary-key order: those who may both answer (`act`) and read it, service
 users and inactive accounts left out. `Decision.objects.put_to(person)` is the same
 rule read from the person's side: the open questions that can be put to them. A
-person is among a question's deciders exactly when the question is put to them.
-Neither has the "assigned to me or unassigned" clause `waiting_on` has. By
-default an administrator can be a decider of a question assigned to others.
+person is among an open question's deciders exactly when the question is put to
+them. By default an administrator can be a decider of a question assigned to
+others. `waiting_on` narrows the default to questions assigned to the person or
+unassigned.
 A requester can create a question with `DecisionRequest(assigned_only=True, …)`
 to restrict answers to its named assignees who still have current owner
 eligibility, read access and an active person account. Administrative access
 alone gives no answer authority on these questions. An empty addressed question
 stays open without an answer or mail audience. Requesting owners can reuse the
 same question when the assignment and content match, or replace it through
-their native lifecycle when the assignment changes. `deciders` makes two
-reverse lookups a question; `put_to` a few statements whatever the number of
-questions. `Decision.objects.administrators()` and `for_administrator(person)` are
+their native lifecycle when the assignment changes. `deciders` checks the
+permissions of retained assignees on addressed questions and uses reverse
+permission lookup on default questions. `put_to` uses a few statements across
+open questions. `Decision.objects.administrators()` and `for_administrator(person)` are
 one more rule read from both sides: the platform administrators among a question's
 deciders, so an administrator is never put a question they cannot answer (an owner's
 `owner_managed` takes the administrator arm's `act` away).
