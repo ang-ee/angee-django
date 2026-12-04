@@ -46,8 +46,11 @@ from angee.base.expressions import TextSHA256
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.lineage import concrete_child, concrete_child_accessor, concrete_child_models
+from angee.base.managers import AngeeManager
+from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
+from angee.base.models.derived import DerivedFrom
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
@@ -55,7 +58,7 @@ from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.permissions import actor_user_id, require_save_allowed, scoped_relation_read
-from angee.base.querysets import row_lock_paths, row_lock_queryset
+from angee.base.querysets import AngeeQuerySet, row_lock_paths, row_lock_queryset
 from angee.base.signals import send_created_batch
 from angee.knowledge.markdown import MARKDOWN, wikilink_url
 from angee.knowledge.markdown import parse_wikilinks as parse_wikilinks
@@ -302,10 +305,16 @@ class Vault(OwnerMixin, TrashMixin, HistoryMixin, AngeeDataModel, concrete=True)
     flags, so restoring the vault never restores a separately removed page. Ownership can be
     transferred or cleared without changing attribution; deleting a user clears
     ownership and retains their vaults. Whoever may ``share`` the vault manages
-    its direct ``viewer`` shares; editor and role reach stay administrative.
+    direct viewer and contributor shares and the destination-vault links that
+    let destination writers read contributions; editor and role reach stay
+    administrative.
     """
 
-    rebac_grantable = {"viewer": "share"}
+    rebac_grantable = {
+        "viewer": "share",
+        "contributor": "share",
+        "contributes_to": "share",
+    }
 
     PEOPLE: ClassVar[str] = "knowledge.vault_people"
     """The resource handle of the people vault, provisioned by knowledge's install tier (``for_resource``).
@@ -434,6 +443,33 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         created = self.model._base_manager.get(pk=page.pk)
         return created.with_actor(actor) if actor is not None else created
 
+    def require_titles_available(self, vault: Any, titles: Iterable[str], *, actor: Any) -> None:
+        """Refuse duplicate or live, actor-readable titles before a multi-page write.
+
+        The database constraint remains authoritative for races. This preflight
+        gives an actor who reads the vault one page-owned, reader-safe refusal
+        before an orchestrator starts creating a batch.
+        """
+
+        ordered = tuple(titles)
+        seen: set[str] = set()
+        repeated = None
+        for title in ordered:
+            if title in seen:
+                repeated = title
+                break
+            seen.add(title)
+        if repeated is not None:
+            raise ValidationError(f"More than one page being added is titled {repeated!r}.")
+        taken = set(
+            self.with_actor(actor)
+            .filter(vault=vault, title__in=ordered, is_trashed=False)
+            .values_list("title", flat=True)
+        )
+        if taken:
+            title = next(title for title in ordered if title in taken)
+            raise ValidationError(f"A page titled {title!r} already exists in the destination vault.")
+
     def _locked_for_update(self, page: PageT) -> PageT:
         """Reload one actor-scoped page with the framework's non-key MTI lock."""
 
@@ -457,23 +493,6 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         page.full_clean()
         page.save(update_fields=fields, expected_revision=expected_revision)
         return page
-
-    def rename(self, page: Any, title: str, *, expected_revision: int | None = None) -> PageT:
-        """Rename one actor-writable page without touching its content.
-
-        The locked row owns validation and the partial-save permission decision.
-        ``expected_revision`` lets a caller refuse a title chosen from stale page
-        metadata while retaining the native optimistic-lock contract.
-        """
-
-        with transaction.atomic():
-            renamed = self._locked_for_update(page)
-            renamed.title = title
-            return self._save_validated_fields(
-                renamed,
-                {"title"},
-                expected_revision=expected_revision,
-            )
 
     def _copy_tree_in(
         self, vault: Vault, pages: Mapping[Any, Page], *, actor: SubjectRef,
@@ -639,6 +658,53 @@ class Page(
             super().restore()
             together.restore()
 
+
+class PageDerivationQuerySet(AppendOnlyQuerySet[Any], AngeeQuerySet[Any]):
+    """Copy provenance is authored once and never edited in place."""
+
+
+_PageDerivationManagerBase = AngeeManager.from_queryset(PageDerivationQuerySet)
+
+
+class PageDerivationManager(_PageDerivationManagerBase):
+    """Retain the one canonical page source from which a page was copied."""
+
+    def retain(self, *, copy: Any, source: Any) -> Any:
+        """Create the durable derived-from edge after validating both page ends."""
+
+        page_model = self.model._meta.apps.get_model("knowledge", "Page")
+        if not isinstance(copy, page_model) or copy.pk is None:
+            raise ValidationError("Copy provenance requires a saved knowledge page copy.")
+        if not isinstance(source, page_model) or source.pk is None:
+            raise ValidationError("Copy provenance requires a saved knowledge source page.")
+        if copy.pk == source.pk:
+            raise ValidationError("A knowledge page cannot be copied from itself.")
+        cast(type[RecordRefMixin], self.model).validate_target(source)
+        edge = self.model(copy=copy, **generic_target(source).lookups(self.model, "record"))
+        require_save_allowed(edge)
+        edge.full_clean()
+        return self.insert(edge)
+
+
+class PageDerivation(DerivedFrom, concrete=True):
+    """One durable provenance edge from a copied page to its source page."""
+
+    sqid_prefix = "pdr_"
+    copy = models.OneToOneField(
+        "knowledge.Page",
+        on_delete=models.CASCADE,
+        related_name="derivation",
+    )
+
+    objects = PageDerivationManager()
+
+    class Meta:
+        """Django model options for retained page-copy provenance."""
+
+        abstract = True
+        ordering = ("copy_id",)
+        rebac_resource_type = "knowledge/page_derivation"
+        indexes = (models.Index(fields=("content_type", "object_id")),)
 
 
 class MarkdownImportSource(Composable, models.Model, concrete=True):

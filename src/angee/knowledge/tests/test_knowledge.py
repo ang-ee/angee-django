@@ -39,6 +39,7 @@ from angee.mcp.graphql import execute_under_actor
 Link = apps.get_model("knowledge", "Link")
 MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
 Page = apps.get_model("knowledge", "Page")
+PageDerivation = apps.get_model("knowledge", "PageDerivation")
 Vault = apps.get_model("knowledge", "Vault")
 
 
@@ -160,26 +161,60 @@ def test_create_in_reports_duplicate_title_as_validation(db: None, kind: str) ->
             Page.objects.create_in(vault, title="Existing", kind=kind)
 
 
-def test_vault_viewer_share_is_managed_by_share_holders(db: None) -> None:
-    """The vault's only grantable relation is ``viewer``, managed under ``share``."""
+def test_vault_sharing_manages_viewers_contributors_and_destination_links(db: None) -> None:
+    """The share holder manages every direct vault-sharing relation and editors do not."""
 
     alice = create_user("alice")
     editor = create_user("editor")
-    bob = create_user("bob")
+    viewer = create_user("viewer")
+    contributor = create_user("contributor")
+    destination_writer = create_user("destination-writer")
     vault = vault_for(alice)
+    destination = vault_for(alice, name="Destination")
     _grant(vault, "editor", editor)
+    _grant(destination, "editor", destination_writer)
 
     with actor_context(editor), pytest.raises(PermissionDenied):
-        vault.with_actor(editor).grant_record_access("viewer", bob)
-    assert list(Vault.objects.as_user(bob)) == []
+        vault.with_actor(editor).grant_record_access("contributor", contributor)
+    assert Vault.get_rebac_grantable() == {
+        "viewer": "share",
+        "contributor": "share",
+        "contributes_to": "share",
+    }
 
     with actor_context(alice):
-        vault.with_actor(alice).grant_record_access("viewer", bob)
-        assert [row.name for row in Vault.objects.as_user(bob)] == ["Research"]
-        vault.revoke_record_access("viewer", bob)
-        assert list(Vault.objects.as_user(bob)) == []
+        vault.with_actor(alice).grant_record_access("viewer", viewer)
+        vault.with_actor(alice).grant_record_access("contributor", contributor)
+        vault.with_actor(alice).grant_record_access("contributes_to", destination)
+        assert [row.name for row in Vault.objects.as_user(viewer)] == ["Research"]
+        assert vault.with_actor(contributor).has_access("contribute")
+        assert vault.with_actor(destination_writer).has_access("read")
+        vault.with_actor(alice).revoke_record_access("viewer", viewer)
+        vault.with_actor(alice).revoke_record_access("contributor", contributor)
+        vault.with_actor(alice).revoke_record_access("contributes_to", destination)
+        assert list(Vault.objects.as_user(viewer)) == []
+        assert not vault.with_actor(contributor).has_access("read")
+        assert not vault.with_actor(destination_writer).has_access("read")
         with pytest.raises(ValueError):
-            vault.grant_record_access("editor", bob)
+            vault.grant_record_access("editor", viewer)
+
+
+def test_page_derivation_retains_the_canonical_source_under_both_page_permissions(db: None) -> None:
+    owner = create_user("page-derivation-owner")
+    outsider = create_user("page-derivation-outsider")
+    source_vault = vault_for(owner, name="Derivation source")
+    destination_vault = vault_for(owner, name="Derivation destination")
+    with actor_context(owner):
+        source = Page.objects.create_in(source_vault, title="Source", body="Source body")
+        copy = Page.objects.create_in(destination_vault, title="Copy", body="Source body")
+        refused_copy = Page.objects.create_in(destination_vault, title="Other copy", body="Source body")
+        edge = PageDerivation.objects.retain(copy=copy, source=source)
+
+    assert edge.copy_id == copy.pk
+    assert (edge.record_model_label, edge.record_public_id) == (Page._meta.label, str(source.sqid))
+    assert PageDerivation.objects.with_actor(owner).get(pk=edge.pk).pk == edge.pk
+    with actor_context(outsider), pytest.raises(PermissionDenied):
+        PageDerivation.objects.retain(copy=refused_copy, source=source)
 
 
 def test_folder_delete_cascades_past_foreign_children(db: None) -> None:
@@ -255,7 +290,9 @@ def test_write_body_saves_title_atomically_and_validates_it(db: None) -> None:
         assert (stored.title, stored.body, stored.body_hash) == ("Saved", "Original", saved.body_hash)
 
 
-def test_page_title_writes_share_non_key_mti_row_locks(db: None, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_markdown_title_write_uses_the_shared_non_key_mti_row_lock(
+    db: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     alice = create_user("knowledge-title-locks")
     vault = vault_for(alice)
     with actor_context(alice):
@@ -270,20 +307,16 @@ def test_page_title_writes_share_non_key_mti_row_locks(db: None, monkeypatch: py
 
     monkeypatch.setattr(queryset_class, "select_for_update", recording_select_for_update)
     with actor_context(alice):
-        renamed = Page.objects.rename(page, "Renamed", expected_revision=page.revision)
         markdown = MarkdownPage.objects.get(pk=page.pk)
         MarkdownPage.objects.write_body(
             markdown,
             "Body",
             title="Retitled",
-            expected_revision=renamed.revision,
+            expected_revision=page.revision,
         )
 
     no_key_locks = [lock for lock in observed if lock.get("no_key") is True]
-    assert no_key_locks == [
-        {"no_key": True, "of": row_lock_paths(Page)},
-        {"no_key": True, "of": row_lock_paths(MarkdownPage)},
-    ]
+    assert no_key_locks == [{"no_key": True, "of": row_lock_paths(MarkdownPage)}]
 
 
 def test_write_body_rejects_bodyless_kinds(db: None) -> None:

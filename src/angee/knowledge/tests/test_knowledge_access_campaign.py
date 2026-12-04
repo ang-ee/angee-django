@@ -54,7 +54,7 @@ def test_the_policy_decides_every_knowledge_permission(db):
     """One world, every knowledge permission and extension arm with an allow and a deny, and its read scopes."""
 
     seats = {name: create_user(f"knowledge-policy-{name}") for name in (
-        "owner", "editor", "viewer", "page-viewer", "role-viewer", "role-editor", "vault-admin",
+        "owner", "editor", "contributor", "viewer", "page-viewer", "role-viewer", "role-editor", "vault-admin",
         "knowledge-admin", "task-reader", "both", "outsider",
     )}
     seats.update(admin=create_platform_admin("knowledge-policy-admin"), anonymous=AnonymousUser())
@@ -84,7 +84,8 @@ def test_the_policy_decides_every_knowledge_permission(db):
             write_relationships([RelationshipTuple(ObjectRef("knowledge/role", role), "member",
                                                    to_subject_ref(seats[seat]))])
     for row, relation, seat in (
-        (vault, "editor", "editor"), (vault, "viewer", "viewer"), (trashed_vault, "viewer", "viewer"),
+        (vault, "editor", "editor"), (vault, "contributor", "contributor"), (vault, "viewer", "viewer"),
+        (trashed_vault, "contributor", "contributor"), (trashed_vault, "viewer", "viewer"),
         (trashed_vault, "editor", "editor"), (page, "viewer", "page-viewer"), (project, "reader", "task-reader"),
         (vault, "viewer", "both"),
     ):
@@ -95,28 +96,32 @@ def test_the_policy_decides_every_knowledge_permission(db):
         seats.__getitem__,
         # knowledge/vault, live and trashed
         (vault, "create", "outsider", "anonymous"),
-        (vault, "read_granted", f"owner editor viewer {roles} admin", "outsider anonymous"),
-        (vault, "write_granted", "owner editor role-editor vault-admin knowledge-admin admin", "viewer role-viewer"),
+        (vault, "read_granted", f"owner editor contributor viewer {roles} admin", "outsider anonymous"),
+        (vault, "write_granted", "owner editor role-editor vault-admin knowledge-admin admin",
+         "contributor viewer role-viewer"),
         (vault, "delete", "owner vault-admin knowledge-admin admin", "editor role-editor"),
-        (vault, "read", "viewer", "outsider"),
-        (vault, "write", "editor", "viewer"),
+        (vault, "read", "contributor viewer", "outsider"),
+        (vault, "write", "editor", "contributor viewer"),
+        (vault, "contribute", "owner editor contributor", "viewer outsider"),
         (trashed_vault, "conceal", "outsider", "anonymous"),
         (trashed_vault, "withheld", "outsider", "anonymous"),
         (vault, "withheld", "", "outsider"),
         (trashed_vault, "read", "owner", "viewer"),
         (trashed_vault, "write", "owner", "editor"),
-        (vault, "read_as_subject", "viewer role-viewer", "outsider"),
+        (trashed_vault, "contribute", "owner", "contributor"),
+        (vault, "read_as_subject", "contributor viewer role-viewer", "outsider"),
         (vault, "write_as_subject", "editor role-editor", "viewer"),
         (vault, "transfer", "owner admin", "editor"),
         (vault, "share", "owner admin", "editor"),
         (vault, "write__owner", "owner", "editor"),
         # knowledge/page: vault and parent grants, trash
-        (page, "read_granted", "viewer page-viewer", "outsider"),
+        (page, "read_granted", "contributor viewer page-viewer", "outsider"),
         (child, "read_granted", "page-viewer", "outsider"),
         (page, "write_granted", "editor", "viewer page-viewer"),
         (page, "create", "editor", "viewer"),
-        (page, "read", "viewer page-viewer", "outsider anonymous"),
-        (page, "write", "editor", "viewer"),
+        (page, "read", "contributor viewer page-viewer", "outsider anonymous"),
+        (page, "write", "editor", "contributor viewer"),
+        (page, "contribute", "owner editor contributor", "viewer outsider"),
         (trashed_page, "conceal", "outsider", "anonymous"),
         (trashed_page, "withheld", "outsider", "anonymous"),
         (page, "withheld", "", "outsider"),
@@ -148,7 +153,55 @@ def test_the_policy_decides_every_knowledge_permission(db):
         accessible=(
             (seats["page-viewer"], "read", Page, (page, child)),
             (seats["viewer"], "read", Vault, (vault,)),
+            (seats["contributor"], "read", Vault, (vault,)),
             (seats["outsider"], "read", Vault, ()),
+        ),
+    )
+
+
+def test_vault_roles_and_destination_writer_have_the_declared_contribution_access(db):
+    """The four vault roles and one destination writer decide read, contribute, write and create."""
+
+    seats = {
+        name: create_user(f"knowledge-contribution-{name}")
+        for name in ("owner", "editor", "contributor", "viewer", "stranger", "destination-writer")
+    }
+    owner = seats["owner"]
+    source = vault_for(owner, name="Contributing vault")
+    destination = vault_for(owner, name="Destination vault")
+    trashed = vault_for(owner, name="Trashed contributing vault")
+    with actor_context(owner):
+        page = Page.objects.create_in(source, title="Source page")
+    for relation in ("editor", "contributor", "viewer"):
+        _grant(source, relation, seats[relation])
+    _grant(trashed, "contributor", seats["contributor"])
+    _grant(destination, "editor", seats["destination-writer"])
+    with actor_context(owner):
+        source.with_actor(owner).grant_record_access("contributes_to", destination)
+    with system_context(reason="test.knowledge.contribution.trash"):
+        trashed.trash(reason="Withdrawn")
+
+    people = "owner editor contributor viewer stranger destination-writer"
+    cells = seat_cells(
+        seats.__getitem__,
+        (source, "read", "owner editor contributor viewer destination-writer", "stranger"),
+        (source, "contribute", "owner editor contributor", "viewer stranger destination-writer"),
+        (source, "write", "owner editor", "contributor viewer stranger destination-writer"),
+        (source, "create", people, ""),
+        (page, "read", "owner editor contributor viewer destination-writer", "stranger"),
+        (page, "contribute", "owner editor contributor", "viewer stranger destination-writer"),
+        (page, "write", "owner editor", "contributor viewer stranger destination-writer"),
+        (page, "create", "owner editor", "contributor viewer stranger destination-writer"),
+        (trashed, "contribute", "owner", "contributor"),
+        (trashed, "write", "owner", "contributor"),
+    )
+    assert_decisions(
+        checks=cells,
+        accessible=(
+            (seats["destination-writer"], "read", Vault, (source, destination)),
+            (seats["destination-writer"], "read", Page, (page,)),
+            (seats["contributor"], "read", Vault, (source,)),
+            (seats["stranger"], "read", Vault, ()),
         ),
     )
 
