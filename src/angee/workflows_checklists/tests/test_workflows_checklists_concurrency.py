@@ -16,7 +16,9 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.db import close_old_connections, connection, connections, transaction
-from rebac import system_context
+from rebac import system_context, to_object_ref, to_subject_ref
+from rebac.relationships import delete_relationships
+from rebac.types import RelationshipFilter
 
 from angee.base.models.locks import StaleRevisionError
 from angee.decisions.signals import decision_answered
@@ -171,6 +173,12 @@ def _a_question_asked_on_a_basis_then_another_change(world: Any) -> tuple[Any, A
 
 def test_an_answer_given_while_its_run_is_being_cancelled_is_refused(world: Any) -> None:
     survey, run, decision = _a_question_asked_on_a_basis_then_another_change(world)
+    # Without checker access, refresh withdraws the question rather than handing it to a successor.
+    target, checker = to_object_ref(survey), to_subject_ref(world.workflow).object
+    delete_relationships(RelationshipFilter(
+        resource_type=target.resource_type, resource_id=target.resource_id, relation="checker",
+        subject_type=checker.resource_type, subject_id=checker.resource_id,
+    ))
     cancelling, release = Event(), Event()
 
     def pause_withdrawal(sender: Any, *, decision: Any, **kwargs: Any) -> None:
