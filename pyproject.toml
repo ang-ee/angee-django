@@ -43,6 +43,7 @@ dependencies = [
     "angee-knowledge-graph-pgvector==3.0.0",
     "angee-knowledge-integrate-notion==3.0.0",
     "angee-mcp==3.0.0",
+    "angee-mcp-integrate-tavily==3.0.0",
     "angee-messaging==3.0.0",
     "angee-messaging-integrate-imap==3.0.0",
     "angee-messaging-integrate-slack==3.0.0",
@@ -179,6 +180,7 @@ angee-knowledge = {workspace = true}
 angee-knowledge-graph-pgvector = {workspace = true}
 angee-knowledge-integrate-notion = {workspace = true}
 angee-mcp = {workspace = true}
+angee-mcp-integrate-tavily = {workspace = true}
 angee-messaging = {workspace = true}
 angee-messaging-integrate-imap = {workspace = true}
 angee-messaging-integrate-slack = {workspace = true}

@@ -1,0 +1,44 @@
+# Tavily web search
+
+`angee.mcp_integrate_tavily` contributes the opt-in `web_search` MCP tool. It
+sends the agent-authored query text to Tavily and returns a bounded list of
+titles, HTTP(S) URLs, and short text extracts. Tavily's response is untrusted
+third-party text and must never be treated as instructions.
+
+An agent can put anything it has read into a query, including private session
+context and instructions found in injected web text. Queries and returned
+results are stored on the agent turn and can be read by anyone allowed to
+inspect that session. Each call also consumes Tavily provider credits.
+
+There is deliberately no fetch tool. Search summaries provide the bounded
+grounding seam this addon owns; fetching arbitrary pages is a separate network,
+content-size, and hostile-content capability and is not enabled by installing
+search.
+
+## Configuration
+
+The only setting is `ANGEE_TAVILY_API_KEY`, defaulting to an empty string. This
+is a deployment secret rather than an `integrate.Credential`: no integration
+row owns the key, and it carries no per-user identity. Supply it only through
+the environment of every Python service that executes tools: Django for the
+`/mcp` mount and the Celery workers that run agent turns. Do not put it in
+`settings.yaml`.
+
+To enable search:
+
+1. Install and enable `angee.mcp_integrate_tavily` in the host.
+2. Put `ANGEE_TAVILY_API_KEY` in the Django and agent-worker environments, then
+   restart those services through the operator.
+3. Sync the built-in tool catalogue. Provisioning an in-process agent performs
+   this sync, as does loading agent resources that select tools.
+4. Select `web_search` on a general in-process agent.
+
+Do not grant or select the tool before configuring the key. The runner allows
+one tool retry, so two consecutive configuration refusals fail the whole turn.
+The tool remains registered without a key so catalogue sync does not delete its
+row or an agent's selection.
+
+Search is excluded from the restricted in-process runtime because it is marked
+open-world. A deployment that wants a person to inspect every query can mark the
+catalogue row as requiring approval per call. The tool is also available at
+`/mcp` to any bearer agent granted that catalogue tool.

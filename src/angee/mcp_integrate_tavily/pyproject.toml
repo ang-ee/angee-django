@@ -1,0 +1,14 @@
+build-system = { requires = ["hatch-angee>=1.1,<2"], build-backend = "hatch_angee" }
+
+[project]
+name = "angee-mcp-integrate-tavily"
+version = "3.0.0"
+description = "Bounded Tavily web search for Angee agent tools"
+keywords = ["agents", "mcp", "search", "tavily"]
+dependencies = ["angee-integrate>=3,<4", "angee-mcp>=3,<4"]
+dynamic = ["entry-points"]
+
+[tool.angee]
+
+[tool.angee.platform]
+category = "Agents"
