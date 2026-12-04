@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import defaultdict, deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import batched
 from typing import TYPE_CHECKING, Any, Self
 
@@ -35,6 +35,7 @@ from angee.knowledge_graph_pgvector.constants import (
     RECONCILE_SECONDS,
 )
 from angee.knowledge_graph_pgvector.sources import (
+    SearchProjection,
     SearchSourceMixin,
     SourceKey,
     SourceSection,
@@ -45,6 +46,8 @@ from angee.knowledge_graph_pgvector.sources import (
 )
 
 if TYPE_CHECKING:
+    from django_stubs_ext import WithAnnotations
+
     from angee.knowledge_graph_pgvector.models import Passage, PassageEmbedding
     from angee.knowledge_graph_pgvector.sources import IndexState
 
@@ -110,16 +113,25 @@ def _deployment_expression(selection: str, deployments: dict[int, Any]) -> model
     )
 
 
+class SourceRevisionProjection(SearchProjection):
+    _search_embedding_deployment: str
+    _search_embedding_or_absent: int
+
+
 def _source_projection(
     source: type[SearchSourceMixin],
-    rows: AngeeQuerySet[Any],
-) -> tuple[AngeeQuerySet[Any], set[tuple[int, str]]]:
+    rows: AngeeQuerySet[SearchSourceMixin],
+) -> tuple[AngeeQuerySet[WithAnnotations[SearchSourceMixin, SourceRevisionProjection]], set[tuple[int, str]]]:
     selected = source.search_config(rows).order_by().values_list("_search_embedding", flat=True).distinct()
     embedding = embedding_deployments((pk for pk in selected if pk is not None), using=rows.db, admit=False)
     projected = source.search_queryset(rows).annotate(
         _search_embedding_deployment=_deployment_expression(
             f"{source.search_selection_prefix}embedding_model", embedding
         ),
+    ).alias(
+        _search_embedding_or_absent=Coalesce(
+            "_search_embedding", models.Value(-1), output_field=models.BigIntegerField(),
+        )
     )
     return projected, {(pk, fingerprint) for pk, (_, fingerprint) in embedding.items()}
 
@@ -140,11 +152,20 @@ class PassageReadScope[T: Passage]:
     sources: dict[int, type[SearchSourceMixin]]
     deployments: frozenset[tuple[int, str]]
 
+    def read_evidence(self) -> Self:
+        """Allow internal passage reads after binding source permissions to the caller."""
+        return replace(
+            self,
+            passages=self.passages.system_context(reason="knowledge_graph_pgvector.retrieve_passages"),
+        )
+
 
 class PassageQuerySet[T: Passage](AngeeQuerySet[T]):
     """Read revision-matched evidence through source permissions before ranking."""
 
-    def current_readable(self, *, source_models=(), vault_ids=()) -> Self:
+    def current_readable(
+        self, *, source_models: tuple[str, ...] = (), vault_ids: tuple[int, ...] = (),
+    ) -> PassageQuerySet[T]:
         """Fix source permissions to the requesting actor without elevating Passage access.
 
         The evidence reader must evaluate these predicates in its own named
@@ -171,11 +192,6 @@ class PassageQuerySet[T: Passage](AngeeQuerySet[T]):
             deployments.update(selected)
             live = live.filter(pk=models.OuterRef("source_id")).order_by()
             comparisons = {annotation: models.OuterRef(field) for field, annotation in _SOURCE_REVISION}
-            live = live.alias(
-                _search_embedding_or_absent=Coalesce(
-                    "_search_embedding", models.Value(-1), output_field=models.BigIntegerField(),
-                )
-            )
             comparisons["_search_embedding_or_absent"] = models.OuterRef("_embedding_model_or_absent")
             citation_type_id = SourceKey(source.search_source.citation_model, 0).content_type(self.db).pk
             sources[citation_type_id] = source
@@ -332,7 +348,9 @@ class PassageManager[T: Passage](_PassageManager[T]):
             rows.exclude(pk__in=[row.pk for row in retained]).delete()
             return retained
 
-    def _stale_sources(self, cls: type[SearchSourceMixin], *, vault_id: int | None = None) -> AngeeQuerySet[Any]:
+    def _stale_sources(
+        self, cls: type[SearchSourceMixin], *, vault_id: int | None = None,
+    ) -> AngeeQuerySet[WithAnnotations[SearchSourceMixin, SourceRevisionProjection]]:
         rows = cls.search_rows(using=self.db)
         if vault_id is not None:
             rows = rows.filter(**{cls.search_namespace_field: vault_id})
@@ -343,11 +361,6 @@ class PassageManager[T: Passage](_PassageManager[T]):
             namespace_content_type_id=SourceKey(cls.search_namespace_model, 0).content_type(self.db).pk,
         )
         current = pointers.filter(**{field: models.OuterRef(annotation) for field, annotation in _SOURCE_REVISION})
-        live = live.alias(
-            _search_embedding_or_absent=Coalesce(
-                "_search_embedding", models.Value(-1), output_field=models.BigIntegerField(),
-            )
-        )
         current = current.alias(
             _embedding_model_or_absent=Coalesce(
                 "embedding_model_id", models.Value(-1), output_field=models.BigIntegerField(),
@@ -364,7 +377,7 @@ class PassageManager[T: Passage](_PassageManager[T]):
             )
         )
         return live.filter(
-            cls.index_due(
+            cls.index_state_model().index_due(
                 body_hash=models.F("_search_body_hash"),
                 title=models.F("_search_title"),
                 namespace=JSONArray(models.Value(cls.search_namespace_model), models.F("_search_namespace")),
@@ -420,7 +433,8 @@ class PassageEmbeddingManager[T: PassageEmbedding](AngeeManager[T]):
                 return 0
             require_database(self.db)
             cls = source_models()[key.model]
-            owner = cls._default_manager.using(self.db).filter(pk=key.pk).first()
+            owner_rows = cls.index_state_model()._default_manager.using(self.db).filter(pk=key.pk)
+            owner = owner_rows.first()
             if owner is None:
                 return 0
             failure = source.index_input()
@@ -431,10 +445,9 @@ class PassageEmbeddingManager[T: PassageEmbedding](AngeeManager[T]):
             ):
                 return 0
             passage_manager = apps.get_model("knowledge_graph_pgvector", "Passage").objects.db_manager(self.db)
-            model, fingerprint = embedding_deployments(
-                (source.embedding_model_id,) if source.embedding_model_id else (),
-                using=self.db,
-            ).get(source.embedding_model_id, (None, ""))
+            model_id = source.embedding_model_id
+            binding = embedding_deployments((model_id,), using=self.db).get(model_id) if model_id is not None else None
+            model, fingerprint = binding if binding is not None else (None, "")
             try:
                 passages = passage_manager.rebuild_for(
                     source, max_input_tokens=model.max_input_tokens() if model else None
@@ -490,7 +503,7 @@ class PassageEmbeddingManager[T: PassageEmbedding](AngeeManager[T]):
                                 update_fields=("deployment", "embedding"),
                             )
                             count += len(batch)
-                cls._default_manager.using(self.db).filter(pk=key.pk).update(**owner.cleared_index_failure())
+                owner_rows.update(**owner.cleared_index_failure())
                 return count
             except Exception as error:
                 _record_current_failure(owner, source, failure, error, using=self.db)
